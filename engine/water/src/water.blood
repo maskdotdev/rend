@@ -1,11 +1,12 @@
 namespace water
 
 // Water below a shore. It mirrors the pieces of the atlas that a game hands it, breaks the light of lamps and moves.
-// docs/drawing.md has the rules that every tier follows, and engine/shaders/water.frag draws the best one.
+// docs/drawing.md has the rules that every tier follows, and water.frag beside this folder draws the best one.
 //
 // It is a package of its own, so a game that does not name it is built without it.
 
-const MIRROR: u32 = 0 // what `which` means in water.frag, counted from `first`
+const MATERIAL: u32 = 0 // the first of the two in water.frag. A build writes it
+const MIRROR: u32 = 0 // what `which` means there
 const SURFACE: u32 = 1
 
 const MOST: i64 = 1000 // pixels, the highest area for the crests
@@ -20,10 +21,10 @@ const BAND: i64 = 24
 /// A pond for one picture. `level` is the y of the shore in units of the camera and `unit` how many of those make a
 /// pixel, as in `look`. `time` is in 256ths of a tick, from `rend.moment`. A reflection is gone `reach` pixels below
 /// the shore, in steps of 16 up to 240. `waves` is how far it sways, in 256ths and in steps of 64 up to 448. `tint` colors what is mirrored, and
-/// its alpha is how much of that shows at the shore. `first` is the number of the first material of water.frag.
+/// its alpha is how much of that shows at the shore.
 @derive(Copy, Eq)
 pub struct Water {
-    level: i32, unit: u32 = 1, time: i64 = 0, reach: u32 = 96, waves: u32 = 256, tint: u32 = 0xb8d8e0c0, first: u32 = 0
+    level: i32, unit: u32 = 1, time: i64 = 0, reach: u32 = 96, waves: u32 = 256, tint: u32 = 0xb8d8e0c0
 }
 
 /// How far a row `deep` pixels below the shore stands aside, in 256ths of a pixel. `phase` goes around in 2048.
@@ -115,7 +116,7 @@ pub fn Water.mirror(w: Water, mut c: rend.Canvas, from: rend.Rect, at: rend.Put)
             let room = widest(deep + whole, w.strength()) * high / (whole * 256)
             let half = from.w.to_i64() * grown / 512 * at.wide.to_i64() / 256 + room
             let word = phase | (if at.mirror { 1u32 } else { 0 }) << 11 | w.strength() << 12 | alpha << 15 | rgb << 20
-            c.material(w.first + MIRROR, rend.area(narrow(at.x.to_i64() - half), narrow(near), narrow(2 * half), narrow(high)),
+            c.material(MATERIAL + MIRROR, rend.area(narrow(at.x.to_i64() - half), narrow(near), narrow(2 * half), narrow(high)),
                        word, (deep + steps % 4 * FAR).to_u32(), (whole + steps / 4 * FAR).to_u32(), .Some(part))
             return
         }
@@ -166,7 +167,7 @@ pub fn Water.surface(w: Water, mut c: rend.Canvas, to: rend.Area, color: u32) {
     let high = std.num.max(to.h.to_i64() / unit, 1)
     if c.detail() is .High && high <= MOST {
         let (rgb, alpha) = blend(color, 0xffffffff)
-        c.material(w.first + SURFACE, to, phase | w.strength() << 12 | alpha << 15 | rgb << 20, 0, high.to_u32())
+        c.material(MATERIAL + SURFACE, to, phase | w.strength() << 12 | alpha << 15 | rgb << 20, 0, high.to_u32())
         return
     }
     // One glint for every so many pixels, in five rows that lie closer together at the far shore.

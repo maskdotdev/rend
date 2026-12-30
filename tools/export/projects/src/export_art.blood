@@ -100,8 +100,12 @@ priv fn export_alike(one: [u8], two: [u8], quads: bool) -> bool {
         let right = pages_list(two[b.from..b.to]) ?? return false
         if !quads || !export_shows(left, right) { return false }
     }
-    let left = export_backdrops(one[a.to..a.end]) ?? return false
-    let right = export_backdrops(two[b.to..b.end]) ?? return false
+    // Pictures that repeat hold plain numbers, which no player rewrites.
+    let c = a.to + (packet_repeats(one[a.to..a.end]) ?? return false).end
+    let d = b.to + (packet_repeats(two[b.to..b.end]) ?? return false).end
+    if one[a.to..c] != two[b.to..d] { return false }
+    let left = export_backdrops(one[c..a.end]) ?? return false
+    let right = export_backdrops(two[d..b.end]) ?? return false
     export_shows(left, right)
 }
 

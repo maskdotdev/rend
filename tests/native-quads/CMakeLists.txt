@@ -1,8 +1,9 @@
-# Builds draw.c for tests/pixels/quads-native.mjs, with the SDL sources that ./rend export uses. With REND_MOBILE it
-# takes the code for phones, which runs where Mesa offers OpenGL ES.
+# Builds draw.c for tests/pixels/quads-native.mjs and repeats_tests.blood, with the SDL sources that ./rend export uses.
+# With REND_MOBILE it takes the code for phones, which runs where Mesa offers OpenGL ES.
 cmake_minimum_required(VERSION 3.21)
 project(NativeQuads LANGUAGES C)
 option(REND_MOBILE "Use OpenGL ES 3" OFF)
+option(REND_REPEATS "Take artwork with pictures that repeat" OFF)
 foreach(part SHARED TEST_LIBRARY TESTS EXAMPLES INSTALL GPU VULKAN RENDER AUDIO CAMERA DIALOG HAPTIC POWER SENSOR TRAY)
     set(SDL_${part} OFF)
 endforeach()
@@ -26,7 +27,8 @@ if(APPLE AND NOT REND_MOBILE)
 else()
     target_link_libraries(quads PRIVATE $<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>)
 endif()
-target_compile_definitions(quads PRIVATE $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1> $<$<BOOL:${REND_MOBILE}>:REND_QUAD_STENCIL=1>)
+target_compile_definitions(quads PRIVATE $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1> $<$<BOOL:${REND_MOBILE}>:REND_QUAD_STENCIL=1>
+    $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>)
 if(WIN32)
     target_link_options(quads PRIVATE -static)
 endif()

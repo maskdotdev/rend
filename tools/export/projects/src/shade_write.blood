@@ -93,6 +93,9 @@ priv fn shade_size(of: ShadeType) -> u64 {
     if of.base == .Void { 0 } else { of.n * (if of.count > 0 { of.count } else { 1 }) }
 }
 
+/// One picture, or a stack of them.
+priv fn shade_picture_type(of: ShadeType) -> str { if of.n == 2 { "ShadePictures" } else { "ShadePicture" } }
+
 /// ShadeLanes with just what this shader reads, and the functions that fill it for a square of pixels.
 priv fn shade_entry(r: ShadeReader) -> str {
     let fields = std.bytes.Bytes.new()
@@ -101,7 +104,7 @@ priv fn shade_entry(r: ShadeReader) -> str {
     for v in r.vars {
         if !v.host || !v.used || !v.fixed { continue }
         if v.of.base == .Sampler {
-            fields.push_str("    ${v.name}: ShadePicture,\n")
+            fields.push_str("    ${v.name}: ${shade_picture_type(v.of)},\n")
             fill.push_str("        ${v.name}: p.${v.name},\n")
             continue
         }
@@ -456,7 +459,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
         let p = f.params[i]
         let cells: Vec<ShadeCell> = []
         if p.of.base == .Sampler {
-            takes.push("s$i: ShadePicture")
+            takes.push("s$i: ${shade_picture_type(p.of)}")
             w.pictures.insert(p.var, "s$i")
         } else if p.into {
             for k in 0..p.of.n {
@@ -1017,8 +1020,9 @@ priv fn shade_eval_sample(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> V
     let place = shade_eval(mut w, r, x.a)
     let name = shade_fresh(mut w, "t")
     let level = if x.op == "textureLod" { ", ${shade_eval(mut w, r, x.b)[0].text}" } else { "" }
-    let how = if x.op == "texture" { "texture" } else if x.op == "textureLod" { "level" } else { "texel" }
-    shade_line(mut w, "let $name = shade_$how($picture, ${place[0].text}, ${place[1].text}$level)")
+    let how = if place.len() == 3 { "layer" } else if x.op == "texture" { "texture" } else if x.op == "textureLod" { "level" } else { "texel" }
+    let at = std.text.join([one.text.clone() for one in place], ", ")
+    shade_line(mut w, "let $name = shade_$how($picture, $at$level)")
     [ShadeCell { text: "$name.$part", base: .Float } for part in ["r", "g", "b", "a"]]
 }
 

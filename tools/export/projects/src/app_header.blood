@@ -100,12 +100,17 @@ priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { Inval
     let pages = pages_list(block[atlas.from..atlas.to])?.len()
     let samplers: Vec<str> = ["uAtlas", "uBack"]
     for page in 1..pages { samplers.push("uPage$page") }
+    let stacks: Vec<str> = []
+    if std.text.from_utf8_lossy(block[from + size..atlas.from]).contains(SHADE_REPEATS_LINE) {
+        samplers.push("uRepeats")
+        stacks.push("uRepeats")
+    }
     let metal = metal_shaders(MetalJob {
         vertex: app_parts(std.text.from_utf8_lossy(block[from..from + size]), [files.vertex.clone()]),
         fragment: app_parts(std.text.from_utf8_lossy(block[from + size..atlas.from]), files.fragment),
         attributes: [("aPlace", "uvec4"), ("aStyle", "uvec4")],
         uniforms: [("uStage", "vec2"), ("uScreen", "vec2"), ("uTime", "float")],
-        samplers, clips: true,
+        samplers, stacks, clips: true,
     })?
     (metal, std.hash.crc32(block[from..atlas.from]).to_u64())
 }

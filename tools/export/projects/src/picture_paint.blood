@@ -7,6 +7,7 @@ priv const PAINT_BACK: u32 = 2
 priv const PAINT_DRAW: u32 = 3
 priv const PAINT_GO: u32 = 4
 priv const PAINT_METER: u32 = 5
+priv const PAINT_REPEAT: u32 = 6
 
 /// How large the longest side of a stage may be when quads are drawn at this size, and when finished pixels are repeated.
 priv const PAINT_DRAWN: u64 = 4096
@@ -314,7 +315,13 @@ priv fn Easel.pages(mut e: Easel, block: [u8]) needs { std.sys.Process } fails {
     let at = pages_atlas(block)?
     let pages = pages_list(block[at.from..at.to])?
     for i in 0..pages.len() { e.texture(PAINT_PAGE, i, export_colors(pages[i])?)? }
-    e.backs = export_backdrops(block[at.to..at.end])?
+    let repeats = packet_repeats(block[at.to..at.end])?
+    for i in 0..repeats.images.len() {
+        let colors = export_colors(repeats.images[i])?
+        e.say(picture_message(PAINT_REPEAT, colors.pixels.len(), [i, colors.width]))?
+        e.say(picture_bytes(colors.pixels))?
+    }
+    e.backs = export_backdrops(block[at.to + repeats.end..at.end])?
     if !e.quads { e.background(0)?; return }
     e.first = pages.len()
     e.files = Vec.filled(typed_whole(field(e.project, "pictures"), "places"), 0u64)

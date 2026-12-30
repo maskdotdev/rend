@@ -7,5 +7,5 @@
   "policies": ["patient", "hasty"], "metrics": { "caught": "sum", "missed": "sum", "ticks": "max" },
   "tape": { "magic": ["PIE1"], "extension": "pier" },
   "presentation": { "atlas": "atlas.png", "clips": true, "detail": true,
-    "fragment": ["own.frag", "@engine/shaders/water.frag", "planks.frag"] }
+    "fragment": ["planks.frag"] }
 }

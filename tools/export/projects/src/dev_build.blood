@@ -122,7 +122,7 @@ priv fn dev_picture_folders(project: std.json.Value) -> Vec<str> {
     for file in stage_strings(field(field(project, "pictures"), "files")) { folders.push(std.path.parent(file) ?? "") }
     let from = explain_text(field(presentation, "atlas"), "from")
     if from != "" { folders.push(path_join("examples", from)) }
-    let named: Vec<std.json.Value> = [field(presentation, "atlas").clone(), field(presentation, "background").clone(), field(presentation, "vertex").clone()]
+    let named: Vec<std.json.Value> = [field(presentation, "atlas").clone(), field(presentation, "background").clone(), field(presentation, "vertex").clone(), field(presentation, "repeats").clone()]
     for item in player_items(presentation, "fragment") { named.push(item.clone()) }
     let files: Vec<str> = []
     for item in named {

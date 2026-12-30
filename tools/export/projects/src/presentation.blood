@@ -64,12 +64,14 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
     let renderer = (project.get("renderer") ?? .Null).as_str() ?? ""
     let folder = draw_folder(location.root, location.home)
     let pictures = draw_truthy(project.get("pictures") ?? .Null)
+    let shaded = renderer == "quads" || has(field(project, "presentations"), "quads")
+    let packages: Vec<MaterialPackage> = if shaded { material_packages(location.root, location.home)? } else { [] }
     let rows: Vec<std.json.Value> = []
 
     let .Some(choices) = project.get_view("presentations") else {
         if requested != renderer { fail draw_bad(config, "does not declare a '${requested}' presentation") }
         let settings = project.get("presentation") ?? std.json.object().finish()
-        let shown = draw_shown(renderer, settings, pictures, typed, config, folder)?
+        let shown = draw_shown(renderer, settings, pictures, typed, config, folder, packages)?
         rows.push(draw_row(renderer, true, backdrop, shown))
         return Views { selected: draw_selected(shown, .None), renderers: draw_list(rows) }
     }
@@ -90,7 +92,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
         for key in core_keys(value) {
             if key != "backdrop" { settings.push(key, value.get(key) ?? .Null) }
         }
-        let shown = draw_shown(name, settings.finish(), pictures, typed, config, folder)?
+        let shown = draw_shown(name, settings.finish(), pictures, typed, config, folder, packages)?
         if name == requested { selected = .Some(draw_selected(shown, .Some(own))) }
         rows.push(draw_row(name, name == renderer, own, shown))
     }
@@ -98,15 +100,17 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
     Views { selected: chosen, renderers: draw_list(rows) }
 }
 
-priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, typed: bool, config: str, folder: str) -> DrawShown
+priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, typed: bool, config: str, folder: str, packages: [MaterialPackage]) -> DrawShown
     needs { std.sys.Fs } fails { Invalid } {
     let quads = renderer == "quads"
     let stage = renderer == "stage"
     if !quads && !stage && renderer != "pixels" && renderer != "sprites" {
         fail draw_bad(config, "needs a renderer (quads, pixels, sprites or stage)")
     }
-    if !given.is_object() { fail draw_bad(config, "needs presentation settings") }
-    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail"] }
+    if !wanted.is_object() { fail draw_bad(config, "needs presentation settings") }
+    let shaders = if quads { material_rows(packages, wanted, config)? } else { std.json.Value.Null }
+    let given = if quads { material_needs(packages, wanted) } else { wanted.clone() }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
     for name in core_keys(given) {
@@ -168,7 +172,22 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, typed: 
             fail draw_bad(config, "needs an atlas file or a prepared atlas with from and art")
         }
     }
+    let repeats = draw_own(given, "repeats")
+    if repeats is .Some(asked) {
+        if !asked.is_array() || asked.len() < 1 || asked.len() > REPEAT_MOST { fail draw_bad(config, "needs 1 to $REPEAT_MOST PNG files for repeats") }
+        draw_each(asked, "repeats", mut files)
+    }
     for file in files { draw_checked(file, config)? }
+
+    let brought: Vec<std.json.Value> = [string_value(package.file) for package in packages if quads && package.file != ""]
+    if brought.len() > 0 {
+        if sharp { fail draw_bad(config, "cannot use a custom shader with a sharp atlas") }
+        let all: Vec<std.json.Value> = []
+        if fragment is .Some(asked) { for i in 0..asked.len() { all.push(asked.at(i) ?? .Null) } }
+        for file in brought { all.push(file.clone()) }
+        fragment = .Some(draw_list(all))
+    }
+    if repeats is .Some(_) && fragment.is_none() { fail draw_bad(config, "has repeats, but no shader that could read them") }
 
     let out = std.json.object()
     if atlas is .Some(asked) {
@@ -188,6 +207,8 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, typed: 
         if !outlines { out.push("outlines", .Bool { value: false }) }
         if squares { out.push("squares", .Bool { value: true }) }
         if detail { out.push("detail", .Bool { value: true }) }
+        if shaders.len() > 0 { out.push("packages", shaders) }
+        draw_put(mut out, "repeats", repeats)
         // The list of rend.Canvas, a header and then the quads.
         let slots = if clips { DRAW_CLIP_SLOTS } else { 0 }
         return DrawShown { words: .Some(40 + 8 * (most + slots)), span: true, settings: .Some(out.finish()) }
@@ -316,8 +337,11 @@ priv fn draw_each(list: std.json.Value, role: str, mut files: Vec<DrawFile>) {
 
 priv fn draw_checked(file: DrawFile, config: str) fails { Invalid } {
     let kinds: Vec<str> = if file.role == "fragment" { ["frag"] } else if file.role == "vertex" { ["vert"] }
-        else if file.role == "atlas" { ["png"] } else { ["png", "webp"] }
+        else if file.role == "atlas" || file.role == "repeats" { ["png"] } else { ["png", "webp"] }
     let good = if file.path.as_str() is .Some(path) { is_file(path, kinds) } else { false }
+    if file.path.as_str() == .Some("@engine/shaders/water.frag") {
+        fail draw_bad(config, "names @engine/shaders/water.frag, which the package 'water' now brings along by itself. Take it out of fragment")
+    }
     if !good { fail draw_bad(config, "needs a project-relative ${file.role} file") }
 }
 

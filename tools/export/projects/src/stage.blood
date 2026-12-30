@@ -65,6 +65,7 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
             members.push(stage_path(root, name, home, from))
         }
     }
+    stage_materials(root, project, plan, mut files)?
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
     if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
@@ -73,6 +74,18 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
     members
+}
+
+/// Gives the packages of a game the numbers and settings that its presentation has for them.
+priv fn stage_materials(root: str, project: std.json.Value, plan: std.json.Value, mut files: Map<str, str>) fails { Invalid } {
+    let home = explain_text(project, "home")
+    for row in player_items(field(project, "presentation"), "packages") {
+        for package in player_items(plan, "packages") {
+            let name = explain_text(package, "name")
+            if name != explain_text(row, "name") { continue }
+            material_constants(mut files, stage_path(root, explain_text(project, "name"), home, path_join(explain_text(package, "home"), "src/$name.blood")), row)?
+        }
+    }
 }
 
 /// What a JS host builds a game from: its packages with their folders in the workspace as `at`, every file with its text

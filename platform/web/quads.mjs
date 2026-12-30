@@ -5,6 +5,7 @@
 const BACKGROUNDS = import.meta.rendBackgrounds !== false, CLIPS = import.meta.rendClips !== false
 const CUSTOM = import.meta.rendMaterials !== false, PICTURES = import.meta.rendPictures !== false
 const ADAPTIVE = import.meta.rendVariants !== false, BAKED = import.meta.rendBaked !== false
+const REPEATS = import.meta.rendRepeats !== false
 
 const SCHEMA = 5, CLOCK = 1, WALL = 17, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
@@ -226,6 +227,18 @@ export function backgroundImages(back) {
   return pages
 }
 
+// The pictures that repeat stand before the backgrounds.
+export function repeatedPages(bytes) {
+  const pages = [], view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  if (bytes.length < 8 || view.getUint32(0) !== 0x52505231) return { pages, rest: bytes } // RPR1
+  const count = view.getUint32(4, true)
+  let at = 8 + count * 4
+  if (!count || count > 8 || at > bytes.length) throw Error("Invalid list of pictures that repeat")
+  for (let i = 0; i < count; i++) pages.push(bytes.subarray(at, at += view.getUint32(8 + i * 4, true)))
+  if (at > bytes.length) throw Error("Invalid list of pictures that repeat")
+  return { pages, rest: bytes.subarray(at) }
+}
+
 /** A single PNG starts with 137 and a WebP with 82. Several start with their count and the byte length of each. */
 export function atlasPages(bytes) {
   if (bytes[0] === 137 || bytes[0] === 82) return [bytes]
@@ -341,6 +354,18 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     return made
   }
 
+  // Layers of one texture take one of the 16 places that a shader has at least. 14 and 15 belong to painted pieces.
+  function repeated(images) {
+    const made = gl.createTexture(), kind = gl.TEXTURE_2D_ARRAY, side = images[0].width
+    gl.activeTexture(gl.TEXTURE13)
+    gl.bindTexture(kind, made)
+    gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR) // It repeats and is smooth by itself.
+    gl.texStorage3D(kind, Math.log2(side) + 1, gl.RGBA8, side, side, images.length)
+    images.forEach((image, i) => gl.texSubImage3D(kind, 0, 0, 0, i, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, image))
+    gl.generateMipmap(kind)
+    return made
+  }
+
   /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back, sharp }) {
     // Check every page before replacing a live program. Avoid a synchronous driver
@@ -381,11 +406,13 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     page = 0
     textures = { back: texture(1, backgrounds[0], 0) }
     for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], sharp ? 0 : LEVELS) // 1 is the background and 2 the light
+    if (REPEATS && back?.repeats?.length) textures.repeats = repeated(back.repeats)
     function use(each, old) {
       gl.useProgram(each.program)
       for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
       PICTURES && pictures?.sample(gl, each, old)
       gl.uniform1i(each.uBack ?? null, 1)
+      if (REPEATS) gl.uniform1i(each.uRepeats ?? null, 13)
     }
     for (const each of next) use(each)
     // Only an initial link submitted before image decoding can install
@@ -601,9 +628,12 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
+  // Alpha is a number like the others here, so nothing may be multiplied by it.
+  const numbers = bytes => createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" })
   function close(art) {
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
+    if (REPEATS) art?.back.repeats.forEach(image => image.close())
   }
   async function prepare(bytes, simple, first) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
@@ -616,7 +646,10 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const sharp = info.getUint32(28, true)
     if (sharp > 1) throw Error("Invalid atlas filter")
     const sheets = sheetsOf(parts[2])
+    const repeats = REPEATS && repeatedPages(parts[3])
+    if (REPEATS) parts[3] = repeats.rest
     const files = [...sheets, ...backgroundsOf(parts[3])]
+    if (REPEATS) files.push(...repeats.pages)
     const vertex = text(parts[0]), fragment = text(parts[1])
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
@@ -628,7 +661,8 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     if (ADAPTIVE && start?.replay) remember(first.words)
     // Only one deflated atlas may occupy staging memory at a time.
     let previous = BAKED && Promise.resolve()
-    const decoded = await Promise.allSettled(files.map(!ADAPTIVE && !BAKED ? picture : (file, i) => {
+    const decoded = await Promise.allSettled(files.map(!ADAPTIVE && !BAKED && !REPEATS ? picture : (file, i) => {
+      if (REPEATS && i >= files.length - repeats.pages.length) return numbers(file)
       const blank = ADAPTIVE && start?.blank(file, i < sheets.length, files.length - sheets.length)
       if (blank) return blank
       if (!BAKED || !baked || i >= sheets.length) return picture(file)
@@ -643,6 +677,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     }
     const images = decoded.map(result => result.value)
     const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
+    if (REPEATS) back.repeats = back.splice(back.length - repeats.pages.length)
     const next = { vertex, fragment, atlas, back, sharp }
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown

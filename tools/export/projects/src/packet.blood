@@ -6,12 +6,14 @@ namespace projects
 
 priv const PACKET_LIMIT: u64 = 16 << 20
 priv const PACKET_SHADER_LIMIT: u64 = 256 << 10
+priv const REPEAT_MOST: u64 = 8
+priv const REPEAT_PAGES: u64 = 11 // with them, as a phone reads 16 textures in all
 priv const PACKET_SIZED: str = "#define REND_SIZED_STAGE 1\n"
 priv const PACKET_MATERIAL: str = "#define REND_MATERIAL 1\n"
 priv const PACKET_PNG: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
 
 /// The files of a package from the repository. An empty name stands for a picture that the game does not have.
-priv struct PacketFiles { vertex: str, fragment: Vec<str>, atlas: Vec<str>, lake: Vec<str>, lakes: bool, material: str }
+priv struct PacketFiles { vertex: str, fragment: Vec<str>, atlas: Vec<str>, lake: Vec<str>, lakes: bool, repeats: Vec<str>, material: str }
 
 /// The files that decide a package, from the repository and in the order of packetFiles. A cache has to hash these,
 /// the resolved project and the game's own artwork. `prepared` is the atlas that a tool made, or empty.
@@ -21,7 +23,7 @@ priv fn packet_inputs(root: str, project: std.json.Value, prepared: str) -> Vec<
 
 priv fn packet_listed(files: PacketFiles) -> Vec<str> {
     let out: Vec<str> = [files.vertex.clone()]
-    for list in [files.fragment.clone(), files.atlas.clone(), files.lake.clone(), [files.material.clone()]] {
+    for list in [files.fragment.clone(), files.atlas.clone(), files.lake.clone(), files.repeats.clone(), [files.material.clone()]] {
         for file in list { if !file.is_empty() { out.push(file.clone()) } }
     }
     out
@@ -56,9 +58,11 @@ priv fn packet_files(root: str, project: std.json.Value, prepared: str) -> Packe
     let stage = renderer != "sprites"
     if stage && background.is_array() { packet_sources(home, background, mut lake)? }
     else if stage && draw_truthy(background) { lake.push(packet_source(home, background)?) }
+    let repeats: Vec<str> = []
+    if draw_truthy(field(p, "repeats")) { packet_sources(home, field(p, "repeats"), mut repeats)? }
     let material = if stage && !quads && !draw_truthy(field(p, "material")) { path_join(home, "assets/material.json") } else { "" }
 
-    let files = PacketFiles { vertex, fragment, atlas, lake, lakes: stage && background.is_array(), material }
+    let files = PacketFiles { vertex, fragment, atlas, lake, lakes: stage && background.is_array(), repeats, material }
     let base = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", root) }
     for file in packet_listed(files) {
         let path = path_join(base, file)
@@ -118,9 +122,15 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         packet_backgrounds(images)?
     } else if files.lake.len() > 0 { packet_texture(root, files.lake[0], true)? }
         else if sprites { [] } else { packet_empty(1, 1) }
+    if files.repeats.len() > 0 {
+        let images: Vec<Vec<u8>> = []
+        for file in files.repeats { images.push(packet_texture(root, file, false)?) }
+        lake = packet_repeated(images, lake)?
+    }
     let atlas = packet_atlas(pages)?
 
     let count: u64 = if quads { pages.len() + (field(field(project, "pictures"), "places").as_u64() ?? 0) } else { 0 }
+    if files.repeats.len() > 0 && count > REPEAT_PAGES { fail packet_invalid("A game with repeats has at most $REPEAT_PAGES pages of the atlas, with pictures.places") }
     // Keep the original filtering and projection at the reference size. Other dimensions use the session's
     // logical stage, just like the sprite shader.
     let usual = field(project, "width").as_u64() == .Some(960) && field(project, "height").as_u64() == .Some(540)
@@ -148,7 +158,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
-        }, pieces, beside)?)
+        }, field(p, "packages"), files.repeats.len() > 0, pieces, beside)?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }
@@ -269,6 +279,38 @@ priv fn packet_atlas(pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
 priv fn packet_backgrounds(images: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
     if images.len() < 1 || images.len() > 64 { fail packet_invalid("Invalid background list") }
     packet_table("RBG1", images, "Invalid background list")?
+}
+
+/// Pictures that repeat come before the backgrounds: RPR1, how many there are and the bytes of each, then the PNGs. What
+/// follows is the background part of a game without them.
+priv fn packet_repeated(images: [Vec<u8>], back: [u8]) -> Vec<u8> fails { Invalid } {
+    for image in images {
+        let side = packet_side(image, 16)
+        if side < 64 || side > 1024 || side & (side - 1) != 0 || packet_side(image, 20) != side { fail packet_invalid("Pictures that repeat are squares of 64, 128, 256, 512 or 1024 pixels a side") }
+        if side != packet_side(images[0], 16) { fail packet_invalid("Pictures that repeat need the same size") }
+        if image[24] != 8 || image[25] != 6 { fail packet_invalid("Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha") }
+    }
+    let table = packet_table("RPR1", images, "Reduce the pictures that repeat to fit the 16 MiB artwork limit")?
+    for byte in back { table.push(byte) }
+    table
+}
+
+/// The pictures that repeat and where the backgrounds begin behind them.
+priv struct Repeats { images: Vec<Vec<u8>>, end: u64 }
+
+priv fn packet_repeats(bytes: [u8]) -> Repeats fails { Invalid } {
+    let images: Vec<Vec<u8>> = []
+    if bytes.len() < 8 || !packet_has(bytes, 0, "RPR1") { return Repeats { images, end: 0 } }
+    let count = packet_u32(bytes, 4)
+    let at = 8 + 4 * count
+    if count < 1 || count > REPEAT_MOST || at > bytes.len() { fail packet_invalid("Invalid list of pictures that repeat") }
+    for i in 0..count {
+        let size = packet_u32(bytes, 8 + 4 * i)
+        if size < 32 || at + size > bytes.len() { fail packet_invalid("Invalid list of pictures that repeat") }
+        images.push(bytes[at..at + size].to_vec())
+        at += size
+    }
+    Repeats { images, end: at }
 }
 
 priv fn packet_table(magic: str, images: [Vec<u8>], large: str) -> Vec<u8> fails { Invalid } {
