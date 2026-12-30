@@ -7,11 +7,12 @@ priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && 
 struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
 
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
-priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "") -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let name = if server == "" { "museum" } else { "mosaic" }
     let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
     if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
     let edits = std.json.object()
     for (file, from, to) in changes {
         let path = "tests/games/$name/$file"

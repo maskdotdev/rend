@@ -223,6 +223,41 @@ priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
+/// Painted pieces and pictures by name on one page, which share the time of a frame.
+priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let bell = "        c.put(BELL,"
+    let shown = """
+        if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
+        for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
+
+        """
+    let g = pieces_game(root, [("src/museum.blood", bell, "$shown$bell")], "", false, "{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+    let tab = c.visit(g.url, PIECES_WIDE, true)?
+    let _ = c.ask(tab, "advance(1)")?
+    pieces_rest(mut c, tab, "the start")?
+    album_rest(mut c, tab, "the start")?
+    g.agrees(root, mut c, tab, "the start")?
+    c.hold(tab, "ArrowRight")?
+    let late = 0u64
+    for _ in 0..100u64 {
+        if c.ask(tab, "advance(1); rendPieces().empty")?.as_u64() != .Some(0) { late += 1 }
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    c.release(tab, "ArrowRight")?
+    if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
+    // The lamp asks for every piece in view again, and for a cover.
+    c.hold(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    c.release(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    for what in ["the lamp", "the new card"] {
+        pieces_rest(mut c, tab, what)?
+        album_rest(mut c, tab, what)?
+        g.agrees(root, mut c, tab, what)?
+        if what == "the lamp" { c.lose(tab)? }
+    }
+}
+
 priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let done = try {
         let root = std.sys.Fs.resolve(".") ?? "."
@@ -231,6 +266,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "walk" => album_walk(root, mut c)?,
             "all" => album_all(root, mut c)?,
             "fail" => album_fail(root, mut c)?,
+            "both" => album_both(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
         let thrown = chrome_close(move c)
@@ -264,3 +300,9 @@ test "album: a page on a site fetches the pictures that it shows and asks again 
 
 @tag("browser") @timeout(ms: 90000)
 test "album: WebKit: a page on a site fetches the pictures that it shows and asks again for one that failed" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "site") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: painted pieces and pictures by name share a page" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "both") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: WebKit: painted pieces and pictures by name share a page" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "both") } }

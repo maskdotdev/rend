@@ -39,11 +39,12 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
     }
     let pieces = shade_says(parts, SHADE_PIECES_LINE)
     let beside = shade_says(parts, SHADE_BESIDE_LINE)
-    for (name, there) in [("uPieces", pieces), ("uBeside", beside)] {
+    let named = shade_says(parts, SHADE_LIBRARY_LINE)
+    for (name, there, one) in [("uPieces", pieces, "PAINTED, art.atlas, false, 1"), ("uBeside", beside, "PAINTED, art.beside, true, 1"), ("uLibrary", named, "NAMED, art.atlas, false, 4")] {
         if !there { continue }
         hosts.push(ShadeHost { name: name.clone(), way: "uniform", kind: "sampler2DArray", flat: false })
         fields = "$fields    $name: ShadePictures,\n"
-        filled = "$filled        $name: shade_piece(art, q.page == PAINTED, ${if name == "uBeside" { "art.beside, true" } else { "art.atlas, false" }}),\n"
+        filled = "$filled        $name: shade_own(art, q.page == $one),\n"
     }
     let values = false
     for part in parts { values = values || part.1.contains(SHADE_VALUES_LINE) }
@@ -57,13 +58,13 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
     if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     let inputs = SHADE_QUADS.replace("    // PAGES\n", fields).replace("        // FILLED\n", filled)
     if repeats { inputs = "$inputs$SHADE_REPEATS" }
-    if pieces || beside {
+    if pieces || beside || named {
         if repeats {
             inputs = stage_first(inputs, "struct ShadePictures { ", "struct ShadePictures { one: ShadePicture, ")
             inputs = stage_first(inputs, "    ShadePictures { texels, side,", "    ShadePictures { one: ShadePicture { texels, first: 0, width: 1, height: 1, levels: 0, letters: false }, texels, side,")
-            inputs = stage_first(inputs, "    let none = shade_f(0.0)\n    let layer = ", "    if s.side == 0 { return shade_between(s.one, x, y) }\n    let none = shade_f(0.0)\n    let layer = ")
+            inputs = stage_first(inputs, "    let none = shade_f(0.0)\n    let layer = ", "    if s.side == 0 { return shade_level(s.one, x, y, level) }\n    let none = shade_f(0.0)\n    let layer = ")
         } else { inputs = "$inputs$SHADE_ONE" }
-        inputs = "$inputs${SHADE_PIECES.replace("@REST@", if repeats { ", texels: [], side: 0, words: 1, last: 0" } else { "" })}"
+        inputs = "$inputs${SHADE_OWN.replace("@REST@", if repeats { ", texels: [], side: 0, words: 1, last: 0" } else { "" })}"
         // What a piece has beside its colors. quads.vert sets the same bit.
         inputs = stage_first(inputs, "vQuad: [(q.left | q.top << 16).to_u32(),", "vQuad: [(q.left | q.top << 16).to_u32() | if q.page == PAINTED && art.beside.len() != 0 { 0x1000000 } else { 0 },")
         inputs = stage_first(inputs, "uBack: shade_back(art),", "uBack: shade_back(pages[0]),")
@@ -85,6 +86,9 @@ priv fn shade_says(parts: [(str, str)], line: str) -> bool {
     false
 }
 
+/// And only for one with a library.
+priv const SHADE_LIBRARY_LINE: str = "uniform highp sampler2DArray uLibrary;"
+
 /// And only for one with numbers for a picture.
 priv const SHADE_VALUES_LINE: str = "flat in uvec4 vValues;"
 
@@ -97,19 +101,19 @@ priv const SHADE_VALUES: str = r#"        vValues: [view.values[0], view.values[
 "#
 
 priv const SHADE_ONE: str = r#"
-/// What a shader takes for a list of pictures is only ever the one piece of its quad.
+/// What a shader takes for a list of pictures is only ever the one that its quad shows.
 @derive(Copy)
 struct ShadePictures { one: ShadePicture }
 
-fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel { shade_between(s.one, x, y) }
+fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel { shade_level(s.one, x, y, level) }
 "#
 
-priv const SHADE_PIECES: str = r#"
-/// The colors of the painted piece of a quad or what lies beside them. Any other quad finds nothing there.
-fn shade_piece(art: Art, painted: bool, texels: [u32], letters: bool) -> ShadePictures {
-    let there = painted && texels.len() != 0
+priv const SHADE_OWN: str = r#"
+/// The painted piece or the picture of the library that a quad shows, or what lies beside its colors. Any other quad finds nothing there.
+fn shade_own(art: Art, own: bool, texels: [u32], letters: bool, levels: u32) -> ShadePictures {
+    let there = own && texels.len() != 0
     let one = ShadePicture { texels, first: 0, width: if there { art.width.to_u32() } else { 1 }, height: if there { art.height.to_u32() } else { 1 },
-        levels: if there { 1 } else { 0 }, letters }
+        levels: if there { levels } else { 0 }, letters }
     ShadePictures { one@REST@ }
 }
 "#
