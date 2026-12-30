@@ -12,16 +12,9 @@ pub const CELLS: u64 = 256
 pub const PAINTERS: u64 = 4
 const JOBS: u64 = 2 * PAINTERS // while one is uploaded, its painter already works on the next
 const ROWS: u64 = 128
-const HEAD: u64 = 40 // words before the first quad
 pub const PAGE: u32 = 14 // the page of a quad that shows a piece
 pub const SOFT: u32 = 1 << 24 // its cell has a second texture
 const BAND: u32 = 65536 // pixels that are painted and sent at once
-const NONE: u64 = 0xffffffffffffffff
-const UNIT: u32 = 65536 // bytes
-const BEGIN: u32 = 4 // units of a frame at first, from there a device finds its own number
-const CALM: u32 = 1500 // microseconds of a frame for uploads, and as long as something in view is empty
-const URGENT: u32 = 4000
-const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
 const LATER: u32 = 500 // an expected piece takes a cell only from one that is due so much later
 
 const EMPTY: u32 = 0
@@ -58,8 +51,7 @@ struct Job {
 @repr(C)
 pub struct State {
     cells: u32, painters: u32, frame: u32, now: u32, tickets: u32,
-    units: u32, clean: u32, cadence: u32, left: u32, spent: u32, most: u32,
-    earlier: u32, patience: u32, // spent in the frame before, and quiet frames until there is more
+    pace: Pace,
     tiled: u32, stale: u32, // whether a piece waits for tiles, and whether anything about the pieces changed
     fixed: u32, // the bits of a version that belong to the place
     packed: u32, // PACKED_COLOR and PACKED_BESIDE
@@ -92,14 +84,7 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0, packe
     s.frame = 1
     s.now = 0
     s.tickets = 0
-    s.units = 0
-    s.clean = 0
-    s.cadence = 0
-    s.left = 0
-    s.spent = 0
-    s.most = 0
-    s.earlier = 0
-    s.patience = 4
+    s.pace = Pace {}
     s.tiled = 0
     s.stale = 1
     s.packed = packed
@@ -390,9 +375,6 @@ fn State.slot(s: State) -> u64 {
     JOBS
 }
 
-@overflow(wrap)
-fn early(now: u32, then: u32) -> bool { (now - then) & 0x80000000 != 0 }
-
 /// Starts what `next` just found, halved `shrink` times. Returns its ticket.
 @overflow(wrap)
 pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
@@ -462,37 +444,11 @@ pub fn State.refuse(mut s: State, entry: u64, now: u32) {
 
 // ---- Uploads ----
 
-/// Begins the uploads of one frame. `busy` is how long those of the last one took and `gap` the time between two frames,
-/// both in microseconds. A device that is late gets less, down to one unit, and more again after some quiet frames, of which it
-/// takes twice as many after each time that it was too much. No frame gets more than `most` units.
+/// Begins the uploads of one frame, see `Pace.begin`.
 pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
-    if s.units == 0 { s.units = std.num.min(BEGIN, most) }
-    let late = false
-    // A gap outside of these is a paused page or no display at all.
-    if gap >= 4000 && gap <= 100000 {
-        if s.cadence == 0 { s.cadence = gap }
-        late = gap > s.cadence + s.cadence / 2 + 1500
-        // A display is as fast as its quick frames, so late ones hardly count.
-        if gap > s.cadence { s.cadence += (gap - s.cadence) / 60 } else { s.cadence -= (s.cadence - gap) / 10 }
-    }
-    // A card works behind, so an upload can delay the frame after the next one.
-    if s.spent > 0 && busy > s.most || late && (s.spent > 0 || s.earlier > 0) {
-        s.units = std.num.max(1u32, s.units / 2)
-        s.patience = std.num.min(s.patience * 2, 64)
-        s.clean = 0
-        s.spent = 0 // the next late frame is not to blame on this again
-    } else if s.spent > 0 {
-        if busy <= CALM / 2 {
-            s.clean += 1
-            if s.clean >= s.patience { s.units = std.num.min(most, s.units + std.num.max(1u32, s.units / 4)); s.clean = 0 }
-        }
-    }
-    s.earlier = s.spent
-    s.spent = 0
-    s.left = s.units * UNIT
-    s.most = CALM
-    // A hole in the picture is worse than a late one.
-    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = std.num.min(s.units * 4, most) * UNIT; s.most = URGENT; break } }
+    let hole = false
+    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { hole = true; break } }
+    s.pace.begin(busy, gap, most, hole)
 }
 
 /// Rows to copy from a job to its cell. `beside` says that they belong to the second texture. `last` completes the piece,
@@ -514,10 +470,7 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
         if now < least { least = now; best = i }
     }
     if best == JOBS { return .None }
-    // What a hole gets besides is not for the others.
-    let hole = least >> 32 == IN_VIEW_EMPTY
-    if s.spent != 0 && busy >= (if hole { s.most } else { CALM }) { return .None }
-    let left = if hole { s.left } else { std.num.min(s.left, s.units * UNIT - std.num.min(s.units * UNIT, s.spent)) }
+    let left = s.pace.room(busy, least >> 32 == IN_VIEW_EMPTY)
     let j = s.jobs[best]
     let e = s.entries[j.entry.to_u64()]
     let width = e.width(j.shrink)
@@ -527,13 +480,12 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
     // Bytes, which come out right for the eight rows that go together. Only the last rows of a draft can be fewer.
     let wide = width + 3 & ~3
     let row = if beside { if s.packed & PACKED_BESIDE != 0 { wide / 2 } else { width } } else if s.packed & PACKED_COLOR != 0 { wide } else { 4 * width }
-    let fit = std.num.max(left / row & ~7, if s.spent == 0 { 8u32 } else { 0 })
+    let fit = std.num.max(left / row & ~7, if s.pace.fresh() { 8u32 } else { 0 })
     if fit == 0 { return .None }
     // Rows of two bands lie in two buffers.
     let high = band(width)
     let rows = std.num.min(std.num.min(fit, high - y % high), (if beside { height } else { j.painted }) - y)
-    s.spent += rows * row
-    s.left -= std.num.min(s.left, rows * row)
+    s.pace.spend(rows * row)
     if beside { s.jobs[best].beside += rows } else { s.jobs[best].sent += rows }
     let last = y + rows == height && (beside || j.soft == 0)
     if last { s.show(best) }

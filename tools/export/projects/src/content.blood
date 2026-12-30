@@ -7,13 +7,15 @@ priv fn content_digest(root: str, project: std.json.Value) -> str needs { std.sy
     let module = player_bytes("${player_checked(root, project, "web", "")?}/game.wasm")?
     let packed = art_build(root, project)?
     let art: Option<Vec<u8>> = if packed == "" { .None } else { .Some(packet_prefix(player_bytes(packed)?)?) }
-    content_hash(root, project, module, art)?
+    let painter: Vec<u8> = if player_pieces(project) { player_bytes(kernel_built(root, kernel_pieces(root, project)?)?)? } else { [] }
+    content_hash(root, project, module, art, painter)?
 }
 
-priv fn content_hash(root: str, project: std.json.Value, module: [u8], art: Option<Vec<u8>>) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn content_hash(root: str, project: std.json.Value, module: [u8], art: Option<Vec<u8>>, painter: [u8] = []) -> str needs { std.sys.Fs } fails { Invalid } {
     let hash = std.crypto.Sha256.new()
     content_add(mut hash, "game.wasm", module)
     if art is .Some(bytes) { content_add(mut hash, "art", bytes) }
+    if !painter.is_empty() { content_add(mut hash, "painter.wasm", painter) }
     let sounds = field(project, "sounds")
     let files: Vec<str> = [explain_text(sounds, "table")]
     let recordings = field(sounds, "recordings")
@@ -25,7 +27,10 @@ priv fn content_hash(root: str, project: std.json.Value, module: [u8], art: Opti
         for name in core_keys(track) { if name != "file" { how.push(name, core_number(field(track, name))) } }
         content_add(mut hash, (move how).finish().encode(), player_bytes(path_resolve(root, explain_text(track, "file")))?)
     }
-    for file in stage_strings(field(field(project, "pictures"), "files")) { content_add(mut hash, file, player_bytes(path_resolve(root, file))?) }
+    for key in ["pictures", "pieces"] {
+        for file in stage_strings(field(field(project, key), "files")) { content_add(mut hash, file, player_bytes(path_resolve(root, file))?) }
+    }
+    for one in library_pictures(root, project)? { content_add(mut hash, one.file, player_bytes("$root/${one.file}")?) }
     let digest = hash.finish()
     std.text.to_hex([digest[i] for i in 0..32u64])
 }

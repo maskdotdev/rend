@@ -5,6 +5,7 @@
 uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
 // @PIECES@ uniform highp sampler2DArray uPieces; // painted while the game runs, one level
+// @LIBRARY@ uniform highp sampler2DArray uLibrary; // pictures that a game shows by name, with smaller copies
 // @BESIDE@ #define REND_BESIDE 1
 // @BESIDE@ uniform highp sampler2DArray uBeside;
 // @PAGES@ flat in uint vPage;
@@ -46,11 +47,21 @@ vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 // @BESIDE@     if (vPage != 14u || (vQuad.x >> 24u & 1u) == 0u) return 1.0;
 // @BESIDE@     return textureLod(uBeside, painted(place), 0.0).r;
 // @BESIDE@ }
+// @LIBRARY@ // A picture of the library. The host has put into `from` where it lies in squares of 8 texels, the layer and how often the sides
+// @LIBRARY@ // of what is there are halved. `place` and `level` are those of the whole picture.
+// @LIBRARY@ vec4 named(vec2 place, float level) {
+// @LIBRARY@     float halved = float(vQuad.x >> 21u & 3u);
+// @LIBRARY@     level = max(level, halved);
+// @LIBRARY@     vec2 part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
+// @LIBRARY@     place = clamp(place, rim, part - rim) * exp2(-halved) + vec2(vQuad.x & 255u, vQuad.x >> 8u & 255u) * 8.0;
+// @LIBRARY@     return textureLod(uLibrary, vec3(place / vSheet, float(vQuad.x >> 16u & 31u)), level - halved);
+// @LIBRARY@ }
 
 // Never reads what lies outside the source, also not through a smaller copy, whose texels are larger. A level hardly
 // above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
     // @PIECES@ if (vPage == 14u) return textureLod(uPieces, painted(place), 0.0);
+    // @LIBRARY@ if (vPage == 15u) return named(place, level);
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
     place = clamp(place, from + rim, from + part - rim);
     // @PICK@ return textureLod(uPage@N@, place / vSheet, level);
@@ -61,6 +72,7 @@ vec4 atlas(vec2 place, float level) {
 // these lines out, as a card keeps room for all eight reads in every sprite and letter.
 // @OUTLINES@ float near(vec2 place) {
 // @OUTLINES@     vec2 from = halves(vQuad.x);
+// @LIBRARY@ // @OUTLINES@     if (vPage == 15u) from = vec2(0.0);
 // @OUTLINES@     if (any(lessThan(place, from)) || any(greaterThan(place, from + halves(vQuad.y)))) return 0.0;
 // @OUTLINES@     return atlas(place, 0.0).a;
 // @OUTLINES@ }

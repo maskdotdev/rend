@@ -115,10 +115,57 @@ priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most
     if has(p, name) { core_whole(field(p, name), "pieces.$name", least, most, config)? } else { usual }
 }
 
-/// Adds the package that decides what is painted and shown when. The game's own package depends on it.
-priv fn player_pieces_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    for file in ["package", "src/policy", "src/session", "src/tiles"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
+/// Adds the package that decides what is painted, loaded and shown when. The game's own package depends on it. The parts for
+/// pieces read the orders of a game, which one without pieces does not have.
+priv fn player_pieces_files(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+    let names: Vec<str> = ["package", "src/pace"]
+    if player_pieces(project) { for name in ["src/policy", "src/session", "src/tiles"] { names.push(name.clone()) } }
+    if library_of(project) { names.push("src/library") }
+    for file in names { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
 }
+
+/// What a host calls for both.
+priv fn player_desks(project: std.json.Value) -> str {
+    "${if player_pieces(project) { pieces_desk(project) } else { "" }}${if library_of(project) { LIBRARY_DESK.clone() } else { "" }}"
+}
+
+priv const LIBRARY_DESK: str = r#"
+@export("rend_library_size")
+pub fn rend_library_size() -> u32 { std.mem.size_of<pieces.Library>().to_u32() }
+
+@export("rend_library_open")
+pub fn rend_library_open(mut l: [pieces.Library], table: [u32], memory_kib: u32) -> u32 { l[0].open(table, memory_kib) }
+
+@export("rend_library_side")
+pub fn rend_library_side(l: [pieces.Library], down: u32) -> u32 { l[0].side(down != 0) }
+
+@export("rend_library_settle")
+pub fn rend_library_settle(mut l: [pieces.Library], mut list: [u32], width: u32, height: u32, now: u32) -> u32 { if l[0].settle(mut list, width, height, now) { 1 } else { 0 } }
+
+@export("rend_library_budget")
+pub fn rend_library_budget(mut l: [pieces.Library], busy: u32, gap: u32, most: u32) { l[0].budget(busy, gap, most) }
+
+@export("rend_library_next")
+pub fn rend_library_next(mut l: [pieces.Library], now: u32, busy: u32) -> u32 { l[0].next(now, busy) }
+
+@export("rend_library_arrived")
+pub fn rend_library_arrived(mut l: [pieces.Library], ticket: u32, rows: u32) -> u32 { if l[0].arrived(ticket, rows) { 1 } else { 0 } }
+
+@export("rend_library_failed")
+pub fn rend_library_failed(mut l: [pieces.Library], ticket: u32, now: u32) { l[0].failed(ticket, now) }
+
+@export("rend_library_lost")
+pub fn rend_library_lost(mut l: [pieces.Library], layers: u32) { l[0].lost(layers) }
+
+@export("rend_library_missing")
+pub fn rend_library_missing(l: [pieces.Library]) -> u32 { l[0].missing() }
+
+@export("rend_library_unsharp")
+pub fn rend_library_unsharp(l: [pieces.Library]) -> u32 { l[0].unsharp() }
+
+@export("rend_library_used")
+pub fn rend_library_used(l: [pieces.Library]) -> u32 { l[0].used() }
+"#
 
 priv fn player_pieces(project: std.json.Value) -> bool { !core_empty(field(project, "pieces")) }
 
@@ -158,13 +205,18 @@ pub fn rend_desk_unfinished(d: [pieces.Desk]) -> u32 { d[0].state.unfinished() }
 pub fn rend_desk_used(d: [pieces.Desk]) -> u32 { d[0].state.used() }
 "#
 
+/// The painter is a program of its own, which can use packages that the game does not.
+priv fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.sys.Fs } fails { Invalid } {
+    let home = explain_text(field(project, "pieces"), "painter")
+    let parts = path_read(path_resolve(root, "$home/package.blood"))?.split("name: \"")
+    Found { name: if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }, home: home.clone() }
+}
+
 /// The module that a player's workers paint with.
 priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.sys.Fs } fails { Invalid } {
-    let home = explain_text(field(project, "pieces"), "painter")
-    let manifest = path_read(path_resolve(root, "$home/package.blood"))?
-    let parts = manifest.split("name: \"")
-    let name = if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }
-    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "game", .Some(explain_text(project, "home")))?
+    let painter = pieces_painter(root, project)?
+    let (name, home) = (painter.name.clone(), painter.home.clone())
+    let plan = source_plan(root, painter, "game", .Some(explain_text(project, "home")))?
     // The painter reads the same engine as its game, so both agree on every struct between them.
     let files = Map.new<str, str>()
     let members = stage_game(root, project, plan, false, mut files)?

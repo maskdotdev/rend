@@ -1470,3 +1470,217 @@ export function createPieces(config, ask, redraw, card) {
       ...(TILES ? { coming: ask("rend_desk_loading", desk, 1), held: ask("rend_desk_held", desk, 1) } : undefined) }),
   }
 }
+
+/** Opens a picture in the worker that `decodePictures` starts and fills its sides up to whole squares of 8 texels with what is at its rim. */
+function padded(options, colors, base64) {
+  const decode = colors(options, undefined, base64)
+  return async ({ bytes, bitmap, ...rest }) => {
+    if (!bitmap) {
+      if (typeof bytes === "string") bytes = base64(bytes).buffer
+      const blob = new Blob([bytes], { type: new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png" })
+      // Some WebKit workers cannot open a blob from a local page. The page tries it then, also with a damaged file.
+      try { bitmap = await createImageBitmap(blob, options) } catch { self.postMessage({ ...rest, blob }); return }
+    }
+    const { width, height } = bitmap, w = width + 7 & ~7, h = height + 7 & ~7
+    if (w !== width || h !== height) {
+      const canvas = new OffscreenCanvas(w, h), to = canvas.getContext("2d")
+      to.imageSmoothingEnabled = false
+      to.drawImage(bitmap, 0, 0)
+      if (w > width) to.drawImage(bitmap, width - 1, 0, 1, height, width, 0, w - width, height)
+      if (h > height) to.drawImage(canvas, 0, height - 1, w, 1, 0, height, w, h - height)
+      bitmap.close()
+      bitmap = canvas.transferToImageBitmap()
+    }
+    return decode({ ...rest, bitmap })
+  }
+}
+
+/** The pictures that a game shows by name. Blood decides which ones lie on the card, how sharp and where, see platform/pieces/src/library.blood. */
+export function createLibrary({ library: config, pictures: numbered }, ask, redraw) {
+  const { table: encoded, paths, memoryMiB } = config, NO_UPLOADS = 0xffffffff, DROP = 1, UPLOAD = 2, UNIT = 12, COPIES = 4
+  const options = { strips: config.strips ?? numbered.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const table = Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
+  const now = () => performance.now() >>> 0, jobs = new Map(), warned = new Set()
+  let buffer, at, act, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
+
+  function begin() {
+    const script = "(" + decodePictures + ")(" + JSON.stringify(options) + "," + padded + "," + colors + ")"
+    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    worker = new Worker(url)
+    decoding = 0
+    worker.onmessage = heard
+    worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
+    worker.onerror = event => {
+      event.preventDefault()
+      worker.terminate()
+      begin()
+      for (const ticket of [...jobs.keys()]) failed(ticket, event.message || "The decoder stopped")
+    }
+  }
+
+  function failed(ticket, error) {
+    const job = jobs.get(ticket)
+    if (!job) return
+    if (!warned.has(job.number)) console.warn("Cannot load picture " + (paths?.[job.number] ?? job.number) + " of the library. Retrying.", error)
+    warned.add(job.number)
+    drop(ticket)
+    ask("rend_library_failed", at, 1, ticket, now())
+  }
+
+  function drop(ticket) {
+    const job = jobs.get(ticket)
+    job?.controller?.abort()
+    job?.port?.postMessage(false)
+    jobs.delete(ticket)
+  }
+
+  // All pictures share the memory of one decoder, so they go one by one.
+  function decode() {
+    if (decoding) return
+    for (const [ticket, job] of jobs) if (job.bytes !== undefined) {
+      const { bytes, base } = job
+      decoding = ticket
+      job.bytes = undefined
+      return worker.postMessage({ place: 0, ticket, bytes, base }, paths ? [bytes] : [])
+    }
+  }
+
+  function heard({ data }) {
+    const { ticket, blob, error, port, rows, more } = data, job = jobs.get(ticket)
+    if (blob && job) {
+      return createImageBitmap(blob, options).then(bitmap => worker.postMessage({ place: 0, ticket, bitmap, base: job.base }, [bitmap]), error => {
+        decoding = 0
+        failed(ticket, error)
+        decode()
+      })
+    }
+    if (port) { if (job) job.port = port; else port.postMessage(false) }
+    if (!more) decoding = 0
+    if (error) failed(ticket, error)
+    else if (job && rows) {
+      const size = sizes[3 * job.number + 1]
+      job.strips.push(data)
+      if (data.width !== (size & 65535) + 7 >> 3 << 3 || data.height !== (size >>> 16) + 7 >> 3 << 3) failed(ticket, "It has another size")
+      else ask("rend_library_arrived", at, 1, ticket, rows)
+    }
+    decode()
+  }
+
+  async function load(ticket) {
+    const job = jobs.get(ticket), { number } = job
+    if (!paths) job.bytes = document.getElementById("art" + number).textContent
+    else {
+      const controller = job.controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 30000)
+      try {
+        const response = await fetch(paths[number], { signal: controller.signal, cache: warned.has(number) ? "reload" : "default" })
+        if (!response.ok) throw Error(response.url + " returned " + response.status)
+        const bytes = await response.arrayBuffer()
+        // WebKit shows half a picture without a word. The name of a file begins with 12 bytes of its hash, which only a safe page can compute.
+        const hash = await crypto.subtle?.digest("SHA-256", bytes)
+        if (hash && !paths[number].includes(Array.from(new Uint8Array(hash, 0, 12), byte => byte.toString(16).padStart(2, "0")).join(""))) throw Error("The file is damaged")
+        job.bytes = bytes
+      } catch (error) { failed(ticket, error) } finally { clearTimeout(timeout) }
+    }
+    decode()
+  }
+
+  function copy(ticket, y, rows, place, width) {
+    const { strips, port } = jobs.get(ticket), strip = strips[0], halved = place >> 21 & 3
+    gl.activeTexture(gl.TEXTURE0 + UNIT)
+    for (let k = halved; k < COPIES; k++) {
+      const level = k - halved, w = width >> k, h = rows >> k
+      const pixels = strip.levels[k].subarray((y - strip.y >> k) * w * 4).subarray(0, w * h * 4)
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, (place & 255) * 8 >> level, ((place >> 8 & 255) * 8 >> level) + (y >> k), place >> 16 & 31, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      sent += pixels.length
+    }
+    if (y + rows < strip.y + strip.rows) return
+    strips.shift()
+    const used = strip.levels[3].buffer
+    port?.postMessage(used, [used])
+  }
+
+  // Without `begun` nothing goes to the card.
+  function work(begun) {
+    for (;;) {
+      const what = ask("rend_library_next", at, 1, now(), begun === undefined ? NO_UPLOADS : (performance.now() - begun) * 1000 >>> 0)
+      if (!what) return
+      const [ticket, a, b, place, width, done] = act
+      if (what === DROP) drop(ticket)
+      else if (what === UPLOAD) {
+        copy(ticket, a, b, place, width)
+        spent = performance.now() - begun
+        if (!done) continue
+        warned.delete(jobs.get(ticket).number)
+        jobs.delete(ticket)
+        redraw()
+      } else {
+        jobs.set(ticket, { number: a, base: Math.min(b, 2), strips: [] })
+        load(ticket)
+      }
+    }
+  }
+
+  function lost() {
+    made = undefined
+    for (const ticket of [...jobs.keys()]) drop(ticket)
+    ask("rend_library_lost", at, 1, layers)
+  }
+
+  return {
+    /** How many bytes of the game's memory it needs. */
+    size: game => game.rend_library_size() + table.length,
+    bind(memory, place) { buffer = memory; at = place; act = new Uint32Array(memory, at, 8) },
+    /** Begins anew, also when another build of the game takes over. */
+    open() {
+      for (const ticket of [...jobs.keys()]) drop(ticket)
+      worker?.terminate()
+      begin()
+      const size = ask("rend_library_size")
+      new Uint8Array(buffer, at, size).fill(0)
+      new Uint8Array(buffer, at + size).set(table)
+      const most = ask("rend_library_open", at, 1, at + size, table.length / 4, memoryMiB * 1024)
+      if (!most) throw Error("Give library.memoryMiB room for at least two layers")
+      layers ??= most
+      if (layers < most) ask("rend_library_lost", at, 1, layers)
+      wide = ask("rend_library_side", at, 1, 0)
+      high = ask("rend_library_side", at, 1, 1)
+    },
+    /** Puts the places on the card into a finished list, for a screen of that size. */
+    settle(list, words, width, height) {
+      if (!ask("rend_library_settle", at, 1, list, words, width, height, now())) throw Error("The game drew no valid picture")
+      work()
+    },
+    /** Sends what fits into this frame. */
+    upload(time) {
+      if (!made) return
+      const begun = performance.now()
+      ask("rend_library_budget", at, 1, spent * 1000 >>> 0, last ? (time - last) * 1000 >>> 0 : 0, 16)
+      last = time
+      spent = 0
+      work(begun)
+    },
+    sample(each) { gl.uniform1i(each.uLibrary ?? null, UNIT) },
+    attach(context) {
+      gl = context
+      while (!made) {
+        while (gl.getError()) if (gl.isContextLost()) return
+        const kind = gl.TEXTURE_2D_ARRAY
+        made = gl.createTexture()
+        gl.activeTexture(gl.TEXTURE0 + UNIT)
+        gl.bindTexture(kind, made)
+        for (const way of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(kind, way, gl.CLAMP_TO_EDGE)
+        gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+        gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+        gl.texStorage3D(kind, COPIES, gl.RGBA8, wide, high, layers)
+        if (gl.getError() !== gl.OUT_OF_MEMORY) return
+        gl.deleteTexture(made)
+        if (layers === 2) throw Error("The graphics card has no memory for the pictures of the library")
+        layers = Math.max(2, layers >> 1)
+        lost()
+      }
+    },
+    lost,
+    stats: () => ({ missing: ask("rend_library_missing", at, 1), unsharp: ask("rend_library_unsharp", at, 1), used: ask("rend_library_used", at, 1),
+      layers, wide, high, sent, coming: jobs.size, decoding: !!decoding }),
+  }
+}

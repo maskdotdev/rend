@@ -24,6 +24,14 @@ priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.E
     p.paint([list.to_vec()], .None)?[0].clone()
 }
 
+/// The pieces of a list and the words that they take.
+priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { Invalid } {
+    let keys: Vec<[u32; 4]> = []
+    let words = 0u64
+    for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
+    (keys, words)
+}
+
 /// The same list with this word of every order changed.
 priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { Invalid } {
     let out = list.to_vec()
@@ -55,6 +63,41 @@ test "pieces: a picture of a recording has every piece whole, however few the pa
             for (at, from) in [(0u64, 0u64), (1, 1), (2, 0), (3, 3), (4, 0), (5, 1), (6, 2)] { assert seen[at] == alone[from] }
             assert kept == (if room == 1 { 1 } else { 3 }) * module_word(lit, 0, 39)
         }
+    }
+}
+
+@timeout(ms: 180000)
+test "pieces: the pieces that no list named for longest go first, and a painter that keeps too much begins again" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "museum")?
+        // This painter keeps nothing that needs more memory than it began with.
+        p.project = pond_with(p.project, "pieces", pond_with(field(p.project, "pieces"), "stateMiB", std.json.Value.from_u64(0)))
+        let dark = easel_list(p, [(1, 40)])?
+        let far = easel_list(p, [(1, 300)])?
+        let lit = easel_list(p, [(1, 40), (4, 1)])?
+        // Two of the three lists fit.
+        let room = easel_rows(dark, p.project)?.1 + easel_rows(far, p.project)?.1
+        let e = easel_new(root, p.project, .None)
+        e.room = room
+        let kept: Vec<[u32; 4]> = []
+        let began = 0u64
+        let made = try {
+            let first = easel_develop(mut e, [dark.clone(), far.clone(), dark.clone(), lit.clone()])?
+            for one in e.pieces { kept.push(one.key) }
+            // As if all of its memory had come since it began.
+            e.artists[0].least = 0
+            let second = easel_develop(mut e, [far.clone(), dark.clone()])?
+            began = e.artists[0].least
+            assert second[0] == first[1] && second[1] == first[0]
+        }
+        easel_leave(move e, made is .Ok(_))
+        made?
+        for (keys, stays) in [(easel_rows(dark, p.project)?.0, true), (easel_rows(far, p.project)?.0, false), (easel_rows(lit, p.project)?.0, true)] {
+            for key in keys { assert kept.contains(key) == stays }
+        }
+        // The one that kept too much ended, and the pieces after it have a new one.
+        assert began != 0
     }
 }
 

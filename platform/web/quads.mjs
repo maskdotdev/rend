@@ -8,6 +8,10 @@ const PIECES = import.meta.rendPieces !== false
 // Painted pieces of the one game on this page. A game without them does not ship a word about it.
 let pieces
 export function showPieces(painted) { pieces = painted }
+// And the pictures that it shows by name.
+const LIBRARY = import.meta.rendLibrary !== false
+let library
+export function showLibrary(named) { library = named }
 const ADAPTIVE = import.meta.rendVariants !== false, BAKED = import.meta.rendBaked !== false
 const REPEATS = import.meta.rendRepeats !== false
 
@@ -358,7 +362,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     return made
   }
 
-  // Layers of one texture take one of the 16 places that a shader has at least. 14 and 15 belong to painted pieces.
+  // Layers of one texture take one of the 16 places that a shader has at least. 12 belongs to a library, 14 and 15 to painted pieces.
   function repeated(images) {
     const made = gl.createTexture(), kind = gl.TEXTURE_2D_ARRAY, side = images[0].width
     gl.activeTexture(gl.TEXTURE13)
@@ -418,8 +422,10 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
       gl.uniform1i(each.uBack ?? null, 1)
       if (REPEATS) gl.uniform1i(each.uRepeats ?? null, 13)
       PIECES && pieces?.sample(each)
+      LIBRARY && library?.sample(each)
     }
     PIECES && pieces?.attach(gl)
+    LIBRARY && library?.attach(gl)
     for (const each of next) use(each)
     // Only an initial link submitted before image decoding can install
     // variants. Other pages and a restored context load the full program.
@@ -559,6 +565,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
   function forget() {
     if (PICTURES) pictures?.lost()
     if (PIECES) pieces?.lost()
+    if (LIBRARY) library?.lost()
     opening = replaceProgram = program = custom = cover = lists = textures = light = backgrounds = undefined
     programs = []
   }

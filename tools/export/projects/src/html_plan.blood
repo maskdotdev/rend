@@ -15,7 +15,7 @@ priv struct HtmlImport { names: str, file: str }
 priv struct HtmlPlan {
     project: std.json.Value, ask: HtmlAsk,
     typed: bool, pads: bool, panel: bool, shown: bool, quads: bool, clips: bool, lists: bool, baked: bool, arrange: str,
-    pictures: bool, fonts: bool, progressive: bool, adaptive: bool, pieces: bool,
+    pictures: bool, fonts: bool, progressive: bool, adaptive: bool, pieces: bool, library: bool,
 }
 
 priv fn html_asked(project: std.json.Value, options: std.json.Value) -> HtmlAsk fails { Invalid } {
@@ -56,7 +56,7 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
         baked: draw_truthy(field(presentation, "blocks")) && !ask.preview, arrange,
         pictures: draw_truthy(pictures), fonts: draw_truthy(field(pictures, "fonts")),
         progressive, adaptive: progressive && draw_truthy(field(pictures, "residencyMiB")),
-        pieces: player_pieces(project), project: project.clone(), ask: move ask,
+        pieces: player_pieces(project), library: library_of(project), project: project.clone(), ask: move ask,
     }
 }
 
@@ -85,7 +85,7 @@ priv fn html_imports(plan: HtmlPlan) -> Vec<HtmlImport> {
     let table = explain_text(field(project, "sounds"), "table")
     let sounds = draw_truthy(field(project, "sounds"))
     let presenter = if plan.lists { "pagedPresenter" } else { "singlePagePresenter" }
-    let quads = "{ $presenter as quadPresenter, quadContext${if plan.arrange == "" { "" } else { ", ${plan.arrange}" }}${if plan.pieces { ", showPieces" } else { "" }} }"
+    let quads = "{ $presenter as quadPresenter, quadContext${if plan.arrange == "" { "" } else { ", ${plan.arrange}" }}${if plan.pieces { ", showPieces" } else { "" }}${if plan.library { ", showLibrary" } else { "" }} }"
     let shown = if plan.fonts { "createMasks as createPictures" } else if plan.adaptive { "createAdaptive as createPictures, primePictures" }
         else if plan.progressive { "createProgressive as createPictures" }
         else if draw_truthy(field(pictures, "bake")) { "createBaked as createPictures" } else { "createPictures" }
@@ -112,6 +112,7 @@ priv fn html_imports(plan: HtmlPlan) -> Vec<HtmlImport> {
         (draw_truthy(field(project, "typing")), "{ createForm }", "typing.mjs"),
         (plan.pictures, "{ $shown }", "pictures.mjs"),
         (plan.pieces, "{ createPieces }", "pictures.mjs"),
+        (plan.library, "{ createLibrary }", "pictures.mjs"),
         (plan.ask.online, "{ openFile }", "files.mjs"),
         (draw_truthy(field(project, "screen")), "{ followScreen }", "screen.mjs"),
         (draw_truthy(field(field(project, "save"), "words")), "{ openCheckpoints }", "checkpoints.mjs"),
@@ -147,6 +148,6 @@ priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
     if !plan.quads { return if draw_truthy(field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
     let repeats = plan.ask.preview || draw_truthy(field(field(plan.project, "presentation"), "repeats"))
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
-        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendTiles", !core_empty(field(field(plan.project, "pieces"), "tiles"))),
+        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendLibrary", plan.library), ("rendTiles", !core_empty(field(field(plan.project, "pieces"), "tiles"))),
         ("rendPacked", draw_truthy(field(field(plan.project, "pieces"), "blocks"))), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
 }

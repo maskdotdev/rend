@@ -3,9 +3,9 @@ namespace projects
 
 /// What a player is built with, so that changing one of these needs a new page or app. platform/web/pixel-preview.mjs
 /// decides the same for a page.
-priv const DEV_BUILT: [str; 31] = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings",
+priv const DEV_BUILT: [str; 33] = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings",
     "controls", "typed", "messages", "screen", "pictures", "audio", "save", "art", "sounds", "music", "vibration", "settings", "buttons", "reader",
-    "typing", "demo", "pad", "touch", "backdrop", "tape"]
+    "typing", "demo", "pad", "touch", "backdrop", "tape", "pieces", "library"]
 /// The project that the app was started with, in the folder that it shares with the preview.
 priv const DEV_LAUNCHED: str = "launched.json"
 
@@ -25,10 +25,13 @@ priv fn dev_refusal(before: std.json.Value, after: std.json.Value) -> str {
 
 priv fn dev_part(project: std.json.Value, key: str) -> str { if has(project, key) { field(project, key).encode() } else { "" } }
 
-/// Twelve letters that change with the contents of these files.
+/// Twelve letters that change with the names and the contents of these files.
 priv fn dev_contents(root: str, files: Vec<str>) -> str needs { std.sys.Fs } fails { Invalid } {
     let hash = std.crypto.Sha256.new()
-    for file in files { hash.update(player_bytes(path_resolve(root, file))?) }
+    for file in files {
+        hash.update(file)
+        hash.update(player_bytes(path_resolve(root, file))?)
+    }
     std.enc.hex_32(hash.finish())[..12].clone()
 }
 
@@ -37,7 +40,7 @@ priv fn dev_marked(root: str, project: std.json.Value, part: str, files: Vec<str
 }
 
 /// Adds what a page has to know about its other files. It can follow the rules, the shaders and the pictures, but its
-/// sounds and its adapter are part of the player.
+/// sounds, its adapter, its painter and its library are part of the player.
 priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let project = given.clone()
     let sounds = field(project, "sounds").clone()
@@ -54,6 +57,17 @@ priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { 
     let adapter = explain_text(field(project, "messages"), "adapter")
     if adapter != "" { project = dev_marked(root, project, "messages", [adapter])? }
     if draw_truthy(field(project, "pictures")) { project = assess_with(project, "picturePaths", html_picture_paths(root, project)?) }
+    if player_pieces(project) {
+        let files: Vec<str> = stage_strings(field(field(project, "pieces"), "files"))
+        let painter = std.crypto.Sha256.new()
+        let sources = kernel_pieces(root, project)?.files
+        let names: Vec<str> = [name.clone() for name in sources.keys()]
+        names.sort()
+        for name in names { painter.update("$name\n${sources.lookup(name) ?? ""}") }
+        project = dev_marked(root, project, "pieces", files)?
+        project = assess_with(project, "pieces", assess_with(field(project, "pieces"), "code", string_value(std.enc.hex_32(painter.finish())[..12].clone())))
+    }
+    if library_of(project) { project = dev_marked(root, project, "library", [one.file.clone() for one in library_pictures(root, project)?])? }
     project
 }
 
@@ -151,6 +165,9 @@ priv fn dev_watch(root: str, game: Found) -> Vec<Watched> needs { std.sys.Fs, st
     let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
     let homes: Vec<str> = [game.home.clone()]
     for package in player_items(source_plan(root, game, "game")?, "packages") { homes.push(explain_text(package, "home")) }
+    if player_pieces(project) {
+        for package in player_items(source_plan(root, pieces_painter(root, project)?, "game", .Some(explain_text(project, "home")))?, "packages") { homes.push(explain_text(package, "home")) }
+    }
     for folder in dev_picture_folders(project) { homes.push(folder.clone()) }
     let seen: Set<str> = Set.new()
     let files: Vec<Watched> = []

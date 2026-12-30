@@ -2,7 +2,8 @@
 // runs here on the processor, always for the finished piece and always at once. Nothing waits, and no server is asked for a tile.
 namespace projects
 
-/// Texels that our painter keeps, colors and what lies beside them. Older pieces go when a list needs others.
+/// Words that our painter keeps for texels, one for a color and one for what lies beside it. The pieces that no list named for longest
+/// go when a list needs others.
 priv const PIECE_TEXELS: u64 = 64 << 20
 priv const PIECE_FILES: u64 = 16
 
@@ -10,11 +11,13 @@ priv const PIECE_FILES: u64 = 16
 priv struct PieceArtist {
     module: WasmModule, machine: WasmMachine, box: u64, sizes: Vec<u32>, room: ModulePart,
     order: u64, table: u64, spans: u64, shelf: u64, lengths: u64, wanted: u64, asked: u64, out: ModulePart, beside: u64,
+    /// The bytes of its memory when it began.
+    least: u64,
 }
 
 /// A piece that our painter has, by the four words of its row in a list. Two builds can order it in different ways, so `order` has
-/// a sum over what it was painted from.
-priv struct PieceKept { key: [u32; 4], order: u32 }
+/// a sum over what it was painted from. `used` is the list that named it last.
+priv struct PieceKept { key: [u32; 4], order: u32, words: u64, used: u64 }
 
 /// What a picture without a server cannot show, or nothing.
 priv fn piece_bare(project: std.json.Value) -> str {
@@ -25,8 +28,9 @@ priv fn piece_bare(project: std.json.Value) -> str {
 /// Why the picture of a player is not compared with ours, or nothing. A page draws a piece once it is there and until then leaves
 /// it out or shows a draft, so its list is another one at the same input.
 priv fn piece_apart(project: std.json.Value) -> str {
-    if !player_pieces(project) { return "" }
-    "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's."
+    if player_pieces(project) { return "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's." }
+    if library_of(project) { return "A player shows the pictures of its library as they arrive, so its picture cannot be compared with the CPU's." }
+    ""
 }
 
 /// Adds behind a list what the game orders from its painter for each row: how many words that are, and those.
@@ -76,30 +80,47 @@ priv fn Easel.has(e: Easel, key: [u32; 4]) -> Option<u64> {
     .None
 }
 
-/// Whether pieces have to go before this list can have all of its own. Pictures with them have to be finished then.
-fn Easel.crowded(e: Easel, frame: [u8], used: u64) -> bool fails { Invalid } {
-    let sum = 0u64
+/// Begins with the next list. Returns whether pieces have to go before it can have all of its own. Pictures with them have to be
+/// finished then.
+fn Easel.crowded(mut e: Easel, frame: [u8], used: u64) -> bool fails { Invalid } {
     let more = 0u64
-    for one in e.pieces { sum += piece_texels(one.key) }
+    let other = false
+    e.lists += 1
     for row in piece_listed(frame, used)? {
-        if e.has(row.key) is .Some(i) { if e.pieces[i].order != piece_order_sum(frame[row.from..row.to]) { return true } }
-        else { more += piece_texels(row.key) }
+        let .Some(i) = e.has(row.key) else { more += piece_words(e.project, row.key); continue }
+        if e.pieces[i].order == piece_order_sum(frame[row.from..row.to]) { e.pieces[i].used = e.lists } else { other = true }
     }
-    more != 0 && sum != 0 && sum + more > e.room
+    let sum = more
+    let old = false
+    for one in e.pieces { sum += one.words; if one.used != e.lists { old = true } }
+    other || more != 0 && old && sum > e.room
 }
 
-/// Drops every piece that this list does not name or orders in another way.
+priv fn piece_words(project: std.json.Value, key: [u32; 4]) -> u64 { piece_texels(key) * (if typed_flag(field(project, "pieces"), "beside") { 2 } else { 1 }) }
+
+/// Drops the pieces that this list orders in another way, and then the oldest until its own fit.
 fn Easel.tidy(mut e: Easel, frame: [u8], used: u64) needs { std.sys.Process } fails { Invalid } {
-    let rows = piece_listed(frame, used)?
-    let i = 0u64
-    while i < e.pieces.len() {
-        let key = e.pieces[i].key
-        let stays = false
-        for row in rows { if row.key == key && piece_order_sum(frame[row.from..row.to]) == e.pieces[i].order { stays = true } }
-        if stays { i += 1; continue }
-        e.say(piece_message(key, 0, false))?
-        let _ = e.pieces.remove(i) ?? break
+    let sum = 0u64
+    for one in e.pieces { sum += one.words }
+    for row in piece_listed(frame, used)? {
+        let .Some(i) = e.has(row.key) else { sum += piece_words(e.project, row.key); continue }
+        if e.pieces[i].used != e.lists { e.forget(i)? }
     }
+    while sum > e.room {
+        let oldest = e.pieces.len()
+        for i in 0..e.pieces.len() {
+            if e.pieces[i].used != e.lists && (oldest == e.pieces.len() || e.pieces[i].used < e.pieces[oldest].used) { oldest = i }
+        }
+        if oldest == e.pieces.len() { return }
+        sum -= e.pieces[oldest].words
+        e.forget(oldest)?
+    }
+}
+
+fn Easel.forget(mut e: Easel, i: u64) needs { std.sys.Process } fails { Invalid } {
+    let key = e.pieces[i].key
+    e.say(piece_message(key, 0, false))?
+    let _ = e.pieces.remove(i) ?? return
 }
 
 priv fn piece_message(key: [u32; 4], words: u64, beside: bool) -> Vec<u8> {
@@ -118,7 +139,11 @@ fn Easel.supply(mut e: Easel, frame: [u8], used: u64)
         let pixels = piece_painted(e.root, e.project, mut e.artists[0], key, order)?
         e.say(piece_message(key, pixels.len() / 4, pixels.len() != 4 * piece_texels(key)))?
         e.say(pixels)?
-        e.pieces.push(PieceKept { key, order: piece_order_sum(order) })
+        let words = piece_words(e.project, key)
+        let used = e.lists
+        e.pieces.push(PieceKept { key, order: piece_order_sum(order), words, used })
+        // A painter may keep what it worked out, and like in a page it begins again when that became too much.
+        if e.artists[0].machine.memory.len() - e.artists[0].least > typed_whole(field(e.project, "pieces"), "stateMiB") << 20 { e.artists = [] }
     }
 }
 
@@ -142,9 +167,10 @@ priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     }
     let room = std.num.min(typed_whole(settings, "filesMiB") << 20, all)
     let texels = typed_whole(settings, "side") * typed_whole(settings, "side")
+    let beside = typed_flag(settings, "beside")
     let shelf = wasm_call(m, mut machine, "rend_shelf_size", [])?
     let spots: Vec<u64> = []
-    for size in [wasm_call(m, mut machine, "rend_order_size", [])?, 12 * PIECE_FILES, 8 * 64, shelf, 4 * sizes.len(), 4 * PIECE_FILES, 4 * PIECE_FILES, room, 4 * texels, texels] {
+    for size in [wasm_call(m, mut machine, "rend_order_size", [])?, 12 * PIECE_FILES, 8 * 64, shelf, 4 * sizes.len(), 4 * PIECE_FILES, 4 * PIECE_FILES, room, 4 * texels, if beside { texels } else { 4 }] {
         spots.push(picture_room(m, mut machine, (size + 3) / 4)?.at)
     }
     std.slice.fill(mut machine.memory[spots[3]..spots[3] + shelf], 0)
@@ -152,8 +178,9 @@ priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     std.slice.fill(mut machine.memory[spots[2]..spots[2] + 8 * 64], 0)
     for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut machine.memory, spots[4] + 4 * i, sizes[i]) }
     let box = wasm_call(m, mut machine, "rend_painter_new", [])?
-    PieceArtist { module: m, machine, box, sizes, room: ModulePart { at: spots[7], words: room }, order: spots[0], table: spots[1], spans: spots[2], shelf: spots[3],
-        lengths: spots[4], wanted: spots[5], asked: spots[6], out: ModulePart { at: spots[8], words: texels }, beside: if typed_flag(settings, "beside") { spots[9] } else { 0 } }
+    let least = machine.memory.len()
+    PieceArtist { module: m, machine, least, box, sizes, room: ModulePart { at: spots[7], words: room }, order: spots[0], table: spots[1], spans: spots[2], shelf: spots[3],
+        lengths: spots[4], wanted: spots[5], asked: spots[6], out: ModulePart { at: spots[8], words: texels }, beside: if beside { spots[9] } else { 0 } }
 }
 
 /// The finished piece in RGBA, and behind it a word with what lies beside each texel when the painter gave that.

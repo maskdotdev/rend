@@ -84,6 +84,43 @@ can opt into build-time compression for permanent atlas pages with
 `presentation.blocks`. Backdrops and single-channel font masks keep their
 existing formats.
 
+## Show pictures by name
+
+*Under construction. A page and the pictures of `./rend replay` and `./rend check` show a library. The Mac player and the portable player do not yet, and a build for one of them refuses `library`. `./rend dev` opens such a game in the browser, and asks for a refresh when a picture changed.*
+
+Creatures, items and portraits often come in hundreds, and a picture needs only a few of them. Put each into a file of its own, in one folder of the game, and name the folder in `export.json`.
+
+```json
+"library": { "folder": "art/library", "memoryMiB": 64 }
+```
+
+Every PNG or WebP in it and in the folders below it becomes a constant in `rend.art`, written by the build with its size. `creatures/wolf.png` is `CREATURES_WOLF`.
+
+```blood
+c.art(rend.art.CREATURES_WOLF, rend.Put { x: w.x, y: w.y })
+c.art(rend.art.CREATURES_WOLF_WALK[step], rend.Put { x: w.x, y: w.y, mirror: w.left })
+c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
+```
+
+- `art` places a picture like `put` does with a piece of the atlas, and `art_over` stretches it over an area like `sprite`. Both take turns, tints, flashes, outlines and mirrors.
+- Files that end in `_0`, `_1` and so on, or `_00`, `_01`, are frames. The build also writes them as an array under the name without the number, here `creatures/wolf_walk_0.png` and those after it. A gap between them stops the build.
+- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size. Other kinds of files in it do nothing.
+- A misspelled name stops the build at its line, and two files that would get the same constant stop it with both names.
+- Atlas pages stay for letters, for what a material reads and for the pictures that are always in view. A game with a library has room for 10 of them, with those of `pictures`.
+- It needs the quads renderer.
+
+A picture is a number to the game, 32 bits made from its name. A world can keep one, like `portrait: rend.Picture`, as long as the file keeps its name. **No game learns which pictures are there.** A recording, a replay and a rollback therefore never wait for one.
+
+`./rend replay`, `./rend check` and tests always see every picture whole and sharp.
+
+A page opens a picture when the game first shows it, and keeps it until another one needs the room.
+
+- **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit.
+- **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
+- **A file that fails** leaves only its own place empty, and the page asks for it again after a while.
+- An offline export carries all files. A served page fetches those that it shows, and each keeps its address until its content changes.
+
 ## Paint parts of the picture
 
 *Under construction. A page and the pictures of `./rend replay` show pieces. The Mac player and the portable player do not yet, and
@@ -910,7 +947,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 14 for a painted piece, and 15 is kept free. 0 for everything else |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 14 for a painted piece, 15 for a picture of the library. 0 for everything else |
 | | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
@@ -925,6 +962,8 @@ A box holds its left, top, right and bottom edges in 256ths of a stage pixel, un
 **Numbers of a picture.** A game with [`values`](#numbers-for-one-picture) always has at least two boxes, and the first two hold its eight numbers in order. No quad names them, so its windows start at number 3. A renderer hands them to the materials as they are.
 
 **Painted pieces.** The rows begin at the next whole quad behind the boxes, at word `40 + 8 * (word 32 + word 33 + (word 38 + 1) / 2)` with whole division. A row holds the painter, the place, the version, and the width with the height in its upper 16 bits. A sprite or material on page 14 has the number of its row, counted from 0, in word 3 and the size of that piece in word 4, so its source is always the whole piece. A list names what it wants and never where that lies on the card or whether it is there.
+
+**Pictures of the library.** A sprite on page 15 has the number of its picture in word 3 and the whole size of that picture in word 4. The number is the FNV-1a hash of the file's path in the folder, with `/` between its parts and without the ending, in 32 bits. A list does not say where a picture lies on the card, how sharp it is there or whether it is there at all.
 
 WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
 
@@ -954,6 +993,8 @@ Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, alo
 **Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. The engine and the CPU reference refuse a list that names a missing page.
 
 **Painted pieces.** A quad on page 14 reads the piece of its row, at level 0 whatever its size, held half a texel inside the whole piece. Everything else follows its kind. A quad draws nothing while no version of its piece is there. A player may show an earlier version or a smaller draft for a while, and may round the colors into blocks. The reference has every piece as it was painted.
+
+**Pictures of the library.** A quad on page 15 reads its own picture as if that were a page. Its sides first grow to multiples of 8 by repeating the last column and row, and its three smaller copies are made from that. The source is the picture without what was added. A player may draw it from a smaller copy than the rules below name while it loads or when memory is short, and nothing while it has no copy. The reference has every picture whole.
 
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 

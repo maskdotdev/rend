@@ -8,7 +8,7 @@ priv const HTML_OPEN: str = "platform/web/open.mjs"
 priv const HTML_OPENING: str = "platform/web/opening.mjs"
 priv const HTML_BUNDLER: str = "tools/bundle"
 /// The code here, besides that for artwork, that decides what a page contains.
-priv const HTML_CODE: [str; 4] = ["html_", "kept.", "stage.", "typed."]
+priv const HTML_CODE: [str; 5] = ["html_", "kept.", "library.", "stage.", "typed."]
 
 /// The path of the finished page. `options` are those of `web` in tools/pixels/build.mjs, with a recording as base64.
 priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) -> str
@@ -22,7 +22,7 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let pages = pages_open(root)?
     let project = plan.project.clone()
     let pictures = field(project, "pictures")
-    let strips = if !plan.pictures || plan.fonts { "" } else {
+    let strips = if (!plan.pictures || plan.fonts) && !plan.library { "" } else {
         kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive)?)?
     }
     let painter = if plan.pieces { kernel_built(root, kernel_pieces(root, given)?)? } else { "" }
@@ -33,6 +33,7 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     files.append_move(html_recordings(project))
     if plan.pictures { files.append_move(stage_strings(field(pictures, "files"))) }
     files.append_move(stage_strings(field(field(project, "pieces"), "files")))
+    for one in library_pictures(root, project)? { files.push(one.file.clone()) }
     for track in player_items(field(project, "music"), "tracks") {
         let file = explain_text(track, "file")
         music_file(root, file)?

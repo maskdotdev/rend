@@ -8,10 +8,10 @@ priv const CORE_WORDS: u64 = 4194304
 priv const CORE_NOTES: u64 = 32
 priv const CORE_TAPE_UNITS: u64 = 2048
 
-priv const CORE_SETTINGS: [str; 45] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
+priv const CORE_SETTINGS: [str; 46] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
     "history", "keys", "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations",
     "downloadLimit", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
-    "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", "pieces", "art", "icon", "demo",
+    "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
     "pad", "touch", "backdrop", "recordedReplies", "recorder"]
 priv const CORE_SWITCHES: [str; 7] = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 priv const CORE_ACTIONS: [str; 9] = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]

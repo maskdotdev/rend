@@ -754,3 +754,58 @@ test "a list and its painted pieces have to agree" {
     }
     assert piece_took(good, [own, wide])
 }
+
+/// A picture of 5 by 3 texels as a player keeps it: with its last column and row repeated, and its copies.
+priv fn named_texels() -> Vec<u32> {
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 { texels[i] = BLACK | (50 * std.num.min(i % 8, 4)).to_u32() | (120 * std.num.min(i / 8, 2)).to_u32() << 8 }
+    // One is not opaque.
+    texels[1] = 0x40302010
+    atlas_of(texels)
+}
+
+priv fn named_shape(id: u32, width: u32, height: u32) -> Shape {
+    Shape { kind: SPRITE, left: id & 0xffff, top: id >> 16, across: width, down: height, extra: NAMED.to_u32() << 10 }
+}
+
+priv fn named_drawn(shapes: [Shape], named: [Named]) -> Vec<u32> {
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, 0)
+    if !render(listed(shapes, 0, 0, 0), steps(), 8, [], 0, 16, 16, 0, mut light, mut out, [], named) {
+        for p in out { assert p == UNTOUCHED }
+        return []
+    }
+    out
+}
+
+test "a picture of the library looks as if it had a page of its own" {
+    let texels = named_texels()
+    let other = steps()
+    let all = [Named { id: 7, width: 8, height: 8, texels: other }, Named { id: 0x80010002, width: 5, height: 3, texels }]
+    for shape in [Shape { w: 40, h: 24 }, Shape { w: 100, h: 90 }, Shape { kind: FINE, w: 40, h: 24, x: 61 }, Shape { kind: FINE, w: 110, h: 70, turn: 5000 },
+        Shape { kind: FINE, w: 17, h: 11 }, Shape { kind: FINE | MIRROR, w: 12, h: 10, color: 0xff8040c0 }, Shape { kind: FINE | ADD, w: 90, h: 64, effect: 300, extra: 500 }] {
+        let kind = shape.kind | SPRITE
+        let plain = drawn_at(listed([Shape { kind, across: 5, down: 3, ..shape }], 0, 0, 0), texels, 16, 16)
+        let shown = named_drawn([Shape { kind, left: 2, top: 0x8001, across: 5, down: 3, extra: shape.extra | NAMED.to_u32() << 10, ..shape }], all)
+        assert shown == plain && touched(shown) > 0
+    }
+    // The whole picture and nothing of what was added to it.
+    let shown = named_drawn([Shape { w: 128, h: 128, ..named_shape(0x80010002, 5, 3) }], all)
+    assert at(shown, 15, 15) == BLACK | 200 | 240 << 8 && at(shown, 15, 0) == BLACK | 200 && at(shown, 0, 15) == BLACK | 240 << 8
+    assert at(shown, 8, 8) == BLACK | 100 | 120 << 8
+}
+
+test "a list and its library have to agree" {
+    let texels = named_texels()
+    let own = Named { id: 9, width: 5, height: 3, texels }
+    let good = named_shape(9, 5, 3)
+    assert !named_drawn([good], [own]).is_empty()
+    assert named_drawn([good], []).is_empty() && named_drawn([good], [Named { id: 8, ..own }]).is_empty()
+    assert named_drawn([good], [Named { width: 9, ..own }]).is_empty() && named_drawn([good], [Named { texels: texels[..84], ..own }]).is_empty()
+    // Two with one number, and two in the wrong order.
+    assert named_drawn([good], [own, own]).is_empty() && named_drawn([good], [own, Named { id: 3, ..own }]).is_empty()
+    // Another size, a letter, a glow and a material.
+    for bad in [named_shape(9, 4, 3), named_shape(9, 5, 4), Shape { kind: GLYPH, ..good }, Shape { kind: GLOW, ..good }, Shape { kind: MATERIAL, ..good }] {
+        assert named_drawn([bad], [own]).is_empty()
+    }
+}

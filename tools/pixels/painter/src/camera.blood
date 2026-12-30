@@ -7,8 +7,11 @@ struct Page { width: u64 = 0, texels: Vec<u32> = [] }
 /// A painted piece under the four numbers that a list calls it by. What lies beside the colors comes behind them.
 struct Painted { key: [u32; 4], words: Vec<u32> }
 
+/// A picture of the library with its smaller copies, by its number.
+struct Known { id: u32, width: u64, height: u64, texels: Vec<u32> }
+
 struct Camera {
-    pages: Vec<Page>, backs: Vec<Page>, pieces: Vec<Painted> = [],
+    pages: Vec<Page>, backs: Vec<Page>, pieces: Vec<Painted> = [], library: Vec<Known> = [],
     /// What the renderer reads: one page, or several behind a table with the width and the words of each.
     atlas: Vec<u32>, changed: bool,
     /// Pictures that repeat, all with sides of `side`, each with every smaller copy behind it.
@@ -91,6 +94,31 @@ fn Camera.piece(mut c: Camera, key: [u32; 4], beside: bool, move words: Vec<u32>
     c.pieces.push(Painted { key, words })
 }
 
+/// Keeps a picture of the library or drops it. They stay in the order of their numbers.
+fn Camera.known(mut c: Camera, id: u32, width: u64, height: u64, move pixels: Vec<u32>) fails { Refused } {
+    let at = 0u64
+    while at < c.library.len() && c.library[at].id < id { at += 1 }
+    if at < c.library.len() && c.library[at].id == id { let _ = c.library.remove(at) ?? return }
+    if pixels.is_empty() { return }
+    if width == 0 || height == 0 || width > 2048 || height > 2048 || pixels.len() != width * height { fail Refused { message: "A picture of the library has another size than its colors" } }
+    multiplied(mut pixels)
+    let across = (width + 7) / 8 * 8
+    let down = (height + 7) / 8 * 8
+    let texels = Vec.filled(across * down / 64 * 85, 0u32)
+    for y in 0..down {
+        let row = std.num.min(y, height - 1) * width
+        for x in 0..across { texels[y * across + x] = pixels[row + std.num.min(x, width - 1)] }
+    }
+    if !quads.shrink(mut texels, across) { fail Refused { message: "Cannot make the smaller copies of a picture" } }
+    c.library.insert(at, Known { id, width, height, texels }) ?? fail Refused { message: "Cannot keep a picture of the library" }
+}
+
+fn Camera.named(c: Camera) -> Vec<quads.Named> {
+    let out: Vec<quads.Named> = []
+    for one in c.library { out.push(quads.Named { id: one.id, width: one.width, height: one.height, texels: one.texels.view_of() }) }
+    out
+}
+
 /// The pieces that a list names, in its order.
 fn Camera.shown(c: Camera, list: [u32]) -> Vec<quads.Piece> fails { Refused } {
     let out: Vec<quads.Piece> = []
@@ -165,7 +193,7 @@ fn Camera.spots(c: Camera, shot: Shot) -> Vec<u8> fails { Refused } {
     let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
     let drawn = Vec.filled(w * h, 0u32)
     if !quads.spots(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(), w.to_u32(), h.to_u32(),
-        mask, mut light, mut drawn, c.shown(shot.list)?) { fail Refused { message: BAD_LIST } }
+        mask, mut light, mut drawn, c.shown(shot.list)?, c.named()) { fail Refused { message: BAD_LIST } }
     let out = Vec.filled(4 * c.xs.len() * c.ys.len(), 0u8)
     let at = 0u64
     for y in c.ys {
@@ -189,7 +217,7 @@ fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { 
     if to > from {
         let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
         if !quads.render(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(),
-            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn, c.shown(shot.list)?) {
+            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn, c.shown(shot.list)?, c.named()) {
             fail Refused { message: BAD_LIST }
         }
     }

@@ -1,0 +1,37 @@
+namespace rend
+
+// Pictures that a game shows by name, each from a file of its own in the folder that `library` in its export.json names. The build
+// writes a constant for each into `rend.art`. The player loads what is in view and keeps what fits on the graphics card, and no
+// world ever learns which one is there.
+//
+// Only a game with a library is built with this file.
+
+const LIBRARY_PAGE: u32 = 15
+
+/// One picture and its size in texels. `id` comes from the name of its file, so a world that keeps one still means the same
+/// picture after others were added.
+@derive(Copy, Eq) @repr(C)
+pub struct Picture { id: u32, width: u32, height: u32 }
+
+/// Shows a picture around a point, as `put` does with a piece of the atlas.
+pub fn Canvas.art(mut c: Canvas, p: Picture, at: Put) {
+    let from = c.count
+    c.put(Rect { x: 0, y: 0, w: p.width, h: p.height }, at)
+    c.named(p, from)
+}
+
+/// Shows a picture over an area, as `sprite` does.
+pub fn Canvas.art_over(mut c: Canvas, p: Picture, to: Area, color: u32 = 0xffffffff, flash: u32 = 0, outline: u32 = 0, mirror: bool = false) {
+    let from = c.count
+    c.sprite(to, Rect { x: 0, y: 0, w: p.width, h: p.height }, color, flash, outline, mirror)
+    c.named(p, from)
+}
+
+/// Nothing was added for a picture that is off the stage.
+@inline
+priv fn Canvas.named(mut c: Canvas, p: Picture, from: u32) {
+    if c.count == from { return }
+    let at = from.to_u64()
+    c.quads[at].from = p.id
+    c.quads[at].effect = c.quads[at].effect & ~0xf00000 | LIBRARY_PAGE << 20
+}

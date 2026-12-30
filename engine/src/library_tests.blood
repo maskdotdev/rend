@@ -1,0 +1,27 @@
+namespace rend
+
+test "library: a list names a picture and never where it lies" {
+    let c = Canvas.open()
+    c.begin(400, 300, 0)
+    c.page(2)
+    c.art(art.LEAF, Put { x: 200, y: 100, scale: 128, turn: 16384, flash: 7, mirror: true, color: 0xff8800c0 })
+    c.art_over(art.LEAF, area(10, 20, 30, 40), 0xffffffff, 0, 9)
+    c.put(Rect { x: 8, y: 16, w: 24, h: 32 }, Put { x: 50, y: 50 })
+    // Out of sight it needs no file.
+    c.art(art.LEAF, Put { x: 900, y: 100 })
+    assert c.finish() && c.count == 3
+    let q = c.quads[0]
+    assert q.from == 0xa1b2c3d4 && q.part == 60 | 41 << 16 && q.effect == 7 | 15 << 20 && q.color == 0xff8800c0
+    assert q.kind == SPRITE | FINE | MIRROR | 16384 << 16 && q.size == 30 * 128 | 41 * 64 << 16
+    let r = c.quads[1]
+    assert r.from == 0xa1b2c3d4 && r.effect == 9 << 10 | 15 << 20 && r.kind == SPRITE
+    // The page of the atlas stays chosen for what comes after.
+    assert c.quads[2].from == 8 | 16 << 16 && c.quads[2].effect == 2 << 20
+}
+
+test "library: a picture without a size refuses the list" {
+    let c = Canvas.open()
+    c.begin(400, 300, 0)
+    c.art(Picture { id: 1, width: 0, height: 4 }, Put { x: 20, y: 10 })
+    assert !c.finish()
+}

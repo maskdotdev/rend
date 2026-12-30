@@ -9,6 +9,7 @@ priv const PAINT_GO: u32 = 4
 priv const PAINT_METER: u32 = 5
 priv const PAINT_REPEAT: u32 = 6
 priv const PAINT_PIECE: u32 = 7
+priv const PAINT_NAMED: u32 = 8
 
 /// How large the longest side of a stage may be when quads are drawn at this size, and when finished pixels are repeated.
 priv const PAINT_DRAWN: u64 = 4096
@@ -171,7 +172,9 @@ struct Easel {
     /// The columns and rows of the stage that a measurement reads. Then every picture has only the pixels where they meet.
     xs: Vec<u64> = [], ys: Vec<u64> = [],
     /// The painter of the game, once a list has a painted piece, and the pieces that ours has.
-    artists: Vec<PieceArtist> = [], pieces: Vec<PieceKept> = [], room: u64 = PIECE_TEXELS,
+    artists: Vec<PieceArtist> = [], pieces: Vec<PieceKept> = [], room: u64 = PIECE_TEXELS, lists: u64 = 0,
+    /// The files of its library, if it has one.
+    library: Vec<LibraryDesk> = [],
 }
 
 /// What to ask the painter for: a picture of this size and a piece of it.
@@ -263,6 +266,15 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
             }
             e.supply(frames[i], used)?
         }
+        if !e.library.is_empty() {
+            let more = e.library[0].lacks(library_listed(frames[i]))?
+            if e.library[0].full(more) {
+                e.answers(asks[asked..i], mut out)?
+                asked = i
+                e.clear(more)?
+            }
+            e.fetch(more)?
+        }
         let a = asks[i]
         e.say(picture_message(PAINT_DRAW, used / 4, [a.width, a.height, a.x, a.y, a.w, a.h]))?
         e.say(frames[i][..used])?
@@ -316,6 +328,7 @@ fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let painter = kernel_painter(e.root, e.project, block)?
     e.hosts.push_linear(move picture_host(e.root, kernel_built(e.root, painter)?, [], "The painter")?)
     e.pages(block)?
+    if library_of(e.project) { e.library.push(library_desk(e.root, e.project)?) }
     if e.xs.is_empty() { return }
     let marks: Vec<u32> = [x.to_u32() for x in e.xs]
     for y in e.ys { marks.push(y.to_u32()) }

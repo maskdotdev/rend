@@ -4,7 +4,7 @@ namespace projects
 priv const PIECES_WIDE: [u64; 2] = [640, 360]
 priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && p.used >= 10 ? 'still' : JSON.stringify(p))(rendPieces())"
 
-priv struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
+struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
 
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
 priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
@@ -27,7 +27,7 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
 }
 
 /// The hash of the world after these keys, played without a page and without a painter.
-priv fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { Invalid } {
+fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { Invalid } {
     let tape = pond_tape(PIECES_WIDE)
     tape.seed = 5
     tape.data = []
@@ -59,8 +59,8 @@ priv fn pieces_rest(mut c: Chrome, tab: str, what: str, places: u64 = 10) needs 
 }
 
 /// Compares a page at rest with what the processor paints for its world.
-priv fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let tape = pond_tape(PIECES_WIDE)
+fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str, wide: [u64] = PIECES_WIDE) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let tape = pond_tape(wide)
     tape.data = []
     tape.until = 0
     let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
@@ -70,7 +70,7 @@ priv fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what:
     let e = easel_new(root, g.project, .None)
     let made = try { easel_develop(mut e, move lists)? }
     easel_leave(move e, made is .Ok(_))
-    pond_agrees(what, made?[0], c.look(tab)?, PIECES_WIDE[0])?
+    pond_agrees(what, made?[0], c.look(tab)?, wide[0])?
 }
 
 /// How many pixels of the drawers show their bare wood, which only an empty one does.
