@@ -193,7 +193,7 @@ test "chat reaches whoever is close, and no recording" {
     while m.host.tape.work() {}
     for piece in m.host.tape.done {
         let (all, _) = pieces(piece.view_of())
-        for part in all[0].parts { assert !std.text.from_utf8_lossy(part.view_of()).contains("heron") }
+        assert !std.text.from_utf8_lossy(all[0].main.view_of()).contains("heron")
     }
 }
 

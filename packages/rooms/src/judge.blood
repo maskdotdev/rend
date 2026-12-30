@@ -68,8 +68,9 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
             let l = leaves[leaf]
             leaf += 1
             if l.tick < r.tick { continue }
-            if l.check(sights[l.seat], before[l.seat], r.plan.shapes, mut j.records) is .Some(what) {
-                if j.leaked.len() < 20 { j.leaked.push("Seat ${l.seat} was sent ${what} in tick ${l.tick}.") }
+            let seat = taps[l.tap].seat
+            if l.check(taps[l.tap].bytes.view_of()[l.from..l.to], sights[seat], before[seat], r.plan.shapes, mut j.records) is .Some(what) {
+                if j.leaked.len() < 20 { j.leaked.push("Seat ${seat} was sent ${what} in tick ${l.tick}.") }
             }
         }
         before = move sights
@@ -170,28 +171,29 @@ fn Table.newer_than(t: Table, before: Table, shapes: [Shape]) -> u8 {
 pub struct Tap { pub tick: u32, pub seat: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
 
 /// One message about one tick, taken out of what was sent.
-struct Leaf { tick: u32, seat: u64, moves: bool, body: std.bytes.Bytes }
+struct Leaf { tick: u32, moves: bool, tap: u64, from: u64, to: u64 }
 
 /// Takes what was sent apart, down to the last byte. It reads by itself and trusts nothing that the server says about it.
 fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
     let out: Vec<Leaf> = []
-    for t in taps {
+    for i in 0..taps.len() {
+        let t = taps[i]
         let bytes = t.bytes.view_of()
         if t.channel == FACTS {
             if bytes.len() < 9 { wrong.push("A change in tick ${t.tick} is too short."); continue }
-            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 4), seat: t.seat, moves: false, body: std.bytes.Bytes.from_vec(bytes[4..].to_vec()) })
+            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 4), moves: false, tap: i, from: 4, to: bytes.len() })
         } else if t.channel == net.LOOSE {
             if bytes.len() < 28 { wrong.push("A picture in tick ${t.tick} is too short."); continue }
             let used = 0u64
             let _ = unpack_rows(bytes[27..], shapes, mut used) ?? { wrong.push("A picture in tick ${t.tick} cannot be read."); continue }
-            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 0), seat: t.seat, moves: true, body: std.bytes.Bytes.from_vec(bytes[27..27 + used].to_vec()) })
+            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 0), moves: true, tap: i, from: 27, to: 27 + used })
             let r = std.bytes.Reader.new(bytes[27 + used..])
             let copies = r.u8() ?? 0
             for _ in 0..copies {
                 let _ = r.u32_le()
                 let size = r.u16_le() ?? 0
                 let body = r.take(size.to_u64()) ?? { wrong.push("A copy in tick ${t.tick} is cut off."); break }
-                if body.len() >= 5 { out.push(Leaf { tick: std.bytes.load_u32_le(body, 0), seat: t.seat, moves: false, body: std.bytes.Bytes.from_vec(body.to_vec()) }) }
+                if body.len() >= 5 { out.push(Leaf { tick: std.bytes.load_u32_le(body, 0), moves: false, tap: i, from: bytes.len() - r.remaining() - body.len(), to: bytes.len() - r.remaining() }) }
             }
             if r.remaining() != 0 { wrong.push("A picture in tick ${t.tick} has ${r.remaining()} bytes that belong to nothing.") }
         }
@@ -202,8 +204,7 @@ fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
 
 /// Every record in a message must be one that `view` shows this seat in that very tick. Something can only be gone that
 /// this seat could see before.
-fn Leaf.check(l: Leaf, now: Sight, before: Sight, shapes: [Shape], mut records: u64) -> Option<str> {
-    let bytes = l.body.view_of()
+fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, shapes: [Shape], mut records: u64) -> Option<str> {
     let at = 0u64
     if l.moves {
         while true {

@@ -72,7 +72,7 @@ fn Match.fill<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>) {
 
 /// Gives this player a new ticket. Who a player is stays the same.
 pub fn Match.admit<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64) {
-    if m.host.ticket(1000 + guest, m.now) is .Some(ticket) { m.guests[guest].admit(ticket) }
+    if m.host.ticket(1000 + guest.to_u32(), m.now) is .Some(ticket) { m.guests[guest].admit(ticket) }
 }
 
 /// Nothing gets through to this player or from them for a while. Nobody is told.

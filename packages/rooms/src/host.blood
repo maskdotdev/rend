@@ -19,7 +19,7 @@ struct Asked { due: u32, seen: u32, kind: u8, words: Vec<u32> }
 
 struct Place {
     taken: bool = false,
-    who: u64 = 0,
+    who: u32 = 0,
     life: u32 = 0,
     session: net.Session = net.Session.new(LANES),
     peer: Option<u64> = .None,
@@ -89,7 +89,7 @@ pub fn Host.drink<R: Room>(mut h: Host<R>, secret: Secret) { h.secrets.push(secr
 pub fn Host.thirsty<R: Room>(h: Host<R>) -> bool { h.secrets.len() < h.plan.seats * 2 + 8 }
 
 /// A ticket for this player. It is good for half a minute and for one entry.
-pub fn Host.ticket<R: Room>(mut h: Host<R>, who: u64, now: u64) -> Option<Secret> {
+pub fn Host.ticket<R: Room>(mut h: Host<R>, who: u32, now: u64) -> Option<Secret> {
     if h.door.tickets.len() >= 1024 { return .None }
     let secret = h.secrets.pop() ?? return .None
     h.door.tickets.push(Ticket { secret, who, until: now + TICKET_NS })
@@ -294,7 +294,7 @@ fn Host.asks<R: Room>(mut h: Host<R>, seat: u64, body: [u8]) -> bool {
 /// A line of talk goes to whoever can hear it, and nowhere else.
 fn Host.talks<R: Room>(mut h: Host<R>, seat: u64, body: [u8], now: u64) {
     if body.len() == 0 || body.len() > TEXT_MOST { return }
-    let _ = std.text.from_utf8(body.to_vec()) catch { _ => return }
+    let _text = std.text.from_utf8(body.to_vec()) ?? return
     if !h.places[seat].talk.take(1, 5, now) { return }
     let line = std.bytes.Bytes.new()
     line.push_byte(CHAT)

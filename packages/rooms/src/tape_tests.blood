@@ -43,7 +43,7 @@ test "holds of any kind come back from a recording" (seed: u64) {
             if kind == 3 { angle += 0.05f64; h.x = (angle.cos() * 127.0f64).round().to_i32().to_i8(); h.y = (angle.sin() * 127.0f64).round().to_i32().to_i8() }
             seats[i] = Seat { hold: h, ..seats[i] }
         }
-        if rng.below(20) == 0 { let i = rng.below(3); seats[i] = Seat { taken: true, here: rng.below(2) == 0, life: seats[i].life + 1, who: rng.next(), hold: seats[i].hold } }
+        if rng.below(20) == 0 { let i = rng.below(3); seats[i] = Seat { taken: true, here: rng.below(2) == 0, life: seats[i].life + 1, who: rng.below(4_000_000_000).to_u32(), hold: seats[i].hold } }
         all.push(seats.clone())
         t.turn(seats, [], [])
         if t.checks() { t.check([tick]) }
@@ -143,4 +143,29 @@ test "a full piece waits for nobody: no tick packs more than one part of it" {
         if !m.host.tape.jobs.is_empty() { most = std.num.max(most, m.host.tape.jobs[0].next.saturating_sub(before)) }
     }
     assert most == 1 && m.host.tape.done.len() == 2
+}
+
+/// Two players, of whom one buys. The fork changes what the first one holds from tick 500 on.
+priv fn forked(tape: [u8], turn: Turn, until: u32) -> Fork<Pond, Baker> {
+    let (all, _) = pieces(tape)
+    let f: Fork<Pond, Baker> = Fork.new(pond_plan(4), all, 500, 5, pond_from, pond_words) catch { e => { assert e.why == ""; return forked([], turn, 0) } }
+    f.run(turn, until, pond_words) catch { e => assert e.why == "" }
+    f
+}
+
+test "a fork that changes nothing ends like the recording, and one that does is a recording of its own" {
+    let tape = recorded(3, 17_000)
+    let (all, _) = pieces(tape.view_of())
+    let end = Replay.new(pond_plan(4), all.clone(), 1, pond_from) catch { e => { assert e.why == ""; return } }
+    let _ = try { while end.next(pond_words)? { end.play(pond_words)? } } catch { e => assert e.why == "" }
+    let same = forked(tape.view_of(), Turn { seat: 0, ticks: 0 }, 100_000)
+    assert pond_words(same.replay.room) == pond_words(end.room) && same.parted == 0
+    let other = forked(tape.view_of(), Turn { seat: 0, stick: .Some((127, 0)), ticks: 60 }, 100_000)
+    assert pond_words(other.replay.room) != pond_words(end.room) && other.replay.tick == end.tick
+    let saved = other.save(pond_words)
+    let (again, broken) = pieces(saved.view_of())
+    assert broken is .None && again[0].first == 500
+    let r = Replay.new(pond_plan(4), again, 500, pond_from) catch { e => { assert e.why == ""; return } }
+    let _ = try { while r.next(pond_words)? { r.play(pond_words)? } } catch { e => assert e.why == "" }
+    assert pond_words(r.room) == pond_words(other.replay.room)
 }

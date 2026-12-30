@@ -1,0 +1,52 @@
+namespace rooms
+
+/// Everything that a stick can do: it rests, it jumps, it goes round, and keys come and go.
+fn some_track(mut rng: std.rand.Rng, ticks: u64, wild: bool) -> Vec<Hold> {
+    let out: Vec<Hold> = []
+    let h = Hold {}
+    for _ in 0..ticks {
+        if rng.below(20) == 0 { h.keys = rng.below(65_536).to_u16() }
+        if wild && rng.below(3) == 0 { h.x = rng.range_i32(-128, 128).to_i8(); h.y = rng.range_i32(-128, 128).to_i8() }
+        else if rng.below(2) == 0 { h.x = std.num.clamp(h.x.to_i32() + rng.below(7).to_i32() - 3, -127, 127).to_i8() }
+        out.push(h)
+    }
+    out
+}
+
+fn packed_tracks(starts: [Hold], tracks: Vec<Vec<Hold>>) -> std.bytes.Bytes {
+    let c = Coder.new(false, std.bytes.Bytes.new())
+    for i in 0..tracks.len() { assert c.track(starts[i], tracks[i].len(), tracks[i]) == .Some(tracks[i].clone()) }
+    c.end()
+    c.bytes
+}
+
+test "what the players held comes back as it was" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let ticks = rng.below(400)
+    let count = 1 + rng.below(5)
+    let starts: Vec<Hold> = []
+    let tracks: Vec<Vec<Hold>> = []
+    for i in 0..count {
+        starts.push(Hold { keys: rng.below(9).to_u16(), x: rng.range_i32(-128, 128).to_i8(), y: rng.range_i32(-128, 128).to_i8() })
+        tracks.push(some_track(mut rng, ticks, i % 2 == 0))
+    }
+    let small = packed_tracks(starts, tracks)
+    let c = Coder.new(true, small)
+    for i in 0..count { assert c.track(starts[i], ticks, []) == .Some(tracks[i].clone()) }
+    assert c.over == 0 && c.at == small.len()
+}
+
+test "bytes that nobody packed are read without harm" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..rng.below(300) { bytes.push_byte(rng.below(256).to_u8()) }
+    let c = Coder.new(true, bytes)
+    let track = c.track(Hold {}, 2000, []) ?? Vec.filled(2000, Hold {})
+    assert track.len() == 2000
+}
+
+test "a minute of nothing costs next to nothing" {
+    let still: Vec<Hold> = Vec.filled(3600, Hold { keys: 3, x: 90, y: -90 })
+    let small = packed_tracks([still[0]], [still])
+    assert small.len() < 40
+}

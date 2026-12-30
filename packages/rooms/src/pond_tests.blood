@@ -45,7 +45,6 @@ impl Record for Baked { fn kind() -> u8 { 7 } fn put(r: Self, mut out: Vec<u32>)
 priv fn pond_shapes() -> Vec<Shape> {
     let near = Field { name: "x", least: -1000, most: 1000 }
     let seat = Field { name: "seat", least: 0, most: 3 }
-    let few = Field { name: "slices", least: 1, most: 9 }
     let slices = Field { name: "slices", least: 0, most: 100 }
     let who = Field { name: "who", least: 0, most: 1_000_000 }
     [
@@ -66,7 +65,7 @@ impl Room for Pond {
         z.tick += 1
         for i in 0..4u64 {
             let s = seats[i]
-            if s.taken && s.life != z.lives[i] { z.ducks[i] = Duck { there: true, x: 100 * i.to_i32() }; z.whose[i] = s.who.to_u32() }
+            if s.taken && s.life != z.lives[i] { z.ducks[i] = Duck { there: true, x: 100 * i.to_i32() }; z.whose[i] = s.who }
             z.lives[i] = s.life
             z.ducks[i].there = s.taken
             z.ducks[i].x = std.num.clamp(z.ducks[i].x + s.hold.x.to_i32() / 25, -1000, 1000)

@@ -1,0 +1,156 @@
+namespace rooms
+
+// Packs what the players held. A thumb does in one tick much what it did in the last, so a number that is easy to guess
+// costs a fraction of a bit here. It counts in whole numbers, so every computer writes and reads the same bytes.
+//
+// One function goes through the ticks for both directions. While writing it is told each bit, while reading it finds it out.
+
+struct Coder {
+    reads: bool,
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new(), // written so far, or everything that there is to read
+    at: u64 = 0,
+    over: u64 = 0, // bytes that were wanted after the end
+    low: u64 = 0, span: u32 = std.u32.MAX, code: u32 = 0,
+    cache: u8 = 0, waits: u64 = 1, begun: bool = false,
+    odds: Vec<u16> = [], // of a yes, out of 65,536, for each question
+    asked: Vec<u8> = [], // how often, up to LEARNS
+    rates: Vec<u32> = []
+}
+
+const LEARNS: u64 = 120 // the first answers count for much, the later ones for little
+const SPREAD: u64 = 14 // questions about one number
+const STEPS: u64 = 343 // ways in which a stick just moved
+
+const KEYS_AT: u64 = 0
+const BITS_AT: u64 = 10
+const WIDE_AT: u64 = 26
+const LAST_AT: u64 = 34
+const LEAD_AT: u64 = 35
+const REST_AT: u64 = 35 + 343 * 14
+const ROUND_AT: u64 = 35 + 686 * 14
+const ODDS: u64 = 35 + 693 * 14
+
+fn Coder.new(reads: bool, bytes: std.bytes.Bytes) -> Coder {
+    let c = Coder { reads, bytes: bytes.clone(), odds: Vec.filled(ODDS, 32768u16), asked: Vec.filled(ODDS, 0u8) }
+    for n in 0..LEARNS + 1 { c.rates.push((655_360 / (10 * n + 16)).to_u32()) }
+    if reads { for _ in 0..5 { c.code = (c.code << 8) | c.next() } }
+    c
+}
+
+fn Coder.next(mut c: Coder) -> u32 {
+    if c.at >= c.bytes.len() { c.over += 1; return 0 }
+    c.at += 1
+    c.bytes.view_of()[c.at - 1].to_u32()
+}
+
+/// One answer. While reading, `yes` does not count.
+fn Coder.bit(mut c: Coder, question: u64, yes: bool) -> bool {
+    let odds = c.odds[question].to_u32()
+    let part = (c.span >> 16) * odds
+    let answer = if c.reads { c.code < part } else { yes }
+    if answer { c.span = part } else {
+        c.span -= part
+        if c.reads { c.code -= part } else { c.low += part.to_u64() }
+    }
+    while c.span < 16_777_216 {
+        c.span <<= 8
+        if c.reads { c.code = (c.code << 8) | c.next() } else { c.shift() }
+    }
+    let n = c.asked[question]
+    let rate = c.rates[n.to_u64()]
+    let now = if answer { odds + ((65_535 - odds) * rate >> 16) } else { odds - (odds * rate >> 16) }
+    c.odds[question] = std.num.clamp(now, 48u32, 65_488u32).to_u16()
+    if n.to_u64() < LEARNS { c.asked[question] = n + 1 }
+    answer
+}
+
+/// Writes the top byte, once nothing can carry into it any more.
+fn Coder.shift(mut c: Coder) {
+    if c.low < 0xff00_0000 || c.low > 0xffff_ffff {
+        let carry = (c.low >> 32).to_u8()
+        // The first byte is always zero and says nothing.
+        if c.begun { c.bytes.push_byte(((c.cache.to_u32() + carry.to_u32()) & 255).to_u8()) } else { c.bytes.push_byte(0) }
+        c.begun = true
+        while c.waits > 1 { c.bytes.push_byte(((255 + carry.to_u32()) & 255).to_u8()); c.waits -= 1 }
+        c.waits = 0
+        c.cache = ((c.low >> 24) & 255).to_u8()
+    }
+    c.waits += 1
+    c.low = (c.low & 0x00ff_ffff) << 8
+}
+
+fn Coder.end(mut c: Coder) { for _ in 0..5 { c.shift() } }
+
+/// A number between -254 and 254, which is mostly small.
+fn Coder.step(mut c: Coder, at: u64, n: i32) -> i32 {
+    if !c.bit(at, n != 0) { return 0 }
+    let minus = c.bit(at + 1, n < 0)
+    let size = n.abs() - 1
+    let got = 0i32
+    while got < 12 && c.bit(at + 2 + got.to_u64(), size > got) { got += 1 }
+    if got == 12 {
+        let left = std.num.max(size - 12, 0).to_u32()
+        let wide = 0u64
+        while wide < 8 && c.bit(WIDE_AT + wide, left >> wide.to_u32() != 0) { wide += 1 }
+        let more = if wide > 0 { 1u32 } else { 0 }
+        for i in 1..std.num.max(wide, 1) { more = more * 2 + if c.bit(LAST_AT, left >> (wide - 1 - i).to_u32() & 1 == 1) { 1u32 } else { 0 } }
+        got += more.to_i32()
+    }
+    if minus { -got - 1 } else { got + 1 }
+}
+
+/// How a side of the stick moved, roughly.
+fn roughly(n: i32) -> u64 {
+    let size = n.abs()
+    let step = if size == 0 { 0i32 } else if size <= 2 { 1 } else if size <= 7 { 2 } else { 3 }
+    (if n < 0 { 3 - step } else { 3 + step }).to_u64()
+}
+
+/// Whoever aims moves on a circle, so one side of the stick says almost everything about the other. The smaller one leads,
+/// because there a turn shows more. `.None` if the stick was somewhere else.
+fn foretold(before: Hold, lead: i32, crosswise: bool) -> Option<i32> {
+    let x = before.x.to_i32()
+    let y = before.y.to_i32()
+    let long = x * x + y * y
+    if long < 15_700 || long > 16_600 { return .None }
+    let left = std.num.max(16_129 - lead * lead, 0).to_u64()
+    let root = left.isqrt()
+    // To the nearest whole number.
+    let side = (if left - root * root > root { root + 1 } else { root }).to_i32()
+    .Some(if (if crosswise { x } else { y }) < 0 { -side } else { side })
+}
+
+/// Goes through what one seat held in a piece. `.None` if no player can hold what the bytes say.
+fn Coder.track(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> Option<Vec<Hold>> {
+    let out: Vec<Hold> = Vec.with_capacity(ticks)
+    let last = start
+    let (ax, ay, bx, by) = (0i32, 0i32, 0i32, 0i32) // how it moved in the last tick and in the one before
+    let still = 0u32
+    for tick in 0..ticks {
+        let now = if c.reads { last } else { held[tick] }
+        let since = std.num.min(32 - still.leading_zeros(), 9).to_u64()
+        let keys = last.keys
+        if c.bit(KEYS_AT + since, now.keys != last.keys) {
+            still = 0
+            for i in 0..16u32 { if c.bit(BITS_AT + i.to_u64(), (now.keys ^ last.keys) >> i.to_u16() & 1 == 1) { keys ^= 1u16 << i.to_u16() } }
+        } else { still += 1 }
+        let (x, y) = (last.x.to_i32(), last.y.to_i32())
+        let cross = y.abs() < x.abs()
+        let (from, a, b, other) = if cross { (y, ay, by, ax) } else { (x, ax, bx, ay) }
+        let moved = c.step(LEAD_AT + (roughly(a) * 49 + roughly(other) * 7 + roughly(b)) * SPREAD, (if cross { now.y } else { now.x }).to_i32() - from)
+        let lead = from + moved
+        if lead < -128 || lead > 127 { return .None }
+        let rest = (if cross { now.x } else { now.y }).to_i32()
+        let side = if foretold(last, lead, cross) is .Some(guess) { guess + c.step(ROUND_AT + roughly(moved) * SPREAD, rest - guess) }
+            else { let was = if cross { x } else { y }; was + c.step(REST_AT + (roughly(moved) * 49 + roughly(other) * 7 + roughly(if cross { bx } else { by })) * SPREAD, rest - was) }
+        if side < -128 || side > 127 { return .None }
+        let hold = if cross { Hold { keys, x: side.to_i8(), y: lead.to_i8() } } else { Hold { keys, x: lead.to_i8(), y: side.to_i8() } }
+        bx = ax
+        by = ay
+        ax = hold.x.to_i32() - x
+        ay = hold.y.to_i32() - y
+        out.push(hold)
+        last = hold
+    }
+    .Some(out)
+}

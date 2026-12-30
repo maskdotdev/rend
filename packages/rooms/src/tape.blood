@@ -4,8 +4,8 @@ namespace rooms
 // whole state, so it can be played without the ones before it, and is only written when it is complete, so a crash costs
 // the piece that was under way. What players write to each other is not in here, because `step` never sees it.
 //
-// A piece is a head and some parts, each packed on its own. The first part has the state, the letters, the orders and a
-// hash of the state for every second. Then comes one part for each seat, with what was held and only where it changed.
+// A piece is a head and two parts, each packed in its own way. The first part has the state, the letters, the orders and a
+// hash of the state for every second. The second has what was held, seat after seat, and says only what changed.
 
 const MARK: u32 = 0x3143_5052 // RPC1
 const HEAD: u64 = 48
@@ -24,7 +24,8 @@ pub struct Tape {
     priv main: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv events: Line32 = Line32 {},
     priv hashes: Vec<u32> = [],
-    priv tracks: Vec<Track> = [],
+    priv tracks: Vec<Vec<Hold>> = [],
+    priv starts: Vec<Hold> = [],
     priv jobs: Vec<Job> = [], // finished pieces that are not packed yet
     pub done: Vec<std.bytes.Bytes> = [] // packed, for whoever writes them away
 }
@@ -32,16 +33,13 @@ pub struct Tape {
 /// Things that happen now and then, each with the ticks since the one before it.
 struct Line32 { bytes: std.bytes.Bytes = std.bytes.Bytes.new(), last: u32 = 0 }
 
-/// What one seat held.
-struct Track { keys: Line32 = Line32 {}, gaps: Line32 = Line32 {}, lead: std.bytes.Bytes = std.bytes.Bytes.new(), rest: std.bytes.Bytes = std.bytes.Bytes.new() }
-
-struct Job { head: std.bytes.Bytes, parts: Vec<std.bytes.Bytes>, packed: std.bytes.Bytes = std.bytes.Bytes.new(), next: u64 = 0 }
+struct Job { head: std.bytes.Bytes, main: std.bytes.Bytes, starts: Vec<Hold>, tracks: Vec<Vec<Hold>>, held: Coder = Coder.new(false, std.bytes.Bytes.new()), packed: std.bytes.Bytes = std.bytes.Bytes.new(), next: u64 = 0 }
 
 /// Begins a recording. A piece has `seconds` of play, a minute unless somebody wants to see the joints.
 pub fn Tape.new(plan: Plan, room: u64, rules: u64, seconds: u32) -> Tape {
     let second = plan.ticks.to_u32()
     let t = Tape { on: true, room, rules, stamp: plan.stamp(), second, span: second * std.num.max(seconds, 1) }
-    for _ in 0..plan.seats { t.before.push(Seat {}); t.tracks.push(Track {}) }
+    for _ in 0..plan.seats { t.before.push(Seat {}); t.tracks.push([]) }
     t
 }
 
@@ -58,7 +56,8 @@ fn Tape.begin(mut t: Tape, tick: u32, move words: Vec<u32>, next: u32) {
     for s in t.before { put_seat(s, mut t.main); put_hold(s.hold, mut t.main) }
     t.events = Line32 {}
     t.hashes = []
-    for i in 0..t.tracks.len() { t.tracks[i] = Track {} }
+    t.starts = [s.hold for s in t.before]
+    for i in 0..t.tracks.len() { t.tracks[i] = Vec.with_capacity(t.span.to_u64()) }
 }
 
 fn Line32.at(mut l: Line32, tick: u32) { number((tick - l.last).to_u64(), mut l.bytes); l.last = tick }
@@ -81,7 +80,7 @@ fn Tape.turn(mut t: Tape, seats: [Seat], mail: [Letter], orders: [Order]) {
             t.events.bytes.push_byte(i.to_u8())
             put_seat(now, mut t.events.bytes)
         }
-        t.tracks[i].take(tick, then.hold, now.hold)
+        t.tracks[i].push(now.hold)
         t.before[i] = now
     }
     for l in mail {
@@ -124,15 +123,8 @@ fn Tape.cut(mut t: Tape) {
     main.push_bytes(t.events.bytes.view_of())
     number(t.hashes.len(), mut main)
     for h in t.hashes { main.push_u32_le(h) }
-    let parts: Vec<std.bytes.Bytes> = [main]
-    for k in t.tracks {
-        let part = std.bytes.Bytes.new()
-        put_bytes(k.keys.bytes, mut part)
-        put_bytes(k.gaps.bytes, mut part)
-        put_bytes(k.lead, mut part)
-        put_bytes(k.rest, mut part)
-        parts.push(part)
-    }
+    let tracks: Vec<Vec<Hold>> = []
+    for i in 0..t.tracks.len() { tracks.push(std.mem.replace(mut t.tracks[i], [])) }
     let head = std.bytes.Bytes.new()
     head.push_u64_le(t.room)
     head.push_u64_le(t.rules)
@@ -141,7 +133,7 @@ fn Tape.cut(mut t: Tape) {
     head.push_u32_le(t.first)
     head.push_u32_le(t.ticks)
     head.push_u32_le(t.second)
-    t.jobs.push(Job { head, parts })
+    t.jobs.push(Job { head, main, starts: t.starts.clone(), tracks })
     t.number += 1
     t.ticks = 0
 }
@@ -150,17 +142,18 @@ fn Tape.cut(mut t: Tape) {
 pub fn Tape.work(mut t: Tape) -> bool {
     if t.jobs.is_empty() { return false }
     let n = t.jobs[0].next
-    let raw = t.jobs[0].parts[n].len()
-    let small = brotli.compress(t.jobs[0].parts[n].view_of())
-    number(raw, mut t.jobs[0].packed)
-    number(small.len(), mut t.jobs[0].packed)
-    t.jobs[0].packed.push_bytes(small.view_of())
     t.jobs[0].next += 1
-    if t.jobs[0].next < t.jobs[0].parts.len() { return true }
+    if n == 0 { put_packed(t.jobs[0].main.len(), std.bytes.Bytes.from_vec(brotli.compress(t.jobs[0].main.view_of())), mut t.jobs[0].packed); return true }
+    if n <= t.jobs[0].tracks.len() {
+        let track = std.mem.replace(mut t.jobs[0].tracks[n - 1], [])
+        let _ = t.jobs[0].held.track(t.jobs[0].starts[n - 1], track.len(), track)
+        return true
+    }
     let job = t.jobs.remove(0) ?? return false
+    job.held.end()
+    put_packed(job.tracks.len(), job.held.bytes, mut job.packed)
     let rest = std.bytes.Bytes.new()
     rest.push_bytes(job.head.view_of())
-    rest.push_u32_le(job.parts.len().to_u32())
     rest.push_bytes(job.packed.view_of())
     let whole = std.bytes.Bytes.new()
     whole.push_u32_le(MARK)
@@ -171,39 +164,12 @@ pub fn Tape.work(mut t: Tape) -> bool {
     true
 }
 
-/// The numbers of both sides of a stick, the way they are stored. Whoever aims moves on a circle, so one side says almost
-/// everything about the other. The smaller one leads, because there a turn shows more.
-fn foretold(before: Hold, lead: i32, crosswise: bool) -> i32 {
-    let x = before.x.to_i32()
-    let y = before.y.to_i32()
-    let other = if crosswise { x } else { y }
-    let long = x * x + y * y
-    if long < 15_700 || long > 16_600 { return other }
-    let left = std.num.max(16_129 - lead * lead, 0).to_u64()
-    let root = left.isqrt()
-    // To the nearest whole number.
-    let side = (if left - root * root > root { root + 1 } else { root }).to_i32()
-    if other < 0 { -side } else { side }
-}
-
-fn crosswise(h: Hold) -> bool { h.y.to_i32().abs() < h.x.to_i32().abs() }
-
-fn Track.take(mut k: Track, tick: u32, before: Hold, now: Hold) {
-    if now.keys != before.keys { k.keys.at(tick); number(now.keys.to_u64(), mut k.keys.bytes) }
-    if now.x == before.x && now.y == before.y { return }
-    k.gaps.at(tick)
-    let cross = crosswise(before)
-    let lead = if cross { now.y.to_i32() } else { now.x.to_i32() }
-    let last = if cross { before.y.to_i32() } else { before.x.to_i32() }
-    let rest = if cross { now.x.to_i32() } else { now.y.to_i32() }
-    signed(lead - last, mut k.lead)
-    signed(rest - foretold(before, lead, cross), mut k.rest)
-}
+fn put_packed(size: u64, small: std.bytes.Bytes, mut out: std.bytes.Bytes) { number(size, mut out); put_bytes(small, mut out) }
 
 fn put_seat(s: Seat, mut out: std.bytes.Bytes) {
     out.push_byte((if s.taken { 1u8 } else { 0 }) | (if s.here { 2u8 } else { 0 }))
     number(s.life.to_u64(), mut out)
-    number(s.who, mut out)
+    number(s.who.to_u64(), mut out)
 }
 
 fn put_hold(h: Hold, mut out: std.bytes.Bytes) { number(h.keys.to_u64(), mut out); signed(h.x.to_i32(), mut out); signed(h.y.to_i32(), mut out) }

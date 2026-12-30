@@ -18,7 +18,7 @@ pub fn Secret.write(s: Secret, mut out: std.bytes.Bytes) { out.push_u64_le(s.a);
 /// Takes equally long for every pair.
 fn Secret.is(s: Secret, other: Secret) -> bool { ((s.a ^ other.a) | (s.b ^ other.b)) == 0 && (s.a | s.b) != 0 }
 
-struct Ticket { secret: Secret, who: u64, until: u64 }
+struct Ticket { secret: Secret, who: u32, until: u64 }
 
 /// How often an address may knock and how many lines it may have at once. A family or a school shares one address, so
 /// these are far above what one player needs.
@@ -60,8 +60,8 @@ fn Door.leave(mut d: Door, address: u64) {
 }
 
 /// Whose ticket this is, if it is good. It stays good until `spend`.
-fn Door.whose(d: Door, secret: Secret, now: u64) -> Option<u64> {
-    let who: Option<u64> = .None
+fn Door.whose(d: Door, secret: Secret, now: u64) -> Option<u32> {
+    let who: Option<u32> = .None
     for t in d.tickets { if t.secret.is(secret) && now <= t.until { who = .Some(t.who) } }
     who
 }

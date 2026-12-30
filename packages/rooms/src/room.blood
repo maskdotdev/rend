@@ -2,6 +2,7 @@ namespace rooms
 
 // The rules of a room, which run on the server alone. The state is one struct of a fixed size with whole numbers in it,
 // like the `World` of a game that is played on one device, so that it can be copied, compared, recorded and played again.
+// It and every struct in it say `@derive(Copy) @repr(C)`.
 //
 // `step` is given everything that happened since the last tick. It must not look at a clock, a network or a file.
 // `view` alone decides what a seat learns. Nothing else of the state ever leaves the server.
@@ -33,7 +34,7 @@ pub struct Seat {
     pub taken: bool = false, // it belongs to somebody, also while their line is down
     pub here: bool = false, // their line is up
     pub life: u32 = 0, // how many have sat here. Another number is another player
-    pub who: u64 = 0, // whose ticket it was
+    pub who: u32 = 0, // the player whose ticket it was, as the login service numbers them
     pub hold: Hold = Hold {}
 }
 
@@ -83,4 +84,12 @@ pub fn Order.answer<T: Record>(o: Order, r: T) -> Order {
 pub trait Shop {
     fn open() -> Self
     fn serve(mut s: Self, order: Order) -> Option<Order>
+}
+
+/// For a game that keeps nothing beyond a match.
+pub struct Shut { priv nothing: u8 = 0 }
+
+impl Shop for Shut {
+    fn open() -> Self { Shut {} }
+    fn serve(mut s: Self, order: Order) -> Option<Order> { .None }
 }

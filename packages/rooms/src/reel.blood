@@ -11,7 +11,7 @@ pub struct Piece {
     pub first: u32, // the first tick in it
     pub ticks: u32, pub second: u32,
     pub size: u64, // in the file
-    priv parts: Vec<std.bytes.Bytes>
+    priv main: std.bytes.Bytes, priv held: std.bytes.Bytes, priv seats: u64
 }
 
 /// Finds the pieces of a recording. What is broken or cut off at the end is left out, and the second value says so.
@@ -42,19 +42,19 @@ fn read_piece(body: [u8], size: u64) -> Option<Piece> {
     let r = std.bytes.Reader.new(body)
     let p = Piece {
         room: r.u64_le() ?? return .None, rules: r.u64_le() ?? return .None, stamp: r.u32_le() ?? return .None, number: r.u32_le() ?? return .None,
-        first: r.u32_le() ?? return .None, ticks: r.u32_le() ?? return .None, second: r.u32_le() ?? return .None, size, parts: []
+        first: r.u32_le() ?? return .None, ticks: r.u32_le() ?? return .None, second: r.u32_le() ?? return .None, size,
+        main: std.bytes.Bytes.new(), held: std.bytes.Bytes.new(), seats: 0
     }
-    let count = r.u32_le() ?? return .None
-    if count == 0 || count > 65 || p.ticks == 0 || p.ticks > 1_000_000 || p.second == 0 || p.first == 0 { return .None }
-    for _ in 0..count {
-        let raw = count_of(mut r) ?? return .None
-        let small = count_of(mut r) ?? return .None
-        if raw > 16_777_216 { return .None }
-        let packed = r.take(small) ?? return .None
-        let part = brotli.decompress(packed, raw + 1) catch { _ => return .None }
-        if part.len() != raw { return .None }
-        p.parts.push(std.bytes.Bytes.from_vec(part))
-    }
+    if p.ticks == 0 || p.ticks > 1_000_000 || p.second == 0 || p.first == 0 { return .None }
+    let raw = count_of(mut r) ?? return .None
+    let packed = r.take(count_of(mut r) ?? return .None) ?? return .None
+    if raw > 16_777_216 { return .None }
+    let main = brotli.decompress(packed, raw + 1) ?? return .None
+    if main.len() != raw { return .None }
+    p.main = std.bytes.Bytes.from_vec(main)
+    p.seats = count_of(mut r) ?? return .None
+    if p.seats == 0 || p.seats > 64 { return .None }
+    p.held = std.bytes.Bytes.from_vec((r.take(count_of(mut r) ?? return .None) ?? return .None).to_vec())
     if r.remaining() != 0 { return .None }
     .Some(p)
 }
@@ -88,13 +88,13 @@ enum Event { Seat { index: u64, seat: Seat }, Letter { letter: Letter }, Order {
 struct Reel { words: Vec<u32>, next: u32, seats: Vec<Seat>, holds: Vec<Hold>, events: Vec<(u32, Event)>, hashes: Vec<u32> }
 
 fn Piece.open(p: Piece) -> Option<Reel> {
-    let r = std.bytes.Reader.new(p.parts[0].view_of())
+    let r = std.bytes.Reader.new(p.main.view_of())
     let count = count_of(mut r) ?? return .None
     if count * 4 > r.remaining() { return .None }
     let words: Vec<u32> = Vec.filled(count, 0u32)
     for shift in [0u32, 8, 16, 24] { for i in 0..count { words[i] |= (r.u8() ?? return .None).to_u32() << shift } }
     let reel = Reel { words, next: small_of(mut r) ?? return .None, seats: [], holds: [], events: [], hashes: [] }
-    let seats = p.parts.len() - 1
+    let seats = p.seats
     for _ in 0..seats {
         let s = seat_of(mut r) ?? return .None
         s.hold = Hold { keys: (small_of(mut r) ?? return .None).to_u16(), x: (signed_of(mut r) ?? return .None).to_i8(), y: (signed_of(mut r) ?? return .None).to_i8() }
@@ -127,13 +127,18 @@ fn Piece.open(p: Piece) -> Option<Reel> {
     if r.remaining() != seconds * 4 || seconds != ((p.ticks + p.second - 1) / p.second).to_u64() { return .None }
     for _ in 0..seconds { reel.hashes.push(r.u32_le() ?? return .None) }
     reel.holds = Vec.filled(p.ticks.to_u64() * seats, Hold {})
-    for i in 0..seats { track_of(p.parts[i + 1].view_of(), reel.seats[i].hold, p.ticks, i, seats, mut reel.holds) ?? return .None }
+    let c = Coder.new(true, p.held)
+    for i in 0..seats {
+        let track = c.track(reel.seats[i].hold, p.ticks.to_u64(), []) ?? return .None
+        for tick in 0..track.len() { reel.holds[tick * seats + i] = track[tick] }
+    }
+    if c.over > 0 || c.at != c.bytes.len() { return .None }
     .Some(reel)
 }
 
 fn seat_of(mut r: std.bytes.Reader) -> Option<Seat> {
     let flags = r.u8() ?? return .None
-    .Some(Seat { taken: flags & 1 != 0, here: flags & 2 != 0, life: small_of(mut r) ?? return .None, who: count_of(mut r) ?? return .None })
+    .Some(Seat { taken: flags & 1 != 0, here: flags & 2 != 0, life: small_of(mut r) ?? return .None, who: small_of(mut r) ?? return .None })
 }
 
 fn words_of(mut r: std.bytes.Reader) -> Option<Vec<u32>> {
@@ -142,40 +147,6 @@ fn words_of(mut r: std.bytes.Reader) -> Option<Vec<u32>> {
     let out: Vec<u32> = []
     for _ in 0..count { out.push(small_of(mut r) ?? return .None) }
     .Some(out)
-}
-
-fn track_of(part: [u8], start: Hold, ticks: u32, seat: u64, seats: u64, mut out: Vec<Hold>) -> Option<()> {
-    let r = std.bytes.Reader.new(part)
-    let keys = std.bytes.Reader.new(r.take(count_of(mut r) ?? return .None) ?? return .None)
-    let gaps = std.bytes.Reader.new(r.take(count_of(mut r) ?? return .None) ?? return .None)
-    let lead = std.bytes.Reader.new(r.take(count_of(mut r) ?? return .None) ?? return .None)
-    let rest = std.bytes.Reader.new(r.take(count_of(mut r) ?? return .None) ?? return .None)
-    let hold = start
-    let key_tick = std.u32.MAX
-    let stick_tick = std.u32.MAX
-    if keys.remaining() > 0 { key_tick = small_of(mut keys) ?? return .None }
-    if gaps.remaining() > 0 { stick_tick = small_of(mut gaps) ?? return .None }
-    for tick in 0..ticks {
-        if tick == key_tick {
-            let n = small_of(mut keys) ?? return .None
-            if n > 65535 { return .None }
-            hold.keys = n.to_u16()
-            key_tick = if keys.remaining() > 0 { tick.saturating_add(small_of(mut keys) ?? return .None) } else { std.u32.MAX }
-        }
-        if tick == stick_tick {
-            let cross = crosswise(hold)
-            let first = (signed_of(mut lead) ?? return .None) + if cross { hold.y.to_i32() } else { hold.x.to_i32() }
-            if first < -127 || first > 127 { return .None }
-            let second = (signed_of(mut rest) ?? return .None) + foretold(hold, first, cross)
-            if second < -127 || second > 127 { return .None }
-            hold.x = (if cross { second } else { first }).to_i8()
-            hold.y = (if cross { first } else { second }).to_i8()
-            stick_tick = if gaps.remaining() > 0 { tick.saturating_add(small_of(mut gaps) ?? return .None) } else { std.u32.MAX }
-        }
-        out[tick.to_u64() * seats + seat] = hold
-    }
-    if keys.remaining() + gaps.remaining() + lead.remaining() + rest.remaining() > 0 { return .None }
-    .Some(())
 }
 
 /// Plays a recording again, from the beginning of any piece. The rules run as they did on the server, and everything they
@@ -191,7 +162,8 @@ pub struct Replay<R: Room> {
     priv at: u64, // the piece under way
     priv reel: Reel,
     priv event: u64 = 0,
-    priv store: Store = Store {}
+    priv store: Store = Store {},
+    priv free: bool = false // it is played differently from here on, so nothing can be compared any more
 }
 
 /// Begins with the piece that has this tick in it.
@@ -221,11 +193,11 @@ pub fn Replay.next<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) -> bool fa
         if r.at + 1 == r.pieces.len() { return false }
         r.at += 1
         let reel = opened<R>(r.pieces[r.at])?
-        let state = words(r.room)
         // The joint. What the last piece came to is what this one begins with, to the last bit.
+        let state = if r.free { reel.words.clone() } else { words(r.room) }
         for i in 0..state.len() { if state[i] != reel.words[i] { fail Parted { tick: r.tick, why: "Piece ${r.at + 1} begins with another state than the one before it ends with." } } }
-        if reel.next != r.store.next { fail Parted { tick: r.tick, why: "Piece ${r.at + 1} counts the orders differently." } }
-        for i in 0..r.seats.len() { if r.seats[i] != reel.seats[i] { fail Parted { tick: r.tick, why: "Piece ${r.at + 1} begins with other players." } } }
+        if !r.free && reel.next != r.store.next { fail Parted { tick: r.tick, why: "Piece ${r.at + 1} counts the orders differently." } }
+        for i in 0..r.seats.len() { if !r.free && r.seats[i] != reel.seats[i] { fail Parted { tick: r.tick, why: "Piece ${r.at + 1} begins with other players." } } }
         r.reel = move reel
         r.event = 0
     }

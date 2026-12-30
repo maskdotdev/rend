@@ -1,0 +1,81 @@
+namespace rooms
+
+// Plays a recording up to a tick, changes what one player holds there, and lets everybody else go on as they did. The
+// result is a recording of its own.
+
+/// What somebody holds instead, for so many ticks.
+pub struct Turn { pub seat: u64, pub keys: Option<u16> = .None, pub stick: Option<(i8, i8)> = .None, pub ticks: u32 = 1 }
+
+pub struct Fork<R: Room, S: Shop> {
+    pub replay: Replay<R>,
+    pub shop: S,
+    pub tape: Tape,
+    pub parted: u32 = 0, // the first tick in which the room asked the store for something else, or 0
+    priv answers: Vec<(u32, Letter)> = []
+}
+
+const SERVES: u32 = 3 // ticks that the shop takes to answer, once the recorded answers do not fit any more
+
+/// Plays up to this tick and compares everything. The next one is the first that can be different.
+pub fn Fork.new<R: Room + std.Storable, S: Shop + std.Storable>(plan: Plan, move all: Vec<Piece>, at: u32, rules: u64, load: ([u32]) -> R, words: (R) -> Vec<u32>) -> Fork<R, S> fails { Parted } {
+    if all.is_empty() { fail Parted { tick: 0, why: "There is no whole piece in this recording." } }
+    let first = all[0].first
+    let tape = Tape.new(plan, all[0].room, rules, 60)
+    let f = Fork<R, S> { replay: Replay.new(plan.clone(), move all, first, load)?, shop: Shop.open<S>(), tape }
+    f.reach(at, words)?
+    f
+}
+
+fn Fork.reach<R: Room, S: Shop>(mut f: Fork<R, S>, at: u32, words: (R) -> Vec<u32>) fails { Parted } {
+    while f.replay.tick + 1 < at {
+        if !f.replay.next(words)? { fail Parted { tick: f.replay.tick, why: "The recording ends with this tick." } }
+        f.replay.play(words)?
+        // The store of a fork knows only this match.
+        for o in f.replay.orders.clone() { let _ = f.shop.serve(o) }
+    }
+    // What was held before is what the new recording begins with.
+    for i in 0..f.replay.seats.len() { f.tape.before[i] = f.replay.seats[i] }
+    f.replay.free = true
+}
+
+/// Plays until the recording ends, or this tick is over.
+pub fn Fork.run<R: Room, S: Shop>(mut f: Fork<R, S>, t: Turn, until: u32, words: (R) -> Vec<u32>) fails { Parted } {
+    let from = f.replay.tick + 1
+    while f.replay.tick < until {
+        if !f.replay.next(words)? { break }
+        let tick = f.replay.tick + 1
+        if tick < from + t.ticks {
+            if t.keys is .Some(keys) { f.replay.seats[t.seat].hold.keys = keys & f.replay.plan.keys }
+            if t.stick is .Some((x, y)) { f.replay.seats[t.seat].hold.x = x; f.replay.seats[t.seat].hold.y = y }
+        }
+        if f.parted > 0 {
+            f.replay.mail.retain { l => l.from != STORE }
+            let mine: Vec<Letter> = []
+            let later: Vec<(u32, Letter)> = []
+            for (due, l) in move std.mem.replace(mut f.answers, []) { if due <= tick { mine.push(move l) } else { later.push((due, move l)) } }
+            f.answers = move later
+            mine.append_cloned(f.replay.mail)
+            f.replay.mail = move mine
+        }
+        if f.tape.begins() { f.tape.begin(tick, words(f.replay.room), f.replay.store.next) }
+        R.step(mut f.replay.room, f.replay.seats, f.replay.mail, mut f.replay.store)
+        f.replay.tick = tick
+        let orders = std.mem.replace(mut f.replay.store.orders, [])
+        f.tape.turn(f.replay.seats, f.replay.mail, orders)
+        if f.tape.checks() { f.tape.check(words(f.replay.room)) }
+        if f.parted == 0 && orders != f.replay.orders { f.parted = tick }
+        for o in orders {
+            let answer = f.shop.serve(o)
+            if f.parted > 0 { if answer is .Some(a) { f.answers.push((tick + SERVES, Letter { from: STORE, number: a.number, back: 0, kind: a.kind, words: a.words.clone() })) } }
+        }
+    }
+}
+
+/// The new recording. It begins with the tick that is different.
+pub fn Fork.save<R: Room, S: Shop>(mut f: Fork<R, S>, words: (R) -> Vec<u32>) -> std.bytes.Bytes {
+    f.tape.end(words(f.replay.room))
+    while f.tape.work() {}
+    let all = std.bytes.Bytes.new()
+    for piece in f.tape.done { all.push_bytes(piece.view_of()) }
+    all
+}
