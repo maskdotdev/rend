@@ -79,6 +79,17 @@ test "refuse malformed steps" {
     }
 }
 
+test "input steps validate the whole JSON document before reporting a bad move" {
+    provide { std.sys.MemFs } {
+        for source in ["", "  ", "[{},\n  {]", "[{}]\n  []", "[{\"keys\":0}] trailing", "[{\"keys\":0},]"] {
+            let expected = try { let _ = parse_settings(source)?; "" } catch { Invalid { message } => message }
+            assert expected.contains("line ") && scripted(source)? == expected
+        }
+        assert scripted(" \n[{\"keys\":0}, {\"keys\":0, \"keys\":1, \"ticks\":2.0}]\t")? == "1 0 0 0 0 2 1 0 0 0"
+        assert scripted(r#"[{"keys":0},{"keys":1},{}]"#)? == "Invalid input step 2"
+    }
+}
+
 test "refuse keys and points a game does not have" {
     provide { std.sys.MemFs } {
         let known = "Use none, a mask up to 13 or Space, KeyA, primary, point"

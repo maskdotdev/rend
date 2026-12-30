@@ -6,11 +6,7 @@ namespace projects
 /// Runs a vertex shader for one packet and says where it lies, what its first pixel gets or why it was refused.
 priv fn shade_placed(vertex: str, packet: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Invalid, std.sys.IoError } {
     let code = "${shade_compile(shade_material("void main(){ oColor=vec4(1.); }"))?}${shade_vertex([("test.vert", vertex.clone())])?}"
-    let temp = std.r#test.TempDir.with_prefix("rend-vertex")?
-    defer { temp.close() ?? () }
-    let file = "${temp.path()}/placed.blood"
-    std.sys.write_text(file, "$code${SHADE_PLACE.replace("PACKET", packet)}")?
-    let ran = build_run(std.os.env("REND_BLOOD") ?? ".rend/toolchain/blood", ["run", file], ".")?
+    let ran = shade_program("placed", "$code${SHADE_PLACE.replace("PACKET", packet)}", "--dev")?
     if ran.status == 0 && !ran.killed { ran.out.trim().clone() } else { "${ran.status} ${ran.err}" }
 }
 
@@ -20,7 +16,7 @@ struct Refused { message: str }
 /// In thousandths, since a place loses its last digits on the way through the clip space.
 fn fine(value: f32) -> i64 { (value * 1000.0).round_ties_even().to_i64() }
 
-fn main() -> u8 {
+pub fn main() -> u8 {
     provide { std.sys.Host } {
         let texel: Vec<u32> = [0xff000000u32]
         let none = ShadePicture { texels: texel.view_of(), width: 1, height: 1, smooth: false }
@@ -156,7 +152,12 @@ test "the materials of a game with quads give the colors that their shader says"
         let temp = std.r#test.TempDir.with_prefix("rend-material")?
         defer { temp.close() ?? () }
         build_sync(temp.path(), files)?
-        let ran = build_run(std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood", ["test", "platform/quads", "-k", "material:", "--format=compact"], temp.path())?
+        let args: Vec<str> = ["test", "platform/quads", "-k", "material:", "--format=compact"]
+        let guarded = std.sys.Env.var("BLOOD_RT_GUARD") == .Some("1")
+        if guarded {
+            args.push(if std.sys.Env.var("BLOOD_RT_GUARD_UNDERFLOW") == .Some("1") { "--guard=underflow" } else { "--guard" })
+        }
+        let ran = build_run(std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood", args, temp.path(), if guarded { .Some(shade_compiler_env()) } else { .None })?
         if ran.status != 0 { std.sys.Stdio.eprintln("${ran.out}${ran.err}") }
         assert ran.status == 0 && ran.out.contains("executed=6 passed=6 failed=0")
     }

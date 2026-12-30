@@ -32,14 +32,14 @@ priv struct ForkLedger {
 /// `asks` is each seat's newest request, and `mail` the facts it has yet to hear.
 @derive(Eq, Hash)
 priv struct ForkWorld {
-    clients: Vec<ForkClient> = [ForkClient {}, ForkClient {}], ledger: ForkLedger = ForkLedger {},
-    asks: Vec<ForkAsk> = [ForkAsk {}, ForkAsk {}], mail: Vec<Vec<Mail>> = [[], []], sound: bool = true
+    clients: [ForkClient; 2] = [ForkClient {}, ForkClient {}], ledger: ForkLedger = ForkLedger {},
+    asks: [ForkAsk; 2] = [ForkAsk {}; 2], mail: [Vec<Mail>; 2] = [[], []], sound: bool = true
 }
 
 /// `saved` is each seat as the agent last saw it, and `cut` the ledger at the cut.
 @derive(Eq, Hash)
 priv struct Fork {
-    worlds: Vec<ForkWorld>, saved: Vec<ForkClient> = [ForkClient {}, ForkClient {}],
+    worlds: Vec<ForkWorld>, saved: [ForkClient; 2] = [ForkClient {}, ForkClient {}],
     fenced: bool = false, cut: ForkLedger = ForkLedger {}, moved: bool = false
 }
 
@@ -150,7 +150,7 @@ priv fn Fork.try_cut(mut f: Fork, slip: ForkSlip) {
         return
     }
     f.cut = f.worlds[0].ledger
-    f.worlds.push(ForkWorld { clients: f.saved.clone(), ledger: f.cut, asks: f.worlds[0].asks.clone() })
+    f.worlds.push(ForkWorld { clients: f.saved.clone(), ledger: f.cut, asks: f.worlds[0].asks })
 }
 
 priv fn fork_law(name: str, holds: bool, mut broken: Vec<verify.FailureId>) {

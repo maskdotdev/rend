@@ -35,7 +35,14 @@ priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.s
     if !(info.kind is .File) || info.len > SCRIPT_FILE {
         fail Invalid { message: "--inputs needs a JSON file of at most 2 MiB" }
     }
-    script_steps(script_stage(project), parse_settings(script_text(path_read(file)?))?)?
+    let text = script_text(path_read(file)?)
+    try { script_steps(script_stage(project), text)? } catch {
+        Invalid { message } => fail Invalid { message },
+        bad => {
+            let at = bad.location(text)
+            fail Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
+        }
+    }
 }
 
 priv fn script_stage(project: std.json.Value) -> ScriptStage {
@@ -65,10 +72,19 @@ priv fn script_stage(project: std.json.Value) -> ScriptStage {
     }
 }
 
-priv fn script_steps(stage: ScriptStage, steps: std.json.Value) -> Vec<u8> fails { Invalid } {
-    if !steps.is_array() || steps.len() == 0 {
-        fail Invalid { message: "--inputs needs a nonempty array of input steps" }
+/// Check the whole file before judging the first step, so a syntax error still wins.
+/// Only one step and its normalized fields need to live alongside the output.
+priv fn script_steps(stage: ScriptStage, text: str) -> Vec<u8> fails { Invalid, std.json.Bad } {
+    let check = std.json.Cursor.new(text)
+    check.skip_value()?
+    if !check.at_end() {
+        let at = std.json.skip_ws(text, check.offset())
+        let after = at
+        fail std.json.Bad { at, expected: "the end of the input", found: std.json.lex(text, mut after) }
     }
+    let steps = std.json.Cursor.new(text)
+    let empty = Invalid { message: "--inputs needs a nonempty array of input steps" }
+    if steps.kind()? != .Array { fail empty }
     let out = std.bytes.Bytes.new()
     let total: u64 = 0
     let x: u64 = 0
@@ -76,8 +92,9 @@ priv fn script_steps(stage: ScriptStage, steps: std.json.Value) -> Vec<u8> fails
     // The place of each finger that is down.
     let down: Vec<Option<u64>> = []
     for _ in 0..stage.fingers { down.push(.None) }
-    for index in 0..steps.len() {
-        let .Some(step) = steps.at_view(index) else { break }
+    let index: u64 = 0
+    while steps.next_elem()? is .Some(item) {
+        let step = canonical(item.decode<std.json.Value>()?)
         let keys = script_shape(step, index)?
         let ticks: u64 = 1
         if step.get_view("ticks") is .Some(given) {
@@ -107,7 +124,9 @@ priv fn script_steps(stage: ScriptStage, steps: std.json.Value) -> Vec<u8> fails
             ticks = ticks - 1
         }
         if ticks > 0 { script_words(mut out, [ticks, mask, x, y, 0]) }
+        index += 1
     }
+    if index == 0 { fail empty }
     std.bytes.Bytes.into_vec(move out)
 }
 

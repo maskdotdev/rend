@@ -6,16 +6,62 @@ namespace projects
 // They run from the root of the repository, with the compiler that ./rend names or its pinned copy. If neither is there,
 // they fail, since a shader that no compiler saw is not checked.
 
+/// Blood is itself a Blood program. Give the compiler its usual allocator even in a guarded test.
+priv fn shade_compiler_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if key != "BLOOD_RT_GUARD" && key != "BLOOD_RT_SCRUB" { env.push("$key=$value") }
+    }
+    env
+}
+
+/// Build separately so the translated program still inherits every guard of its parent test.
+priv fn shade_program(name: str, source: str, mode: str) -> BuildRun
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Invalid, std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("rend-shader")?
+    defer { temp.close() ?? () }
+    let files = Map.new<str, str>()
+    files.insert("workspace.blood", r#"Workspace { members: ["worker_entry"] }"#)
+    files.insert("worker_entry/package.blood", r#"Package { name: "worker_entry", caps: [.Stdio, .Env] }"#)
+    files.insert("worker_entry/src/$name.blood", source.clone())
+    build_sync(temp.path(), files)?
+    let root = std.sys.Fs.resolve(".")?
+    let compiler = std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood"
+    let exe = "${temp.path()}/shader"
+    let built = build_blood(compiler, ["build", "worker_entry.main", mode.clone(), "-o", exe.clone()], temp.path(), .Some(shade_compiler_env()))?
+    if built.killed || built.status != 0 { return built }
+    build_run(exe, [], ".")?
+}
+
+test "shader programs inherit the test guards and their compiler does not" {
+    provide { std.sys.Host } {
+        for row in shade_compiler_env() {
+            assert !row.starts_with("BLOOD_RT_GUARD=") && !row.starts_with("BLOOD_RT_SCRUB=")
+        }
+        let source = r#"namespace worker_entry
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        for key in ["BLOOD_RT_GUARD", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD_UNDERFLOW"] {
+            std.sys.Stdio.write_out("${std.sys.Env.var(key) ?? "-"}\n") ?? ()
+        }
+        0
+    }
+}"#
+        let ran = shade_program("guards", source, "--release")?
+        let expected = ""
+        for key in ["BLOOD_RT_GUARD", "BLOOD_RT_SCRUB", "BLOOD_RT_GUARD_UNDERFLOW"] {
+            expected.push(std.sys.Env.var(key) ?? "-")
+            expected.push("\n")
+        }
+        assert ran.status == 0 && !ran.killed && ran.out == expected
+    }
+}
+
 /// Translates a shader, adds the harness and these checks and runs it all. Returns "ok" or what went wrong.
 priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
         let made = shade_compile(parts)?
-        let temp = std.r#test.TempDir.with_prefix("rend-shader")?
-        let dir = temp.path().clone()
-        defer { temp.close() ?? () }
-        let file = "$dir/$name.blood"
-        std.sys.write_text(file, "$made$SHADE_HARNESS$checks")?
-        let ran = build_blood(std.os.env("REND_BLOOD") ?? ".rend/toolchain/blood", ["run", "--release", file], ".")?
+        let ran = shade_program(name, "$made$SHADE_HARNESS$checks", "--release")?
         if ran.status == 0 && !ran.killed { "ok" } else { "${ran.status} ${ran.err}" }
     } catch {
         Invalid { message } => message,
