@@ -73,16 +73,33 @@ fn shaped(shapes: [Shape], kind: u8, way: Way) -> Option<u64> {
     if at == 0 || at > shapes.len() || shapes[at - 1].way != way { .None } else { .Some(at - 1) }
 }
 
-/// A number that differs as soon as anything in the descriptions does. Two sides with different ones do not talk.
+/// A number that differs as soon as anything in the descriptions does. Two sides with different ones do not talk. It is FNV-1a,
+/// because every page of a game in a room carries this, and the tables of a faster one would weigh more than all of its rules.
 pub fn stamp(shapes: [Shape], version: u32) -> u32 {
-    let text = std.bytes.Bytes.new()
-    text.push_u32_le(version)
+    let h = folded(0x811c_9dc5, version)
     for s in shapes {
-        text.push_str("${s.name}/${way_name(s.way)}/${s.decoration}/${s.keys}")
-        for f in s.fields { text.push_str(":${f.name}=${f.least}..${f.most}") }
+        h = folded(named(h, s.name), way_code(s.way) | (if s.decoration { 256 } else { 0 }) | (s.keys.to_u32() << 16))
+        for f in s.fields { h = bound(bound(named(h, f.name), f.least), f.most) }
     }
-    std.hash.crc32(text.view_of())
+    h
 }
+
+fn folded(h: u32, word: u32) -> u32 {
+    let out = h
+    for i in 0..4u32 { out = (out ^ ((word >> (i * 8)) & 255)).wrapping_mul(0x0100_0193) }
+    out
+}
+
+fn bound(h: u32, n: i64) -> u32 { if n < 0 { folded(folded(h, 1), (-n).to_u32()) } else { folded(folded(h, 0), n.to_u32()) } }
+
+fn named(h: u32, name: str) -> u32 {
+    let out = h
+    let bytes = std.bytes.of_str(name)
+    for byte in bytes { out = (out ^ byte.to_u32()).wrapping_mul(0x0100_0193) }
+    folded(out, name.len().to_u32())
+}
+
+fn way_code(w: Way) -> u32 { match w { .Ask => 1, .Order => 2, .Answer => 3, .Newest => 4, .Kept => 5, .Once => 6 } }
 
 pub fn way_name(w: Way) -> str {
     match w { .Ask => "ask", .Order => "order", .Answer => "answer", .Newest => "newest", .Kept => "kept", .Once => "once" }

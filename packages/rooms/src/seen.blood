@@ -16,7 +16,9 @@ pub struct Seen {
     priv once: Table = Table {}
 }
 
-pub struct Line { pub seat: u64, pub text: str }
+pub struct Line { pub seat: u64, priv bytes: Vec<u8> }
+
+pub fn Line.text(l: Line) -> str { std.text.from_utf8_lossy(l.bytes) }
 
 /// Everything of this kind.
 pub fn Seen.all<T: Record>(s: Seen) -> Vec<T> {

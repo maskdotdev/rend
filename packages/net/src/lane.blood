@@ -10,7 +10,8 @@ pub const MOST_KEPT: u64 = 4096 // messages that wait for the other side. Whoeve
 struct Kept { number: u32, bytes: std.bytes.Bytes }
 
 pub struct Lane {
-    priv kept: std.VecDeque<Kept> = std.VecDeque.new<Kept>(),
+    priv kept: Vec<Kept> = [],
+    priv gone: u64 = 0, // how many at the front of `kept` the other side has. They leave together, so that few are moved
     priv said: u32 = 0,
     priv given: u32 = 0, // the last one that the present connection got
     priv heard: u32 = 0,
@@ -21,11 +22,11 @@ pub fn Lane.new() -> Lane { Lane {} }
 
 /// Puts a message on its way and returns its number. `.None` if it is too long or too many wait.
 pub fn Lane.say(mut l: Lane, bytes: [u8]) -> Option<u32> {
-    if bytes.len() > LONGEST || l.kept.len() >= MOST_KEPT { return .None }
+    if bytes.len() > LONGEST || l.waiting() >= MOST_KEPT { return .None }
     l.said += 1
     let copy = std.bytes.Bytes.new()
     copy.push_bytes(bytes)
-    l.kept.push_back(Kept { number: l.said, bytes: copy })
+    l.kept.push(Kept { number: l.said, bytes: copy })
     .Some(l.said)
 }
 
@@ -33,10 +34,9 @@ pub fn Lane.say(mut l: Lane, bytes: [u8]) -> Option<u32> {
 pub fn Lane.next(mut l: Lane, mut out: std.bytes.Bytes) -> bool {
     if l.given == l.said { return false }
     let at = l.kept.len() - (l.said - l.given).to_u64()
-    let .Some(kept) = l.kept.get(at) else { return false }
-    out.push_u32_le(kept.number)
-    out.push_bytes(kept.bytes.view_of())
-    l.given = kept.number
+    out.push_u32_le(l.kept[at].number)
+    out.push_bytes(l.kept[at].bytes.view_of())
+    l.given = l.kept[at].number
     true
 }
 
@@ -52,14 +52,14 @@ pub fn Lane.again_within(mut l: Lane, times: u64, most: u64, mut out: std.bytes.
     l.marks[7] = l.said
     let count = 0u8
     let used = 0u64
-    for i in 0..l.kept.len() {
-        let .Some(kept) = l.kept.get(i) else { break }
-        if kept.number <= floor || count == 255 || used + 6 + kept.bytes.len() > most { continue }
+    for i in l.gone..l.kept.len() {
+        let size = l.kept[i].bytes.len()
+        if l.kept[i].number <= floor || count == 255 || used + 6 + size > most { continue }
         count += 1
-        used += 6 + kept.bytes.len()
-        out.push_u32_le(kept.number)
-        out.push_u16_le(kept.bytes.len().to_u16())
-        out.push_bytes(kept.bytes.view_of())
+        used += 6 + size
+        out.push_u32_le(l.kept[i].number)
+        out.push_u16_le(size.to_u16())
+        out.push_bytes(l.kept[i].bytes.view_of())
     }
     count
 }
@@ -74,17 +74,21 @@ pub fn Lane.take(mut l: Lane, number: u32) -> bool {
 /// The other side has everything up to `heard`. False if it claims more than was ever said.
 pub fn Lane.confirm(mut l: Lane, heard: u32) -> bool {
     if heard > l.said { return false }
-    while l.kept.front() is .Some(first) {
-        if first.number > heard { break }
-        let _ = l.kept.pop_front()
+    while l.gone < l.kept.len() && l.kept[l.gone].number <= heard { l.gone += 1 }
+    if l.gone > 0 && l.gone * 2 >= l.kept.len() {
+        let gone = l.gone
+        let rest: Vec<Kept> = []
+        for one in move std.mem.replace(mut l.kept, []) { if gone > 0 { gone -= 1 } else { rest.push(move one) } }
+        l.kept = move rest
+        l.gone = 0
     }
     l.given = std.num.max(l.given, heard)
     true
 }
 
 /// A new connection begins. What the other side has not confirmed goes on its way again.
-pub fn Lane.restart(mut l: Lane) { l.given = l.said - l.kept.len().to_u32() }
+pub fn Lane.restart(mut l: Lane) { l.given = l.said - l.waiting().to_u32() }
 
 pub fn Lane.heard(l: Lane) -> u32 { l.heard }
 pub fn Lane.said(l: Lane) -> u32 { l.said }
-pub fn Lane.waiting(l: Lane) -> u64 { l.kept.len() }
+pub fn Lane.waiting(l: Lane) -> u64 { l.kept.len() - l.gone }

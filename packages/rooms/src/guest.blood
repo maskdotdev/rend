@@ -74,6 +74,8 @@ pub fn Guest.admit<B: Bot>(mut g: Guest<B>, ticket: Secret) {
     g.secret = ticket
     g.ticket = true
     g.refused = .None
+    // Another room may stand behind it. If UDP only failed because the last one was gone, it deserves another try.
+    if g.failed > 0 { g.failed = 0; g.plain = false }
     g.anew = true
 }
 
@@ -103,8 +105,19 @@ pub fn Guest.opened<B: Bot>(mut g: Guest<B>) {
     g.out.push(Parcel { to: 0, channel: net.CONTROL, bytes: hello.write() })
 }
 
-/// The line broke. The next picture asks for another.
-pub fn Guest.dropped<B: Bot>(mut g: Guest<B>) { if g.refused is .None { g.anew = true } }
+/// The line broke, or could not even begin. The next picture asks for another.
+pub fn Guest.dropped<B: Bot>(mut g: Guest<B>) {
+    if !(g.refused is .None) { return }
+    if !g.anew && g.welcomed == 0 { g.fails() }
+    g.anew = true
+}
+
+/// If UDP does not get through here, the same session goes on over a WebSocket. If that does not either, the server may only
+/// have been away, and the better way deserves another try.
+fn Guest.fails<B: Bot>(mut g: Guest<B>) {
+    g.failed += 1
+    if g.failed % 2 == 0 { g.plain = !g.plain }
+}
 
 pub fn Guest.playing<B: Bot>(g: Guest<B>) -> bool { g.welcomed > 0 && g.refused is .None }
 
@@ -167,7 +180,7 @@ fn Guest.told<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8]) {
 fn Guest.took<B: Bot>(mut g: Guest<B>, channel: u8, number: u32, body: [u8]) {
     if channel == FACTS { g.waiting.push((number, std.bytes.Bytes.from_vec(body.to_vec()))); return }
     if body.len() < 2 { return }
-    if body[0] == CHAT { g.seen.heard.push(Line { seat: body[1].to_u64(), text: std.text.from_utf8_lossy(body[2..]) }) }
+    if body[0] == CHAT { g.seen.heard.push(Line { seat: body[1].to_u64(), bytes: body[2..].to_vec() }) }
     if body[0] == RENEWED { if Secret.of(body[1..]) is .Some(secret) { g.secret = secret } }
 }
 
@@ -260,12 +273,7 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
 /// Notices a line that is gone and a way that has become another one.
 fn Guest.watch<B: Bot>(mut g: Guest<B>, now: u64) {
     if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
-        if g.welcomed == 0 {
-            g.failed += 1
-            // If UDP does not get through here, the same session goes on over a WebSocket. If that does not either, the server
-            // may only have been away, and the better way deserves another try.
-            if g.failed % 2 == 0 { g.plain = !g.plain }
-        }
+        if g.welcomed == 0 { g.fails() }
         g.anew = true
     }
     if now > g.paced + AGE_NS {

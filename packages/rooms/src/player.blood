@@ -28,7 +28,7 @@ pub struct Player {
     priv shows: bool = false, // the world has a picture of this room
     priv anew: bool = false, // the world has to be told everything
     priv begun: u32 = 0,
-    priv queue: std.VecDeque<Handed> = std.VecDeque.new<Handed>(),
+    priv queue: Vec<Handed> = [],
     priv last: u64 = 0, // when the last step was
     priv word: u64 = 0, // when the room said something last
     priv clock: u64 = 0, // goes on evenly with the steps, whenever those are called
@@ -109,13 +109,14 @@ pub fn Player.before<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, mut out: 
     out.push((((p.shown % tick_ns) << 16) / tick_ns).to_u32() | ((((p.clock + tick_ns - std.num.min(g.next, p.clock + tick_ns)) << 16) / tick_ns).to_u32() << 16))
     if p.anew { p.anew = false; p.shows = false }
     let once = 0u64
-    while p.queue.front() is .Some(first) {
-        if out.len() + 3 + first.bytes.len() / 4 > NEWS_WORDS || (once > 0 && once + first.once > AT_ONCE) { break }
-        let one = p.queue.pop_front() ?? break
+    let waits: Vec<Handed> = []
+    for one in move std.mem.replace(mut p.queue, []) {
+        if waits.len() > 0 || out.len() + 3 + one.bytes.len() / 4 > NEWS_WORDS || (once > 0 && once + one.once > AT_ONCE) { waits.push(move one); continue }
         once += one.once
         p.shows = p.shows || one.what == PICTURE
         one.write(mut out)
     }
+    p.queue = move waits
     let state = p.state(g, now)
     if state == PLAYING { p.played = true }
     out[0] |= state
@@ -157,14 +158,14 @@ fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
             // Up at once and down slowly, so that this stays above nearly all of them.
             if late > p.late { p.late += (late - p.late) / 4 } else { p.late -= (p.late - late) / 256 }
         }
-        p.queue.push_back(move h)
+        p.queue.push(move h)
     }
     if p.queue.len() > BEHIND { p.anew = true }
     if p.anew && g.seen.tick > 0 {
         // All of it again, as if everything had just appeared.
         p.queue.clear()
-        for bytes in changes(Table {}, Sight { kept: g.seen.kept.clone() }, g.seen.shapes, g.seen.tick) { p.queue.push_back(Handed { what: CHANGES, at: now, tick: g.seen.tick, once: 0, bytes: bytes.clone() }) }
-        p.queue.push_back(g.pictured(now))
+        for bytes in changes(Table {}, Sight { kept: g.seen.kept.clone() }, g.seen.shapes, g.seen.tick) { p.queue.push(Handed { what: CHANGES, at: now, tick: g.seen.tick, once: 0, bytes: bytes.clone() }) }
+        p.queue.push(g.pictured(now))
     }
 }
 
