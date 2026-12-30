@@ -1,0 +1,117 @@
+namespace net_page
+
+// What a page and the lab's peer send each other to try a transport out, and what each of them has to find. Both write down
+// facts, one line for each, without a time. A transport is sound if exactly the expected facts are there, each of them once.
+
+pub const WHOLE: u64 = 100_000 // bytes of a stream in one direction
+pub const HALF: u64 = 50_000 // and of one that comes back
+pub const FEW: u64 = 1_000 // of a stream that somebody breaks off
+pub const MOVES: u32 = 300 // datagrams, half of them in a rush beside busy streams, and half after those at the pace of a game
+
+// The first byte of a stream or message says what to do with it, the second is its key.
+pub const DATA: u8 = 68 // look at it
+pub const ECHO: u8 = 69 // send it back
+pub const BREAK: u8 = 66 // the server breaks it off, once the page says so
+pub const HALT: u8 = 83 // the page wants no more of it, and the server goes on until it hears that
+pub const LEAVE: u8 = 88 // the page breaks it off, once the server says so
+pub const ENOUGH: u8 = 89 // the server wants no more of it
+pub const TALK: u8 = 67 // single bytes back and forth
+pub const QUIT: u8 = 81 // goodbye, the server should end the session
+
+/// What the page has to find while its first session lasts, and what the server has to find in it.
+pub const DURING: [str; 15] = [
+    "a opened", "a server stream 11 whole", "a server stream 12 whole", "a server stream 13 whole", "a server stream 14 whole",
+    "a server stream 15 whole", "a server stream 16 whole", "a echo 5 whole", "a echo 6 whole", "a broken 88", "a refused",
+    "a sent all of its streams", "a datagrams beside busy streams", "a datagrams sound", "a the server has all"
+]
+pub const AFTER: [str; 16] = [
+    "a closed in order, 7 enough", "b opened", "b closed in order, 9 go home", "b its stream ended too", "c an error in words", "c broke", "e an error in words", "e broke",
+    "f opened", "f echoes whole", "f sent all", "f closed in order, 3007 enough", "g opened", "g closed in order, 3009 go home",
+    "i opened", "i closed in order, 7 enough"
+]
+/// Nobody listens where these two knock. That can take a browser long.
+pub const NOBODY: [str; 4] = ["d an error in words", "d broke", "h an error in words", "h broke"]
+pub const PEER: [str; 18] = [
+    "a stream 1 whole", "a stream 2 whole", "a stream 3 whole", "a stream 4 whole", "a stream 5 whole", "a stream 6 whole",
+    "a echo 15 whole", "a echo 16 whole", "a reset 77", "a stopped 99", "a datagrams beside busy streams", "a datagrams sound", "a said goodbye", "i closed in order, 7 enough",
+    "b asked to end", "c refused", "f closed in order, 3007 enough", "g asked to end"
+]
+
+/// Bytes that no other stream has, so that a mix-up, a gap or a repetition shows.
+pub fn pattern(key: u8, at: u64) -> u8 { ((at * 31 + (at >> 8) * 7 + key.to_u64() * 101) & 255).to_u8() }
+
+/// `size` bytes of it from `at` on.
+pub fn piece(key: u8, at: u64, size: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(size)
+    for i in at..at + size { out.push_byte(pattern(key, i)) }
+    out
+}
+
+/// Watches one direction of a stream.
+pub struct Check { pub key: u8, pub got: u64 = 0, priv wrong: Option<u64> = .None }
+
+pub fn check_of(key: u8) -> Check { Check { key } }
+
+pub fn Check.take(mut c: Check, bytes: [u8]) {
+    for b in bytes {
+        if c.wrong is .None && b != pattern(c.key, c.got) { c.wrong = .Some(c.got) }
+        c.got += 1
+    }
+}
+
+pub fn Check.said(c: Check, size: u64) -> str {
+    if c.wrong is .Some(at) { return "${c.key} wrong at byte ${at}" }
+    if c.got != size { return "${c.key} of ${c.got} bytes, not ${size}" }
+    "${c.key} whole"
+}
+
+/// Counts numbered datagrams. They may get lost, but not come twice or damaged.
+pub struct Moves { priv seen: Vec<u8>, priv damaged: u32 = 0 }
+
+pub fn Moves.new() -> Moves { Moves { seen: Vec.filled(MOVES.to_u64(), 0u8) } }
+
+pub fn move_of(n: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(n)
+    out.push_bytes(piece((n % 251).to_u8(), 0, 40 + (n % 5).to_u64() * 200).view_of())
+    out
+}
+
+pub fn Moves.take(mut m: Moves, bytes: [u8]) {
+    let sound = bytes.len() >= 4 && std.bytes.load_u32_le(bytes, 0) < MOVES && std.bytes.eq(bytes, move_of(std.bytes.load_u32_le(bytes, 0)).view_of())
+    if sound { m.seen[std.bytes.load_u32_le(bytes, 0).to_u64()] += 1 } else { m.damaged += 1 }
+}
+
+pub fn Moves.count(m: Moves) -> u64 { m.among(0, MOVES) }
+
+fn Moves.among(m: Moves, from: u32, to: u32) -> u64 {
+    let n = 0u64
+    for i in from..to { if m.seen[i.to_u64()] > 0 { n += 1 } }
+    n
+}
+
+fn most(n: u64) -> bool { n * 20 >= MOVES.to_u64() * 7 }
+
+pub fn Moves.beside(m: Moves) -> str { if most(m.among(0, MOVES / 2)) { "datagrams beside busy streams" } else { "few datagrams beside busy streams" } }
+
+pub fn Moves.said(m: Moves) -> str {
+    for i in 0..m.seen.len() { if m.seen[i] > 1 { return "datagram ${i} came ${m.seen[i]} times" } }
+    if m.damaged > 0 { return "${m.damaged} damaged datagrams" }
+    let late = m.among(MOVES / 2, MOVES)
+    if !most(late) { return "only ${late} datagrams after the streams" }
+    "datagrams sound"
+}
+
+/// What is missing, and what should not be there.
+pub fn compare(who: str, expected: [str], found: [str]) -> Vec<str> {
+    let wrongs: Vec<str> = []
+    let left: Vec<str> = []
+    for f in found { left.push(f.clone()) }
+    for e in expected {
+        let at = 0u64
+        while at < left.len() && left[at] != e { at += 1 }
+        if at < left.len() { left[at] = left[left.len() - 1].clone(); let _ = left.pop() ?? "" } else { wrongs.push("${who} misses \"${e}\"") }
+    }
+    for l in left { wrongs.push("${who} found \"${l}\"") }
+    wrongs
+}

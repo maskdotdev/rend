@@ -1,0 +1,101 @@
+namespace net_page
+
+// What a page can ask of the module. The page has a loop, a clock and platform/web/transport.mjs, and everything else is here.
+
+/// What a page does: it plays a game, or it tries out what a transport has to do. It has one of the two.
+struct Page { port: Port = Port {}, games: Vec<Game> = [], trials: Vec<Trial> = [], offset: f64 }
+
+/// The time of the page on the clock that the whole lab shares.
+fn Page.now(p: Page, ms: f64) -> u64 { (ms * 1_000_000.0 + p.offset).to_u64() }
+
+fn number(text: str) -> u64 { std.text.parse_u64(text) ?? 0 }
+
+/// `words` has a line for each setting. `offset` is what the page's clock lacks to the lab's, in billionths of a second.
+@export("page_open")
+pub fn open(words: [u8], offset: f64) -> u64 {
+    let s = net_bench.Setup { way: net_bench.QUIC }
+    let (seat, tail) = (0u64, 0u64)
+    let trial = 0u64 // seconds that one may take
+    let urls: Vec<str> = []
+    let hashes: Vec<u8> = []
+    for line in std.text.lines(std.text.from_utf8_lossy(words)) {
+        let pair = try { std.text.split_once(line, "=")? } catch { std.NotFound { .. } => continue }
+        let (name, value) = (pair.before, pair.after)
+        if name == "trial" { trial = number(value) }
+        if name == "url" { urls.push(value.clone()) }
+        if name == "hashes" { let _ = hashes.push_hex_decoded(value) ?? 0 }
+        if name == "way" { s.way = number(value).to_u8() }
+        if name == "repeats" { s.repeats = value == "1" }
+        if name == "seed" { s.seed = number(value) }
+        if name == "start" { s.start = number(value).to_u32() }
+        if name == "steps" { s.steps = number(value).to_u32() }
+        if name == "zero" { s.zero = number(value) }
+        if name == "seat" { seat = number(value) }
+        if name == "tail" { tail = number(value) }
+    }
+    let page = Page { offset }
+    if trial > 0 { page.trials.push(Trial.new(move urls, move hashes, trial)) } else { page.games.push(Game.new(s, seat.to_u8(), tail.to_u32(), move urls, move hashes)) }
+    match move std.hot.try_box_new(move page) {
+        .Ok(state) => state
+        .Err(_) => 0
+    }
+}
+
+/// Something happened to a line. A handle that does not exist stops the module, so that no event is lost in silence.
+@export("transport_event")
+pub fn event(state: u64, kind: u32, line: u32, stream: u32, code: u32, ms: f64, bytes: [u8]) {
+    std.hot.with_box_mut(state, { mut p: Page =>
+        let now = p.now(ms)
+        for g in mut p.games { g.event(mut p.port, kind.to_u8(), line, stream, code, bytes, now) }
+        for t in mut p.trials { t.event(mut p.port, kind.to_u8(), line, stream, code, bytes, now) }
+    })
+}
+
+@export("transport_order")
+pub fn order(state: u64, mut into: [u8]) -> u32 { copy(std.hot.with_box_mut(state, { mut p: Page => p.port.next() }).view_of(), mut into) }
+
+fn copy(from: [u8], mut into: [u8]) -> u32 {
+    let size = std.num.min(from.len(), into.len())
+    for i in 0..size { into[i] = from[i] }
+    size.to_u32()
+}
+
+/// Returns 1 if the page should bring what the network card has counted, and 2 once all is over.
+@export("page_turn")
+pub fn turn(state: u64, ms: f64) -> u32 {
+    std.hot.with_box_mut(state, { mut p: Page =>
+        let now = p.now(ms)
+        let flags = 0u32
+        for g in mut p.games {
+            if g.turn(mut p.port, now) { flags += 1 }
+            if g.over { flags += 2 }
+        }
+        for t in mut p.trials {
+            t.turn(mut p.port, now)
+            if t.over { flags += 2 }
+        }
+        flags
+    })
+}
+
+/// What the network card has counted.
+@export("page_note")
+pub fn note(state: u64, sent: f64, received: f64, packets_out: f64, packets_in: f64, ms: f64) {
+    std.hot.with_box_mut(state, { mut p: Page =>
+        let now = p.now(ms)
+        let traffic = net_bench.Traffic { sent: sent.to_u64(), received: received.to_u64(), packets_out: packets_out.to_u64(), packets_in: packets_in.to_u64() }
+        for g in mut p.games { g.tape.note(traffic, now) }
+    })
+}
+
+/// Copies from the tape of a game or the facts of a trial (0), or from the story of either (1), and returns how much.
+@export("page_result")
+pub fn result(state: u64, what: u32, from: u32, mut into: [u8]) -> u32 {
+    let all = std.hot.with_box_mut(state, { mut p: Page =>
+        let out = std.bytes.Bytes.new()
+        for g in p.games { if what == 0 { out.push_bytes(g.tape.bytes()) } else { out.push_str(g.story) } }
+        for t in p.trials { if what == 0 { for f in t.facts { out.push_str("${f}\n") } } else { out.push_str(t.story) } }
+        out
+    })
+    copy(all.view_of()[std.num.min(from.to_u64(), all.len())..], mut into)
+}
