@@ -2,6 +2,8 @@
 
 The [Blood fixture](src/particles.blood) uses six particle streams. Hold the inputs fixed and change only the renderer. A win here means that the 3,600-tick clock ran out.
 
+**Latest measurements.** The [revised Metal player](#gpu-work-after-the-surface-change) spent 16–65% less GPU time behind walls at 3024 × 1701. The [last physical 120 Hz test](#what-reached-the-120-hz-display) measured a small drop in average latency and more missed refreshes. After that test we changed [when the player asks for another surface](#timing-the-surface-from-callback-arrival). The [fixed clock](#full-resolution-after-the-surface-change) and [eight-wall follow-up](#eight-walls-in-every-launch-order) measure the revised player offscreen. The new player still needs a physical display comparison.
+
 ## Replay the same work
 
 From the repository root, record once. Use these same files with each build.
@@ -160,6 +162,36 @@ We rebuilt `cfeb2272` and `1835e24f` from separate Git archives. Both used Blood
 All 96 blocks across those three scenes and four widths, including 640 pixels, used less GPU time. The 16 medians for the short wall, open stream, small particles and translucent veil changed by −0.27% to +0.09%. At 3024 pixels the closed shutters went from 15.512 to 0.082 ms, **190×** using unrounded times. The one-pixel opening measured 10.03× and the moving shutters 1.27×. The closed case removes nearly the entire stream before it reaches the GPU. Its speedup does not extend to a typical frame or to simulation.
 
 The two builds reproduced all 850 input lists and 24 generated headers from their respective sides of the first comparison. We repeated the 1,925 particle and 300 Riftfall image comparisons with zero changed bytes. The Wasm checks and both native interpolation samples still agreed, including every recorded world. The surface change left all measured package sizes unchanged. Smaller targets test pixel cost on this Mac. A physical older phone still needs a separate measurement.
+
+### Eight walls in every launch order
+
+We repeated all six eight-wall schedules at 120 Hz and 3024 × 1701. This time each schedule ran once in every order of the three players. These 108 offscreen launches included 51,840 measured slots per build. Times are medians of the per-launch values.
+
+| Build | Frames ready by the next deadline | Missed GPU intervals | Callback to GPU finish | Process CPU per submission |
+| --- | ---: | ---: | ---: | ---: |
+| Original `cfeb2272` | 20,195 | 8 | 8.66 ms | 0.419 ms |
+| Displayed `ea19f09a` | 39,378 | 40 | 7.48 ms | 1.251 ms |
+| Revised `1835e24f` | 39,546 | 14 | 7.80 ms | 1.266 ms |
+
+The revised build beat the original deadline count in 28 of 36 groups. Its lead of 19,351 frames stayed above 13,700 when we omitted any one schedule. Missed intervals between completions rose by six. All 84,240 simulation ticks matched. The three players stayed at two surfaces throughout.
+
+Against the displayed build, the [earlier loss of 1,367 frames](#repeating-the-same-120-hz-schedule) became a gain of 168. The revised player trailed in 21 groups and the median change was −36. Removing one schedule at a time gave −1,880 to +848. The change in deadline count is inconclusive. One launch of the displayed build accounted for 17 missed intervals. Removing its entire schedule still leaves seven fewer misses on the revised player.
+
+### CPU work at 120 Hz
+
+The eight-wall process times prompted a separate comparison of `cfeb2272` and `1835e24f`. We took the 18 original 120 Hz schedules at 3024 × 1701 and alternated which player ran first within each scene. Each launch had a one-second warm-up and 12 measured seconds. All 28,080 simulation ticks matched. Each build submitted all 25,920 pictures.
+
+We read `proc_pid_rusage` with `RUSAGE_INFO_V6` at the start and end of each measurement. The table gives the median across six launches of each process total divided by its submissions. It includes the test harness and system work charged to the player.
+
+| Scene | CPU time | Million instructions | Million cycles | Process energy estimate |
+| --- | ---: | ---: | ---: | ---: |
+| Four walls | 1.311 → 1.199 ms | 3.895 → 3.187 | 2.005 → 1.832 | 330 → 285 µJ |
+| Six walls | 1.269 → 1.121 ms | 3.785 → 3.054 | 1.912 → 1.708 | 307 → 261 µJ |
+| Eight walls | 0.430 → 1.212 ms | 4.090 → 3.520 | 1.316 → 2.030 | 1,420 → 335 µJ |
+
+The revised player executed fewer instructions and used less estimated process energy in all 18 pairs. Four and six walls took less CPU time in 11 of 12 pairs. **Eight walls took more CPU time in all six.** In that scene the process needed more cycles, and the median ratio of cycles to CPU nanoseconds fell from 3.06 to 1.68. The share of instructions counted by macOS in `ri_pinstructions` changed from 99.6% to under 0.1%. These measurements include differences in how the Mac scheduled each process.
+
+With eight walls the median callback-to-GPU time fell from 8.67 to 7.00 ms. The revised build met 7,001 deadlines out of 8,640, up from 4,199. The number of missed intervals between completions rose from zero to three. Process energy excludes the display and cannot establish battery use on a phone.
 
 ### Four walls on Android 11
 
