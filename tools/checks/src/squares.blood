@@ -1,0 +1,340 @@
+// ./tools/checks/run squares [--browser]
+// One game with menus in Japanese, Korean and two kinds of Chinese and a line to type into. Its letters come as pictures while it
+// runs, from fonts that npm --prefix tools/art/noto ci installs. A browser gets one picture at a time, the first two broken.
+namespace checks
+
+priv struct Menu { language: str, menu: str, rare: str }
+
+priv fn squares_menus() -> Vec<Menu> {
+    [Menu { language: "jp", menu: "新しい冒険を始める", rare: "𠮷髙" }, Menu { language: "kr", menu: "새로운여행시작하기", rare: "힣똠" },
+        Menu { language: "sc", menu: "开启新的冒险旅程吧", rare: "龘鹤" }, Menu { language: "tc", menu: "開啟新的冒險旅程吧", rare: "龘鶴" }]
+}
+
+priv const SQUARES_FILES: u64 = 8
+priv const SQUARES_WIDTH: u64 = 512
+priv const SQUARES_HEIGHT: u64 = 208
+priv const SQUARES_FIELD: str = "input[aria-label=\"Chat\"]"
+
+/// Counts what the letters cost a page. The workers may use neither a bitmap nor a canvas, and tell how much they held at once.
+priv const SQUARES_METER: str = r#"(()=>{
+window.peaks=[];window.latin=[];window.fonts=[];window.fontBytes=0
+const url=URL.createObjectURL,Plain=Worker,proto=WebGL2RenderingContext.prototype,storage=proto.texStorage2D,upload=proto.texSubImage2D
+const meter=`self.OffscreenCanvas=self.createImageBitmap=undefined;(()=>{
+  let input=0,chunk=0
+  const read=ReadableStreamDefaultReader.prototype.read,post=self.postMessage.bind(self)
+  self.addEventListener("message",({data})=>{if(data.place!==undefined){input=data.bytes?data.bytes.byteLength:0;chunk=0}})
+  ReadableStreamDefaultReader.prototype.read=async function(){const got=await read.call(this);if(got.value)chunk=Math.max(chunk,got.value.buffer.byteLength);return got}
+  self.postMessage=(data,list)=>{if(data.levels)data.peak=input+data.levels[0].byteLength+8+chunk;post(data,list)}
+})();\n`
+URL.createObjectURL=function(blob){if(blob.type==="text/javascript")blob=new Blob([meter,blob],{type:blob.type});return url.call(this,blob)}
+window.Worker=function(...all){const worker=new Plain(...all);worker.addEventListener("message",({data})=>{if(data&&data.peak)peaks.push(data.peak)});return worker}
+proto.texStorage2D=function(target,levels,format,w,h){
+  if(format===this.RGBA8&&w===512&&h===512)latin.push(levels,w,h)
+  if(format===this.R8)fonts.push(levels,w,h)
+  return storage.apply(this,arguments)
+}
+proto.texSubImage2D=function(target,level,x,y,w,h,format){if(format===this.RED)fontBytes+=w*h;return upload.apply(this,arguments)}
+})()"#
+
+priv fn squares(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    need(there("$root/tools/art/noto/node_modules/@fontsource"), "This check needs the fonts from npm --prefix tools/art/noto ci")?
+    let b = bench_open(root, "squares", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("library")?
+    squares_drawn(b, place)?
+    let game = b.with(place, [])?
+    let _ = all { squares_refused(b, game, place)?, squares_played(b, game, place)? }
+    say("Played four menus with typed letters and made a sheet of them.")
+    let site = squares_exported(b, game, place)?
+    say(site.told)
+    if !browser { return }
+    let sized = b.sized(game)?
+    let (one, two) = all { squares_open(b, "chromium", sized, place, site)?, squares_open(b, "webkit", sized, place, site)? }
+    say(one)
+    say(two)
+}
+
+/// Makes the Latin atlas and two pictures for each language. The Korean ones are full pages.
+priv fn squares_drawn(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let name = std.path.parent(place) ?? ""
+    let space = name[(name.rfind("/") ?? 0) + 1..].clone()
+    let latin = b.rend(["font", "latin", "$place/atlas.png", "{\"x\":0,\"y\":0,\"w\":512,\"h\":512,\"namespace\":\"$space\"}"])?
+    write("$place/src/face.blood", latin)?
+    let menus = squares_menus()
+    let files = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1, { i => try { squares_page(b, place, space, menus[i], 2 * i + 1)? } })
+    for i in 0..files.len() {
+        match files[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(made) => {
+                same(made.len(), 2, "The pictures of ${menus[i].language}")?
+                for j in 0..2 { copied(made[j], "$place/${menus[i].language}${j + 1}.webp")? }
+            },
+        }
+    }
+}
+
+priv fn squares_page(b: Bench, place: str, space: str, menu: Menu, first: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let letters = "${menu.menu}${menu.rare}"
+    let side = 160u64
+    if menu.language == "kr" {
+        // The Korean menu is among the first 361 letters, which fill a page, and both rare ones follow them.
+        let all = b.rend(["font", "squares", b.kept("kr-all"), r#"{"language":"kr","set":"hangul","em":16,"side":2048}"#])?
+        letters.push(squares_first(all, 720)?)
+        side = 1024
+    }
+    let folder = b.kept("${menu.language}-pages")
+    let options = "{\"namespace\":\"$space\",\"language\":\"${menu.language}\",\"letters\":\"$letters\",\"first\":$first,\"side\":$side}"
+    let made = ran("${b.root}/rend", ["font", "squares", folder.clone(), options], b.outside, b.env)?
+    need(made.code == 0, "The font tool failed: ${made.err}")?
+    write("$place/src/${menu.language}.blood", made.out)?
+    let lines = made.err.trim().split("\n")
+    let paths = parsed(lines[lines.len() - 1])?
+    [text(paths, "$i")? for i in 0..paths.len()]
+}
+
+/// The letters in the first `count` cells of a printed table. It has six characters for each letter: three digits for the
+/// letter and three for its cell, in base 64 from "(" on, without the backslash.
+priv fn squares_first(source: str, count: u64) -> str fails { Wrong } {
+    let from = (source.find("cells: \"") ?? fail Wrong { message: "The font tool printed no table: $source" }) + 8
+    let end = source.rfind("\"") ?? from
+    let first: Vec<Option<std.text.Char>> = [.None for _ in 0..count]
+    let at = from
+    while at + 6 <= end {
+        let numbers = [0u64, 0]
+        for i in 0..6u64 {
+            let byte = source.byte(at + i).to_u64()
+            numbers[i / 3] = 64 * numbers[i / 3] + byte - if byte > 92 { 41 } else { 40 }
+        }
+        if numbers[1] < count { first[numbers[1]] = .Some(std.text.Char(numbers[0].to_u32())) }
+        at += 6
+    }
+    let out = ""
+    for letter in first { out.push_char(letter ?? fail Wrong { message: "The font tool printed fewer than $count letters" }) }
+    out
+}
+
+priv fn squares_refused(b: Bench, game: std.json.Value, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let copy = b.kept("refused/library")
+    write("$copy/export.json", "")?
+    copied("$place/src", "$copy/src")?
+    copied("$place/package.blood", "$copy/package.blood")?
+    b.never(copy, [("pictures", "")], "presentation.squares")?
+    b.never(copy, [("presentation", r#"{ "squares": 1 }"#)], "presentation.squares")?
+    // The rules draw such letters, so the settings have to say so.
+    let without = b.asked(["player-build", "web", "press"], game.encode().replace("\"squares\":true", "\"squares\":false"))?
+    need(without.code != 0 && without.err.contains("presentation.squares"), "Letters that nobody announced: ${without.err}")?
+}
+
+/// Goes through all menus without a window.
+priv fn squares_played(b: Bench, game: std.json.Value, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let steps: Vec<str> = []
+    let key = 1u64
+    for menu in squares_menus() {
+        steps.push("{\"keys\":$key,\"ticks\":15}")
+        steps.push("{\"keys\":\"none\",\"typed\":{\"field\":1,\"text\":\"Hi ${menu.rare}🙂\"},\"ticks\":15}")
+        key *= 2
+    }
+    write(b.kept("steps"), "[${std.text.join(steps, ",")}]")?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--save", "run"])?
+    same(count(b.report(["replay", place.clone(), "run", "--sheet", "sheet.png"])?, "hash")?, count(run, "hash")?, "The end of the replay")?
+    let _ = pictured(b.kept("sheet.png"))?
+    let world = b.machine(game)?
+    world.replay(tape_read(b.sized(game)?, bytes_of(b.kept("run"))?)?)?
+    same(world.word(1), 8, "The pictures that arrived")?
+    squares_complete(world.draw()?)?
+}
+
+/// Three menus of different sizes and both rare letters stand on pictures. The smiling face, which no font has, is a box of the atlas.
+priv fn squares_complete(frame: [u32]) fails { Wrong } {
+    same(frame[32], 40, "The quads of the menu")?
+    let pages = [frame[40 + 8 * i + 6] >> 20 & 15 for i in 0..40]
+    let squares = 0u64
+    for page in pages { if page != 0 { squares += 1 } }
+    same(squares, 3 * 9 + 2, "The square letters")?
+    same(pages[39], 0, "The picture of the box")?
+}
+
+// ---- The files that players get ----
+
+/// `files` are the paths of the pictures in the order of the game.
+priv struct SquaresSite { home: str, files: Vec<str>, told: str }
+
+priv fn squares_exported(b: Bench, game: std.json.Value, place: str) -> SquaresSite needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let made = at(b.report(["export", place.clone(), "--targets", "online,web", "--version", "1", "--json"])?, "exports")?
+    let list = at(made, "0.site")?
+    let masks = 0u64
+    for i in 0..list.len() { if text(list, "$i.name")?.ends_with(".r8") { masks += 1 } }
+    same(masks, SQUARES_FILES, "The pictures of the site")?
+    let page = read(text(made, "1.artifact")?)?
+    let embedded: Vec<str> = []
+    for part in page.split("id=\"picture")[1..] {
+        let from = part.find("\">") ?? continue
+        embedded.push(part[from + 2..part.find("<") ?? part.len()].clone())
+    }
+    same(embedded.len(), SQUARES_FILES, "The pictures of the offline page")?
+    let paths = parsed(b.ask(["page-pictures"], game.encode())?)?
+    let home = text(made, "0.artifact")?
+    let files: Vec<str> = []
+    let own = "${b.root}/.rend/pixels/${text(game, "name")?}"
+    for i in 0..SQUARES_FILES {
+        let file = text(paths, "$i")?
+        let bytes = squares_plain(embedded[i])?
+        need(bytes == bytes_of("$home/$file")? && bytes == bytes_of("$own/$file")?, "Picture ${i + 1} is another one offline, on the site or in a preview")?
+        files.push(file)
+    }
+    let full = [squares_plain(embedded[2])?, squares_plain(embedded[3])?]
+    for i in 0..2 { need(full[i].len() < bytes_of("$place/kr${i + 1}.webp")?.len(), "The mask of a full page is larger than its picture")? }
+
+    // One byte short, one letter short and nothing but a header.
+    let raw = std.compress.deflate.inflate_zlib(full[0], std.compress.deflate.Options { max_out: 4194304 }) ?? fail Wrong { message: "A mask is no zlib stream" }
+    let broken: Vec<Vec<u8>> = [full[0][..full[0].len() - 1].to_vec(), std.compress.deflate.deflate_zlib(raw[..raw.len() - 1]),
+        std.compress.deflate.deflate_zlib([0; 8])]
+    for bad in broken {
+        write(b.kept("damaged.html"), page.replace(embedded[2], std.enc.base64_str(bad, .Standard)))?
+        let done = b.asked(["page-check", "web", "1", b.kept("damaged.html")], game.encode())?
+        need(done.code != 0 && (done.err.contains("font page") || done.err.contains("does not unpack")), "A damaged page of letters was taken: ${done.err}")?
+    }
+    SquaresSite { home, files, told: "Two full pages of letters take ${full[0].len()} and ${full[1].len()} bytes. Offline page, site and preview hold the same." }
+}
+
+priv fn squares_plain(text: str) -> Vec<u8> fails { Wrong } {
+    std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail Wrong { message: "A picture of the page is damaged" }
+}
+
+// ---- A slow line ----
+
+/// Which pictures the page asked for, and how many it may have. The first two arrive broken once.
+priv struct SquaresLine { asked: Vec<u64>, open: u64 = 0, broken: u64 = 0 }
+
+priv fn squares_open(b: Bench, browser: str, game: std.json.Value, place: str, site: SquaresSite) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let door = door_open()?
+    defer std.sys.Net.close_quiet(move door)
+    let address = door_address(door)?
+    let slow = std.sync.Mutex.new(SquaresLine { asked: [] })
+    let over = std.sync.Atomic.new(false)
+    let lanes = [i for i in 0u64..7]
+    // The first lane is the player, and the others are the server until the player is done.
+    let said = std.tasks.par_map_dynamic(lanes, 1, { lane =>
+        if lane == 0 {
+            let done = try { squares_seen(b, browser, game, place, address, slow)? }
+            over.store(true, .Release)
+            match done { .Ok(line) => (line, ""), .Err(Wrong { message }) => ("", "$browser: $message") }
+        } else { squares_lane(door, site, slow, over); ("", "") }
+    })
+    let _ = std.sync.Mutex.into_inner(move slow)
+    need(said[0].1 == "", said[0].1)?
+    said[0].0.clone()
+}
+
+priv fn squares_lane(door: std.os.Fd, site: SquaresSite, slow: std.sync.Mutex<SquaresLine>, over: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    while door_next(door, over) is .Some(fd) {
+        if caller_asks(fd, over) is .Some(request) { let _ = caller_hears(fd, squares_answer(site, request.path, slow, over), over) }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn squares_answer(site: SquaresSite, path: str, slow: std.sync.Mutex<SquaresLine>, over: std.sync.Atomic<bool>) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Clock } {
+    let name = path[1..path.find("?") ?? path.len()].clone()
+    if name == "" { name = "index.html" }
+    let data = if name.contains("..") { [] } else { std.sys.Fs.read("${site.home}/$name") ?? [] }
+    if data.is_empty() { return answer_head("404 Not Found", ["Content-Length: 0"]) }
+    for i in 0..site.files.len() {
+        if site.files[i] != name { continue }
+        let bad = slow.with { mut s => {
+            let first = i < 2 && s.broken == i
+            if first { s.broken += 1 } else { s.asked.push(i) }
+            first
+        } }
+        // Neither a wrong checksum nor a page that ends early may show a part of it.
+        if bad && i == 0 { let last = data.len() - 1; data[last] = data[last] ^ 1; break }
+        if bad {
+            let raw = std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options { max_out: 4194304 }) ?? []
+            data = std.compress.deflate.deflate_zlib(raw[..raw.len() - 1])
+            break
+        }
+        while !over.load(.Acquire) && slow.with({ mut s => s.open <= i }) { std.sys.Clock.sleep(std.time.millis(LANE_REST)) }
+    }
+    let kind = if name.ends_with(".html") { "text/html" } else { "application/octet-stream" }
+    let out = answer_head("200 OK", ["Content-Type: $kind", "Content-Length: ${data.len()}", "Cache-Control: no-store"])
+    out.push_bytes(data)
+    out
+}
+
+/// Lets the next picture through once the page asked for it. Returns what the page showed without it.
+priv fn squares_next(mut c: Browser, slow: std.sync.Mutex<SquaresLine>, i: u64) -> Vec<u8> needs { std.sys.Clock } fails { Wrong } {
+    same(c.advance(10)?[1].to_u64(), i, "The pictures before number ${i + 1}")?
+    let until = std.sys.Clock.now() + 5 * SECOND
+    while slow.with({ mut s => s.asked.len() }) <= i {
+        need(std.sys.Clock.now() < until, "The page never asked for picture ${i + 1}")?
+        c.pass(10)
+    }
+    same(slow.with({ mut s => s.asked.clone() }), [j for j in 0..i + 1], "What the page asked for")?
+    let blank = c.bytes("rendTest.pixels()")?
+    slow.with { mut s => { s.open = i + 1 } }
+    until = std.sys.Clock.now() + 5 * SECOND
+    while c.advance(1)?[1].to_u64() != i + 1 {
+        need(std.sys.Clock.now() < until, "Picture ${i + 1} never arrived")?
+        c.pass(10)
+    }
+    blank
+}
+
+priv fn squares_seen(b: Bench, browser: str, game: std.json.Value, place: str, address: str, slow: std.sync.Mutex<SquaresLine>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let c = stage_open(b, browser, SQUARES_WIDTH, SQUARES_HEIGHT)?
+    defer browser_close(move c)
+    c.reach(true)?
+    c.first("$PAGE_CLOCK;$SQUARES_METER")?
+    c.visit("$address/?test")?
+    c.begun()?
+    let menus = squares_menus()
+    for i in 0..menus.len() {
+        c.goes(30)?
+        c.press("Digit${i + 1}")?
+        let empty = squares_next(mut c, slow, 2 * i)?
+        let box = c.box(SQUARES_FIELD)?
+        c.click((box[0] + box[2] / 2.0).to_u64(), (box[1] + box[3] / 2.0).to_u64())?
+        c.insert("Hi ${menus[i].rare}🙂")?
+        c.press("Enter")?
+        let waiting = squares_next(mut c, slow, 2 * i + 1)?
+        let state = c.advance(2)?
+        let tape = c.saved()?
+        let told = tape_read(game, tape)?
+        world.replay(told)?
+        same(world.state(), state, "The world after menu ${i + 1}")?
+        let frame = world.draw()?
+        squares_complete(frame)?
+        same(c.words("rendTest.packets()")?, frame, "What the page draws")?
+        // The reference painter draws the same moment from the recording.
+        let file = b.kept("$browser-$i")
+        try { std.sys.Fs.write(file, tape)? } catch { e => fail file_trouble(e) }
+        let _ = b.report(["replay", place.clone(), file.clone(), "--at", "${told.ticks.len() - 1}", "--frame", "$file.png"])?
+        let expected = picture_bytes("$file.png")?
+        let seen = likeness(expected, c.bytes("rendTest.pixels()")?, SQUARES_WIDTH)?
+        need(seen.alike, "Menu ${i + 1} looks different: ${likeness_line(seen)}")?
+        for early in [waiting, empty] { need(!likeness(expected, early, SQUARES_WIDTH)?.alike, "Menu ${i + 1} was complete before its letters came")? }
+    }
+    same(c.words("latin")?, [1u32, 512, 512].to_vec(), "The memory of the Latin letters")?
+    let fonts = c.words("fonts")?
+    same(fonts.len(), 3 * SQUARES_FILES, "The pages of letters on the graphics card")?
+    let all = 0u64
+    for i in 0..SQUARES_FILES {
+        let size = (fonts[3 * i + 1] * fonts[3 * i + 2]).to_u64()
+        need(fonts[3 * i] == 1 && size <= 1048576, "Page ${i + 1} takes ${fonts[3 * i]} levels and $size bytes")?
+        all += size
+    }
+    same(fonts[6..12].to_vec(), [1u32, 992, 992, 1, 992, 992].to_vec(), "The two full pages")?
+    same(count(c.look("({n:fontBytes})")?, "n")?, all, "The bytes that went to the card")?
+    let peaks = c.words("peaks")?
+    same(peaks.len(), SQUARES_FILES, "The pages that a worker unpacked")?
+    let most = 0u32
+    for one in peaks { if one > most { most = one } }
+    need(most < 2097152, "A worker held $most bytes at once")?
+    "$browser played four menus over a slow line like the reference painter, with $all bytes on the card and $most in a worker."
+}

@@ -62,7 +62,7 @@ priv fn app_defines(project: std.json.Value, prefix: str, keys: Vec<str>) -> str
 priv fn app_flag(on: bool) -> str { if on { "1" } else { "0" } }
 
 /// pixel_tape_format.h, the recording format for pixel_tape.h.
-priv fn app_tape(project: std.json.Value) -> str {
+pub fn app_tape(project: std.json.Value) -> str {
     let format = html_format(project)
     let messages = draw_truthy(field(project, "messages"))
     let magics = field(format, "magics")
@@ -91,9 +91,9 @@ priv fn app_tape(project: std.json.Value) -> str {
     text
 }
 
-/// quads_metal.h: the shaders for quads in Metal's language, translated from an opened block of artwork. The sum tells
-/// whether a block still has these shaders. `files` names them for errors.
-priv fn app_shaders(block: [u8], files: PacketFiles) -> str fails { Invalid } {
+/// The shaders for quads in Metal's language, translated from an opened block of artwork, and a sum of what they came
+/// from. `files` names them for errors.
+priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { Invalid } {
     let atlas = pages_atlas(block)?
     let size = packet_u32(block, atlas.info + 12)
     let from = packet_u32(block, atlas.info + 4)
@@ -107,13 +107,23 @@ priv fn app_shaders(block: [u8], files: PacketFiles) -> str fails { Invalid } {
         uniforms: [("uStage", "vec2"), ("uScreen", "vec2"), ("uTime", "float")],
         samplers, clips: true,
     })?
+    (metal, std.hash.crc32(block[from..atlas.from]).to_u64())
+}
+
+/// quads_metal.h. The first sum tells whether a block of artwork still has these shaders. `built` is the sum of the
+/// compiled library if the player gets one, and tells whether that arrived whole.
+priv fn app_quads_header(metal: str, cover: str, sum: u64, built: Option<u64>) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("#define REND_QUADS_SUM ${std.hash.crc32(block[from..atlas.from])}u\n#define REND_QUADS_SOURCE")
-    for line in metal.trim_end().split("\n") {
-        out.push_str(" \\\n")
-        out.push_str(string_value("$line\n").encode())
+    out.push_str("#define REND_QUADS_SUM ${sum}u\n")
+    if built is .Some { value } { out.push_str("#define REND_QUADS_BUILT ${value}u\n") }
+    for one in [("REND_QUADS_SOURCE", metal.clone()), ("REND_COVER_SOURCE", cover.clone())] {
+        out.push_str("#define ${one.0}")
+        for line in one.1.trim_end().split("\n") {
+            out.push_str(" \\\n")
+            out.push_str(string_value("$line\n").encode())
+        }
+        out.push_byte('\n')
     }
-    out.push_byte('\n')
     (move out).into_str_lossy()
 }
 

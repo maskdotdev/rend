@@ -247,6 +247,7 @@ fn launch(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
             std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind.message()}"); return 1 },
         }
     }
+    if args.len() >= 2 && args[0] == "recordings" { return verify_each(args[1..]) }
     if args.len() == 6 && (args[0] == "probe" || args[0] == "probe-run" || args[0] == "probe-trace") { return probe(args) }
     if args.len() != 5 { return usage() }
     let .Some(seed) = whole(args[0], 0, 0xffffffff) else { return usage() }

@@ -24,6 +24,7 @@
 #   ./rend runs GAME       see what they did, where they stopped and what they said
 #   ./rend devices GAME    play the same 10,000 ticks on every device and compare every bit
 #   ./rend pace GAME       measure how smoothly a device shows a game at its full resolution
+#   ./rend proof GAME      say what an exported version has shown on real devices and what is still open
 #   ./rend line SERVER     put a slow, uneven or breaking line between your page and its server
 #   ./rend bundle FILE     put a web module and all that it imports into one short file
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
@@ -62,7 +63,21 @@ if [ -z "${BLOOD_CC:-}" ] && [ -x "$state/llvm/bin/clang" ]; then
     fi
 fi
 
+# With --json a missing tool is reported as the commands report every other failure. Standard output can be
+# captured where a tool is looked up, so keep the real one.
+json_command=
+case " $* " in *" --json "*) json_command=${1:-}; exec 3>&1 ;; esac
 die() {
+    if [ -n "$json_command" ]; then
+        next="./rend help $json_command"
+        # The starter needs no Node.js, so its check says nothing about it.
+        case $* in
+            *Node.js*) next='Install Node.js, then run the same command again' ;;
+            *nstall*) next='Install the missing tool, then check with ./rend tools starter' ;;
+        esac
+        cause=$(printf '%s' "$*" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf '{"feature":"%s","target":"","ok":false,"error":"%s","cause":"%s","next":"%s"}\n' "$json_command" "$cause" "$cause" "$next" >&3
+    fi
     printf 'rend: %s\n' "$*" >&2
     exit 1
 }
@@ -180,7 +195,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/plate|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/plate|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 case ${1:-}/${2:-} in
     studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
@@ -194,7 +209,9 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share|riftfall|siege) recording_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share|riftfall|siege|devices) recording_command=1 ;;
+    # Only a note replays a recording, which needs the compiler.
+    proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
     # Without a game these open and drive the shell and its page.
     dev|live)
         case $1/${2:-} in
@@ -213,11 +230,6 @@ case ${1:-} in
     ota) case ${2:-} in game|pixels) recording_command=1 ;; esac ;;
 esac
 case ${1:-} in
-    devices)
-        command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/devices.mjs" "$@"
-        ;;
     pace)
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift
@@ -389,10 +401,23 @@ build_if_needed() {
 
 # A game needs no entry in workspace.blood, so its tests run in a private one.
 test_game() {
+    own=
+    case $1 in */*|.|..) own=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P) || own= ;; esac
+    checkout=$root
     # Packages are prepared there too, so another game's manifest cannot stop this one.
     root=$("$projects" "$root" "$(pwd -P)" test "$1") || exit 1
     cd "$root"
     shift
+    # The compiler sees a private copy, so name the author's own files.
+    if [ -n "$own" ]; then
+        said=$(mktemp -d "$root/.said.XXXXXX")
+        status=0
+        run_blood_compiler test --db .blood "$@" > "$said/out" 2> "$said/err" || status=$?
+        [ ! -s "$said/err" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/err" >&2
+        [ ! -s "$said/out" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/out"
+        rm -r "$said"
+        return "$status"
+    fi
     run_blood_compiler test --db .blood "$@"
 }
 
@@ -516,7 +541,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|plate|playtest|export|projects-path)
+    new|games|pack|plate|playtest|export|proof|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
@@ -533,9 +558,10 @@ case $project_command in
             case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
             REND_ARCH=${project_platform##* }
             case $REND_ARCH in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; esac
-            if [ "$1" != render ]; then
+            # Only batches share their work between processors, and asking starts another program.
+            case $1 in render|replay|fork|inspect) ;; *)
                 REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-            fi
+            esac
             export REND_OS REND_ARCH REND_PROCESSORS
         fi
         if [ "$project_command" = export ]; then

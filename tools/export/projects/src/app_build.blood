@@ -60,7 +60,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     let inputs: Vec<str> = ["$game/game.a", "$game/game.h"]
     for entry in path_list(home)? {
         let name = entry.name.clone()
-        if name.starts_with("pixel") && (name.ends_with(".m") || name.ends_with(".h") || name.ends_with(".c") || name.ends_with(".plist")) { inputs.push("$home/$name") }
+        if name.starts_with("pixel") && (name.ends_with(".m") || name.ends_with(".h") || name.ends_with(".c") || name.ends_with(".plist") || name.ends_with(".metal")) { inputs.push("$home/$name") }
     }
     inputs.sort()
     if draw_truthy(field(project, "presentation")) {
@@ -70,13 +70,18 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     if ask.qa { inputs.push(path_resolve(root, ask.header)) }
     for file in [art.clone(), icon.clone()] { if file != "" { inputs.push(file.clone()) } }
 
+    let quads = draw_truthy(field(field(project, "presentation"), "quads"))
+    let compiler = if quads { app_compiler(root)? } else { "" }
     let settings = kept_hash([project.encode(), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kept_hash(kept_code(root, APP_CODE)?),
-        app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?])
+        app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?, compiler.clone()])
     let title = explain_text(project, "title")
     let kind = if ask.qa { "qa" } else if ask.updates { "updates" } else { "mac" }
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/$kind", title,
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
-        { dir => app_make(root, dir, project, ask, game, art, icon)? })?
+        { dir =>
+            if quads && compiler == "" { std.sys.Stdio.eprintln("$title $APP_NO_METAL") }
+            app_make(root, dir, project, ask, game, art, icon, compiler)?
+        })?
     "$dir/${app_name(project, ask)}"
 }
 
@@ -84,8 +89,9 @@ priv fn app_name(project: std.json.Value, ask: AppAsk) -> str {
     if ask.qa { "${explain_text(project, "title")} Test.app" } else { "${explain_text(project, "display")}.app" }
 }
 
-/// Writes the app into `dir`. `game` is the folder with game.a and game.h, `art` and `icon` are files or empty.
-priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game: str, art: str, icon: str)
+/// Writes the app into `dir`. `game` is the folder with game.a and game.h, `art` and `icon` are files or empty, and
+/// `compiler` is empty if the shaders stay text.
+priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game: str, art: str, icon: str, compiler: str)
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let title = explain_text(project, "title")
     let bundle = "$dir/${app_name(project, ask)}"
@@ -97,16 +103,18 @@ priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game
     build_write("$include/pixel_tape_format.h", app_tape(project))?
     let packed = if art == "" { let none: Vec<u8> = []; none } else { player_bytes(art)? }
     let presentation = field(project, "presentation")
+    let library: Vec<str> = []
     if draw_truthy(field(presentation, "quads")) {
         // The names are for errors, so the atlas does not have to be there.
         let files = packet_files(root, assess_with(project, "presentation", assess_with(presentation, "atlas", .Null)), "")?
-        build_write("$include/quads_metal.h", app_shaders(packet_prefix(packed)?, files)?)?
+        let shaders = app_shaders(packet_prefix(packed)?, files)?
+        library = app_quads(root, shaders.0, shaders.1, include, compiler)?
     }
     if ask.qa { packet_publish("$include/pixel_qa.h", player_bytes(path_resolve(root, ask.header))?)? }
     if art != "" { packet_publish("$contents/Resources/game.rpk", packed)? }
     if icon != "" { packet_publish("$contents/Resources/Game.icns", app_icon(icon, player_bytes(icon)?)?)? }
     build_write("$contents/Info.plist", app_plist(path_read("$root/$APP_MAC/pixels.plist")?, project, ask, icon != "")?)?
-    let _ = app_run("xcrun", app_flags(root, project, ask, include, game, exe), root)?
+    let _ = app_run("xcrun", app_flags(root, project, ask, include, game, exe, library), root)?
     let _ = app_run("xcrun", ["strip", "-x", exe.clone()], root)?
     build_clear(include)?
     let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], root)?
@@ -132,8 +140,8 @@ priv fn app_plist(template: str, project: std.json.Value, ask: AppAsk, icon: boo
 }
 
 /// Everything after `xcrun`. Metal draws the quads, so size decides for its window and device code. The game, the
-/// shaders and the drawing on the processor are not affected.
-priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str, game: str, exe: str) -> Vec<str> {
+/// shaders and the drawing on the processor are not affected. `library` puts the compiled shaders into the executable.
+priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str, game: str, exe: str, library: Vec<str>) -> Vec<str> {
     let presentation = field(project, "presentation")
     let quads = draw_truthy(field(presentation, "quads"))
     let shown = draw_truthy(presentation)
@@ -147,8 +155,10 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
     if ask.preview { out.push("-DREND_PREVIEW") } else if ask.updates { out.push("-DREND_TRIAL") }
     if ask.practice { out.push("-DREND_TYPED_PRACTICE") }
     if draw_truthy(field(presentation, "clips")) { out.push("-DREND_CLIPS") }
+    if draw_truthy(field(presentation, "detail")) { out.push("-DREND_DETAIL") }
     if quads {
         for flag in ["-DREND_PACKED", "-DREND_QUADS", "-I", mac.clone(), "$mac/pixel_quads.m", "$mac/image.c"] { out.push(flag.clone()) }
+        for word in library { out.push(word.clone()) }
     } else if shown {
         for flag in ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION"] { out.push(flag.clone()) }
         if explain_text(project, "renderer") == "sprites" { out.push("-DREND_SPRITES") }

@@ -112,8 +112,10 @@ def check_player(archive, target, arch, title, player=None, stream_library=False
     elif target == "windows":
         check_pe(archive, title + ".exe", arch)
     elif target == "android":
-        for name in "libmain.so", "libSDL3.so":
-            check_elf(archive, "lib/arm64-v8a/" + name, arch, shared=True)
+        check_elf(archive, "lib/arm64-v8a/libmain.so", arch, shared=True)
+        # SDL answers Java through JNI_OnLoad. Older packages have it in a library of its own.
+        if b"\0JNI_OnLoad\0" not in read(archive, "lib/arm64-v8a/libmain.so"):
+            check_elf(archive, "lib/arm64-v8a/libSDL3.so", arch, shared=True)
         require(re.fullmatch(rb"dex\n\d{3}\0", read(archive, "classes.dex", 8)), "'classes.dex' is not Android bytecode")
     else:
         raise ValueError(f"{target!r} has no native player")

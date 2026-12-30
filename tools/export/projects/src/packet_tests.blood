@@ -188,6 +188,13 @@ test "each renderer packs its own shaders pictures and material" {
         // Only the shared shader has marks.
         let custom = packet_packed("quads", r#"{"quads":16,"fragment":["a.frag"],"background":["a.png","lake.webp"]}"#, ".rend/made.png")?
         assert custom.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na" && custom.atlas == packet_empty(24, 24)
+        // Whoever shows what a compiler says asks for the number of each file. The shared shader has none.
+        let two = std.json.Value.parse(packet_game("quads", r#"{"quads":16,"fragment":["a.frag","b.frag"]}"#))?
+        assert packet_seen(packet_pack("/r", packet_numbered(two), [], "")?)?.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4 1\n\na\n#line 4 2\nb"
+        assert packet_seen(packet_pack("/r", two, [], "")?)?.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na\n#line 4\nb"
+        for other in [packet_game("quads", r#"{"quads":16}"#), packet_game("stage", r#"{"fragment":["a.frag"]}"#)] {
+            assert !has(packet_numbered(std.json.Value.parse(other)?), "numbered")
+        }
         assert packet_has(custom.lake, 0, "RBG1") && packet_u32(custom.lake, 4) == 2 && packet_u32(custom.lake, 8) == a.len()
         assert packet_u32(custom.lake, 12) == 40 && custom.lake.len() == 16 + a.len() + 40
         let one = packet_packed("quads", r#"{"quads":16,"background":["a.png"]}"#, "")?

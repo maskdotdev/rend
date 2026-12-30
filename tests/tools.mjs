@@ -27,7 +27,7 @@ function host(t, programs, system = "Linux") {
   // The fake Blood reports each request, so a test can tell whether the launcher let it through.
   add("blood", `if [ "$1" = --version ]; then echo 'blood 0.0.26'; else echo "blood $*"; fi`)
   for (const [name, version] of Object.entries(programs)) add(name, `echo '${version}'`)
-  for (const name of ["dirname", "mkdir", "flock", "lockf", "readlink"]) {
+  for (const name of ["dirname", "mkdir", "flock", "lockf", "readlink", "sed"]) {
     const path = ["/usr/bin/", "/bin/"].map(dir => dir + name).find(path => spawnSync("test", ["-x", path]).status === 0)
     if (path) symlinkSync(path, join(bin, name))
   }
@@ -65,6 +65,18 @@ test("each kind of build has its own oldest Clang", t => {
     refuses(run(version - 1), RegExp(`Clang ${version} or newer`), RegExp(`version ${version - 1}\\.1\\.8`))
     assert.equal(run(version).status, 0)
   }
+})
+
+test("the starter is ready with and without Node", t => {
+  const programs = { clang: ubuntu("20.1.2"), "wasm-ld": "LLD 20.1.2" }, ready = "Ready for ./rend new, dev and web export (Blood 0.0.26, clang, wasm-ld)"
+  for (const more of [{}, { node: "" }]) prints(host(t, { ...programs, ...more })(["tools", "starter"]), ready)
+})
+
+test("a command that needs Node says so as JSON too", t => {
+  const { status, stdout, stderr } = host(t, {})(["pace", "moth", "--json"]), { feature, ok, cause, next } = JSON.parse(stdout)
+  assert.deepEqual([status, feature, ok, next], [1, "pace", false, "Install Node.js, then run the same command again"])
+  assert.match(cause, /requires Node\.js/)
+  assert.equal(stderr, "rend: " + cause)
 })
 
 test("commands that compile nothing never look for Clang", t => {

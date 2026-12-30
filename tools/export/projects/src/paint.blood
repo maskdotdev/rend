@@ -1,0 +1,80 @@
+// ./rend replay GAME FILE --paint says how often the pictures of a recording paint their own screen, and with what. Pixels are
+// what a graphics card pays for. A quad costs its whole rectangle, also where it is empty or something hides it later.
+namespace projects
+
+priv const PAINT_KINDS: [str; 7] = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters"]
+priv const PAINT_MATERIALS: u64 = 128
+priv const PAINT_MOMENTS: u64 = 24 // the start among them, which nobody looks at for long
+/// Words of a list before its quads, and of each quad. docs/drawing.md has the places in them.
+priv const PAINT_FIRST: u64 = 40
+priv const PAINT_WORDS: u64 = 8
+
+priv fn paint_name(kind: u64) -> str {
+    if kind < PAINT_MATERIALS { PAINT_KINDS[std.num.min(kind, 6)].clone() } else { "material ${kind - PAINT_MATERIALS}" }
+}
+
+/// A place in 256ths of a pixel, from the lower 24 bits of a word.
+priv fn paint_place(word: u64) -> f64 { let n = (word & 0xffffff).to_f64(); (if n >= 8388608.0 { n - 16777216.0 } else { n }) / 256.0 }
+
+/// An edge of a clip box, a whole signed word.
+priv fn paint_edge(word: u64) -> f64 { let n = word.to_f64(); (if n >= 2147483648.0 { n - 4294967296.0 } else { n }) / 256.0 }
+
+/// How much of `from..to` lies around `middle`.
+priv fn paint_span(from: f64, to: f64, middle: f64, size: f64) -> f64 {
+    std.num.max(0.0, std.num.min(to, middle + size / 2.0) - std.num.max(from, middle - size / 2.0))
+}
+
+/// Adds how many times a list paints its stage, by kind of quad.
+priv fn paint_add(list: [u8], mut sums: Vec<f64>) {
+    let width = module_word(list, 0, 36).to_f64()
+    let height = module_word(list, 0, 37).to_f64()
+    let count = module_word(list, 0, 32)
+    let boxes = PAINT_FIRST + (count + module_word(list, 0, 33)) * PAINT_WORDS
+    for i in 0..count {
+        let at = 4 * (PAINT_FIRST + i * PAINT_WORDS)
+        let word = [module_word(list, at, n) for n in 0..PAINT_WORDS]
+        let w = (word[2] & 0xffff | word[0] >> 24 << 16).to_f64() / 128.0
+        let h = (word[2] >> 16 | word[1] >> 24 << 16).to_f64() / 128.0
+        let area = w * h
+        // What is turned counts whole.
+        if word[7] >> 16 == 0 {
+            let edge: [f64; 4] = [0.0, 0.0, width, height]
+            let clip = word[6] >> 24
+            if clip > 0 { for n in 0..4u64 {
+                let own = paint_edge(module_word(list, 4 * (boxes + 4 * (clip - 1)), n))
+                edge[n] = if n < 2 { std.num.max(edge[n], own) } else { std.num.min(edge[n], own) }
+            } }
+            area = paint_span(edge[0], edge[2], paint_place(word[0]), w) * paint_span(edge[1], edge[3], paint_place(word[1]), h)
+        }
+        sums[word[7] & 255] += area / width / height
+    }
+}
+
+/// `times` is the average over moments all over the recording, and `parts` names what adds up to it, the most first.
+priv fn paint_report(root: str, project: std.json.Value, file: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if !single_quads(project) { fail Invalid { message: "--paint needs a game with \"renderer\": \"quads\"" } }
+    let bytes = player_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
+    let tape = tape_open(tape_format(project), player_bytes(file)?)?
+    let moments = [at for at in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if at > 0]
+    let m = wasm_read(bytes)?
+    let reel = picture_reel(m, bytes, project, picture_art(root, project)?, tape, false)?
+    let sums = Vec.filled(256, 0.0)
+    while picture_next(m, mut reel, tape, moments, PicturePace {})? is .Some(shot) { if !shot.frame.is_empty() { paint_add(shot.frame, mut sums) } }
+    let _ = picture_end(m, mut reel, tape)?
+    paint_told(sums, moments.len())
+}
+
+priv fn paint_told(sums: [f64], moments: u64) -> std.json.Value {
+    let share = std.num.max(moments, 1).to_f64()
+    let order: Vec<u64> = [kind for kind in 0..sums.len() if sums[kind] > 0.0]
+    order.sort_by({ (a: u64, b: u64) -> Ordering => if sums[a] > sums[b] { .Less } else if sums[a] < sums[b] { .Greater } else { a.cmp(b) } })
+    let total = 0.0
+    let parts = std.json.object()
+    for kind in order { total += sums[kind] / share; parts.push(paint_name(kind), media_number(sums[kind] / share)) }
+    let out = std.json.object()
+    out.push("times", media_number(total))
+    out.push("moments", std.json.Value.from_u64(moments))
+    out.push("parts", parts.finish())
+    out.finish()
+}

@@ -50,7 +50,7 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
     } else { "" }
     HtmlPlan {
         typed: draw_truthy(field(project, "typed")), pads: field(project, "buttons").len() > 0,
-        panel: draw_truthy(field(project, "music")) || draw_truthy(field(project, "vibration")),
+        panel: draw_truthy(field(project, "music")) || draw_truthy(field(project, "vibration")) || draw_truthy(field(presentation, "detail")),
         shown: draw_truthy(presentation), quads, clips: ask.preview || draw_truthy(field(presentation, "clips")),
         lists: ask.preview || field(presentation, "atlas").is_array() || field(presentation, "background").is_array(),
         baked: draw_truthy(field(presentation, "blocks")) && !ask.preview, arrange,
@@ -138,7 +138,8 @@ priv fn html_recordings(project: std.json.Value) -> Vec<str> {
 
 /// What the bundler can settle before it reads the presenter for quads, so that the parts for anything else fall away.
 priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
-    if !plan.quads { return [] }
+    // Music has a part for pages that start before they have been read. No other page needs it.
+    if !plan.quads { return if draw_truthy(field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
         ("rendPictures", plan.pictures), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked)]
 }

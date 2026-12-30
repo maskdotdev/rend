@@ -156,9 +156,8 @@ priv fn export_cartridges(job: ExportJob, called: str)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Invalid, std.sys.IoError } {
     let options = job.options
     let game = explain_text(job.project, "name")
-    if !path_exists(job.release) { fail cart_wrong("No exports in ${job.release}. Run ./rend export $called --version ${options.version} first.") }
     let names = export_folders(job.release)?
-    if names.is_empty() { fail cart_wrong("No exports in ${job.release}") }
+    if names.is_empty() { fail cart_wrong("No exports in ${job.release}. Run ./rend export $called --version ${options.version} first.") }
     if options.runs != 1 && !cart_known(game) { fail cart_wrong("No repeatable corpus registered for $game") }
     let targets: Vec<(ExportTarget, std.json.Value)> = []
     for name in names {

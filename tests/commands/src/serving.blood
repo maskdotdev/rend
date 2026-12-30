@@ -1,0 +1,112 @@
+namespace commands
+
+// Commands that keep running until someone stops them, and sockets to and from them.
+
+const SECOND: u64 = 1000000000
+const PATIENCE: u64 = 120 * SECOND
+
+fn found(text: str, word: str) -> Option<u64> { if text.contains(word) { .Some(text.find(word) ?? 0) } else { .None } }
+
+/// A command in progress and the lines that it has printed.
+struct Serving { child: std.sys.IoChild, got: std.bytes.Bytes, said: Vec<str> }
+
+fn serving(root: str, words: [str]) -> Serving needs { std.sys.Process } fails { Broken } {
+    let command = std.sys.command("/bin/sh")
+    // A failed assertion ends the test at once. Its end of the pipe closes with it, and then the command has to go too.
+    for arg in joined(["-c", "\"$@\" < /dev/null & read -r _; kill -9 0", "serving"], words) { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, root)
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) ?? fail broken("cannot start ${std.text.join(words.to_vec(), " ")}")
+    Serving { child: move child, got: std.bytes.Bytes.new(), said: [] }
+}
+fn serving_end(move s: Serving) needs { std.sys.Process } {
+    let Serving { child, .. } = move s
+    child.abort()
+}
+
+/// Waits for one more line.
+fn Serving.hears(mut s: Serving, until: u64) needs { std.sys.Clock } fails { Broken } {
+    loop {
+        let held = std.text.from_utf8_lossy(s.got.view_of())
+        if found(held, "\n") is .Some(end) {
+            s.got = std.bytes.Bytes.new()
+            s.got.push_str(held[end + 1..])
+            s.said.push(held[..end].clone())
+            return
+        }
+        let now = std.sys.Clock.now()
+        let more = if now >= until { 0 } else { s.child.read_stdout_within(mut s.got, until - now) ?? 0 }
+        if more == 0 { fail broken("the command said nothing more after: ${std.text.join(s.said, "\n")}\n$held") }
+    }
+}
+/// The first line that starts like this, now or soon.
+fn Serving.says(mut s: Serving, start: str) -> str needs { std.sys.Clock } fails { Broken } {
+    let (until, i) = (std.sys.Clock.now() + PATIENCE, 0u64)
+    loop {
+        while i < s.said.len() { if s.said[i].starts_with(start) { return s.said[i].clone() }; i += 1 }
+        s.hears(until)?
+    }
+}
+
+// ---- One end of a connection ----
+
+/// `out` is what it still wants to say from `at` on, and `got` what has arrived. `last` ends its side after that.
+struct End { fd: std.os.Fd, out: std.bytes.Bytes, at: u64, got: std.bytes.Bytes, last: bool, finished: bool, over: bool }
+
+fn end_of(move fd: std.os.Fd) -> End { End { fd: move fd, out: std.bytes.Bytes.new(), at: 0, got: std.bytes.Bytes.new(), last: false, finished: false, over: false } }
+
+fn reach(port: u16) -> End needs { std.sys.Net } fails { Broken } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) ?? fail broken("nobody listens at $port")
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? fail broken("cannot wait for a connection")
+    end_of(move fd)
+}
+/// A door for connections, at `door_port`.
+fn door() -> std.os.Fd needs { std.sys.Net } fails { Broken } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) ?? fail broken("cannot listen")
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? fail broken("cannot wait for visitors")
+    fd
+}
+fn door_port(door: std.os.Fd) -> u16 needs { std.sys.Net } fails { Broken } { std.sys.Net.local_port(door) ?? fail broken("the door has no port") }
+/// The next visitor, who has to come soon.
+fn visitor(door: std.os.Fd) -> End needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let until = std.sys.Clock.now() + PATIENCE
+    loop {
+        let came: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(door)?) } catch { std.sys.IoError { .. } => .None }
+        if move came is .Some(fd) { return end_of(move fd) }
+        if std.sys.Clock.now() > until { fail broken("nobody came") }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+fn end_close(move e: End) needs { std.sys.Net } {
+    let End { fd, .. } = move e
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn End.say(mut e: End, text: str) { e.out.push_str(text) }
+fn End.heard(e: End) -> str { std.text.from_utf8_lossy(e.got.view_of()) }
+
+/// Sends and takes what can pass now without waiting. Once `over`, the other side has ended or the connection is broken.
+fn End.turn(mut e: End) needs { std.sys.Net } {
+    while e.at < e.out.len() {
+        let sent = std.sys.Net.send_from(e.fd, e.out, e.at) ?? 0
+        if sent == 0 { break }
+        e.at += sent
+    }
+    if e.last && !e.finished && e.at == e.out.len() { e.finished = true; std.sys.Net.shutdown_write(e.fd) ?? () }
+    while !e.over {
+        let more = try { std.sys.Net.recv_upto(e.fd, mut e.got, 1 << 20)? } catch { std.sys.IoError { kind, .. } => { e.over = kind != .WouldBlock; return } }
+        if more == 0 { e.over = true }
+    }
+}
+/// The server of these tests: it says again what it hears, and ends when the other side has.
+fn End.echo(mut e: End) needs { std.sys.Net } {
+    e.turn()
+    if !e.last {
+        let new = e.got.len() - e.out.len()
+        if new > 0 { e.out.push_bytes(e.got.view_of()[e.out.len()..]) }
+        e.last = e.over
+        e.turn()
+    }
+}

@@ -1,0 +1,364 @@
+// ./tools/checks/run typing [--browser]
+// A guestbook with two text fields. The page owns the letters until the game heard of them, and the game has the last word.
+// Every line reaches the rules as a message, so a replay types it again. A shared page never sends what somebody typed.
+namespace checks
+
+priv const EDITING: u32 = 0
+priv const FINISHED: u32 = 1
+priv const GONE: u32 = 2
+priv const FOCUSED: u32 = 3
+/// Letters of one to four bytes: 11 in all.
+priv const SAMPLE: str = "Zoé火😀"
+/// Where the lines are in the world of the guestbook.
+priv const NAME: u64 = 6
+priv const CHAT: u64 = 12
+priv const SENT: u64 = 18
+priv const NAME_FIELD: str = "input[aria-label=\"Player name\"]"
+priv const CHAT_FIELD: str = "input[aria-label=\"Chat\"]"
+
+/// A message about a text field.
+priv fn typed(field: u32, state: u32, words: str) -> Vec<u32> {
+    let bytes = std.bytes.of_str(words)
+    let used = bytes.len().to_u32()
+    while bytes.len() % 4 != 0 { bytes.push(0) }
+    let out: Vec<u32> = [3, 3 + (bytes.len() / 4).to_u32(), field, state, used]
+    for i in 0..bytes.len() / 4 { out.push(std.bytes.load_u32_le(bytes, i * 4)) }
+    out
+}
+
+/// A line in the world, which has its length before its letters.
+priv fn line_in(world: [u32], at: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for word in world[at + 1..at + 6] { bytes.push_u32_le(word) }
+    std.text.from_utf8_lossy(bytes.view_of()[..world[at].to_u64()])
+}
+
+priv fn typing(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "typing", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("guestbook")?
+    for limits in [r#"{ "fields": 0, "bytes": 19 }"#, r#"{ "fields": 65, "bytes": 19 }"#, r#"{ "fields": 2, "bytes": 0 }"#,
+        r#"{ "fields": 2, "bytes": 4097 }"#, r#"{ "fields": 2, "bytes": 19, "field": 1 }"#] {
+        b.never(place, [("typing", limits.clone())], "typing")?
+    }
+    b.never(place, [("words", "12"), ("reader", "")], "typed world")?
+    let sized = b.with(place, [("screen", r#"{ "min": [480, 300], "max": [1024, 1024] }"#), ("messages", r#"{ "words": 8, "queue": 2 }"#)])?
+    let game = b.with(place, [])?
+    same(count(game, "history")?, 44, "The words beside the world")?
+    same(count(sized, "history")?, 80, "The words beside a world with messages and a screen")?
+    let _ = all {
+        typing_only_web(b, place, game)?, typing_refused(b, sized)?, typing_waits(b, game)?, typing_script(b, place, game)?
+    }
+    say("Text, Enter, leaving, mixed messages, invalid UTF-8, waiting and headless replay passed.")
+    if !browser { return }
+    let _ = all { typing_pages(b, place, game, sized, "chromium")?, typing_pages(b, place, game, sized, "webkit")? }
+    b.env.push("REND_SHARE_DIR=${b.kept("runs")}")
+    typing_shared(b, place, game)?
+    say("Fields, keys, paste, UTF-8 cut, focus, download and replay passed in Chromium and WebKit, and a shared page kept the text to itself.")
+}
+
+/// Only a page has text fields.
+priv fn typing_only_web(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    for done in [b.asked(["app-build"], "{\"project\":${game.encode()},\"options\":{}}")?, ran("${b.root}/rend", ["export", place.clone(), "--target", "windows"], b.outside, b.env)?] {
+        need(done.code != 0 && done.err.contains("text fields") && done.err.contains("--target web"), "Another player took the text fields: ${done.err}")?
+    }
+}
+
+/// Which lines are none. Each stands behind messages that the game would take, and nothing of them may reach the world.
+priv fn typing_refused(b: Bench, sized: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(sized)?
+    let valid = typed(7, EDITING, SAMPLE)
+    same(valid, [3, 6, 7, 0, 11, 0xa9c36f5a, 0xf0ab81e7, 0x80989f], "The message with the sample")?
+    world.reset(1, [])?
+    let before = world.state()
+    declined(try { world.reset(1, valid)? }, "refused", "A line that opens a recording")?
+    world.reset(1, [])?
+    let front: Vec<u32> = [16, 0, 1, 6, 600, 400, 0, 0, 0, 0]
+    // No field, no such state, more or fewer words than letters, letters behind the end, a broken line, half a letter and more.
+    let wrong: Vec<Vec<u32>> = [[3, 0], [3, 3, 0, 0, 0], [3, 3, 7, 4, 0], [3, 4, 7, 3, 1, 65], [3, 3, 7, 0, 1], [3, 4, 7, 0, 0, 0],
+        [3, 4, 7, 0, 1, 0x2020], [3, 4, 7, 0, 1, 0xff], [3, 4, 7, 0, 1, 10], [3, 4, 7, 0, 2, 0x80c0], [3, 4, 7, 0, 3, 0x80a0ed],
+        [3, 4, 7, 0, 3, 0x989ff0], [3, 8, 7, 0, 20, 0, 0, 0, 0, 0], joined(valid, valid)]
+    for bad in wrong {
+        declined(try { world.tick(1, 0, 0, joined(front, bad))? }, "refused", "The line ${shown(bad)}")?
+        same(world.state(), before, "The world after the refused line ${shown(bad)}")?
+    }
+    world.tick(1, 0, 0, joined(front, valid))?
+    same(line_in(world.state(), NAME), SAMPLE, "The line behind two other messages")?
+    world.tick(1, 0, 0, typed(8, FOCUSED, ""))?
+    same(picked(world.state(), [24, 25]), [1, 8], "The field that got the focus")?
+    same(line_in(world.state(), NAME), SAMPLE, "The line after the focus went elsewhere")?
+}
+
+/// In a player the first line waits for the first press like everything else.
+priv fn typing_waits(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = machine_of(game, bytes_of("${b.module(game, true)?}/game.wasm")?, true)?
+    world.reset(1, [])?
+    world.tick(0, 0, 0, typed(7, EDITING, SAMPLE))?
+    same(world.word(0), 0, "The ticks while the player waits")?
+    world.tick(1, 0, 0, typed(7, EDITING, SAMPLE))?
+    same(line_in(world.state(), NAME), SAMPLE, "The line after the first press")?
+}
+
+/// A script that types, and its recording.
+priv fn typing_script(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let steps = ["\"text\":\"$SAMPLE\"", "\"text\":\"$SAMPLE\",\"state\":\"left\"", r#""field":8,"text":"Hi","state":"finished""#]
+    let lines = ["{\"keys\":\"none\",\"typed\":{${if step.contains("field") { "" } else { "\"field\":7," }}$step}}" for step in steps]
+    write(b.kept("steps"), "[${std.text.join(lines, ",")}]")?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--save", "run"])?
+    same(metrics_of(run)?, "edits 1 sent 1 left 1", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    let bytes = bytes_of(b.kept("run"))?
+    let tape = tape_read(game, bytes)?
+    same(tape.ticks[0].mail, typed(7, EDITING, SAMPLE), "The first message of the recording")?
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same([line_in(world.state(), at) for at in [NAME, CHAT, SENT]], [SAMPLE.clone(), "", "Hi"], "The lines at the end")?
+    // Half a letter with a correct checksum.
+    let words = words_of(bytes)
+    words[words.len() - 2] = 0x8080
+    words[5] = 0
+    words[5] = hash_of(words)
+    declined(try { world.replay(tape_read(game, bytes_from(words))?)? }, "refused", "A recording with half a letter")?
+}
+
+// ---- In a page ----
+
+/// The page of the guestbook after one change to its rules.
+priv fn typing_changed(b: Bench, place: str, game: std.json.Value, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let rules = read("$place/src/guestbook.blood")?
+    need(rules.contains(from), "The guestbook has no $from")?
+    let edits = std.json.object()
+    edits.push("games/${text(game, "name")?}/src/guestbook.blood", .Str { value: rules.replace(from, to) })
+    let more = std.json.object()
+    more.push("edits", edits.finish())
+    b.page(with_fields(game, more.finish()), "")?
+}
+
+/// The value of an expression about a field, which is called `e` there.
+pub fn Browser.field(mut c: Browser, field: str, expression: str) -> str needs { std.sys.Clock } fails { Wrong } {
+    let said = c.look("(e=>String($expression))(document.querySelector(${quoted(field)}))")?
+    said.as_str() ?? fail Wrong { message: "$expression gives ${said.encode()}" }
+}
+
+pub fn Browser.focused(mut c: Browser, field: str) -> bool needs { std.sys.Clock } fails { Wrong } { c.holds("document.activeElement===document.querySelector(${quoted(field)})")? }
+
+pub fn Browser.value(mut c: Browser, field: str) -> str needs { std.sys.Clock } fails { Wrong } { c.field(field, "e.value")? }
+
+/// Opens a window with a touch screen and the page in it.
+pub fn Browser.guest(mut c: Browser, page: str) needs { std.sys.Clock } fails { Wrong } {
+    c.tab(720, 450)?
+    c.play(page, "test&seed=7")?
+}
+
+priv fn typing_pages(b: Bench, place: str, game: std.json.Value, sized: std.json.Value, browser: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 720, 450)?
+    defer browser_close(move c)
+    c.touch = true
+    typing_looks(mut c, b, place, game)?
+    let world = b.machine(game)?
+    let (bytes, state) = typing_plays(mut c, b, game)?
+    let tape = tape_read(game, bytes)?
+    world.replay(tape)?
+    same(world.state(), state, "The world of the page in $browser")?
+    c.guest(b.page(game, with_tape(bytes))?)?
+    same(c.words("[document.querySelectorAll('#fields input').length]")?, [0], "Fields while a recording plays")?
+    same(c.advance(tape.ticks.len())?, state, "The recording in $browser")?
+    typing_turns(mut c, b.page(sized, "")?)?
+}
+
+/// How the game wants its fields to look, and which it may not have.
+priv fn typing_looks(mut c: Browser, b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let css = "(s=>[s.textAlign,s.fontWeight,s.outlineStyle,e.inputMode].join(' '))(getComputedStyle(e))"
+    c.guest(typing_changed(b, place, game, "bytes: 12 }", "bytes: 12, middle: true, bold: true, framed: true }")?)?
+    c.tap(120, 116)?
+    same(c.field(NAME_FIELD, css)?, "center 700 none text", "The look of the name")?
+    c.tap(120, 244)?
+    same(c.field(CHAT_FIELD, css)?.split(" ")[1..].to_vec(), ["400", "solid", "search"], "The look of the chat")?
+    if c.webkit { return }
+    for one in [("\"search\"", "\"password\"", "A password never belongs in a field. Sign in on the page before the game"),
+        ("\"search\"", "\"bad\"", "Choose text"), ("id: 8", "id: 7", "positive id"), ("\"Chat\"", "\"\"", "label"),
+        ("bytes: 12", "bytes: 20", "typing.bytes"), ("line(146)", "line(277)", "on stage")] {
+        let page = typing_changed(b, place, game, one.0, one.1)?
+        declined(try { c.guest(page)? }, one.2, "A field with ${one.1}")?
+    }
+}
+
+/// A player at the keyboard. Returns the recording and the world at its end.
+priv fn typing_plays(mut c: Browser, b: Bench, game: std.json.Value) -> (Vec<u8>, Vec<u32>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    c.guest(b.page(game, "")?)?
+    same(c.value(NAME_FIELD)?, "Ada", "The name at the start")?
+    same(c.field(NAME_FIELD, "getComputedStyle(e).opacity")?, "0", "A field that nobody edits")?
+    c.down("KeyA")?
+    same(c.advance(2)?[1], 1, "The held keys")?
+    c.tap(120, 116)?
+    need(c.focused(NAME_FIELD)?, "A tap on the name does not begin to edit it")?
+    same(c.field(NAME_FIELD, "(s=>[s.opacity,s.fontSize,s.backgroundColor].join(' '))(getComputedStyle(e))")?, "1 36px rgb(36, 56, 73)", "The edited name")?
+    let met = c.advance(2)?
+    same(picked(met, [1, 24, 25, 2]), [0, 1, 7, 0], "Keys, visits, field and edits before the first letter")?
+    same(line_in(met, NAME), "Ada", "The name before the first letter")?
+    c.up("KeyA")?
+    c.edit("KeyA")?
+    // A second edit can start before the tick that accepts the first one.
+    c.types("old")?
+    c.press("Enter")?
+    c.tap(120, 116)?
+    c.edit("KeyA")?
+    c.types("ava")?
+    same(line_in(c.advance(1)?, NAME), "old", "The first edit in the rules")?
+    same(c.value(NAME_FIELD)?, "ava", "The second one in the field")?
+    c.types(" fast")?
+    let state = c.advance(2)?
+    same(state[1], 0, "Game keys while somebody types")?
+    same(line_in(state, NAME), "ava fast", "The second edit in the rules")?
+    c.edit("KeyA")?
+    c.edit("KeyC")?
+    c.press("Tab")?
+    need(c.focused(CHAT_FIELD)?, "Tab does not lead to the next field")?
+    same(c.field(CHAT_FIELD, "e.enterKeyHint")?, "search", "The word on Enter")?
+    c.edit("KeyV")?
+    c.until("document.activeElement.value==='ava fast'")?
+    let _ = c.advance(1)? // the name's blur reaches the world before the paste
+    c.types("er")?
+    state = c.advance(2)?
+    same(line_in(state, CHAT), "ava faster", "The paste and what was typed behind it")?
+    same(state[4], 1, "Fields left")?
+    c.press("Enter")?
+    state = c.advance(2)?
+    same(line_in(state, SENT), "ava faster", "The sent line")?
+    same(state[3], 1, "Sent lines")?
+    same(c.value(CHAT_FIELD)?, "", "The chat after Enter")?
+    need(!c.focused(CHAT_FIELD)?, "Enter does not leave the chat")?
+    // Enter can clear the line even if the world never saw a partial word and focus is already back.
+    c.tap(120, 244)?
+    c.types("quick")?
+    c.press("Enter")?
+    c.tap(120, 244)?
+    let known = state[24]
+    state = c.advance(4)?
+    same(c.value(CHAT_FIELD)?, "", "The chat after somebody came back")?
+    same(picked(state, [12, 25]), [0, 8], "Its line and field in the rules")?
+    need(state[24] >= known + 2, "The game heard only ${state[24] - known} of two visits")?
+    c.press("Escape")?
+    let _ = c.advance(2)?
+    // The limit is in bytes and never cuts a letter in two.
+    c.tap(120, 116)?
+    c.edit("KeyA")?
+    c.insert("12345678😀!")?
+    same(c.value(NAME_FIELD)?, "12345678😀", "Twelve bytes")?
+    c.edit("KeyA")?
+    c.insert("123456789😀")?
+    same(c.value(NAME_FIELD)?, "123456789", "Nine bytes and a letter that needs four")?
+    c.press("Escape")?
+    state = c.advance(2)?
+    same(line_in(state, NAME), "123456789", "The cut line in the rules")?
+    same(state[4], 3, "Fields left")?
+    need(!c.holds("rendTest.waiting()")?, "Escape in a field pauses the game")?
+    c.press("Space")?
+    let _ = c.advance(2)?
+    same(c.value(NAME_FIELD)?, "Guest", "A name that the game changed")?
+    c.tap(120, 116)?
+    if !c.webkit { typing_composes(mut c)? }
+    c.press("Tab")?
+    need(c.focused(CHAT_FIELD)?, "Tab does not lead to the chat")?
+    // In WebKit on the Mac, Option-Tab includes buttons as well as text fields.
+    c.press(if c.webkit && c.darwin { "Alt+Tab" } else { "Tab" })?
+    need(c.holds("document.activeElement.tagName==='BUTTON'&&(document.activeElement.ariaLabel??document.activeElement.textContent)==='Use guest name'")?,
+        "Tab does not lead on to the button")?
+    let _ = c.advance(2)?
+    c.tap(120, 116)?
+    need(c.focused(NAME_FIELD)?, "The name does not come back to the player")?
+    state = c.advance(2)?
+    state = c.advance(46 - state[0].to_u64())?
+    need(c.focused(NAME_FIELD)?, "A name from the game takes the focus away")?
+    same(c.value(NAME_FIELD)?, "World", "The name from the game")?
+    let _ = c.advance(62 - state[0].to_u64())?
+    need(!c.focused(NAME_FIELD)?, "Another scene keeps a field open that has the same id")?
+    c.tap(120, 116)?
+    need(c.focused(NAME_FIELD)?, "The name of the next scene does not open")?
+    state = c.advance(32)?
+    need(c.holds("!document.querySelector(${quoted(NAME_FIELD)})&&!(document.activeElement instanceof HTMLInputElement)")?, "A field stays that the game took away")?
+    (c.saved()?, state)
+}
+
+/// An input method shows a word before it is one. Only Chromium lets a check do that.
+priv fn typing_composes(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.edit("KeyA")?
+    let before = c.advance(2)?[2]
+    let _ = c.order("Input.imeSetComposition", r#"{"text":"にほ","selectionStart":2,"selectionEnd":2}"#)?
+    same(c.value(NAME_FIELD)?, "にほ", "The unfinished word in the field")?
+    let state = c.advance(2)?
+    same(state[2], before, "Edits that the game heard of during it")?
+    same(line_in(state, NAME), "Guest", "The name during it")?
+    c.insert("日本")?
+    same(line_in(c.advance(2)?, NAME), "日本", "The finished word")?
+    let nodes = at(c.order("Accessibility.getFullAXTree", "{}")?, "nodes")?
+    let told = false
+    for i in 0..nodes.len() {
+        let node = at(nodes, "$i")?
+        if (text(node, "role.value") ?? "") == "textbox" && (text(node, "name.value") ?? "") == "Player name" && (text(node, "value.value") ?? "") == "日本" { told = true }
+    }
+    need(told, "A screen reader finds no field with the name")?
+    // The keyboard covers the lower part of the page.
+    let _ = c.look("(Object.defineProperty(visualViewport,'height',{value:110,configurable:true}),visualViewport.dispatchEvent(new Event('resize')),0)")?
+    let box = c.box(NAME_FIELD)?
+    need(box[1] >= 0.0 && box[1] + box[3] <= 110.0, "The keyboard covers the name, which goes from ${box[1]} to ${box[1] + box[3]}")?
+}
+
+/// The window turns while somebody types and the game still waits.
+priv fn typing_turns(mut c: Browser, page: str) needs { std.sys.Clock } fails { Wrong } {
+    c.guest(page)?
+    c.tap(60, 74)?
+    need(c.focused(NAME_FIELD)?, "A tap on the name does not begin to edit it")?
+    c.edit("KeyA")?
+    c.types("waiting")?
+    c.size(600, 320)?
+    same(settled_page(mut c)?[0], 0, "The ticks while the game waits")?
+    need(c.focused(NAME_FIELD)?, "The turned window takes the focus away")?
+    same(c.value(NAME_FIELD)?, "waiting", "What was typed before the window turned")?
+    need(near(c.box(NAME_FIELD)?[0], 40.0), "The name is not where the turned window has it")?
+    c.press("Escape")?
+    c.press("KeyA")?
+    same(line_in(c.advance(2)?, NAME), "waiting", "What was typed before the game began")?
+    let _ = c.look("(e=>{for(let i=0;i<65;i++){e.focus();e.blur()}})(document.querySelector(${quoted(NAME_FIELD)})),0")?
+    c.reads("#failure", "Resume play before typing more")?
+}
+
+/// A page of ./rend share stops recording before somebody types, and sends the run up to there once.
+priv fn typing_shared(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let s = b.serve(["share", place.clone(), "--port", "0"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    let _ = s.starts("Ready: ")?
+    let front = fetched(b, url)?
+    need(front.contains("Recording stops before you type"), "The front page does not say that text stays private: $front")?
+    let c = stage_open(b, "chromium", 720, 450)?
+    defer browser_close(move c)
+    c.touch = true
+    c.reach(true)?
+    c.first("$PAGE_CLOCK;(()=>{const real=window.fetch.bind(window);window.posts=[];window.fetch=async(url,o)=>{const r=await real(url,o);if(o?.method==='POST')posts.push({status:r.status,body:JSON.parse(o.body)});return r}})()")?
+    c.tab(720, 450)?
+    c.visit("$url/${text(game, "name")?}/?test&seed=7")?
+    c.begun()?
+    c.press("KeyA")?
+    let prefix = c.advance(2)?
+    c.tap(120, 116)?
+    c.insert("PRIVATE")?
+    need(line_in(c.advance(2)?, NAME).contains("PRIVATE"), "The text does not reach the game")?
+    let _ = c.look("(dispatchEvent(new Event('pagehide')),0)")?
+    c.until("posts.length>0")?
+    c.pass(150)
+    let posts = c.look("posts")?
+    same(posts.len(), 1, "The runs that the page sent")?
+    same(count(posts, "0.status")?, 200, "The answer of the server")?
+    let sent = std.enc.base64_decode_vec(std.bytes.of_str(text(posts, "0.body.tape")?), .Standard) ?? fail Wrong { message: "The sent recording is damaged" }
+    let tape = tape_read(game, sent)?
+    same(tape.ticks.len(), prefix[0].to_u64(), "The length of the sent run")?
+    for one in tape.ticks { same(one.mail, [], "The messages in the sent run")? }
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same(world.state(), prefix, "The sent run")?
+    need(c.holds("getComputedStyle(document.querySelector('#mark')).display==='none'||document.querySelector('#mark').hidden")?, "The page still offers to mark a moment")?
+}

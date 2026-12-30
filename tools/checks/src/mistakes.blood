@@ -1,0 +1,139 @@
+// Whatever goes wrong in the first hour names the author's own file, the line and one thing to do that works. The folder has
+// letters that no package name can have.
+namespace checks
+
+priv fn failures(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
+    let folder = b.kept("Nächt ${b.name}")
+    let rules = "$folder/src/lantern.blood"
+    let settings = "$folder/export.json"
+    let loss = b.kept("it's lost.lantern")
+    let made = b.report(["new", folder.clone(), "--json"])?
+    let shown = parsed(read(settings)?)?
+    same(text(made, "name")?, "naecht${b.name}", "The name of a folder with other letters")?
+    same(text(shown, "display")?, "Nächt L${b.name[1..]}", "Its title")?
+    same(text(shown, "save.mac")?, text(shown, "title")?, "Its save")?
+    next_steps(b, folder, loss)?
+    missing_tools(b, folder)?
+
+    let good = read(rules)?
+    let line = line_of(good, "const GLIDE")?
+    let broken = renumber(good, "GLIDE: i32 = ", "missing_speed")?
+    write(rules, broken)?
+    one_mistake(b, folder, rules, line, loss)?
+    write(rules, good)?
+    wrong_setting(b, folder, settings)?
+    same(text(parsed(b.rend(["replay", folder.clone(), loss.clone(), "--json"])?)?, "outcome")?, "loss", "The recording after the repair")?
+    let steered = b.kept("steered.lantern")
+    let _ = b.report(["playtest", folder.clone(), "--policy", "pilot", "--seed", "1", "--save", steered.clone()])?
+    preview(b, folder, rules, line, good, broken)?
+
+    // Whoever never moved ends the same at any speed. The run that steered belongs to the rules before that edit.
+    same(text(parsed(b.rend(["replay", folder.clone(), loss.clone(), "--json"])?)?, "outcome")?, "loss", "The recording after a faster glide")?
+    let ways: Vec<Vec<str>> = [[], ["--sheet", b.kept("old.png")]]
+    for more in ways {
+        let args = ["replay", folder.clone(), steered.clone()].to_vec()
+        for word in more { args.push(word.clone()) }
+        args.push("--json")
+        let old = b.explained(args, [])?
+        need(text(old, "error")?.starts_with("Replay diverged from the recorded state."), old.encode())?
+        need(text(old, "cause")?.contains("changed since this run was recorded"), old.encode())?
+        need(text(old, "next")?.starts_with("Undo the last edit to the rules, or record this version with "), old.encode())?
+    }
+}
+
+/// Each next step is a command to run as it stands.
+priv fn next_steps(b: Bench, folder: str, loss: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let night = b.refused(["new", "夜の庭", "--json"])?
+    need(text(night, "next")?.ends_with("--name mygame"), night.encode())?
+    need(!there(b.kept("夜の庭")), "A refused name left a folder")?
+    let absent = b.explained(["replay", folder.clone(), loss.clone(), "--json"], [])?
+    need(text(absent, "cause")?.starts_with("There is no recording at "), absent.encode())?
+    same(text(parsed(b.shell(text(absent, "next")?.replace("pilot", "still"))?)?, "outcome")?, "loss", "The run that the next step records")?
+    let why = ran("${b.root}/rend", ["inspect", folder.clone(), loss.clone(), "--why"], b.outside, [])?
+    let tries = why.err.split("\nTry ")
+    need(why.code != 0 && tries.len() == 2, "inspect --why gives no next step: ${why.err}")?
+    need(b.shell(tries[1])?.contains("fork "), "The next step of inspect --why finds no fork")?
+    let asleep = b.explained(["live", folder.clone(), "status", "--json"], [])?
+    same(text(asleep, "next")?, "./rend dev '$folder' --paused", "The next step without a preview")?
+    let local = text(b.explained(["dev", folder.clone(), "--server", "--json"], [])?, "next")?
+    // Node still runs a game's server, and whoever lacks it hears of that first.
+    let node = ran("/bin/sh", ["-c", "command -v node"], b.outside, [])?.code == 0
+    same(local, if node { "./rend dev '$folder'" } else { "Install Node.js, then run the same command again" }, "The next step without a server")?
+    let unmade = text(b.explained(["export", "check", folder.clone(), "--version", "7", "--json"], [])?, "next")?
+    same(unmade, "./rend export '$folder' --version 7", "The next step without an export")?
+}
+
+/// Nothing of this game is built for the web yet.
+priv fn missing_tools(b: Bench, folder: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let linker = b.explained(["export", folder.clone(), "--json"], ["BLOOD_WASM_LD=/nowhere/wasm-ld"])?
+    need(text(linker, "cause")?.contains("wasm-ld"), linker.encode())?
+    same(text(linker, "next")?, "Install the missing tool, then check with ./rend tools starter", "The next step without a linker")?
+    // Windows has the portable player, which CMake builds.
+    let cmake = b.explained(["export", folder.clone(), "--target", "windows", "--json"], [STARTER_BARE.clone()])?
+    need(text(cmake, "cause")?.contains("install CMake"), cmake.encode())?
+    same(text(cmake, "next")?, "Install CMake, then run the same command again", "The next step without CMake")?
+    // A page needs neither Node nor Bun. tools/check-blood exports and checks the Mac app of a new game without them.
+    let page = ran("${b.root}/rend", ["export", folder.clone(), "--json"], b.outside, [STARTER_BARE.clone()])?
+    need(page.code == 0, "A page needs more than Blood: ${page.err}")?
+    need(there(text(parsed(page.out)?, "exports.0.artifact")?), "The page is missing")?
+}
+
+/// Every command finds the same mistake.
+priv fn one_mistake(b: Bench, folder: str, rules: str, line: u64, loss: str) needs { std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let f = folder.clone()
+    let (a, c, d, e, g, h) = all {
+        b.explained(["playtest", f.clone(), "--policy", "pilot", "--json"], [])?,
+        b.explained(["check", f.clone(), "--json"], [])?,
+        b.explained(["export", f.clone(), "--json"], [])?,
+        b.explained(["replay", f.clone(), loss.clone(), "--sheet", b.kept("no.png"), "--json"], [])?,
+        b.explained(["dev", f.clone(), "--target", "web", "--no-open", "--json"], [])?,
+        b.explained(["run", f.clone(), "--target", "web", "--json"], [])?
+    }
+    for problem in [a, c, d, e, g, h] {
+        let what = "of ${text(problem, "feature")?}"
+        same(text(problem, "target")?, folder, "The game $what")?
+        same(text(problem, "cause")?, "unbound_name: missing_speed", "The cause $what")?
+        same(text(problem, "file")?, rules, "The file $what")?
+        same(count(problem, "line")?, line, "The line $what")?
+        same(text(problem, "next")?, "Correct $rules:$line and run the same command again", "The next step $what")?
+    }
+    let tests = ran("${b.root}/rend", ["test", folder.clone()], b.outside, [])?
+    same(tests.code, 2, "The exit status of the tests")?
+    need("${tests.out}${tests.err}".contains("--> $rules:$line:"), "The tests name another place: ${tests.out}${tests.err}")?
+}
+
+priv fn wrong_setting(b: Bench, folder: str, settings: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let config = read(settings)?
+    write(settings, renumber(config, r#""width": "#, r#""wide""#)?)?
+    let (one, two) = all { b.explained(["games", folder.clone(), "--json"], [])?, b.explained(["export", folder.clone(), "--json"], [])? }
+    for problem in [one, two] {
+        same(text(problem, "file")?, settings, "The file of a wrong setting")?
+        same(count(problem, "line")?, line_of(config, r#""width""#)?, "Its line")?
+    }
+    write(settings, config)?
+}
+
+// ---- The preview ----
+
+/// The preview keeps the last game that worked, and takes the repaired one.
+priv fn preview(b: Bench, folder: str, rules: str, line: u64, good: str, broken: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let p = b.serve(["dev", folder.clone(), "--target", "web", "--no-open", "--json"])?
+    defer serving_leave(move p)
+    let opened = parsed(p.line()?)?
+    need(yes(opened, "ok")?, opened.encode())?
+    same(text(opened, "game")?, folder, "The game of the preview")?
+    let url = text(opened, "url")?
+    let revision = at(opened, "revision")?.encode()
+    let status = "${origin(url)}/preview"
+    write(rules, broken)?
+    let refused = parsed(p.line()?)?
+    need(at(refused, "ok")?.as_bool() == .Some(false), refused.encode())?
+    same(at(refused, "revision")?.encode(), revision, "The revision after a mistake")?
+    same(text(refused, "file")?, rules, "The file that the preview names")?
+    same(count(refused, "line")?, line, "Its line")?
+    same(text(refused, "next")?, "Correct $rules:$line and save it", "Its next step")?
+    same(at(parsed(fetched(b, status)?)?, "revision")?.encode(), revision, "The revision that is served")?
+    let _ = fetched(b, url)?
+    write(rules, renumber(good, "GLIDE: i32 = ", "1500")?)?
+    let _ = revised(b, status, revision)?
+}

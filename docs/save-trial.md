@@ -25,24 +25,24 @@ The [web player](../platform/web/save-store.mjs) uses an IndexedDB transaction p
 Both check the game, slot, generation and contents. An intact newer schema blocks the old player. A damaged newest generation can fall back to an earlier intact one. An unreadable slot with no usable copy stops startup. A writer that lost a race cannot overwrite the winner.
 
 ```sh
-node tests/games/bounded.mjs                 # startup, migration, replay and input-zero fork
-node tests/games/bounded.mjs --browser --mac # disposable Chromium and Mac players on Apple silicon
+./tools/checks/run bounded                   # startup, migration, replay and input-zero fork
+./tools/checks/run bounded --browser --mac   # disposable Chromium, WebKit and Mac players on Apple silicon
 node --test tests/pixels/save-store.mjs      # transaction failures and competing writers in a test store
-node tests/games/saves.mjs                   # the separate update-store prototype and process kills
+./tools/checks/run saves                     # the separate update-store prototype and process kills
 ```
 
 ## Update-store prototype
 
 The original experiment uses game message 16 with the first press. It tests an independent file store for update trials. Its request and reply protocol belongs to the experiment alone.
 
-[`saves.mjs`](../platform/updates/saves.mjs) keeps generations in the [store used for updates](../platform/updates/files.mjs), in a folder of its own. Each generation is written, synced and read back. It counts once `state.json` names it, which is a single rename.
+[`saves.blood`](../tools/export/projects/src/saves.blood) keeps generations in the [store used for updates](../tools/export/projects/src/store.blood), in a folder of its own. Each generation is written, synced and read back. It counts once `state.json` names it, which is a single rename.
 
-- `commit` names the generation it follows. A writer with an older number gets `StaleSave` and changes nothing. A second process cannot open the folder while the first has it.
-- `load` checks the hash, game, slot and schema. It falls back to an earlier generation and lists what it skipped. If none is usable it reports that recovery is needed and leaves every file alone.
-- `commit` first reads every generation in the slot. The new one stays with the newest readable one before it and the newest readable one of every other schema. An older build asks for its own with `through`. Damaged, missing and oversized generations are dropped once the new save counts.
-- If no generation is readable, `commit` refuses and changes nothing. If one of them fails to read for any other reason, such as a disk error, the commit removes nothing. A slot holds eight generations, so if the error stays, saving stops with a message once they are used up.
+- `saves_commit` names the generation it follows. A writer with an older number gets `Stale` and changes nothing. A second process cannot open the folder while the first has it.
+- `saves_load` checks the hash, game, slot and schema. It falls back to an earlier generation and lists what it skipped. If none is usable it reports that recovery is needed and leaves every file alone.
+- `saves_commit` first reads every generation in the slot. The new one stays with the newest readable one before it and the newest readable one of every other schema. An older build asks for its own with `through`. Damaged, missing and oversized generations are dropped once the new save counts.
+- If no generation is readable, `saves_commit` refuses and changes nothing. If one of them fails to read for any other reason, such as a disk error, the commit removes nothing. A slot holds eight generations, so if the error stays, saving stops with a message once they are used up.
 - A damaged list of saves is refused as a whole, for every slot, and left as it is.
-- `upgrade` gives a copy to a headless machine of the new build and requires the result to read back unchanged. The caller commits it afterwards.
+- `saves_upgrade` gives a copy to a headless machine of the new build and requires the result to read back unchanged. The caller commits it afterwards.
 
 ## What remains
 

@@ -108,6 +108,8 @@ async function saves() {
 
     const unfinished = await next(() => save("export.json", "{"))
     assert.match(unfinished.error, /export.json/)
+    assert.match(unfinished.next, /^Correct .*export\.json:1 and save it$/)
+    assert.deepEqual([unfinished.file.endsWith("export.json"), unfinished.line], [true, 1])
     const repaired = await next(() => save("export.json", manifest))
     assert.deepEqual([repaired.against, repaired.rules], [noted.rules, noted.rules])
 
@@ -131,10 +133,11 @@ async function commands() {
   const { rules, wins } = JSON.parse((await rend(...batch)).stdout)
   const same = JSON.parse((await rend(...batch, "--against", rules)).stdout)
   assert.deepEqual([same.game, same.policy, same.against, same.rules, same.identical, same.wins], ["quiver", "snap", rules, rules, 40, [wins, wins]])
+  // The one report is JSON already, so asking for it changes nothing.
+  assert.deepEqual(JSON.parse((await rend(...batch, "--json")).stdout).wins, wins)
   await Promise.all([
     [/--against needs --trials/, "--policy", "snap", "--against", rules],
     [/--watch needs --trials/, "--policy", "snap", "--watch"],
-    [/--json goes with --watch/, ...batch, "--json"],
     [/--against or --watch/, ...batch, "--watch", "--against", rules],
     [/No build of quiver/, ...batch, "--against", "ffffffffffff"],
   ].map(([message, ...args]) => assert.rejects(rend(...args), error => error.code === 1 && message.test(error.stderr))))

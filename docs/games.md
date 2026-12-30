@@ -19,6 +19,7 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | --- | --- | --- | --- |
 | [Clash](../examples/clash) | Stage | Parry with Space | `.cls` |
 | [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. In a mobile app use the bottom third for left, right, drift and boost in that order. | `.drf` |
+| [Duskmere](../examples/duskmere) | Quads | Gather eight fireflies and row them to the gate. Change Detail and Less motion in the settings. | `.dusk` |
 | [Emberfall](milestone-9.md) | Pixels | Defend the gate with 1,000 fighters | `.emb` |
 | [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
 | [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
@@ -72,7 +73,7 @@ cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 - A patch from `tune` counts from the game's folder, so its own Git can apply it.
 - Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
 
-`node tests/games/elsewhere.mjs` uses a game this way with every command.
+`./tools/checks/run elsewhere` uses a game this way with every command.
 
 ## Play, inspect and change one input
 
@@ -157,13 +158,16 @@ A page from `./rend export` contains none of this. Saves work as in ordinary pla
 ./rend devices quiver --on native,windows,chrome       # only these
 ./rend devices --on page --host 100.64.0.7             # any phone that opens the address it prints
 ./rend devices quiver --on android-app --host 100.64.0.7   # machine code on an Android phone without a cable
+./rend devices foxfire --recording run.fox --draw 10,0,1    # a recording, drawn every 10 ticks, never and always
 ```
 
 A recording, a link or a match between two people is only worth something if the game plays out the same everywhere. This plays **one fixed course of 10,000 ticks** on each device and compares a digest of the world and the session after every tick and of every tenth picture. All bits count. Nothing is allowed to be nearly right.
 
-- **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, in Node. A device only repeats the inputs, so a bot may use floating point.
+- **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, on this computer, by the WebAssembly machine in Blood that also checks packages. No device uses that machine, so it is the reference. A device only repeats the inputs, so a bot may use floating point.
+- **A recording as the course.** `--recording FILE` plays a recording of one game with everything in it: the first size or save, pictures that arrived, facts and messages. Repeat it for several. Before any device plays, the reference has to end in the world hash that the file names. A game that hears messages has no other course.
+- **Drawing changes nothing.** `--draw 10,0,1` plays the course once for each number of ticks between pictures, and 0 draws none. The worlds, the sessions and what the game asks for have to be the same each time. Only the flag that waits for the next picture may differ. A game whose picture changes its rules is reported before any device plays.
 - **The devices.** `native`, `windows`, `android`, `android-app`, `ios-simulator` and `ios` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
-- **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values.
+- **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values and the input that made it. The last line is a command that repeats only this difference.
 - **What did not run is not claimed.** A device that this computer can only build for is listed as not run. With `page` every phone that answers gets its own line with the name of its browser, and the first that has played every game ends the command.
 
 Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach. If `adb` has several, choose one with `ANDROID_SERIAL`.
@@ -174,7 +178,9 @@ Windows code can be built on any computer. The linker's libraries come from the 
 - `ios-simulator` needs a Mac with Xcode and one booted simulator. If several are booted, choose one with `REND_IOS_UDID`. A simulator runs the code on the Mac's processor, so it says nothing about the processor of a phone.
 - `ios` builds the app for an iPhone. To run it, connect the phone, name your signing identity in `REND_IOS_IDENTITY` and a provisioning profile that covers `org.rend.course.*` in `REND_IOS_PROFILE`. Without them the game is listed as not run.
 
-`node --test tests/pixels/devices.mjs` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
+`./rend devices` needs no Node. A page can start WebAssembly only from JavaScript, so it has a few lines of it, and everything else there is Blood.
+
+`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
 
 ## Measure how smoothly it runs
 
@@ -185,7 +191,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds (`--seconds` up to 1800) measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
 
 **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
@@ -234,13 +240,80 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 
 Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
 
-`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
+`--on chrome --window` opens a visible window over the whole screen, which follows the display. Without it Chrome has none.
+
+`mac` opens the Mac player over the whole screen. It adds GPU time, the time from process start to the first presentation, and once a second the process's memory, processor time, energy as macOS estimates it and the thermal state. Read these three measurements together.
 
 - `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. `stalls.drawable` measures the same for a display surface. Time spent doing other work before a resource calls back is excluded. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include unsuccessful polls. A picture can miss both resources and still go out in the same refresh. `stalls.resumed` counts each such submission once, including recoveries from just one late resource. `unusedLists` counts lists built and discarded before a successful submission.
 - `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
 - The file in `.rend/pace/GAME/` keeps the raw rows and a pair of timestamps per submission in `receipts`. Times are in milliseconds from the first measured submission. A second value of `-1` means dropped and `null` means pending.
 
 Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
+
+## Prove it on real devices
+
+```sh
+./rend export lantern --targets macos,web --version 3
+./rend export check lantern --version 3 --runs 100
+./rend devices lantern --on native,chrome
+./rend pace lantern --on mac --seconds 1200
+./rend proof lantern                                       # what version 3 has shown, and the next command for the rest
+./rend proof lantern --require macos:sustained,web:played  # ends with 1 while one of them is open
+```
+
+`./rend proof` reads what the other commands left in `.rend` and says how far one exported version has come on each target. It starts no game and installs nothing.
+
+| Stage | What it takes |
+| --- | --- |
+| `built` | The package on the disk matches its receipt and has the same content as the others of its version |
+| `replayed` | `./rend devices` agreed on that target, or `./rend export check` played the package here |
+| `launched` | Somebody saw the package open on physical hardware |
+| `played` | A person finished a round with the real controls and heard it, and the recording from the device replays here |
+| `sustained` | 20 minutes at 60 Hz with less than 1% missed intervals and no wait over 100 ms |
+| `sustained30` | A steady 30 pictures a second with 60 ticks. It never repairs a failure at 60 Hz |
+| `recovered` | Focus, interruption, background, termination and save |
+| `updated` | A signed test update and its rollback |
+
+- **Evidence belongs to one build.** Every receipt names the digest of the game's rules, art and sound. An edit makes the old receipts `stale`. A note from a device names the digest of the package it used. A damaged or incomplete receipt is listed with the reason and counts for nothing.
+- **A simulator is no phone.** `ios-simulator` never fills the row of `ios`, and an emulator never counts as launched or played. A script can show that a game launches and recovers, but never that somebody played it.
+- **A failure stands** until the same device passes. Another device that passes does not repair it, and a waiver cannot hide it.
+- **`contested`** means that the computer was busy with other work, with a load above half its processors, or that a desktop did not note it. The stopwatch of the portable package notes it on Windows, Linux and the Mac. Measure again.
+
+**The judge counts every interval again** from the raw rows and compares the first two minutes with the last two. On the Mac it uses the times at which Metal reported each picture as presented. A browser and any other player only know when the display asked for a picture, so their intervals are an estimate, and the report says so. The time from a press to its picture is an estimate everywhere. `pace` builds a player with a stopwatch around the same content. It is not the package itself, and its receipt names the digest of what it ran.
+
+A page does not know what it runs on. Name it, or its answer stays `incomplete`. Turn off automatic locking of the screen for twenty minutes:
+
+```sh
+./rend pace lantern --on page --host 100.64.0.7 --seconds 1200 --hardware physical --device "iPhone 12" --os "iOS 18.5" --power "battery, normal"
+```
+
+Windows, Linux, iOS and Android play the portable package, and `--pace` puts a stopwatch into it. The result has a name and an identity of its own, so it installs beside the game and never touches its save. Open it on the device and leave it alone. The game's bot plays for 20 minutes and the player closes. Then fetch `pace.json` and hand it in where you exported:
+
+```sh
+./rend export lantern --target android --pace --version 3   # into .rend/measure, which export check and proof never take for a release
+adb pull /sdcard/Android/data/ID.pace/files/pace.json
+./rend pace lantern --from pace.json --hardware physical --power "battery, normal"
+```
+
+On iOS copy it from `Library/Application Support/Rend/` of the app's container with `xcrun devicectl device copy from`. Windows has it in `%APPDATA%\Rend\ID.pace` and Linux in `~/.local/share/Rend/ID.pace`. `--from` finds the package by a number that only this one has, and refuses a file that is cut off, too short or from other content. The device says its model and system itself, and also when it is an emulator, which `--hardware physical` cannot overrule. This player counts a picture when the swap returns, so its intervals are an estimate. It knows its processor time and memory, the thermal state on iOS and Android, and nothing about energy or the graphics card. Its own rows take up to 6 MB of the memory it reports.
+
+**Write down what you saw on a device** right after the session. Install the package only on a test device, with a save you can lose. The command checks the package and replays the recording before it keeps the note:
+
+```sh
+./rend proof note lantern --target ios-arm64 --hardware physical --input person --device "iPhone 12" --os "iOS 18.5" \
+  --renderer "OpenGL ES 3" --screen 2532x1170@60 --power "battery, normal" --by NAME \
+  --saw launched,controls,audio,round --failed resume --recording run.lantern
+```
+
+**A waiver** lets a release pass without one piece of evidence, and only until a day. Give a list of them to `--waivers`. The cell shows `waived`, the report prints all of it, and the next candidate needs a new one. It cannot cover a failure, a package or a replay.
+
+```json
+[{ "format": "rend.waiver.1", "game": "lantern", "version": 3, "content": "THE DIGEST FROM --json", "target": "ios", "stage": "sustained",
+   "scope": "iPhones older than the 12", "reason": "The test phone is away", "owner": "NAME", "risk": "It may run warm and slow down",
+   "until": "2027-01-15", "next": "Measure it for 20 minutes" }]
+```
+
+Consoles always show as blocked. Each one needs approved access and its own proof on approved hardware. Receipts name models and system versions, so they stay in `.rend` and out of Git.
 
 ## Control a live game
 
@@ -305,7 +378,7 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 For a game with multiple [presentations](drawing.md), select one before the command, for example `./rend --renderer pixels run riftfall`. The manifest's `renderer` is the default. A world of words supplies `draw` for quads and `paint` for pixel and packet renderers.
 
-The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
+The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tools/checks/src/switch.blood).
 
 Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
 
@@ -359,14 +432,14 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 
 ## Keep the paths together
 
-- `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
-- `node --test tests/games/describe.mjs` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
+- `./tools/checks/run contract NAME...` checks only those games, so several can run side by side.
+- `./tools/checks/run describe` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.
-- `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. This check does not start device windows.
-- On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads.
+- `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. Here `macos` means the portable SDL player, also on Apple silicon. This check does not start device windows.
+- On Linux, `xvfb-run -a ./tools/checks/run portable` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads.
 - `./tools/check-games --full --live` also installs a signed release of the unlisted game, changes its renderer twice and confirms that Mac and web clients keep the same saved profile.
 - `./tools/check-pixels --live` edits running games, tests invalid builds and checks signed updates and recovery across renderers. For actual server outcomes use `./tools/check-fractara --live --duo --evidence .rend/qa/runs`.
 

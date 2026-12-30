@@ -15,6 +15,8 @@ A build that fails, or cannot continue the session, leaves the running game alon
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
   --paused        start at tick zero for ./rend live GAME step, verify or branch
+  --json          print the address and every revision as a line of JSON. A build that fails
+                  names its cause, the file and line and what to do next
   --server        start this game's development server, when supplied
   --duo           request both seats from the game's server. Implies --server
   -h, --help      show this help
@@ -35,6 +37,7 @@ priv struct DevBuilt { next: DevRevision, refused: str = "" }
 
 priv struct Dev {
     root: str, exe: str, game: Found, web: bool, native: bool, seed: u64, paused: bool = false,
+    json: bool = false, cwd: str = "", typed: str = "", // the caller's folder and the game as they typed it
     url: str = "", // without a slash at its end
     home: str = "", // the folder that the app and the preview share
     app: bool = false, // it runs
@@ -55,9 +58,34 @@ priv struct DevChild { kind: DevKind, child: std.sys.IoChild, about: DevRevision
 
 priv struct DevRun { server: Vec<Serve>, children: Vec<DevChild>, signals: std.sys.SignalWatcher }
 
+/// Reports what became of a revision. `error` says why a player kept the one before.
 priv fn dev_report(mut s: Dev, target: str, revision: str, error: str) {
+    if s.json {
+        let out = dev_row(target, revision, error == "")
+        if error != "" { out.push("error", string_value(error)) }
+        s.said.push((move out).finish().encode())
+        return
+    }
     let gap = "      "[target.len()..].clone()
     s.said.push("$target$gap $revision ${if error == "" { "running" } else { "kept the running game. $error" }}")
+}
+
+/// Reports a build that failed, with its place in the author's own files.
+priv fn dev_wrong(mut s: Dev, target: str, revision: str, wrong: str) needs { std.sys.Fs } {
+    let found = diagnose_live(diagnose(s.root, s.cwd, "dev", s.typed, wrong))
+    if !s.json { dev_report(mut s, target, revision, diagnose_text(found)); return }
+    let out = dev_row(target, revision, false)
+    diagnose_push(mut out, found)
+    s.said.push((move out).finish().encode())
+}
+
+/// How every line of JSON begins.
+priv fn dev_row(target: str, revision: str, ok: bool) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("target", string_value(target))
+    out.push("revision", string_value(revision))
+    out.push("ok", .Bool { value: ok })
+    out
 }
 
 priv fn dev_flush(mut s: Dev) needs { std.sys.Stdio } {
@@ -120,7 +148,7 @@ priv fn dev_route(mut s: Dev, request: ServeRequest) -> Option<ServeReply> needs
         let reply = std.json.Value.parse_bytes(request.body.view_of()) ?? return .Some(serve_plain(400, "Expected JSON."))
         let revision = ""
         for c in explain_text(reply, "revision").chars() { if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' { revision.push_char(c) } }
-        dev_report(mut s, "web", revision, share_line(explain_text(reply, "error"), DEV_RECEIPT))
+        dev_report(mut s, "web", revision, share_line(draw_named(explain_text(reply, "error"), s.current.project), DEV_RECEIPT))
         return .Some(serve_plain(200, ""))
     }
     if request.method != "GET" { return .Some(serve_plain(405, "Not allowed.")) }
@@ -158,9 +186,9 @@ priv fn dev_start(s: Dev) -> str { "?seed=${s.seed}${if s.paused { "&paused=1" }
 
 /// Takes in the page that was made and answers everyone who waits. While the source is broken they get the last page
 /// that worked.
-priv fn dev_packed(mut s: Dev, made: Option<DevPage>, wrong: str) -> Vec<(u64, ServeReply)> {
+priv fn dev_packed(mut s: Dev, made: Option<DevPage>, wrong: str) -> Vec<(u64, ServeReply)> needs { std.sys.Fs } {
     if made is .Some(page) { s.page = .Some(page.clone()) }
-    else if s.page is .Some(page) { dev_report(mut s, "web", page.revision.clone(), wrong) }
+    else if s.page is .Some(page) { dev_wrong(mut s, "web", page.revision.clone(), wrong) }
     let replies: Vec<(u64, ServeReply)> = []
     for link in s.waiting {
         replies.push((link, if s.page is .Some(page) { dev_body(s, "text/html; charset=utf-8", page.html) } else { serve_plain(500, wrong) }))
@@ -217,7 +245,7 @@ priv fn dev_edits(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, 
         s.looked = std.sys.Clock.now()
         // A look at a large folder takes a while. Rest much longer than that.
         s.pause = std.num.max(DEV_LOOK, 20 * (s.looked - now))
-        if s.failed is .Some(wrong) { if !changed { dev_report(mut s, "build", s.current.revision.clone(), wrong.clone()) } }
+        if s.failed is .Some(wrong) { if !changed { dev_wrong(mut s, "build", s.current.revision.clone(), wrong.clone()) } }
         s.failed = .None
         s.edited = changed
         s.due = s.looked + DEV_SETTLE
@@ -305,7 +333,13 @@ priv fn dev_children(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Pr
             for (link, reply) in dev_packed(mut s, made, wrong) { serve_answer(mut run.server[0], link, reply) }
         } else if kind == .App {
             s.app = false
-            s.said.push("native closed${dev_exit(output.status)}")
+            let how = dev_exit(output.status)
+            if s.json {
+                let out = dev_row("native", s.current.revision, how == "")
+                out.push("closed", .Bool { value: true })
+                if how != "" { out.push("error", string_value("The app closed$how")) }
+                s.said.push((move out).finish().encode())
+            } else { s.said.push("native closed$how") }
             if !s.web { s.stopping = true }
         }
     }
@@ -445,7 +479,7 @@ priv fn dev_number(given: DevGiven, option: str, most: u64) -> Option<u64> fails
 
 priv fn dev_command(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { Invalid } {
-    let given = dev_given("dev", args, ["--target", "--seed", "--port"], ["--no-open", "--paused"])?
+    let given = dev_given("dev", args, ["--target", "--seed", "--port"], ["--no-open", "--paused", "--json"])?
     if given.values.contains("--help") { std.sys.Stdio.write_out(DEV_USAGE) ?? (); return }
     if given.words.len() != 1 { fail Invalid { message: "Name one game or its folder. See ./rend dev GAME --help." } }
     let seed = dev_number(given, "--seed", 0xffffffff)?
@@ -458,7 +492,8 @@ priv fn dev_command(root: str, cwd: str, args: [str])
     let game = find_game(root, cwd, given.words[0])?
     let exe = std.sys.Process.self_path() ?? fail Invalid { message: "Cannot find this program again" }
     let random = std.sys.Random.bytes(4) ?? fail Invalid { message: "This computer gave no random numbers" }
-    let s = Dev { root: root.clone(), exe, game, web, native: target != "web", seed: seed ?? packet_u32(random, 0), paused: given.values.contains("--paused") }
+    let s = Dev { root: root.clone(), exe, game, web, native: target != "web", seed: seed ?? packet_u32(random, 0), paused: given.values.contains("--paused"),
+        json: given.values.contains("--json"), cwd: cwd.clone(), typed: given.words[0].clone() }
     // Someone who hangs up must not end the preview.
     std.sys.Process.ignore_sigpipe()
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail Invalid { message: "This computer cannot watch for Ctrl-C" }
@@ -486,16 +521,27 @@ priv fn dev_serve(mut s: Dev, mut run: DevRun, name: str, port: u16, open: bool)
         s.url = "http://127.0.0.1${if at == 80 { "" } else { ":$at" }}"
     }
     if !dev_open(mut s, mut run)? { return }
-    if draw_truthy(field(s.current.project, "recordedReplies")) { share_print("Offline practice uses recorded replies. Start with --server for a live world.") }
-    share_print("$name ${s.current.revision} seed ${s.seed} pid ${std.sys.Process.pid()}")
+    let recorded = draw_truthy(field(s.current.project, "recordedReplies"))
+    let address = if s.web { "${s.url}/${dev_start(s)}" } else { "" }
+    if s.json {
+        let out = dev_row("dev", s.current.revision, true)
+        out.push("game", string_value(name))
+        out.push("seed", std.json.Value.from_u64(s.seed))
+        out.push("pid", std.json.Value.from_u64(std.sys.Process.pid().to_u64()))
+        if s.web { out.push("url", string_value(address)) }
+        if recorded { out.push("replies", string_value("recorded")) }
+        share_print((move out).finish().encode())
+    } else {
+        if recorded { share_print("Offline practice uses recorded replies. Start with --server for a live world.") }
+        share_print("$name ${s.current.revision} seed ${s.seed} pid ${std.sys.Process.pid()}")
+        if s.web { share_print(address) }
+    }
     if s.web {
-        let address = "${s.url}/${dev_start(s)}"
-        share_print(address)
         if open {
             let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
             std.sys.arg(mut command, address)
             // A computer without a browser still has the address.
-            dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => share_print("Open this address in a browser") }
+            dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
         }
     }
     while !s.stopping {

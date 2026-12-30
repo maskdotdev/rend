@@ -32,6 +32,17 @@ test "both functions get what the host supplies" {
     assert !text.contains("host_height")
 }
 
+test "a build can compile either stage alone" {
+    let text = metal_inside("")
+    let places = text.find("#ifndef REND_ONLY_FRAGMENT\nstruct Vertex") ?? 0
+    let colors = text.find("#ifndef REND_ONLY_VERTEX\nstruct Fragment") ?? 0
+    // What both need comes before either.
+    assert (text.find("struct Varyings") ?? text.len()) < places
+    assert text[places..colors].contains("vertex Varyings rend_vertex(") && text[places..colors].trim_end().ends_with("#endif")
+    assert text[colors..].contains("fragment float4 rend_fragment(") && text.trim_end().ends_with("#endif")
+    assert text.split("#endif").len() == 3
+}
+
 test "what Metal does otherwise is spelled out" {
     let cases: Vec<(str, str)> = [
         ("int a = vKind * 3 - 7;", "int(uint(int(uint("), ("int a = -vKind;", "= int(0u - uint(vKind_"), ("int a = -2147483647 - 1;", "= int("),

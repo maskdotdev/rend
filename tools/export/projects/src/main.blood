@@ -50,7 +50,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let root = args[0].clone()
     let cwd = args[1].clone()
     let op = args[2].clone()
-    if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
     if op == "run" { return launch_command(root, cwd, args[3..])? }
     if op == "render" {
@@ -68,10 +67,19 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "plate" { return plate_command(cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
-    if op == "sources" && args.len() == 6 {
-        return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
-    }
+    if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }
     if op == "catalog" { return catalog(root, true, true)? }
+    // The launcher and the hosts in JavaScript send the text of a failure and print what comes back.
+    if (op == "diagnose" || op == "diagnose-sources") && args.len() == 5 {
+        let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read the failure" }
+        let text = std.text.from_utf8_lossy(input.view_of())
+        if op == "diagnose-sources" {
+            let own = diagnose_sources(root, Found { name: args[3].clone(), home: args[4].clone() }, text)
+            return if own.ends_with("\n") { own[0..own.len() - 1].clone() } else { own } // The end of a line is added again.
+        }
+        let found = diagnose(root, cwd, args[3], args[4], text)
+        return "{\"report\":${diagnose_json(found)},\"text\":${string_value(diagnose_text(found)).encode()}}"
+    }
     if op == "player-build" && args.len() == 5 {
         return player_checked(root, player_settings()?, args[3], args[4])?
     }
@@ -86,6 +94,9 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "light-budget" && args.len() == 4 { return light_budget(path_resolve(root, args[3]), player_settings()?)?.encode() }
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5] == "native", args[6], args[7])? }
+    if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
+    if op == "computer" && args.len() == 3 { return computer_here().encode() }
+    if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
     if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
@@ -96,6 +107,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return app_build(root, field(asked, "project"), field(asked, "options"))?
     }
     if op == "metal-shaders" && args.len() == 3 { return metal_request(player_settings()?)? }
+    if op == "metal-library" && args.len() == 4 { return app_quads_request(root, path_resolve(args[1], args[3]), player_settings()?)? }
     if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     if settings || (op == "targets" && args.len() == 4) {
@@ -186,8 +198,10 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(cell_pack(mut reader)?)?
             return 0
         }
-        if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {
+        if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
+                else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], diagnose_args(args)[3..])? }
+                else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
@@ -196,19 +210,29 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out("${runs_command(args[0], args[1], args[3..])?.trim_end()}\n")?
             return 0
         }
+        if args.len() >= 3 && args[2] == "devices" {
+            let result = devices_command(args[0], args[1], args[3..])?
+            std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
+            return result.1
+        }
         if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "dev" { dev_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "live" {
             std.sys.Stdio.write_out("${live_line(args[0], args[1], args[3..])?}\n")?
             return 0
         }
-        let text = dispatch(args)?
+        let text = dispatch(diagnose_args(args))?
         std.sys.Stdio.write_out("${text}\n")?
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
-            else { std.sys.Stdio.eprintln(message) }
+            if args.len() < 3 || !core_among(DIAGNOSE_COMMANDS, args[2]) {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+            let found = diagnose(args[0], args[1], args[2], diagnose_asked(args[3..]), message)
+            if core_among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend: ${diagnose_text(found)}")
             1
         },
         std.sys.IoError { kind, path } => path_stopped(kind, path),

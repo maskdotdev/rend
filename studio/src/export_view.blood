@@ -5,6 +5,36 @@ fn wrapped(mut v: ui.View<Msg>, key: str, value: str, color: u32, face: u8 = 0, 
     v.text_box(key, value, .Fill, .Fixed(height), style)
 }
 
+/// Where a pasted error comes from. The text is the line as Studio writes it.
+fn found_view(s: Studio, mut v: ui.View<Msg>) {
+    if s.place.is_empty() { return }
+    let style = surface(mut v, PANEL)
+    v.row("found", ui.Box { h: .Fixed(58.0), pad: ui.Insets.xy(22.0,0.0), gap: 12.0, align: .Center, style }) { mut v =>
+        if s.spot is .Some(spot) {
+            v.col("spot", ui.Box { gap: 5.0 }) { mut v =>
+                label(mut v, spot.words(), if spot.matches == .Some(false) { CORAL } else { MINT }, 13.0, 2)
+                label(mut v, std.text.trim(spot.text).clone(), SECONDARY, 11.0, 4)
+            }
+            v.space()
+            if spot.id.is_some() || spot.frame.is_some() {
+                button(mut v, "reveal", .Select, if spot.id.is_some() { "Show in scene" } else { "Show frame" }, .Framed, .Reveal)
+            }
+        } else { label(mut v, s.lost, CORAL, 12.0) }
+    }
+    line(mut v, "found-line")
+}
+
+/// The listing marks the selected object. In an edited file it can be on another line than here.
+fn Studio.marked_line(s: Studio, lines: [str]) -> u64 {
+    let selected = s.project.editor.scene.selected
+    if s.sprite_code {
+        if s.spot is .Some(spot) { if spot.part == "sprite" { return spot.line } }
+        return 0
+    }
+    for i in 0..lines.len() { if selected != 0 && object_in(lines[i]) == selected { return i + 1 } }
+    0
+}
+
 fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
     let bg = surface(mut v, BOARD)
     let small = width < 1050.0
@@ -13,9 +43,13 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
             button(mut v, "level", .Code, "src/level.blood", toggle(!s.sprite_code), .SpriteCode(false))
             button(mut v, "sprite", .Pencil, "src/sprite.blood", toggle(s.sprite_code), .SpriteCode(true))
             v.space()
-            label(mut v, if s.exported.is_empty() { "Source preview" } else { "Exported source" }, MUTED, 12.0)
+            if !small { label(mut v, "Find an error", MUTED, 12.0) }
+            let style = field_style(mut v, !s.place.is_empty())
+            v.field("find", "Paste an export error or a line such as src/level.blood:10", s.place,
+                ui.FieldSpec { style, w: .Fixed(if small { 170.0 } else { 250.0 }) }, |move text| .Find(move text))
         }
         line(mut v, "source-line")
+        found_view(s, mut v)
         if !package_name(s.name) {
             v.col("invalid", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
                 label(mut v, "Choose a valid game name to preview the source.", SECONDARY)
@@ -25,11 +59,15 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
         let source = if s.sprite_code { sprite_code(s.project.editor.player, s.name) }
             else { level_code(s.project.editor.scene.level, s.name) }
         let lines = source.lines()
+        let marked = s.marked_line(lines)
         v.scroll(if s.sprite_code { "art" } else { "listing" }, ui.Box { h: .Fill, pad: ui.Insets.xy(if small { 10.0 } else { 22.0 },20.0) }) { mut v =>
             for i in 0..lines.len() {
                 let text = lines[i]
                 let color = if i == 0 { MINT } else if i == 2 { MUTED } else if i == 3 { 0xe7b3ffu32 } else { SECONDARY }
-                v.row_at("line", i, ui.Box { h: .Fixed(if small { 19.0 } else { 23.0 }), align: .Center, gap: 12.0 }) { mut v =>
+                let id = if s.sprite_code { 0u32 } else { object_in(text) }
+                let style = if i + 1 == marked { v.style(ui.Style { bg: .Some(ink(ACTIVE)), radius: 4.0 }) } else { ui.StyleId.none() }
+                v.row_at("line", i, ui.Box { h: .Fixed(if small { 19.0 } else { 23.0 }), align: .Center, gap: 12.0, style }) { mut v =>
+                    if id != 0 { v.on_click(.Line(id)) }
                     v.col("n", ui.Box { w: .Fixed(20.0), align: .End }) { mut v =>
                         label(mut v, "${i+1}", 0x71798b, 11.0, 4)
                     }

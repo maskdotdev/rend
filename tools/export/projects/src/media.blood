@@ -31,8 +31,9 @@ pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.
     }
     if project.get_view("settings") is .Some(settings) {
         if (settings.as_str() ?? "") != "game" { fail media_invalid(config, "takes only \"game\" for settings") }
-        if !typed || !has(project, "music") && !has(project, "vibration") {
-            fail media_invalid(config, "needs a typed world with music or vibration for settings")
+        let detail = field(field(project, "presentation"), "detail").as_bool() ?? false
+        if !typed || !has(project, "music") && !has(project, "vibration") && !detail {
+            fail media_invalid(config, "needs a typed world with music, vibration or presentation.detail for settings")
         }
         out.push("settings", settings)
     }

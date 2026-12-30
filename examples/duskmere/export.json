@@ -1,0 +1,28 @@
+{
+  "id": "games.rend.duskmere",
+  "title": "Duskmere",
+  "display": "Duskmere",
+  "description": "Steer a lantern boat with the arrow keys. Bring eight fireflies to the gate and keep off the briars. P pauses.",
+  "renderer": "quads",
+  "width": 640,
+  "height": 360,
+  "presentation": {
+    "atlas": "assets/atlas.png",
+    "quads": 2048,
+    "detail": true,
+    "fragment": ["@engine/shaders/water.frag"]
+  },
+  "keys": 63,
+  "bindings": {
+    "Space": 16, "Enter": 16, "KeyP": 32,
+    "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "ArrowUp": 4, "KeyW": 4, "ArrowDown": 8, "KeyS": 8
+  },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8, "primary": 16, "secondary": 32 },
+  "buttons": { "left": "←", "right": "→", "up": "↑", "down": "↓", "secondary": "Pause" },
+  "pad": true,
+  "sounds": { "table": "sound.json" },
+  "save": { "mac": "Duskmere", "web": "games.rend.duskmere.best" },
+  "policies": ["pilot", "drift"],
+  "metrics": { "fireflies": "sum", "lanterns": "sum", "ticks": "max", "best": "max" },
+  "tape": { "magic": ["DSK1"], "extension": "dusk", "profile": 255 }
+}

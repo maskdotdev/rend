@@ -1,5 +1,5 @@
 // The packages in here are put together by hand, so that a mistake in what writes them cannot hide one in what opens
-// them. tests/export-cli.mjs and tests/games/describe.mjs run the whole command.
+// them. tests/export-cli.mjs and tools/checks/src/describe.blood run the whole command.
 namespace projects
 
 priv fn export_told(line: str, system: str, arch: str) -> str {
@@ -7,7 +7,7 @@ priv fn export_told(line: str, system: str, arch: str) -> str {
         let read = export_options("/repo", "/games", play_split(line), ExportHost { system: system.clone(), arch: arch.clone() })?
         let .Some(o) = read else { return "help" }
         let keys = std.text.join([one.key.clone() for one in o.targets], " ")
-        let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
+        let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.pace > 0, "pace ${o.pace}"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
         "${o.game} [$keys] [${o.player}] runs ${o.runs} v${o.version} ${o.out} [$flags]"
     } catch { Invalid { message } => message }
 }
@@ -35,6 +35,8 @@ test "export: targets, players and folders" {
         ("check moth --runs 100 --version=3 --out /tmp/x", "moth [] [] runs 100 v3 /tmp/x [check]"),
         ("--out=-odd -- moth", "moth [web] [] runs 1 v1 /games/-odd []"),
         ("moth --out=", "moth [web] [] $rest"),
+        ("moth --pace --target macos", "moth [macos-arm64] [portable] runs 1 v1 /repo/.rend/measure [pace 1200]"),
+        ("moth --targets windows,ios --seconds 20 --version 2 --pace --interpret", "moth [windows-x64 ios-arm64] [portable] runs 1 v2 /repo/.rend/measure [interpret pace 20]"),
     ])
     for line in ["help", "--help", "moth -h", "check --help", "help moth"] { assert export_told(line, "darwin", "arm64") == "help" }
     export_expect("linux", "x64", [
@@ -58,6 +60,14 @@ test "export: what it refuses before it builds anything" {
         ("moth --runs 3", "--runs is only available with export check"),
         ("check moth --target web", "Remove --target. export check reads every target and player in the game’s version folder"),
         ("check moth --interpret", "Remove --interpret. export check reads every target and player in the game’s version folder"),
+        ("check moth --pace", "Remove --pace. export check reads every target and player in the game’s version folder"),
+        ("moth --target macos --seconds 20", "--seconds goes with --pace"),
+        ("moth --pace", "A page has a stopwatch of its own. Use ./rend pace GAME --on page"),
+        ("moth --pace --targets macos,online", "A page has a stopwatch of its own. Use ./rend pace GAME --on page"),
+        ("moth --pace --target macos --player session", "--pace measures the portable player and always goes to .rend/measure"),
+        ("moth --pace --target macos --out x", "--pace measures the portable player and always goes to .rend/measure"),
+        ("moth --pace --target macos --seconds 0", "--seconds must be an integer from 1 to 1800"),
+        ("moth --pace --target macos --seconds 1801", "--seconds must be an integer from 1 to 1800"),
         ("check moth --runs 0", "--runs must be an integer from 1 to 999999"),
         ("check moth --runs 01", "--runs must be an integer from 1 to 999999"),
         ("moth --version 100000000", "--version must be an integer from 1 to 99999999"),
@@ -298,6 +308,17 @@ test "artwork is the same when it shows the same" {
     assert !export_alike(block, export_block("rows", png, [], 0), true)
     assert !export_alike(block, [], true)
 
+    // A native package has its rooms without the alpha that nothing uses.
+    let dots = html_noise(32 * 32 * 3)
+    let full: Vec<u8> = []
+    for i in 0..dots.len() { full.push(dots[i]); if i % 3 == 2 { full.push(255) } }
+    let bare = sheet_png(32, 32, dots, 3)
+    let room = export_block("rows", png, sheet_png(32, 32, full, 4), 0)
+    assert bare[25] == 2
+    assert export_alike(room, export_block("rows", png, bare, 0), true)
+    dots[700] = dots[700] ^ 1
+    assert !export_alike(room, export_block("rows", png, sheet_png(32, 32, dots, 3), 0), true)
+
     let several = std.bytes.Bytes.new()
     several.push_str("RBG1")
     for word in [2u32, 3, 1] { several.push_u32_le(word) }
@@ -338,6 +359,49 @@ test "the copies of an atlas for a graphics card belong to it" {
         let spoiled = raw.clone()
         spoiled[100] = spoiled[100] ^ 1
         assert export_seen(project, "web", export_wrap(bundle, export_copied("0", raw.len(), spoiled)), "") == "damaged GPU atlas"
+    }
+}
+
+/// A picture of a page as its player finds it.
+priv fn export_shown(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${html_base64(bytes)}</script>" }
+
+/// What a page with these elements is, without its length.
+priv fn export_drawn(project: std.json.Value, module: [u8], more: str) -> str needs { std.sys.Fs } {
+    let page = export_wrap(module, more)
+    export_seen(project, "web", page, "").replace(" ${page.len()}", "")
+}
+
+test "an adaptive page holds every picture once, in the order of its download" {
+    provide { std.sys.MemFs } {
+        let module = html_deflate(html_noise(3000))
+        let halves: Vec<(str, str)> = []
+        for (i, high) in [(1u64, 256u64), (2, 320)] {
+            let both = bake_gpu(export_noise(256, high, 9), 1, 1, true)?
+            let cut = 24 + packet_u32(both, 16)
+            halves.push((export_shown("mip$i", both[0..cut]), export_shown("picture$i", both[cut..])))
+        }
+        let (mip1, one) = halves[0].clone()
+        let (mip2, two) = halves[1].clone()
+        let settings = r#","pictures":{"files":["a.png","b.png"],"bake":true,"mipFirst":true"#
+        let adaptive = export_moth("$settings,\"residencyMiB\":64}")
+        let plain = export_moth("$settings}")
+        let start = "<script>decoder.open()</script>"
+        let invalid = "the page has a missing or invalid picture"
+        let missing = "the page is missing pictures"
+        assert export_drawn(adaptive, module, "$mip2$start$mip1$two$one") == "3000 0 1"
+        assert export_drawn(adaptive, module, "$mip1$one$mip2$two") == "3000 0 1"
+        assert export_drawn(plain, module, "$mip1$one$mip2$two") == "3000 0 1"
+        assert export_drawn(plain, module, "$mip2$start$mip1$two$one") == invalid
+        for wrong in ["$one$one", "$one$two$two", "$one${two.replace("picture2", "picture02")}", "$one${two.replace("picture2", "picture3")}",
+            "${one.replace("picture1", "picture0")}$two", "$one$two${two.replace("picture2", "picture02")}"] {
+            assert export_drawn(adaptive, module, "$mip1$mip2$start$wrong") == invalid
+        }
+        assert export_drawn(adaptive, module, "$mip1$mip2$start$two") == missing
+        assert export_drawn(adaptive, module, "$mip1$start$one$two") == "missing mip preview"
+        assert export_drawn(adaptive, module, "$mip2$mip2$start$one$two") == "duplicate mip preview"
+        // A picture under the number of another one does not fit the preview there.
+        let swapped = "${one.replace("picture1", "picture2")}${two.replace("picture2", "picture1")}"
+        assert export_drawn(adaptive, module, "$mip1$mip2$start$swapped") == "mismatched preview"
     }
 }
 
@@ -534,4 +598,11 @@ test "an export says how large it is and what it opens with" {
         "$head$first  4,000 bytes more for the 3 pictures that the game asks for in its first second, before its server has said anything\n"
     assert export_words(.Null, online, html_json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000,\"prefetchBytes\":50}}")) ==
         "$head$first  Up to 4,000 more bytes in the first second for 3 requested pictures and 50 bytes of predicted previews\n"
+}
+
+test "a failed export knows the game whatever else was typed" {
+    for (line, game) in [("moth", "moth"), ("check ../moth --runs 3", "../moth"), ("--targets web,online ./moth --json", "./moth"), ("--out=/x moth", "moth"),
+        ("check", ""), ("--json", ""), ("moth --wrong", "moth"), ("--version", ""), ("check check", "check")] {
+        assert export_named_game(play_split(line)) == game
+    }
 }

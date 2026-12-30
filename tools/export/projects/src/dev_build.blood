@@ -18,6 +18,8 @@ priv fn dev_refusal(before: std.json.Value, after: std.json.Value) -> str {
     let fields: Vec<str> = []
     for key in DEV_BUILT { if dev_part(before, key) != dev_part(after, key) { fields.push(key.clone()) } }
     if dev_part(field(before, "presentation"), "largeAtlas") != dev_part(field(after, "presentation"), "largeAtlas") { fields.push("largeAtlas") }
+    // The panel of a page has the choice, and a game without detail refuses it.
+    if dev_part(field(before, "presentation"), "detail") != dev_part(field(after, "presentation"), "detail") { fields.push("detail") }
     if fields.is_empty() { "" } else { "export.json changed ${std.text.join(fields, ", ")}. Restart to use it" }
 }
 
@@ -55,6 +57,11 @@ priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { 
     project
 }
 
+priv fn dev_art(packed: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    if packed == "" { let none: Vec<u8> = []; return none }
+    packet_prefix(player_bytes(packed)?)?
+}
+
 /// Builds the game and says what came out. `last` is the revision that everyone has. With `exchange` the Mac app gets
 /// its files there, unless it could not go on with them. Then `refused` says why.
 priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exchange: str) -> str
@@ -65,8 +72,8 @@ priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exch
     let machine = if native { player_checked(root, project, "native", "")? } else { "" }
     // A typed world has a size and a layout that only its build knows.
     project = html_sized(project, if native { machine } else { module })?
-    let packed = art_build(root, project)?
-    let art = if packed == "" { let none: Vec<u8> = []; none } else { packet_prefix(player_bytes(packed)?)? }
+    let packed = art_build(root, packet_numbered(project))?
+    let art = dev_art(packed)?
     project = dev_project(root, project)?
     let archive = if native { player_bytes("$machine/game.a")? } else { let none: Vec<u8> = []; none }
     let hash = std.crypto.Sha256.new()
@@ -81,7 +88,8 @@ priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exch
         let reason = dev_refusal(launched, project)
         if reason != "" { out.push("refused", string_value(reason)) } else {
             dev_link(root, "$machine/game.a", "$exchange/$revision.dylib")?
-            packet_publish("$exchange/$revision.art", art)?
+            // The app compares its shaders with those that it was built from.
+            packet_publish("$exchange/$revision.art", dev_art(art_build(root, project)?)?)?
         }
     }
     out.push("project", project)

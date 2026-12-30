@@ -52,14 +52,14 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
     let meter = flash_new(width, height)
     // Let the Wasm player open its module and artwork during native play.
     // Send each completed tape while the recorder plays the next ones.
-    let setup = "{\"project\":${s.project.encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)}}\n"
+    let setup = "{\"project\":${packet_numbered(s.project).encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)}}\n"
     stream.child.write_all(setup) ?? fail Invalid { message: "Cannot start the WebAssembly comparison" }
     let queue = probe_queue(mut s, batch)?
     defer { probe_close(move queue) }
     let size = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
     let ready = stream.json(size)?
     s.visual = s.paint || typed_flag(ready, "visual")
-    let reason = explain_text(ready, "reason")
+    let reason = draw_named(explain_text(ready, "reason"), s.project)
     s.judged = s.paint || (s.visual && reason == "")
     s.drawer = explain_text(ready, "drawnBy")
     if !s.judged { s.parts[CHECK_FLASH].unchecked.push(reason) }

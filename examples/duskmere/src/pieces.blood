@@ -1,0 +1,33 @@
+namespace duskmere
+
+// Where everything lies in assets/atlas.png. Two texels make a pixel of the stage, so a sharp display has more to show.
+// examples/duskmere/art draws the atlas from these same places.
+
+pub const PINES: [rend.Rect; 3] = [
+    rend.Rect { x: 0, y: 0, w: 200, h: 400 }, rend.Rect { x: 200, y: 0, w: 200, h: 400 }, rend.Rect { x: 400, y: 0, w: 200, h: 400 }
+]
+pub const SNAG: rend.Rect = rend.Rect { x: 600, y: 0, w: 200, h: 400 }
+pub const GATE: rend.Rect = rend.Rect { x: 800, y: 0, w: 224, h: 400 }
+pub const RIDGE: rend.Rect = rend.Rect { x: 0, y: 400, w: 1024, h: 100 }
+pub const BANK: rend.Rect = rend.Rect { x: 0, y: 500, w: 1024, h: 60 }
+pub const REEDS: [rend.Rect; 2] = [rend.Rect { x: 0, y: 560, w: 140, h: 180 }, rend.Rect { x: 140, y: 560, w: 140, h: 180 }]
+pub const BOAT: rend.Rect = rend.Rect { x: 280, y: 560, w: 220, h: 180 }
+pub const BRIARS: [rend.Rect; 2] = [rend.Rect { x: 500, y: 560, w: 132, h: 132 }, rend.Rect { x: 632, y: 560, w: 132, h: 132 }]
+pub const MOON: rend.Rect = rend.Rect { x: 764, y: 560, w: 128, h: 128 }
+pub const LOTUS: rend.Rect = rend.Rect { x: 892, y: 560, w: 80, h: 60 }
+pub const LILY: rend.Rect = rend.Rect { x: 892, y: 620, w: 120, h: 48 }
+pub const FLAME: rend.Rect = rend.Rect { x: 972, y: 560, w: 40, h: 56 } // a paper lantern, also for what is left of them
+pub const FLY: rend.Rect = rend.Rect { x: 892, y: 668, w: 56, h: 44 }
+
+/// A letter is 40 by 56 texels, 25 in a row.
+pub const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-"
+pub const LETTER_TOP: u32 = 744
+pub fn letter(value: u8) -> Option<rend.Rect> {
+    for i in 0..LETTERS.len() {
+        if LETTERS.byte(i) == value {
+            let n = i.to_u32()
+            return .Some(rend.Rect { x: n % 25 * 40, y: LETTER_TOP + n / 25 * 56, w: 40, h: 56 })
+        }
+    }
+    .None
+}

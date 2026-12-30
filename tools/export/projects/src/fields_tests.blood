@@ -1,6 +1,6 @@
 namespace projects
 
-/// The world of tests/pixels/inspect.mjs, with every type.
+/// A world with every type.
 priv fn lens_types() -> Map<str, TypedLayout> {
     typed_layouts(std.text.join([
         "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int16_t x;\n    g_Kind kind;\n    bool on;\n} g_Foe;\n", typed_guard("g_Foe", 4, 2),

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileS
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { gzipSync } from "node:zlib"
-import { built, field, run, seedPage, siege, tape as recording } from "./build.mjs"
+import { built, field, run, seedPage, siege, tape as recording } from "../../tools/siege/build.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
@@ -14,7 +14,7 @@ import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkEmberfall } from "./emberfall.mjs"
-import { roster } from "./rosters.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 import { checkBands, checkGrand, requireCadence } from "./grand.mjs"
 
 const { values } = parseArgs({ options: {

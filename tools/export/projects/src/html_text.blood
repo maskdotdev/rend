@@ -140,6 +140,7 @@ priv fn html_unbase64(text: str) -> Option<Vec<u8>> {
     if html_base64(out) == text { .Some(out) } else { .None }
 }
 
+/// Deflates what somebody waits for. A download gets `html_dense`.
 priv fn html_deflate(raw: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)

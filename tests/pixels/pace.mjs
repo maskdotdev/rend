@@ -2,7 +2,7 @@
 // The counting of ./rend pace, on rows whose answer is known. A browser measures nothing here.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { explain, summarize } from "../../tools/pixels/pace.mjs"
+import { explain, stopwatch, summarize } from "../../tools/pixels/pace.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 
 const row = (gap, tick = 1, draw = 2, show = 0.5, quads = 100000) => [gap, tick, draw, show, quads]
@@ -100,6 +100,24 @@ test("a display that changes its rhythm is told apart from one that misses a pic
   assert.deepEqual(summarize({ rows: steady }).rhythms.map(({ hz }) => hz), [120])
 })
 
+test("the report has the middle, the late end and each end of a long run", () => {
+  const rows = beats(1000, 1000 / 60)
+  for (let i = 0; i < 60; i++) rows[i * 16] = row(2000 / 60)
+  rows[500] = row(150)
+  const found = summarize({ rows })
+  assert.ok(Math.abs(found.typical - 1000 / 60) < 0.2 && Math.abs(found.p95 - 2000 / 60) < 1e-9)
+  assert.deepEqual([found.over100, found.resources, found.response], [1, undefined, undefined])
+  // A sample a second: time, processor time, bytes, millijoules and thermal state. The second half works twice as hard.
+  const samples = Array.from({ length: 1201 }, (_, i) => [i * 1000, i * 100 + Math.max(0, i - 600) * 100, 1e6 + i, i * 50, i > 1100 ? 1 : 0])
+  const { all, first, last } = summarize({ rows, samples }).resources
+  assert.deepEqual([first.processorPercent, last.processorPercent, all.processorPercent], [10, 20, 15])
+  assert.deepEqual([first.thermal, last.thermal, first.milliwatts], ["nominal", "fair", 50])
+  assert.deepEqual([first.memory, last.memory], [1000120, 1001200])
+  assert.equal(summarize({ rows, samples: samples.slice(0, 60) }).resources.last, undefined, "a minute has no first and last two minutes")
+  const quick = summarize({ rows, receipts: [[0, 10], [16, 26], [33, 43]] })
+  assert.ok(quick.response.estimate && Math.abs(quick.response.mean - 10 - 1000 / 120) < 1e-9)
+})
+
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
   const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
   assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })
@@ -118,4 +136,33 @@ test("the difference of two pictures counts pixels and finds the one square that
   const dim = picture.map((value, i) => i % 4 === 3 ? value : value - 2)
   assert.equal(difference(picture, dim, wide).same, false, "a picture that is off by two everywhere is another one")
   assert.throws(() => difference(picture, picture.slice(4), wide), /different sizes/)
+})
+
+test("a measurement from a device belongs to one package and never makes a simulator real", () => {
+  const id = "ab".repeat(16), content = "cd".repeat(32), sha256 = "ef".repeat(32)
+  const receipts = { [id]: { target: "android", content, sha256, pace: { id, seconds: 10 } } }
+  const find = asked => receipts[asked] ?? assert.fail("unknown package")
+  const good = { format: "rend.stopwatch.1", id, content, gpu: "Mali", model: "Maker Phone", os: "Android 11", simulated: false, hidden: false, size: [1600, 720], refresh: 60, cores: 8, ticks: 600,
+    startup: { firstPicture: 700, clock: "start" }, rows: Array.from({ length: 601 }, () => [1000 / 60, 1, 2, 3, 40, 9]), samples: [[0, 5, 1e7, null, null], [1000, 105, 3e7, null, 1], [2000, 205, 2e7, null, 0]] }
+  const read = (change, options = { hardware: "physical", power: "battery" }, text = JSON.stringify({ ...good, ...change })) => stopwatch(text, find, options)
+  const found = read({})
+  assert.deepEqual([found.target, found.build, found.host.model, found.host.physical, found.power.source, found.footprint, found.peak], ["android", sha256, "Maker Phone", true, "battery", 2e7, 3e7])
+  const all = summarize({ ...found, card: [] })
+  assert.deepEqual([all.lateAt60, all.work.mean, all.waiting.mean, all.resources.all.milliwatts], [0, 6, 9, null])
+  assert.doesNotMatch(explain({ on: "android", ...found, ...all }), /NaN|null|undefined/)
+  assert.equal(read({ simulated: true }, { hardware: "simulator" }).host.physical, false)
+  assert.deepEqual([found.loads, read({ loads: [2.5, 56] }).loads], [[], [2.5, 56]])
+  assert.throws(() => read({ loads: [2, null] }), /incomplete/)
+  assert.throws(() => read({ loads: null }), /incomplete/)
+  assert.equal(read({ model: "" }, { hardware: "physical", device: "Bench 3" }).host.model, "Bench 3")
+
+  assert.throws(() => read({ simulated: true }), /emulator or a simulator/)
+  assert.throws(() => read({}, {}), /--hardware/)
+  assert.throws(() => read({ content: "00".repeat(32) }), /different content/)
+  assert.throws(() => read({ id: "00".repeat(16) }), /unknown package/)
+  assert.throws(() => read({ rows: good.rows.slice(0, 300) }), /lasted 5.0 of 10 seconds/)
+  assert.throws(() => read({ rows: good.rows.map(([gap, ...rest], i) => [i ? gap : null, ...rest]) }), /incomplete/)
+  assert.throws(() => read({ ticks: undefined }), /incomplete/)
+  assert.throws(() => read({ format: "rend.pace.1" }), /no measurement/)
+  assert.throws(() => read({}, { hardware: "physical" }, JSON.stringify(good).slice(0, -20)), /cut off/)
 })

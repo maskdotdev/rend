@@ -120,7 +120,7 @@ Use the [recordings above](#replay-the-same-work) and [pace receipts](../../docs
 node tests/pixels/metal.mjs pacing
 node --test tests/pixels/pace.mjs
 node tests/pixels/pace-replay.mjs --browser
-node tests/games/screen.mjs --portable
+./tools/checks/run screen --portable
 ```
 
 The same 50,400 recorded ticks matched across both layouts. All 800 fixed Metal picture pairs matched byte for byte and all 200 fixed OpenGL picture pairs matched by digest. A timing change can select a different blend at a given wall-clock instant. Compare images at equal state and blend.

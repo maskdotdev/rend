@@ -17,4 +17,4 @@ Open the Sunridge starter or an existing project. Edits save automatically.
 --lua-license    Print the embedded Lua license and exit.
 --window         Show the same project while an MCP client drives it.
 
-B edits the player sprite. Enter plays. Escape returns. See studio/README.md for controls and MCP setup.
+B edits the player sprite. Enter plays. Escape returns. Export code finds the object behind an error line. See studio/README.md for controls and MCP setup.

@@ -20,25 +20,29 @@ else()
     add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffunction-sections>
                         $<$<COMPILE_LANGUAGE:C,CXX>:-fdata-sections>)
 endif()
-if(ANDROID)
-    set(SDL_SHARED ON)
-    set(SDL_STATIC OFF)
-else()
-    set(SDL_SHARED OFF)
-    set(SDL_STATIC ON)
-endif()
+set(SDL_SHARED OFF)
+set(SDL_STATIC ON)
 set(SDL_HAPTIC OFF)
 set(SDL_POWER OFF)
 set(SDL_SENSOR OFF)
 set(SDL_TRAY OFF)
-if(IOS)
+if(IOS OR ANDROID) # Both phones hand controllers over themselves. SDL leaves its own drivers off there.
     set(SDL_HIDAPI OFF)
 endif()
 set(REND_SESSION OFF)
+set(REND_PACE OFF)
 if(EXISTS "${REND_BUNDLE}/session.cmake")
     include("${REND_BUNDLE}/session.cmake")
 endif()
+if(ANDROID) # SDL, WAMR and the player are one library, so the linker can drop what none of them reaches.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto>)
+endif()
 include(../portable/host.cmake)
+if(IOS OR ANDROID)
+    # Without its software renderer, which no phone can show, and its blitters for blending, palettes and video.
+    # SDL_ConvertSurface keeps the fast ones that decoded pictures go through.
+    target_compile_definitions(SDL3-static PRIVATE SDL_LEAN_AND_MEAN=1 SDL_HAVE_BLIT_1=1 SDL_HAVE_BLIT_N=1)
+endif()
 
 if(REND_SESSION)
     set(sources session.c ../portable/interpreter.c)
@@ -72,9 +76,11 @@ endif()
 if(ANDROID)
     set(app main) # SDLActivity loads libmain.so.
     add_library(${app} SHARED ${sources})
-    target_link_libraries(${app} PRIVATE SDL3::SDL3-shared GLESv3 log android)
-    # Otherwise WAMR's exported API keeps unused code alive.
-    target_link_options(${app} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,librend_wamr.a)
+    target_link_libraries(${app} PRIVATE SDL3::SDL3-static GLESv3 log android)
+    # Java finds JNI_OnLoad and SDL_main by name. Anything else that stays visible would keep unused code alive.
+    set(exports "${CMAKE_CURRENT_SOURCE_DIR}/android/exports.map")
+    target_link_options(${app} PRIVATE -flto -Wl,--gc-sections -Wl,-u,JNI_OnLoad "-Wl,--version-script=${exports}")
+    set_target_properties(${app} PROPERTIES LINK_DEPENDS "${exports}")
 else()
     set(app Player)
     add_executable(${app} WIN32 ${sources}) # Only Windows reads WIN32. It opens no console.
@@ -103,7 +109,7 @@ endif()
 
 if(REND_SESSION)
     target_compile_definitions(${app} PRIVATE REND_SESSION=1
-        $<$<BOOL:${REND_OPENING}>:REND_OPENING=1>
+        $<$<BOOL:${REND_OPENING}>:REND_OPENING=1> $<$<BOOL:${REND_PACE}>:REND_PACE=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_BAKED}>:REND_BAKED=1>
         $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_FACTS}>:REND_FACTS=1>

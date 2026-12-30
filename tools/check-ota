@@ -20,6 +20,10 @@ out=$(mktemp -d "$PWD/.rend/check-ota.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+# The tests copy the source without .rend, where the first build puts the linker.
+if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null 2>&1 && [ -x .rend/llvm/bin/wasm-ld ]; then
+    export BLOOD_WASM_LD="$PWD/.rend/llvm/bin/wasm-ld"
+fi
 
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake --format=compact
 # Also exercise refusal paths a real game cannot trigger.

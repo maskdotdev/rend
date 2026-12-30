@@ -18,7 +18,7 @@ trap 'exit 143' TERM HUP
 
 # Blood resolves the whole workspace even when building just driver.main.
 mkdir "$dir/src" "$dir/bin"
-find engine examples tools platform benchmarks \
+find engine examples tools platform benchmarks tests/commands \
     \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
     -type f \( -name '*.blood' -o -name entry.blood.in -o -name '*.[chm]' \) -print0 > "$dir/files"
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
@@ -95,6 +95,15 @@ done
     else
         echo 'Skipped font data check. Install with npm --prefix tools/art ci --omit=dev.'
     fi
+    # The policy for streamed textures belongs to no package. The kernels stage it by name.
+    mkdir -p "$dir/stream/src"
+    cp platform/stream/src/residency.blood "$dir/stream/src/"
+    cp platform/stream/tests/residency.blood "$dir/stream/src/residency_tests.blood"
+    printf '%s\n' 'Workspace { members: ["."] }' > "$dir/stream/workspace.blood"
+    printf '%s\n' 'Package { name: "image_stream", caps: [], deps: [] }' > "$dir/stream/package.blood"
+    (cd "$dir/stream" && "$BLOOD" test --db .blood --format=compact) > "$dir/stream.txt" 2>&1 || { cat "$dir/stream.txt" >&2; exit 1; }
+    grep -q 'executed=13 passed=13 failed=0 skipped=0 refused=0' "$dir/stream.txt" || { cat "$dir/stream.txt" >&2; exit 1; }
+    echo 'Blood-only texture residency passed'
     ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
     "$dir/foxfire-art" "$dir/foxfire"
     "$dir/foxfire-art" "$dir/foxfire" | grep -qF ' unchanged'
@@ -391,7 +400,11 @@ done
             echo "The resolver accepted an invalid manifest after an edit" >&2
             exit 1
         fi
-        [ ! -s invalid ]
+        # An agent gets the place and the next step as JSON, a person the same as text.
+        grep -qF '"feature":"games",' invalid
+        grep -qF '"ok":false,' invalid
+        grep -qF '"line":1,"column":' invalid
+        grep -qF '"next":"Correct ' invalid
         grep -qF "examples/lantern/export.json" reason
         grep -qF "line 1 column" reason
     )
@@ -436,7 +449,7 @@ cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld"); then
     case $wasm_ld in /*) ;; *) wasm_ld=$PWD/$wasm_ld ;; esac
     cp -R templates "$dir/src/"
-    cp -R platform/web "$dir/src/platform/"
+    cp -R platform/web platform/course "$dir/src/platform/"
     cp -R engine/shaders "$dir/src/engine/"
     cp tools/pixels/*.in "$dir/src/tools/pixels/"
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
@@ -448,7 +461,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp -R examples/riftfall/assets examples/riftfall/export.json "$dir/src/examples/riftfall/"
     mkdir -p "$dir/src/tools/art/strikes"
     cp tools/art/strikes/*.rfs "$dir/src/tools/art/strikes/"
-    cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
+    cp platform/native/macos/pixels.plist platform/native/macos/pixel_cover.metal "$dir/src/platform/native/macos/"
     # This stands in for the program that opens a page or an app, and keeps what it was given.
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
     chmod +x "$dir/bin/open"
@@ -468,6 +481,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         export PATH BLOOD_WASM_LD
         ./rend export --help > help
         grep -qF './rend export check' help
+        ./rend tools starter > ready
+        grep -qF 'Ready for ./rend new, dev and web export' ready
+        if grep -qF 'Node' ready; then exit 1; fi
         ./rend new ../moth > created
         ./rend export ../moth --targets web,online --version 2 --json > exported
         grep -qF '"target":"online","arch":"wasm32","renderer":"quads"' exported
@@ -479,6 +495,13 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF 'online passed' checked
         grep -qF '10800 ticks per package' checked
         grep -qF 'Play hash 473b7576c53333a2.' checked
+        # Plan a course, compile it for this computer and compare what became of it.
+        ./rend devices ../moth --on native --ticks 1000 --json > compared
+        grep -qF '"same": true' compared
+        # The receipt for ./rend proof names the same content as the packages above.
+        content=$(sed -n 's/.*"content":"\([0-9a-f]\{64\}\)".*/\1/p' exported)
+        [ -n "$content" ]
+        grep -F '"schema":"rend.devices.1"' .rend/proof/moth/*.json | grep -qF "\"content\":\"$content\""
         # Riftfall's art comes from a program of its own. Without the private paintings it draws the enemies itself.
         FRACTARA_ROOT= ./rend export riftfall --targets web --version 2 --json > exported
         FRACTARA_ROOT= ./rend export riftfall --targets web --version 2 --json > again
@@ -580,6 +603,20 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         trap - EXIT
         wait "$server"
         [ -z "$(find .rend/pixels -maxdepth 1 -name '.live-*')" ]
+        # A failure names the author's file and line, once as JSON and once for people.
+        printf '%s\n' 'const LOST: i32 = missing_speed' >> ../moth/src/lantern.blood
+        line=$(grep -n missing_speed ../moth/src/lantern.blood | sed 's/:.*//')
+        cp "$OPENED" shut
+        for command in 'export ../moth --version 2' 'dev ../moth --target web --no-open' 'run --target web ../moth' \
+            'replay ../moth flown --target web' 'fork ../moth flown --at 3 --keys none --policy pilot'; do
+            # shellcheck disable=SC2086
+            if ./rend $command --json > failed 2> reason; then exit 1; fi
+            cmp shut "$OPENED"
+            grep -qF "\"feature\":\"${command%% *}\",\"target\":\"$dir/moth\",\"ok\":false" failed
+            grep -qF "\"cause\":\"unbound_name: missing_speed\",\"file\":\"$dir/moth/src/lantern.blood\",\"line\":$line," failed
+            grep -qF "Next: Correct $dir/moth/src/lantern.blood:$line" reason
+        done
+        cp kept ../moth/src/lantern.blood
         # The page as a signed update. An installation refuses it with one other byte, and tries it in a browser if one is here.
         ota() { ./rend ota game "$@" --json; }
         ota create ../moth > said
@@ -623,6 +660,10 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         printf ' ' >> "$page"
         if ./rend export check wispwake --version 3 2> reason; then exit 1; fi
         grep -qF 'Download changed after export' reason
+        if ./rend export check wispwake --version 3 --json > failed 2> reason; then exit 1; fi
+        grep -qF "\"feature\":\"export\",\"target\":\"$dir/src/examples/wispwake\",\"ok\":false,\"error\":\"Download changed after export at " failed
+        grep -qF '"next":"./rend ' failed
+        grep -qF 'rend export: Download changed after export' reason
         # A game with one broken rule. The play has to say in which action it went wrong. The last one is only wrong
         # in the entry without drawing.
         breaks() { # GAME FILE FROM TO REASON
@@ -653,12 +694,21 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
     (
         cd "$dir/src"
         PATH=$dir/bin
-        export PATH
+        # A release names its rules by the browser module, also when it is only for a Mac.
+        BLOOD_WASM_LD=$wasm_ld
+        export PATH BLOOD_WASM_LD
         tool=$(./rend projects-path)
         printf '{"project":%s,"options":{"preview":true}}' "$("$tool" "$PWD" "$PWD" game ../moth)" > sent
         app=$("$tool" "$PWD" "$PWD" app-build < sent)
         codesign --verify --strict "$app"
-        test -x "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
+        # The program has compiled shaders in a section of their own if this Mac has Apple's compiler for them, and else none.
+        shaded() {
+            test -x "$1"
+            xcrun otool -l "$1" > sections
+            if xcrun -sdk macosx metal --version > version 2>&1; then grep -q 'sectname __rend_quads$' sections
+            elif grep -q 'sectname __rend_quads$' sections; then return 1; fi
+        }
+        shaded "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
         ./rend replay ../moth lost --rematch --at 100 > ran
         grep -qF '"opened":{"macos":"' ran
         tail -n 1 "$OPENED" | grep -qE "^-n .*/Moth\.app --args --rematch $PWD/lost --at 100$"
@@ -668,10 +718,24 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         grep -qF '"target":"macos","arch":"arm64"' exported
         ./rend export check ../moth --version 5 --runs 3 > checked
         grep -qE '^macos-arm64 passed in ' checked
+        # That check proves the replay of this package. A note replays its recording, and a script on a simulator proves no launch.
+        ./rend proof ../moth --version 5 --require macos:built,macos:replayed > proven
+        grep -qF 'Gate: open' proven
+        ./rend proof note ../moth --version 5 --target macos-arm64 --hardware simulator --input automated --device test --os test \
+            --renderer Metal --screen 640x360@60 --power none --by check-blood --saw launched --recording flown > noted
+        grep -qF 'Kept .rend/proof/moth/' noted
+        if ./rend proof ../moth --version 5 --require macos:launched > proven; then exit 1; fi
+        grep -qF 'macos:launched incomplete' proven
         packed=$PWD/.rend/exports/moth/v5/macos-arm64/Moth.zip
+        # The download has to bring the compiled shaders along.
+        mkdir released
+        ditto -x -k "$packed" released
+        shaded released/Moth.app/Contents/MacOS/Moth
         printf x | dd of="$packed" bs=1 seek=20000 conv=notrunc 2>/dev/null
         if ./rend export check ../moth --version 5 2> reason; then exit 1; fi
         grep -qF 'Download changed after export' reason
+        if ./rend proof ../moth --version 5 --require macos:built > proven; then exit 1; fi
+        grep -qF 'macos:built failed' proven
     )
     pages="$pages It also became a signed Mac app and a release that was checked."
 fi
@@ -701,8 +765,19 @@ if [ -d "$dir/moth" ] && [ -d "$sdl" ] && [ -d "$wamr" ] && command -v cmake >/d
         grep -qF "\"target\":\"$target\"" exported
         ./rend export check ../moth --version 6 --runs 3 > checked
         grep -qE "^$target-[a-z0-9-]+ passed in " checked
+
+        # Only --pace compiles the stopwatch. The program holds the same id and content as its receipt, and the content is
+        # that of the ordinary release.
+        if grep -qF rend.stopwatch.1 .rend/export/build/"$target"-*/Player; then exit 1; fi
+        ./rend export ../moth --target "$target" --pace --seconds 1 --version 6 --json > timed
+        id=$(sed -n 's/.*"pace":{"id":"\([0-9a-f]\{32\}\)","seconds":1}.*/\1/p' timed)
+        content=$(sed -n 's/.*"content":"\([0-9a-f]\{64\}\)".*/\1/p' timed)
+        [ -n "$id" ] && [ -n "$content" ]
+        grep -qF "\"content\":\"$content\"" exported
+        grep -qF "\"id\":\"$id\",\"content\":\"$content\"" .rend/export/build/"$target"-*/Player
+        grep -qF "$id" .rend/measure/moth/v6/"$target"-*/receipt.json
     )
-    pages="$pages The player for other computers was packed and checked."
+    pages="$pages The player for other computers was packed and checked, also with a stopwatch."
 else
     pages="$pages Skipped its release with the portable player. It needs CMake and the sources that a first export fetches."
 fi

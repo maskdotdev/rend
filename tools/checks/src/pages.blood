@@ -1,0 +1,86 @@
+// The finished page of a game in a browser. The check holds the clock: a page draws only when it is told to.
+namespace checks
+
+/// Stands before the program of every page. The game goes on by whole ticks and never by itself.
+priv const PAGE_CLOCK: str = "(()=>{let frame,now=0;window.requestAnimationFrame=fn=>{frame=fn;return 1};window.advance=n=>{while(n-->0)frame(now+=16.67)}})()"
+
+/// Opens a browser by its name, chromium or webkit, whose pages wait for the check.
+priv fn stage_open(b: Bench, name: str, width: u64, height: u64) -> Browser
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let place = b.kept("$name-${random_mark()?}")
+    let c = if name == "webkit" { webkit_open(b, place, "$place.files", width, height)? } else { chromium_open(b, place, "$place.files", width, height)? }
+    errdefer browser_close(move c)
+    c.first(PAGE_CLOCK)?
+    c
+}
+
+/// Opens the page of a game with a seed and waits until its first picture.
+pub fn Browser.play(mut c: Browser, page: str, query: str) needs { std.sys.Clock } fails { Wrong } {
+    c.visit("${file_url(page)}?$query")?
+    c.begun()?
+}
+
+/// Waits for the first picture of the game that a page has. Fails when the page shows a failure instead.
+pub fn Browser.begun(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.until("!!window.rendTest||!failure.hidden")?
+    let why = c.look("failure.hidden?'':failure.textContent")?.as_str() ?? ""
+    need(why == "", why)?
+    c.goes(1)?
+}
+
+/// Lets the page draw this often. Returns the world, and fails when the page shows a failure.
+pub fn Browser.advance(mut c: Browser, pictures: u64) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    c.words("(advance($pictures),failure.hidden?rendTest.snapshot():(()=>{throw Error(failure.textContent)})())")?
+}
+
+/// The same without the world, which can be long.
+pub fn Browser.goes(mut c: Browser, pictures: u64) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(advance($pictures),failure.hidden?0:(()=>{throw Error(failure.textContent)})())")?
+}
+
+/// Words that an expression in the page gives.
+pub fn Browser.words(mut c: Browser, expression: str) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    let list = c.look("Array.from($expression)")?
+    let out: Vec<u32> = []
+    // Worlds are long, so nothing here may look at the whole list for each word.
+    for i in 0..list.len() {
+        let word = list.at_view(i) ?? fail Wrong { message: "$expression gives no list" }
+        out.push((word.as_f64() ?? fail Wrong { message: "Word $i of $expression is no number" }).to_u32())
+    }
+    out
+}
+
+/// Some words of a world, by their places.
+priv fn picked(world: [u32], places: [u64]) -> Vec<u32> { [world[i] for i in places] }
+
+/// Gives the page what a module of platform/web exports, so that a check can call it without a game.
+pub fn Browser.module(mut c: Browser, b: Bench, file: str, names: str) needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let code = read("${b.root}/platform/web/$file")?
+    need(!code.starts_with("import ") && !code.contains("\nimport "), "$file needs other modules")?
+    let _ = c.look("(()=>{${code.replace("\nexport ", "\n")}\nObject.assign(window,{$names})})(),0")?
+}
+
+/// Where an element is: left, top, width and height. It has to be there and to be seen.
+pub fn Browser.box(mut c: Browser, selector: str) -> Vec<f64> needs { std.sys.Clock } fails { Wrong } {
+    let sides = c.look("(e=>{const r=e&&e.getBoundingClientRect();return r&&r.width?[r.x,r.y,r.width,r.height]:[]})(document.querySelector(${quoted(selector)}))")?
+    need(sides.len() == 4, "The page shows no $selector")?
+    [number(sides, "$i")? for i in 0..4]
+}
+
+/// Whether an expression in the page is true.
+pub fn Browser.holds(mut c: Browser, expression: str) -> bool needs { std.sys.Clock } fails { Wrong } { c.look(expression)?.as_bool() == .Some(true) }
+
+/// Puts a recording into the options of a page.
+priv fn with_tape(bytes: [u8]) -> str { "{\"tape\":\"${std.enc.base64_str(bytes, .Standard)}\"}" }
+
+/// The recording that the page gives to its player.
+pub fn Browser.saved(mut c: Browser) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    c.press("KeyV")?
+    let got = c.download(10 * BROWSER_SECOND)? ?? fail Wrong { message: "The page gave no recording" }
+    bytes_of("${c.into}/${got.1}")?
+}
+
+/// Whether the page thinks that somebody looks at it.
+pub fn Browser.hidden(mut c: Browser, value: bool) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(Object.defineProperty(document,'hidden',{configurable:true,value:$value}),document.dispatchEvent(new Event('visibilitychange')),0)")?
+}

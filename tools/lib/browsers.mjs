@@ -38,8 +38,9 @@ export async function playwrightBrowser(kind, { context, flags = [] } = {}) {
   }
 }
 
-/** The same for an installed `chrome` or `edge`. `flags` go to the browser. */
-export function installedBrowser(kind, flags = ["--disable-gpu"]) {
+/** The same for an installed `chrome` or `edge`. `flags` go to the browser. With `window` a person can see it, and it
+ *  follows a display. */
+export function installedBrowser(kind, flags = ["--disable-gpu"], { window = false } = {}) {
   const places = wsl ? ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"].map(dir => join(dir, windowsTools[kind]))
     : process.platform === "darwin" ? [{ chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", edge: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" }[kind]]
       : (process.env.PATH ?? "").split(":").flatMap(dir => (kind === "chrome" ? ["google-chrome", "google-chrome-stable"] : ["microsoft-edge"]).map(name => join(dir, name)))
@@ -49,7 +50,7 @@ export function installedBrowser(kind, flags = ["--disable-gpu"]) {
     // A profile of its own keeps this away from the windows of the person at this computer.
     const profile = mkdtempSync(join(windowsFolder(), "rend-browser-"))
     const named = wsl ? execFileSync("wslpath", ["-w", profile], { encoding: "utf8" }).trim() : profile
-    const child = spawn(command, ["--headless=new", ...flags, "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + named, url], { stdio: "ignore", cwd: wsl ? "/mnt/c" : undefined })
+    const child = spawn(command, [...window ? [] : ["--headless=new"], ...flags, "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + named, url], { stdio: "ignore", cwd: wsl ? "/mnt/c" : undefined })
     return async () => {
       child.kill()
       // From WSL that ends only the link to the browser. Its processes on Windows all name this profile.

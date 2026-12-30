@@ -26,7 +26,8 @@ const words = frame => new Uint32Array(frame.buffer, frame.byteOffset, frame.len
 const native = chosen[0] === "--blood"
 if (native) chosen.shift()
 process.chdir(root)
-const games = [...catalog().filter(({ presentation }) => presentation), light], label = game => game === light ? "moth" : game.name
+// The CPU knows no material of a game with quads. water_tests.blood in tools/export/projects compares those.
+const games = [...catalog().filter(({ presentation: shown }) => shown && !(shown.quads && shown.fragment)), light], label = game => game === light ? "moth" : game.name
 for (const name of chosen) if (!games.some(game => label(game) === name)) throw Error(`Choose from ${games.map(label).join(", ")}`)
 mkdirSync(".rend/qa/runs", { recursive: true })
 const folder = mkdtempSync(join(root, ".rend/qa/runs/pictures-"))

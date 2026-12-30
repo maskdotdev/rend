@@ -34,35 +34,65 @@ priv fn noise(seed: u64, size: u64) -> Vec<u8> {
     [dice(mut d, 256).to_u8() for _ in 0..size]
 }
 
-/// Packs the bytes in every way and has others unpack them. Gives back the three sizes.
-priv fn survived(raw: [u8]) -> (u64, u64, u64) fails { brotli.Error, std.compress.deflate.Error } {
+// Each of these packs the bytes in one way, has others unpack them and gives back the size.
+priv fn brotli_survived(raw: [u8]) -> u64 fails { brotli.Error } {
     let small = brotli(raw)
     let back = brotli.decompress(small, raw.len() + 1)?
     assert back.len() == raw.len() && std.bytes.eq(back, raw)
-    let framed = zlib(raw)
-    let options = std.compress.deflate.Options { max_out: raw.len() + 1 }
-    assert std.bytes.eq(std.compress.deflate.inflate_zlib(framed, options)?, raw)
-    let bare = deflate(raw)
-    assert std.bytes.eq(std.compress.deflate.inflate(bare, options)?, raw)
-    (small.len(), framed.len(), bare.len())
+    small.len()
 }
+
+priv fn zlib_survived(raw: [u8]) -> u64 fails { std.compress.deflate.Error } {
+    let framed = zlib(raw)
+    assert std.bytes.eq(std.compress.deflate.inflate_zlib(framed, std.compress.deflate.Options { max_out: raw.len() + 1 })?, raw)
+    framed.len()
+}
+
+priv fn deflate_survived(raw: [u8]) -> u64 fails { std.compress.deflate.Error } {
+    let bare = deflate(raw)
+    assert std.bytes.eq(std.compress.deflate.inflate(bare, std.compress.deflate.Options { max_out: raw.len() + 1 })?, raw)
+    bare.len()
+}
+
+/// Packs the bytes in every way.
+priv fn survived(raw: [u8]) -> (u64, u64, u64) fails { brotli.Error, std.compress.deflate.Error } {
+    (brotli_survived(raw)?, zlib_survived(raw)?, deflate_survived(raw)?)
+}
+
+// Long inputs have tests of their own, which run side by side. Together, some took more than half of the time that a test has.
 
 test "small inputs survive" {
     for size in 0..=20u64 { let _ = survived([(i % 3).to_u8() for i in 0..size])?; let _ = survived(noise(size + 1, size))? }
-    // The sizes at which the header of a stream or of a part gets longer.
-    for size in [65520u64, 65521, 65536, 65537] { let _ = survived(Vec.filled(size, 7u8))?; let _ = survived(mixed(size, size))? }
+}
+
+// The sizes at which the header of a stream or of a part gets longer.
+test "sizes around the longer header of a stream survive" {
+    for size in [65520u64, 65521] { let _ = survived(Vec.filled(size, 7u8))?; let _ = survived(mixed(size, size))? }
+}
+
+test "sizes around the longer header of a part survive" {
+    for size in [65536u64, 65537] { let _ = survived(Vec.filled(size, 7u8))?; let _ = survived(mixed(size, size))? }
 }
 
 test "repetitions near and far survive" {
-    for seed in 1..=40u64 { let _ = survived(mixed(seed, seed * seed * 41 % 30000))? }
+    for seed in 1..=20u64 { let _ = survived(mixed(seed, seed * seed * 41 % 30000))? }
+}
+
+test "more repetitions near and far survive" {
+    for seed in 21..=40u64 { let _ = survived(mixed(seed, seed * seed * 41 % 30000))? }
+}
+
+test "repetitions in a long file survive" {
     let _ = survived(mixed(99, 200000))?
 }
 
-test "a repetition becomes a few bytes" {
-    let (small, framed, _) = survived(Vec.filled(1 << 20, 0u8))?
-    assert small < 20
-    assert framed < 1100
-    // Nothing is left of the second half but one copy.
+test "a repetition becomes a few bytes of Brotli" { assert brotli_survived(Vec.filled(1 << 20, 0u8))? < 20 }
+
+test "a repetition becomes a few bytes of zlib" { assert zlib_survived(Vec.filled(1 << 20, 0u8))? < 1100 }
+
+test "a long repetition survives in Deflate" { let _ = deflate_survived(Vec.filled(1 << 20, 0u8))? }
+
+test "nothing is left of a second half but one copy" {
     let raw = noise(5, 100000)
     raw.append_cloned(noise(5, 100000))
     assert brotli(raw).len() < 100200
@@ -74,14 +104,19 @@ test "bytes without a pattern travel as they are" {
     assert small < 100030
     assert bare < 100060
     assert framed == bare + 6
-    // What follows may repeat distances from before, but none from the bytes that were left as they are.
-    for seed in 1..=3u64 {
-        let all = mixed(seed, 40000)
-        all.append_cloned(noise(seed, 100000))
-        all.append_cloned(mixed(seed + 100, 40000))
-        let _ = survived(all)?
-    }
 }
+
+// What follows may repeat distances from before, but none from the bytes that were left as they are.
+priv fn around_noise(seed: u64) -> Vec<u8> {
+    let all = mixed(seed, 40000)
+    all.append_cloned(noise(seed, 100000))
+    all.append_cloned(mixed(seed + 100, 40000))
+    all
+}
+
+test "repetitions around bytes without a pattern survive" { let _ = survived(around_noise(1))? }
+
+test "other repetitions around bytes without a pattern survive" { for seed in 2..=3u64 { let _ = survived(around_noise(seed))? } }
 
 test "a match may start before the end of a long one" {
     // Every line starts in the middle of an earlier one and goes on behind it.

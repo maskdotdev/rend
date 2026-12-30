@@ -561,9 +561,12 @@ function step(delay, input, restoring) {
   if (@PACE@) stopwatch.mark("tick");
 }
 
+// How much to draw and whether to keep still, as docs/drawing.md packs them. Only the picture hears of it.
+let detail = 0, calm = 0;
+
 function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
-    alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+    @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
   if (@PACE@) stopwatch.mark("draw");
 }
 
@@ -1147,12 +1150,14 @@ async function start() {
   const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
   if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  // Adaptive pages already opened the context in the bootstrap. Start
-  // their one prediction without waiting for code or artwork to arrive.
-  const preserve = testing || @PREVIEW@;
+  const preserve = testing || @PREVIEW@, instantiate = bytes => WebAssembly.instantiate(bytes, {});
+  // A new browser process answers the first request for a context only when its graphics process is up,
+  // and the page stands still until then. An offline page has everything else done or compiling by that
+  // time. A site opens it at once, so its first preview does not wait for the code to arrive.
+  const module = @ONLINE@ ? code.then(inflate).then(instantiate) :
+    @VARIANTS@ ? instantiate(await inflate(code)) : inflate(code).then(instantiate);
   const early = @VARIANTS@ && quadContext(surface, preserve);
   const mips = @VARIANTS@ && primePictures(project.pictures, decoder.worker, early, listeners.signal);
-  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
   const graphics = @VARIANTS@ ? early : @QUADS@ && quadContext(surface, preserve);
   game = (await module).instance.exports;
   game.__wasm_call_ctors();
@@ -1174,7 +1179,7 @@ async function start() {
     decoder.worker.onerror = event => fail(Error(event.message || "The picture decoder stopped"));
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
-    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker, mips });
+    @VARIANTS@ && { game, at:allocate(160), worker:decoder.worker, mips });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
@@ -1195,13 +1200,18 @@ async function start() {
   }
   if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
+  if (@DETAIL@) {
+    // Thirds of the slider, so that its ends are the ends.
+    settings.slider("Detail", value => { detail = (value > 2 / 3 ? 0 : value > 1 / 3 ? 1 : 2) << 16; dirty = true; });
+    settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
+  }
   if (@TYPED@) hints = createHints(project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
   }
   if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
-    () => watch && { ticks: played, hash: worldHash(run) }, @QUADS@ ? display.quick : undefined);
+    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);

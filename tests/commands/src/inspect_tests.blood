@@ -1,0 +1,598 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "inspect:" --engine native
+//
+// ./rend inspect and what the other commands say about a recording that went wrong. The commands play in machine code. What they
+// have to say comes from the same rules in WebAssembly, from raw words and from edits whose effect is known, never from them.
+// Names and conditions alone are checked in fields_tests.blood beside the command.
+
+// The words of a Moth: tick, seed, outcome, passed, x, and then eight lights with x, y, speed and drop.
+const SEED: u64 = 1
+const PASSED: u64 = 3
+const X: u64 = 4
+const Y: u64 = 1
+const SPEED: u64 = 2
+const DROP: u64 = 3
+fn light(i: u64, part: u64) -> u64 { 5 + 4 * i + part }
+
+const SCORED: str = "            w.passed += 1\n"
+const TWICE: str = "            w.passed += 2\n"
+
+/// Asks about one recording of a Moth.
+fn ask(m: Moth, file: str, question: [str]) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    report(m.root, joined(["inspect", m.home.clone(), file.clone(), "--json"], question))?
+}
+fn describe(m: Moth, file: str, question: [str]) -> str needs { std.sys.Process } fails { Broken } { told(m.root, joined(["inspect", m.home.clone(), file.clone()], question))? }
+fn refuse(m: Moth, file: str, question: [str]) -> str needs { std.sys.Process } fails { Broken } { refused(m.root, joined(["inspect", m.home.clone(), file.clone()], question))? }
+
+/// Whether one of three conditions holds at a moment.
+fn holds(which: u64, worlds: [Vec<u32>], i: u64) -> bool {
+    let w = worlds[i]
+    match which {
+        0 => signed(w[light(2, Y)]) > 100 && w[X] < 160,
+        1 => i > 0 && w[PASSED] != worlds[i - 1][PASSED],
+        _ => w[X] > w[light(0, 0)] || signed(w[light(0, Y)]) < 0,
+    }
+}
+const CONDITIONS: [str; 3] = ["lights[2].y > 100 and x < 160", "passed changed", "x > lights[0].x or lights[0].y < 0"]
+
+/// A loss that takes a while.
+fn loss(m: Moth) -> Run needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { projects.Invalid, Broken } {
+    let w = projects.witness(m.root, m.home)?
+    for seed in 0..50u32 {
+        let run = played(mut w, "MOT1", seed, [], 0, true)?
+        if run.keys.len() > 600 && run.outcome == "loss" { return run }
+    }
+    fail broken("no seed loses late")
+}
+
+@timeout(ms: 600000)
+test "inspect: every answer about a moment, a stretch and a track is what the other player saw" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let run = loss(m)?
+        let (worlds, last, file) = (run.worlds.clone(), run.keys.len(), "${m.home}/one")
+        write(file, run.bytes)?
+        // The native recorder writes the same file for this seed.
+        let _ = told(root, ["playtest", m.home.clone(), "--policy", "dodger", "--seed", "${run.seed}", "--save", "${m.home}/native"])?
+        assert bytes("${m.home}/native")? == run.bytes
+
+        for tick in [0u64, 1, 200, last] {
+            let said = ask(m, file, ["--at", "$tick"])?
+            let (now, world) = (worlds[tick].clone(), at(said, "at.world"))
+            assert text(said, "outcome") == run.outcome && text(said, "inputs") == "$last" && text(said, "hash") == "${run.hash}" && text(said, "verified") == "true"
+            assert text(said, "at.tick") == "$tick" && text(world, "x") == "${now[X]}"
+            assert plain(named(world, "lights[3].y")) == "${signed(now[light(3, Y)])}" && plain(named(world, "lights[7].drop")) == "${now[light(7, DROP)]}"
+            assert text(said, "at.input.keys") == (if tick < last { "${run.keys[tick]}" } else { "null" })
+            assert text(said, "at.by.keys") == (if tick > 0 { "${run.keys[tick - 1]}" } else { "null" })
+            if tick == 0 { assert text(said, "at.changed") == "null"; continue }
+            let moved = [i for i in 0..now.len() if now[i] != worlds[tick - 1][i]]
+            assert names(at(said, "at.changed")).len() == moved.len()
+            assert text(said, "at.changed.tick") == "[${tick - 1},$tick]"
+        }
+        let above = false
+        for now in worlds { if signed(now[light(0, Y)]) < 0 { above = true } }
+        assert above // a light starts above the picture, at a negative y
+        let some = at(ask(m, file, ["--at", "200", "--fields", "lights[*].y"])?, "at.world")
+        assert [plain(named(some, name)) for name in names(some)] == ["${signed(worlds[200][light(i, Y)])}" for i in 0..8u64]
+        let shown = describe(m, file, ["--at", "200"])?
+        assert shown.contains("lights[3]: x ${signed(worlds[200][light(3, 0)])}  y ${signed(worlds[200][light(3, Y)])}  speed ${worlds[200][light(3, SPEED)]}")
+        assert shown.contains("Moment 200 of $last, 3.3 s. Input 199 was ${["none", "left", "right"][run.keys[199].to_u64()]}")
+
+        for which in 0..3u64 {
+            let spans = at(ask(m, file, ["--when", CONDITIONS[which]])?, "spans")
+            let starts = ["$i" for i in 0..worlds.len() if holds(which, worlds, i) && !(i > 0 && holds(which, worlds, i - 1))]
+            assert starts.len() > 1
+            assert [text(spans, "$i.from") for i in 0..starts.len()] == starts
+            for i in 0..starts.len() {
+                let to = whole(text(spans, "$i.to"))?
+                assert holds(which, worlds, to - 1) && (to > last || !holds(which, worlds, to))
+            }
+            assert text(spans, "${starts.len()}") == "null"
+        }
+        let never = ask(m, file, ["--when", "passed > 100000"])?
+        assert text(never, "starts") == "0" && text(never, "spans") == "[]" && text(never, "ranges.passed") == "[0,${worlds[last][PASSED]}]"
+        assert describe(m, file, ["--when", "passed > 100000"])?.contains("never holds at any of ${last + 1} moments.\n  passed runs from 0 to ${worlds[last][PASSED]}")
+
+        let track = at(ask(m, file, ["--track", "x,passed,seed,lights[0].y"])?, "track")
+        let values = list(at(track, "x.values"))
+        assert values == ["${now[X]}" for now in worlds]
+        assert list(at(track, "passed.values")) == ["${now[PASSED]}" for now in worlds]
+        assert list(named(named(track, "lights[0].y"), "values")) == ["${signed(now[light(0, Y)])}" for now in worlds]
+        let (low, high) = (worlds[0][X], worlds[0][X])
+        for now in worlds { low = std.num.min(low, now[X]); high = std.num.max(high, now[X]) }
+        assert text(track, "x.min.1") == "$low" && values[whole(text(track, "x.min.0"))?] == "$low"
+        assert text(track, "x.max.1") == "$high" && values[whole(text(track, "x.max.0"))?] == "$high"
+        assert text(track, "seed.steps") == "[[0,${run.seed}]]"
+        for name in names(track) {
+            let one = named(track, name)
+            let points = if named(one, "steps") is .List { .. } { named(one, "steps") } else { named(one, "turns") }
+            for i in 0..list(points).len() { assert list(named(one, "values"))[whole(text(points, "$i.0"))?] == text(points, "$i.1") }
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: a recording that lies answers nothing, and a wrong question says why" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let run = played(mut w, "MOT1", 3, [], 0, false)?
+        let (file, forged, torn) = ("${m.home}/one", "${m.home}/forged", "${m.home}/torn")
+        write(file, run.bytes)?
+        // Another final world under a correct checksum.
+        write(forged, sealed(bent(run.bytes, FINAL)))?
+        let questions: Vec<Vec<str>> = [["--at", "3"], ["--when", "x < 0"], ["--track", "x"], ["--why", "--policy", "dodger"], ["--against", file.clone()]]
+        for question in questions {
+            let said = refuse(m, forged, question)?
+            assert said.contains("does not play out as recorded")
+            assert question[0] == "--against" || (said.contains("No build of ") && said.contains(" reproduces it either"))
+        }
+        write(torn, bent(run.bytes, 7))?
+        assert refuse(m, torn, [])?.contains("checksum")
+        assert refuse(m, file, ["--at", "3", "--fields", "moths"])?.contains("World has no field 'moths'")
+        assert refuse(m, file, ["--at", "${run.keys.len() + 1}"])?.contains("--at must be a whole number from 0 to ${run.keys.len()}")
+        assert refuse(m, file, ["--at", "1", "--when", "x < 0"])?.contains("one question at a time, not --at and --when")
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: two recordings part where a fork replaced one input" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let run = loss(m)?
+        let (file, forked, last, tick) = ("${m.home}/one", "${m.home}/fork", run.keys.len(), 200u64)
+        write(file, run.bytes)?
+        let same = ask(m, file, ["--against", file.clone()])?
+        assert text(same, "inputs") == "null" && text(same, "worlds") == "null" && text(same, "moments") == "${last + 1}"
+        assert describe(m, file, ["--against", file.clone()])?.contains("The inputs are the same.\nThe worlds never differ")
+
+        let keys = if run.keys[tick] == 1 { 2u32 } else { 1u32 }
+        let script = [if i < tick { run.keys[i] } else { keys } for i in 0..tick + 1]
+        let w = projects.witness(root, m.home)?
+        let other = played(mut w, "MOT1", run.seed, script, 0, true)?
+        write(forked, other.bytes)?
+        // ./rend fork makes the same branch from a snapshot.
+        let _ = told(root, ["fork", m.home.clone(), file.clone(), "--at", "$tick", "--keys", if keys == 1 { "left" } else { "right" }, "--policy", "dodger", "--save", "${m.home}/branch"])?
+        assert bytes("${m.home}/branch")? == other.bytes
+
+        let said = ask(m, file, ["--against", forked.clone()])?
+        assert text(said, "inputs.tick") == "$tick" && text(said, "inputs.a.keys") == "${run.keys[tick]}" && text(said, "inputs.b.keys") == "$keys"
+        assert text(said, "worlds.tick") == "${tick + 1}"
+        assert text(said, "worlds.fields") == "{\"x\":[${run.worlds[tick + 1][X]},${other.worlds[tick + 1][X]}]}"
+        assert text(said, "sides.0.hash") == "${run.hash}" && text(said, "sides.1.hash") == "${other.hash}"
+        assert text(ask(m, file, ["--against", forked, "--fields", "seed"])?, "worlds") == "null"
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: 64 KiB of every type for two minutes neither flood the output nor start over for each tick" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [
+            ("    x: i32 = 160,", "    x: i32 = 160, heat: f32 = 0.1, on: [bool; 4] = [true; 4], spare: u32 = 0, big: u64 = 1, trail: [[i32; 2]; 8000] = [[0; 2]; 8000],"),
+            ("        w.tick += 1\n", "        w.tick += 1\n        w.on[1] = !w.on[1]\n        w.big += 1 << 50\n        w.heat = w.heat + 0.5\n        w.trail[(w.tick % 8000).to_u64()][1] = 0 - w.tick.to_i32()\n"),
+            ("const LONG: u32 = 1800", "const LONG: u32 = 7200"), ("if apart(w.lights[i].x, w.x) < REACH {", "if w.tick > 9000 {")])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let (run, file) = (played(mut w, "MOT1", 1, [], 0, false)?, "${m.home}/one")
+        assert run.keys.len() == 7200 && run.worlds[0].len() > 16000
+        write(file, run.bytes)?
+        let began = std.sys.Clock.now()
+        let found = ask(m, file, ["--at", "100"])?
+        let world = at(found, "at.world")
+        assert text(found, "at.leftOut") == "{\"trail\":7984}" && plain(named(world, "trail[15][1]")) == "-15" && plain(named(world, "trail[16][0]")) == "null"
+        assert plain(named(world, "heat")) == "50.1" && plain(named(world, "on[0]")) == "true" && plain(named(world, "on[1]")) == "true"
+        assert plain(named(at(found, "at.changed"), "trail[100][1]")) == "[0,-100]"
+        let shown = describe(m, file, ["--at", "100"])?
+        assert shown.contains("trail has 7984 more entries. See all with --fields 'trail' or one with --fields 'trail[16]'")
+        assert shown.len() < 3000 && found.encode().len() < 4000
+        assert text(ask(m, file, ["--at", "100", "--fields", "trail[100]"])?, "at.world") == "{\"trail[100][0]\":0,\"trail[100][1]\":-100}"
+        let spans = at(ask(m, file, ["--when", "heat >= 2.6 and heat < 3.6"])?, "spans")
+        assert list(spans).len() == 1 && text(spans, "0.from") == "5" && text(spans, "0.to") == "7"
+        assert text(ask(m, file, ["--when", "trail changed"])?, "moments") == "7200"
+        let big = at(ask(m, file, ["--track", "big"])?, "track.big.values")
+        assert text(big, "0") == "1" && text(big, "1") == "1125899906842625" && text(big, "100") == "112589990684262401"
+        assert refuse(m, file, ["--track", "trail"])?.contains("names 16000 numbers. Track at most 64")
+        assert text(ask(m, file, ["--against", file.clone()])?, "worlds") == "null"
+        // Eight questions. A tool that starts over for every tick would take hours.
+        assert std.sys.Clock.now() - began < 20000000000
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: an edit shows where it first changes an earlier recording" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let (run, file) = (played(mut w, "MOT1", 3, [], 0, true)?, "${m.home}/one")
+        write(file, run.bytes)?
+        let old = text(ask(m, file, ["--track", "passed,x"])?, "rules")
+        let scored = 0u64
+        while run.worlds[scored][PASSED] != 1 { scored += 1 }
+
+        m.rewrite(SCORED, TWICE)?
+        let said = refuse(m, file, ["--at", "5"])?
+        assert said.contains("does not play out as recorded") && said.contains("Rules $old still reproduce it. ") && said.contains("--rules $old") && said.contains("--against $old")
+        let two = ask(m, file, ["--against", old.clone()])?
+        assert text(two, "compared") == "rules" && text(two, "worlds.tick") == "$scored" && text(two, "worlds.fields") == "{\"passed\":[1,2]}"
+        assert text(two, "sides.0.recorded") == "true" && text(two, "sides.1.recorded") == "false"
+        assert list(at(ask(m, file, ["--rules", old.clone(), "--track", "x"])?, "track.x.values")) == ["${now[X]}" for now in run.worlds]
+        assert text(ask(m, file, ["--against", old.clone(), "--fields", "x,lights"])?, "worlds") == "null" // this edit touches only the score
+        assert refuse(m, file, ["--rules", old.clone(), "--why", "--policy", "dodger"])?.contains("fork, which plays the current rules")
+
+        // Fields meet by name, although a new one moved them all.
+        write("${m.home}/src/moth.blood", std.bytes.of_str(changed(changed(m.rules, "    tick: u32 = 0, seed", "    fresh: u32 = 7, tick: u32 = 0, seed")?, "std.num.max(w.x - 2, 0)", "std.num.max(w.x - 3, 0)")?))?
+        let left = 1u64
+        while run.worlds[left][X] >= run.worlds[left - 1][X] { left += 1 }
+        let x = run.worlds[left][X]
+        let moved = ask(m, file, ["--against", old.clone()])?
+        assert text(moved, "worlds.tick") == "$left" && text(moved, "worlds.fields") == "{\"x\":[$x,${x - 1}]}"
+        assert text(moved, "missing.a") == "[\"fresh\"]" && text(moved, "missing.b") == "[]"
+        assert describe(m, file, ["--against", old.clone()])?.contains("Only B has fresh.\n")
+
+        // Rules that trap still show where they part.
+        m.rewrite(SCORED, "            w.passed = w.passed / (w.seed - 3)\n")?
+        let trapped = ask(m, file, ["--against", old.clone()])?
+        assert text(trapped, "worlds") == "null" && text(trapped, "sides.1.outcome") == "trapped"
+        assert text(trapped, "sides.1.inputs") == "${scored - 1}" && text(trapped, "sides.0.inputs") == "${run.keys.len()}"
+
+        let none = refuse(m, file, ["--against", "0123456789ab"])?
+        assert none.contains("No build of ") && between(none, "matches rules '0123456789ab'. These are left, newest first: ", "\n")?.contains(old)
+        let kept = "$root/.rend/recorders/${m.name}"
+        for entry in std.sys.Fs.list(kept) ?? [] { if entry.name.starts_with(old) { remove(["$kept/${entry.name}"]) } }
+        let lost = refuse(m, file, ["--at", "5"])?
+        assert lost.contains("No build of ") && lost.contains("reproduces it either. Check out the rules that made it")
+    }
+}
+
+/// What went wrong first, in a game whose key `key` moves the world at once. Every fault is planted here, and the other player
+/// says where it shows. `words` is a world without names.
+fn planted(root: str, dir: str, game: str, magic: str, seed: u32, policy: u32, key: u32, name: str, words_only: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken, projects.Invalid } {
+    let w = projects.witness(root, game)?
+    let run = played(mut w, magic, seed, [], policy, true)?
+    let (intact, altered, length) = ("$dir/intact", "$dir/altered", run.keys.len())
+    write(intact, run.bytes)?
+    // The first tick from the middle on where another key moves the world at once and also changes how the run ends.
+    let tick = length / 2
+    let keys = 0u32
+    let (next, end): (Vec<u32>, Vec<u32>) = ([], [])
+    loop {
+        if tick == length { fail broken("no input matters") }
+        keys = if run.keys[tick] != 0 { 0 } else { key }
+        w.open(seed, 0)?
+        for i in 0..length {
+            w.step(if i == tick { keys } else { run.keys[i] })?
+            if i == tick { next = w.world() }
+        }
+        end = w.world()
+        if next != run.worlds[tick + 1] && end != run.worlds[length] { break }
+        tick += 1
+    }
+    // One altered input under a correct checksum. The recording still promises the world of the intact run.
+    let script = run.keys.clone()
+    script[tick] = keys
+    write(altered, taped(magic, seed, script, run.hash))?
+    let ended = hashed(end)
+    let word = 0u64
+    while next[word] == run.worlds[tick + 1][word] { word += 1 }
+    let said = refused(root, ["inspect", game.clone(), altered.clone(), "--against", intact.clone()])?
+    assert said.contains("first recording does not play out as recorded")
+    assert said.contains("Input $tick is the first that differs: ${if keys == 0 { "none" } else { name }} here and ")
+    assert between(said, "worlds first differ at moment ", ", where ")? == "${tick + 1}"
+    let place = between(said, ", where ", " in the other")?
+    let field = place[..place.find(" ") ?? 0].clone()
+    assert place == "$field is ${signed(next[word])} here and ${signed(run.worlds[tick + 1][word])}"
+    if words_only { assert field == "words[$word]" } else { assert field.byte(0) >= 'a' && field.byte(0) <= 'z' && !field.starts_with("words") }
+    // The printed command repeats that one input on the intact run.
+    let command = between("$said\n", "Repeat it with ./rend ", "\n")?
+    assert text(report(root, command.split(" "))?, "hash") == "${hashed(next)}"
+    let turned = refused(root, ["inspect", game.clone(), intact.clone(), "--against", altered.clone()])?
+    assert turned.contains("second recording does not play out") && turned.contains("Input $tick is the first that differs")
+
+    // Without another recording the end is all that is known. No command goes on from it or saves anything.
+    let never = "$dir/never"
+    let onward: Vec<Vec<str>> = [["replay", game.clone(), altered.clone()], ["fork", game.clone(), altered.clone(), "--at", "$tick", "--keys", "none", "--recorded", "--save", never.clone()]]
+    for args in onward {
+        let why = refused(root, args)?
+        assert why.contains("Replay diverged from the recorded state") && why.contains("$length inputs end in world hash $ended, and the recording names ${run.hash}")
+        assert !(std.sys.Fs.exists(never) ?? true)
+    }
+    // Only the promise is wrong, not an input.
+    let claim = "$dir/claim"
+    write(claim, sealed(bent(run.bytes, FINAL)))?
+    assert refused(root, ["inspect", game.clone(), claim, "--against", intact.clone()])?.contains("The inputs and worlds are the same in every moment, so only the final hash is wrong")
+
+    // Damage that nobody sealed. An intact copy says where it is.
+    let (torn, short, last) = ("$dir/torn", "$dir/short", run.bytes.len() - 8)
+    write(torn, bent(run.bytes, last / 4))?
+    let packed = words(run.bytes)
+    let start = length - (packed[packed.len() - 1] >> 20).to_u64() - 1
+    let damage = refused(root, ["inspect", game.clone(), torn.clone(), "--against", intact.clone()])?
+    assert damage.contains("checksum does not match") && damage.contains("first differs from the other at byte $last, in the run of inputs that starts at $start")
+    write(short, run.bytes[..last])?
+    let cut = refused(root, ["inspect", game.clone(), short.clone(), "--against", intact.clone()])?
+    assert cut.contains("checksum does not match") && cut.contains("ends at byte $last of ${run.bytes.len()}")
+    for file in [torn, short] { assert refused(root, ["replay", game.clone(), file.clone()])?.contains("checksum does not match") }
+    assert bytes(intact)? == run.bytes // nothing may change the parent
+}
+
+@timeout(ms: 600000)
+test "inspect: a planted fault in a world of fields is named with its input, its field and a command" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        planted(root, m.home, m.home, "MOT1", 3, 0, 1, "left", false)?
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: a planted fault in a world of words is named by its number" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "inspect-words")?
+        defer { remove([dir.clone()]) }
+        let project = std.json.Value.parse(read("$root/examples/quiver/export.json")?)?
+        let (magics, policies) = (list(at(project, "tape.magic")), list(at(project, "policies")))
+        let policy = 0u64
+        while policies[policy] != "snap" { policy += 1 }
+        let controls = at(project, "controls")
+        let name = names(controls)[0].clone()
+        let key = whole(plain(named(controls, name)))?.to_u32()
+        planted(root, dir, "quiver", magics[magics.len() - 1], 2, policy.to_u32(), key, name, true)?
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: every command that replays names the first moment that new rules changed" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let (run, file) = (played(mut w, "MOT1", 3, [], 0, true)?, "${m.home}/one")
+        write(file, run.bytes)?
+        let rules = text(ask(m, file, [])?, "rules")
+        let scored = 0u64
+        while run.worlds[scored][PASSED] != 1 { scored += 1 }
+        m.rewrite(SCORED, TWICE)?
+        let commands: Vec<Vec<str>> = [["replay"], ["replay", "--target", "web"], ["fork", "--at", "1", "--keys", "none", "--recorded"]]
+        for i in 0..commands.len() {
+            let more = commands[i].clone()
+            let said = refused(root, joined([more[0].clone(), m.home.clone(), file.clone()], more[1..]))?
+            // Only a replay without a player can take the name of that build.
+            assert said.contains("Add --rules $rules") == (i == 0)
+            assert said.contains("Replay diverged") && said.contains("Rules $rules still reproduce it")
+            assert said.contains("first differ at moment $scored, where passed is 2 here and 1 under those rules")
+            assert said.contains("./rend inspect ") && said.contains(" --against $rules --fields passed")
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: a snapshot that breaks in memory is noticed, and nothing plays on from it" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let copy = scratch(root, "inspect-copy")?
+        let m = moth(root, [])?
+        defer { m.gone(); remove([copy.clone()]) }
+        // A whole checkout, since the fault goes into the worker. The tool that reads commands is the same one, only the recorder
+        // that it builds is not.
+        let moved = run("/bin/sh", ["-c", r#"set -e; cd "$1"; set -- "$2" "$3" "$4" rend workspace.blood package.lock engine platform tools examples; copy=$1 home=$2 name=$3; shift 3
+if [ -e .blood ]; then set -- "$@" .blood; fi
+tar --exclude node_modules -cf - "$@" | tar -xf - -C "$copy"
+mkdir -p "$copy/games" "$copy/.rend"; cp -R "$home" "$copy/games/$name"
+for each in toolchain toolchain-026 projects; do if [ -e ".rend/$each" ]; then ln -s "$PWD/.rend/$each" "$copy/.rend/$each"; fi; done"#, "sh", root.clone(), copy.clone(), m.home.clone(), m.name.clone()])?
+        if moved.code != 0 { fail broken("cannot copy the checkout: ${moved.err}") }
+        let (game, worker, file, kept, save) = ("./games/${m.name}", "$copy/tools/pixels/worker/branch.blood.in", "$copy/run", "$copy/kept", "$copy/never")
+        let fork: Vec<str> = ["fork", game.clone(), file.clone(), "--at", "60", "--keys", "left", "--recorded", "--save"]
+        let script = "$copy/wait.json"
+        write(script, std.bytes.of_str("[{\"keys\":\"none\",\"ticks\":5}]"))?
+        let _ = told(copy, ["playtest", game.clone(), "--policy", "dodger", "--seed", "3", "--save", file.clone()])?
+        let _ = told(copy, joined(fork, [kept.clone()]))?
+        let (before, live, sound) = (bytes(file)?, bytes(kept)?, read(worker)?)
+        let x = text(report(copy, ["inspect", game.clone(), file.clone(), "--at", "60", "--fields", "x", "--json"])?, "at.world.x")
+        for (part, word, says) in [("world", X, "Word $X of the world, x, is ${(whole(x)? ^ 1)}, and the recording gives $x"), ("notes", 0u64, "Word 0 of the notes is ")] {
+            let sum = "                moment.sum = moment_sum(run)\n"
+            write(worker, std.bytes.of_str(changed(sound, sum, "$sum                moment.$part[$word] = moment.$part[$word] ^ 1\n")?))?
+            for args in [joined(fork, [save.clone()]), ["replay", game.clone(), file.clone(), "--at", "60", "--practice", script.clone(), "--save", save.clone()]] {
+                assert refused(copy, args)?.contains("The snapshot before input 60 is damaged. $says")
+            }
+            assert !(std.sys.Fs.exists(save) ?? true)
+            assert bytes(file)? == before && bytes(kept)? == live // a failed branch must leave both files alone
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: among many recordings a bad one neither hides nor stops the others" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let runs: Vec<Run> = []
+        for seed in 3..7u32 { runs.push(played(mut w, "MOT1", seed, [], 0, false)?) }
+        let (good, bad, trap, empty) = ("${m.home}/good", "${m.home}/bad", "${m.home}/trap", "${m.home}/empty")
+        assert run("/bin/mkdir", [good.clone(), bad.clone(), trap.clone(), empty.clone()])?.code == 0
+        let total = 0u64
+        for i in 0..3u64 { write("$good/$i.moth", runs[i + 1].bytes)?; total += runs[i + 1].keys.len() }
+        write("$good/notes.txt", std.bytes.of_str("not a recording"))?
+        let fine = rend(root, ["replay", m.home.clone(), good.clone()])?
+        let said = std.json.Value.parse(fine.out)?
+        assert fine.code == 0 && fine.err == "" && text(said, "recordings") == "3" && text(said, "inputs") == "$total" && text(said, "verified") == "true" && text(said, "failed") == "null"
+        let ends = 0u64
+        for name in names(at(said, "outcomes")) { ends += whole(plain(named(at(said, "outcomes"), name)))? }
+        assert ends == 3
+
+        // The command that a missing recording is answered with makes it, also under a name with a space.
+        let (first, second) = ("$good/0.moth", "${m.home}/second run.moth")
+        let both: Vec<str> = ["replay", m.home.clone(), first.clone(), second.clone()]
+        let said_so = refused(root, both)?
+        let next = said_so[(said_so.find("\nTry ") ?? fail broken(said_so)) + 5..].trim().clone()
+        assert said_so.starts_with("rend: There is no recording at $second\n") && next.starts_with("./rend playtest ") && next.ends_with(" --save '$second'")
+        assert !(std.sys.Fs.exists(second) ?? true)
+        assert run("/bin/sh", ["-c", next], root)?.code == 0
+        let found_again = report(root, both)?
+        assert text(found_again, "recordings") == "2" && text(found_again, "verified") == "true"
+
+        // One altered input, one false hash and one cut file between sound ones, the first two sealed like a real recording.
+        let files: Vec<Vec<u8>> = [runs[1].bytes.clone(), sealed(bent(runs[1].bytes, HEAD)), sealed(bent(runs[2].bytes, FINAL)), runs[2].bytes[..runs[2].bytes.len() - 4].to_vec(), runs[3].bytes.clone()]
+        for i in 0..5u64 { write("$bad/${i + 1}.moth", files[i])? }
+        let wrong = rend(root, ["replay", m.home.clone(), bad.clone()])?
+        let found = std.json.Value.parse(wrong.out)?
+        assert wrong.code == 1 && text(found, "verified") == "false" && text(found, "recordings") == "5" && text(found, "inputs") == "${runs[1].keys.len() + runs[3].keys.len()}"
+        assert count(found, "failed") == 3
+        for i in 0..3u64 { assert text(found, "failed.$i.file") == "$bad/${i + 2}.moth" }
+        let reasons = [text(found, "failed.$i.reason") for i in 0..3u64]
+        assert reasons[0].contains("diverged") || reasons[0].contains("stopped at input")
+        assert reasons[1].contains(" names ${runs[2].hash ^ 1}")
+        assert reasons[2].contains("too short") || reasons[2].contains("incomplete") || reasons[2].contains("checksum")
+        assert wrong.err.contains("3 of 5 recordings do not replay. In ") && wrong.err.contains("2.moth: Replay ")
+        let last = wrong.err.trim()
+        last = last[(last.rfind("\n") ?? 0) + 1..].clone()
+        assert last.starts_with("Repeat it with ./rend replay ") && last.ends_with("2.moth")
+
+        // Rules that trap for seed 3 alone end the worker twice, and the recordings behind each still play.
+        m.rewrite(SCORED, "            w.passed += 1 + 0 * (w.seed / (w.seed - 3))\n")?
+        let order = [1u64, 0, 2, 0, 3]
+        for i in 0..5u64 { write("$trap/$i.moth", runs[order[i]].bytes)? }
+        let stopped = std.json.Value.parse(rend(root, ["replay", m.home.clone(), trap.clone()])?.out)?
+        assert text(stopped, "recordings") == "5" && text(stopped, "inputs") == "$total" && count(stopped, "failed") == 2
+        for i in 0..2u64 {
+            assert text(stopped, "failed.$i.file") == "$trap/${2 * i + 1}.moth"
+            assert text(stopped, "failed.$i.reason").starts_with("Replay stopped at input ") && text(stopped, "failed.$i.reason").contains(" of ${runs[0].keys.len()}")
+        }
+
+        let one = "$good/0.moth"
+        assert refused(root, ["replay", m.home.clone(), empty])?.contains("has no recordings that end in")
+        assert refused(root, ["replay", m.home.clone(), one.clone(), "${m.home}/missing"])?.contains("There is no recording at ${m.home}/missing\nTry ./rend playtest ")
+        let none = "${m.home}/none.png"
+        let options: Vec<Vec<str>> = [["--at", "1"], ["--frame", none.clone()], ["--sheet", none.clone()], ["--target", "web"], ["--rematch"]]
+        for option in options {
+            assert refused(root, joined(["replay", m.home.clone(), one.clone(), one.clone()], option))?.contains("${option[0]} is for a single recording")
+        }
+        assert refused(root, ["replay", m.home.clone(), good, "--target", "web"])?.contains("--target is for a single recording")
+        assert !(std.sys.Fs.exists(none) ?? true)
+
+        // A world of words, with the recordings of every version that Riftfall still plays.
+        let cases = [entry.name.clone() for entry in std.sys.Fs.list("$root/tests/riftfall/cases")? if entry.name.ends_with(".rfr")]
+        let old = report(root, ["replay", "riftfall", "tests/riftfall/cases"])?
+        assert !cases.is_empty() && text(old, "recordings") == "${cases.len()}" && text(old, "verified") == "true"
+    }
+}
+
+@timeout(ms: 600000)
+test "inspect: both games of the site answer through the public command" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "inspect-games")?
+        defer { remove([dir.clone()]) }
+        for (game, policy, field) in [("driftline", "dodger", "speed"), ("foxfire", "survivor", "height")] {
+            let file = "$dir/$game"
+            let saved = report(root, ["playtest", game.clone(), "--policy", policy.clone(), "--seed", "5", "--save", file.clone()])?
+            let (before, inputs) = (bytes(file)?, whole(text(saved, "inputs"))?)
+            let (keys, middle) = (pressed(before), inputs / 2)
+            let w = projects.witness(root, game)?
+            w.open(5, 0)?
+            for key in keys { w.step(key)? }
+            assert keys.len() == inputs && "${hashed(w.world())}" == text(saved, "hash")
+
+            let end = report(root, ["inspect", game.clone(), file.clone(), "--json"])?
+            assert text(end, "hash") == text(saved, "hash") && text(end, "metrics") == text(saved, "metrics")
+            assert text(end, "at.world.points") == text(saved, "metrics.points") && text(end, "at.tick") == "$inputs"
+            let half = report(root, ["inspect", game.clone(), file.clone(), "--at", "$middle", "--json"])?
+            let values = list(at(report(root, ["inspect", game.clone(), file.clone(), "--track", field.clone(), "--json"])?, "track.$field.values"))
+            assert values.len() == inputs + 1 && values[middle] == text(half, "at.world.$field")
+            let hits = at(report(root, ["inspect", game.clone(), file.clone(), "--when", "hurt changed and hurt > 1", "--json"])?, "spans")
+            for i in 0..list(hits).len() { assert whole(text(hits, "$i.values.hurt"))? > 1 }
+            assert told(root, ["inspect", game.clone(), file.clone(), "--at", "$middle"])?.contains("$field ${values[middle]}")
+            assert told(root, ["inspect", game.clone(), file.clone(), "--against", file.clone()])?.contains("The worlds never differ")
+            assert bytes(file)? == before // a question must not change the recording
+            // Names of keys go back into --keys.
+            let controls = at(std.json.Value.parse(read("$root/examples/$game/export.json")?)?, "controls")
+            let sum = 0u64
+            for name in text(half, "at.input.names").split("+") { if name != "none" { sum += whole(plain(named(controls, name)))? } }
+            assert text(half, "at.input.keys") == "$sum" && sum == keys[middle].to_u64()
+        }
+        let file = "$dir/driftline"
+        assert refused(root, ["inspect", "riftfall", file.clone()])?.contains("riftfall keeps its world in numbered words without names. Use ./rend replay riftfall FILE --at N")
+        let questions: Vec<(Vec<str>, str)> = [(["--when", "heart < 3"], "Did you mean hearts?"), (["--why"], "Choose --policy from"), (["--policy", "daring"], "--policy and --seconds go with --why"),
+            (["--why", "--policy", "daring"], "this one was won"), (["--track", "x", "--fields", "x"], "--fields goes with --at or --against")]
+        for (question, says) in questions {
+            assert refused(root, joined(["inspect", "driftline", file.clone()], question))?.contains(says)
+        }
+        assert refused(root, ["inspect", "driftline"])?.contains("Check the arguments")
+    }
+}
+
+/// The moments `from..to` of a recording where one other key would still win with this policy.
+fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, from: u64, to: u64) -> Vec<str> fails { projects.Invalid } {
+    let w = player.clone()
+    let found: Vec<str> = []
+    w.open(seed, 0)?
+    for tick in 0..to {
+        if tick >= from {
+            let here = w.save()
+            for key in 0..16u32 {
+                if key == keys[tick] { continue }
+                w.back(here)
+                w.step(key)?
+                while w.outcome()? == "running" { let next = w.keys(policy)?; w.step(next)? }
+                if w.outcome()? == "win" { found.push("$key at $tick") }
+            }
+            w.back(here)
+        }
+        w.step(keys[tick])?
+    }
+    found
+}
+
+@timeout(ms: 600000)
+test "inspect: the command that --why prints wins, and no single change after it does" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = home()?
+        let dir = scratch(root, "inspect-why")?
+        defer { remove([dir.clone()]) }
+        let (file, seed) = ("$dir/lost", 73u32)
+        // Choose another seed if daring survives this one after an edit to the rules.
+        assert text(report(root, ["playtest", "driftline", "--policy", "daring", "--seed", "$seed", "--save", file.clone()])?, "outcome") == "loss"
+        let keys = pressed(bytes(file)?)
+        let policies = list(at(std.json.Value.parse(read("$root/examples/driftline/export.json")?)?, "policies"))
+        let player = projects.witness(root, "driftline")?
+        for policy in ["daring", "hands"] {
+            let index = 0u32
+            while policies[index.to_u64()] != policy { index += 1 }
+            let question: Vec<str> = ["inspect", "driftline", file.clone(), "--why", "--policy", policy.clone(), "--seconds", "60"]
+            let (why, shown) = (at(report(root, joined(question, ["--json"]))?, "why"), told(root, question)?)
+            let (tries, moment, over) = (whole(text(why, "tries"))?, whole(text(why, "change.at"))?, whole(text(why, "over"))?)
+            assert text(why, "finished") == "true" && tries > 1
+            let branch = report(root, between(shown, "./rend ", "\n")?.split(" "))?
+            assert text(branch, "outcome") == "win" && text(branch, "at.tick") == "$moment" && text(branch, "hash") == text(why, "change.fork.hash")
+            assert moment > over - 128 // the search tries each of these moments
+            assert wins(player, seed, keys, index, moment, moment + 1)? != [] // the same search does find the printed change
+            // Four stretches at once, each with a player of its own.
+            let stretch = (over - moment + 2) / 4
+            let found = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1, { i =>
+                let from = std.num.min(moment + 1 + i * stretch, over)
+                try { wins(player, seed, keys, index, from, std.num.min(from + stretch, over))? }
+            })
+            for one in found { assert one is .Ok(none) && none == [] }
+            assert shown.contains("evidence from $tries tries with $policy") && shown.contains("not proof")
+            // The recorded input again, so that the policy takes over one moment later.
+            if policy == "daring" { assert text(why, "open.at") == "null"; continue } // this bot made the recording, so it loses again from any moment
+            let open = whole(text(why, "open.at"))?
+            assert played(mut player, "DRF2", seed, keys[..open], index, false)?.outcome == "win"
+        }
+    }
+}

@@ -10,12 +10,50 @@ const POINT: u32 = @POINT@ // the keys that come with a chosen point
 struct Moment {
     input: str = "", state: str = "", over: bool = false,
     world: Vec<u32> = [], notes: Vec<u32> = [], output: Vec<u32> = [],
+    /// Of the run that was copied. What comes back has to match it.
+    sum: u32 = 0,
 }
 
-fn Moment.restore(m: Moment, mut run: @PREFIX@RendRun) {
+/// One hash over everything that a branch continues from.
+fn moment_sum(run: @PREFIX@RendRun) -> u32 {
+    let sum: u32 = 2166136261
+    for word in run.world { sum = fold(sum, word) }
+    for word in run.notes { sum = fold(sum, word) }
+    for word in run.output { sum = fold(sum, word) }
+    sum
+}
+
+/// Goes back to the run before input `at`. A branch must never start in a moment that the recording did not have.
+fn Moment.restore(m: Moment, mut run: @PREFIX@RendRun, t: Recording, at: u32)@NEEDS@ fails { Refused } {
     let _ = std.slice.copy_from(mut run.world, m.world)
     let _ = std.slice.copy_from(mut run.notes, m.notes)
     let _ = std.slice.copy_from(mut run.output, m.output)
+    if moment_sum(run) != m.sum { fail moment_fault(run, t, at) }
+}
+
+/// The first word of one part that is not what the recording gives, or nothing.
+fn moment_part(part: str, found: [u32], wanted: [u32]) -> str {
+    for i in 0..wanted.len() {
+        if found[i] != wanted[i] { return ". Word ${i} of the ${part} is ${found[i]}, and the recording gives ${wanted[i]}" }
+    }
+    ""
+}
+
+/// Plays the inputs before `at` again and names the first word that a damaged snapshot has wrong.
+fn moment_fault(run: @PREFIX@RendRun, t: Recording, at: u32) -> Refused@NEEDS@ {
+    let message = "The snapshot before input ${at} is damaged"
+    let again = @PREFIX@RendRun.new()
+    let played = try {
+        replay_open(mut again, t)?
+        for tick in 0..at { replay_step(mut again, t, t.input(tick))? }
+        true
+    } catch { Refused { .. } => false }
+    if played {
+        message.push(moment_part("world", run.world, again.world))
+        message.push(moment_part("notes", run.notes, again.notes))
+        message.push(moment_part("output", run.output, again.output))
+    }
+    Refused { message }
 }
 
 /// Plays the whole recording and requires its final world. Without `at` the moment stays empty.
@@ -33,12 +71,40 @@ fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -
                 moment.world = run.world.clone()
                 moment.notes = run.notes.clone()
                 moment.output = run.output.clone()
+                moment.sum = moment_sum(run)
             }
         }
-        replay_step(mut run, t, press)?
+        try { replay_step(mut run, t, press)? } catch {
+            Refused { message } => fail Refused { message: "Replay stopped at input ${tick} of ${t.length}. ${message}" },
+        }
     }
-    if run.hash() != t.final_hash { fail Refused { message: "Replay diverged from the recorded state." } }
+    let ended = run.hash()
+    if ended != t.final_hash {
+        fail Refused { message: "Replay diverged from the recorded state. Its ${t.length} inputs end in world hash ${ended}, and the recording names ${t.final_hash}" }
+    }
     moment
+}
+
+/// Verifies many recordings, each in a run of its own, and writes a line for each: a report, or "!" and what is wrong.
+/// A trap ends the program without the line of its file, so that no later recording starts in a session that stopped
+/// halfway. The caller starts it again with the files behind that one.
+fn verify_each(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } {
+    for file in files {
+        let line = try {
+            let t = decode(std.sys.Fs.read(file)?)?
+            let run = @PREFIX@RendRun.new()
+            let _ = verify(mut run, t, .None, false)?
+            "{\"inputs\":${t.length},${members(run_state(run)?)}}\n"
+        } catch {
+            Refused { message } => {
+                if probe_trapped() { return 1 }
+                "!${message.replace("\n", " ")}\n"
+            },
+            std.sys.IoError { kind, .. } => "!${kind.message()}\n",
+        }
+        std.sys.Stdio.write_out(line) ?? return 1
+    }
+    0
 }
 
 /// The inside of a JSON object, to put more fields around it.
@@ -59,12 +125,19 @@ fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs
     }
 }
 
+/// Why the rest of a recording does not fit behind a change, and how to go on without it.
+fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
+    let why = if answered { "It carries messages that answered the recorded world, not this one. " } else { "" }
+    let stop = if later > at + 1 { " End before it with --ticks ${later} or" } else { " You can" }
+    "After the change at input ${at} the game refused the recorded input ${later}. ${message}. ${why}Nothing was saved.${stop} let a bot go on with --policy NAME instead of --recorded"
+}
+
 /// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
 fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: Press, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
     let tape = Tape { keep: save != "-", magic: t.magic }
     copy_prefix(mut tape, t, at)?
-    start.restore(mut run)
+    start.restore(mut run, t, at)?
     replay_step(mut run, t, press)?
     tape.append_first(press.keys, press.x, press.y, t.data.view_of()[press.start..press.end], [])?
     if policy is .Some(index) {
@@ -75,7 +148,9 @@ fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: P
     } else {
         for later in at + 1..limit {
             let next = t.input(later)
-            replay_step(mut run, t, next)?
+            try { replay_step(mut run, t, next)? } catch {
+                Refused { message } => fail Refused { message: parting(at, later, next.end != next.start, message) },
+            }
             tape.append_first(next.keys, next.x, next.y, t.data.view_of()[next.start..next.end], [])?
         }
     }
@@ -132,7 +207,7 @@ fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, at: u32, keys: u
 /// The steps of a script, then a policy if there is one. The try stops when the run is over.
 fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, words: [u32],
            policy: Option<u32>) -> str@NEEDS@ fails { Refused } {
-    start.restore(mut run)
+    start.restore(mut run, t, at)?
     g.ticks = 0
     g.over = false
     let step: u64 = 0

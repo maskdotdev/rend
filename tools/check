@@ -9,17 +9,20 @@ case "$*" in
     *) echo 'Usage: ./tools/check [--full]' >&2; exit 2 ;;
 esac
 
+./tools/check-javascript
 check_phase 'Toolchain, workspace and lint'
 ./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
-./rend blood lint engine engine/motion examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/clash examples/driftline examples/foxfire examples/quiver examples/riftfall examples/sunskip/art examples/driftline/art examples/foxfire/art examples/fractara/art examples/riftfall/art examples/siege/art examples/emberfall/art examples/legions/art examples/grand_siege/art tools/siege/bridge tools/siege/lab tools/siege/worker tools/squeeze tools/cli tools/bundle tools/line tools/export/projects tools/art/easel tools/art/fonts platform/guest platform/native platform/raster platform/quads platform/metal benchmarks/micro benchmarks/scene
+./rend blood lint engine engine/motion engine/water examples/duskmere examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/clash examples/driftline examples/foxfire examples/quiver examples/riftfall examples/sunskip/art examples/driftline/art examples/foxfire/art examples/fractara/art examples/riftfall/art examples/siege/art examples/emberfall/art examples/legions/art examples/grand_siege/art tools/siege/bridge tools/siege/lab tools/siege/worker tools/squeeze tools/cli tools/bundle tools/line tools/export/projects tools/art/easel tools/art/fonts platform/guest platform/native platform/raster platform/quads platform/metal benchmarks/micro benchmarks/scene
+# Tests with these tags open real browsers and Mac apps, draw with Metal or need
+# fonts and artwork that are not in the repository. ./tools/check-updates,
+# ./tools/check-pixels and ./tools/check-fractara prepare those and run them.
+hosts=browser,app,metal,fractara,fontsource,noto
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
-# check-updates, check-siege and check-pixels prepare what the others need.
 check_phase 'Blood tests'
-apart=browser,app,fractara,fontsource,noto
-./rend blood test --skip-tag "campaign,$apart" --format=compact
+./rend blood test --skip-tag "campaign,$hosts" --format=compact
 if [ "${1:-}" != --full ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
@@ -35,7 +38,7 @@ if [ "${1:-}" = --full ]; then
     check_phase 'Generated tapes'
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
     check_phase 'Guarded release tests'
-    ./rend blood test --skip-tag "tape,$apart" --release --guard --format=compact
+    ./rend blood test --skip-tag "tape,$hosts" --release --guard --format=compact
     check_phase 'Bench and soak'
     python3 tests/play.py --rend "$cli" --bench --soak
     check_phase 'Clean Blood-only build'
@@ -47,3 +50,4 @@ else
     python3 tests/play.py --rend "$cli"
 fi
 check_phase
+echo "Not run here: tests tagged $hosts. Before integration also run ./tools/check-pixels --live, which includes ./tools/check-updates."

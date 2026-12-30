@@ -1,6 +1,6 @@
 namespace coin
 
-// A tiny pixel game for tests/pixels/tune.mjs, whose odds follow from its constants. Press Space on the cue and a coin
+// A tiny pixel game for tune_tests.blood, whose odds follow from its constants. Press Space on the cue and a coin
 // decides. `steady` always presses in time and wins (EASY - HARD) / 10 percent of its runs. `clumsy` misses the cue on
 // half of the seeds and wins half as often. `sleeper` never presses and wins MERCY / 10 percent.
 const EASY: u32 = 900 // EASY in a comment is no second constant, nor is "const EASY: u32"

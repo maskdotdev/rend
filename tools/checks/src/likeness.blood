@@ -1,0 +1,58 @@
+// How far two pictures of the same moment are apart. Graphics cards round colors their own way, so a check of a player allows a few
+// levels and never a missing letter.
+namespace checks
+
+/// `mean` and `worst` count levels of 255, `off` pixels that are more than eight levels away, and `square` is the mean of the
+/// eight by eight pixels that differ most.
+priv struct Likeness { mean: f64, worst: u32, off: u64, square: f64, alike: bool }
+
+priv const LIKE_SIDE: u64 = 8
+
+/// Compares red, green and blue. Both hold four bytes for each pixel.
+priv fn likeness(one: [u8], two: [u8], width: u64) -> Likeness fails { Wrong } {
+    same(two.len(), one.len(), "The size of the picture")?
+    let pixels = one.len() / 4
+    let across = (width + LIKE_SIDE - 1) / LIKE_SIDE
+    let squares = Vec.filled(across * (pixels / width / LIKE_SIDE + 1), 0u64)
+    let sum = 0u64
+    let worst = 0u32
+    let off = 0u64
+    for i in 0..pixels {
+        let most = 0u32
+        let all = 0u32
+        for j in 0..3 {
+            let a = one[4 * i + j].to_u32()
+            let b = two[4 * i + j].to_u32()
+            let away = if a > b { a - b } else { b - a }
+            all += away
+            if away > most { most = away }
+        }
+        if all == 0 { continue }
+        sum += all.to_u64()
+        if most > worst { worst = most }
+        if most > 8 { off += 1 }
+        squares[i / width / LIKE_SIDE * across + i % width / LIKE_SIDE] += all.to_u64()
+    }
+    let highest = 0u64
+    for one in squares { if one > highest { highest = one } }
+    let mean = sum.to_f64() / (3 * pixels).to_f64()
+    let square = highest.to_f64() / (3 * LIKE_SIDE * LIKE_SIDE).to_f64()
+    Likeness { mean, worst, off, square, alike: mean <= 1.0 && off * 1000 <= pixels && square <= 3.0 }
+}
+
+priv fn likeness_line(it: Likeness) -> str { "${it.mean} on average, ${it.worst} at most, ${it.off} pixels off and ${it.square} in the worst square" }
+
+/// The bytes of a picture that ./rend replay wrote.
+priv fn picture_bytes(file: str) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    let picture = try { projects.texture_png(bytes_of(file)?, file)? } catch {
+        projects.Invalid { message } => fail Wrong { message },
+        Wrong { message } => fail Wrong { message },
+    }
+    bytes_from(picture.pixels)
+}
+
+/// Bytes that an expression in the page gives.
+pub fn Browser.bytes(mut c: Browser, expression: str) -> Vec<u8> needs { std.sys.Clock } fails { Wrong } {
+    let told = c.look("(b=>{let t='';for(let i=0;i<b.length;i+=32768)t+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(t)})(Uint8Array.from($expression))")?
+    std.enc.base64_decode_vec(std.bytes.of_str(told.as_str() ?? ""), .Standard) ?? fail Wrong { message: "$expression gives no bytes" }
+}

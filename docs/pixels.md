@@ -51,7 +51,9 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 | `--count 12` | Twelve at equal distances, the start and the end included |
 | `--when 'hearts changed'` | Where a [condition](worlds.md#find-out-why) starts to hold, the first 12 times or `--count`. Typed worlds only |
 
-A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
+A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end. Otherwise both say what a [replay without a picture](worlds.md#find-out-why) says, with the first moment and field that differ if an earlier build still reproduces the run.
+
+A game that [lets a device choose how much to draw](drawing.md#let-a-device-choose-how-much-to-draw) also takes `--detail high`, `balanced` or `low`, and `--calm`, with either of them.
 
 ## Look closely at a movement
 
@@ -346,6 +348,8 @@ Put Blood tests next to the rules in `src/game_tests.blood`. Run `./rend test yo
 The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. See [all targets](games.md#build-and-update) for Windows, Linux and mobile. The check reads all targets for that version.
 
 Each ZIP or HTML file must be smaller than 1,000,000 bytes by default. A project can set its own byte budget with `downloadLimit` in `export.json`. [Emberfall](../examples/emberfall/export.json) uses 1,835,008 bytes (1.75 MiB) to include the battlefield and sprites.
+
+An Android package has a second limit. Everything beside the game's own rules, machine code, art and icon must stay below 700,000 bytes. An export that exceeds it names the five largest parts. To see all parts of a package, which add up to the file, run `python3 tools/export/measure.py android FILE.apk --parts`. It also reads the archives of the other native targets.
 
 The export check reads the downloads, verifies their receipts, runs the packaged Wasm module and the Mac executable, and compares simulation and draw checkpoints. The live test separately checks actual Mac surfaces, Chromium and WebKit. It needs Playwright and the two browsers installed, with the test windows visible.
 

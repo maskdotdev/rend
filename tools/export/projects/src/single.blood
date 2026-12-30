@@ -25,7 +25,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     let searched = has(project, "search")
     let values = single_values(files, project, name, at, typed)?
     for template in ["single", "decode", "replay", "branch", "probe", "trace", "why"] {
-        if !typed && (template == "trace" || template == "why") { continue }
+        if !typed && template == "why" { continue }
         let file = if template == "single" { "main" } else { template.clone() }
         let text = stage_fill(single_template(root, template)?, values)?
         if template == "probe" && measured && single_textures(project) {
@@ -252,6 +252,14 @@ priv fn single_bits(size: u64) -> u64 {
     bits
 }
 
+/// Where the length of a run starts in its second word, after x and y.
+priv fn recording_shift(project: std.json.Value) -> u32 {
+    let stage = field(field(project, "screen"), "max")
+    let x = single_bits(if stage.is_array() { single_side(stage, 0) } else { single_number(project, "width") })
+    let y = single_bits(if stage.is_array() { single_side(stage, 1) } else { single_number(project, "height") })
+    (x + y).to_u32()
+}
+
 priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool)
     -> Map<str, str> fails { Invalid } {
     let tape = field(project, "tape")
@@ -276,7 +284,6 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let height = single_number(project, "height")
     let stage = field(field(project, "screen"), "max")
     let x_bits = single_bits(if stage.is_array() { single_side(stage, 0) } else { width })
-    let y_bits = single_bits(if stage.is_array() { single_side(stage, 1) } else { height })
 
     let messages = field(project, "messages")
     let inbox = messages is .Object { .. }
@@ -348,10 +355,12 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
     out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
     let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
-    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }$order" } else { "" })
+    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" { return question(t, args[2..])? }\n            if args[2] == \"why\" { return ask_why(t, args[2..])? }$order" }
+        else { "if args[2] == \"trace\" { return question(t, args[2..])? }" })
+    out.insert("EVENTS", if typed { "events_json(run)?" } else { "\"[]\"" })
     out.insert("PROFILE", "${single_number(tape, "profile")}")
     out.insert("YSHIFT", "${x_bits}")
-    out.insert("RUNSHIFT", "${x_bits + y_bits}")
+    out.insert("RUNSHIFT", "${recording_shift(project)}")
     out.insert("INBOXAT", "${start}")
     out.insert("INBOXROOM", "${if inbox { history - places - part - start } else { 0u64 }}")
     out.insert("PLACES", "${places}")

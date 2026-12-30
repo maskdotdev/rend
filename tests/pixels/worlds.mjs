@@ -667,6 +667,18 @@ async function packages() {
   // A game without art is little more than its rules and the player.
   const small = readFileSync(await web(moth()))
   assert.ok(small.length < 32000, `the Moth takes ${small.length} bytes`)
+
+  // What only its author needs stays out of it. Each mark is found in the build that asks for that part.
+  const all = async options => Object.values(await built(moth(), options)).join("\n"), offline = await all()
+  for (const [option, mark] of Object.entries({ preview: /pixel-preview\.mjs/, playtest: /keepalive/, pace: /EXT_disjoint_timer_query/, online: /rel="preload"/ })) {
+    assert.match(await all({ [option]: true }), mark)
+    assert.doesNotMatch(offline, mark, `an offline page carries its ${option} part`)
+  }
+  assert.doesNotMatch(offline, /\bfetch\(|\bimport\(|XMLHttpRequest|WebSocket|sendBeacon|serviceWorker|indexedDB/, "an offline page can reach something outside")
+  const names = async project => WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(await wasm(project)))).map(({ name }) => name)
+  const extra = /practice|press/, exported = await names(moth())
+  assert.ok((await names({ ...moth(), typedPractice: true })).some(name => extra.test(name)))
+  assert.deepEqual(exported.filter(name => extra.test(name)), [])
 }
 
 const checks = {

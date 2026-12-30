@@ -256,8 +256,12 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     const bool shown = !display_link.paused;
     uint32_t *list = quads_list(shown ? picture : nil, until - CACurrentMediaTime());
     if (!list) return false;
+    uint32_t choice = 0; // see docs/drawing.md. A capture is compared with a headless picture, which moves.
+#if defined(REND_DETAIL) && !defined(REND_QA)
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) choice = 1u << 18;
+#endif
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
-                                alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
+                                alpha | choice, list, REND_FRAME_SPAN, out, OUTPUTS));
     char error[512];
     if (shown && !quads_show(error)) die(@(error));
     packets = list;

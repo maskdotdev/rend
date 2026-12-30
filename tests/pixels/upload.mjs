@@ -2,9 +2,10 @@
 // the browser build. No timer, game input or GPU needed for policy tests.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { adaptiveWalk } from "./adaptive-walk.mjs"
-import { wasm, streamModule } from "../../tools/pixels/build.mjs"
+import { exportPage, openPage, wasm, streamModule } from "../../tools/pixels/build.mjs"
 import { packPackets } from "../../tools/export/resolver.mjs"
 import { opened } from "../../tools/pixels/packet-art.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
@@ -195,5 +196,26 @@ test("the exported browser presenter and standalone scalar decoder choose identi
       assert.equal(game.rend_upload(...args),state)
       assert((state&31)>=1 && (state&31)<=(kind ? 16 : 4))
     }
+  }
+})
+
+test("the verifier takes pictures in download order and refuses copies and gaps", async t => {
+  const { dir, project } = adaptiveWalk(t), artifact = join(dir,"walk.html")
+  exportPage(project,"web",1,artifact)
+  const check = () => openPage(project,"web",1,artifact)
+  check()
+  const page = readFileSync(artifact,"utf8"), tag = id => page.match(new RegExp(`<script [^>]*id="${id}">[^<]*</script>\n`))[0]
+  const one = tag("picture1"), two = tag("picture2"), open = page.indexOf("decoder.open()</script>")
+  // The large picture is last, whatever its number, and only the first preview stands before the start.
+  assert(open > page.indexOf('id="mip1"') && open < page.indexOf(two) && page.indexOf(two) < page.indexOf(one))
+  for (const [bad,reason] of [
+    [page.replace(two,one),/invalid picture/],
+    [page.replace(two,one.replace("picture1","picture01")),/invalid picture/],
+    [page.replace(two,two.replace("picture2","picture7")),/invalid picture/],
+    [page.replace(two,two+two),/invalid picture/],
+    [page.replace(two,""),/missing pictures/]
+  ]) {
+    writeFileSync(artifact,bad)
+    assert.throws(check,reason)
   }
 })

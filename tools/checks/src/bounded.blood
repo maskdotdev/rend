@@ -1,0 +1,231 @@
+// ./tools/checks/run bounded [--browser] [--mac]
+// Satchel with a real save slot, as docs/save-trial.md describes it. Every slot is disposable.
+namespace checks
+
+/// Two presses clear the first room from here.
+priv const NEAR: [u32; 5] = [1, 9, 5, 1, 0]
+priv const SLOT: str = r#"{ "mac": "SatchelTrial", "web": "satchel.trial", "words": 16, "schema": 2 }"#
+priv const SLOT_FILE: str = "SatchelTrial"
+
+/// The message that carries a save into the start of a run.
+priv fn opening_of(words: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = [7, words.len().to_u32()]
+    for word in words { out.push(word) }
+    out
+}
+
+priv fn bounded(root: str, browser: bool, mac: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "bounded", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("satchel")?
+    let tape = ("tape", r#"{ "magic": ["SAT3"], "extension": "sat" }"#)
+    b.never(place, [tape.clone(), ("save", SLOT)], "cannot combine bounded saves")?
+    for bad in [("\"words\": 16", "\"words\": 1024"), ("\"words\": 16", "\"words\": 0"), ("\"schema\": 2", "\"schema\": 0"), (", \"schema\": 2", "")] {
+        b.never(place, [tape.clone(), ("messages", ""), ("save", SLOT.replace(bad.0, bad.1))], if bad.0.contains("words") { "save.words" } else { "save.schema" })?
+    }
+    let game = b.with(place, [tape, ("messages", ""), ("save", SLOT)])?
+    say(bounded_rules(b, place, game)?)
+    let page = if browser { b.page(game, "")? } else { "" }
+    let (one, two, three) = all {
+        if browser { bounded_page(b, game, page, "chromium")? } else { "" },
+        if browser { bounded_page(b, game, page, "webkit")? } else { "" },
+        if mac { bounded_mac(b, game)? } else { "" },
+    }
+    for line in [one, two, three] { if line != "" { say(line) } }
+}
+
+priv fn bounded_rules(b: Bench, place: str, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let module = bytes_of("${b.module(game, true)?}/game.wasm")?
+    let m = machine_of(game, module, true)?
+    let none: Vec<u32> = []
+    for bad in [none.clone(), [0u32].to_vec(), [3u32].to_vec(), [1u32, 1000, 2, 1, 3].to_vec(), BIG[..15].to_vec()] {
+        declined(try { m.reset(1, opening_of(bad))? }, "rend_open", "The save ${shown(bad)}")?
+    }
+    m.reset(1, opening_of([1, 9, 0, 0, 3]))?
+    same(m.agent(0)?, 2, "The first decision, which needs the restored inventory,")?
+    m.reset(1, opening_of(SMALL))?
+    let start = "room 3 gold 9 hearts 4 start 2"
+    same(m.observe()?, start, "The metrics before the first tick")?
+    same(m.request(), BIG.to_vec(), "The migrated save before the first tick")?
+    same(m.draw()?[22 * 64 + 8], 0xff4ad2ff, "The bar of gold in the first picture")?
+    let before = m.state()
+    m.reset(1, opening_of(BIG))?
+    need(m.state() == before, "The migrated save starts another world")?
+    same(m.request(), BIG.to_vec(), "The save of the migrated save")?
+
+    let tape = tape_new(game, 1)?
+    m.reset(1, opening_of(SMALL))?
+    while m.call("rend_outcome", [m.world.at, m.world.told])? == 0 {
+        let keys = m.agent(0)?
+        let mail = if tape.ticks.is_empty() { opening_of(SMALL) } else { none.clone() }
+        m.tick(keys, 0, 0, mail)?
+        same(m.request(), none.clone(), "What seeded play asks to save")?
+        tape.add(keys, 0, 0, mail)?
+    }
+    declined(try { tape.add(0, 0, 0, opening_of(SMALL))? }, "only at the start", "A save in the middle of a recording")?
+    let run = b.kept("run.sat")
+    overwritten(run, tape.encode(m.state()))?
+    let recorded = tape_read(game, bytes_of(run)?)?
+    let fresh = machine_of(game, module, false)?
+    fresh.replay(recorded)?
+    let report = b.report(["replay", place.clone(), run.clone(), "--json"])?
+    same(text(report, "outcome")?, "win", "The outcome of the replay")?
+    same(count(report, "hash")?, recorded.hash.to_u64(), "The world after the replay")?
+    let copy = b.kept("copy.sat")
+    let _ = b.rend(["fork", place.clone(), run.clone(), "--at", "0", "--recorded", "--keys", "Space", "--save", copy.clone()])?
+    need(bytes_of(copy)? == bytes_of(run)?, "A fork at input zero is another recording")?
+    "Restored before the first decision and picture, replayed and forked. ${recorded.ticks.len()} ticks, hash ${recorded.hash}."
+}
+
+// ---- The page ----
+
+/// The save in the slot of the page, with the generation in front. Adds these words as the next one, unless there are none.
+pub fn Browser.slot(mut c: Browser, b: Bench, game: std.json.Value, words: [u32]) -> Vec<u32> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    if !c.holds("!!window.openSaveStore")? { c.module(b, "save-store.mjs", "openSaveStore")? }
+    let add = if words.is_empty() { "" } else { "await store.commit(row.head,Uint32Array.from([${std.text.join(["$word" for word in words], ",")}]));" }
+    let _ = c.look("(window.slot=null,openSaveStore(${quoted(text(game, "id")?)},'satchel.trial',16).then(async store=>{try{const row=await store.load();${add}return[row.head,...row.words??[]]}finally{store.close()}}).then(row=>slot=row,why=>slot=String(why)),0)")?
+    c.until("slot!==null")?
+    c.words("typeof slot==='string'?(()=>{throw Error(slot)})():slot")?
+}
+
+/// Opens the page as a player does, for a page under test keeps no save, and waits until it draws.
+pub fn Browser.opened(mut c: Browser, page: str) needs { std.sys.Clock } fails { Wrong } {
+    c.visit("${file_url(page)}?")?
+    c.until("!failure.hidden||(()=>{try{advance(1);return true}catch{return false}})()")?
+    c.goes(1)?
+}
+
+/// Lets the page draw until its slot holds this room in the schema of this release.
+priv fn bounded_room(mut c: Browser, b: Bench, game: std.json.Value, room: u32) -> Vec<u32> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let row: Vec<u32> = []
+    for _ in 0..150 {
+        row = c.slot(b, game, [])?
+        if row.len() > 4 && row[1] == 2 && row[4] == room { return row }
+        c.goes(1)?
+        c.pass(20)
+    }
+    fail Wrong { message: "The slot never held room $room: ${shown(row)}" }
+}
+
+priv fn bounded_page(b: Bench, game: std.json.Value, page: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 640, 480)?
+    defer browser_close(move c)
+    // A page beside the game shares its slots.
+    let folder = b.kept("$name pages")
+    write("$folder/empty.html", "<!doctype html><title>Empty</title>")?
+    copied(page, "$folder/game.html")?
+    c.visit(file_url("$folder/empty.html"))?
+    let _ = c.slot(b, game, NEAR)?
+    c.opened("$folder/game.html")?
+    same(bounded_room(mut c, b, game, 0)?[0], 2, "The generation of the migrated save")?
+    for _ in 0..2 {
+        c.down("Space")?
+        c.goes(2)?
+        c.up("Space")?
+        c.goes(2)?
+    }
+    let saved = bounded_room(mut c, b, game, 1)?
+    same(saved[3], 12, "The gold after the first room")?
+    let recorded = tape_read(game, c.saved()?)?
+    same(recorded.opening, opening_of(NEAR), "The opening of the recording from the page")?
+    let m = b.machine(game)?
+    m.replay(recorded)?
+    need(m.observe()?.starts_with("room 1 "), "The recording from the page ends elsewhere: ${m.observe()?}")?
+    // The next run on the same page goes on from the last save and not from the first.
+    c.goes(1500)?
+    c.down("Space")?
+    c.goes(2)?
+    c.up("Space")?
+    c.goes(2)?
+    same(tape_read(game, c.saved()?)?.opening, opening_of(saved[1..]), "The opening of the next run")?
+
+    c.opened("$folder/game.html")?
+    let gold = "document.getElementById('game').getContext('2d').getImageData(11,22,1,1).data[0]"
+    same(c.look(gold)?.as_u64(), .Some(255u64), "The restored gold after a reload")?
+    same(c.slot(b, game, [])?, saved, "The slot after a reload")?
+    let _ = c.slot(b, game, [3, 123])?
+    c.visit("${file_url("$folder/game.html")}?")?
+    c.until("!!window.failure&&!failure.hidden")?
+    need((c.look("failure.textContent")?.as_str() ?? "").contains("newer"), "The page says nothing of a newer save")?
+    same(c.slot(b, game, [])?[1..].to_vec(), [3u32, 123].to_vec(), "The newer save after its refusal")?
+    let wrong = c.failures()?
+    need(wrong.is_empty(), std.text.join(wrong.clone(), "\n"))?
+    "$name migrated, saved, downloaded, reloaded and refused a newer save."
+}
+
+// ---- The Mac app ----
+
+/// A finished save file of the Mac player, written from its description alone.
+priv fn mac_save(game: std.json.Value, generation: u32, words: [u32]) -> Vec<u8> fails { Wrong } {
+    let all: Vec<u32> = [0x31565352, generation, words.len().to_u32()]
+    for word in words { all.push(word) }
+    let out = bytes_from(all)
+    let sum = std.crypto.Sha256.new()
+    sum.update(std.bytes.of_str("${text(game, "id")?}\0$SLOT_FILE\0"))
+    sum.update(out)
+    for byte in sum.finish() { out.push(byte) }
+    out
+}
+
+/// The words in such a file.
+priv fn mac_words(file: [u8]) -> Vec<u32> { let all = words_of(file); all[3..3 + all[2].to_u64()].to_vec() }
+
+/// Plays three ticks in a real window. It has to start with this save and to end in the first room.
+priv fn mac_plays(b: Bench, mut m: Machine, app: str, home: str, words: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    m.reset(1, opening_of(words))?
+    let recording = "$home/window.sat"
+    let program = "$app/Contents/MacOS/${text(m.project, "title")?}"
+    let done = limited(b, 30, program, [], ["REND_SAVE_FOLDER=$home", "RECORDING=$recording", "EXPECTED_START=${m.hash()}"])?
+    need(done.code == 0, "The window ended with ${done.code}, signal ${done.signal}. 3 is another start than ${shown(words)}. ${done.err}")?
+    let recorded = tape_read(m.project, bytes_of(recording)?)?
+    same(recorded.opening, opening_of(words), "The opening of the recording from the window")?
+    m.replay(recorded)?
+    need(m.observe()?.starts_with("room 1 "), "The recording from the window ends elsewhere: ${m.observe()?}")?
+}
+
+priv fn bounded_mac(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/bounded_qa.h\"}}")?
+    let m = b.machine(game)?
+    let home = b.kept("mac")
+    let folder = "$home/${text(game, "id")?}"
+    let files: Vec<str> = ["$folder/$SLOT_FILE-0.save", "$folder/$SLOT_FILE-1.save"]
+    let draft = "$folder/$SLOT_FILE.tmp"
+    let old = mac_save(game, 1, NEAR)?
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail file_trouble(e) }
+    overwritten(files[0], old)?
+    let writer = "$home/writer"
+    let compiled = ran("/usr/bin/xcrun", ["clang", "-fobjc-arc", "-framework", "Foundation", "tests/games/bounded_crash.m", "-o", writer.clone()], b.root, [])?
+    need(compiled.code == 0, compiled.err)?
+    for early in [true, false] {
+        let env: Vec<str> = ["REND_SAVE_FOLDER=$home"]
+        if early { env.push("BEFORE_RENAME=1") }
+        let killed = ran(writer, [], home, env)?
+        same(killed.signal, 9, "The signal that ended the writer, which said '${killed.err}',")?
+        same(there(files[1]), !early, "Whether the new save is there")?
+        same(there(draft), early, "Whether the unfinished save is there")?
+        // The real player must see the old or the new save, and whole, and start the recording with exactly that one.
+        let big: Vec<u32> = [2, 3, 9, 0, 1, 5, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+        mac_plays(b, mut m, app, home, if early { NEAR.to_vec() } else { big })?
+        if early {
+            overwritten(files[0], old)?
+            try { std.sys.Fs.remove(files[1])? } catch { e => fail file_trouble(e) }
+        }
+    }
+    let migrated = bytes_of(files[1])?
+    let checkpoint = bytes_of(files[0])?
+    same(mac_words(migrated)[0], 2, "The schema of the migrated save")?
+    same(mac_words(checkpoint)[3], 1, "The room of the last save")?
+    mac_plays(b, mut m, app, home, mac_words(checkpoint))?
+    // A torn or changed newest file and an unfinished write must leave the migrated save playable.
+    let changed = checkpoint.clone()
+    changed[20] ^= 1
+    for damaged in [checkpoint[..13].to_vec(), changed] {
+        overwritten(files[0], damaged)?
+        overwritten(draft, checkpoint[..19])?
+        mac_plays(b, mut m, app, home, mac_words(migrated))?
+        need(bytes_of(files[0])? == checkpoint, "The save after the recovery is another one")?
+    }
+    "The Mac window migrated, saved, recorded and opened again, also after two killed writes and a torn file."
+}

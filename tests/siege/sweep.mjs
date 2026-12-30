@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { roster } from "./rosters.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 export function checkSweeps(cli, folder, legion) {
   const path = join(folder, "hardest.json")
