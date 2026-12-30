@@ -2,7 +2,7 @@ namespace pieces
 
 priv fn library_of(sizes: [(u32, u32)], memory_kib: u32) -> Vec<Library> {
     let out: Vec<Library> = [Library { act: [0; 8], pictures: 0, wide: 0, high: 0, layers: 0, frame: 0, now: 0, tickets: 0, shown: 0, count: 0, tight: 0, near: 0, full: 0, soon: [0; 64],
-        pace: Pace {}, loads: [Load {}; 8], left: [Left {}; 8], leaving: 0, view: [0; 1024], kept: [0; 1024], map: [0; 49152], held: [Held {}; 4096] }]
+        pace: Pace {}, loads: [Load {}; 8], left: [Left {}; 8], leaving: 0, view: [0; 1024], kept: [0; 1024], map: [0; 49152], ages: [0; 1024], ids: [0; 4096], held: [Held {}; 4096] }]
     let table: Vec<u32> = []
     for i in 0..sizes.len() {
         // Every third picture has holes.
@@ -29,7 +29,7 @@ priv fn frames(l: Library, all: [(u64, u32)]) -> Vec<u32> {
         out[at] = w >> 16 << 24
         out[at + 1] = h >> 16 << 24
         out[at + 2] = w & 0xffff | h << 16
-        out[at + 3] = l.held[n].id
+        out[at + 3] = l.ids[n]
         out[at + 4] = size
         out[at + 5] = 0xffffffff
         out[at + 6] = LIBRARY_PAGE << 20 | 7 << 24
@@ -39,11 +39,11 @@ priv fn frames(l: Library, all: [(u64, u32)]) -> Vec<u32> {
 }
 
 /// A card that knows what every square of it holds: the picture and 1, how often it is halved and which rows of it. `coming` has the
-/// ticket, the picture and the rows of what was asked for.
-priv struct Sheet { coming: Vec<(u32, u32, u32)>, squares: Vec<(u32, u32, u32)>, wide: u32, high: u32, sent: u64, loads: u64, most: u64, broken: bool }
+/// ticket, the picture and the rows of what was asked for. One decoder works on `decoding` and is never two strips ahead of the card.
+priv struct Sheet { decoding: u32, coming: Vec<(u32, u32, u32)>, squares: Vec<(u32, u32, u32)>, wide: u32, high: u32, sent: u64, loads: u64, most: u64, broken: bool }
 
 priv fn sheet(l: Library) -> Sheet {
-    Sheet { coming: [], squares: Vec.filled((l.layers * l.wide * l.high).to_u64(), (0u32, 0u32, 0u32)), wide: l.wide, high: l.high, sent: 0, loads: 0, most: 0, broken: false }
+    Sheet { decoding: 0, coming: [], squares: Vec.filled((l.layers * l.wide * l.high).to_u64(), (0u32, 0u32, 0u32)), wide: l.wide, high: l.high, sent: 0, loads: 0, most: 0, broken: false }
 }
 
 priv fn Sheet.write(mut c: Sheet, l: Library, picture: u32, place: u32, y: u32, rows: u32) {
@@ -83,16 +83,22 @@ priv fn play(mut l: Library, mut c: Sheet, all: [(u64, u32)], frames_left: u64, 
         let before = frames(l, all)
         shown = before.clone()
         assert l.settle(mut shown, 1000, 1000, now)
-        for i in 0..soon.len() { l.expect(l.held[soon[i]].id, 100 * i.to_u32()) }
+        for i in 0..soon.len() { l.expect(l.ids[soon[i]], 100 * i.to_u32()) }
         l.budget(100, 16667, 16)
         for k in 0..c.coming.len() {
-            let (ticket, picture, y) = c.coming[k]
-            let high = l.held[picture.to_u64()].down(0) * 8
-            let rows = std.num.min(strip(l.held[picture.to_u64()].across(0) * 8), high - y)
-            if rows == 0 { continue }
-            if fail != 0 && c.loads % fail == 0 { l.failed(ticket, now); c.coming[k].2 = high; continue }
-            let _ = l.arrived(ticket, rows)
-            c.coming[k].2 = y + rows
+            if c.coming[k].2 != 0 { continue }
+            c.coming[k].2 = 1
+            if fail != 0 && c.loads % fail == 0 { l.failed(c.coming[k].0, now) } else { let _ = l.arrived(c.coming[k].0, 0) }
+        }
+        loop {
+            if c.decoding == 0 || l.ticket(c.decoding) == COMING { c.decoding = l.decode() }
+            if c.decoding == 0 { break }
+            let o = l.loads[l.ticket(c.decoding)]
+            let e = l.held[o.picture.to_u64()]
+            let rows = strip(e.across(0) * 8)
+            if o.got >= o.sent + 2 * rows { break }
+            assert l.arrived(c.decoding, std.num.min(rows, e.down(0) * 8 - o.got))
+            if o.got + rows >= e.down(0) * 8 { c.decoding = 0 }
         }
         let bytes = 0u64
         loop {
@@ -369,7 +375,7 @@ test "library: a picture that failed ahead of time does not wait for long once i
         now += 16
         let list = frames(all[0], [(0, 0)])
         assert all[0].settle(mut list, 1000, 1000, now)
-        all[0].expect(all[0].held[1].id, 50)
+        all[0].expect(all[0].ids[1], 50)
         if all[0].next(now, NO_UPLOADS) == LIBRARY_LOAD { let ticket = all[0].act[0]; all[0].failed(ticket, now) }
     }
     let _ = play(mut all[0], mut c, [(1, 0)], 40, mut now)
@@ -397,4 +403,86 @@ test "library: the game itself says what shows soon" {
     assert all[0].next(5, NO_UPLOADS) == LIBRARY_LOAD && all[0].act[1] == 0
     assert all[0].next(5, NO_UPLOADS) == LIBRARY_LOAD && all[0].act[1] == 2
     assert all[0].next(5, NO_UPLOADS) == NOTHING
+}
+
+test "library: one that keeps the decoder busy never holds up what is empty" {
+    let all = library_of([(2048, 2048), (400, 400), (400, 400), (64, 64)], 131072)
+    let c = sheet(all[0])
+    let now = 0u32
+    // The large one is there, but small, and gets sharper.
+    let _ = play(mut all[0], mut c, [(0, 3)], 30, mut now)
+    let _ = play(mut all[0], mut c, [(0, 0)], 4, mut now)
+    assert c.decoding != 0 && all[0].loads[all[0].ticket(c.decoding)].picture == 0
+    // In view it hurries. A slow card takes 8 rows of it in a calm frame, and three times as many now.
+    all[0].pace.units = 1
+    all[0].pace.patience = 64
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 100, mut now)
+    assert all[0].missing() == 0 && c.most <= 1 << 20
+    // Out of view it goes at once.
+    let all = library_of([(2048, 2048), (400, 400), (400, 400), (64, 64)], 131072)
+    let c = sheet(all[0])
+    let _ = play(mut all[0], mut c, [(0, 0)], 4, mut now)
+    assert c.decoding != 0
+    let _ = play(mut all[0], mut c, [(1, 0), (2, 0)], 6, mut now)
+    assert all[0].missing() == 0 && all[0].held[0].load == 0 && !c.broken
+}
+
+priv fn lay(mut l: Library, n: u64, s: Spot, seen: u32) {
+    l.held[n].place = s.place(0)
+    l.held[n].seen = seen
+    l.held[n].at = l.count
+    l.kept[l.count.to_u64()] = n.to_u16()
+    l.count += 1
+    let e = l.held[n]
+    l.mark(s, e.across(0), e.down(0), true)
+}
+
+test "library: pictures in view that stand among old small ones never keep a large one from a layer without any" {
+    // Four layers of 1,024. The first two get small pictures and one that stays in view, the others large ones.
+    let sizes: Vec<(u32, u32)> = [(1000, 500), (1000, 500)]
+    for _ in 0..300 { sizes.push((40, 40)) }
+    for _ in 0..4 { sizes.push((1000, 500)) }
+    sizes.push((1000, 600))
+    let all = library_of(sizes, 22000)
+    assert all[0].layers == 4
+    // The places are set by hand.
+    all[0].frame = 100
+    lay(mut all[0], 0, Spot { x: 0, y: 0, layer: 0 }, 100)
+    lay(mut all[0], 1, Spot { x: 0, y: 0, layer: 1 }, 100)
+    for i in 0..300u32 { lay(mut all[0], 2 + i.to_u64(), Spot { x: i % 20 * 6, y: 64 + i / 20 % 10 * 6, layer: i / 200 }, 10) }
+    for i in 0..4u32 { lay(mut all[0], 302 + i.to_u64(), Spot { x: 0, y: (i & 1) * 64, layer: 2 + i / 2 }, 50 + i) }
+    let c = sheet(all[0])
+    c.broken = false
+    let now = 0u32
+    for i in 0..60u32 {
+        now += 16
+        let list = frames(all[0], [(0, 0), (1, 0), (306, 0)])
+        assert all[0].settle(mut list, 1000, 1000, now)
+        all[0].budget(100, 16667, 16)
+        loop {
+            let what = all[0].next(now, 0)
+            if what == NOTHING { break }
+            if what == LIBRARY_LOAD { let ticket = all[0].act[0]; assert all[0].arrived(ticket, 0) && all[0].decode() == ticket && all[0].arrived(ticket, 256) && all[0].arrived(ticket, 256) && all[0].arrived(ticket, 88) }
+        }
+    }
+    let e = all[0].held[306]
+    // It took the older of the two large layers, whole.
+    assert halved_of(e.place) == 0 && spot_of(e.place).layer == 2
+}
+
+test "library: what had no room gets sharp soon after there is some, however long it had to wait" {
+    // All three would fit, but the small ones stand in the middle of both layers.
+    let all = library_of([(1024, 1024), (64, 64), (64, 64)], 11000)
+    assert all[0].layers == 2
+    let c = sheet(all[0])
+    let now = 0u32
+    let _ = play(mut all[0], mut c, [(0, 1)], 30, mut now)
+    lay(mut all[0], 1, Spot { x: 64, y: 64, layer: 0 }, 1)
+    lay(mut all[0], 2, Spot { x: 64, y: 64, layer: 1 }, 1)
+    for n in 1..3u32 { c.write(all[0], n, all[0].held[n.to_u64()].place, 0, 64) }
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0), (2, 0)], 4000, mut now)
+    assert all[0].missing() == 0 && all[0].unsharp() == 1 && c.loads == 1
+    // Two seconds until the next look.
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 200, mut now)
+    assert all[0].unsharp() == 0 && !c.broken
 }

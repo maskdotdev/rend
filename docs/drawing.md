@@ -104,7 +104,7 @@ c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
 
 - `art` places a picture like `put` does with a piece of the atlas, and `art_over` stretches it over an area like `sprite`. Both take turns, tints, flashes, outlines and mirrors.
 - Files that end in `_0`, `_1` and so on, or `_00`, `_01`, are frames. The build also writes them as an array under the name without the number, here `creatures/wolf_walk_0.png` and those after it. A gap between them stops the build.
-- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size. Other kinds of files in it do nothing.
+- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size, and a page opens those whose sides are multiples of 8 with a little less work and memory. Other kinds of files in it do nothing.
 - A misspelled name stops the build at its line, and two files that would get the same constant stop it with both names.
 - Atlas pages stay for letters, for what a material reads and for the pictures that are always in view. A game with a library has room for 10 of them, with those of `pictures`.
 - It needs the quads renderer.

@@ -659,8 +659,12 @@ const frame = guard((now) => {
     return;
   }
   if (@PICTURES@) pictures.upload();
-  if (@PIECES@) pieces.upload(now);
-  if (@LIBRARY@) library.upload(now);
+  if (@LIBRARY@) {
+    // Both share the time of one frame.
+    const begun = performance.now();
+    if (@PIECES@) pieces.upload(now);
+    library.upload(now, begun);
+  } else if (@PIECES@) pieces.upload(now);
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
     if (!@VARIANTS@) resizeSurface();

@@ -19,7 +19,7 @@ const STAYS: u32 = 1000 // milliseconds that a load goes on after its picture le
 const QUIET: u32 = 2000 // and how long the room has to suffice until a picture that gave some up gets sharper again
 const EARLY: u64 = 4 // loads at once of what is not in view yet
 const FULL: u32 = 500 // milliseconds until room for one of those is looked for again
-const TRIED: u64 = 256 // pictures whose place is looked at for a new one
+const CELL: u32 = 8 // squares along the side of what is emptied at once
 const STRIP: u32 = 262144 // pixels that are decoded at once
 const HERE: u32 = 1 << 23
 
@@ -28,9 +28,13 @@ const SMALLER: u64 = 1
 const SHARPER: u64 = 2
 const NEARBY: u64 = 3
 
+const ASKED: u32 = 0 // for a file
+const READY: u32 = 1 // to be decoded
+const DECODING: u32 = 2
+
 @derive(Copy, Eq) @repr(C)
 struct Held {
-    id: u32 = 0, size: u32 = 0, // the size of its file, the height in the upper half
+    size: u32 = 0, // the size of its file, the height in the upper half
     average: u32 = 0, // 0xRRGGBBff for a picture without holes, 0 for any other
     seen: u32 = 0, used: u32 = 0, // the picture that last showed it, and when that was
     area: u32 = 0, wants: u32 = 0, gets: u32 = 0, // pixels of the stage, how often it may be halved, and must be for all to fit
@@ -40,7 +44,7 @@ struct Held {
 }
 
 @derive(Copy, Eq) @repr(C)
-struct Load { ticket: u32 = 0, picture: u32 = 0, halved: u32 = 0, place: u32 = 0, got: u32 = 0, sent: u32 = 0, over: u32 = 0 }
+struct Load { ticket: u32 = 0, picture: u32 = 0, halved: u32 = 0, place: u32 = 0, got: u32 = 0, sent: u32 = 0, over: u32 = 0, state: u32 = 0 }
 
 /// Where a picture was until a better copy of it came. The last list still shows it there.
 @derive(Copy, Eq) @repr(C)
@@ -60,6 +64,8 @@ pub struct Library {
     view: [u16; 1024], // the pictures of the last frame
     kept: [u16; 1024], // those on the card
     map: [u32; 49152], // one bit for each square that is taken
+    ages: [u32; 1024], // see `worn`
+    ids: [u32; 4096], // the numbers of the pictures, in their order
     held: [Held; 4096]
 }
 
@@ -86,7 +92,8 @@ pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32) -> u32 {
     for i in 0..n {
         let size = table[3 * i + 1]
         if i > 0 && table[3 * i] <= table[3 * i - 3] || size & 0xffff == 0 || size >> 16 == 0 { return 0 }
-        l.held[i] = Held { id: table[3 * i], size, average: table[3 * i + 2] }
+        l.ids[i] = table[3 * i]
+        l.held[i] = Held { size, average: table[3 * i + 2] }
         if squares(size & 0xffff, 0) > l.wide { l.wide = 2 * SQUARES }
         if squares(size >> 16, 0) > l.high { l.high = 2 * SQUARES }
         if squares(size & 0xffff, 0) > l.wide || squares(size >> 16, 0) > l.high { return 0 }
@@ -138,9 +145,9 @@ fn Library.find(l: Library, id: u32) -> u64 {
     let to = l.pictures.to_u64()
     while from < to {
         let mid = (from + to) / 2
-        if l.held[mid].id < id { from = mid + 1 } else { to = mid }
+        if l.ids[mid] < id { from = mid + 1 } else { to = mid }
     }
-    if from < l.pictures.to_u64() && l.held[from].id == id { from } else { l.pictures.to_u64() }
+    if from < l.pictures.to_u64() && l.ids[from] == id { from } else { l.pictures.to_u64() }
 }
 
 /// Begins a picture with a finished list for a screen of so many pixels. Each quad with a picture of the library gets its place on
@@ -254,7 +261,7 @@ fn Library.share(mut l: Library) {
     }
 }
 
-// ---- Room on the card ----
+// ---- Gap on the card ----
 
 fn Library.row(l: Library, layer: u32, y: u32) -> u64 { ((layer * l.high + y) * (l.wide / 32)).to_u64() }
 
@@ -292,12 +299,15 @@ fn Library.free(l: Library, w: u32, h: u32) -> Option<Spot> {
             while x + w <= l.wide {
                 let hit = 0xffffffffu32
                 let i = x
-                // Goes on behind the first square that is taken.
+                // Goes on behind the first squares that are taken.
                 while i < x + w {
                     let rest = taken[(i >> 5).to_u64()] >> (i & 31)
                     if rest != 0 {
                         let next = i + std.u32.trailing_zeros(rest)
-                        if next < x + w { hit = next }
+                        if next < x + w {
+                            let on = taken[(next >> 5).to_u64()] >> (next & 31)
+                            hit = next + if on == 0xffffffff { 31u32 } else { std.u32.trailing_zeros(~on) - 1 }
+                        }
                         break
                     }
                     i = (i | 31) + 1
@@ -311,36 +321,65 @@ fn Library.free(l: Library, w: u32, h: u32) -> Option<Spot> {
     .None
 }
 
-/// Where the pictures lie that were out of view for longest, for something of that size. Begins with the oldest, so the first
-/// place that costs nothing newer is the best. None if whatever is near was seen in the frame `until` or later.
-fn Library.worn(l: Library, w: u32, h: u32, until: u32) -> Option<Spot> {
-    let best: Option<Spot> = .None
+/// A place, and how many squares of it have to be empty first. None of them if it is free.
+@derive(Copy, Eq)
+struct Gap { at: Spot, w: u32, h: u32 }
+
+/// The place for something of that size where the newest picture was out of view for longest. It looks at cells of 8 by 8 squares,
+/// so a thousand small pictures take no longer than a few, and no layer is left out. None if whatever is near was seen in the frame
+/// `until` or later.
+fn Library.worn(mut l: Library, w: u32, h: u32, until: u32) -> Option<Gap> {
+    let best: Option<Gap> = .None
     let cost = until
-    let last = 0u64
-    for _ in 0..TRIED {
-        // The oldest after the one before.
-        let next = 0xffffffffffffffffu64
-        for i in 0..l.count.to_u64() {
-            let n = l.kept[i].to_u64()
-            let age = (l.held[n].seen.to_u64() << 16 | n) + 1
-            if age > last && age < next { next = age }
-        }
-        if next == 0xffffffffffffffff { break }
-        last = next
-        let e = l.held[next - 1 & 0xffff]
-        if e.seen >= cost { break }
-        let s = spot_of(e.place)
-        let right = s.x + e.across(halved_of(e.place))
-        let bottom = s.y + e.down(halved_of(e.place))
-        for corner in 0..4u32 {
-            let x = std.num.min(if corner & 1 == 0 { s.x } else { right - std.num.min(right, w) }, l.wide - w)
-            let y = std.num.min(if corner & 2 == 0 { s.y } else { bottom - std.num.min(bottom, h) }, l.high - h)
-            let to = Spot { x, y, layer: s.layer }
-            let c = l.newest(to, w, h)
-            if c < cost { cost = c; best = .Some(to) }
-        }
+    let wide = l.wide / CELL
+    let high = l.high / CELL
+    let across = (w + CELL - 1) / CELL
+    let down = (h + CELL - 1) / CELL
+    for layer in 0..l.layers {
+        for i in 0..(wide * high).to_u64() { l.ages[i] = 0 }
+        for i in 0..l.count.to_u64() { let n = l.kept[i].to_u64(); l.age(layer, n, l.held[n].place, l.held[n].seen) }
+        // What is on its way stays, and what the last list still shows.
+        for i in 0..COMING { l.age(layer, l.loads[i].picture.to_u64(), l.loads[i].place, 0xffffffff) }
+        for i in 0..l.leaving.to_u64() { l.age(layer, l.left[i].picture.to_u64(), l.left[i].place, 0xffffffff) }
+        l.widen(wide * high, 1, across)
+        l.widen(wide * high, wide, down)
+        for y in 0..high - down + 1 { for x in 0..wide - across + 1 {
+            let c = l.ages[(y * wide + x).to_u64()]
+            if c < cost { cost = c; best = .Some(Gap { at: Spot { x: x * CELL, y: y * CELL, layer }, w: across * CELL, h: down * CELL }) }
+        } }
+    }
+    if best is .Some(_) { return best }
+    // Between small ones in view no cell is free of them. There it takes the place of an old one that is as large.
+    for i in 0..l.count.to_u64() {
+        let e = l.held[l.kept[i].to_u64()]
+        let halved = halved_of(e.place)
+        if e.seen < cost && e.across(halved) >= w && e.down(halved) >= h { cost = e.seen; best = .Some(Gap { at: spot_of(e.place), w, h }) }
     }
     best
+}
+
+/// Notes in the cells of a layer when a picture at that place was last seen.
+fn Library.age(mut l: Library, layer: u32, picture: u64, place: u32, seen: u32) {
+    let s = spot_of(place)
+    if place == 0 || s.layer != layer { return }
+    let e = l.held[picture]
+    let halved = halved_of(place)
+    for y in s.y / CELL..(s.y + e.down(halved) + CELL - 1) / CELL {
+        for x in s.x / CELL..(s.x + e.across(halved) + CELL - 1) / CELL {
+            let at = (y * (l.wide / CELL) + x).to_u64()
+            l.ages[at] = std.num.max(l.ages[at], seen)
+        }
+    }
+}
+
+/// Each cell gets the greatest age of `span` cells from itself on, `stride` apart.
+fn Library.widen(mut l: Library, cells: u32, stride: u32, span: u32) {
+    let has = 1u32
+    while has < span {
+        let more = std.num.min(has, span - has)
+        for i in 0..(cells - more * stride).to_u64() { l.ages[i] = std.num.max(l.ages[i], l.ages[i + (more * stride).to_u64()]) }
+        has += more
+    }
 }
 
 fn meets(s: Spot, w: u32, h: u32, place: u32, e: Held) -> bool {
@@ -348,24 +387,10 @@ fn meets(s: Spot, w: u32, h: u32, place: u32, e: Held) -> bool {
     o.layer == s.layer && o.x < s.x + w && s.x < o.x + e.across(halved_of(place)) && o.y < s.y + h && s.y < o.y + e.down(halved_of(place))
 }
 
-/// When the newest picture in a rectangle was last seen, or all bits for one that has to stay.
-fn Library.newest(l: Library, s: Spot, w: u32, h: u32) -> u32 {
-    let c = 0u32
-    for load in l.loads { if load.place != 0 && meets(s, w, h, load.place, l.held[load.picture.to_u64()]) { return 0xffffffff } }
-    for i in 0..l.leaving.to_u64() { if meets(s, w, h, l.left[i].place, l.held[l.left[i].picture.to_u64()]) { return 0xffffffff } }
-    for i in 0..l.count.to_u64() {
-        let e = l.held[l.kept[i].to_u64()]
-        if !meets(s, w, h, e.place, e) { continue }
-        c = std.num.max(c, e.seen)
-    }
-    c
-}
-
-/// Room for something of that size, and whether pictures have to go for it.
-fn Library.spot(l: Library, w: u32, h: u32, until: u32) -> Option<(Spot, bool)> {
-    if l.free(w, h) is .Some(s) { return .Some((s, false)) }
-    if l.worn(w, h, until) is .Some(s) { return .Some((s, true)) }
-    .None
+/// Gap for something of that size.
+fn Library.spot(mut l: Library, w: u32, h: u32, until: u32) -> Option<Gap> {
+    if l.free(w, h) is .Some(at) { return .Some(Gap { at, w: 0, h: 0 }) }
+    l.worn(w, h, until)
 }
 
 /// Frees what a picture takes at a place.
@@ -404,16 +429,13 @@ fn Library.settle_load(mut l: Library, load: u64) -> bool {
         let w = e.across(halved)
         let h = e.down(halved)
         if l.spot(w, h, until) is .Some(found) {
-            let (s, worn) = found
-            if worn {
-                let i = 0u64
-                while i < l.count.to_u64() {
-                    let o = l.kept[i].to_u64()
-                    if meets(s, w, h, l.held[o].place, l.held[o]) { l.evict(o) } else { i += 1 }
-                }
+            let i = 0u64
+            while found.w != 0 && i < l.count.to_u64() {
+                let o = l.kept[i].to_u64()
+                if meets(found.at, found.w, found.h, l.held[o].place, l.held[o]) { l.evict(o) } else { i += 1 }
             }
-            l.mark(s, w, h, true)
-            l.loads[load].place = s.place(halved)
+            l.mark(found.at, w, h, true)
+            l.loads[load].place = found.at.place(halved)
             return true
         }
         // Until it shows there may be room for all of it.
@@ -465,11 +487,33 @@ fn Library.drop(mut l: Library, now: u32) -> u32 {
         let o = l.loads[i]
         if o.ticket == 0 { continue }
         let e = l.held[o.picture.to_u64()]
-        if o.over == 0 && (e.seen == l.frame || now - e.used < STAYS) { continue }
+        // A large one that left the view may not hold up what is empty.
+        let holds = o.state == DECODING && e.down(0) * 8 > strip(e.across(0) * 8) && l.held_up()
+        if o.over == 0 && (e.seen == l.frame || now - e.used < STAYS && !holds) { continue }
         l.end(i)
         return o.ticket
     }
     0
+}
+
+/// Something in view is empty while its file waits to be decoded. All of them share one decoder.
+fn Library.held_up(l: Library) -> bool {
+    for o in l.loads { if o.state == READY && l.urgency(l.held[o.picture.to_u64()]) >> 32 == MISSING { return true } }
+    false
+}
+
+/// The ticket of the file that is decoded next, or 0. Ask only when the one before is over.
+pub fn Library.decode(mut l: Library) -> u32 {
+    let best = COMING
+    let least = 0xffffffffffffffffu64
+    for i in 0..COMING {
+        if l.loads[i].state != READY { continue }
+        let u = l.urgency(l.held[l.loads[i].picture.to_u64()])
+        if best == COMING || u < least { least = u; best = i }
+    }
+    if best == COMING { return 0 }
+    l.loads[best].state = DECODING
+    l.loads[best].ticket
 }
 
 fn Library.end(mut l: Library, load: u64) {
@@ -501,7 +545,12 @@ fn Library.load(mut l: Library, now: u32) -> bool {
         // It is brought again only for a place that is there now.
         let here = halved_of(l.held[best].place)
         while halved < here && l.spot(l.held[best].across(halved), l.held[best].down(halved), l.frame) is .None { halved += 1 }
-        if halved == here { l.refuse(best, now); return false }
+        if halved == here {
+            // No file was asked for, so it costs nothing to look again soon.
+            l.held[best].fails = std.num.max(l.held[best].fails, 1)
+            l.held[best].again = now + QUIET
+            return false
+        }
     }
     l.tickets += 1
     if l.tickets == 0 { l.tickets = 1 }
@@ -539,11 +588,12 @@ fn Library.ticket(l: Library, ticket: u32) -> u64 {
     COMING
 }
 
-/// The next rows of a picture are decoded. Returns false if nobody wants them any more.
+/// The next rows of a picture are decoded, or with 0 its file is there. Returns false if nobody wants it any more.
 pub fn Library.arrived(mut l: Library, ticket: u32, rows: u32) -> bool {
     let i = l.ticket(ticket)
     if i == COMING { return false }
     let high = l.held[l.loads[i].picture.to_u64()].down(0) * 8
+    if rows == 0 && l.loads[i].state == ASKED { l.loads[i].state = READY; return true }
     if rows == 0 || rows & 7 != 0 || rows > high - l.loads[i].got { return false }
     l.loads[i].got += rows
     true
@@ -555,13 +605,13 @@ pub fn Library.failed(mut l: Library, ticket: u32, now: u32) {
     if i == COMING { return }
     let n = l.loads[i].picture.to_u64()
     l.end(i)
-    l.refuse(n, now)
+    // One that is not in view yet does not wait for long when it comes there.
+    l.refuse(n, now, if l.held[n].seen == l.frame { 7 } else { 1 })
 }
 
 @overflow(wrap)
-fn Library.refuse(mut l: Library, picture: u64, now: u32) {
-    // One that is not in view yet does not wait for long when it comes there.
-    let fails = std.num.min(l.held[picture].fails, if l.held[picture].seen == l.frame { 7u32 } else { 1 })
+fn Library.refuse(mut l: Library, picture: u64, now: u32, most: u32) {
+    let fails = std.num.min(l.held[picture].fails, most)
     l.held[picture].again = now + (PAUSE << fails)
     l.held[picture].fails = fails + 1
 }
@@ -588,12 +638,13 @@ fn Library.upload(mut l: Library, now: u32, busy: u32) -> bool {
         if u < least { least = u; best = i }
     }
     if best == COMING || l.leaving.to_u64() == COMING { return false }
-    let left = l.pace.room(busy, least >> 32 == MISSING)
+    // What keeps the decoder from something empty is as urgent.
+    let left = l.pace.room(busy, least >> 32 == MISSING || l.held_up())
     if left == 0 { return false }
     let n = l.loads[best].picture.to_u64()
     if l.loads[best].place == 0 && !l.settle_load(best) {
         l.loads[best].over = 1
-        l.refuse(n, now)
+        l.refuse(n, now, 4) // room comes back sooner than a server
         return false
     }
     let o = l.loads[best]

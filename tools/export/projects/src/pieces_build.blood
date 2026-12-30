@@ -151,6 +151,9 @@ pub fn rend_library_next(mut l: [pieces.Library], now: u32, busy: u32) -> u32 { 
 @export("rend_library_arrived")
 pub fn rend_library_arrived(mut l: [pieces.Library], ticket: u32, rows: u32) -> u32 { if l[0].arrived(ticket, rows) { 1 } else { 0 } }
 
+@export("rend_library_decode")
+pub fn rend_library_decode(mut l: [pieces.Library]) -> u32 { l[0].decode() }
+
 @export("rend_library_failed")
 pub fn rend_library_failed(mut l: [pieces.Library], ticket: u32, now: u32) { l[0].failed(ticket, now) }
 

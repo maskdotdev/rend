@@ -1499,7 +1499,7 @@ function padded(options, colors, base64) {
 export function createLibrary({ library: config, pictures: numbered }, ask, redraw) {
   const { table: encoded, paths, memoryMiB } = config, NO_UPLOADS = 0xffffffff, DROP = 1, UPLOAD = 2, UNIT = 12, COPIES = 4
   const options = { strips: config.strips ?? numbered.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const table = Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
+  const table = Uint8Array.fromBase64?.(encoded) ?? Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
   const now = () => performance.now() >>> 0, jobs = new Map(), warned = new Set()
   let buffer, at, act, world, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
 
@@ -1534,15 +1534,12 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     jobs.delete(ticket)
   }
 
-  // All pictures share the memory of one decoder, so they go one by one.
+  // All pictures share the memory of one decoder, so they go one by one. Blood says which is next.
   function decode() {
-    if (decoding) return
-    for (const [ticket, job] of jobs) if (job.bytes !== undefined) {
-      const { bytes, base } = job
-      decoding = ticket
-      job.bytes = undefined
-      return worker.postMessage({ place: 0, ticket, bytes, base }, paths ? [bytes] : [])
-    }
+    if (decoding || !(decoding = ask("rend_library_decode", at, 1))) return
+    const job = jobs.get(decoding), { bytes, base } = job
+    job.bytes = undefined
+    worker.postMessage({ place: 0, ticket: decoding, bytes, base }, paths ? [bytes] : [])
   }
 
   function heard({ data }) {
@@ -1579,9 +1576,9 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
         const hash = await crypto.subtle?.digest("SHA-256", bytes)
         if (hash && !paths[number].includes(Array.from(new Uint8Array(hash, 0, 12), byte => byte.toString(16).padStart(2, "0")).join(""))) throw Error("The file is damaged")
         job.bytes = bytes
-      } catch (error) { failed(ticket, error) } finally { clearTimeout(timeout) }
+      } catch (error) { return failed(ticket, error) } finally { clearTimeout(timeout) }
     }
-    decode()
+    if (ask("rend_library_arrived", at, 1, ticket, 0)) decode()
   }
 
   function copy(ticket, y, rows, place, width) {
@@ -1607,8 +1604,9 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
       const [ticket, a, b, place, width, done] = act
       if (what === DROP) drop(ticket)
       else if (what === UPLOAD) {
+        const from = performance.now()
         copy(ticket, a, b, place, width)
-        spent = performance.now() - begun
+        spent += performance.now() - from
         if (!done) continue
         warned.delete(jobs.get(ticket).number)
         jobs.delete(ticket)
@@ -1651,10 +1649,9 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
       if (!ask("rend_library_settle", world, 1, at, 1, list, words, width, height, now())) throw Error("The game drew no valid picture")
       work()
     },
-    /** Sends what fits into this frame. */
-    upload(time) {
+    /** Sends what fits into this frame, whose uploads began at `begun`, also those of others. */
+    upload(time, begun) {
       if (!made) return
-      const begun = performance.now()
       ask("rend_library_budget", at, 1, spent * 1000 >>> 0, last ? (time - last) * 1000 >>> 0 : 0, 16)
       last = time
       spent = 0
