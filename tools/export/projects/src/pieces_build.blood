@@ -215,8 +215,8 @@ priv fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.
     Found { name: if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }, home: home.clone() }
 }
 
-/// The module that a player's workers paint with.
-priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+/// What a player's workers paint with: a module for the "web" or a library that a "native" player links beside its game.
+priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -> Kernel needs { std.sys.Fs } fails { Invalid } {
     let painter = pieces_painter(root, project)?
     let (name, home) = (painter.name.clone(), painter.home.clone())
     let plan = source_plan(root, painter, "game", .Some(explain_text(project, "home")))?
@@ -232,7 +232,8 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let blocks = draw_truthy(field(field(project, "pieces"), "blocks"))
     let tiles = !core_empty(field(field(project, "pieces"), "tiles"))
-    files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" }], ""))
+    files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" },
+        if target == "web" { "" } else { PIECES_GATHER.replace("@NAME@", name) }], ""))
     if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
     members.push(PIECES_HOME.clone())
     members.push("painting")
@@ -240,8 +241,36 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     let stage = PlayerStage { files, members, at, deps: [] }
     player_away(mut stage)
     stage.files.insert("workspace.blood", stage_workspace(stage.members))
-    Kernel { home: "${explain_text(project, "name")}/painter", title: "The painter of ${explain_text(project, "title")}", files: stage.files,
-        entry: "painting.rend_painter_new", target: "web", args: [], output: "painter.wasm" }
+    let (title, entry) = ("The painter of ${explain_text(project, "title")}", "painting.rend_painter_new")
+    if target == "web" { return Kernel { home: "${explain_text(project, "name")}/painter", title, files: stage.files, entry, target: target.clone(), args: [], output: "painter.wasm" } }
+    let args: Vec<str> = ["--opt", "3", "--emit", "staticlib"]
+    if player_mac() { args.push("--lto"); args.push("full") }
+    Kernel { home: "${explain_text(project, "name")}/painter-$target", title, files: stage.files, entry, target: target.clone(), args, output: "painter.a", prefix: "painter" }
+}
+
+/// The files of the project that a painter can ask for, the one with number 1 first.
+priv fn pieces_files(root: str, project: std.json.Value) -> Vec<str> {
+    [path_resolve(root, file) for file in stage_strings(field(field(project, "pieces"), "files"))]
+}
+
+/// All of them in one file that a player maps: how many there are, where each begins and its length, and from the next multiple
+/// of 16 the files themselves.
+priv fn pieces_packed(root: str, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let files = pieces_files(root, project)
+    let head = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    head.push_u32_le(files.len().to_u32())
+    for file in files {
+        let bytes = player_bytes(file)?
+        while body.len() % 16 != 0 { body.push_byte(0) }
+        if body.len() + bytes.len() > 1u64 << 31 { fail Invalid { message: "The files of pieces.files are too large together" } }
+        head.push_u32_le(body.len().to_u32())
+        head.push_u32_le(bytes.len().to_u32())
+        body.push_bytes(bytes)
+    }
+    while head.len() % 16 != 0 { head.push_byte(0) }
+    head.push_bytes((move body).into_vec())
+    (move head).into_vec()
 }
 
 /// The painter lies in a box that the host only has a number for, inside a list so that taking it out moves next to nothing.
@@ -277,6 +306,20 @@ pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
 }
+"#
+
+/// A program has all files in its memory, so nothing has to be fetched or moved. `places` has where each one begins and its length.
+priv const PIECES_GATHER: str = r#"
+@export("rend_gather")
+pub fn rend_gather(box: u64, orders: [rend.Order], stage: u32, places: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut table: [u32]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
+    let got = pieces.gather<@NAME@.Painter>(mut all[0], orders[0], stage, places, bytes, spans, tiled, mut table)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+
+@export("rend_painter_drop")
+pub fn rend_painter_drop(box: u64) { let _ = std.hot.try_box_drop<Vec<@NAME@.Painter>>(box) }
 "#
 
 /// Only tiles can be missing.

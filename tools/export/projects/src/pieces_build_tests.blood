@@ -33,6 +33,24 @@ test "pieces: the settings have limits and usual values" {
     }
 }
 
+test "pieces: a player maps the files of a painter as one" {
+    provide { std.sys.MemFs } {
+        path_put("/work/a.bin", "paper")?
+        path_put("/work/b.bin", "")?
+        path_put("/work/c.bin", "seventeen letters")?
+        let packed = pieces_packed("/work", std.json.Value.parse(r#"{"pieces":{"files":["a.bin","b.bin","c.bin","a.bin"]}}"#)?)?
+        let words: Vec<u32> = [std.bytes.load_u32_le(packed, 4 * i) for i in 0..9]
+        assert words == [4, 0, 5, 16, 0, 16, 17, 48, 5]
+        // The head has 36 bytes, so the first file begins at 48.
+        assert packed.len() == 48 + 53
+        assert packed[48..53] == b"paper" && packed[64..81] == b"seventeen letters" && packed[96..] == b"paper"
+        assert pieces_packed("/work", std.json.Value.parse(r#"{"pieces":{"painter":"p"}}"#)?)?.len() == 16
+        let other = std.json.Value.parse(r#"{"pieces":{"files":["d.bin"]}}"#)?
+        let gone = try { "${pieces_packed("/work", other)?.len()}" } catch { Invalid { message } => message.clone() }
+        assert gone.contains("d.bin")
+    }
+}
+
 // The compiled painter with memory laid out as a page does it.
 priv struct PieceBench { box: u64, order: u64, table: u64, given: u64, room: u64, shelf: u64, sizes: u64, asked: u64, out: u64, beside: u64 }
 priv const PIECE_ROOM: u64 = 16384

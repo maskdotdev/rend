@@ -4,7 +4,7 @@ namespace projects
 
 priv const APP_MAC: str = "platform/native/macos"
 /// The code of this tool that decides what an app becomes.
-priv const APP_CODE: [str; 7] = ["app_", "metal", "shade_read", "shade_types", "html_tape", "html_text", "packet"]
+priv const APP_CODE: [str; 8] = ["app_", "metal", "shade_read", "shade_types", "html_tape", "html_text", "packet", "pieces_build"]
 
 priv struct AppAsk { practice: bool, qa: bool, header: str, version: u64, preview: bool, updates: bool }
 
@@ -21,6 +21,8 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
         else if draw_truthy(field(given, "typing")) { "The Mac player has no text fields yet. Use --target web." }
         else if draw_truthy(field(given, "pictures")) { "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web." }
         else if draw_truthy(field(field(given, "messages"), "queue")) { "The native Mac player cannot run games with messages yet. Use the web or portable player." }
+        else if player_pieces(given) && !core_empty(field(field(given, "pieces"), "tiles")) { "The Mac player cannot load tiles for painted pieces yet. Use --target web." }
+        else if player_pieces(given) && (preview || updates) { "The Mac player cannot exchange a game with painted pieces while it runs yet. Use --target web." }
         else if !silicon { "${explain_text(given, "title")} for Mac requires macOS 15 on Apple silicon. Build the web player here." }
         else if qa != (header != "") { "A QA build needs both qa and qaHeader" }
         else if qa && preview || qa && updates || preview && updates { "Choose only one of QA, preview and updates" }
@@ -56,6 +58,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     let project = html_sized(given, game)?
     let icon = if draw_truthy(field(project, "icon")) { art_icon(root, project)? } else { "" }
     let home = "$root/$APP_MAC"
+    let painter = if player_pieces(project) { path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
 
     let inputs: Vec<str> = ["$game/game.a", "$game/game.h"]
     for entry in path_list(home)? {
@@ -63,6 +66,10 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
         if name.starts_with("pixel") && (name.ends_with(".m") || name.ends_with(".h") || name.ends_with(".c") || name.ends_with(".plist") || name.ends_with(".metal")) { inputs.push("$home/$name") }
     }
     inputs.sort()
+    if painter != "" {
+        for file in ["$painter/painter.a", "$painter/painter.h", "$root/$PIECES_HOME/native/painters.c", "$root/$PIECES_HOME/native/painters.h"] { inputs.push(file.clone()) }
+        for file in pieces_files(root, project) { inputs.push(file.clone()) }
+    }
     if draw_truthy(field(project, "presentation")) {
         for file in ["$APP_MAC/image.c", "$APP_MAC/image.h", "platform/desktop/draw.c", "platform/desktop/stage.h", "platform/desktop/quad_art.h",
             "platform/desktop/packet_resources.c", "platform/desktop/packet_resources.h"] { inputs.push("$root/$file") }
@@ -80,7 +87,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
         { dir =>
             if quads && compiler == "" { std.sys.Stdio.eprintln("$title $APP_NO_METAL") }
-            app_make(root, dir, project, ask, game, art, icon, compiler)?
+            app_make(root, dir, project, ask, game, painter, art, icon, compiler)?
         })?
     "$dir/${app_name(project, ask)}"
 }
@@ -89,9 +96,9 @@ priv fn app_name(project: std.json.Value, ask: AppAsk) -> str {
     if ask.qa { "${explain_text(project, "title")} Test.app" } else { "${explain_text(project, "display")}.app" }
 }
 
-/// Writes the app into `dir`. `game` is the folder with game.a and game.h, `art` and `icon` are files or empty, and
+/// Writes the app into `dir`. `game` is the folder with game.a and game.h, `painter` that with painter.a or empty, `art` and `icon` are files or empty, and
 /// `compiler` is empty if the shaders stay text.
-priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game: str, art: str, icon: str, compiler: str)
+priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game: str, painter: str, art: str, icon: str, compiler: str)
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let title = explain_text(project, "title")
     let bundle = "$dir/${app_name(project, ask)}"
@@ -112,9 +119,10 @@ priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game
     }
     if ask.qa { packet_publish("$include/pixel_qa.h", player_bytes(path_resolve(root, ask.header))?)? }
     if art != "" { packet_publish("$contents/Resources/game.rpk", packed)? }
+    if painter != "" { packet_publish("$contents/Resources/pieces.bin", pieces_packed(root, project)?)? }
     if icon != "" { packet_publish("$contents/Resources/Game.icns", app_icon(icon, player_bytes(icon)?)?)? }
     build_write("$contents/Info.plist", app_plist(path_read("$root/$APP_MAC/pixels.plist")?, project, ask, icon != "")?)?
-    let _ = app_run("xcrun", app_flags(root, project, ask, include, game, exe, library), root)?
+    let _ = app_run("xcrun", app_flags(root, project, ask, include, game, painter, exe, library), root)?
     let _ = app_run("xcrun", ["strip", "-x", exe.clone()], root)?
     build_clear(include)?
     let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], root)?
@@ -141,7 +149,7 @@ priv fn app_plist(template: str, project: std.json.Value, ask: AppAsk, icon: boo
 
 /// Everything after `xcrun`. Metal draws the quads, so size decides for its window and device code. The game, the
 /// shaders and the drawing on the processor are not affected. `library` puts the compiled shaders into the executable.
-priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str, game: str, exe: str, library: Vec<str>) -> Vec<str> {
+priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str, game: str, painter: str, exe: str, library: Vec<str>) -> Vec<str> {
     let presentation = field(project, "presentation")
     let quads = draw_truthy(field(presentation, "quads"))
     let shown = draw_truthy(presentation)
@@ -162,6 +170,10 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
         // share the dispatch tail and can save a whole 16 KiB page in a small game.
         for flag in ["-DREND_PACKED", "-DREND_QUADS", "-Wl,-objc_stubs_small", "-I", mac.clone(), "$mac/pixel_quads.m", "$mac/image.c"] { out.push(flag.clone()) }
         for word in library { out.push(word.clone()) }
+        if painter != "" {
+            for flag in ["-DREND_PIECES", "-I", painter.clone(), "$mac/pixel_pieces.m", "$root/$PIECES_HOME/native/painters.c", "$painter/painter.a"] { out.push(flag.clone()) }
+            if draw_truthy(field(field(project, "pieces"), "blocks")) { out.push("-DREND_PIECES_BLOCKS") }
+        }
     } else if shown {
         for flag in ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION"] { out.push(flag.clone()) }
         if explain_text(project, "renderer") == "sprites" { out.push("-DREND_SPRITES") }

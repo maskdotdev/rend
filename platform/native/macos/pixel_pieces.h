@@ -1,0 +1,15 @@
+// Painted pieces of a game on the Mac, see docs/drawing.md. Blood decides what is painted, where it lies on the card and how much
+// goes there in a frame. This keeps the card's memory and hands the work around. All calls are on the main thread.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+// After packet_prepare. `world` is where the player keeps the game's own, also for later calls.
+bool pieces_open(const void *world, char error[512]);
+// Puts the places on the card into a list that the game just finished.
+bool pieces_settle(uint32_t *list, uint32_t words, char error[512]);
+// Sends what fits into this refresh, before anything is drawn. Returns whether a picture has to be drawn again.
+bool pieces_fill(double now, char error[512]);
+void pieces_close(void);
+// How many pieces of the last list show nothing, how many are not finished, and how many cells are taken.
+void pieces_told(uint32_t counts[3]);

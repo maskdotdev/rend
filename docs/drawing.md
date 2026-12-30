@@ -129,8 +129,9 @@ A page opens a picture when the game first shows it, and keeps it until another 
 
 ## Paint parts of the picture
 
-*Under construction. A page and the pictures of `./rend replay` show pieces. The Mac player and the portable player do not yet, and
-a build for one of them refuses `pieces`.*
+*Under construction. A page, the Mac player and the pictures of `./rend replay` show pieces. The Mac player has no
+[tiles](#pieces-from-the-tiles-of-a-server) yet and cannot exchange such a game while it runs, so `./rend dev` opens it in the browser.
+A build for the portable player refuses `pieces`.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
@@ -202,7 +203,8 @@ not come again.
 itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
 how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
-begins anew for its next job, and its memory is free until then. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+begins anew for its next job, and its memory is free until then. The Mac player has all files in one that it maps, so there neither
+limit applies and a painter keeps what it wants. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
 `"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
 and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than

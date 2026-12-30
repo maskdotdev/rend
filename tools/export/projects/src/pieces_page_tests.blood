@@ -57,17 +57,22 @@ priv fn pieces_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process,
 
 /// Compares a page at rest with what the processor paints for its world.
 fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str, wide: [u64] = PIECES_WIDE) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    pond_agrees(what, g.paint(root, c.words(tab, "rendTest.snapshot()")?, wide)?, c.look(tab)?, wide[0])?
+}
+
+/// The picture of these words of a world, painted without any player.
+fn PieceGame.paint(g: PieceGame, root: str, world: [u8], wide: [u64] = PIECES_WIDE) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let tape = pond_tape(wide)
     tape.data = []
     tape.until = 0
     let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
-    let world = c.words(tab, "rendTest.snapshot()")?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
     let lists: Vec<Vec<u8>> = [picture_drawn(g.module, mut reel.seat, reel.view, 256)?]
     let e = easel_new(root, g.project, .None)
     let made = try { easel_develop(mut e, move lists)? }
     easel_leave(move e, made is .Ok(_))
-    pond_agrees(what, made?[0], c.look(tab)?, wide[0])?
+    let pictures = made?
+    pictures.remove(0) ?? []
 }
 
 /// How many pixels of the drawers show their bare wood, which only an empty one does.

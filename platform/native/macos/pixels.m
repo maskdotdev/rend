@@ -18,6 +18,9 @@
 #ifdef REND_QUADS
 #include "pixel_quads.h"
 static uint32_t *packets; // The list on screen, in memory that the graphics card reads.
+#ifdef REND_PIECES
+#include "pixel_pieces.h"
+#endif
 #elif defined REND_PACKED
 #include "pixel_packets.h"
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
@@ -263,6 +266,9 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha | choice, list, REND_FRAME_SPAN, out, OUTPUTS));
     char error[512];
+#ifdef REND_PIECES
+    if (!pieces_settle(list, REND_FRAME_WORDS, error)) die(@(error));
+#endif
     if (shown && !quads_show(error)) die(@(error));
     packets = list;
 #ifdef TAPE_SCREEN
@@ -921,6 +927,11 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     const CFTimeInterval until = target;
 #endif
     show_buttons();
+#ifdef REND_PIECES
+    char problem[512];
+    if (pieces_fill(now, problem)) dirty = true;
+    if (*problem) die(@(problem));
+#endif
 #ifdef REND_TYPED_PRACTICE
     const float hinting = practice && (at_loss || (flags & WAITING));
     if (hint.opacity != hinting) hint.opacity = hinting;
@@ -1360,6 +1371,9 @@ static void load_art(void) {
     char error[512];
     if (!packet_prepare(art, art_words, REND_WIDTH, REND_HEIGHT, error)) die(@(error));
 #endif
+#ifdef REND_PIECES
+    if (!pieces_open(run, error)) die(@(error));
+#endif
 }
 
 static void load_profile(void) {
@@ -1463,6 +1477,9 @@ static void show_test_window(void) {
     pixel_audio_stop();
 #ifdef TAPE_BAG
     bag_leave();
+#endif
+#ifdef REND_PIECES
+    pieces_close();
 #endif
 #ifdef REND_PACKED
     packet_close();

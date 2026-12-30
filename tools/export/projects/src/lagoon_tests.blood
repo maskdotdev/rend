@@ -171,7 +171,7 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
 
 /// What a page with this world has to show, painted without a page, a card or a painted piece. `seen` is its list. It may stand
 /// between two ticks, so the water is painted at its step.
-priv fn Lagoon.wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let reel = l.game.reel([])?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
     let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
@@ -203,14 +203,14 @@ priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std
         for tier in 0..3u64 {
             c.choose(tab, "Detail", ["100", "50", "0"][tier])?
             lagoon_rest(mut c, tab)?
-            let wanted = l.wanted(c.words(tab, "rendTest.snapshot()")?, tier, c.words(tab, "rendTest.packets()")?)?
+            let wanted = lagoon_wanted(l, c.words(tab, "rendTest.snapshot()")?, tier, c.words(tab, "rendTest.packets()")?)?
             let look = c.look(tab)?
             pond_agrees("lagoon, ${POND_TIERS[tier]}, ${round}", wanted, look, 480)?
         }
     }
     c.lose(tab)?
     lagoon_rest(mut c, tab)?
-    let again = l.wanted(c.words(tab, "rendTest.snapshot()")?, 2, c.words(tab, "rendTest.packets()")?)?
+    let again = lagoon_wanted(l, c.words(tab, "rendTest.snapshot()")?, 2, c.words(tab, "rendTest.packets()")?)?
     pond_agrees("lagoon with a new card", again, c.look(tab)?, 480)?
     std.sys.Stdio.eprintln("pieces: ${c.say(tab, "JSON.stringify(rendPieces())")?}")
 }

@@ -1,0 +1,186 @@
+#include "painters.h"
+#include "painter.h" // Generated from the painter's Blood exports.
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { FILES = 16, BAND = 65536, STACK = 8 << 20 }; // Pixels of a band, and bytes.
+
+typedef struct {
+    pthread_t thread;
+    pthread_cond_t given;
+    PainterJob job; // Its order lies in `order`.
+    rend_Order order;
+    bool started, waiting; // For its thread to take the job.
+    PainterNews news;
+    atomic_uint stopped;
+} Artist;
+
+static Artist *artists;
+static unsigned count;
+static pthread_mutex_t door = PTHREAD_MUTEX_INITIALIZER;
+static bool closing;
+static atomic_bool told;
+static void (*wake)(void);
+static const uint32_t *places;
+static const uint8_t *bytes;
+static size_t numbers, length;
+
+static void tell(Artist *me, uint32_t rows, bool soft, bool ended, const char *failed) {
+    pthread_mutex_lock(&door);
+    me->news.rows += rows;
+    me->news.soft |= soft;
+    me->news.ended |= ended;
+    if (failed) me->news.failed = failed;
+    pthread_mutex_unlock(&door);
+    if (!atomic_exchange(&told, true)) wake();
+}
+
+#ifdef REND_PIECES_BLOCKS
+typedef struct { uint32_t color[BAND]; uint8_t soft[BAND]; uint32_t packed[BAND / 8]; } Band; // before it goes into the job's memory
+#else
+typedef struct { uint8_t unused; } Band;
+#endif
+
+// A Blood call that trapped returns 0, like one that refuses.
+static const char *paint(Artist *me, uint64_t *box, Band *scratch) {
+    const PainterJob *job = &me->job;
+    uint32_t table[3 * FILES];
+    if (!*box) *box = rend_painter_new();
+    if (!*box) return "The painter does not begin";
+    const uint32_t files = rend_gather(*box, &me->order, 1, job->stage, places, numbers, bytes, length, NULL, 0, NULL, 0, table, 3 * FILES);
+    if (files > FILES || painter_last_trap_code()) return "A piece needs files that the project does not have, or too many";
+    (void)scratch;
+    for (uint32_t y = 0; y < job->height; y += job->band) {
+        if (atomic_load(&me->stopped) == job->ticket) return NULL;
+        const uint32_t rows = job->height - y < job->band ? job->height - y : job->band, pixels = rows * job->width;
+        const size_t at = (size_t)y * job->width;
+        uint32_t *color = (uint32_t *)job->color + at;
+        uint8_t *soft = job->soft ? job->soft + at : NULL;
+#ifdef REND_PIECES_BLOCKS
+        if (job->pack[0]) color = scratch->color;
+        if (soft && job->pack[1]) soft = scratch->soft;
+#endif
+        const uint32_t got = rend_paint(*box, &me->order, 1, job->stage, y, y + rows, table, 3 * files, bytes, length, NULL, 0, NULL, 0,
+                                        color, pixels, soft, soft ? pixels : 0);
+        if (!got) return "The painter refused a piece";
+        if (got == 1 && soft) memset(soft, 255, pixels);
+#ifdef REND_PIECES_BLOCKS
+        if (job->pack[0] || job->pack[1]) {
+            // Blocks fill their last column and row. Those of a row of blocks lie together.
+            const size_t wide = (job->width + 3) & ~3u, whole = wide * ((rows + 3) & ~3u);
+            if (!rend_pack(color, job->pack[0] ? BAND : pixels, soft, soft ? pixels : 0, scratch->packed, BAND / 8, job->width, rows,
+                           job->pack[0], soft ? job->pack[1] : 0)) return "A piece has no blocks";
+            if (job->pack[0]) memcpy(job->color + y * wide, color, whole);
+            if (soft && job->pack[1]) memcpy(job->soft + y * wide / 2, scratch->packed, whole / 2);
+        }
+#endif
+        tell(me, rows, got > 1, false, NULL);
+    }
+    return NULL;
+}
+
+static void *work(void *given) {
+    Artist *me = given;
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); // Somebody waits for it, but the picture goes first.
+#endif
+    painter_thread_enter();
+    uint64_t box = 0;
+    Band *scratch = malloc(sizeof *scratch);
+    for (;;) {
+        pthread_mutex_lock(&door);
+        while (!me->waiting && !closing) pthread_cond_wait(&me->given, &door);
+        const bool leave = closing;
+        me->waiting = false;
+        pthread_mutex_unlock(&door);
+        if (leave) break;
+        const char *failed = scratch ? paint(me, &box, scratch) : "No memory for the painter";
+        if (failed && box) {
+            rend_painter_drop(box); // It begins anew.
+            box = 0;
+        }
+        tell(me, 0, false, true, failed);
+    }
+    if (box) rend_painter_drop(box);
+    free(scratch);
+    painter_thread_leave();
+    return NULL;
+}
+
+bool painters_open(unsigned want, const void *files, size_t size, void (*call)(void)) {
+    const uint32_t *words = files;
+    if (artists || !want || want > PAINTERS || size < 4 || size / 8 < words[0]) return false;
+    const size_t head = (4 + 8 * (size_t)words[0] + 15) & ~(size_t)15;
+    if (size < head) return false;
+    places = words + 1;
+    numbers = 2 * (size_t)words[0];
+    bytes = (const uint8_t *)files + head;
+    length = size - head;
+    artists = calloc(want, sizeof *artists);
+    if (!artists) return false;
+    count = want;
+    wake = call;
+    closing = false;
+    for (unsigned i = 0; i < want; i++) pthread_cond_init(&artists[i].given, NULL);
+    return true;
+}
+
+bool painters_paint(unsigned painter, const PainterJob *job) {
+    if (painter >= count || job->words > sizeof(rend_Order) / 4) return false;
+    Artist *me = &artists[painter];
+    if (!me->started) {
+        pthread_attr_t how;
+        pthread_attr_init(&how);
+        pthread_attr_setstacksize(&how, STACK);
+        me->started = !pthread_create(&me->thread, &how, work, me);
+        pthread_attr_destroy(&how);
+        if (!me->started) return false;
+    }
+    pthread_mutex_lock(&door);
+    me->job = *job;
+    me->job.order = NULL;
+    memcpy(&me->order, job->order, job->words * sizeof(uint32_t));
+    me->news = (PainterNews){.ticket = job->ticket};
+    me->waiting = true;
+    pthread_cond_signal(&me->given);
+    pthread_mutex_unlock(&door);
+    return true;
+}
+
+void painters_stop(uint32_t ticket) {
+    for (unsigned i = 0; i < count; i++) if (artists[i].news.ticket == ticket) atomic_store(&artists[i].stopped, ticket);
+}
+
+void painters_listen(void) { atomic_store(&told, false); }
+
+bool painters_heard(unsigned painter, PainterNews *news) {
+    if (painter >= count) return false;
+    Artist *me = &artists[painter];
+    pthread_mutex_lock(&door);
+    *news = me->news;
+    me->news.rows = 0;
+    me->news.soft = me->news.ended = false;
+    me->news.failed = NULL;
+    pthread_mutex_unlock(&door);
+    return news->rows || news->ended;
+}
+
+void painters_close(void) {
+    if (!artists) return;
+    pthread_mutex_lock(&door);
+    closing = true;
+    for (unsigned i = 0; i < count; i++) {
+        atomic_store(&artists[i].stopped, artists[i].news.ticket);
+        pthread_cond_signal(&artists[i].given);
+    }
+    pthread_mutex_unlock(&door);
+    for (unsigned i = 0; i < count; i++) {
+        if (artists[i].started) pthread_join(artists[i].thread, NULL);
+        pthread_cond_destroy(&artists[i].given);
+    }
+    free(artists);
+    artists = NULL;
+    count = 0;
+}

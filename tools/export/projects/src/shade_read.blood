@@ -111,8 +111,9 @@ priv struct ShadeReader {
 priv struct ShadeHost { name: str, way: str, kind: str, flat: bool }
 
 /// What a shader may name. `ready` are the names of GLSL that it does not declare. With `open` it may have outputs that
-/// the host does not know, with `clips` the block of clips, and with `levels` its pictures have smaller copies.
-priv struct ShadeGiven { hosts: Vec<ShadeHost>, ready: Vec<(str, ShadeType)>, open: bool = false, clips: bool = false, levels: bool = false }
+/// the host does not know, with `clips` the block of clips, and with `levels` its pictures have smaller copies. With `sized` it may ask how large a stack
+/// of pictures is.
+priv struct ShadeGiven { hosts: Vec<ShadeHost>, ready: Vec<(str, ShadeType)>, open: bool = false, clips: bool = false, levels: bool = false, sized: bool = false }
 
 /// The block of clips in quads.vert: its name, its member and how many uvec4 that has.
 priv const SHADE_CLIPS: (str, str, u64) = ("Clips", "uBoxes", 255)
@@ -787,6 +788,10 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
     for i in 1..args.len() { names.push(shade_type_name(r.exprs[args[i]].of)) }
     let stack = args.len() > 1 && r.exprs[args[0]].k == .Sampler && r.exprs[args[0]].of.n == 2
     if stack {
+        if name == "textureSize" && r.given.sized && std.text.join(names, ", ") == "int" && r.exprs[args[1]].k == .Number && r.exprs[args[1]].value == 0 {
+            let var = r.exprs[args[0]].var
+            return shade_new(mut r, ShadeExpr { k: .Sample, of: shade_type(.Int, 3), at, op: name.clone(), a: args[1], var })
+        }
         if name != "textureLod" || std.text.join(names, ", ") != "vec3, float" || !r.given.levels {
             fail shade_wrong(r, at, "read a sampler2DArray with textureLod, a vec3 and a level")
         }

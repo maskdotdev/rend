@@ -21,7 +21,11 @@ priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
     for code in core_keys(bindings) {
         if draw_truthy(field(bindings, code)) { keys.push("[${core_key_code(code)?}] = ${app_number(bindings, code, 0)}u") }
     }
-    app_defines(project, "REND", keys)
+    let text = app_defines(project, "REND", keys)
+    if !player_pieces(project) { return text }
+    let p = field(project, "pieces")
+    for row in [("SIDE", "side"), ("MEMORY", "memoryMiB"), ("PAINTERS", "painters")] { text = "$text#define REND_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
+    "$text#define REND_PIECES_BESIDE ${app_flag(draw_truthy(field(p, "beside")))}\n"
 }
 
 /// What every player knows about its game. `keys` binds the keys as the system of this player numbers them.
@@ -101,9 +105,9 @@ priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { Inval
     let samplers: Vec<str> = ["uAtlas", "uBack"]
     for page in 1..pages { samplers.push("uPage$page") }
     let stacks: Vec<str> = []
-    if std.text.from_utf8_lossy(block[from + size..atlas.from]).contains(SHADE_REPEATS_LINE) {
-        samplers.push("uRepeats")
-        stacks.push("uRepeats")
+    let text = std.text.from_utf8_lossy(block[from + size..atlas.from])
+    for (name, line) in [("uRepeats", SHADE_REPEATS_LINE), ("uPieces", SHADE_PIECES_LINE), ("uBeside", SHADE_BESIDE_LINE)] {
+        if text.contains(line) { samplers.push(name.clone()); stacks.push(name.clone()) }
     }
     let metal = metal_shaders(MetalJob {
         vertex: app_parts(std.text.from_utf8_lossy(block[from..from + size]), [files.vertex.clone()]),

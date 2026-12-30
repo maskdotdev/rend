@@ -62,7 +62,7 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
     let shared = metal_hosts(job)
     for one in job.attributes { shared.push(ShadeHost { name: one.0.clone(), way: "", kind: one.1.clone(), flat: false }) }
     let vertex = shade_read_with(job.vertex, ShadeGiven {
-        hosts: move shared, ready: [("gl_VertexID", int), ("gl_Position", four)], open: true, clips: job.clips, levels: true,
+        hosts: move shared, ready: [("gl_VertexID", int), ("gl_Position", four)], open: true, clips: job.clips, levels: true, sized: true,
     })?
     let hosts = metal_hosts(job)
     hosts.push(ShadeHost { name: "oColor", way: "", kind: "vec4", flat: false })
@@ -365,7 +365,10 @@ priv fn metal_built(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { I
 priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
     let name = r.exprs[e].op.clone()
     let picture = metal_var(mut w, r, r.exprs[e].var)
-    if name == "textureSize" { return "int2($picture.pixels.get_width(), $picture.pixels.get_height())" }
+    if name == "textureSize" {
+        let (count, more) = if r.exprs[e].of.n == 3 { ("3", ", $picture.pixels.get_array_size()") } else { ("2", "") }
+        return "int$count($picture.pixels.get_width(), $picture.pixels.get_height()$more)"
+    }
     if name == "texelFetch" { return "$picture.pixels.read(uint2(${metal_value(mut w, r, r.exprs[e].a)?}))" }
     if r.exprs[r.exprs[e].a].of.n == 3 { return "rend_layer($picture, ${metal_value(mut w, r, r.exprs[e].a)?}, ${metal_value(mut w, r, r.exprs[e].b)?})" }
     let level = if r.exprs[e].b != SHADE_NONE { ", level(${metal_value(mut w, r, r.exprs[e].b)?})" }

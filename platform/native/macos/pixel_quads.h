@@ -22,6 +22,13 @@ bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t 
 // previous picture intact. Pass nil for a capture, which needs only a list. Finish a screen list with quads_show.
 uint32_t *quads_list(CAMetalLayer *layer, double seconds);
 bool quads_show(char error[512]);
+#ifdef REND_PIECES
+@protocol MTLTexture, MTLCommandBuffer;
+// What a game paints while it plays, see pixel_pieces.m. `soft` is nil unless the game has something beside its colors.
+bool quads_stacks(id<MTLTexture> colors, id<MTLTexture> soft, char error[512]);
+// Work of the card that comes before the next picture. Commit it, or the queue is never released.
+id<MTLCommandBuffer> quads_aside(char error[512]);
+#endif
 // Release an idle Metal queue without disturbing the last picture or a list still in use.
 // A hidden window may trim immediately. A static visible view keeps the queue warm briefly.
 // Returns true when no work is outstanding and the host may release its drawables.

@@ -41,8 +41,8 @@ pub fn library_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, fo
 
 /// What to compile, as the folder under .rend/pixels, the name in messages and the compiler's arguments. `target` is a
 /// module for the "web" or for the "portable" interpreter, a library with a header, "native" or for a device, or a "program". One can
-/// link a finished `library`, which it finds as lib/libgame.a.
-priv struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str, library: str = "" }
+/// link a finished `library`, which it finds as lib/libgame.a. The names inside a library begin with `prefix`, so that a player can link two.
+priv struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str, library: str = "", prefix: str = "game" }
 
 /// The path of a finished program.
 priv fn kernel_built(root: str, kernel: Kernel) -> str
@@ -50,6 +50,7 @@ priv fn kernel_built(root: str, kernel: Kernel) -> str
     let by = player_tools(root, kernel.target)?
     let module = player_module(kernel.target)
     let rows: Vec<str> = [kernel.entry.clone(), kernel.output.clone()]
+    if kernel.prefix != "game" { rows.push(kernel.prefix.clone()) }
     rows.append_cloned(kernel.args)
     // Its folder has a name that follows from its own sources.
     if kernel.library != "" { rows.push(kernel.library.clone()) }
@@ -67,7 +68,7 @@ priv fn kernel_built(root: str, kernel: Kernel) -> str
         let args: Vec<str> = ["build", kernel.entry.clone(), "--release"]
         args.append_cloned(kernel.args)
         let more: Vec<str> = if module { ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
-            else if kernel.target == "program" { [] } else { ["--rt-prefix", "game", "--emit-header", "$dir/game.h"] }
+            else if kernel.target == "program" { [] } else { ["--rt-prefix", kernel.prefix.clone(), "--emit-header", "$dir/${kernel.prefix}.h"] }
         args.append_cloned(more)
         args.push("-o")
         args.push("$dir/${kernel.output}")
