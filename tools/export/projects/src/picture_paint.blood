@@ -34,7 +34,7 @@ priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHos
 }
 
 /// What a program that hears or says nothing more left behind as its reason.
-priv fn PictureHost.reason(mut h: PictureHost) -> str needs { std.sys.Process } {
+priv fn picture_reason(mut h: PictureHost) -> str needs { std.sys.Process } {
     h.child.close_stdin()
     let said = std.bytes.Bytes.new()
     while (h.child.read_stderr_some(mut said) ?? 0) != 0 {}
@@ -42,7 +42,7 @@ priv fn PictureHost.reason(mut h: PictureHost) -> str needs { std.sys.Process } 
 }
 
 priv fn PictureHost.wrong(mut h: PictureHost) -> Invalid needs { std.sys.Process } {
-    let why = h.reason()
+    let why = picture_reason(mut h)
     Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
 }
 

@@ -1,0 +1,155 @@
+namespace projects
+
+// Small programs stand in for a browser here, so these run on computers without one.
+
+/// Writes such a program into the folder. It hears orders on its third pipe and answers on its fourth.
+priv fn drive_planted(folder: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.path.join(folder, "browser")
+    probe_program(file, "#!/bin/sh\n$text\n")?
+    file
+}
+
+/// Why the program failed when it was asked for a page, and whether its private folder is gone after closing.
+priv fn drive_failed(kind: str, file: str) -> (str, bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    match try { chrome_start(kind, file)? } {
+        .Err(Invalid { message }) => (message.clone(), true),
+        .Ok(c) => {
+            let dir = c.dir.clone()
+            let why = match try { c.open([320, 200])? } { .Ok(_) => "it opened a page", .Err(Invalid { message }) => message.clone() }
+            let _ = chrome_close(move c)
+            (why, !(std.sys.Fs.exists(dir) ?? true))
+        },
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: a browser that cannot start says why at once and leaves nothing behind" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        let file = drive_planted(temp.path(), "echo 'no usable display' >&2; exit 7")?
+        for kind in ["chromium", "webkit"] {
+            let (why, gone) = drive_failed(kind, file)
+            assert why == "The browser ended by itself with status 7. no usable display"
+            assert gone
+            let (lost, away) = drive_failed(kind, "$file-missing")
+            assert lost.contains("ended by itself with status 127") && lost.contains("browser-missing")
+            assert away
+        }
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: everything a browser said before it ended is heard, and half a message is not" {
+    provide { std.sys.Host } {
+        // The answer and the log are both larger than a pipe holds.
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        let file = drive_planted(temp.path(), r#"printf '{"id":1,"result":{"text":"' >&4
+head -c 300000 /dev/zero | tr '\0' a >&4
+printf '"}}\0{"id":2,"res' >&4
+head -c 300000 /dev/zero | tr '\0' b >&2
+echo ' out of memory' >&2
+exit 3"#)?
+        let c = chrome_start("chromium", file)?
+        let first = match try { c.order("", "First")? } { .Ok(said) => explain_text(said, "text").len(), .Err(_) => 0 }
+        let second = match try { c.order("", "Second")? } { .Ok(_) => "it answered", .Err(Invalid { message }) => message.clone() }
+        // Later orders repeat the reason.
+        let third = match try { c.order("", "Third")? } { .Ok(_) => "it answered", .Err(Invalid { message }) => message.clone() }
+        let _ = chrome_close(move c)
+        assert first == 300000
+        assert second.contains("ended by itself with status 3") && second.ends_with("b out of memory") && second.len() < 3000
+        assert third == second
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: a page that is loading does not wait for a browser that is gone" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        let file = drive_planted(temp.path(), r#"printf '{"id":1,"result":{}}\0{"id":2,"result":{}}\0' >&4; echo crashed >&2; exit 9"#)?
+        let c = chrome_start("chromium", file)?
+        let why = match try { c.go("tab", "about:blank")? } { .Ok(_) => "it loaded", .Err(Invalid { message }) => message.clone() }
+        let _ = chrome_close(move c)
+        assert why == "The browser ended by itself with status 9. crashed"
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: closing ends the orders first and keeps the folder until the browser is done" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        let file = drive_planted(temp.path(), r#"printf '{"id":1,"result":{}}\0' >&4
+for one; do case $one in --user-data-dir=*) dir=${one#*=} ;; esac; done
+cat <&3 >/dev/null
+sleep 0.2
+[ -d "${dir%/data}/saved" ] && echo kept > "$0.closed""#)?
+        let c = chrome_start("chromium", file)?
+        let dir = c.dir.clone()
+        let answered = (try { c.order("", "First")? }) is .Ok(_)
+        let _ = chrome_close(move c)
+        assert answered
+        assert path_read("$file.closed")? == "kept\n"
+        assert !(std.sys.Fs.exists(dir)?)
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: the folder goes when the program that drives ends without closing" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        // The end of the orders ends this one. Its reason then has nowhere to go.
+        let file = drive_planted(temp.path(), "cat <&3 >/dev/null; echo late >&2; exit 5")?
+        let Chrome { host, dir, .. } = chrome_start("chromium", file)?
+        let PictureHost { child, .. } = move host
+        match (move child).detach() {
+            .Ok(_) => {},
+            .Err(e) => { let std.sys.IoDetachError { child: kept, .. } = move e; kept.abort() },
+        }
+        let end = std.sys.Clock.now() + 5 * SERVE_SECOND
+        while (std.sys.Fs.exists(dir) ?? true) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
+        assert !(std.sys.Fs.exists(dir)?)
+    }
+}
+
+@timeout(ms: 10000)
+test "drive: a visit with WebKit notices a browser that cannot start" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-planted")?
+        defer { let _ = try (move temp).close() }
+        let file = drive_planted(temp.path(), "echo 'no usable display' >&2; exit 7")?
+        let window = visit_start("webkit", file, "about:blank")?
+        let dir = window.dir.clone()
+        let end = std.sys.Clock.now() + 5 * SERVE_SECOND
+        while !(std.sys.Fs.exists("$dir/over") ?? false) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
+        let over = std.sys.Fs.exists("$dir/over") ?? false
+        let log = path_read("$dir/log") ?? ""
+        visit_close(move window)
+        assert over && log.contains("no usable display")
+        assert !(std.sys.Fs.exists(dir)?)
+    }
+}
+
+@tag("browser") @timeout(ms: 60000)
+test "drive: both browsers are missed at once when they quit in the middle" {
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] {
+            let c = chrome_open(kind)?
+            let dir = c.dir.clone()
+            let opened = pond_said(try { let _ = c.open([320, 200])?; let _ = c.open([400, 300])? })
+            let _ = try c.order("", if c.kit { "Playwright.close" } else { "Browser.close" })
+            // While it quits it may still answer.
+            let why = ""
+            while !why.starts_with("The browser ended") {
+                if (try { c.order("", "Target.getTargets")? }) is .Err(Invalid { message }) { why = message.clone() }
+            }
+            let _ = chrome_close(move c)
+            assert "$kind $opened" == "$kind "
+            assert "$kind ${why[..std.num.min(why.len(), 39)]}" == "$kind The browser ended by itself with status"
+            assert !(std.sys.Fs.exists(dir)?)
+        }
+    }
+}
