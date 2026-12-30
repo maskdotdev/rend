@@ -90,7 +90,8 @@ priv fn wf_pair_table(g: [u8], pos: u64, ids: [u64], mut pairs: Vec<i64>, mut us
     }
 }
 
-priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64], units: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+// How much closer each pair of letters stands, in the units of the font.
+priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64]) -> Vec<i64> fails { Invalid } {
     let pairs = Vec.filled<i64>(ids.len()*ids.len(),0)
     if !g.is_empty() {
         let features = tt_u16(g,6)?
@@ -123,6 +124,11 @@ priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64], units: u64, mut out: 
         }
     }
     wf_ligatures(substitutions,ids,mut pairs)?
+    pairs
+}
+
+// The same in hundredths of an em, one byte for each pair.
+priv fn wf_steps(pairs: [i64], units: u64, mut out: std.bytes.Bytes) {
     for pair in pairs {
         let step = std.f64.floor(pair.to_f64()*100.0/units.to_f64()+0.5)
         out.push_byte(std.num.min(63.0f64,std.num.max(0.0f64,step+48.0)).to_u8())

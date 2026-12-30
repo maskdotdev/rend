@@ -68,10 +68,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     if args.len() != 4 { std.sys.Stdio.eprintln("Expected root, output folder, renderer and recipe name"); return 1 }
     try {
         let out = args[1].clone()
-        let atlas = build(args[0], args[3], args[2] == "quads", sources(args[0]))?
+        let absent: Vec<str> = []
+        let atlas = build(args[0], args[3], args[2] == "quads", sources(args[0], mut absent))?
         if !atlas.cast.is_empty() { std.sys.Fs.write("$out/cast.png", atlas.cast)? }
         std.sys.Fs.write("$out/riftfall.rpk", atlas.bank)?
-        std.sys.write_text("$out/inputs.json", std.json.encode(atlas.inputs))?
+        let files = std.json.encode(atlas.inputs)
+        let inputs = if absent.is_empty() { files } else { "{\"files\":$files,\"absent\":${std.json.encode(absent)}}" }
+        std.sys.write_text("$out/inputs.json", inputs)?
         0
     } catch {
         projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },

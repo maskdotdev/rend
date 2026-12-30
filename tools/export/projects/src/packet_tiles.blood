@@ -1,7 +1,7 @@
 namespace projects
 
-// Packs sprites with 4 bits per channel into the stream that engine/src/tiles.blood reads. This writes the same
-// bytes as packTiles in tools/lib/tiles.mjs and Writer in tools/lib/rans.mjs. Keep the constants and tables in step.
+// Packs sprites with 4 bits per channel into the stream that engine/src/tiles.blood reads. Keep the constants
+// and tables of both in step. tools/checks/artwork compares what one writes with what the other reads.
 // A pixel is straight 0x0a0b0g0r, where a transparent pixel is 0 as a whole.
 
 priv const PACKET_TILES_TABLES: u64 = 24
@@ -10,9 +10,9 @@ priv const PACKET_TILES_RED: u64 = 12
 priv const PACKET_TILES_BLUE: u64 = 18
 priv const PACKET_TILES_EDGE: u32 = 40 // activity where the left or upper pixel is transparent
 /// One sprite. Each channel is from 0 to 15.
-priv struct ArtTile { width: u64, height: u64, rgba: Vec<u8> }
+pub struct ArtTile { pub width: u64, pub height: u64, pub rgba: Vec<u8> }
 
-priv fn packet_tiles(tiles: [ArtTile]) -> Vec<u8> fails { Invalid } {
+pub fn packet_tiles(tiles: [ArtTile]) -> Vec<u8> fails { Invalid } {
     let w = art_writer(PACKET_TILES_TABLES)
     for tile in tiles { packet_tiles_one(mut w, tile)? }
     rans_finish(w)

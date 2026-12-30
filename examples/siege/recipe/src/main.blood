@@ -52,7 +52,7 @@ priv fn icon(tower: projects.Texture) -> Vec<u8> fails { projects.Invalid } {
         let image = brush.sheet(size, size)
         let building = sprite(tower, size)?
         brush.draw(mut image, building, ((size-building.width)/2).to_i64(), ((size-building.height)/2).to_i64())
-        icon_chunk(mut entries, kind, brush.png(image))
+        icon_chunk(mut entries, kind, projects.png_file(image)?)
     }
     let result = std.bytes.Bytes.new()
     icon_chunk(mut result, "icns", entries.view_of())

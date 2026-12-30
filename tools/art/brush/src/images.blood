@@ -17,27 +17,6 @@ pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { projects
     src
 }
 
-pub fn png(src: projects.Texture) -> Vec<u8> {
-    let data = std.bytes.Bytes.with_capacity(8+src.pixels.len()*4)
-    data.push_u32_le(src.width.to_u32())
-    data.push_u32_le(src.height.to_u32())
-    for p in src.pixels { data.push_u32_le(p) }
-    let rows = try { projects.png_rows(data.view_of())? } catch {
-        // The game reader bounds the dimensions of an input. A work
-        // surface can be larger, and PNG also accepts unfiltered rows.
-        projects.Invalid { .. } => {
-            let out = std.bytes.Bytes.new()
-            let stride = src.width*4
-            for y in 0..src.height {
-                out.push_byte(0)
-                out.push_bytes(data.view_of()[8+y*stride..8+(y+1)*stride])
-            }
-            std.bytes.Bytes.into_vec(move out)
-        }
-    }
-    projects.sheet_rows(src.width, src.height, rows, 4)
-}
-
 pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { projects.Invalid } {
     let left = src.width
     let top = src.height

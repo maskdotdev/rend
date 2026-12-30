@@ -1,0 +1,543 @@
+namespace projects
+
+// Packs small made-up games. The digests were taken once from Skia's canvas, which drew every recipe before
+// packet_recipe.blood did, and from the first encoder of the sounds. Nothing here needs either of them.
+// tools/checks/artwork opens finished blocks with the code that every game ships.
+
+priv const RECIPE_GAME: str = "/work/game"
+
+priv fn recipe_file(name: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/work/game/assets")?
+    std.sys.Fs.write("/work/game/assets/$name", bytes.to_vec())?
+}
+
+/// Replaces the recipe of the game.
+priv fn recipe_write(recipe: str) needs { std.sys.Fs } fails { std.sys.IoError } { recipe_file("pack.json", std.bytes.of_str(recipe))? }
+
+priv fn recipe_project(more: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse("{\"width\":320,\"height\":180$more}")?
+}
+
+priv fn recipe_audio(count: u64) -> str { ",\"audio\":{\"count\":$count,\"table\":24,\"rate\":11025}" }
+
+/// What packing answers, "packed" for a block.
+priv fn recipe_said(more: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let project = recipe_project(more)?
+    try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "packed" } catch { Invalid { message } => message }
+}
+
+/// The words of a finished block after its own checks.
+priv fn recipe_opened(block: [u8]) -> Vec<u32> needs { std.test.Asserts } fails { std.compress.deflate.Error } {
+    let raw = std.compress.deflate.inflate_zlib(block[36..], std.compress.deflate.Options { max_out: 6291456 })?
+    assert raw.len() == packet_u32(block, 32) && raw.len() % 4 == 0
+    let words = [packet_u32(raw, 4 * i).to_u32() for i in 0..raw.len() / 4]
+    assert words[0] == 0x31544652 && words[1].to_u64() == words.len() && words[2] == 6 && words[3] == 0
+    words
+}
+
+priv fn recipe_packed(more: str) -> Vec<u32> needs { std.sys.Fs, std.test.Asserts } fails { Invalid, std.json.Bad, std.compress.deflate.Error } {
+    recipe_opened(recipe_pack("/work", RECIPE_GAME, recipe_project(more)?, false)?)?
+}
+
+/// The size, the count of stored words and the channels of each trimmed picture and letter. A clear texel has no
+/// visible color, so its channels don't count.
+priv fn recipe_digest() -> str needs { std.sys.Fs } fails { Invalid, std.json.Bad } {
+    let cells = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
+    let at = 8u64
+    for _ in 0..packet_u32(cells, 0) {
+        let end = at + 16 + packet_u32(cells, at + 12)
+        at += 16
+        while at < end {
+            if cells[at+3] == 0 { for i in 0..3 { cells[at+i] = 0 } }
+            at += 4
+        }
+    }
+    std.text.to_hex(std.crypto.sha256(cells).to_vec())
+}
+
+/// A sheet of any size. `kind` chooses its pixels, which have red in the low byte.
+priv fn recipe_paint(kind: str, width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+    let picture = Texture { width, height, pixels: [] }
+    let state = 42u32
+    for y in 0..height {
+        for x in 0..width {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+            picture.pixels.push(match kind {
+                "boxes" => recipe_box(x, y),
+                "halves" => if x < 16 { 0xff3377ef } else { 0x80cc9933 },
+                "noise" => state,
+                "pairs" => (y << 24 | x * 0x10101).to_u32(),
+                "two" => if y > 0 && y < 7 && x > 0 && x < 15 { 0xff332211 } else { 0 },
+                _ => 0xffcc6633,
+            })
+        }
+    }
+    png_file(picture)?
+}
+
+/// Four 16 × 12 frames in two rows. The visible box grows with the number of the frame, and the last frame is blank.
+priv fn recipe_box(x: u64, y: u64) -> u32 {
+    for i in 0..3u64 {
+        let left = i % 2 * 16 + 4 - i
+        let top = i / 2 * 12 + 2
+        if x >= left && x < left + 8 + 2 * i && y >= top && y < top + 8 { return 0xff000000 | 255u32 << (8 * i.to_u32()) }
+    }
+    0
+}
+
+/// Sounds without a sine, which need not give the same bits everywhere: soft waves, and clicks at full volume.
+priv fn recipe_waves(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count {
+        let step = std.num.min(i % 56, 56 - i % 56)
+        let sample = (step * (56 - step) / 4 * 40 + i % 7).to_i64() - 4000
+        let bits = (sample + 65536) % 65536
+        out.push((bits % 256).to_u8())
+        out.push((bits / 256).to_u8())
+    }
+    out
+}
+
+priv fn recipe_clicks(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { for byte in if i % 100 == 99 { [255u8, 127] } else { [0u8, 0] } { out.push(byte) } }
+    out
+}
+
+priv fn recipe_wav(pcm: [u8], rate: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le((36 + pcm.len()).to_u32())
+    out.push_str("WAVEfmt ")
+    for value in [16u32, 65537, rate, 2 * rate, 1048578] { out.push_u32_le(value) }
+    out.push_str("data")
+    out.push_u32_le(pcm.len().to_u32())
+    out.push_bytes(pcm)
+    (move out).into_vec()
+}
+
+priv fn recipe_bytes(words: [u32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for word in words { out.push_u32_le(word) }
+    (move out).into_vec()
+}
+
+test "a game with only sounds keeps their order and leaves a sharp one as it was" {
+    provide { std.sys.MemFs } {
+        recipe_write(r#"{"sounds":["b.wav","a.wav"]}"#)?
+        recipe_file("a.wav", recipe_wav(recipe_clicks(400), 11025))?
+        recipe_file("b.wav", recipe_wav(recipe_waves(400), 11025))?
+        let words = recipe_packed(recipe_audio(2))?
+        assert words[16..19] == [64, 0, 0]
+        assert words[24..29] == [64, 400, 264, 400, 0]
+        assert words[48] == 5 && words[49] == 0
+        assert recipe_bytes(words[264..]) == recipe_clicks(400)
+    }
+}
+
+test "a game without packed assets still gets a valid block" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(RECIPE_GAME)?
+        assert recipe_packed("")?.len() == 64
+        recipe_write("{}")?
+        assert recipe_packed("")?.len() == 64
+        assert recipe_packed(recipe_audio(0))?.len() == 64
+    }
+}
+
+test "a mistake in a recipe is refused by its place" {
+    let path = "/work/game/assets/pack.json"
+    let plates = std.text.join([r#""p.mrl""# for _ in 0..7], ",")
+    let clips = std.text.join([r#""s.wav""# for _ in 0..13], ",")
+    let sheet = r#"{"file":"a.png","width":8,"height":8"#
+    provide { std.sys.MemFs } {
+        for name in ["a.png", "s.wav", "p.mrl"] { recipe_file(name, [])? }
+        for row in [
+            ("[]", "$path must be an object"),
+            (r#"{"sprite":[]}"#, "$path has an unknown field \"sprite\""),
+            (r#"{"sprites":{}}"#, "$path: sprites must be a list"),
+            (r#"{"sounds":null}"#, "$path: sounds must be a list"),
+            (r#"{"sounds":["s.wav",7]}"#, "$path: sounds[1] must be a file name"),
+            (r#"{"sounds":["s.mp3"]}"#, "$path: sounds[0] must be a .wav file: s.mp3"),
+            (r#"{"sprites":["a.png"]}"#, "$path: sprites[0] must be an object"),
+            (r#"{"sprites":[{"file":"a.png","width":8}]}"#, "$path: sprites[0] needs \"height\""),
+            ("{\"sprites\":[$sheet},$sheet,\"widht\":8}]}", "$path: sprites[1] has an unknown field \"widht\""),
+            (r#"{"sprites":[{"file":"a.png","width":8,"height":1.5}]}"#, "$path: sprites[0].height must be a whole number from 1 to 4096"),
+            (r#"{"sprites":[{"file":"a.png","width":0,"height":8}]}"#, "$path: sprites[0].width must be a whole number from 1 to 4096"),
+            ("{\"sprites\":[$sheet,\"count\":0}]}", "$path: sprites[0].count must be a whole number from 1 to 65535"),
+            ("{\"sprites\":[$sheet,\"scaled\":4}]}", "$path: sprites[0].scaled must be [width, height]"),
+            ("{\"sprites\":[$sheet,\"scaled\":[4]}]}", "$path: sprites[0].scaled must be [width, height]"),
+            ("{\"sprites\":[$sheet,\"scaled\":[4,\"4\"]}]}", "$path: sprites[0].scaled must be a whole number from 1 to 4096"),
+            ("{\"sprites\":[$sheet,\"smooth\":\"no\"}]}", "$path: sprites[0].smooth must be true or false"),
+            ("{\"sprites\":[$sheet,\"diamond\":{\"frame\":0}}]}", "$path: sprites[0].diamond needs \"radius\""),
+            (r#"{"sprites":[{"file":"s.wav","width":8,"height":8}]}"#, "$path: sprites[0].file must be a .webp or .png file: s.wav"),
+            (r#"{"sprites":[{"file":"none.png","width":8,"height":8}]}"#, "$path: sprites[0].file cannot be found: /work/game/assets/none.png"),
+            (r#"{"fonts":[{"family":"papyrus","size":12}]}"#, "$path: fonts[0].family is not a font in tools/art/package.json: papyrus"),
+            (r#"{"fonts":[{"family":"../cinzel","size":12}]}"#, "$path: fonts[0].family is not a font in tools/art/package.json: ../cinzel"),
+            (r#"{"fonts":[{"family":"cinzel","size":129}]}"#, "$path: fonts[0].size must be a whole number from 4 to 128"),
+            (r#"{"backdrops":["a.png"]}"#, "$path: backdrops[0] must be a .mrl file: a.png"),
+            ("{\"backdrops\":[$plates]}", "$path: backdrops has 7 entries. The limit is 6."),
+            ("{\"sounds\":[$clips]}", "$path: sounds has 13 entries. The limit is 12."),
+            (r#"{"sounds":["s.wav"]}"#, "$path: sounds has 1 entries but project.audio.count is 0"),
+        ] {
+            recipe_write(row.0)?
+            assert recipe_said("")? == row.1
+        }
+        recipe_write("{")?
+        assert recipe_said("")?.starts_with("$path is not valid JSON: ")
+        std.sys.Fs.remove(path)?
+        assert recipe_said("")? == "$path is missing. Use {} for a game without packed assets."
+    }
+}
+
+test "a project has to fit its recipe" {
+    provide { std.sys.MemFs } {
+        recipe_write(r#"{"sounds":["s.wav"]}"#)?
+        recipe_file("s.wav", recipe_wav(recipe_waves(4), 11025))?
+        for row in [
+            (recipe_audio(1), "packed"),
+            (recipe_audio(2), "/work/game/assets/pack.json: sounds has 1 entries but project.audio.count is 2"),
+            (r#","audio":{"count":1,"table":20,"rate":11025}"#, "project.audio.table must be 24 for version 6 art"),
+            (r#","audio":{"count":1,"table":24}"#, "project.audio.rate must be a whole number from 8000 to 48000"),
+        ] { assert recipe_said(row.0)? == row.1 }
+        for row in [("0", "180", "width"), ("320", "5000", "height")] {
+            let project = std.json.Value.parse("{\"width\":${row.0},\"height\":${row.1}}")?
+            let said = try { let _ = recipe_pack("/work", RECIPE_GAME, project, false)?; "" } catch { Invalid { message } => message }
+            assert said == "project.${row.2} must be a whole number from 1 to 4096"
+        }
+        let plain = recipe_project("")?
+        let nowhere = try { let _ = recipe_pack("/work", "/work/none", plain, false)?; "" } catch { Invalid { message } => message }
+        assert nowhere == "project.home cannot be found: /work/none"
+    }
+}
+
+test "assets come from the assets folder only" {
+    let clip = recipe_wav(recipe_waves(10), 11025)
+    provide { std.sys.MemFs } {
+        recipe_file("s.wav", clip)?
+        std.sys.Fs.make_dir_all("/work/outside")?
+        std.sys.Fs.write("/work/outside/s.wav", clip.clone())?
+        std.sys.Fs.symlink("/work/outside/s.wav", "/work/game/assets/link.wav")?
+        std.sys.Fs.symlink("/work/outside", "/work/game/assets/dir")?
+        std.sys.Fs.symlink("/work/game/assets/s.wav", "/work/game/assets/own.wav")?
+        let place = "/work/game/assets/pack.json: sounds[0]"
+        for name in ["../outside/s.wav", "sub/../../x.wav", "/work/outside/s.wav", "link.wav", "dir/s.wav"] {
+            recipe_write("{\"sounds\":[\"$name\"]}")?
+            assert recipe_said(recipe_audio(1))? == "$place must stay inside assets: $name"
+        }
+        recipe_write(r#"{"sounds":["..\\x.wav"]}"#)?
+        assert recipe_said(recipe_audio(1))? == "$place must stay inside assets: ..\\x.wav"
+        recipe_write(r#"{"sounds":[""]}"#)?
+        assert recipe_said(recipe_audio(1))? == "$place must be a file name"
+        recipe_write(r#"{"sounds":["own.wav"]}"#)?
+        assert recipe_said(recipe_audio(1))? == "packed"
+
+        std.sys.Fs.remove("/work/game/assets/pack.json")?
+        std.sys.Fs.write("/work/outside/pack.json", std.bytes.of_str("{}"))?
+        std.sys.Fs.symlink("/work/outside/pack.json", "/work/game/assets/pack.json")?
+        assert recipe_said("")? == "/work/game/assets/pack.json must stay inside assets: pack.json"
+    }
+}
+
+test "a damaged or oversized file is named" {
+    let path = "/work/game/assets/pack.json"
+    provide { std.sys.MemFs } {
+        recipe_write(r#"{"sounds":["s.wav"]}"#)?
+        recipe_file("s.wav", recipe_wav(recipe_waves(50), 22050))?
+        assert recipe_said(recipe_audio(1))? == "Cannot read s.wav: Expected a plain mono 16-bit PCM WAV at 11025 Hz of up to two seconds"
+        recipe_file("s.wav", recipe_wav(recipe_waves(5000), 11025))?
+        let small = std.json.Value.parse("{\"width\":16,\"height\":16${recipe_audio(1)}}")?
+        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { Invalid { message } => message }
+        assert long == "$path: s.wav is too long to unpack in the player's 16 × 16 scratch frame."
+        recipe_write(r#"{"backdrops":["p.mrl"]}"#)?
+        recipe_file("p.mrl", std.bytes.of_str("paint"))?
+        assert recipe_said("")? == "$path: Cannot read p.mrl: has invalid compressed data"
+        recipe_write(r#"{"sprites":[{"file":"a.png","width":8,"height":8}]}"#)?
+        recipe_file("a.png", std.bytes.of_str("not a picture"))?
+        assert recipe_said("")?.starts_with("Cannot read a.png: ")
+        recipe_write(r#"{"sprites":[{"file":"a.webp","width":8,"height":8}]}"#)?
+        recipe_file("a.webp", [0u8; 32])?
+        assert recipe_said("")?.contains("a.webp") && recipe_said("")?.contains("not a WebP")
+    }
+}
+
+test "sheets have to fit their grid and the player" {
+    let path = "/work/game/assets/pack.json: sprites"
+    provide { std.sys.MemFs } {
+        recipe_file("a.png", recipe_paint("boxes", 32, 24)?)?
+        for row in [
+            (r#""width":15,"height":12,"count":3"#, "$path[0] has 15 × 12 frames, which do not divide the 32 × 24 sheet a.png"),
+            (r#""width":16,"height":12,"count":5"#, "$path[0].count is 5 but the sheet has 4 frames"),
+            (r#""width":32,"height":24,"count":2"#, "$path[0].count is 2 but the sheet has 1 frames"),
+            (r#""width":16,"height":12"#, "$path[0] frame 3 is empty"),
+            (r#""width":16,"height":12,"count":3,"diamond":{"frame":3,"radius":5}"#, "$path[0].diamond.frame must be below 3"),
+            (r#""width":16,"height":12,"count":3,"scaled":[800,600]"#, "$path[0] frame 0 is too big. The limit is 256 × 256"),
+            (r#""width":16,"height":12,"count":3,"scaled":[640,480]"#, "$path[0] frame 0 is too big. The limit is 256 × 256"),
+        ] {
+            recipe_write("{\"sprites\":[{\"file\":\"a.png\",${row.0}}]}")?
+            assert recipe_said("")? == row.1
+        }
+        recipe_write(r#"{"sprites":[{"file":"a.png","width":16,"height":12,"count":3,"scaled":[160,120]}]}"#)?
+        let small = std.json.Value.parse(r#"{"width":32,"height":32}"#)?
+        let many = try { let _ = recipe_pack("/work", RECIPE_GAME, small, false)?; "" } catch { Invalid { message } => message }
+        assert many == "$path have 24000 texels. The player's 32 × 32 scratch frame holds 1024. Use fewer or smaller sprites."
+
+        // One more row would push the last one out of reach of its header.
+        let tall = std.json.Value.parse(r#"{"width":320,"height":256}"#)?
+        recipe_file("a.png", recipe_paint("plain", 256, 255)?)?
+        recipe_write(r#"{"sprites":[{"file":"a.png","width":256,"height":255}]}"#)?
+        assert recipe_opened(recipe_pack("/work", RECIPE_GAME, tall, false)?)?[18] == 65535
+        recipe_file("a.png", recipe_paint("plain", 255, 256)?)?
+        recipe_write(r#"{"sprites":[{"file":"a.png","width":255,"height":256}]}"#)?
+        let long = try { let _ = recipe_pack("/work", RECIPE_GAME, tall, false)?; "" } catch { Invalid { message } => message }
+        assert long == "$path[0] frame 0 needs 65536 words for its rows. The limit is 65535. Make it smaller with \"scaled\"."
+    }
+}
+
+test "one tiny sprite is enough, alone or before letters and sounds" {
+    let strikes = provide { std.sys.Host } { std.sys.Fs.read(std.sys.Fs.resolve("tools/art/strikes/fira-sans.rfs")?)? }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/tools/art/strikes")?
+        std.sys.Fs.write("/work/tools/art/strikes/fira-sans.rfs", strikes)?
+        recipe_file("s.wav", recipe_wav(recipe_waves(4), 11025))?
+        for side in [1u64, 8] {
+            recipe_file("a.png", recipe_paint("plain", side, side)?)?
+            recipe_write("{\"sprites\":[{\"file\":\"a.png\",\"width\":$side,\"height\":$side}]}")?
+            let words = recipe_packed("")?
+            // The tables of the codes take more room than the rows that they become.
+            assert words[16] == 68 && words[17].to_u64() == words.len() - 68 && words[18].to_u64() == side + side * side
+            assert words[17] > words[18]
+            assert words[64..68] == [68, side.to_u32(), side.to_u32(), 0]
+            // engine/src/atlas_tests.blood unpacks this texel.
+            if side == 1 { assert words[17] == 193 && words[68 + 192] == 0x000103e8 }
+        }
+        recipe_file("a.png", recipe_paint("plain", 1, 1)?)?
+        recipe_write(r#"{"sprites":[{"file":"a.png","width":1,"height":1}],"fonts":[{"family":"fira-sans","size":11}],"sounds":["s.wav"]}"#)?
+        let words = recipe_packed(recipe_audio(1))?
+        assert words[16..19] == [448, 193, 2] && words[64..68] == [448, 1, 1, 0] && words[448 + 192] == 0x000103e8
+        // The letters follow the stream without gaps, and the sound ends the block.
+        let at = 641u64
+        for i in 0..95 {
+            let letter = words[68 + 4 * i..72 + 4 * i]
+            assert letter[0].to_u64() == at && letter[1] == letter[3] + 4 && letter[2] == 16
+            at += (letter[1] * letter[2] + 7).to_u64() / 8
+        }
+        assert words[24..26] == [at.to_u32(), 4] && at + 2 == words.len()
+
+        recipe_write(r#"{"fonts":[{"family":"fira-sans","size":11}]}"#)?
+        let alone = recipe_packed("")?
+        assert alone[16..19] == [444, 0, 0] && alone[64] == 444
+    }
+}
+
+test "every way to cut, scale, smooth and trim a sheet gives what a canvas gave" {
+    let (icon, room, knight) = provide { std.sys.Host } {
+        (std.sys.Fs.read(std.sys.Fs.resolve("examples/sunskip/assets/favicon.png")?)?,
+            std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/chambers/1.webp")?)?,
+            std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/knight.webp")?)?)
+    }
+    provide { std.sys.MemFs } {
+        recipe_file("boxes.png", recipe_paint("boxes", 32, 24)?)?
+        recipe_file("halves.png", recipe_paint("halves", 32, 24)?)?
+        recipe_file("noise.png", recipe_paint("noise", 48, 36)?)?
+        recipe_file("pairs.png", recipe_paint("pairs", 256, 256)?)?
+        recipe_file("pairs.webp", recipe_pairs())?
+        recipe_file("icon.png", icon)?
+        recipe_file("room.webp", room)?
+        recipe_file("knight.webp", knight)?
+        // Every pair of a color and an alpha is in "pairs", and the ties of the filter are in "icon" at its own size.
+        for row in [
+            (r#""boxes.png","width":16,"height":12,"count":3"#, "04a267312317f180836194b09d9ebfe34326cad20efa55215e412a94d1ea7d5e"),
+            (r#""boxes.png","width":16,"height":12,"count":3,"smooth":true"#, "42f773596b2afd5e81173665120040fd850e279752f590365c58171c1cc72092"),
+            (r#""boxes.png","width":16,"height":12,"count":3,"scaled":[32,24]"#, "1a6a8534212cb93df7d381a8a913111e397af25ec93f099731d1af9b99ae6518"),
+            (r#""boxes.png","width":16,"height":12,"count":3,"scaled":[31,19],"smooth":true"#, "17f83430b753765ed72debdcfd8572fd4d2d7a998152b884de4ed0cfdfec51e4"),
+            (r#""boxes.png","width":16,"height":12,"count":3,"diamond":{"frame":1,"radius":5}"#, "079e780cfd42c19decbadcf2e86c36d74741db26bdcc7c6fc7ec003f5cc9d270"),
+            (r#""halves.png","width":16,"height":12,"count":3,"smooth":true"#, "d52944737c745eabd5fc80b6c48d95803e0dbe393c64097226096fdcb31c22df"),
+            (r#""halves.png","width":16,"height":12,"count":3,"scaled":[9,7],"smooth":true"#, "62248ed27b94875adc44cef3c7daed377c05404d8774e6530afc2d530472728e"),
+            (r#""noise.png","width":16,"height":12"#, "036c14ac7395d89a504ec952be9431294a430e93dfd2228cd718faa8e04eec97"),
+            (r#""noise.png","width":16,"height":12,"smooth":true"#, "eb82cb2b4b184f80baa864af85b686dc1f4c3739baa0a1ba181ae2cea3a4ecdc"),
+            (r#""noise.png","width":16,"height":12,"scaled":[11,17],"smooth":true"#, "73b19bca8825f5fe132f593fa41a9ca40a051692d2be04e341d25f590b398ecc"),
+            (r#""noise.png","width":16,"height":12,"scaled":[23,9]"#, "af9ae1822dd02d54a1c3d6a808bdeef1ae98f54215916d76407030eb597d0c8b"),
+            (r#""noise.png","width":16,"height":12,"scaled":[37,5],"smooth":true"#, "35eef75debf5e1a07825eece739618763af3f495783848e46fa4d1641d2fd13a"),
+            (r#""icon.png","width":128,"height":128,"scaled":[128,128],"smooth":true"#, "c1d98980667deaebe7f0e11e5cd54f342b25bda0ca5261c931686fbfe7da6fa4"),
+            (r#""icon.png","width":128,"height":128,"scaled":[63,60],"smooth":true"#, "ba1b448a3b5e22a928034c30764f1897bdaa08ddccf6aaa1f7abf43259a96d17"),
+            (r#""icon.png","width":128,"height":128,"scaled":[161,158],"smooth":true"#, "c1297833107f6dbb7a160669848508096e955f15a511131f580ce2a8e6f36867"),
+            (r#""icon.png","width":128,"height":128,"scaled":[59,61],"smooth":true"#, "af11c085644be93ed366f6cc43fd296d22ab4d391bb8c58e4c8da5870e18c016"),
+            (r#""pairs.png","width":256,"height":128"#, "a62537fb0016c194a26d5cb11304464f8326d5802112693d8903135d4d0b5b4f"),
+            (r#""pairs.png","width":256,"height":128,"smooth":true"#, "a62537fb0016c194a26d5cb11304464f8326d5802112693d8903135d4d0b5b4f"),
+            (r#""pairs.png","width":256,"height":128,"scaled":[91,65],"smooth":true"#, "0c8eba7a67d26a6e52e27b23b35bf2c9a881436880721823f6c58381f1e3ca23"),
+            (r#""pairs.png","width":256,"height":128,"scaled":[213,141],"smooth":true"#, "3306ca6307604abbbbffb3dfcadd6d4f4900857eb0424f0f24aeb3d96c268de3"),
+            (r#""pairs.png","width":256,"height":128,"scaled":[91,65]"#, "a601de71b419bd6efab1c33f9700fbc849ff4ece2f82fa476320b36be4638999"),
+            (r#""pairs.webp","width":256,"height":128"#, "eacd98b8d460c14ca8c0d0d5899af60ea09682042172c117d7514bddc401f581"),
+            (r#""pairs.webp","width":256,"height":128,"smooth":true"#, "eacd98b8d460c14ca8c0d0d5899af60ea09682042172c117d7514bddc401f581"),
+            (r#""pairs.webp","width":256,"height":128,"scaled":[91,65],"smooth":true"#, "f95ab204bd436cce106d3291654a1c0f4419fa97c22da54d4aed504733f2549c"),
+            (r#""pairs.webp","width":256,"height":128,"scaled":[213,141],"smooth":true"#, "b09bcb682c4b50f59b24ac31a1d801cc4f01f5a06293ed52224f9624d3ea76d9"),
+            (r#""pairs.webp","width":256,"height":128,"scaled":[91,65]"#, "ba8c043a20aae3987853580c29b41099067f9d39ec8ef9d7834c46d84248a125"),
+            (r#""room.webp","width":480,"height":270,"scaled":[120,68]"#, "72ab315cbd1000f3b5d5656b1416cc3d77feb7f0081d10cba00697f2ad8afd52"),
+            (r#""room.webp","width":480,"height":270,"scaled":[120,68],"smooth":true"#, "fad9cdd781c1d68644e2df81c3fb1ee7946011372b679ec52cec8ab4008688f8"),
+        ] {
+            recipe_write("{\"sprites\":[{\"file\":${row.0}}]}")?
+            let seen = recipe_digest()?
+            assert "${row.0} $seen" == "${row.0} ${row.1}"
+        }
+    }
+}
+
+/// The picture "pairs" as cwebp wrote it without losses.
+priv fn recipe_pairs() -> Vec<u8> {
+    let words: [u32; 16] = [0x46464952, 0x3a, 0x50424557, 0x4c385056, 0x2e, 0x3fc0ff2f, 0x2055cd10, 0x3201ffa2,
+        0xbfce9b69, 0x98899df8, 0x2fbcec80, 0x7fcff9ff, 0xff9ff3fe, 0xff3fe7fc, 0xfe7fcff9, 0xfcff9ff3]
+    let bytes = recipe_bytes(words)
+    bytes.push(0xd7)
+    bytes.push(0x30)
+    bytes
+}
+
+test "both families of letters are those that Skia drew, at every size" {
+    let (cinzel, fira) = provide { std.sys.Host } {
+        (std.sys.Fs.read(std.sys.Fs.resolve("tools/art/strikes/cinzel.rfs")?)?, std.sys.Fs.read(std.sys.Fs.resolve("tools/art/strikes/fira-sans.rfs")?)?)
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/tools/art/strikes")?
+        std.sys.Fs.write("/work/tools/art/strikes/cinzel.rfs", cinzel)?
+        std.sys.Fs.write("/work/tools/art/strikes/fira-sans.rfs", fira)?
+        for row in [("cinzel", "fd8055b4d1de552e52d791232521231b65be0ff233cd8643cf1fa731f6836faf"),
+            ("fira-sans", "589d76ed10b86606992cc11e4c72a377ca063d60948ab6ee994d8a8d00ab8cc0")] {
+            let all = recipe_bytes([0, 95 * 125])
+            for size in 4..129 {
+                recipe_write("{\"fonts\":[{\"family\":\"${row.0}\",\"size\":$size}]}")?
+                let cells = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
+                assert cells[0..8] == recipe_bytes([0, 95])
+                all.append_cloned(cells.slice(8, cells.len()))
+            }
+            assert std.text.to_hex(std.crypto.sha256(all).to_vec()) == row.1
+        }
+        let sizes = std.text.join(["{\"family\":\"fira-sans\",\"size\":$size}" for size in [128u64, 4, 11, 30, 11]], ",")
+        recipe_write("{\"fonts\":[$sizes]}")?
+        assert recipe_digest()? == "27ae0b338a7c96bb29163762270cbb6783e9c5d5884486bbf641545b595fccf2"
+    }
+}
+
+/// Two-byte words, with the high byte first.
+priv fn recipe_shorts(values: [i64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values {
+        let bits = (value + 65536) % 65536
+        out.push((bits / 256).to_u8())
+        out.push((bits % 256).to_u8())
+    }
+    out
+}
+
+/// An "M" shaped like an O without hinting, and an "N" made of it, one pixel to the right. All distances are design
+/// units, one per pixel at a size of 16. `round` leaves two corners off the curve.
+priv fn recipe_face(round: bool, component: i64) -> Vec<u8> {
+    let simple = recipe_shorts([2, 0, 0, 8, 8, 3, 7, 0])
+    for i in 0..8u64 { simple.push(if round && i < 2 { 0u8 } else { 1u8 }) }
+    simple.append_cloned(recipe_shorts([0, 8, 0, -8, 2, 0, 4, 0, 0, 0, 8, 0, -6, 4, 0, -4]))
+    let glyphs = simple.clone()
+    glyphs.append_cloned(recipe_shorts([-1, 1, 0, 9, 8, 3, component, 1, 0]))
+    let head = Vec.filled(54, 0u8)
+    head[19] = 16
+    let hhea = Vec.filled(36, 0u8)
+    hhea[35] = 1
+    let half = (simple.len() / 2).to_i64()
+    let tables: [(str, Vec<u8>); 7] = [("head", head), ("maxp", recipe_shorts([1, 0, 3])), ("hhea", hhea), ("hmtx", recipe_shorts([10, 0, 0, 1])),
+        ("cmap", recipe_shorts([0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 78, 65535, 0, 77, 65535, -76, 1, 0, 0])),
+        ("loca", recipe_shorts([0, 0, half, (glyphs.len() / 2).to_i64()])), ("glyf", glyphs)]
+    let file = recipe_shorts([1, 0, 7, 0, 0, 0])
+    let at = 12 + 16 * tables.len()
+    for table in tables {
+        file.append_cloned(std.bytes.of_str(table.0))
+        for value in [0u64, at, table.1.len()] { file.append_cloned(recipe_shorts([(value / 65536).to_i64(), (value % 65536).to_i64()])) }
+        at += table.1.len()
+    }
+    for table in tables { file.append_cloned(table.1) }
+    file
+}
+
+test "a game's own outlines keep their holes, sizes and moved parts" {
+    provide { std.sys.MemFs } {
+        recipe_write(r#"{"fonts":[{"file":"face.ttf","size":16}]}"#)?
+        let face = recipe_face(false, 1)
+        recipe_file("face.ttf", face)?
+        let cells = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
+        assert packet_u32(cells, 4) == 95
+        let at = 8u64
+        for code in 32..127u64 {
+            let width = packet_u32(cells, at)
+            let height = packet_u32(cells, at + 4)
+            if code == 77 || code == 78 {
+                assert width == 14 && height == 24 && packet_u32(cells, at + 8) == 10
+                for i in 0..width * height {
+                    let x = i % width + 6 - (code - 77)
+                    let y = i / width
+                    let ink = x >= 8 && x < 16 && y >= 8 && y < 16 && (x < 10 || x >= 14 || y < 10 || y >= 14)
+                    assert cells[at + 16 + i / 2] >> (i % 2 * 4).to_u8() & 15 == if ink { 15u8 } else { 0u8 }
+                }
+            }
+            at += 16 + packet_u32(cells, at + 12)
+        }
+        assert at == cells.len()
+        for end in [0u64, 12, face.len() - 1] {
+            recipe_file("face.ttf", face[0..end])?
+            assert recipe_said("")?.contains("TrueType")
+        }
+
+        // A curve covers some of its texels in part.
+        recipe_file("face.ttf", recipe_face(true, 1))?
+        let round = recipe_pack("/work", RECIPE_GAME, recipe_project("")?, true)?
+        let start = 8u64
+        for _ in 0..77 - 32 { start += 16 + packet_u32(round, start + 12) }
+        let faint = 0u64
+        for byte in round[start + 16..start + 16 + packet_u32(round, start + 12)] { if byte & 15 > 0 && byte & 15 < 15 { faint += 1 } }
+        assert faint > 0
+
+        // A letter that is made of itself has no outline.
+        recipe_file("face.ttf", recipe_face(true, 2))?
+        assert recipe_said("")?.contains("TrueType")
+    }
+}
+
+test "a sound gets the narrowest code that stays close to it, or none" {
+    let own: Vec<Vec<u8>> = [Vec.filled(2, 0u8), Vec.filled(4, 0u8), Vec.filled(400, 0u8), recipe_waves(400), recipe_waves(401)]
+    provide { std.sys.Host } {
+        for name in ["fallen", "room-door", "sword-swing-a", "hit-a", "ui-deny"] {
+            let wav = std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/audio/$name.wav")?)?
+            own.push(wav.slice(44, wav.len()))
+        }
+    }
+    let expected = [
+        (0u32, 2u64, "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"),
+        (0, 4, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"),
+        (5, 129, "806cb0f79d98e72d00cf2251d3c8c8c4e62e27392cdcfd6dca355631c140aa11"),
+        (5, 254, "23622fef274a52c9db470797ab8b72fb3cefebc25f6ccad1744cc9764b75d711"),
+        (5, 254, "3a604eda6bec675b80de865fc3fb26219a5db70edfa2365cd4071e3341d964a7"),
+        (5, 15990, "8b189da7b795cefd82260a05f7f518f2242c23b5b00389039afccdac2893d224"),
+        (6, 4469, "6854e20d420e0fc292d46b900618775f13bf221337c7fce505ce6ad28bb4ccda"),
+        (0, 7056, "531e9e0141eb4323dcb5b6cbc1e7cd0bc0c3c906756f79a4c87d72e6e7291c58"),
+        (6, 2485, "7e673bb43441fbbc974d065e34ed588a7cf4c60608ea1f0ec8f85964de809cd1"),
+        (0, 11228, "fca670201c9bf30ed7abece79333aa517b7771bd11faa48c106016623d7b9711"),
+    ]
+    let given = recipe_bytes([960, 540, 0, 0, 0, own.len().to_u32()])
+    for pcm in own {
+        given.append_cloned(recipe_bytes([pcm.len().to_u32()]))
+        given.append_cloned(pcm)
+    }
+    let words = recipe_opened(cell_pack(mut CellInput { data: std.bytes.Bytes.from_vec(given.clone()) })?)?
+    let raw = recipe_bytes(words)
+    for i in 0..own.len() {
+        let (bits, size, digest) = expected[i]
+        let at = 4 * words[24 + 2 * i].to_u64()
+        assert (i, words[48 + i], words[25 + 2 * i].to_u64()) == (i, bits, own[i].len() / 2)
+        assert std.text.to_hex(std.crypto.sha256(raw[at..at + size]).to_vec()) == digest
+        // Every sound keeps the room that its samples need once it is unpacked.
+        for byte in raw[at + size..at + own[i].len()] { assert byte == 0 }
+    }
+    let long = given.clone()
+    long.append_cloned(recipe_bytes([0]))
+    for row in [(given.slice(0, given.len() - 1), "Incomplete art data"), (long, "Unexpected data after the artwork")] {
+        let said = try { let _ = cell_pack(mut CellInput { data: std.bytes.Bytes.from_vec(row.0.clone()) })?; "" } catch { Invalid { message } => message }
+        assert said == row.1
+    }
+}

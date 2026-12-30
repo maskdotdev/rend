@@ -210,19 +210,6 @@ priv fn sheet_png(width: u64, height: u64, data: [u8], channels: u64) -> Vec<u8>
     sheet_rows(width, height, rows, channels)
 }
 
-/// The same from rows that begin with the number of their filter, as `png_rows` makes them.
-pub fn sheet_rows(width: u64, height: u64, rows: [u8], channels: u64) -> Vec<u8> {
-    let head = std.bytes.Bytes.new()
-    head.push_u32_be(width.to_u32())
-    head.push_u32_be(height.to_u32())
-    head.push_bytes([8, if channels == 4 { 6 } else { 2 }, 0, 0, 0]) // 8 bits, no interlace
-    let out = std.bytes.Bytes.new()
-    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    packet_chunk("IHDR", head.view_of(), mut out)
-    packet_chunk("IDAT", html_deflate(rows), mut out)
-    packet_chunk("IEND", [], mut out)
-    std.bytes.Bytes.into_vec(move out)
-}
 
 // ---- Words ----
 

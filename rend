@@ -7,6 +7,7 @@
 #   ./rend games           list projects and their recording formats
 #   ./rend render GAME     render packet frames on stdin to RGBA on stdout
 #   ./rend pack GAME       pack a file-based presentation and print its path
+#   ./rend plate PAINTING OUT.mrl   make a full-screen backdrop from a painting
 #   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend studio          edit, play and export a scene in the native Blood app
 #   ./rend dev             preview Wispwake with hot reload
@@ -192,7 +193,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/art|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/plate|help/art|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 case ${1:-}/${2:-} in
     studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
@@ -505,7 +506,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|playtest|export|proof|projects-path)
+    new|games|pack|plate|playtest|export|proof|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood

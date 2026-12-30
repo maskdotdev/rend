@@ -55,7 +55,7 @@ priv fn pack(root: str, dir: str, update: bool) needs { std.sys.Fs, std.sys.Env 
     try { std.sys.Fs.create_dir_mode(dir, 0x1c0)? } catch {
         std.sys.IoError { kind, .. } => { if kind != .Exists { fail projects.Invalid { message: "Cannot create $dir. ${kind.message()}" } } }
     }
-    std.sys.Fs.write_atomic("$dir/atlas.png", brush.png(atlas))?
+    std.sys.Fs.write_atomic("$dir/atlas.png", projects.png_file(atlas)?)?
     std.sys.Fs.write_atomic("$dir/lake.png", lake)?
     inputs.sort()
     std.sys.Fs.write_atomic("$dir/inputs.json", std.json.encode<Vec<str>>(inputs))?

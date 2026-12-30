@@ -65,6 +65,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "test" { return test_workspace(root, cwd, args[3..])? }
     if op == "art" { return art_command(root, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
+    if op == "plate" { return plate_command(cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build both native CLIs from source with no JavaScript files, runtime or cached CLI.
 set -eu
-CDPATH='' cd -- "$(dirname -- "$0")/.."
+CDPATH='' cd -P -- "$(dirname -- "$0")/.."
 
 BLOOD=$(./rend blood-path --prepare)
 compiler=$(./rend tools native)

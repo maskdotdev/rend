@@ -67,7 +67,11 @@ test "art: a missing or edited recipe input invalidates its build" {
         assert art_found("/art")? == first
         build_write("/first", "changed")?
         assert art_found("/art")? != first
-        for broken in ["[]", "{}", "[1]", r#"["relative"]"#] {
+        build_write("/art/inputs.json", r#"{"files":["/first","/second"],"absent":["/optional/atlas"]}"#)?
+        assert art_found("/art")?.is_some()
+        build_make("/optional/atlas")?
+        assert art_found("/art")?.is_none()
+        for broken in ["[]", "{}", "[1]", r#"["relative"]"#, r#"{"files":["/first"],"absent":["relative"]}"#] {
             build_write("/art/inputs.json", broken)?
             assert (art_inputs("/art/inputs.json") ?? []).is_empty()
         }

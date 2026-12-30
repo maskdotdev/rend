@@ -1,0 +1,58 @@
+namespace projects
+
+// The digests are of the plain pixels that the first quantizer kept, so they don't depend on the compressor. The three
+// pictures have clear colors, exact ties and more than 256 colors.
+test "a picture with a fitted palette keeps every pixel it had" {
+    let digests = [
+        "5c157fb7d492c6a027b8c08338a61358a9d0fd7b15564ae4765edb98e75a5f27",
+        "79ff5bd4af021ad30e023d108ddc878041dafb8367b75da3c7aed53cb32fef19",
+        "fe9a9564ce4c0205314941554a0069a0e8c477bb29f4c831fa04de46dcfa78f6",
+    ]
+    for n in 0..3 {
+        let src = std.bytes.Bytes.new()
+        src.push_u32_le(73)
+        src.push_u32_le(43)
+        for i in 0..73 * 43u64 {
+            let pixel = if n == 0 { [i, 2, 3, i % 4] } else if n == 1 { [i % 4 * 80, 42, 6, 255] }
+                else { [i * 23, i * i, i % 91 * 7, i >> 4] }
+            for v in pixel { src.push_byte((v % 256).to_u8()) }
+        }
+        let file = palette_png(src.view_of())?
+        assert file[25] == 3
+        assert palette_png(src.view_of())? == file
+        let shown = std.bytes.Bytes.new()
+        for pixel in texture_png(file, "a.png")?.pixels { shown.push_u32_le(pixel) }
+        assert std.text.to_hex(std.crypto.sha256(shown.view_of()).to_vec()) == digests[n]
+    }
+    let refused = try { let _ = palette_png([1u8, 0, 0, 0, 1, 0, 0, 0, 1, 2, 3])?; "" } catch { Invalid { message } => message }
+    assert refused == "Invalid palette image dimensions"
+}
+
+test "a written PNG gives back its pixels, whatever filter each row got" {
+    let used = [0u64; 5]
+    for width in [1u64, 2, 17, 101] {
+        let picture = Texture { width, height: 23, pixels: [] }
+        for i in 0..width * 23 {
+            let x = i % width
+            let y = i / width
+            // Noise, slopes in both directions and flat parts each favor another filter.
+            let v = match y / 5 { 0u64 => std.rand.splitmix_word(9, i), 1u64 => x * 0x03050201, 2u64 => y * 0x0b070d05 + x % 3,
+                3u64 => (x + y) * 0x01020304, _ => 0x804020ffu64 }
+            picture.pixels.push((v & 0xffffffff).to_u32())
+        }
+        let file = png_file(picture)?
+        let shown = texture_png(file, "a.png")?
+        assert shown.width == width && shown.height == 23 && shown.pixels == picture.pixels
+        let src = std.bytes.Bytes.new()
+        src.push_u32_le(width.to_u32())
+        src.push_u32_le(23)
+        for pixel in picture.pixels { src.push_u32_le(pixel) }
+        let rows = png_rows(src.view_of())?
+        for y in 0..23u64 { used[rows[y * (4 * width + 1)].to_u64()] += 1 }
+    }
+    for count in used { assert count > 0 }
+    let short = try { let _ = png_file(Texture { width: 2, height: 2, pixels: [0u32; 3].to_vec() })?; "" } catch { Invalid { message } => message }
+    assert short == "Expected a complete RGBA image"
+    let wide = Texture { width: 4097, height: 1, pixels: Vec.filled<u32>(4097, 0xff017fe0) }
+    assert painting_png(png_file(wide)?, "wide.png")?.pixels == wide.pixels
+}

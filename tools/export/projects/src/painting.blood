@@ -1,0 +1,158 @@
+namespace projects
+
+// Reads a painting for ./rend plate. The artwork of a game keeps to the profile of texture.blood, while a painting
+// may have 16 bits a channel, come in seven passes or be much larger than any page of a game.
+
+priv const PAINTING_SIDE: u64 = 16384
+priv const PAINTING_PIXELS: u64 = 100000000
+
+/// Where a pass begins and how far apart its pixels are: left, top, across and down.
+priv const PAINTING_WHOLE: [[u64; 4]; 1] = [[0, 0, 1, 1]]
+priv const PAINTING_PASSES: [[u64; 4]; 7] = [
+    [0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]
+]
+
+/// Keep straight colors until the shared filter applies the format's alpha rounding.
+/// `name` starts the message of a refusal. Color profiles are ignored, as in the players.
+priv fn painting_open(bytes: [u8], name: str) -> (Texture, bool) fails { Invalid } {
+    if bytes.len() >= 4 && packet_has(bytes, 0, "RIFF") { return (recipe_webp(name, bytes)?, true) }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        fail texture_invalid(name, "is a JPEG. Save the painting as a PNG or WebP")
+    }
+    if bytes.len() < 8 || std.bytes.load_u64_be(bytes, 0) != 0x89504e470d0a1a0a {
+        fail texture_invalid(name, "must be a PNG or WebP")
+    }
+    (painting_png(bytes, name)?, false)
+}
+
+/// Decodes every kind of PNG into straight RGBA. Of 16 bits it keeps the upper 8, like a browser.
+priv fn painting_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
+    let parts = texture_parts(bytes, name)?
+    let header = bytes[parts.head.0..parts.head.1]
+    let width = std.bytes.load_u32_be(header, 0).to_u64()
+    let height = std.bytes.load_u32_be(header, 4).to_u64()
+    let depth = header[8].to_u64()
+    let kind = header[9]
+    let channels = match kind { 0u8 | 3u8 => 1u64, 2u8 => 3u64, 4u8 => 2u64, 6u8 => 4u64, _ => 0u64 }
+    let known = depth == 8 || depth == 16 && kind != 3 || (depth == 1 || depth == 2 || depth == 4) && channels == 1
+    if channels == 0 || !known || header[10] != 0 || header[11] != 0 || header[12] > 1 {
+        fail texture_invalid(name, "is damaged")
+    }
+    if width == 0 || height == 0 || width > PAINTING_SIDE || height > PAINTING_SIDE || width * height > PAINTING_PIXELS {
+        fail texture_invalid(name, "must have from 1 to $PAINTING_SIDE pixels on each side and at most 100 million")
+    }
+    let passes: [[u64; 4]] = if header[12] == 1 { PAINTING_PASSES } else { PAINTING_WHOLE }
+    let bits = channels * depth
+    let size = 0u64
+    for pass in passes { size += painting_rows(width, height, bits, pass).2 }
+    let raw = texture_unpacked(bytes, parts, size, name)?
+
+    let table = Vec.filled<u32>(256, 0u32)
+    let colors = if kind == 3 { texture_palette(mut table, texture_part(bytes, parts.palette), texture_part(bytes, parts.clear)) }
+        else { 0 }
+    // The one color that a file without alpha can make transparent, as the file stores it.
+    let key: Vec<u64> = []
+    if kind == 0 || kind == 2 {
+        if texture_part(bytes, parts.clear) is .Some(clear) {
+            if clear.len() < 2 * channels { fail texture_invalid(name, "is damaged") }
+            for c in 0..channels { key.push(std.bytes.load_u16_be(clear, 2 * c).to_u64()) }
+        }
+    }
+    let image = Texture { width, height, pixels: Vec.filled<u32>(width * height, 0u32) }
+    let at = 0u64
+    for pass in passes {
+        let (across, down, room) = painting_rows(width, height, bits, pass)
+        if room == 0 { continue }
+        let pitch = room / down
+        for y in 0..down { if raw[at + y * pitch] > 4 { fail texture_invalid(name, "is damaged") } }
+        texture_bytes(mut raw[at..at + room], pitch, down, std.num.max(1, bits / 8))
+        for y in 0..down {
+            let row: [u8] = raw[at + y * pitch + 1..at + (y + 1) * pitch]
+            let to = (pass[1] + y * pass[3]) * width + pass[0]
+            for x in 0..across {
+                let found = [0u64; 4]
+                for c in 0..channels { found[c] = painting_sample(row, x * channels + c, depth) }
+                if kind == 3 {
+                    if found[0] >= colors { fail texture_invalid(name, "uses a color outside its palette") }
+                    image.pixels[to + x * pass[2]] = table[found[0]]
+                    continue
+                }
+                let shown = !key.is_empty()
+                for c in 0..key.len() { if found[c] != key[c] { shown = false } }
+                for c in 0..channels { found[c] = if depth == 16 { found[c] >> 8 } else { found[c] * 255 / ((1u64 << depth.to_u32()) - 1) } }
+                let rgba = if channels < 3 { [found[0], found[0], found[0], found[1]] } else { found }
+                let alpha = if shown { 0u64 } else if channels % 2 == 1 { 255 } else { rgba[3] }
+                image.pixels[to + x * pass[2]] = (rgba[0] | rgba[1] << 8 | rgba[2] << 16 | alpha << 24).to_u32()
+            }
+        }
+        at += room
+    }
+    image
+}
+
+/// How many pixels a pass has across and down, and its size with a filter in front of each row.
+priv fn painting_rows(width: u64, height: u64, bits: u64, pass: [u64; 4]) -> (u64, u64, u64) {
+    let across = (width + pass[2] - 1 - pass[0]) / pass[2]
+    let down = (height + pass[3] - 1 - pass[1]) / pass[3]
+    if across == 0 || down == 0 { return (0, 0, 0) }
+    (across, down, ((across * bits + 7) / 8 + 1) * down)
+}
+
+/// Number `index` of a row. Of several in one byte, the first has the highest bits.
+priv fn painting_sample(row: [u8], index: u64, depth: u64) -> u64 {
+    if depth == 8 { return row[index].to_u64() }
+    if depth == 16 { return std.bytes.load_u16_be(row, 2 * index).to_u64() }
+    let bit = index * depth
+    row[bit / 8].to_u64() >> (8 - depth - bit % 8).to_u32() & (1u64 << depth.to_u32()) - 1
+}
+
+/// Draws an opened painting at the size of a plate and returns its unpacked words.
+pub fn painting_words(painting: (Texture, bool), w: u64, h: u64, quality: f64) -> Vec<u8> fails { Invalid } {
+    let (image, webp) = painting
+    let xs = [filter_tap(0, image.width, w, image.width, x) for x in 0..w]
+    let src = std.bytes.Bytes.with_capacity(40 + 4 * w * h)
+    src.push_u32_le(w.to_u32())
+    src.push_u32_le(h.to_u32())
+    for setting in [quality, quality - 6.0, 0.16, 0.23] { src.push_u64_le(setting.to_bits()) }
+    for y in 0..h {
+        let tap = filter_tap(0, image.height, h, image.height, y)
+        for x in 0..w {
+            let p = filter_pixel(image, xs[x], tap, webp)
+            let alpha = p >> 24
+            if alpha == 0 { src.push_u32_le(0); continue }
+            if alpha == 255 { src.push_u32_le(p); continue }
+            // Plain colors with the same intermediate rounding as a canvas.
+            let scale = 1.0f32 / 255.0
+            let inverse = 1.0f32 / (alpha.to_f32() * scale)
+            for shift in [0u32, 8, 16] {
+                src.push_byte((((p >> shift) & 255).to_f32() * scale * inverse * 255.0).round_ties_even().to_u8())
+            }
+            src.push_byte(0)
+        }
+    }
+    mural_encode(src.view_of())?
+}
+
+priv const PLATE_USAGE: str = "Usage: ./rend plate PAINTING OUTPUT.mrl [--size 960x540] [--quality 76]\n\nMakes a full-screen backdrop for assets/pack.json from a PNG or WebP painting of any size. Keep the painting outside\nof the game folder. Builds read only the finished plate.\n\n  --size WxH     size of the plate, up to 4096x4096\n  --quality N    from 7 to 100. More looks better and takes more room"
+
+priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails { Invalid } {
+    let given = dev_given("plate", args, ["--size", "--quality"], [])?
+    if given.values.contains("--help") { return PLATE_USAGE }
+    if given.words.len() != 2 { fail Invalid { message: "Name a painting and its plate. See ./rend plate --help" } }
+    let output = path_resolve(cwd, given.words[1])
+    if !output.ends_with(".mrl") { fail Invalid { message: "The name of a plate ends in .mrl" } }
+    let size = given.values.lookup("--size") ?? "960x540"
+    let parts = size.split("x")
+    let sides = [if part.len() < 5 { dev_whole(part) ?? 0 } else { 0u64 } for part in parts]
+    if sides.len() != 2 || sides[0] == 0 || sides[1] == 0 || sides[0] > 4096 || sides[1] > 4096 {
+        fail Invalid { message: "--size needs WIDTHxHEIGHT, up to 4096x4096" }
+    }
+    let quality = dev_whole(given.values.lookup("--quality") ?? "76") ?? 0
+    if quality < 7 || quality > 100 { fail Invalid { message: "--quality needs a whole number from 7 to 100" } }
+    let image = painting_open(player_bytes(path_resolve(cwd, given.words[0]))?, given.words[0])?
+    let words = painting_words(image, sides[0], sides[1], quality.to_f64())?
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(words, 9, mut packed)
+    packet_publish(output, packed)?
+    output
+}

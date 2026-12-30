@@ -74,6 +74,13 @@ check_phase 'Commands: devices, inspection, shared runs, a bad connection and tu
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
 ./tools/checks/run tune-refusals
 check_phase 'Art and codecs'
+./rend blood test tools/export/projects/src/recipe_tests.blood tools/export/projects/src/webp_tests.blood \
+    tools/export/projects/src/pages_tests.blood tools/export/projects/src/painting_tests.blood \
+    tools/export/projects/src/palette_tests.blood tools/export/projects/src/distance_tests.blood tools/checks/artwork --format=compact
+absent=none
+if [ ! -d tools/art/node_modules/@fontsource ]; then absent=$absent,fontsource; fi
+if [ ! -d tools/art/noto/node_modules ]; then absent=$absent,noto; fi
+./rend blood test tools/art/fonts --skip-tag "$absent" --format=compact
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
 ./tools/checks/run prepared

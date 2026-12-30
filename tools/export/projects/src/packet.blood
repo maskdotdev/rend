@@ -90,13 +90,6 @@ priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: 
     packet_compress(packet_block(root, project, prefix, prepared)?)
 }
 
-pub fn packet_compress(raw: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for shift in [0u64, 8, 16, 24] { out.push(((raw.len() >> shift) & 255).to_u8()) }
-    let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)
-    out
-}
-
 /// The project for a host that shows what a compiler said. Its package numbers the game's own shaders, and draw_named
 /// gives them their names back. The package of a finished game stays as it is.
 priv fn packet_numbered(project: std.json.Value) -> std.json.Value {
