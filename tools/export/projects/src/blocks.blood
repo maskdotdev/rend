@@ -310,6 +310,13 @@ priv fn off_best(m: [simd<i32,4>;10]) -> simd<f32,4> {
     std.simd.f32x4.select(long > none,off,none)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn sum_of(rows: [[[i32;12];16];4], way: u32, n: u64) -> i32 {
+    let on = way.to_u64()
+    rows[0][on&15][n]+rows[1][on>>4&15][n]+rows[2][on>>8&15][n]+rows[3][on>>12&15][n]
+}
+
 // Less than three of 255 for each channel, which nobody sees.
 priv const UNSEEN: i32 = 384
 
@@ -344,20 +351,19 @@ priv fn halves(p: [u32;16], c: Channels, missed: i32, ways: [u32;32], steps: i32
     let way = 0u64
     let least = 1.0e30f32
     for four in 0..8u64 {
-        let sums: [[i32;12];4] = [[0;12];4]
-        for lane in 0..4u64 {
-            let on = ways[four*4+lane].to_u64()
-            for n in 0..12 { sums[lane][n] = rows[0][on&15][n]+rows[1][on>>4&15][n]+rows[2][on>>8&15][n]+rows[3][on>>12&15][n] }
-        }
         let second = whole
         let first = whole
         for n in 0..10 {
-            second[n] = std.simd.i32x4.from_array([sums[0][n],sums[1][n],sums[2][n],sums[3][n]])
+            second[n] = std.simd.i32x4.from_array([sum_of(rows,ways[four*4],n),sum_of(rows,ways[four*4+1],n),
+                sum_of(rows,ways[four*4+2],n),sum_of(rows,ways[four*4+3],n)])
             first[n] = whole[n]-second[n]
         }
-        let off = std.simd.f32x4.to_array(off_best(second)+off_best(first))
+        let part = off_best(second)
+        let off = std.simd.f32x4.to_array(part+off_best(first))
+        let half = std.simd.f32x4.to_array(part)
         for lane in 0..4u64 {
-            if off[lane] < least { least = off[lane]; way = four*4+lane }
+            // Rounding can leave a half with less than nothing, which should not decide between two equal ways.
+            if half[lane] < least && off[lane] < least { least = off[lane]; way = four*4+lane }
             if least <= 32.0 { break }
         }
         if least <= 32.0 { break }
