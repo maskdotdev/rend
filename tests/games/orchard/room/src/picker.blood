@@ -1,0 +1,65 @@
+namespace orchard
+
+/// Somebody who picks apples, carries them home, throws a few and buys hats. Their hand on the stick is never quite still.
+pub struct Picker { rng: std.rand.Rng, goal: Spot = Spot {}, tree: Option<u32> = .None, looks: u32 = 0, x: i32 = 0, y: i32 = 0, crouches: bool = false }
+
+impl rooms.Bot for Picker {
+    fn sit(seed: u64) -> Self { Picker { rng: std.rand.seeded(seed) } }
+
+    fn play(mut b: Self, seen: rooms.Seen, mut asks: rooms.Asks) -> rooms.Hold {
+        let (x, y) = Picker.stand(seen) ?? return rooms.Hold {}
+        let purse = seen.one<Purse>() ?? return rooms.Hold {}
+        if b.looks == 0 { b.decides(seen, x, y, purse); b.looks = 20 + b.rng.below(20).to_u32() }
+        b.looks -= 1
+        let far = apart(x, y, b.goal.x, b.goal.y)
+        if far < REACH && b.looks % 15 == 0 {
+            if b.tree is .Some(tree) { if purse.apples < 5 { asks.ask(Pick { tree }) } }
+            else if purse.apples > 0 && purse.busy == 0 { asks.ask(Drop { basket: seen.seat.to_u32() }) }
+        }
+        if purse.apples > 0 && b.rng.below(90) == 0 {
+            for w in seen.all<Walker>() {
+                let (dx, dy) = (w.x.to_i32() - x, w.y.to_i32() - y)
+                let long = apart(0, 0, dx, dy)
+                if w.seat.to_u64() == seen.seat || long > FLIGHT || long < 127 { continue }
+                asks.ask(Throw { x: (dx.to_i64() * 127 / long).to_i32(), y: (dy.to_i64() * 127 / long).to_i32() })
+                break
+            }
+        }
+        if purse.busy == 0 && purse.hat < 9 && purse.coins >= price(purse.hat + 1) && b.rng.below(120) == 0 { asks.ask(Want { hat: purse.hat + 1 }) }
+        if b.rng.below(1800) == 0 { asks.write("The best ones are in tree ${b.rng.below(24)}.") }
+        let (wx, wy) = if far < REACH / 2 { (0i32, 0i32) } else { (((b.goal.x - x).to_i64() * 127 / far).to_i32(), ((b.goal.y - y).to_i64() * 127 / far).to_i32()) }
+        b.x = b.hand(b.x, wx)
+        b.y = b.hand(b.y, wy)
+        rooms.Hold { keys: if b.crouches { CROUCH } else { 0 }, x: b.x.to_i8(), y: b.y.to_i8() }
+    }
+
+    fn stand(seen: rooms.Seen) -> Option<(i32, i32)> {
+        for w in seen.all<Walker>() {
+            if w.seat.to_u64() != seen.seat { continue }
+            let at = Spot { x: w.x.to_i32(), y: w.y.to_i32() }
+            for hold in seen.ahead { at = walk(at, hold) }
+            return .Some((at.x, at.y))
+        }
+        .None
+    }
+}
+
+/// A thumb takes a moment to turn, and trembles.
+fn Picker.hand(mut b: Picker, at: i32, wants: i32) -> i32 {
+    let next = at + (wants - at) / 4 + if b.rng.below(3) == 0 { b.rng.below(7).to_i32() - 3 } else { 0 }
+    if (wants - at).abs() < 4 && b.rng.below(3) != 0 { next = at }
+    std.num.clamp(next, -127, 127)
+}
+
+fn Picker.decides(mut b: Picker, seen: rooms.Seen, x: i32, y: i32, purse: Purse) {
+    b.crouches = b.rng.below(4) == 0
+    b.tree = .None
+    if purse.apples >= 3 || (purse.apples > 0 && b.rng.below(8) == 0) { b.goal = home(seen.seat); return }
+    let best = std.i64.MAX
+    for t in seen.all<Tree>() {
+        // Everybody has a taste of their own, or all of them would stand at one tree.
+        let far = apart(x, y, t.x.to_i32(), t.y.to_i32()) + ((t.number.to_u64() * 7 + seen.seat * 5) % 11).to_i64() * 300
+        if t.apples > 0 && far < best { best = far; b.tree = .Some(t.number); b.goal = Spot { x: t.x.to_i32(), y: t.y.to_i32() } }
+    }
+    if b.tree is .None { b.goal = Spot { x: b.rng.below(32000).to_i32(), y: b.rng.below(19200).to_i32() } }
+}

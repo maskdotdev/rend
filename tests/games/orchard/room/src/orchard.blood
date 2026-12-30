@@ -1,0 +1,181 @@
+namespace orchard
+
+// A test game for up to 16. Everybody picks apples and carries them to a basket of their own, which earns coins. An apple
+// can also be thrown at somebody. Whoever crouches in the high grass is seen only from close by. The coins and the hats
+// they buy belong to a player and outlast the match, so they are in the store.
+//
+// A place is counted in sixteenths of a step, so that a player can work out their own next one to the last bit.
+
+pub const WIDTH: i32 = 32000
+pub const HEIGHT: i32 = 19200
+const PACE: i32 = 48 // in one tick. Crouching it is half of that
+const REACH: i64 = 800 // of an arm
+const FLIGHT: i64 = 4800 // how far an apple flies
+const BODY: i64 = 320
+const NEAR: i64 = 6400
+const SIGHT: i64 = 11200 // nobody sees farther
+const HIDES: i64 = 960
+const PAST: u64 = 16 // ticks that the room remembers, more than anybody may look back
+const COOL: u32 = 30
+const GROWS: u32 = 600
+const LONG: u32 = 108000 // half an hour
+
+@derive(Copy) @repr(C)
+pub struct Person {
+    pub there: u32 = 0, pub life: u32 = 0, pub who: u32 = 0, pub since: u32 = 0,
+    pub x: i32 = 0, pub y: i32 = 0, pub crouches: u32 = 0,
+    pub apples: u32 = 0, // in their hands
+    pub ready: u32 = 0, // the tick from which they can throw again
+    pub basket: u32 = 0, pub coins: u32 = 0, pub hat: u32 = 0,
+    pub order: u32 = 0, // what the store has not answered yet
+    pub hit: u32 = 0, pub by: u32 = 0, // when an apple hit them last, and whose it was
+    pub hits: u32 = 0
+}
+
+@derive(Copy) @repr(C)
+pub struct Trunk { pub x: i32 = 0, pub y: i32 = 0, pub apples: u32 = 0, pub grows: u32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct Spot { pub x: i32 = 0, pub y: i32 = 0 }
+
+@derive(Copy) @repr(C)
+pub struct Orchard {
+    pub seed: u64 = 0, pub tick: u32 = 0,
+    pub refused: u32 = 0, // wishes that the rules did not allow
+    pub people: [Person; 16] = [Person {}; 16],
+    pub trunks: [Trunk; 24] = [Trunk {}; 24],
+    pub past: [Spot; 256] = [Spot {}; 256] // where everybody was, tick by tick
+}
+
+impl rooms.Room for Orchard {
+    fn open(seed: u64) -> Self {
+        let z = Orchard { seed }
+        let rng = std.rand.seeded(seed)
+        // One in each square of six by four, so that no part of the orchard is empty.
+        for i in 0..24u64 {
+            let x = (i % 6).to_i32() * 5300 + 400 + rng.below(4500).to_i32()
+            let y = (i / 6).to_i32() * 4800 + 400 + rng.below(4000).to_i32()
+            z.trunks[i] = Trunk { x, y, apples: 3 }
+        }
+        z
+    }
+
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        z.tick += 1
+        for i in 0..16u64 {
+            let s = seats[i]
+            if s.taken && s.life != z.people[i].life {
+                let at = home(i)
+                z.people[i] = Person { there: 1, x: at.x, y: at.y + 900, who: s.who, life: s.life, since: z.tick }
+                z.people[i].order = store.ask(Fetch { who: s.who })
+            }
+            if !s.taken { z.people[i] = Person { life: z.people[i].life }; continue }
+            let at = walk(Spot { x: z.people[i].x, y: z.people[i].y }, s.hold)
+            z.people[i].x = at.x
+            z.people[i].y = at.y
+            z.people[i].crouches = if s.hold.keys & CROUCH != 0 { 1 } else { 0 }
+        }
+        for i in 0..16u64 { z.past[(z.tick.to_u64() % PAST) * 16 + i] = Spot { x: z.people[i].x, y: z.people[i].y } }
+        for l in mail { z.reads(l, mut store) }
+        for i in 0..24u64 { if z.trunks[i].apples < 3 && z.tick >= z.trunks[i].grows { z.trunks[i].apples += 1; z.trunks[i].grows = z.tick + GROWS } }
+    }
+
+    fn view(z: Self, seat: u64, mut out: rooms.View) {
+        let me = z.people[seat]
+        for i in 0..16u64 {
+            let w = z.people[i]
+            if w.there == 0 { continue }
+            let far = apart(me.x, me.y, w.x, w.y)
+            if far > SIGHT || (i != seat && w.crouches != 0 && grass(w.x, w.y) && far > HIDES) { continue }
+            let row = Walker { seat: i.to_u32(), x: w.x.to_u32(), y: w.y.to_u32(), crouches: w.crouches }
+            if far > NEAR { out.far(row) } else { out.show(row) }
+            if w.hat > 0 { out.show(Hat { seat: i.to_u32(), hat: w.hat }) }
+            if w.hit == z.tick { out.show(Splash { seat: i.to_u32(), by: w.by }) }
+        }
+        for i in 0..24u64 { let t = z.trunks[i]; if apart(me.x, me.y, t.x, t.y) <= SIGHT { out.show(Tree { number: i.to_u32(), x: t.x.to_u32(), y: t.y.to_u32(), apples: t.apples }) } }
+        for i in 0..16u64 {
+            let at = home(i)
+            if z.people[i].there != 0 && apart(me.x, me.y, at.x, at.y) <= SIGHT { out.show(Basket { seat: i.to_u32(), x: at.x.to_u32(), y: at.y.to_u32(), apples: z.people[i].basket }) }
+        }
+        out.show(Purse { apples: me.apples, coins: me.coins, hat: me.hat, busy: if me.order == 0 { 0 } else { 1 } })
+        // Nobody misses these when the room is busy.
+        for i in 0..6u32 { out.show(Leaf { number: i, x: (z.tick * (7 + i) + i * 5000) % 32000, y: (z.tick * 11 + i * 3100) % 19200 }) }
+    }
+
+    fn hears(z: Self, from: u64, to: u64) -> bool { apart(z.people[from].x, z.people[from].y, z.people[to].x, z.people[to].y) <= 8000 }
+
+    fn over(z: Self) -> bool { z.tick >= LONG }
+}
+
+/// One wish or one answer. A player may ask for anything at any time, so everything is checked here again.
+fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
+    if l.from == rooms.STORE {
+        let owns = l.read<Owns>() ?? return
+        for i in 0..16u64 { if z.people[i].order == l.number { z.people[i].coins = owns.coins; z.people[i].hat = owns.hat; z.people[i].order = 0 } }
+        return
+    }
+    let i = l.from
+    let me = z.people[i]
+    if l.read<Pick>() is .Some(p) {
+        let t = z.trunks[p.tree.to_u64()]
+        if t.apples == 0 || me.apples >= 5 || apart(me.x, me.y, t.x, t.y) > REACH { z.refused += 1; return }
+        if t.apples == 3 { z.trunks[p.tree.to_u64()].grows = z.tick + GROWS }
+        z.trunks[p.tree.to_u64()].apples -= 1
+        z.people[i].apples += 1
+    }
+    if l.read<Drop>() is .Some(d) {
+        let at = home(i)
+        if d.basket.to_u64() != i || me.apples == 0 || me.order != 0 || apart(me.x, me.y, at.x, at.y) > REACH { z.refused += 1; return }
+        z.people[i].basket = std.num.min(me.basket + me.apples, 9999)
+        z.people[i].apples = 0
+        z.people[i].order = store.ask(Earn { who: me.who, coins: me.apples })
+    }
+    if l.read<Want>() is .Some(w) {
+        if me.order != 0 { z.refused += 1; return }
+        z.people[i].order = store.ask(Buy { who: me.who, hat: w.hat })
+    }
+    if l.read<Throw>() is .Some(t) {
+        if me.apples == 0 || z.tick < me.ready || (t.x == 0 && t.y == 0) { z.refused += 1; return }
+        z.people[i].apples -= 1
+        z.people[i].ready = z.tick + COOL
+        // It hits whoever was there in the picture that the player threw at.
+        let then = z.tick.saturating_sub(l.back)
+        let best = FLIGHT + 1
+        let whom: Option<u64> = .None
+        for k in 0..16u64 {
+            if k == i || z.people[k].there == 0 || z.people[k].since > then { continue }
+            let at = z.past[(then.to_u64() % PAST) * 16 + k]
+            let (x, y) = ((at.x - me.x).to_i64(), (at.y - me.y).to_i64())
+            let (tx, ty) = (t.x.to_i64(), t.y.to_i64())
+            let far = apart(me.x, me.y, at.x, at.y)
+            let beside = (x * ty - y * tx).abs() / std.num.max((tx * tx + ty * ty).to_u64().isqrt().to_i64(), 1)
+            if x * tx + y * ty > 0 && beside <= BODY && far < best { best = far; whom = .Some(k) }
+        }
+        if whom is .Some(k) {
+            z.people[k].hits += 1
+            z.people[k].hit = z.tick
+            z.people[k].by = i.to_u32()
+            if z.people[k].apples > 0 { z.people[k].apples -= 1 }
+        }
+    }
+}
+
+/// One tick on foot. The room and the player's own picture use the same lines, so they agree.
+pub fn walk(at: Spot, hold: rooms.Hold) -> Spot {
+    let (x, y) = (hold.x.to_i32(), hold.y.to_i32())
+    // Nobody is faster on the diagonal, not even by a rounded root.
+    let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)
+    let pace = if hold.keys & CROUCH != 0 { PACE / 2 } else { PACE }
+    Spot { x: std.num.clamp(at.x + x * pace / long, 0, WIDTH), y: std.num.clamp(at.y + y * pace / long, 0, HEIGHT) }
+}
+
+/// Where the basket of a seat stands.
+pub fn home(seat: u64) -> Spot { Spot { x: (seat % 8).to_i32() * 4000 + 2000, y: if seat < 8 { 6200 } else { 13000 } } }
+
+/// The high grass, in three broad strips.
+pub fn grass(x: i32, y: i32) -> bool { x % 11000 > 7600 && y > 2000 && y < 17000 }
+
+pub fn apart(ax: i32, ay: i32, bx: i32, by: i32) -> i64 {
+    let (x, y) = ((ax - bx).to_i64(), (ay - by).to_i64())
+    (x * x + y * y).to_u64().isqrt().to_i64()
+}

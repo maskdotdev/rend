@@ -1,0 +1,29 @@
+namespace orchard
+
+/// What every player owns, whatever match they are in. The first game with a real store asks a database instead.
+pub struct Till { pub purses: Map<u32, Owns> = Map.new<u32, Owns>() }
+
+impl rooms.Shop for Till {
+    fn open() -> Self { Till {} }
+
+    fn serve(mut s: Self, order: rooms.Order) -> Option<rooms.Order> {
+        if order.read<Fetch>() is .Some(f) { return .Some(order.answer(s.of(f.who))) }
+        if order.read<Earn>() is .Some(e) {
+            let p = s.of(e.who)
+            p.coins = std.num.min(p.coins + e.coins, 1_000_000)
+            s.purses.insert(e.who, p)
+            return .Some(order.answer(p))
+        }
+        if order.read<Buy>() is .Some(b) {
+            let p = s.of(b.who)
+            // Whoever cannot pay, or has it on, keeps what they have.
+            if p.coins >= price(b.hat) && p.hat != b.hat { p.coins -= price(b.hat); p.hat = b.hat; s.purses.insert(b.who, p) }
+            return .Some(order.answer(p))
+        }
+        .None
+    }
+}
+
+pub fn Till.of(s: Till, who: u32) -> Owns { s.purses.lookup(who) ?? Owns {} }
+
+pub fn price(hat: u32) -> u32 { hat * 4 }

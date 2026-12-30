@@ -1,0 +1,113 @@
+namespace orchard
+
+// What the rules make of somebody who cheats. A player may send anything at all, so a wish is only ever a wish.
+
+/// Sixteen who stand in front of their baskets and own nothing, with nothing left to ask of the store.
+priv fn planted() -> (Orchard, Vec<rooms.Seat>, rooms.Store) {
+    let z = rooms.Room.open<Orchard>(5)
+    let seats = [rooms.sits(1000 + i) for i in 0..16u32]
+    let store = rooms.Store.new()
+    Orchard.step(mut z, seats, [], mut store)
+    let answers = [rooms.answered(z.people[i].order, Owns {}) for i in 0..16u64]
+    Orchard.step(mut z, seats, answers, mut store)
+    (z, seats, store)
+}
+
+test "nobody walks faster than the rules allow, whatever their stick says" {
+    let (z, seats, store) = planted()
+    for (x, y, keys) in [(127i32, 127i32, 0u16), (-128, -128, 0), (127, 0, 0), (-128, 127, CROUCH), (0, -128, 65535)] {
+        seats[3].hold = rooms.Hold { keys, x: x.to_i8(), y: y.to_i8() }
+        let before = z.people[3]
+        for _ in 0..60 { Orchard.step(mut z, seats, [], mut store) }
+        let far = apart(before.x, before.y, z.people[3].x, z.people[3].y)
+        assert far <= 60 * 48 && (keys & CROUCH == 0 || far <= 60 * 24)
+        assert z.people[3].x >= 0 && z.people[3].x <= WIDTH && z.people[3].y >= 0 && z.people[3].y <= HEIGHT
+    }
+}
+
+test "an apple is picked only within reach, and only so many" {
+    let (z, seats, store) = planted()
+    z.people[0].x = z.trunks[0].x + 700
+    z.people[0].y = z.trunks[0].y
+    Orchard.step(mut z, seats, [rooms.letter(0, Pick { tree: 0 }), rooms.letter(0, Pick { tree: 23 })], mut store)
+    assert z.people[0].apples == 1 && z.trunks[0].apples == 2 && z.trunks[23].apples == 3 && z.refused == 1
+    for _ in 0..9 { Orchard.step(mut z, seats, [rooms.letter(0, Pick { tree: 0 })], mut store) }
+    assert z.people[0].apples == 3 && z.trunks[0].apples == 0
+    z.trunks[0].apples = 3
+    z.people[0].apples = 5
+    Orchard.step(mut z, seats, [rooms.letter(0, Pick { tree: 0 })], mut store)
+    assert z.people[0].apples == 5
+}
+
+test "nobody throws twice at once, or without an apple" {
+    let (z, seats, store) = planted()
+    z.people[0].apples = 5
+    let throw = rooms.letter(0, Throw { x: 127, y: 0 })
+    Orchard.step(mut z, seats, [throw.clone(), throw.clone(), throw.clone()], mut store)
+    assert z.people[0].apples == 4
+    for _ in 0..COOL - 1 { Orchard.step(mut z, seats, [throw.clone()], mut store) }
+    assert z.people[0].apples == 4
+    Orchard.step(mut z, seats, [throw.clone()], mut store)
+    assert z.people[0].apples == 3
+    z.people[0].apples = 0
+    for _ in 0..40 { Orchard.step(mut z, seats, [throw.clone()], mut store) }
+    assert z.people[0].apples == 0 && z.people[0].ready <= z.tick
+}
+
+test "a throw meets whoever was there in the picture, and nobody behind the thrower" {
+    let (z, seats, store) = planted()
+    // Seat 1 runs. Ten ticks ago it stood straight to the right of seat 0.
+    z.people[0].x = 10000; z.people[0].y = 9000; z.people[0].apples = 5
+    z.people[1].x = 12000; z.people[1].y = 9000
+    z.people[2].x = 9000; z.people[2].y = 9000
+    Orchard.step(mut z, seats, [], mut store)
+    seats[1].hold = rooms.Hold { y: 127 }
+    for _ in 0..10 { Orchard.step(mut z, seats, [], mut store) }
+    let late = z
+    Orchard.step(mut late, seats, [rooms.letter(0, Throw { x: 127, y: 0 })], mut store)
+    assert late.people[1].hits == 0 && late.people[2].hits == 0
+    Orchard.step(mut z, seats, [rooms.letter(0, Throw { x: 127, y: 0 }, 11)], mut store)
+    assert z.people[1].hits == 1 && z.people[2].hits == 0
+}
+
+test "apples count only in the thrower's own basket, and coins go to nobody else" {
+    let (z, seats, store) = planted()
+    z.people[0].apples = 3
+    z.people[0].x = home(1).x; z.people[0].y = home(1).y
+    Orchard.step(mut z, seats, [rooms.letter(0, Drop { basket: 1 }), rooms.letter(0, Drop { basket: 0 })], mut store)
+    assert z.people[0].apples == 3 && z.people[1].basket == 0 && store.all<Earn>().is_empty()
+    z.people[0].x = home(0).x; z.people[0].y = home(0).y
+    Orchard.step(mut z, seats, [rooms.letter(0, Drop { basket: 0 }), rooms.letter(0, Drop { basket: 0 }), rooms.letter(0, Want { hat: 1 })], mut store)
+    // Whoever waits for the store cannot ask it for more, so nothing is earned or bought twice.
+    assert store.all<Earn>() == [Earn { who: 1000, coins: 3 }] && store.all<Buy>().is_empty()
+}
+
+test "a hat is paid for or not bought, also with coins that somebody only claims to have" {
+    let till = Till {}
+    let store = rooms.Store.new()
+    let _ = store.ask(Buy { who: 7, hat: 2 })
+    let _ = store.ask(Earn { who: 7, coins: 5 })
+    let _ = store.ask(Earn { who: 7, coins: 5 })
+    let _ = store.ask(Buy { who: 7, hat: 2 })
+    let _ = store.ask(Buy { who: 7, hat: 2 })
+    let _ = store.ask(Buy { who: 8, hat: 1 })
+    for o in rooms.Store.waiting(store) { let _ = rooms.Shop.serve<Till>(mut till, o) }
+    assert till.of(7) == Owns { coins: 2, hat: 2 } && till.of(8) == Owns {}
+}
+
+test "whoever crouches in the high grass is seen only from close by, and a purse only by its owner" {
+    let (z, seats, store) = planted()
+    z.people[0].x = 6000; z.people[0].y = 9000
+    z.people[1].x = 9000; z.people[1].y = 9000
+    z.people[1].coins = 41
+    let seen = rooms.look(z, 0)
+    assert seen.all<Walker>().any({ w => w.seat == 1 })
+    seats[1].hold = rooms.Hold { keys: CROUCH }
+    Orchard.step(mut z, seats, [], mut store)
+    let hidden = rooms.look(z, 0)
+    assert !hidden.all<Walker>().any({ w => w.seat == 1 }) && !hidden.all<Purse>().any({ p => p.coins == 41 })
+    assert hidden.all<Purse>().len() == 1
+    z.people[0].x = 8500
+    let close = rooms.look(z, 0)
+    assert close.all<Walker>().any({ w => w.seat == 1 })
+}
