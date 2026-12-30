@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 103] = [
+priv const ROOM_GUARDS: [Guard; 106] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -129,6 +129,9 @@ priv const ROOM_GUARDS: [Guard; 103] = [
     Guard { name: "a frame has the mask of its side", file: "sockets/wire", from: " || frame.masked == w.client", to: "", finds: "whoever sends nonsense is cut off" },
     Guard { name: "a frame is binary", file: "sockets/wire", from: "frame.opcode != http.WS_OPCODE_BINARY || ", to: "", finds: "whoever sends nonsense is cut off" },
     Guard { name: "a message is only so long", file: "sockets/wire", from: "net.LONGEST + 1)", to: "10_000_000)", finds: "whoever sends nonsense is cut off" },
+    Guard { name: "a goodbye gets an answer", file: "sockets/wire", from: "{ w.part(frame.payload.view_of()); break }", to: "{ w.dead = true; break }", finds: "a goodbye is answered" },
+    Guard { name: "half a connection waits for the answer", file: "sockets/wire", from: "w.dead = w.dead || over && !w.leaving", to: "w.dead = w.dead || over", finds: "a goodbye is answered" },
+    Guard { name: "nothing follows a goodbye", file: "sockets/wire", from: "    if w.leaving { return true }\n", to: "", finds: "a goodbye is answered" },
 ]
 
 /// What the packages below `http` may do.

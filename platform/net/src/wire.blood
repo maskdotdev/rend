@@ -17,6 +17,7 @@ linear struct Wire {
     client: bool,
     opened: bool = false, // the WebSocket is there
     dead: bool = false,
+    leaving: bool = false, // the other end has said goodbye, and the answer is on its way
     rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     tx: std.bytes.Bytes = std.bytes.Bytes.new(),
     sent: u64 = 0,
@@ -93,32 +94,45 @@ fn Wire.close(move w: Wire) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-/// Reads what has come. Once the WebSocket is there, `opened` is true.
+/// Reads what has come. Once the WebSocket is there, `opened` is true. A browser says goodbye with a frame and wants to
+/// hear the same, or its page is told that the line broke. WebKit closes its half of the connection right behind that
+/// frame and still waits for the answer.
 fn Wire.hear(mut w: Wire, mut all: Vec<Message>) needs { std.sys.Net } {
+    if w.leaving { return }
     let before = w.rx.len()
+    let over = false
     while !w.dead {
         let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(w.fd, mut w.rx, 65536)?) } catch {
             std.sys.IoError { kind, path } => { w.dead = !waits(std.sys.IoError { kind, path }); .None }
         }
         let .Some(n) = got else { break }
-        if n == 0 { w.dead = true }
+        if n == 0 { over = true; break }
         // Nobody sends this much in one go who means well. The rest is read next time.
         if w.rx.len() > 262_144 { break }
     }
     w.heard_bytes += w.rx.len() - before
-    if !w.opened && !w.upgrade() { return }
+    if !w.opened && !w.upgrade() { w.dead = w.dead || over; return }
     let at = 0u64
     while true {
         let decoded = http.ws_decode_frame(w.rx.view_of()[at..], net.LONGEST + 1)
         if decoded is .Incomplete { break }
         let .Frame { frame, consumed } = decoded else { w.dead = true; break }
         at += consumed
+        if frame.opcode == http.WS_OPCODE_CLOSE && frame.masked != w.client { w.part(frame.payload.view_of()); break }
         if frame.opcode != http.WS_OPCODE_BINARY || frame.payload.len() == 0 || frame.masked == w.client { w.dead = true; break }
         let bytes = std.bytes.Bytes.new()
         bytes.push_bytes(frame.payload.view_of()[1..])
         all.push(Message { id: w.id, channel: frame.payload[0], bytes })
     }
     w.rx.consume(at)
+    w.dead = w.dead || over && !w.leaving
+}
+
+/// Answers a goodbye with the number that it came with. Nothing may follow it, or Chromium calls the whole line broken.
+fn Wire.part(mut w: Wire, said: [u8]) {
+    w.leaving = true
+    w.loose = .None
+    w.frame_of(http.WS_OPCODE_CLOSE, if said.len >= 2 { said[..2] } else { said[..0] })
 }
 
 /// Reads the HTTP part at the beginning. Returns whether the WebSocket is there.
@@ -143,9 +157,13 @@ fn Wire.frame(mut w: Wire, channel: u8, bytes: [u8]) {
     let whole = std.bytes.Bytes.new()
     whole.push_byte(channel)
     whole.push_bytes(bytes)
+    w.frame_of(http.WS_OPCODE_BINARY, whole.view_of())
+}
+
+fn Wire.frame_of(mut w: Wire, opcode: u8, whole: [u8]) {
     let n = w.masks.next()
     let mask: Option<[u8; 4]> = if w.client { .Some([(n & 255).to_u8(), ((n >> 8) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 24) & 255).to_u8()]) } else { .None }
-    http.ws_encode_frame_into(mut w.tx, true, http.WS_OPCODE_BINARY, whole.view_of(), mask)
+    http.ws_encode_frame_into(mut w.tx, true, opcode, whole, mask)
 }
 
 /// Whether everything has left this computer at least once.
@@ -167,6 +185,7 @@ fn Wire.begin(mut w: Wire) needs { std.os.Libc } { w.clear = w.is_clear() }
 
 /// False if an older movement had not even left when this one came.
 fn Wire.say(mut w: Wire, channel: u8, move bytes: std.bytes.Bytes) -> bool {
+    if w.leaving { return true }
     if channel != net.LOOSE || w.clear { w.frame(channel, bytes.view_of()); return true }
     let late = w.loose is .Some(_)
     w.loose = .Some(move bytes)
@@ -184,10 +203,13 @@ fn Wire.flush(mut w: Wire) needs { std.sys.Net, std.os.Libc } {
             // A call that has not got through yet takes nothing either.
             std.sys.IoError { kind, path } => { w.dead = !waits(std.sys.IoError { kind, path }) && (w.opened || !w.client); .None }
         }
-        let .Some(n) = took else { return }
+        let .Some(n) = took else { break }
         w.sent += n
         w.sent_bytes += n
     }
+    // An answer that does not fit into a full line is not worth waiting for. Whoever said goodbye has gone.
+    if w.leaving { w.dead = true }
+    if w.sent < w.tx.len() { return }
     w.tx.clear()
     w.sent = 0
 }

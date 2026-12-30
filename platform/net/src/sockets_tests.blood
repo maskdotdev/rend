@@ -123,6 +123,48 @@ test "whoever sends nonsense is cut off and nobody else notices" (seed: u64) {
     provide { quic.Native, std.sys.Host, std.os.Libc } { for first in cases { assert (try { stranger(first)? } catch { Trouble { why } => why }) == "" } }
 }
 
+/// A browser says goodbye with a frame, and WebKit closes its half of the connection right behind it. Both want an answer.
+fn goodbye(half: bool, said: [u8], answer: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    let fd = std.sys.Net.connect(home(l.port()), .None) catch { e => fail Trouble { why: "${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    let first = bytes_of("GET /play HTTP/1.1\r\nSec-WebSocket-Key: ${KEY}\r\n\r\n")
+    // One message, the goodbye, and a second message that must not count any more.
+    first.push_bytes([0x82, 0x82, 0, 0, 0, 0, 1, 65])
+    first.push_bytes([0x88, 0x80 + said.len.to_u8(), 0, 0, 0, 0])
+    first.push_bytes(said)
+    first.push_bytes([0x82, 0x82, 0, 0, 0, 0, 1, 66])
+    std.sys.Net.send(fd, first.view_of()) catch { e => fail Trouble { why: "${e}" } }
+    if half { std.sys.Net.shutdown_write(fd) catch { e => fail Trouble { why: "${e}" } } }
+    // The server goes on talking until it has read the goodbye.
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if news.heard.len() != 1 || news.heard[0].bytes.view_of()[0] != 65 { return "${news.heard.len()} messages counted" }
+    if news.over.len() != 1 { return "the line ended ${news.over.len()} times" }
+    let got = std.bytes.Bytes.new()
+    while true { if (std.sys.Net.recv_upto(fd, mut got, 4096) catch { _ => 0 }) == 0 { break } }
+    let heard = got.view_of()
+    let tail = std.bytes.Bytes.new()
+    tail.push_byte(0x88)
+    tail.push_byte(answer.len.to_u8())
+    tail.push_bytes(answer)
+    if heard.len < tail.len() || heard[heard.len - tail.len()..].to_vec() != tail.view_of().to_vec() { return "there was no answer at the end of ${heard.len} bytes" }
+    ""
+}
+
+test "a goodbye is answered, also behind half a connection" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        for half in [false, true] {
+            assert (try { goodbye(half, [3, 232, 98, 121, 101], [3, 232])? } catch { Trouble { why } => why }) == ""
+            assert (try { goodbye(half, [], [])? } catch { Trouble { why } => why }) == ""
+        }
+    }
+}
+
 /// A player who takes nothing any more gets the newest movement and never a queue of old ones.
 fn slow() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
     let papers = trust()?
