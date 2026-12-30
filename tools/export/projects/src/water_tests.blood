@@ -158,7 +158,7 @@ priv fn pond_seen(data: [u8], w: u64, y: u64) -> Vec<i64> {
 priv fn pond_wrong(data: [u8], size: [u64]) -> str {
     let w = size[0]
     let h = size[1]
-    if data.len() != 4 * w * h { return "the picture has another size" }
+    if data.len() != 4 * w * h { return "the picture has ${data.len() / 4} pixels, expected $w x $h" }
     for i in 0..w * h { if data[4 * i + 3] != 255 { return "the picture has a hole" } }
     // Every post stands in the water once more, upside down, and fades with the depth.
     let shore = h / 2 - 20
@@ -230,6 +230,9 @@ priv fn Chrome.pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let tab = c.visit("file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
+    // Advancing the test clock does not deliver the browser's first ResizeObserver
+    // callback. Present its size without advancing the float or the water.
+    c.until(tab, "advance(1, 0); [game.width, game.height].join(' ')", "${size[0] * zoom} ${size[1] * zoom}")?
     tab
 }
 

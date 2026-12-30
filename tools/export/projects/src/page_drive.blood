@@ -9,8 +9,9 @@ priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/n
 /// WebKit confirms that it got an order for a page with a number of its own, this much above that of the order.
 priv const PAGE_CONFIRMS: u64 = 1_000_000_000
 
-/// A page of WebKit. `starts` runs in it before anything of its own.
-struct PageTab { proxy: str, target: str, starts: str }
+/// One browser context per page. WebKit gives the page successive targets and
+/// runs `starts` in each one before anything of its own.
+struct PageTab { proxy: str, target: str, starts: str, context: str = "" }
 
 /// `waits` holds answers that came while another one was needed, `fresh` targets of WebKit that wait for their script, and `saved`
 /// the files that pages have downloaded.
@@ -222,6 +223,7 @@ fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false
         let tab = explain_text(c.order("", "Playwright.createPage", "{\"browserContextId\":\"$person\"}")?, "pageProxyId")
         c.size(tab, size)?
         let _ = c.order(tab, "Emulation.setActiveAndFocused", "{\"active\":true}")?
+        for i in 0..c.tabs.len() { if c.tabs[i].proxy == tab { c.tabs[i].context = person.clone() } }
         return tab
     }
     let person = explain_text(c.order("", "Target.createBrowserContext")?, "browserContextId")
@@ -233,7 +235,21 @@ fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false
     c.size(tab, size)?
     let _ = c.order(tab, "Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"$motion\"}]}")?
     if starts != "" { let _ = c.order(tab, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${page_quoted(starts)}}")? }
+    c.tabs.push(PageTab { proxy: tab.clone(), target, starts: "", context: person })
     tab
+}
+
+/// Each page has its own browser context. Closing only the page keeps a network process
+/// alive in WebKit for every measurement until the browser itself closes.
+fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { Invalid } {
+    for i in 0..c.tabs.len() {
+        if c.tabs[i].proxy != tab { continue }
+        let page = c.tabs.remove(i) ?? break
+        let method = if c.kit { "Playwright.deleteContext" } else { "Target.disposeBrowserContext" }
+        let _ = c.order("", method, "{\"browserContextId\":\"${page.context}\"}")?
+        return
+    }
+    fail Invalid { message: "The browser has no page $tab to close" }
 }
 
 /// Goes to an address, or loads the page again without one. The new page is there afterwards and may still be loading.

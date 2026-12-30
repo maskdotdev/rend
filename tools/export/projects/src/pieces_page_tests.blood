@@ -42,16 +42,20 @@ priv fn pieces_world(mut c: Chrome, tab: str) -> u32 needs { std.sys.Process } f
     module_fold_words(2166136261, words, 0, words.len() / 4)
 }
 
-/// Lets time pass for the painters but none for the game, until every piece in view and those that show soon are finished.
-priv fn pieces_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+/// Let the painters work without moving the game. An idle desk can start the next
+/// batch on the very next frame. Include the two frames that present the result.
+priv fn pieces_rest(mut c: Chrome, tab: str, what: str, places: u64 = 10) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    let quiet = 0u32
     loop {
-        let said = c.say(tab, "advance(1, 0); $PIECES_STILL")?
-        if said == "still" { break }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: $said" } }
+        let now = c.ask(tab, "advance(1, 0); rendPieces()")?
+        if field(now, "unfinished").as_u64() == .Some(0) && field(now, "painting").as_u64() == .Some(0) && (field(now, "used").as_u64() ?? 0) >= places {
+            quiet += 1
+            if quiet == 3 { break }
+        } else { quiet = 0 }
+        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: ${now.encode()}" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
-    let _ = c.ask(tab, "advance(2, 0)")?
 }
 
 /// Compares a page at rest with what the processor paints for its world.
@@ -161,6 +165,8 @@ priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     c.go(none, g.url)?
     c.until(none, "String(document.body?.innerText.includes('needs WebGL 2'))", "true")?
     if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "One broken piece stopped the game" } }
+    c.close_tab(none)?
+    c.close_tab(tab)?
 
     // A program that stops takes its painter along, and the next one begins anew.
     let bad = pieces_game(root, [("painter/src/painter.blood", "let seed = mix(", "if job.piece.place == 2 { let none = p.papers[99].number; if none == 7 { return .Failed } }\n        let seed = mix(")])?
@@ -201,7 +207,9 @@ priv fn pieces_start(mut c: Chrome, url: str, hidden: str, drafts: bool) -> (str
     let tab = pieces_card(mut c, url, hidden)?
     let _ = c.ask(tab, "advance(1)")?
     if drafts { c.until(tab, "advance(1, 0); String(rendPieces().empty)", "0")?; let _ = c.ask(tab, "advance(2, 0)")? }
-    else { pieces_rest(mut c, tab, "the start")? }
+    // Four visible columns and three ahead, each of two drawers. Compare upload bytes
+    // only after the same fourteen have reached both cards.
+    else { pieces_rest(mut c, tab, "the start", 14)? }
     (tab, c.look(tab)?, c.ask(tab, "rendPieces()")?)
 }
 
@@ -232,12 +240,14 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
     for drafts in [false, true] {
         let changes: Vec<(str, str, str)> = [odd.clone()]
         if drafts { changes.push(only.clone()) }
-        let (_, exact, plain) = pieces_start(mut c, pieces_game(root, changes)?.url, "", drafts)?
+        let (original, exact, plain) = pieces_start(mut c, pieces_game(root, changes)?.url, "", drafts)?
+        c.close_tab(original)?
         let url = pieces_game(root, changes, "", true)?.url
         // The names that the card does not know, and the bytes of 20 pixels with what lies beside them.
         for (hidden, bytes) in [("", 30u64), ("bptc|rgtc", 30), ("bptc|rgtc|etc", 40), ("bptc|astc", 90), ("compress", 100)] {
             let (tab, picture, now) = pieces_start(mut c, url, hidden, drafts)?
             let known = c.say(tab, PIECES_KNOWS)?
+            c.close_tab(tab)?
             if !known.ends_with("0") { fail Invalid { message: "WebGL refused a call without '$hidden'" } }
             let by = pond_apart(exact, picture, PIECES_WIDE[0])
             std.sys.Stdio.eprintln("without '$hidden' ($known): ${by.mean} apart, ${by.off} pixels, ${by.square} in a square, ${now.encode()}")
@@ -262,13 +272,14 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
                 std.sys.Clock.sleep(std.time.millis(100))
                 let _ = c.ask(tab, "window.lost.restoreContext()")?
                 c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
-                pieces_rest(mut c, tab, "another card")?
+                pieces_rest(mut c, tab, "another card", 14)?
                 let back = c.look(tab)?
                 let by = pond_apart(exact, back, PIECES_WIDE[0])
                 if by.mean > 1500 || (bytes == 100) != (back == exact) { fail Invalid { message: "Another card without '$next' shows something else" } }
                 let cells = c.ask(tab, "rendPieces().cells")?.as_u64() ?? 0
                 if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail Invalid { message: "Another card without '$next' has $cells places" } }
                 if bytes == 100 { pieces_full(mut c, tab, cells)? }
+                c.close_tab(tab)?
             }
         }
     }
