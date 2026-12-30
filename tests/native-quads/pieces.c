@@ -1,12 +1,18 @@
-// Plays a game with painted pieces through the portable player's own renderer, painters and session, without a visible window:
+// Plays a game with painted pieces, a library or both through the portable player's own renderer, threads and session, without a
+// visible window:
 // pieces FOLDER EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. FOLDER ends in a slash and has the files of an export.
 // EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the milliseconds between two ticks. UNTIL says when to
 // take the picture: "now", "draft" with something in every place, "rest", or "lost", which is "rest" after the card lost
-// everything. The words of the world and the list go beside the picture. Each step prints how many pieces were empty,
-// unfinished and on the card, the most empty pieces of any tick, the most pixels of that color since the last one, and which
-// blocks the card has for colors, or 0.
+// everything. The words of the world and the list go beside the picture. Each step prints how many pieces and pictures were empty,
+// unfinished and on the card, the most empty ones of any tick, the most pixels of that color since the last one, and which
+// blocks the card has for the colors of pieces and for pictures, or 0.
 #include "cartridge.h"
+#ifdef REND_PIECES
 #include "../../platform/export/pieces.h"
+#endif
+#ifdef REND_LIBRARY
+#include "../../platform/export/named.h"
+#endif
 #include <SDL3/SDL_opengl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +24,9 @@ static Slice run, history, previous, output, wall, frame, art;
 static SDL_Window *window;
 static SDL_GLContext context;
 static Quads *quads;
+#ifdef REND_PIECES
 static Pieces *pieces;
+#endif
 static const char *folder;
 static uint32_t picture[PIXELS], hole;
 static char error[REND_ERROR];
@@ -83,19 +91,50 @@ static void show(void) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     quads = quads_open(vm_view(game, art), art.words, folder, error);
     check(quads, "no renderer");
+#ifdef REND_PIECES
     check(pieces_show(pieces, quads, error), "no pieces");
+#endif
+#ifdef REND_LIBRARY
+    check(named_show(quads, error), "no library");
+#endif
 }
 
-// One refresh in the order of session.c: what the painters finished goes to the card, and then the picture is drawn.
+// One refresh in the order of session.c: what the threads finished goes to the card, and then the picture is drawn.
 static void refresh(void) {
     SDL_Delay(1);
+#ifdef REND_LIBRARY
+    const uint64_t began = SDL_GetTicksNS();
+#endif
+#ifdef REND_PIECES
     pieces_fill(pieces, true, error);
+#endif
+#ifdef REND_LIBRARY
+    named_fill(true, began, error);
+#endif
     check(CALL(VM_DRAW, WORLD(run), PART(history), WORLD(previous), PART(art), PART(wall), 256, frame.at, SESSION_FRAME_SPAN, PART(output)) == 1,
           "the game drew nothing");
+#ifdef REND_PIECES
     check(pieces_settle(pieces, frame, error), "no places");
+#endif
+#ifdef REND_LIBRARY
+    check(named_settle(frame, WIDTH, HEIGHT, error), "no places");
+#endif
     check(quads_draw(quads, vm_view(game, art), art.words, vm_view(game, frame), frame.words, WIDTH, HEIGHT, error), "no picture");
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, picture);
     check(glGetError() == GL_NO_ERROR, "OpenGL reports an error");
+}
+
+static void tell(uint32_t told[3]) {
+    memset(told, 0, 12);
+    uint32_t part[3];
+#ifdef REND_PIECES
+    pieces_told(pieces, part, error);
+    for (int i = 0; i < 3; i++) told[i] += part[i];
+#endif
+#ifdef REND_LIBRARY
+    named_told(part, error);
+    for (int i = 0; i < 3; i++) told[i] += part[i];
+#endif
 }
 
 static unsigned bare(void) {
@@ -129,8 +168,13 @@ int main(int argc, char **argv) {
     window = SDL_CreateWindow("pieces", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
     check(window, SDL_GetError());
     load();
+#ifdef REND_PIECES
     pieces = pieces_open(game, (Slice){WORLD(run)}, folder, error);
     check(pieces, "no painters");
+#endif
+#ifdef REND_LIBRARY
+    check(named_open(game, (Slice){WORLD(run)}, folder, error), "no library");
+#endif
     check(CALL(VM_PREPARE, PART(art), PART(wall)) == 1, "rend_prepare refused the artwork");
     show();
     check(CALL(VM_OPEN, 5, 0, SESSION_TAPE_VERSION, REPLAY, STATE) == 1, "rend_open refused");
@@ -143,7 +187,7 @@ int main(int argc, char **argv) {
         for (int t = atoi(argv[i + 1]); t > 0; t--) {
             check(CALL(VM_ADVANCE, keys, 0, 0, RECORDING, STATE) == 1, "a tick failed");
             refresh();
-            pieces_told(pieces, told, error);
+            tell(told);
             worst = SDL_max(worst, told[0]);
             most = SDL_max(most, bare());
             if (pause) SDL_Delay(pause);
@@ -152,11 +196,11 @@ int main(int argc, char **argv) {
         for (bool first = true;; first = false) {
             refresh();
             most = SDL_max(most, bare());
-            pieces_told(pieces, told, error);
+            tell(told);
             // Something that came between two pictures shows in the next.
             if (*until == 'n' || (!first && !told[*until == 'd' ? 0 : 1] && (*until != 'd' || told[1]))) break;
             if (SDL_GetTicks() > end) {
-                SDL_snprintf(error, sizeof error, "%u pieces stayed empty and %u unfinished", told[0], told[1]);
+                SDL_snprintf(error, sizeof error, "%u stayed empty and %u unfinished", told[0], told[1]);
                 stop(error);
             }
         }
@@ -165,11 +209,21 @@ int main(int argc, char **argv) {
         keep(argv[i + 4], "", turned, sizeof turned);
         keep(argv[i + 4], ".world", vm_view(game, run), SESSION_WORDS * 4);
         keep(argv[i + 4], ".list", vm_view(game, frame), (size_t)frame.words * 4);
-        uint32_t pack[2];
+        uint32_t pack[2] = {0}, named = 0;
+#ifdef REND_PIECES
         quads_pack(pack);
-        printf("%u %u %u %u %u %u\n", told[0], told[1], told[2], worst, most, pack[0]);
+#endif
+#ifdef REND_LIBRARY
+        named = quads_library_pack();
+#endif
+        printf("%u %u %u %u %u %u %u\n", told[0], told[1], told[2], worst, most, pack[0], named);
     }
+#ifdef REND_PIECES
     pieces_close(pieces);
+#endif
+#ifdef REND_LIBRARY
+    named_close();
+#endif
     quads_close(quads);
     game_destroy(game);
     SDL_GL_DestroyContext(context);

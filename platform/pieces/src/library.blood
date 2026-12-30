@@ -537,7 +537,7 @@ fn Library.held_up(l: Library) -> bool {
     false
 }
 
-/// The ticket of the file that is decoded next, or 0. Ask only when the one before is over.
+/// The ticket of the file that is decoded next, or 0. A host may have several of them wait, but then nothing more urgent passes them.
 pub fn Library.decode(mut l: Library) -> u32 {
     let best = COMING
     let least = 0xffffffffffffffffu64

@@ -247,7 +247,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     session = compiled or stream_library or bool(player) and len(player) == 3 and player[2] == "session"
     required, names = (LIGHT_FILES, LIGHT_FILES) if light else (REQUIRED, GAME_FILES)
     if session:
-        required, names = ("game.wasm",), ("game.wasm", "game.bin", "pieces.bin")
+        required, names = ("game.wasm",), ("game.wasm", "game.bin", "pieces.bin", "library.bin")
     seen, folders, contents = set(), set(), {}
     pictures, atlases = [], []
     expanded = content = 0
@@ -323,7 +323,7 @@ def part_of(name):
         return "notices"
     if inside:
         return "game rules" if file == "game.wasm" else "art"
-    if file in ("libgame.so", "libpainter.so"):
+    if file in ("libgame.so", "libpainter.so", "libopener.so"):
         return "game machine code"
     if file == "libSDL3.so":
         return "SDL"

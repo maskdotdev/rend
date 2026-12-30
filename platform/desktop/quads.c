@@ -12,7 +12,7 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
-#ifdef REND_PIECES
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
 #define PIECE_FUNCTIONS(X) \
     X(PFNGLCOMPRESSEDTEXIMAGE3DPROC, glCompressedTexImage3D) \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC, glCompressedTexSubImage3D)
@@ -26,7 +26,7 @@
 #else
 #define BLOCK_FUNCTIONS(X)
 #endif
-#if defined(REND_REPEATS) || defined(REND_PIECES)
+#if defined(REND_REPEATS) || defined(REND_PIECES) || defined(REND_LIBRARY)
 #define REPEAT_FUNCTIONS(X) \
     X(PFNGLTEXIMAGE3DPROC, glTexImage3D) \
     X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D)
@@ -119,6 +119,10 @@ struct Quads {
 #ifdef REND_PIECES
     GLuint pieces[2]; // Their colors and what lies beside them.
     uint32_t pack[2];
+#endif
+#ifdef REND_LIBRARY
+    GLuint library;
+    uint32_t library_pack;
 #endif
 #ifdef REND_STREAM
     GLuint blank;
@@ -379,6 +383,55 @@ void quads_piece(Quads *q, bool beside, unsigned cell, unsigned y, unsigned widt
 }
 #endif
 
+#ifdef REND_LIBRARY
+enum { LIBRARY = 12, COPIES = 4 }; // Its unit, in front of the pictures that repeat.
+
+// BC7, ASTC, BC3 and ETC2 by the numbers of blocks.blood. A texel takes one byte in each.
+static GLenum library_format(uint32_t pack) { return pack == 4 ? 0x8E8C : pack == 3 ? 0x93B0 : pack == 1 ? 0x83F3 : 0x9278; }
+
+uint32_t quads_library_pack(void) {
+#ifdef REND_MOBILE
+    return SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr") ? 3 : 2;
+#else
+    return SDL_GL_ExtensionSupported("GL_ARB_texture_compression_bptc") ? 4 : SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
+#endif
+}
+
+bool quads_library(Quads *q, unsigned wide, unsigned high, unsigned layers, uint32_t pack) {
+    while (glGetError() != GL_NO_ERROR) {}
+    q->library_pack = pack;
+    glGenTextures(1, &q->library);
+    glActiveTexture(GL_TEXTURE0 + LIBRARY);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, q->library);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, COPIES - 1);
+#ifdef REND_MOBILE // As for the pieces, all of it is there now or never.
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, COPIES, pack ? library_format(pack) : GL_RGBA8, (GLsizei)wide, (GLsizei)high, (GLsizei)layers);
+#else
+    for (int k = 0; k < COPIES; k++) {
+        const GLsizei w = (GLsizei)(wide >> k), h = (GLsizei)(high >> k);
+        if (pack) glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, k, library_format(pack), w, h, (GLsizei)layers, 0, w * h * (GLsizei)layers, NULL);
+        else glTexImage3D(GL_TEXTURE_2D_ARRAY, k, GL_RGBA8, w, h, (GLsizei)layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+#endif
+    if (glGetError() == GL_NO_ERROR) return true;
+    glDeleteTextures(1, &q->library);
+    q->library = 0;
+    return false;
+}
+
+void quads_library_part(Quads *q, unsigned level, unsigned x, unsigned y, unsigned layer, unsigned width, unsigned rows, const void *data) {
+    const GLenum pack = q->library_pack ? library_format(q->library_pack) : 0;
+    glActiveTexture(GL_TEXTURE0 + LIBRARY);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (pack) glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)width, (GLsizei)rows, 1, pack, (GLsizei)(width * rows), data);
+    else glTexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)width, (GLsizei)rows, 1, GL_RGBA, GL_UNSIGNED_BYTE, data);
+}
+#endif
+
 static GLuint link_program(Part vertex, Part fragment, char *error) {
     return link_variant(vertex, fragment, false, error);
 }
@@ -397,6 +450,9 @@ static void use_program(Quads *q, GLuint program) {
 #ifdef REND_PIECES
     glUniform1i(glGetUniformLocation(program, "uPieces"), PIECES);
     glUniform1i(glGetUniformLocation(program, "uBeside"), PIECES + 1);
+#endif
+#ifdef REND_LIBRARY
+    glUniform1i(glGetUniformLocation(program, "uLibrary"), LIBRARY);
 #endif
     for (unsigned i = 0; i < q->pages; i++) {
         char name[24] = "uAtlas";
@@ -932,6 +988,9 @@ void quads_close(Quads *q) {
 #endif
 #ifdef REND_PIECES
     glDeleteTextures(2, q->pieces);
+#endif
+#ifdef REND_LIBRARY
+    glDeleteTextures(1, &q->library);
 #endif
     glDeleteFramebuffers(1, &q->target);
 #ifdef REND_OPENING

@@ -167,6 +167,15 @@ static const Signature methods[VM_METHODS] = {
     [VM_DESK_EMPTY] = {"rend_desk_empty", 2, 1, false}, [VM_DESK_UNFINISHED] = {"rend_desk_unfinished", 2, 1, false},
     [VM_DESK_USED] = {"rend_desk_used", 2, 1, false},
 #endif
+#ifdef REND_LIBRARY
+    [VM_LIBRARY_SIZE] = {"rend_library_size", 0, 1, false}, [VM_LIBRARY_OPEN] = {"rend_library_open", 6, 1, false},
+    [VM_LIBRARY_SIDE] = {"rend_library_side", 3, 1, false}, [VM_LIBRARY_SETTLE] = {"rend_library_settle", 9, 1, false},
+    [VM_LIBRARY_BUDGET] = {"rend_library_budget", 5, 0, false}, [VM_LIBRARY_NEXT] = {"rend_library_next", 4, 1, false},
+    [VM_LIBRARY_ARRIVED] = {"rend_library_arrived", 4, 1, false}, [VM_LIBRARY_DECODE] = {"rend_library_decode", 2, 1, false},
+    [VM_LIBRARY_FAILED] = {"rend_library_failed", 4, 0, false}, [VM_LIBRARY_LOST] = {"rend_library_lost", 3, 0, false},
+    [VM_LIBRARY_MISSING] = {"rend_library_missing", 2, 1, false}, [VM_LIBRARY_UNSHARP] = {"rend_library_unsharp", 2, 1, false},
+    [VM_LIBRARY_USED] = {"rend_library_used", 2, 1, false},
+#endif
 };
 #endif
 

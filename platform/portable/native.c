@@ -72,6 +72,11 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
         [VM_DESK_OPEN] = 5, [VM_DESK_SETTLE] = 7, [VM_DESK_BUDGET] = 5, [VM_DESK_NEXT] = 6, [VM_DESK_PAINTED] = 5,
         [VM_DESK_ENDED] = 6, [VM_DESK_LOST] = 4, [VM_DESK_EMPTY] = 2, [VM_DESK_UNFINISHED] = 2, [VM_DESK_USED] = 2,
 #endif
+#ifdef REND_LIBRARY
+        [VM_LIBRARY_OPEN] = 6, [VM_LIBRARY_SIDE] = 3, [VM_LIBRARY_SETTLE] = 9, [VM_LIBRARY_BUDGET] = 5, [VM_LIBRARY_NEXT] = 4,
+        [VM_LIBRARY_ARRIVED] = 4, [VM_LIBRARY_DECODE] = 2, [VM_LIBRARY_FAILED] = 4, [VM_LIBRARY_LOST] = 3, [VM_LIBRARY_MISSING] = 2,
+        [VM_LIBRARY_UNSHARP] = 2, [VM_LIBRARY_USED] = 2,
+#endif
     };
     if ((unsigned)method >= VM_METHODS || count != cells[method]) return fail(error, "invalid session call");
 #define S(i) vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
@@ -114,6 +119,23 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_DESK_UNFINISHED: result = rend_desk_unfinished(D(0)); break;
     case VM_DESK_USED: result = rend_desk_used(D(0)); break;
 #undef D
+#endif
+#ifdef REND_LIBRARY
+#define L(i) (pieces_Library *)vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
+    case VM_LIBRARY_SIZE: result = rend_library_size(); break;
+    case VM_LIBRARY_OPEN: result = rend_library_open(L(0), S(2), c[4], c[5]); break;
+    case VM_LIBRARY_SIDE: result = rend_library_side(L(0), c[2]); break;
+    case VM_LIBRARY_SETTLE: result = rend_library_settle(S(0), L(2), S(4), c[6], c[7], c[8]); break;
+    case VM_LIBRARY_BUDGET: rend_library_budget(L(0), c[2], c[3], c[4]); break;
+    case VM_LIBRARY_NEXT: result = rend_library_next(L(0), c[2], c[3]); break;
+    case VM_LIBRARY_ARRIVED: result = rend_library_arrived(L(0), c[2], c[3]); break;
+    case VM_LIBRARY_DECODE: result = rend_library_decode(L(0)); break;
+    case VM_LIBRARY_FAILED: rend_library_failed(L(0), c[2], c[3]); break;
+    case VM_LIBRARY_LOST: rend_library_lost(L(0), c[2]); break;
+    case VM_LIBRARY_MISSING: result = rend_library_missing(L(0)); break;
+    case VM_LIBRARY_UNSHARP: result = rend_library_unsharp(L(0)); break;
+    case VM_LIBRARY_USED: result = rend_library_used(L(0)); break;
+#undef L
 #endif
     default: break;
     }

@@ -1,0 +1,236 @@
+// The pictures of a library as a player without a browser opens them. Pixels are compared with the files and blocks with those pixels.
+//
+//     ./rend blood test tools/export/projects -k "opener: "
+namespace projects
+
+/// Opens every picture of a file and writes all strips: the rows of each and what it left behind.
+priv const OPENER_PLAY: str = r#"namespace play
+
+extern service Opener {
+    fn begin() -> u64 = "rend_opener_new"
+    fn strip(box: u64, data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 = "rend_opener_strip"
+    fn close(box: u64) = "rend_opener_drop"
+}
+
+struct Bad { what: str }
+
+fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Bad, std.sys.IoError } {
+    let file = std.sys.Fs.read(from)?
+    let count = std.bytes.load_u32_le(file, 0).to_u64()
+    let head = (4 + 20 * count + 15) & ~15
+    let box = Opener.begin()
+    let out = Vec.filled<u32>(262144 / 64 * 85, 0)
+    for i in 0..count {
+        let at = head + std.bytes.load_u32_le(file, 4 + 12 * count + 8 * i).to_u64()
+        let data = file[at..at + std.bytes.load_u32_le(file, 8 + 12 * count + 8 * i).to_u64()]
+        let (w, h) = (std.bytes.load_u32_le(data, 4).to_u64(), std.bytes.load_u32_le(data, 8).to_u64())
+        let more = if format == 0 { 7u64 } else { 31 }
+        let (wide, high) = ((w + more) & ~more, (h + more) & ~more)
+        let said = std.bytes.Bytes.new()
+        let y = 0u64
+        let spent = 0u64
+        while y < high {
+            let began = std.sys.Clock.now()
+            let rows = Opener.strip(box, data, if y == 0 { 1 } else { 0 }, format, mut out)
+            spent += std.sys.Clock.now() - began
+            if rows == 0 { break }
+            said.push_u32_le(rows)
+            let words = 0u64
+            for k in (format >> 4).to_u64()..4u64 { words += (wide * rows.to_u64() >> (2 * k).to_u32()) / (if format == 0 { 1 } else { 4 }) }
+            for k in 0..words { said.push_u32_le(out[k]) }
+            y += rows.to_u64()
+        }
+        // One more is refused, and so is every other after that.
+        if y >= high && (Opener.strip(box, data, 0, format, mut out) != 0 || Opener.strip(box, data, 0, format, mut out) != 0) { fail Bad { what: "picture $i goes on" } }
+        std.sys.Fs.write_atomic("$to/$i", said.view_of())?
+        std.sys.Stdio.eprintln("$i $w x $h $format ${spent / 1000} us")
+    }
+    Opener.close(box)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Opener } {
+        let args = std.os.args()
+        try { all(args[0], args[1], (std.num.parse_u64(args[2]) ?? 0).to_u32())?; 0 } catch { Bad { what } => { std.sys.Stdio.eprintln(what); 1 }, std.sys.IoError { .. } => 2 }
+    }
+}
+"#
+
+/// The strips of every picture, a list for each. Prints how long they took.
+priv fn opener_strips(root: str, file: [u8], format: u32) -> Vec<Vec<u8>>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let library = kernel_built(root, kernel_opener(root, "native", true)?)?
+    let files = Map.new<str, str>()
+    files.insert("src/play.blood", OPENER_PLAY.clone())
+    files.insert("package.blood", KERNEL_VIEW.replace("view", "play").replace("\"game_*\"", "\"opener_*\"").replace(".Stdio", ".Fs, .Env, .Clock, .Stdio"))
+    files.insert("workspace.blood", stage_workspace(["."]))
+    let play = kernel_built(root, Kernel { home: "library/play", title: "The test of the opener", files, entry: "play.main", target: "program", args: [], output: "play", library })?
+    let out: Vec<Vec<u8>> = []
+    let dir = "$root/.rend/pixels/library/said-${kept_hash([std.text.from_utf8_lossy(file[0..std.num.min(file.len(), 4096)]), "$format"])}"
+    std.sys.Fs.make_dir_all(dir) ?? fail Invalid { message: "Cannot make $dir" }
+    defer { let _ = try build_clear(dir) }
+    std.sys.Fs.write_atomic("$dir/library.bin", file) ?? fail Invalid { message: "Cannot write $dir" }
+    let done = build_run(play, ["$dir/library.bin", dir.clone(), "$format"], dir)?
+    std.sys.Stdio.eprintln(done.err)
+    if done.status != 0 { fail Invalid { message: "The opener failed: ${done.out} ${done.err}" } }
+    for i in 0..module_word(file, 0, 0) { out.push(player_bytes("$dir/$i")?) }
+    out
+}
+
+/// A strip of `rows` rows from `y` as the opener should leave it: premultiplied, filled with the last column and row, and its three
+/// smaller copies, each pixel the mean of four.
+priv fn opener_copies(p: Texture, wide: u64, y: u64, rows: u64) -> Vec<Vec<u32>> {
+    let first: Vec<u32> = Vec.with_capacity(wide * rows)
+    for v in y..y + rows { for u in 0..wide {
+        let c = p.pixels[std.num.min(v, p.height - 1) * p.width + std.num.min(u, p.width - 1)]
+        let a = c >> 24
+        let out = a << 24
+        for i in 0..3u32 { out |= ((c >> 8 * i & 255) * a * 2 + 255) / 510 << 8 * i }
+        first.push(out)
+    } }
+    let all: Vec<Vec<u32>> = [first]
+    for k in 1..4u32 {
+        let w = wide >> k - 1
+        let next: Vec<u32> = []
+        for v in 0..rows >> k { for u in 0..wide >> k {
+            let out = 0u32
+            for i in 0..4u32 {
+                let sum = 2u32
+                for n in 0..4u64 { sum += all[(k - 1).to_u64()][(2 * v + n / 2) * w + 2 * u + n % 2] >> 8 * i & 255 }
+                out |= sum / 4 << 8 * i
+            }
+            next.push(out)
+        } }
+        all.push(next)
+    }
+    all
+}
+
+/// Whether the opener left the copies of a picture, or with a format the blocks of them. painted_tests.blood says that those are right.
+priv fn opener_same(p: Texture, said: [u8], format: u32) -> bool {
+    let more = if format == 0 { 7u64 } else { 31 }
+    let (wide, high) = ((p.width + more) & ~more, (p.height + more) & ~more)
+    let (at, y) = (0u64, 0u64)
+    while y < high {
+        if at + 4 > said.len() { return false }
+        let rows = module_word(said, at, 0)
+        at += 4
+        assert rows != 0 && rows % (more + 1) == 0 && wide * rows <= 262144 && y + rows <= high
+        assert y + rows == high || wide * (rows + more + 1) > 262144
+        let copies = opener_copies(p, wide, y, rows)
+        for k in (format >> 4).to_u64()..4u64 {
+            let want = copies[k].clone()
+            let count = want.len()
+            if format != 0 {
+                assert painted_blocks(mut want, (wide >> k.to_u32()).to_u32(), (rows >> k.to_u32()).to_u32(), 4) != 0
+                count /= 4
+            }
+            if at + 4 * count > said.len() { return false }
+            for i in 0..count { if module_word(said, at, i) != want[i].to_u64() { return false } }
+            at += 4 * count
+        }
+        y += rows
+    }
+    at == said.len()
+}
+
+/// Colors that follow from their place, with holes and halves.
+priv fn opener_drawn(width: u64, height: u64) -> Texture {
+    let pixels = Vec.with_capacity<u32>(width * height)
+    for y in 0..height { for x in 0..width {
+        let alpha = match (x / 9 + y / 7) % 5 { 0 => 0u64, 1 => (x * 5 + y * 3) % 256, _ => 255 }
+        pixels.push((x * 255 / width | y * 255 / height << 8 | (x * x + y) % 256 << 16 | alpha << 24).to_u32())
+    } }
+    Texture { width, height, pixels }
+}
+
+/// A lossy file, cropped to `width` and `height` within the last of its blocks, with alpha that is written out in front of it.
+priv fn opener_lossy(file: [u8], width: u64, height: u64) -> Vec<u8> {
+    let from = 12u64
+    while !packet_has(file, from, "VP8 ") { let n = packet_u32(file, from + 4); from += 8 + n + n % 2 }
+    let frame = file[from + 8..from + 8 + packet_u32(file, from + 4)].to_vec()
+    for (at, side) in [(6u64, width), (8, height)] {
+        let old = std.bytes.load_u16_le(frame, at).to_u64()
+        assert (old + 15) / 16 == (side + 15) / 16
+        frame[at] = (side & 255).to_u8()
+        frame[at + 1] = (side >> 8).to_u8()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF____WEBPVP8X")
+    out.push_u32_le(10)
+    out.push_u32_le(16)
+    for v in [width - 1, height - 1] { for i in 0..3u32 { out.push_byte((v >> 8 * i & 255).to_u8()) } }
+    out.push_str("ALPH")
+    out.push_u32_le((width * height + 1).to_u32())
+    out.push_byte(0)
+    for y in 0..height { for x in 0..width { out.push_byte(if y / 100 % 2 == 0 { 255 } else { ((x + y) % 256).to_u8() }) } }
+    if width * height % 2 == 0 { out.push_byte(0) }
+    out.push_str("VP8 ")
+    out.push_u32_le(frame.len().to_u32())
+    out.push_bytes(frame)
+    if frame.len() % 2 != 0 { out.push_byte(0) }
+    let all = std.bytes.Bytes.into_vec(move out)
+    for i in 0..4u64 { all[4 + i] = (all.len() - 8 >> (8 * i).to_u32() & 255).to_u8() }
+    all
+}
+
+priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let root = std.sys.Fs.resolve(".") ?? fail Invalid { message: "Run this from the repository" }
+    let pages: Vec<Vec<u8>> = []
+    let all: Vec<Texture> = []
+    // Odd sides, one pixel, and strips that end within a record of a file.
+    for (w, h) in [(1u64, 1u64), (2048, 3), (3, 2048), (61, 45), (1025, 1026), (2047, 700)] {
+        let one = opener_drawn(w, h)
+        pages.push(library_page(png_file(one)?)?)
+        all.push(one)
+    }
+    // Lossy files, whose rows come sixteen at a time and one record late, and a lossless one with alpha.
+    let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
+    for bytes in [shrine.clone(), opener_lossy(shrine, 1665, 933), player_bytes("$root/examples/riftfall/assets/lord.webp")?] {
+        pages.push(library_page(bytes)?)
+        all.push(export_colors(bytes)?)
+    }
+    assert module_word(pages[6], 12, 0) == 8 && module_word(pages[7], 12, 0) == 8 && module_word(pages[8], 12, 0) == 4
+    let file = library_joined(Vec.filled<u8>(12 * pages.len(), 0), pages)?
+    let said = opener_strips(root, file, 0)?
+    for i in 0..all.len() { assert opener_same(all[i], said[i], 0) }
+    for format in [4u32, 4 | 1 << 4, 4 | 2 << 4] {
+        let packed = opener_strips(root, file, format)?
+        for i in 0..all.len() { assert opener_same(all[i], packed[i], format) }
+    }
+    // A damaged file ends early, and the ones after it are whole.
+    for (at, format) in [(12u64, 0u32), (30, 0), (pages[4].len() - 9, 0), (pages[4].len() / 2, 4)] {
+        let broken = [page.clone() for page in pages]
+        broken[4][at] ^= 1
+        let rest = opener_strips(root, library_joined(Vec.filled<u8>(12 * pages.len(), 0), broken)?, format)?
+        assert rest[4].len() < (if format == 0 { said[4].len() } else { said[4].len() / 4 })
+        assert opener_same(all[5], rest[5], format)
+    }
+}
+
+test "opener: every strip has the colors of its file, filled and with its smaller copies" {
+    provide { std.sys.Host } {
+        try { opener_checked()? } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); assert message == "" } }
+    }
+}
+
+test "opener: a library goes into one file in the order of its table" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let project = resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
+        let file = library_packed(root, project)?
+        let count = module_word(file, 0, 0)
+        let pictures = library_pictures(root, project)?
+        assert count == pictures.len()
+        let sizes = Map.new<u64, (u64, u64)>()
+        for one in pictures { sizes.insert(one.id.to_u64(), (one.width, one.height)) }
+        let head = (4 + 20 * count + 15) & ~15
+        for i in 0..count {
+            let id = module_word(file, 4, 3 * i)
+            assert i == 0 || module_word(file, 4, 3 * i - 3) < id
+            let at = head + module_word(file, 4 + 12 * count, 2 * i)
+            assert at % 16 == 0 && at + module_word(file, 4 + 12 * count, 2 * i + 1) <= file.len()
+            assert packet_has(file, at, "RPI2") && sizes.lookup(id) == .Some((module_word(file, at, 1), module_word(file, at, 2)))
+        }
+    }
+}

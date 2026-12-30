@@ -22,6 +22,7 @@ static struct { uint32_t ticket; id<MTLBuffer> sheet; NSUInteger soft; } jobs[JO
 static id<MTLBuffer> painting[PAINTERS];
 static uint32_t pack[2], cells, packed;
 static double last, spent; // Seconds.
+static atomic_bool spoiled;
 
 static uint32_t milliseconds(void) { return (uint32_t)(uint64_t)(CACurrentMediaTime() * 1000); }
 
@@ -89,7 +90,7 @@ static bool work(double began, char *error) {
             painters_stop(act[0]);
         } else if (what == UPLOAD) {
             if (!to) {
-                copies = quads_aside(error);
+                copies = quads_aside(&spoiled, error);
                 to = [copies blitCommandEncoder];
                 if (!to) {
                     [copies commit]; // It counts as work until then.
@@ -187,7 +188,7 @@ bool pieces_settle(uint32_t *list, uint32_t words, char error[512]) {
 bool pieces_fill(double now, char error[512]) {
     *error = 0;
     hear();
-    if (quads_spoiled()) { // Nobody knows which rows arrived.
+    if (atomic_exchange(&spoiled, false)) { // Nobody knows which rows arrived.
         for (unsigned i = 0; i < JOBS; i++) {
             if (!jobs[i].ticket) continue;
             painters_stop(jobs[i].ticket);

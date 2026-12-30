@@ -59,6 +59,8 @@ test "a Mac app that cannot exist is refused" {
         (r#"{"pieces":{}}"#, r#"{"preview":true}"#, "The Mac player cannot exchange a game with painted pieces while it runs yet. Use --target web."),
         (r#"{"pieces":{}}"#, r#"{"updates":true}"#, "The Mac player cannot exchange a game with painted pieces while it runs yet. Use --target web."),
         (r#"{"pieces":{}}"#, "{}", "version 1"),
+        (r#"{"library":{}}"#, r#"{"updates":true}"#, "The Mac player cannot exchange a game with a library while it runs yet. Use --target web."),
+        (r#"{"library":{}}"#, "{}", "version 1"),
     ]
     for one in cases { assert app_told(one.0, one.1) == one.2 }
     let elsewhere = try { "version ${app_asked(app_changed("{}"), html_json("{}"), false)?.version}" } catch { Invalid { message } => message.clone() }
@@ -69,7 +71,7 @@ test "each kind of app gets its own flags and name" {
     let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
     let project = app_changed("{}")
     let library: Vec<str> = ["-sectcreate", "__TEXT", "__rend_quads", "/i/quads, one.metallib"]
-    let given = app_flags("/r", project, plain, "/i", "/g", "", "/x", library)
+    let given = app_flags("/r", project, plain, "/i", "/g", "", "", "/x", library)
     // A path of its own, so that a comma in it changes nothing.
     assert given.contains("/i/quads, one.metallib")
     let flags = std.text.join(given, " ")
@@ -78,19 +80,23 @@ test "each kind of app gets its own flags and name" {
     assert app_name(project, plain) == "Moth & \"Lamp\" \\.app"
     let tested = AppAsk { qa: true, practice: true, ..plain.clone() }
     assert app_name(project, tested) == "Moth Test.app"
-    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "", "/x", library), " ")
+    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "", "", "/x", library), " ")
     for part in [" -O3 ", " -DREND_QA ", " -DREND_TYPED_PRACTICE ", " -DREND_SPRITES -DREND_LARGE_ATLAS ", "/draw.c ", " -framework OpenGL ", "IOKit", "AudioToolbox"] { assert sprites.contains(part) }
     assert !sprites.contains("sectcreate")
-    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "", "/x", library), " ")
+    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "", "", "/x", library), " ")
     assert !flags.contains("REND_DETAIL")
-    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "", "/x", library)
+    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "", "", "/x", library)
     assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
     // A game with a choice of detail gets its compiled shaders as well.
     assert core_among(choice, "__rend_quads")
     // Only a game with painted pieces has a second library with the painter of them.
     assert !flags.contains("REND_PIECES") && !flags.contains("painter")
-    let drawn = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"blocks":true}}"#), plain, "/i", "/g", "/p", "/x", library), " ")
+    let drawn = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"blocks":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), " ")
     for part in [" -DREND_PIECES -I /p ", "/pixel_pieces.m ", "/native/painters.c /p/painter.a ", " -DREND_PIECES_BLOCKS "] { assert drawn.contains(part) }
+    // And only one with a library has the opener of its pictures.
+    assert !drawn.contains("REND_LIBRARY") && !drawn.contains("opener")
+    let named = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"library":{"blocks":true}}"#), plain, "/i", "/g", "", "/o", "/x", library), " ")
+    for part in [" -DREND_LIBRARY -I /o ", "/pixel_named.m ", "/native/library.c /o/opener.a ", " -DREND_LIBRARY_BLOCKS "] { assert named.contains(part) }
     assert !sprites.contains("-objc_stubs_small") && !bare.contains("-objc_stubs_small")
     assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
 }

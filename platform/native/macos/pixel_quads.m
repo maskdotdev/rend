@@ -30,13 +30,22 @@ enum {
     REPEATS = 0,
 #endif
 #if defined(REND_PIECES) && REND_PIECES_BESIDE
-    PIECES = 2 // and what the game paints behind those
+    PIECES = 2, // and what the game paints behind those
 #elif defined(REND_PIECES)
-    PIECES = 1
+    PIECES = 1,
 #else
-    PIECES = 0
+    PIECES = 0,
 #endif
+#ifdef REND_LIBRARY
+    NAMED = 1, // and the pictures of a library behind all of them
+#else
+    NAMED = 0,
+#endif
+    MORE = REPEATS + PIECES + NAMED
 };
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
+#define REND_ASIDE // Something goes to the card while the game plays.
+#endif
 
 typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal rounds its size up to 8 bytes.
 
@@ -45,15 +54,16 @@ static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> quads, lights, cover, masked;
 static id<MTLDepthStencilState> mark, outside;
 static id<MTLTexture> stencil;
-static id<MTLSamplerState> samplers[MAX_PAGES + 1 + PIECES]; // For the atlas and its copies, and for a picture without any.
-static id<MTLTexture> pictures[MAX_PAGES + 1 + PIECES], light, away;
+static id<MTLSamplerState> samplers[MAX_PAGES + 1 + PIECES + NAMED]; // For the atlas and its copies, and for a picture without any.
+static id<MTLTexture> pictures[MAX_PAGES + 1 + PIECES + NAMED], light, away;
 static unsigned pages;
 #ifdef REND_PIECES
 static id<MTLTexture> painted[2];
 static id<MTLSamplerState> joined; // One level, and the edge holds.
+#endif
+#ifdef REND_ASIDE
 static dispatch_group_t aside; // Copies that the card still makes.
 static double copied; // The last of them.
-static atomic_bool spoiled;
 #endif
 static NSArray<NSData *> *backgrounds; // Compressed views into the session's artwork.
 static uint32_t page;
@@ -278,7 +288,7 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
-#ifdef REND_PIECES
+#ifdef REND_ASIDE
     if (!hidden && now - copied < 2) return false;
 #endif
     checked = reduced = 0; // A hidden or idle layer gets a fresh assessment on its return.
@@ -291,7 +301,7 @@ bool quads_trim(bool hidden, double now) {
         drawable = nil;
     }
     if (!queue || !answered) return true;
-#ifdef REND_PIECES
+#ifdef REND_ASIDE
     // The order of two queues is not known, and a picture may need what this one still copies.
     if (aside && dispatch_group_wait(aside, DISPATCH_TIME_NOW)) return false;
 #endif
@@ -481,12 +491,21 @@ bool quads_stacks(id<MTLTexture> colors, id<MTLTexture> soft, char error[512]) {
     }
     return true;
 }
+#endif
 
-id<MTLCommandBuffer> quads_aside(char error[512]) {
+#ifdef REND_LIBRARY
+void quads_library(id<MTLTexture> stack) {
+    pictures[pages + 1 + REPEATS + PIECES] = stack;
+    samplers[pages + 1 + REPEATS + PIECES] = samplers[0]; // It has smaller copies like the atlas.
+}
+#endif
+
+#ifdef REND_ASIDE
+id<MTLCommandBuffer> quads_aside(atomic_bool *spoiled, char error[512]) {
     if (!open_queue(error)) return nil;
     id<MTLCommandBuffer> work = [queue commandBuffer];
     if (!work) {
-        refuse(error, @"could not copy the painted pieces");
+        refuse(error, @"the graphics card takes no copies");
         return nil;
     }
     if (!aside) aside = dispatch_group_create();
@@ -496,14 +515,12 @@ id<MTLCommandBuffer> quads_aside(char error[512]) {
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         if (finished.error) {
             NSLog(@"%s: %@", REND_NAME, finished.error);
-            atomic_store(&spoiled, true);
+            atomic_store(spoiled, true);
         }
         dispatch_group_leave(done);
     }];
     return work;
 }
-
-bool quads_spoiled(void) { return atomic_exchange(&spoiled, false); }
 #endif
 
 static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture> target, MTLClearColor color,
@@ -532,10 +549,10 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
 #endif
     [to setVertexBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setFragmentBytes:uniforms length:sizeof *uniforms atIndex:0];
-    [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1 + REPEATS + PIECES)];
-    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + REPEATS + PIECES)];
-    [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1 + REPEATS + PIECES)];
-    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + REPEATS + PIECES)];
+    [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1 + MORE)];
+    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + MORE)];
+    [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1 + MORE)];
+    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + MORE)];
 }
 
 static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count, bool glows) {

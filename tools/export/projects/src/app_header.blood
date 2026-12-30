@@ -21,7 +21,7 @@ priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
     for code in core_keys(bindings) {
         if draw_truthy(field(bindings, code)) { keys.push("[${core_key_code(code)?}] = ${app_number(bindings, code, 0)}u") }
     }
-    "${app_defines(project, "REND", keys)}${app_pieces(project, "REND")}"
+    "${app_defines(project, "REND", keys)}${app_pieces(project, "REND")}${app_library(project, "REND")}"
 }
 
 /// What a host of painted pieces has to know, or nothing.
@@ -31,6 +31,12 @@ priv fn app_pieces(project: std.json.Value, prefix: str) -> str {
     let text = "#define ${prefix}_PIECES_BESIDE ${app_flag(draw_truthy(field(p, "beside")))}\n"
     for row in [("SIDE", "side"), ("MEMORY", "memoryMiB"), ("PAINTERS", "painters")] { text = "$text#define ${prefix}_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
     text
+}
+
+/// The same for a library.
+priv fn app_library(project: std.json.Value, prefix: str) -> str {
+    if !library_of(project) { return "" }
+    "#define ${prefix}_LIBRARY_MEMORY ${app_number(field(project, "library"), "memoryMiB", 0)}\n"
 }
 
 /// What every player knows about its game. `keys` binds the keys as the system of this player numbers them.
@@ -111,7 +117,7 @@ priv fn app_shaders(block: [u8], files: PacketFiles) -> (str, u64) fails { Inval
     for page in 1..pages { samplers.push("uPage$page") }
     let stacks: Vec<str> = []
     let text = std.text.from_utf8_lossy(block[from + size..atlas.from])
-    for (name, line) in [("uRepeats", SHADE_REPEATS_LINE), ("uPieces", SHADE_PIECES_LINE), ("uBeside", SHADE_BESIDE_LINE)] {
+    for (name, line) in [("uRepeats", SHADE_REPEATS_LINE), ("uPieces", SHADE_PIECES_LINE), ("uBeside", SHADE_BESIDE_LINE), ("uLibrary", SHADE_LIBRARY_LINE)] {
         if text.contains(line) { samplers.push(name.clone()); stacks.push(name.clone()) }
     }
     let metal = metal_shaders(MetalJob {

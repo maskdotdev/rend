@@ -177,6 +177,52 @@ test "inside: a player of painted pieces for Windows or Android has their painte
     }
 }
 
+priv const INSIDE_NAMED: str = r#"{"title":"Moth","presentation":{"quads":1024},"library":{"folder":"pictures"}}"#
+
+/// A library with two pictures of 32 by 32 pixels, like library_packed writes one.
+priv fn inside_pictured() -> Vec<u8> {
+    let one = inside_drawn(4)
+    let out = std.bytes.Bytes.new()
+    for word in [2u64, 7, 32 << 16 | 32, 0, 9, 32 << 16 | 32, 0, 0, one.len(), 32, one.len(), 0] { out.push_u32_le(word.to_u32()) }
+    for i in 0..2u64 { out.push_bytes(one); if i == 0 { for _ in one.len()..32 { out.push_byte(0) } } }
+    (move out).into_vec()
+}
+
+/// What is said about a player with this library.bin.
+priv fn inside_kept(bytes: Vec<u8>) -> str {
+    let files = inside_good("linux-x64")
+    files.push(inside_made("game/library.bin", bytes))
+    inside_told(files, "linux-x64", INSIDE_NAMED)
+}
+
+test "inside: a player with a library has each of its pictures undamaged" {
+    let good = inside_pictured()
+    assert inside_kept(good.clone()) == ""
+    // Nothing reads the average colors in the table, the filling behind it and that between the pictures.
+    let first = 48 + inside_drawn(4).len()
+    for at in 0..good.len() {
+        if at >= 12 && at < 16 || at >= 24 && at < 28 || at >= 44 && at < 48 || at >= first && at < 80 { continue }
+        let bad = good.clone()
+        bad[at] ^= 1
+        // The numbers may be any others in the same order, and only the opener knows the codec.
+        if core_among(["4", "16", "60", "92"], "${at & ~3}") { continue }
+        assert inside_kept(bad) != ""
+    }
+    for size in [1u64, 20, 47, good.len() - 1] { assert inside_kept(good[0..size].to_vec()) != "" }
+    assert inside_told(inside_good("linux-x64"), "linux-x64", INSIDE_NAMED).contains("missing game files: library.bin")
+    let files = inside_good("linux-x64")
+    files.push(inside_made("game/library.bin", good))
+    assert inside_told(files, "linux-x64", INSIDE_GAME).contains("unexpected 'game/library.bin'")
+    let cases: Vec<(str, str, str, Vec<u8>)> = [("windows-x64", "game", "opener.dll", inside_windows_head([0x64, 0x86], [2, 0x20])), ("android-arm64", "assets/game", "lib/arm64-v8a/libopener.so", inside_elf_head(3, 183, 0))]
+    for (target, game, name, right) in cases {
+        let files = inside_good(target)
+        files.push(inside_made("$game/library.bin", good))
+        assert inside_told(files, target, INSIDE_NAMED).contains("the player is incomplete, there is no '$name'")
+        files.push(inside_made(name, right))
+        assert inside_told(files, target, INSIDE_NAMED) == ""
+    }
+}
+
 test "inside: a package for one device is none for another" {
     for target in INSIDE_TARGETS {
         // Its own check passes and every other one names a reason.
@@ -233,7 +279,7 @@ test "inside: every byte of a package belongs to one part" {
 
 test "inside: a file belongs to the part that measure.py names" {
     let cases: Vec<(str, str)> = [("game/game.wasm", "game rules"), ("Moth.app/Contents/Resources/game/p1.rpi", "art"), ("assets/game/Notices.txt", "notices"),
-        ("gamer/x", "player"), ("lib/arm64-v8a/libgame.so", "game machine code"), ("lib/arm64-v8a/libpainter.so", "game machine code"), ("lib/arm64-v8a/libSDL3.so", "SDL"), ("lib/arm64-v8a/libstream.so", "picture decoder"),
+        ("gamer/x", "player"), ("lib/arm64-v8a/libgame.so", "game machine code"), ("lib/arm64-v8a/libpainter.so", "game machine code"), ("lib/arm64-v8a/libopener.so", "game machine code"), ("lib/arm64-v8a/libSDL3.so", "SDL"), ("lib/arm64-v8a/libstream.so", "picture decoder"),
         ("stream.dll", "picture decoder"), ("mystream.dll", "player"), ("classes2.dex", "Java"), ("META-INF/A.RSA", "signatures"),
         ("Moth.app/Contents/_CodeSignature/CodeResources", "signatures"), ("res/a.xml", "icon"), ("Moth.app/Contents/Resources/icon.icns", "icon"),
         ("Moth.app/Assets.car", "icon"), ("resources.arsc", "metadata"), ("Moth.app/Info.plist", "metadata"), ("Moth.exe", "player")]

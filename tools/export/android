@@ -127,11 +127,13 @@ cmake --build "$REND_BUILD" --parallel "$REND_JOBS" >&2
 mkdir -p "$stage/apk/lib/$abi" "$stage/assets" "$stage/classes"
 library=$(sed -n 's/^set(REND_COMPILED "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
 painter=$(sed -n 's/^set(REND_PAINTER "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
-for lib in main ${library:+game} ${painter:+painter}; do
+opener=$(sed -n 's/^set(REND_OPENER "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+for lib in main ${library:+game} ${painter:+painter} ${opener:+opener}; do
     case $lib in
         main) built=$REND_BUILD/libraries/libmain.so ;;
         game) built=$library/libgame.so ;;
         painter) built=$painter/libpainter.so ;;
+        opener) built=$opener/libopener.so ;;
     esac
     [ -f "$built" ] || die "the native build did not produce lib$lib.so"
     "$llvm/llvm-readelf" -lW "$built" |
@@ -161,7 +163,10 @@ if [ "${REND_PORTRAIT:-OFF}" = ON ]; then
     sed 's/sensorLandscape/sensorPortrait/' "$manifest" > "$stage/AndroidManifest.xml"
     manifest=$stage/AndroidManifest.xml
 fi
-"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$manifest" \
+# A player reads one picture of its library at a time. Android would unpack all of them for that.
+named=
+if [ -f "$stage/assets/game/library.bin" ]; then named=library.bin; fi
+"$tools/aapt2" link ${named:+-0 "$named"} -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$manifest" \
     -A "$stage/assets" --rename-manifest-package "$REND_ID" \
     --version-code "$REND_VERSION" --version-name "1.0.$REND_VERSION" \
     --min-sdk-version "$min_api" --target-sdk-version "$target_api" "$stage/res.zip" >&2

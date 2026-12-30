@@ -60,6 +60,9 @@ if(REND_SESSION)
         if(REND_PIECES)
             list(APPEND sources pieces.c ../pieces/native/painters.c)
         endif()
+        if(REND_LIBRARY)
+            list(APPEND sources named.c ../pieces/native/library.c)
+        endif()
     elseif(REND_PACKED)
         list(APPEND sources ../desktop/draw.c ../desktop/packet_resources.c)
     endif()
@@ -104,7 +107,7 @@ elseif(NOT ANDROID)
 endif()
 if(APPLE)
     target_link_options(${app} PRIVATE -ObjC -Wl,-dead_strip -Wl,-x)
-    if(REND_COMPILED OR REND_STREAM_LIBRARY OR REND_PAINTER)
+    if(REND_COMPILED OR REND_STREAM_LIBRARY OR REND_PAINTER OR REND_OPENER)
         # The linker only warns about code built for a newer system. The finished app would claim to start on older ones.
         target_link_options(${app} PRIVATE -Wl,-fatal_warnings)
     endif()
@@ -120,6 +123,7 @@ if(REND_SESSION)
         $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_FACTS}>:REND_FACTS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1>
+        $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
         $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
 target_compile_features(${app} PRIVATE c_std_11)
@@ -144,6 +148,10 @@ if(REND_PAINTER) # A second library of Blood, whose names begin with painter.
     target_include_directories(${app} PRIVATE "${REND_PAINTER}")
     target_link_libraries(${app} PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}")
 endif()
-if((REND_COMPILED OR REND_PAINTER) AND UNIX AND NOT APPLE AND NOT ANDROID)
+if(REND_OPENER) # A third one, whose names begin with opener.
+    target_include_directories(${app} PRIVATE "${REND_OPENER}")
+    target_link_libraries(${app} PRIVATE "${REND_OPENER}/${REND_OPENER_FILE}")
+endif()
+if((REND_COMPILED OR REND_PAINTER OR REND_OPENER) AND UNIX AND NOT APPLE AND NOT ANDROID)
     target_link_libraries(${app} PRIVATE pthread dl m)
 endif()

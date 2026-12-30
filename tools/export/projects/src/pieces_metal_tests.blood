@@ -7,8 +7,8 @@ namespace projects
 priv struct PieceMac { game: PieceGame, root: str, dir: str, kind: str }
 
 /// What a step of tests/pixels/pieces.m told: pieces that show nothing, that are not finished and that lie on the card, the most
-/// empty ones of a tick, the most pixels of bare wood, and whether the card has blocks for colors. Metal always has.
-priv struct PieceTold { picture: Vec<u8>, world: Vec<u8>, list: Vec<u8>, empty: u64, unfinished: u64, used: u64, worst: u64, bare: u64, packs: bool }
+/// empty ones of a tick, the most pixels of bare wood, whether the pictures are in blocks, and in which those of a library.
+priv struct PieceTold { picture: Vec<u8>, world: Vec<u8>, list: Vec<u8>, empty: u64, unfinished: u64, used: u64, worst: u64, bare: u64, packs: bool, named: u64 }
 
 priv const PIECES_WOOD: str = "1c1410"
 
@@ -29,7 +29,9 @@ priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value) nee
 priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let own = player_checked(root, plain, "native", "")?
     let project = html_sized(plain, own)?
-    let painter = path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?)
+    let painter = if player_pieces(project) { path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
+    let blocks = draw_truthy(field(field(project, "library"), "blocks"))
+    let opener = if library_of(project) { path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
     build_make(dir)?
     let art = packet_prefix(player_bytes(art_build(root, project)?)?)?
     let files = packet_files(root, assess_with(project, "presentation", assess_with(field(project, "presentation"), "atlas", .Null)), "")?
@@ -38,10 +40,11 @@ priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value) needs { std.
     let library = app_quads(root, shaders.0, shaders.1, dir, app_compiler(root)?)?
     packet_publish("$dir/art", art)?
     // A program without a bundle has its resources beside it.
-    packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)?
+    if painter != "" { packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)? }
+    if opener != "" { packet_publish("$dir/library.bin", library_packed(root, project)?)? }
     let ask = app_asked(project, std.json.object().finish(), true)?
     let args: Vec<str> = ["$root/tests/pixels/pieces.m"]
-    let flags = app_flags(root, project, ask, dir, own, painter, "$dir/pieces", library)
+    let flags = app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
     for i in 1..flags.len() { if !flags[i].ends_with("/pixels.m") && !flags[i].ends_with("/pixel_devices.m") { args.push(flags[i].clone()) } }
     let words: Vec<str> = ["clang"]
     words.append_cloned(args)
@@ -53,9 +56,9 @@ fn PieceMac.play(m: PieceMac, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> n
     pieces_mac_play(m.root, m.dir, m.kind, steps)?
 }
 
-priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)], hole: str = PIECES_WOOD) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     // Metal's own checks stop the program at any wrong call.
-    let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, PIECES_WOOD.clone()]
+    let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, hole.clone()]
     for i in 0..steps.len() { for word in ["${steps[i].0}", "${steps[i].1}", "${steps[i].2}", steps[i].3.clone(), "$dir/$i"] { args.push(word.clone()) } }
     let said = app_run("/usr/bin/env", args, root)?.split("\n")
     if said.len() != steps.len() { fail Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
@@ -64,7 +67,7 @@ priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, 
         let n = [word.parse_u64() ?? 1_000_000 for word in said[i].split(" ")]
         let picture = player_bytes("$dir/$i")?
         if kind == "metal" { for p in 0..picture.len() / 4 { let blue = picture[4 * p]; picture[4 * p] = picture[4 * p + 2]; picture[4 * p + 2] = blue } }
-        out.push(PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n.len() < 6 || n[5] > 0 })
+        out.push(PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6] })
     }
     out
 }

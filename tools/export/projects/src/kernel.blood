@@ -84,6 +84,17 @@ priv fn kernel_built(root: str, kernel: Kernel) -> str
     "$dir/${kernel.output}"
 }
 
+/// The compiler's arguments for a library called `name` beside a game, "native" or for a device, and its file. It is the same kind of library
+/// as the game there, which Windows and Android load beside the player.
+priv fn kernel_beside(target: str, name: str) -> (Vec<str>, str) {
+    let device = player_device(target)
+    let (emit, output) = if device is .Some(known) { (known.emit.clone(), known.file.replace("game", name)) } else { ("staticlib", "$name.a") }
+    let args: Vec<str> = ["--opt", "3", "--emit", emit]
+    if device is .Some(known) { args.push("--target"); args.push(known.triple.clone()) }
+    if if device is .Some(known) { known.lto } else { player_mac() } { args.push("--lto"); args.push("full") }
+    (args, output)
+}
+
 /// A source file in the namespace of the package that it is staged in.
 priv fn kernel_source(root: str, path: str, package: str) -> str needs { std.sys.Fs } fails { Invalid } {
     let text = path_read("$root/$path")?

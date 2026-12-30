@@ -245,12 +245,7 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     stage.files.insert("workspace.blood", stage_workspace(stage.members))
     let (title, entry) = ("The painter of ${explain_text(project, "title")}", "painting.rend_painter_new")
     if target == "web" { return Kernel { home: "${explain_text(project, "name")}/painter", title, files: stage.files, entry, target: target.clone(), args: [], output: "painter.wasm" } }
-    let device = player_device(target)
-    // It is the same kind of library as the game on that device, which Windows and Android load beside the player.
-    let (emit, output) = if device is .Some(known) { (known.emit.clone(), known.file.replace("game", "painter")) } else { ("staticlib", "painter.a") }
-    let args: Vec<str> = ["--opt", "3", "--emit", emit]
-    if device is .Some(known) { args.push("--target"); args.push(known.triple.clone()) }
-    if if device is .Some(known) { known.lto } else { player_mac() } { args.push("--lto"); args.push("full") }
+    let (args, output) = kernel_beside(target, "painter")
     Kernel { home: "${explain_text(project, "name")}/painter-$target", title, files: stage.files, entry, target: target.clone(), args, output, prefix: "painter" }
 }
 

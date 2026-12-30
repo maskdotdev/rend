@@ -15,6 +15,10 @@ typedef enum { VM_OPEN, VM_ADVANCE, VM_PREPARE, VM_DRAW, VM_ROUTE, VM_START, VM_
                VM_DESK_SIZE, VM_DESK_OPEN, VM_DESK_SETTLE, VM_DESK_BUDGET, VM_DESK_NEXT, VM_DESK_PAINTED, VM_DESK_ENDED,
                VM_DESK_LOST, VM_DESK_EMPTY, VM_DESK_UNFINISHED, VM_DESK_USED,
 #endif
+#ifdef REND_LIBRARY // a game that shows pictures by name, whose policy is in platform/pieces/src/library.blood
+               VM_LIBRARY_SIZE, VM_LIBRARY_OPEN, VM_LIBRARY_SIDE, VM_LIBRARY_SETTLE, VM_LIBRARY_BUDGET, VM_LIBRARY_NEXT, VM_LIBRARY_ARRIVED,
+               VM_LIBRARY_DECODE, VM_LIBRARY_FAILED, VM_LIBRARY_LOST, VM_LIBRARY_MISSING, VM_LIBRARY_UNSHARP, VM_LIBRARY_USED,
+#endif
                VM_METHODS } Method;
 typedef struct { uint32_t at, words; } Slice;
 bool vm_slice(Game *game, const char *name, uint32_t words, Slice *slice, char *error);

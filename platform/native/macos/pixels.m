@@ -21,6 +21,9 @@ static uint32_t *packets; // The list on screen, in memory that the graphics car
 #ifdef REND_PIECES
 #include "pixel_pieces.h"
 #endif
+#ifdef REND_LIBRARY
+#include "pixel_named.h"
+#endif
 #elif defined REND_PACKED
 #include "pixel_packets.h"
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
@@ -268,6 +271,10 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     char error[512];
 #ifdef REND_PIECES
     if (!pieces_settle(list, REND_FRAME_WORDS, error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+    const CGSize across = picture.drawableSize;
+    if (!named_settle(list, REND_FRAME_WORDS, (uint32_t)MAX(across.width, 1), (uint32_t)MAX(across.height, 1), error)) die(@(error));
 #endif
     if (shown && !quads_show(error)) die(@(error));
     packets = list;
@@ -927,10 +934,18 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     const CFTimeInterval until = target;
 #endif
     show_buttons();
+#ifdef REND_LIBRARY
+    const CFTimeInterval uploads = CACurrentMediaTime(); // Pieces and pictures share the time.
+#endif
 #ifdef REND_PIECES
     char problem[512];
     if (pieces_fill(now, problem)) dirty = true;
     if (*problem) die(@(problem));
+#endif
+#ifdef REND_LIBRARY
+    char trouble[512];
+    if (named_fill(uploads, trouble)) dirty = true;
+    if (*trouble) die(@(trouble));
 #endif
 #ifdef REND_TYPED_PRACTICE
     const float hinting = practice && (at_loss || (flags & WAITING));
@@ -1374,6 +1389,9 @@ static void load_art(void) {
 #ifdef REND_PIECES
     if (!pieces_open(run, error)) die(@(error));
 #endif
+#ifdef REND_LIBRARY
+    if (!named_open(run, error)) die(@(error));
+#endif
 }
 
 static void load_profile(void) {
@@ -1480,6 +1498,9 @@ static void show_test_window(void) {
 #endif
 #ifdef REND_PIECES
     pieces_close();
+#endif
+#ifdef REND_LIBRARY
+    named_close();
 #endif
 #ifdef REND_PACKED
     packet_close();

@@ -1,0 +1,59 @@
+// The pictures of a library for a player without a browser: one file that it reads from, and the small program that opens them. No game goes
+// into that, so all of them share one. platform/pieces/native/library.c runs it.
+namespace projects
+
+priv const LIBRARY_OPENER: str = "opener"
+
+/// It is machine code also beside a game that is interpreted. Without `blocks` it cannot make any.
+priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+    let files = Map.new<str, str>()
+    for name in ["opener", "decode", "inflate"] { files.insert("src/$name.blood", kernel_source(root, "$STREAM_HOME/src/$name.blood", LIBRARY_OPENER)?) }
+    for name in ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"] {
+        files.insert("src/$name.blood", kernel_source(root, "$STREAM_CODE/$name.blood", LIBRARY_OPENER)?)
+    }
+    // The copies are made of a whole strip.
+    let copies = "        mipmaps(mut out,w,height)\n"
+    let decode = files.lookup("src/decode.blood") ?? ""
+    if !decode.contains(copies) { fail Invalid { message: "decode.blood makes the copies of a row elsewhere" } }
+    files.insert("src/decode.blood", stage_first(decode, copies, ""))
+    if blocks {
+        files.insert("src/blocks.blood", kernel_source(root, "$STREAM_CODE/blocks.blood", LIBRARY_OPENER)?)
+        files.insert("src/library.blood", stage_first(KERNEL_LIBRARY, "namespace strip\n@export(\"blocks\")", "namespace $LIBRARY_OPENER"))
+        files.insert("src/opener.blood", (files.lookup("src/opener.blood") ?? "").replace("// @BLOCKS@ ", ""))
+    }
+    files.insert("workspace.blood", stage_workspace(["."]))
+    files.insert("package.blood", player_manifest(LIBRARY_OPENER, [], ", entry: \"opener.rend_opener_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    let (args, output) = kernel_beside(target, LIBRARY_OPENER)
+    Kernel { home: "library/$target", title: "The opener of pictures", files, entry: "opener.rend_opener_new", target: target.clone(), args, output, prefix: LIBRARY_OPENER.clone() }
+}
+
+/// The pictures as the opener reads them, in the order of their numbers, which is the order of the table.
+priv fn library_packed(root: str, project: std.json.Value) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let pictures = library_pictures(root, project)?
+    library_fits(project, pictures)?
+    pictures.sort_by_key(|one| one.id)
+    let store = pages_open(root)?
+    let pages: Vec<Vec<u8>> = []
+    for one in pictures { pages.push(pages_get(store, .Library, player_bytes("$root/${one.file}")?)?) }
+    library_joined(library_table(root, project, pictures)?, pages)?
+}
+
+/// All of them in one file: how many there are, the table of `library_table`, where each one begins and its length, and from the next
+/// multiple of 16 the pictures themselves, each from a multiple of 16.
+priv fn library_joined(table: [u8], pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
+    let head = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    head.push_u32_le(pages.len().to_u32())
+    head.push_bytes(table)
+    for page in pages {
+        while body.len() % 16 != 0 { body.push_byte(0) }
+        if body.len() + page.len() > 1u64 << 31 { fail Invalid { message: "The pictures of the library are too large together" } }
+        head.push_u32_le(body.len().to_u32())
+        head.push_u32_le(page.len().to_u32())
+        body.push_bytes(page)
+    }
+    while head.len() % 16 != 0 { head.push_byte(0) }
+    head.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move head)
+}

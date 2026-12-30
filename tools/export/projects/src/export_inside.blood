@@ -50,6 +50,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     let module: Vec<u8> = []
     let art: Vec<u8> = []
     let pieces: Vec<u8> = []
+    let library: Vec<u8> = []
     let unpacked = 0u64
     let content = 0u64
     for entry in entries {
@@ -67,6 +68,9 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
         } else if name == "pieces.bin" {
             export_need(player_pieces(project), "unexpected '${entry.name}' in the game folder")?
             pieces = zip_take(data, entry)?
+        } else if name == "library.bin" {
+            export_need(library_of(project), "unexpected '${entry.name}' in the game folder")?
+            library = zip_take(data, entry)?
         } else {
             let picture = inside_number(name, "p", ".rpi")
             let atlas = inside_number(name, "a", ".rgt")
@@ -78,17 +82,21 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     }
     export_need(!module.is_empty(), "missing game files: game.wasm")?
     inside_player(outside, target, explain_text(project, "title"), compiled, stream)?
-    // The painter is machine code beside an interpreted game too. Elsewhere it is part of the executable.
-    if player_pieces(project) && target.name == "windows" { inside_windows(outside, "painter.dll", target.arch, true)? }
-    if player_pieces(project) && target.name == "android" { inside_elf(outside, "lib/arm64-v8a/libpainter.so", target.arch, true)? }
+    // The painter and what opens a library are machine code beside an interpreted game too. Elsewhere they are part of the executable.
+    for (name, needed) in [("painter", player_pieces(project)), ("opener", library_of(project))] {
+        if needed && target.name == "windows" { inside_windows(outside, "$name.dll", target.arch, true)? }
+        if needed && target.name == "android" { inside_elf(outside, "lib/arm64-v8a/lib$name.so", target.arch, true)? }
+    }
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
     if player_pieces(project) { inside_pieces(pieces, field(field(project, "pieces"), "files").len())? }
+    if library_of(project) { inside_shelf(library)? }
 
     let files: Vec<std.json.Value> = [inside_row("game.wasm", module, []) ]
     if !art.is_empty() { files.push(inside_row("game.bin", art, [])) }
     if !pieces.is_empty() { files.push(inside_row("pieces.bin", pieces, [])) }
+    if !library.is_empty() { files.push(inside_row("library.bin", library, [])) }
     for page in pictures { files.push(page.row.clone()) }
     for page in atlases { files.push(page.row.clone()) }
     ExportOpened { sizes: inside_sizes(hash, data.len(), android, unpacked, content, media_list(move files)), module, art, exe: "" }
@@ -138,7 +146,7 @@ priv fn inside_part(name: str) -> str {
     let file = player_base(name)
     if file == "Notices.txt" { return "notices" }
     if name.starts_with("game/") || name.contains("/game/") { return if file == "game.wasm" { "game rules" } else { "art" } }
-    if file == "libgame.so" || file == "libpainter.so" { return "game machine code" }
+    if core_among(["libgame.so", "libpainter.so", "libopener.so"], file) { return "game machine code" }
     if file == "libSDL3.so" { return "SDL" }
     if core_among(["stream.so", "stream.dll", "stream.dylib", "libstream.so", "libstream.dll", "libstream.dylib"], file) { return "picture decoder" }
     if file.ends_with(".dex") { return "Java" }
@@ -292,6 +300,31 @@ priv fn inside_pieces(data: [u8], files: u64) fails { Invalid } {
     export_need(data.len() >= from && packet_u32(data, 0) == files, "pieces.bin has other files than the game")?
     for i in 0..files {
         export_need(from + packet_u32(data, 4 + 8 * i) + packet_u32(data, 8 + 8 * i) <= data.len(), "truncated file ${i + 1} in pieces.bin")?
+    }
+}
+
+/// Whether a player finds each picture of its library, whole and undamaged. library_packed has the format.
+priv fn inside_shelf(data: [u8]) fails { Invalid } {
+    export_need(!data.is_empty(), "missing game files: library.bin")?
+    let count = if data.len() < 4 { 0u64 } else { packet_u32(data, 0) }
+    let from = 4 + 20 * count + 15 & ~15
+    export_need(count > 0 && count <= 4096 && data.len() >= from, "library.bin has no table of its pictures")?
+    for i in 0..count {
+        let (row, place) = (4 + 12 * i, 4 + 12 * count + 8 * i)
+        let (at, size) = (from + packet_u32(data, place), packet_u32(data, place + 4))
+        let sides = packet_u32(data, row + 4)
+        export_need(i == 0 || packet_u32(data, row - 12) < packet_u32(data, row), "library.bin has its pictures in the wrong order")?
+        export_need(size >= 16 && at + size <= data.len(), "truncated picture ${i + 1} in library.bin")?
+        let same = packet_has(data, at, "RPI2") && packet_u32(data, at + 4) == sides & 65535 && packet_u32(data, at + 8) == sides >> 16
+        export_need(same, "library.bin has another picture ${i + 1} than its table says")?
+        let next = at + 16
+        while next < at + size {
+            export_need(next + 8 <= at + size, "truncated picture ${i + 1} in library.bin")?
+            let end = next + 8 + packet_u32(data, next)
+            let whole = end <= at + size && std.hash.crc32(data[next + 8..end]).to_u64() == packet_u32(data, next + 4)
+            export_need(whole, "damaged picture ${i + 1} in library.bin")?
+            next = end
+        }
     }
 }
 

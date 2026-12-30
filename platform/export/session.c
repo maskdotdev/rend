@@ -29,6 +29,9 @@ static const uint32_t rows_of[SESSION_FACTS] = SESSION_ROWS, wide_of[SESSION_FAC
 #ifdef REND_PIECES
 #include "pieces.h"
 #endif
+#ifdef REND_LIBRARY
+#include "named.h"
+#endif
 #elif defined(REND_PACKED)
 #include "packet_resources.h"
 #endif
@@ -123,6 +126,8 @@ typedef struct {
 #endif
 #ifdef REND_PIECES
     Pieces *pieces;
+#endif
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
     bool drawn; // by the last callback
 #endif
 #else
@@ -226,6 +231,10 @@ static bool load_game(Player *p) {
     if (!path(file, "")) return problem(p, "Cannot locate pieces.bin");
     p->pieces = pieces_open(p->game, (Slice){WORLD(p->run)}, file, p->error);
     if (!p->pieces) return false;
+#endif
+#ifdef REND_LIBRARY
+    if (!path(file, "")) return problem(p, "Cannot locate library.bin");
+    if (!named_open(p->game, (Slice){WORLD(p->run)}, file, p->error)) return false;
 #endif
     return CALL(VM_PREPARE, PART(p->art), PART(p->wall)) == 1 || problem(p, "rend_prepare refused the artwork");
 }
@@ -829,6 +838,9 @@ static bool display(Player *p) {
 #ifdef REND_PIECES
     if (!pieces_show(p->pieces, p->renderer, p->error)) return false;
 #endif
+#ifdef REND_LIBRARY
+    if (!named_show(p->renderer, p->error)) return false;
+#endif
 #elif defined(REND_PACKED)
     p->renderer = renderer_create(p->error);
     if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
@@ -947,6 +959,12 @@ static bool present(Player *p, uint32_t alpha) {
             alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
 #ifdef REND_PIECES
     if (!pieces_settle(p->pieces, p->frame, p->error)) return false;
+#endif
+#ifdef REND_LIBRARY
+    // As many pixels as the picture itself has. A list with another size of the stage is refused.
+    const uint32_t *stage = (const uint32_t *)vm_view(p->game, p->frame) + 36;
+    const StageRect fit = stage_viewport((StagePoint){(int)(stage[0] & 0xffff) ?: 1, (int)(stage[1] & 0xffff) ?: 1}, w, h);
+    if (!named_settle(p->frame, (uint32_t)fit.w, (uint32_t)fit.h, p->error)) return false;
 #endif
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
@@ -1235,6 +1253,12 @@ SDL_AppResult SDL_AppIterate(void *state) {
 #ifdef REND_PIECES
     if (pieces_fill(p->pieces, p->drawn, p->error)) p->dirty = true;
     if (p->error[0]) return failure(p);
+#endif
+#ifdef REND_LIBRARY // Pieces and pictures share the time for one picture on the screen.
+    if (named_fill(p->drawn, now, p->error)) p->dirty = true;
+    if (p->error[0]) return failure(p);
+#endif
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
     p->drawn = false;
 #endif
     for (uint32_t i = 0; i < count && !p->done; ++i) {
@@ -1253,7 +1277,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     if (p->error[0]) return failure(p);
     if (p->dirty || p->shown != alpha || p->done) {
         if (!present(p, alpha)) return failure(p);
-#ifdef REND_PIECES
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
         p->drawn = true;
 #endif
     } else SDL_Delay(2);
@@ -1277,6 +1301,9 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
 #endif
 #ifdef REND_PIECES
     pieces_close(p->pieces);
+#endif
+#ifdef REND_LIBRARY
+    named_close();
 #endif
     quads_close(p->renderer);
 #else

@@ -37,8 +37,17 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
     enable_language(CXX ASM) # The interpreter has some of each.
     set(platform "${CMAKE_CURRENT_LIST_DIR}/../../platform")
     add_subdirectory("${platform}/portable/wamr" wamr)
-    add_executable(pieces pieces.c "${desktop}/quads.c" "${platform}/export/pieces.c" "${platform}/pieces/native/painters.c"
-        "${platform}/portable/interpreter.c")
+    add_executable(pieces pieces.c "${desktop}/quads.c" "${platform}/portable/interpreter.c")
+    if(REND_PIECES)
+        target_sources(pieces PRIVATE "${platform}/export/pieces.c" "${platform}/pieces/native/painters.c")
+        target_include_directories(pieces PRIVATE "${REND_PAINTER}")
+        target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}")
+    endif()
+    if(REND_LIBRARY)
+        target_sources(pieces PRIVATE "${platform}/export/named.c" "${platform}/pieces/native/library.c")
+        target_include_directories(pieces PRIVATE "${REND_OPENER}")
+        target_link_libraries(pieces PRIVATE "${REND_OPENER}/${REND_OPENER_FILE}")
+    endif()
     if(REND_COMPILED)
         target_sources(pieces PRIVATE "${platform}/portable/native.c" "${platform}/portable/either.c")
         foreach(half native=compiled interpreter=module)
@@ -53,13 +62,14 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
         target_link_libraries(pieces PRIVATE "${REND_COMPILED}/${REND_COMPILED_FILE}")
     endif()
     configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
-    target_include_directories(pieces PRIVATE "${desktop}" "${CMAKE_CURRENT_BINARY_DIR}" "${REND_PAINTER}")
+    target_include_directories(pieces PRIVATE "${desktop}" "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_features(pieces PRIVATE c_std_11)
     target_compile_options(pieces PRIVATE -Wall -Wextra -Werror)
-    target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 REND_PIECES=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
+    target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
+        $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
         $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
-    target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}" rend_wamr SDL3::SDL3-static
+    target_link_libraries(pieces PRIVATE rend_wamr SDL3::SDL3-static
         $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>>)
     if(UNIX AND NOT APPLE)
         target_link_libraries(pieces PRIVATE pthread dl m)
