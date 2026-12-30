@@ -282,6 +282,7 @@ priv fn shots_frame(root: str, q: Query) -> std.json.Value
         then.push("hash", std.json.Value.from_u64(shot.hash.to_u64()))
         out.push("at", then.finish())
     }
+    if piece_bare(q.project) != "" { out.push("note", string_value(piece_bare(q.project))) }
     out.push("verified", .Bool { value: true })
     out.push("frame", string_value(file))
     out.finish()
@@ -372,6 +373,7 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     }
     shots_write(file, bytes)?
     out.push("sheet", string_value(file))
+    if piece_bare(project) != "" { out.push("note", string_value(piece_bare(project))) }
     if close.video {
         out.push("from", std.json.Value.from_u64(moments[0]))
         out.push("to", std.json.Value.from_u64(moments[moments.len() - 1]))

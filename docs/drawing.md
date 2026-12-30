@@ -86,7 +86,7 @@ existing formats.
 
 ## Paint parts of the picture
 
-*Under construction. A page shows pieces. The Mac player, the portable player and the pictures of `./rend replay` do not yet, and
+*Under construction. A page and the pictures of `./rend replay` show pieces. The Mac player and the portable player do not yet, and
 a build for one of them refuses `pieces`.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
@@ -225,6 +225,15 @@ numbers can then mean two pictures, these should differ in no more than what a p
 the finished piece. `order.options()` reads the optional ones.
 
 [Mosaic](../tests/games/mosaic) is a small game with such pieces.
+
+### Pieces in the pictures of a recording
+
+`./rend replay --frame` and `--sheet` always show every piece whole, however long a player waited for it. They run the same painter,
+one job for each piece. These pictures never ask a server for anything. A piece made of tiles is painted as if the
+server had said that nothing is there, and the command says so. `./rend check` looks for flashes in the same pictures.
+
+A player shows a piece once it is ready, so two players can show different pictures at the same input. `./rend pace` therefore
+does not compare its last picture for such a game, and `--evidence` refuses it.
 
 ## Draw from the world
 
@@ -935,6 +944,8 @@ Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, alo
 **Kind 0, solid.** `color`. When it is fine, multiply by the part of the pixel that is covered, taken along each side alone: `clamp(min(x + 0.5, hw) - max(x - 0.5, -hw), 0, 1)` and the same for `y`.
 
 **Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. The engine and the CPU reference refuse a list that names a missing page.
+
+**Painted pieces.** A quad on page 14 reads the piece of its row, at level 0 whatever its size, held half a texel inside the whole piece. Everything else follows its kind. A quad draws nothing while no version of its piece is there. A player may show an earlier version or a smaller draft for a while, and may round the colors into blocks. The reference has every piece as it was painted.
 
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 

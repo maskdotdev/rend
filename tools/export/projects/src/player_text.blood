@@ -175,6 +175,11 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
     if job.developer != "" { out.push(player_answers(job, defines)) }
+    if job.developer == "press" && player_pieces(project) {
+        // The tools paint a piece without a desk, a card or a clock. An order that was refused has no words.
+        out.push(player_export("rend_order_size", "() -> u32 { std.mem.size_of<rend.Order>().to_u32() }"))
+        out.push(player_export("rend_order", "(r: [World], painter: u32, place: u32, version: u32, size: u32, mut o: [rend.Order]) -> u32 {\n    let p = rend.Piece { painter, place, version, width: size & 0xffff, height: size >> 16 }\n    o[0].begin(p)\n    World.piece(r[0], p, mut o[0])\n    if o[0].whole() { o[0].length() } else { 0 }\n}"))
+    }
     if job.developer == "press" {
         // Writes the keys and the place to press, or returns 0 when the game's own policy decides.
         out.push(player_export("rend_press", "(policy: u32, seed: u32, tick: u32, keys: u32, width: u32, height: u32, mut o: [u32]) -> u32 {\n    let .Some(p) = trials.press(policy, seed, tick, keys, width, height) else { return 0 }\n    o[0] = p.keys\n    o[1] = p.x\n    o[2] = p.y\n    1\n}"))

@@ -174,6 +174,7 @@ fn State.release(mut s: State, entry: u64) {
     s.entries[entry].cell = 0
     s.entries[entry].stage = EMPTY
     s.entries[entry].lacks = 0
+    s.entries[entry].ready = 0
 }
 
 /// What a quad gets as its source for an entry: the cell, how often it was halved and whether it has a second texture.
@@ -330,10 +331,10 @@ fn State.room(s: State, entry: u64) -> Room {
     for i in 0..s.cells.to_u64() {
         if s.owner[i] == 0 { free += 1; if first == 0 { first = i.to_u32() + 1 } }
     }
+    if free > 1 { return Room { cell: first } }
     let in_view = e.seen == s.frame
     // The last free cell belongs to what replaces something in view, and to what is finished only while nothing there is not.
-    let last = in_view && (e.cell != 0 || e.covered == s.frame) && (e.stage != FINAL || s.unfinished() == 0)
-    if free > 1 || free == 1 && last { return Room { cell: first } }
+    if free == 1 && in_view && (e.cell != 0 || e.covered == s.frame) && (e.stage != FINAL || s.unfinished() == 0) { return Room { cell: first } }
     let best = ENTRIES
     let old = 0xffffffffu32
     let far = if in_view { 0u32 } else { std.num.min(e.due, 0x7fffffff) + LATER }
@@ -400,6 +401,8 @@ pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
     if cell == 0 {
         cell = s.entries[by.room.from].cell
         s.release(by.room.from)
+        // That one may be wanted soon and needs its tiles again.
+        s.stale = 1
     }
     s.owner[cell.to_u64() - 1] = TAKEN
     s.tickets += 1
@@ -407,7 +410,6 @@ pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
     s.jobs[slot] = Job { ticket: s.tickets, entry: by.entry.to_u32(), cell, shrink, has: by.has, lacks: by.lacks }
     s.entries[by.entry].job = slot.to_u32() + 1
     s.busy[by.worker.to_u64()] = s.tickets
-    // No other piece can be painted because of this, and none less.
     s.entries[by.entry].ready = 0
     s.tickets
 }

@@ -137,6 +137,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
     if given.contains("evidence") {
         if rematch { fail Invalid { message: "--evidence replays the recording to the end. Use --rematch separately for interactive practice." } }
         if !named { fail Invalid { message: "--evidence needs --target macos, web or both" } }
+        if piece_apart(project) != "" { fail Invalid { message: "--evidence cannot check this game. ${piece_apart(project)} Use --frame or --sheet." } }
     }
     if given.lookup("browser") is .Some(name) {
         if !given.contains("evidence") || target == "macos" { fail Invalid { message: "--browser goes with --evidence and --target web or both" } }

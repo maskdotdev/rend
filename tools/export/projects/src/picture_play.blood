@@ -12,6 +12,8 @@ priv struct PictureView {
     art: ModulePart, wall: ModulePart, screen: ModulePart, draw: u64,
     /// The size that the function gets, whether a frame can be shorter than its memory, and whether outlines are left out.
     size: u64, list: bool, plain: bool,
+    /// Where the game writes what a painter needs, in a game with painted pieces.
+    order: ModulePart,
 }
 
 /// How close the pictures of one moment are. With `between` above 1 there are as many for each tick, as a fast display would
@@ -92,7 +94,13 @@ priv fn picture_view(m: WasmModule, mut seat: RunsSeat, project: std.json.Value,
         fail Invalid { message: "Wasm refused rend_prepare" }
     }
     let size = field(project, "frameSpan").as_u64()
-    PictureView { art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
+    let order = ModulePart { at: 0, words: 0 }
+    if player_pieces(project) && wasm_function(m, "rend_order").is_some() {
+        let size = wasm_call(m, mut seat.machine, "rend_order_size", [])?
+        order = picture_room(m, mut seat.machine, size / 4)?
+        std.slice.fill(mut seat.machine.memory[order.at..order.at + 4 * order.words], 0)
+    }
+    PictureView { order, art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
         plain: field(field(project, "presentation"), "outlines").as_bool() == .Some(false) }
 }
 
@@ -132,7 +140,9 @@ priv fn picture_drawn(m: WasmModule, mut seat: RunsSeat, v: PictureView, alpha: 
     if v.plain && picture_outlined(memory[v.screen.at..v.screen.at + 4 * used]) {
         fail Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
     }
-    memory[v.screen.at..v.screen.at + 4 * used].to_vec()
+    let frame = memory[v.screen.at..v.screen.at + 4 * used].to_vec()
+    if v.order.words != 0 { piece_orders(m, mut seat, v, mut frame)? }
+    frame
 }
 
 /// Whether a sprite of a list has an outline, which a game can leave out of its shaders.

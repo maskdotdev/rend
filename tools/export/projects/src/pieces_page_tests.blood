@@ -54,6 +54,21 @@ priv fn pieces_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process,
     let _ = c.ask(tab, "advance(2, 0)")?
 }
 
+/// Compares a page at rest with what the processor paints for its world.
+priv fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let tape = pond_tape(PIECES_WIDE)
+    tape.data = []
+    tape.until = 0
+    let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
+    let world = c.words(tab, "rendTest.snapshot()")?
+    for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
+    let lists: Vec<Vec<u8>> = [picture_drawn(g.module, mut reel.seat, reel.view, 256)?]
+    let e = easel_new(root, g.project, .None)
+    let made = try { easel_develop(mut e, move lists)? }
+    easel_leave(move e, made is .Ok(_))
+    pond_agrees(what, made?[0], c.look(tab)?, PIECES_WIDE[0])?
+}
+
 /// How many pixels of the drawers show their bare wood, which only an empty one does.
 priv fn pieces_bare(picture: [u8]) -> u64 {
     let n = 0u64
@@ -98,6 +113,7 @@ priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     let _ = c.ask(tab, "advance(1)")?
     pieces_rest(mut c, tab, "the walk")?
     let dark = c.look(tab)?
+    g.agrees(root, mut c, tab, "museum")?
     let edge = pieces_bare(dark)
     c.hold(tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
@@ -110,6 +126,7 @@ priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     }
     let _ = c.ask(tab, "advance(2, 0)")?
     let lit = c.look(tab)?
+    g.agrees(root, mut c, tab, "museum with its lamp")?
     let turned = pond_apart(dark, lit, PIECES_WIDE[0])
     if turned.off < 2000 { fail Invalid { message: "The new version changed only ${turned.off} pixels" } }
 
@@ -138,6 +155,11 @@ priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     std.sys.Clock.sleep(std.time.millis(300))
     let _ = c.ask(tab, "advance(30)")?
     if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(1) { fail Invalid { message: "One broken piece took others along" } }
+
+    // Without a graphics card the page says so, like that of any other game.
+    let none = c.open(PIECES_WIDE, "HTMLCanvasElement.prototype.getContext = () => null; if (globalThis.OffscreenCanvas) OffscreenCanvas.prototype.getContext = () => null")?
+    c.go(none, g.url)?
+    c.until(none, "String(document.body?.innerText.includes('needs WebGL 2'))", "true")?
     if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "One broken piece stopped the game" } }
 
     // A program that stops takes its painter along, and the next one begins anew.

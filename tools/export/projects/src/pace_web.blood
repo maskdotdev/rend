@@ -161,16 +161,19 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
     }
     if path != "/picture" || local && !visit.waiting { return serve_plain(404, "Not found.") }
     let bytes = request.body.view_of()
-    let (w, h, end) = pace_web_picture(bytes)?
-    let said = try {
-        let picture = witness_compare(job.root, job.project, w, h, bytes[12..end], bytes[end..])?
-        if local {
-            let i = results.len() - 1
-            results[i] = assess_with(results[i], "picture", picture)
-            visit.matched = typed_flag(picture, "same")
-        }
-        pace_web_difference(picture, w, h)
-    } catch { Invalid { message } => "Nothing here draws the same list to compare it. $message." }
+    let said = piece_apart(job.project)
+    if said == "" {
+        let (w, h, end) = pace_web_picture(bytes)?
+        said = try {
+            let picture = witness_compare(job.root, job.project, w, h, bytes[12..end], bytes[end..])?
+            if local {
+                let i = results.len() - 1
+                results[i] = assess_with(results[i], "picture", picture)
+                visit.matched = typed_flag(picture, "same")
+            }
+            pace_web_difference(picture, w, h)
+        } catch { Invalid { message } => "Nothing here draws the same list to compare it. $message." }
+    }
     if !job.options.json { std.sys.Stdio.write_out("  $said\n") ?? () }
     visit.done = local
     serve_plain(200, "$said You can close this page.")

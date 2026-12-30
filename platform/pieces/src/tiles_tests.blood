@@ -79,6 +79,8 @@ priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
         for i in 0..count.to_u64() { let there = false; for had in w.had { if had == list[i] { there = true } }; assert there }
         let shrink = if n.ready == 4 { 0u32 } else { 2 }
         let ticket = w.s[0].start(n, shrink)
+        // The one that gave its place up has to be looked at again before anybody paints it.
+        if n.room.from != ENTRIES { assert w.s[0].entries[n.room.from].ready == 0 && w.s[0].stale != 0 }
         w.painted.push((n.place, shrink))
         assert w.s[0].painted(ticket, 256 >> shrink, false)
         w.s[0].free(n.worker)
@@ -92,8 +94,10 @@ priv fn Sim.sound(w: Sim) {
     let refs = Vec.filled(SLOTS, 0u32)
     let wishes = Vec.filled(SLOTS, 0u32)
     let blinds = 0u32
-    for n in w.t[0].needs {
-        if n.live == 0 { assert n.blind == 0; continue }
+    for i in 0..ENTRIES {
+        let n = w.t[0].needs[i]
+        // One that is known and names nothing would never be asked for again.
+        if n.live == 0 { assert n.blind == 0 && w.s[0].entries[i].known == 0; continue }
         blinds += n.blind
         for i in 0..n.ends[4].to_u64() {
             if n.slots[i] == NOWHERE { continue }
@@ -509,6 +513,15 @@ test "tiles: a finished piece keeps the slots of its drafts no longer, and none 
     let live = 0u32
     for n in w.t[0].needs { if n.live != 0 { live += 1 } }
     assert w.s[0].unfinished() == 0 && live == 0
+    // A lost card takes it all the same, and then it needs everything again.
+    w.s[0].lost(16)
+    for step in 5..9u32 {
+        let list = row_list(4, 1, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)? }
+    }
+    assert w.s[0].unfinished() == 0
 }
 
 test "tiles: a tile that comes too late for anybody goes before the room is exceeded" {
