@@ -110,7 +110,7 @@ Load in this order:
 2. The own tiles of the pieces, and paint each draft again when its tile is there.
 3. Cancel what left the list, or a fast scroll fills the line with what nobody sees any more.
 
-Painting takes a few milliseconds and a tile a few hundred. In a browser over a line with 250 ms delay, dragging over Tokyo and Europe at 1,200 and 3,000 pixels a second left no empty screen. Without the first and third step it was up to 93%.
+Painting takes a few milliseconds and a tile a few hundred. With 250 ms of delay a browser showed no gaps while dragging at 1,200 pixels a second in two sample views. At 3,000 pixels a second a turn could briefly expose unpainted ground. Check the worst frame as well as the average when setting the margin and the number of painters.
 
 ### Keep many pieces
 

@@ -102,8 +102,12 @@ fn reach(speed: i64) -> i64 { AROUND + std.num.max(speed, 0) * AHEAD / 1000 }
 fn arrival(start: i64, wide: i64, first: i64, end: i64, step: i64, speed: i64, moving: bool) -> i64 {
     if start < end && start + wide > first { return 0 }
     let (gap, towards) = if start >= end { (start - end, speed) } else { (first - (start + wide), -speed) }
-    let wait = if moving && towards <= 0 { AHEAD } else { 0i64 }
-    wait + std.num.max(gap / step * 1000 / std.num.max(towards, 400), 1)
+    // Use the actual velocity for the path ahead. Only the margin beyond it gets
+    // the search speed of a resting view. A small sideways wobble stays cheap.
+    let distance = gap / step * 1000
+    let travel = std.num.max(towards, 0) * AHEAD
+    if distance <= travel && towards > 0 { return std.num.max(distance / towards, 1) }
+    (if moving { AHEAD } else { 0 }) + std.num.max((distance - travel) / 400, 1)
 }
 
 /// Difference of two squared distances to the middle, divided by the common piece width. Factoring

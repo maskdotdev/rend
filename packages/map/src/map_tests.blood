@@ -952,12 +952,24 @@ test "the first column on the way is wanted before even a near one behind or to 
     for dir in [-1i64, 1] {
         // Ten pixels from the trailing edge. The pieces across that edge will not come into view.
         let v = View { x: WORLD / 2 + dir * 942 * step, y: WORLD / 2, step, width: 1864, height: 1003, east: dir * 3000 }
-        v.pieces(15, mut list)
-        let first = [n for n in list if n.soon > 0][0]
-        assert first.column == (if dir > 0 { 16388 } else { 16379 })
-        assert first.y == 16383 || first.y == 16384
-        assert first.soon == 58
+        for tremor in [0i64, 1, -1, 10, -10] {
+            v.south = tremor
+            v.pieces(15, mut list)
+            let first = [n for n in list if n.soon > 0][0]
+            assert first.column == (if dir > 0 { 16388 } else { 16379 })
+            assert first.y == 16383 || first.y == 16384
+            assert first.soon == 58
+        }
     }
+}
+
+test "a slow approach uses the real speed until the margin" {
+    // At 20 pixels a second the next ten pixels take half a second. A one-pixel
+    // tremor leaves nine full pixels in the margin after the look ahead.
+    assert arrival(110, 512, 0, 100, 1, 20, true) == 500
+    assert arrival(110, 512, 0, 100, 1, 1, true) > AHEAD
+    assert arrival(110, 512, 0, 100, 1, 0, true) == AHEAD + 25
+    assert arrival(110, 512, 0, 100, 1, 0, false) == 25
 }
 
 test "the level changes on the closer side of the half step, also near the limit" {
