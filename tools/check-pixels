@@ -2,6 +2,7 @@
 # Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+. ./tools/lib/checks.sh
 . ./tools/lib/check-time.sh
 usage='Usage: ./tools/check-pixels [--live | --opening]
   --opening  Check adaptive web startup and replay in Chromium and WebKit.
@@ -63,8 +64,8 @@ if [ ! -d tools/art/noto/node_modules ]; then
 else
     python3 tests/font_memory.py --full
     node --test tests/pixels/squares.mjs
-    if [ "${1:-}" = --live ]; then ./tools/checks/run squares --browser
-    else ./tools/checks/run squares
+    if [ "${1:-}" = --live ]; then run_check squares --browser
+    else run_check squares
     fi
 fi
 node tests/pixels/quads.mjs cpu
@@ -72,7 +73,7 @@ check_phase 'Fault detection'
 ./tools/check-faults
 check_phase 'Commands: devices, inspection, shared runs, a bad connection and tuning'
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
-./tools/checks/run tune-refusals
+run_check tune-refusals
 check_phase 'Art and codecs'
 ./rend blood test tools/export/projects/src/recipe_tests.blood tools/export/projects/src/webp_tests.blood \
     tools/export/projects/src/pages_tests.blood tools/export/projects/src/painting_tests.blood \
@@ -83,7 +84,7 @@ if [ ! -d tools/art/noto/node_modules ]; then absent=$absent,noto; fi
 ./rend blood test tools/art/fonts --skip-tag "$absent" --format=compact
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
-./tools/checks/run prepared
+run_check prepared
 node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/riftfall/art.mjs
 check_phase 'Quiver'
 node tests/pixels/quiver.mjs "$@"

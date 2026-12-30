@@ -2,8 +2,10 @@
 # Any playable example must participate in the same session checks.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+. ./tools/lib/checks.sh
 if [ "$#" -eq 2 ] && [ "$1" = --packages ]; then
-    exec ./tools/checks/run portable "$@"
+    run_check portable "$@"
+    exit 0
 fi
 full=false
 live=false
@@ -14,18 +16,18 @@ for option do
         *) echo "Usage: ./tools/check-games [--full] [--live] | --packages TARGETS" >&2; exit 2 ;;
     esac
 done
-./tools/checks/run contract "$@"
-./tools/checks/run describe
-./tools/checks/run elsewhere
-./tools/checks/run bell
+run_check contract "$@"
+run_check describe
+run_check elsewhere
+run_check bell
 for test in messages screen fingers wheel facts; do
-    if "$live"; then ./tools/checks/run "$test" --browser --portable
-    else ./tools/checks/run "$test"
+    if "$live"; then run_check "$test" --browser --portable
+    else run_check "$test"
     fi
 done
 for test in typing online loading; do
-    if "$live"; then ./tools/checks/run "$test" --browser
-    else ./tools/checks/run "$test"
+    if "$live"; then run_check "$test" --browser
+    else run_check "$test"
     fi
 done
 for test in hours faults real; do node "tests/connection/$test.mjs"; done
@@ -34,23 +36,23 @@ if "$live"; then
     node tests/connection/pages.mjs --webkit
 fi
 if "$full"; then
-    if "$live"; then ./tools/checks/run switch --live
-    else ./tools/checks/run switch
+    if "$live"; then run_check switch --live
+    else run_check switch
     fi
-    ./tools/checks/run saves
+    run_check saves
     node --test tests/pixels/save-store.mjs
     if "$live"; then
-        if [ "$(uname -sm)" = "Darwin arm64" ]; then ./tools/checks/run bounded --browser --mac
-        else ./tools/checks/run bounded --browser
+        if [ "$(uname -sm)" = "Darwin arm64" ]; then run_check bounded --browser --mac
+        else run_check bounded --browser
         fi
-    else ./tools/checks/run bounded
+    else run_check bounded
     fi
-    if "$live"; then ./tools/checks/run starter --browser
-    else ./tools/checks/run starter
+    if "$live"; then run_check starter --browser
+    else run_check starter
     fi
 fi
 if "$live"; then
-    ./tools/checks/run background
-    ./tools/checks/run live
-    ./tools/checks/run portable
+    run_check background
+    run_check live
+    run_check portable
 fi
