@@ -89,6 +89,10 @@ pub trait Game {
     fn picture(w: Self, place: u32) -> u32 { 0 }
     /// This place now holds the file requested earlier.
     fn loaded(mut w: Self, place: u32, file: u32) {}
+    /// What a piece of the picture is painted from. Only the picture asks, never the rules, and maybe more than once. // with pieces
+    fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {} // with pieces
+    /// The pieces that will show soon, so that they are there in time. // with pieces
+    fn soon(w: Self, mut ahead: rend.Ahead) {} // with pieces
     /// The track that fits this world, numbered from 1. Zero asks for silence.
     fn music(w: Self) -> u32 { 0 }
     /// The controls in reading order and announcements of the last tick, for a project with reader.

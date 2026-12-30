@@ -1,0 +1,101 @@
+namespace museum_painter
+
+// Paints the drawers of a collection. Each one holds a butterfly that follows from its number, on the paper of its room. The
+// first file has the number of the paper's file for each room, so the painter learns only from it what else it needs. What it
+// unpacked it keeps.
+
+const GRAIN: u64 = 4096
+const ROOMS: u32 = 1
+
+struct Paper { number: u32, grain: Vec<u8> }
+pub struct Painter { rooms: Vec<u8>, papers: Vec<Paper> }
+
+fn mix(n: u32) -> u32 {
+    let a = (n ^ n >> 16).wrapping_mul(0x45d9f3b)
+    let b = (a ^ a >> 16).wrapping_mul(0x45d9f3b)
+    b ^ b >> 16
+}
+
+/// The number of the paper of this drawer, which `data` begins with.
+fn Painter.paper(mut p: Painter, given: rend.Given) -> u32 {
+    if p.rooms.len() == 0 { for f in given.files { if f.number == ROOMS { for b in f.bytes { p.rooms.push(b) } } } }
+    let room = given.data[0].to_u64()
+    if room < p.rooms.len() { p.rooms[room].to_u32() } else { 0 }
+}
+
+fn Painter.find(p: Painter, number: u32) -> Option<u64> {
+    for i in 0..p.papers.len() { if p.papers[i].number == number { return .Some(i) } }
+    .None
+}
+
+/// The file has a length and a value for each run.
+fn Painter.unpack(mut p: Painter, number: u32, given: rend.Given) -> Option<u64> {
+    if p.find(number) is .Some(at) { return .Some(at) }
+    for f in given.files {
+        if f.number != number { continue }
+        let grain: Vec<u8> = []
+        let i = 0u64
+        while i + 1 < f.bytes.len() {
+            for _ in 0..f.bytes[i].to_u64() { grain.push(f.bytes[i + 1]) }
+            i += 2
+        }
+        if grain.len() != GRAIN { return .None }
+        p.papers.push(Paper { number, grain: move grain })
+        return .Some(p.papers.len() - 1)
+    }
+    .None
+}
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter { rooms: [], papers: [] } }
+    fn more(mut p: Painter, job: rend.Job, given: rend.Given, mut more: rend.More) {
+        if given.data.len() != 3 { return }
+        let paper = p.paper(given)
+        if paper == 0 { more.file(ROOMS) } else if p.find(paper).is_none() { more.file(paper) }
+    }
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        if given.data.len() != 3 { return .Failed }
+        let paper = p.paper(given)
+        let .Some(sheet) = p.unpack(paper, given) else { return .Failed }
+        let seed = mix(given.data[1] ^ job.piece.place.wrapping_mul(0x9e3779b9))
+        let body = given.data[2]
+        let step = (1u32 << job.shrink).to_i64()
+        let full = job.piece.width.to_i64()
+        let tall = job.piece.height.to_i64()
+        let wing = full * (28 + (seed >> 8 & 15).to_i64()) / 100
+        let drop = tall * (18 + (seed >> 12 & 15).to_i64()) / 100
+        let tint = [seed & 255, seed >> 8 & 255, seed >> 16 & 255]
+        let at = 0u64
+        for row in job.from..job.to {
+            let y = row.to_i64() * step + step / 2 - tall / 2
+            for column in 0..job.width {
+                let x = column.to_i64() * step + step / 2 - full / 2
+                let across = if x < 0 { -x } else { x }
+                let grain = p.papers[sheet].grain[((y & 63) * 64 + (x & 63)).to_u64()].to_u32()
+                // Two round wings on each side of a narrow body.
+                let upper = (across - wing / 2) * (across - wing / 2) * 4 * drop * drop + (y + drop / 2) * (y + drop / 2) * wing * wing * 2
+                let lower = (across - wing / 3) * (across - wing / 3) * 9 * drop * drop + (y - drop / 2) * (y - drop / 2) * wing * wing * 3
+                let edge = wing * wing * drop * drop
+                let near = std.num.min(upper, lower)
+                let red = 214 + grain
+                let green = 204 + grain
+                let blue = 184 + grain
+                let off = 255u8
+                if across * 48 < full && y * y * 9 < tall * tall / 3 {
+                    red = body & 255; green = body >> 8 & 255; blue = body >> 16 & 255
+                    off = 0
+                } else if near < edge {
+                    let inner = near * 4 < edge
+                    red = if inner { 255 - tint[0] } else { tint[0] / 2 + 64 }
+                    green = if inner { 255 - tint[1] } else { tint[1] / 2 + 64 }
+                    blue = if inner { 255 - tint[2] } else { tint[2] / 2 + 64 }
+                    off = (near * 254 / edge).to_u8()
+                }
+                out[at] = 0xff000000 | blue << 16 | green << 8 | red
+                if beside.len() != 0 { beside[at] = off }
+                at += 1
+            }
+        }
+        if beside.len() != 0 { .Both } else { .Color }
+    }
+}

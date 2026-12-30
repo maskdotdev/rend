@@ -8,6 +8,7 @@ priv const STAGE_OUTGROWN: u64 = 3
 // The kind of a wheel message, as in tools/pixels/wheel.mjs, and how many boxes engine/src/clips.blood can hold.
 priv const STAGE_WHEEL: u64 = 5
 priv const STAGE_CLIPS: u64 = 255
+priv const STAGE_PIECES: u64 = 65 // PIECE_SLOTS of the engine
 
 /// `room` is how many words a typed world may have before its worker asks for a larger build.
 priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool = false) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
@@ -192,16 +193,11 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail neither its file nor its lines are there, so such a game compiles byte for byte as if nobody had written them.
-    let detail = "engine/src/detail.blood"
-    if files.contains(detail) && core_empty(field(presentation, "detail")) {
-        let _ = files.shift_remove(detail)
-        if files.contains(play) {
-            let kept: Vec<str> = []
-            for line in stage_text(files, play)?.split("\n") { if !line.ends_with(" // with detail") { kept.push(line.clone()) } }
-            files.insert(play, std.text.join(kept, "\n"))
-        }
-    }
+    // Without detail or pieces neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
+    // had written them.
+    if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
+    let painted = !core_empty(field(project, "pieces"))
+    if !painted { stage_without(mut files, "pieces") }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {
         let atlas = field(presentation, "atlas")
@@ -209,9 +205,9 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
-        let parts = stage_text(files, list)?.split("1_279")
-        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_279" } }
-        let quads = stage_number(presentation, "quads", 1024) + slots
+        let parts = stage_text(files, list)?.split("1_344")
+        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_344" } }
+        let quads = stage_number(presentation, "quads", 1024) + slots + if painted { STAGE_PIECES } else { 0 }
         let source = std.text.join(parts, "${quads}")
         if !core_empty(field(presentation, "sharp")) {
             let flag = "const SHARP_ATLAS: bool = false"
@@ -231,6 +227,19 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let bytes = stage_number(reader, "bytes", 0)
         source = stage_first(source, "1_024", "${entries}")
         files.insert(page, stage_first(source, "16_384", "${bytes}"))
+    }
+}
+
+/// Leaves a part of the engine out that few games use: its file, and the lines of others that end in its name.
+priv fn stage_without(mut files: Map<str, str>, name: str) {
+    if files.shift_remove("engine/src/$name.blood") is .None { return }
+    for file in ["play", "canvas", "clips"] {
+        let path = "engine/src/$file.blood"
+        let .Some(text) = files.lookup(path) else { continue }
+        if !text.contains(" // with $name") { continue }
+        let kept: Vec<str> = []
+        for line in text.split("\n") { if !line.ends_with(" // with $name") { kept.push(line.clone()) } }
+        files.insert(path, std.text.join(kept, "\n"))
     }
 }
 

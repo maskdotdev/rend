@@ -114,6 +114,7 @@ void main() {
     // Glows have no texture. Interpolate their normalized position in its place,
     // keeping local pixels for the coverage test on coarse rasterizers.
     vAt = vec4(at, kind == 3u ? way : halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
+    // @PIECES@ if (vPage == 14u) vAt.zw = part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way));
 
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);

@@ -1,0 +1,10 @@
+{
+  "id": "games.test.museum", "title": "Museum", "display": "Museum", "description": "Walk along the drawers to the last one. Space turns the lamp on or off.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "keys": 7, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "Space": 4 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Walk" },
+  "policies": ["steady", "curious"], "metrics": { "walked": "max", "ticks": "max" },
+  "tape": { "magic": ["MUS1"], "extension": "museum" },
+  "presentation": { "atlas": "atlas.png", "fragment": ["sheen.frag"] },
+  "pieces": { "painter": "painter", "side": 256, "memoryMiB": 16, "filesMiB": 1, "beside": true, "files": ["art/rooms.bin", "art/laid.bin", "art/woven.bin"] }
+}

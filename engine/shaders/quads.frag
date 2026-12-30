@@ -4,6 +4,9 @@
 // material may depend on time or on neighboring pixels.
 uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
+// @PIECES@ uniform highp sampler2DArray uPieces; // painted while the game runs, one level
+// @BESIDE@ #define REND_BESIDE 1
+// @BESIDE@ uniform highp sampler2DArray uBeside;
 // @PAGES@ flat in uint vPage;
 // @PAGE@ uniform sampler2D uPage@N@;
 uniform float uTime; // the clock of the scene in seconds
@@ -25,10 +28,23 @@ const uint ADD = 1u << 28u, FINE = 1u << 29u;
 const vec3 OUTLINE = vec3(1.0, 0.90, 0.48);
 
 vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
+// @PIECES@ // Where a painted piece lies. The host has put the layer into the lower half of `from`, and above it how often the
+// @PIECES@ // sides of what is there are halved. `place` counts in texels of the whole piece all the same.
+// @PIECES@ vec3 painted(vec2 place, vec2 sheet) {
+// @PIECES@     float halved = exp2(float(vQuad.x >> 16u & 15u));
+// @PIECES@     vec2 part = halves(vQuad.y), rim = min(vec2(0.5 * halved), 0.5 * part);
+// @PIECES@     return vec3(clamp(place, rim, part - rim) / (halved * sheet), float(vQuad.x & 65535u));
+// @PIECES@ }
+// @BESIDE@ // What a painter left beside the color of this place, from 0 to 1. It is 1 for anything else.
+// @BESIDE@ float beside(vec2 place) {
+// @BESIDE@     if (vPage != 14u || (vQuad.x >> 24u & 1u) == 0u) return 1.0;
+// @BESIDE@     return textureLod(uBeside, painted(place, vec2(textureSize(uBeside, 0).xy)), 0.0).r;
+// @BESIDE@ }
 
 // Never reads what lies outside the source, also not through a smaller copy, whose texels are larger. A level hardly
 // above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
+    // @PIECES@ if (vPage == 14u) return textureLod(uPieces, painted(place, vec2(textureSize(uPieces, 0).xy)), 0.0);
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
     place = clamp(place, from + rim, from + part - rim);
     // @PICK@ return textureLod(uPage@N@, place / vSheet, level);

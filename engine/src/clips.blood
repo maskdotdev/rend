@@ -8,7 +8,11 @@ const FULL_CLIPS: u32 = 5
 // Each spare slot holds a box in its first four words. The last word belongs to a separate stack of numbers,
 // since the same box may be open several times. finish packs just the edges, two boxes to a slot.
 @inline(always)
-fn Canvas.room(c: Canvas) -> u64 { c.quads.len() - CLIPS }
+fn Canvas.room(c: Canvas) -> u64 {
+    let spare = CLIPS
+    let spare = CLIPS + PIECE_SLOTS // with pieces
+    c.quads.len() - spare
+}
 
 /// Opens a window on the stage. Its edges stay in place through later changes of camera.
 pub fn Canvas.clip(mut c: Canvas, box: Area) {

@@ -4,6 +4,10 @@
 // Fixed exports omit unused paths. A direct import keeps the full renderer.
 const BACKGROUNDS = import.meta.rendBackgrounds !== false, CLIPS = import.meta.rendClips !== false
 const CUSTOM = import.meta.rendMaterials !== false, PICTURES = import.meta.rendPictures !== false
+const PIECES = import.meta.rendPieces !== false
+// Painted pieces of the one game on this page. A game without them does not ship a word about it.
+let pieces
+export function showPieces(painted) { pieces = painted }
 const ADAPTIVE = import.meta.rendVariants !== false, BAKED = import.meta.rendBaked !== false
 const REPEATS = import.meta.rendRepeats !== false
 
@@ -413,7 +417,9 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
       PICTURES && pictures?.sample(gl, each, old)
       gl.uniform1i(each.uBack ?? null, 1)
       if (REPEATS) gl.uniform1i(each.uRepeats ?? null, 13)
+      PIECES && pieces?.sample(each)
     }
+    PIECES && pieces?.attach(gl)
     for (const each of next) use(each)
     // Only an initial link submitted before image decoding can install
     // variants. Other pages and a restored context load the full program.
@@ -552,6 +558,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
   function forget() {
     if (PICTURES) pictures?.lost()
+    if (PIECES) pieces?.lost()
     opening = replaceProgram = program = custom = cover = lists = textures = light = backgrounds = undefined
     programs = []
   }

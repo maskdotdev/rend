@@ -1053,3 +1053,242 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     },
   }
 }
+
+// Runs in a worker and paints one piece at a time with the program of the game. A program that stopped or that keeps more than
+// the project allows begins anew. What it needs is loaded once, when the first piece asks for it.
+function paintPieces({ files, filesMiB, stateMiB, beside }) {
+  const MIB = 1 << 20, BAND = 65536, MOST = 16, waiting = []
+  const pause = new MessageChannel()
+  let compiled, painter, stopped, awake
+  pause.port1.onmessage = () => awake()
+
+  async function unpack(file) {
+    const [size, path] = files[file]
+    let body
+    if (path) {
+      const response = await fetch(path)
+      if (!response.ok) throw Error(path + " returned " + response.status)
+      body = response.body
+    } else {
+      const encoded = await new Promise(done => { waiting[file] = done; self.postMessage({ file }) })
+      const text = Uint8Array.fromBase64 ? null : atob(encoded)
+      body = new Response(text === null ? Uint8Array.fromBase64(encoded) : Uint8Array.from(text, c => c.charCodeAt(0))).body
+    }
+    const raw = new Uint8Array(await new Response(body.pipeThrough(new DecompressionStream("deflate"))).arrayBuffer())
+    if (raw.length !== size) throw Error("A file for the painter is damaged")
+    return raw
+  }
+
+  async function begin() {
+    compiled ??= await WebAssembly.compile(await unpack(0))
+    const code = (await WebAssembly.instantiate(compiled, {})).exports
+    code.__wasm_call_ctors()
+    const allocate = size => {
+      const at = code.blood_alloc(size, 16) >>> 0
+      if (!at) throw Error("No memory for the painter")
+      return at
+    }
+    const sizes = files.slice(1).map(([size]) => size), room = Math.min(filesMiB * MIB, sizes.reduce((a, b) => a + b, 0))
+    const shelf = code.rend_shelf_size()
+    const at = { shelf: allocate(shelf), sizes: allocate(4 * sizes.length + 4), wanted: allocate(4 * MOST), table: allocate(12 * MOST),
+      asked: allocate(4 * MOST), order: allocate(code.rend_order_size()), room: allocate(room + 1), color: allocate(4 * BAND), soft: allocate(BAND) }
+    new Uint8Array(code.memory.buffer, at.shelf, shelf).fill(0)
+    new Uint32Array(code.memory.buffer, at.sizes, sizes.length).set(sizes)
+    return { code, at, room, box: code.rend_painter_new(), least: code.memory.buffer.byteLength }
+  }
+
+  // The painter names files until it has them all.
+  async function gather(stage) {
+    const { code, at, room, box } = painter
+    let count = 0
+    for (let round = 0; round < 6; round++) {
+      const more = code.rend_more(box, at.order, 1, stage, at.table, 3 * count, at.room, room, at.asked, MOST) >>> 0
+      if (!more) return count
+      if (count + more > MOST) throw Error("A piece needs too many files")
+      new Uint32Array(code.memory.buffer, at.wanted + 4 * count, more).set(new Uint32Array(code.memory.buffer, at.asked, more))
+      count += more
+      const missing = code.rend_shelf_place(at.shelf, 1, at.wanted, count, at.sizes, files.length - 1, at.room, room, at.table, 3 * MOST) >>> 0
+      if (missing === 0xffffffff) throw Error("The files of a piece need more than pieces.filesMiB, or one has no such number")
+      const table = new Uint32Array(code.memory.buffer, at.table, 3 * count).slice()
+      await Promise.all(Array.from({ length: count }, async (_, i) => {
+        if (missing >> i & 1) {
+          const raw = await unpack(table[3 * i])
+          new Uint8Array(code.memory.buffer, at.room + table[3 * i + 1], raw.length).set(raw)
+        }
+      }))
+    }
+    throw Error("The painter never has enough files")
+  }
+
+  async function paint({ ticket, stage, order, width, height, band }) {
+    if (painter && painter.code.memory.buffer.byteLength - painter.least > stateMiB * MIB) painter = null
+    painter ??= await begin()
+    const { code, at, room, box } = painter
+    new Uint32Array(code.memory.buffer, at.order, order.length).set(order)
+    const count = await gather(stage)
+    for (let y = 0; y < height; y += band) {
+      // Lets a word that nobody wants this any more come in.
+      await new Promise(done => { awake = done; pause.port2.postMessage(0) })
+      if (stopped === ticket) return
+      const rows = Math.min(band, height - y), pixels = rows * width
+      const got = code.rend_paint(box, at.order, 1, stage, y, y + rows, at.table, 3 * count, at.room, room, at.color, pixels, at.soft, beside ? pixels : 0)
+      if (!got) return "The painter refused a piece"
+      const color = code.memory.buffer.slice(at.color, at.color + 4 * pixels), soft = got === 2 ? code.memory.buffer.slice(at.soft, at.soft + pixels) : null
+      self.postMessage({ ticket, rows, color, soft }, soft ? [color, soft] : [color])
+    }
+  }
+
+  self.onmessage = async ({ data }) => {
+    if (data.stop) { stopped = data.stop; return }
+    if (data.file !== undefined) return waiting[data.file](data.text)
+    let failed
+    try { failed = await paint(data) } catch (error) {
+      painter = null
+      failed = String(error?.message ?? error)
+    }
+    self.postMessage({ ticket: data.ticket, done: true, failed })
+  }
+}
+
+/** Shows the pieces that a program of the game paints. The desk in the game's module decides what is painted and sent next. This
+ *  has the painters, the way to the card and the two textures. `ask` calls the module. */
+export function createPieces(config, ask, redraw) {
+  const { side, memoryMiB, beside } = config, texel = beside ? 5 : 4, MIB = 1 << 20, NO_UPLOADS = 0xffffffff
+  const DROP = 1, UPLOAD = 2, PAINT = 3, COLORS = 14, SOFT = 15, ORDER = 32 // bytes of a desk before its order
+  const now = () => performance.now() >>> 0, painters = [], jobs = new Map(), warned = new Set()
+  const options = { ...config, files: config.files.map(([size, path]) => path ? [size, new URL(path, location.href).href] : [size]) }
+  let cells = Math.min(256, Math.floor(memoryMiB * MIB / (side * side * texel)))
+  let world, desk, buffer, act, gl, colors, soft, white, spent = 0, last = 0, sent = 0
+
+  function warn(message) {
+    if (!warned.has(message)) console.warn("Painted pieces: " + message)
+    warned.add(message)
+  }
+
+  function launch(index) {
+    const url = URL.createObjectURL(new Blob(["(" + paintPieces.toString() + ")(" + JSON.stringify(options) + ")"], { type: "text/javascript" }))
+    const worker = new Worker(url), painter = { worker, ticket: 0 }
+    worker.onmessage = ({ data }) => {
+      URL.revokeObjectURL(url)
+      const { ticket, file } = data
+      if (file !== undefined) return worker.postMessage({ file, text: document.getElementById("piece" + file).textContent })
+      const job = jobs.get(ticket)
+      if (!data.done) {
+        if (job && ask("rend_desk_painted", desk, 1, ticket, data.rows, data.soft ? 1 : 0)) { job.colors.push(data.color); job.soft.push(data.soft) }
+        return
+      }
+      ended(index, data.failed)
+    }
+    worker.onerror = event => {
+      event.preventDefault()
+      worker.terminate()
+      painters[index] = undefined
+      ended(index, event.message || "A painter stopped", painter.ticket)
+    }
+    return painters[index] = painter
+  }
+
+  function ended(index, failed, ticket = painters[index].ticket) {
+    if (painters[index]) painters[index].ticket = 0
+    if (failed) { warn(failed); jobs.delete(ticket) }
+    ask("rend_desk_ended", desk, 1, index, ticket, failed ? 1 : 0, now())
+    work()
+  }
+
+  function copy(ticket, y, rows, cell, width, second, band) {
+    const job = jobs.get(ticket), size = second ? 1 : 4, at = Math.floor(y / band)
+    const bytes = second && !job.soft[at] ? (white ??= new Uint8Array(65536).fill(255)).subarray(0, rows * width) :
+      new Uint8Array((second ? job.soft : job.colors)[at], (y - at * band) * width * size, rows * width * size)
+    gl.activeTexture(gl.TEXTURE0 + (second ? SOFT : COLORS))
+    if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, second ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, bytes)
+    if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    sent += bytes.length
+  }
+
+  // Without `begun` nothing goes to the card. A painter that is done gets its next piece at once, whatever the display does.
+  function work(begun) {
+    for (;;) {
+      const what = ask("rend_desk_next", world, 1, desk, 1, now(), begun === undefined ? NO_UPLOADS : (performance.now() - begun) * 1000 >>> 0)
+      if (!what) return
+      const [ticket, a, b, c, width, second, done, band] = act, job = jobs.get(ticket)
+      if (what === DROP) {
+        jobs.delete(ticket)
+        for (const painter of painters) if (painter?.ticket === ticket) painter.worker.postMessage({ stop: ticket })
+      } else if (what === UPLOAD) {
+        copy(ticket, a, b, c, width, second, band)
+        if (!done) continue
+        jobs.delete(ticket)
+        redraw()
+      } else if (what === PAINT) {
+        const painter = painters[a] ?? launch(a)
+        painter.ticket = ticket
+        jobs.set(ticket, { colors: [], soft: [] })
+        painter.worker.postMessage({ ticket, stage: b, width, height: second, band: done, order: new Uint32Array(buffer, desk + ORDER, c).slice() })
+      }
+    }
+  }
+
+  function array(unit, format) {
+    const made = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE0 + unit)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, made)
+    for (const way of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, way, gl.CLAMP_TO_EDGE)
+    for (const way of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, way, gl.LINEAR)
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, format, side, side, cells)
+    return made
+  }
+
+  return {
+    /** Begins with an empty desk, also when another build of the game takes over. */
+    open(run, at) {
+      world = run
+      desk = at
+      for (const painter of painters) painter?.worker.terminate()
+      painters.length = 0
+      jobs.clear()
+      new Uint8Array(buffer, desk, ask("rend_desk_size")).fill(0)
+      if (!ask("rend_desk_open", desk, 1, cells, config.painters)) throw Error("Give pieces.memoryMiB room for at least two pieces")
+    },
+    bind(memory, at) { buffer = memory; act = new Uint32Array(memory, at, 8) },
+    /** Puts the places on the card into a finished list. */
+    settle(list, words) {
+      if (!ask("rend_desk_settle", world, 1, desk, 1, list, words, now())) throw Error("The game drew no valid picture")
+      work()
+    },
+    /** Sends what fits into this frame. */
+    upload(time) {
+      if (!colors) return
+      const begun = performance.now()
+      ask("rend_desk_budget", desk, 1, spent * 1000 >>> 0, last ? (time - last) * 1000 >>> 0 : 0, 4)
+      last = time
+      work(begun)
+      spent = performance.now() - begun
+    },
+    sample(each) {
+      gl.uniform1i(each.uPieces ?? null, COLORS)
+      gl.uniform1i(each.uBeside ?? null, SOFT)
+    },
+    attach(context) {
+      gl = context
+      while (!colors) {
+        while (gl.getError()) if (gl.isContextLost()) return
+        colors = array(COLORS, gl.RGBA8)
+        if (beside) soft = array(SOFT, gl.R8)
+        if (gl.getError() !== gl.OUT_OF_MEMORY) return
+        gl.deleteTexture(colors)
+        gl.deleteTexture(soft)
+        colors = soft = undefined
+        if (cells === 2) throw Error("The graphics card has no memory for two pieces")
+        cells = Math.max(2, cells >> 1)
+        ask("rend_desk_lost", desk, 1, cells)
+      }
+    },
+    lost() {
+      colors = soft = undefined
+      ask("rend_desk_lost", desk, 1, cells)
+      jobs.clear()
+    },
+    stats: () => ({ empty: ask("rend_desk_empty", desk, 1), unfinished: ask("rend_desk_unfinished", desk, 1), used: ask("rend_desk_used", desk, 1), cells, sent, painting: jobs.size }),
+  }
+}

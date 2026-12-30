@@ -52,7 +52,8 @@ export function shaderParts(text, files) {
 // for just the pages, clips and outlines in this game. CLIPS, OUTLINES and PAGES are lines for all of them, PAGE one for
 // each page and PICK the one to run.
 export function quadShader(text, pages, clips = false, outlines = true, fontFirst = 0) {
-  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
+  // Only a build in Blood opens the lines for painted pieces.
+  return text.replace(/^ *\/\/ @(PIECES|BESIDE)@ .*\n/gm, "").replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
     if (which === "FONTS") return fontFirst ? indent + line.replaceAll("@N@", String(fontFirst)) + "\n" : ""
     if (which === "CLIPS" || which === "OUTLINES") return (which === "CLIPS" ? clips : outlines) ? indent + line + "\n" : ""
     if (pages <= 1) return ""

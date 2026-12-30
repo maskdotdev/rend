@@ -1,0 +1,231 @@
+namespace pieces
+
+priv const SIDE: u32 = 512 | 512 << 16
+
+priv fn states(cells: u32, painters: u32) -> Vec<State> {
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0,
+        busy: [0; 4], owner: [0; 256], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
+    assert out[0].open(cells, painters)
+    out
+}
+
+/// A list with one quad for each of these pieces, given as place, version and side on the stage.
+priv fn shows(all: [(u32, u32, u32)]) -> Vec<u32> {
+    let out = Vec.filled(HEAD + 12 * all.len(), 0u32)
+    out[32] = all.len().to_u32()
+    out[39] = all.len().to_u32()
+    for i in 0..all.len() {
+        let (place, version, side) = all[i]
+        let at = HEAD + 8 * i
+        out[at + 2] = side << 7 | side << 23
+        out[at + 3] = i.to_u32()
+        out[at + 4] = SIDE
+        out[at + 6] = PAGE << 20
+        let row = HEAD + 8 * all.len() + 4 * i
+        out[row] = 1
+        out[row + 1] = place
+        out[row + 2] = version
+        out[row + 3] = SIDE
+    }
+    out
+}
+
+/// Where quad `i` of a settled list finds its piece, or none.
+priv fn source(list: [u32], i: u64) -> Option<u32> { if list[HEAD + 8 * i + 2] == 0 { .None } else { .Some(list[HEAD + 8 * i + 3]) } }
+
+/// Has everything painted that is wanted, a draft first where one is due, and uploads all of it.
+priv fn work(mut s: State, draft: u32) -> Vec<(u32, u32)> {
+    let done: Vec<(u32, u32)> = []
+    loop {
+        while s.drop() != 0 { }
+        s.budget(0, 0, 4)
+        while s.upload() is .Some(u) { }
+        let .Some(n) = s.next() else { break }
+        let shrink = if n.draft { draft } else { 0 }
+        let ticket = s.start(n, shrink)
+        done.push((n.place, shrink))
+        let high = 512u32 >> shrink
+        let y = 0u32
+        while y < high { let rows = std.num.min(band(512 >> shrink), high - y); assert s.painted(ticket, rows, false); y += rows }
+        s.free(n.worker)
+        for _ in 0..40 { s.budget(0, 0, 4); while s.upload() is .Some(u) { } }
+    }
+    done
+}
+
+test "pieces: a draft comes first in view, the finished one next and what is expected without a draft" {
+    let all = states(8, 1)
+    let list = shows([(1, 0, 100), (2, 0, 300)])
+    assert all[0].settle(mut list, 0)
+    all[0].expect(1, 3, 0, SIDE, 700)
+    all[0].expect(1, 4, 0, SIDE, 200)
+    assert source(list, 0) is .None && source(list, 1) is .None
+    // The larger of both first. A draft of everything in view comes before anything better.
+    assert work(mut all[0], 2) == [(2, 2), (1, 2), (2, 0), (1, 0), (4, 0), (3, 0)]
+    let next = shows([(1, 0, 100), (2, 0, 300)])
+    assert all[0].settle(mut next, 16)
+    let .Some(a) = source(next, 0) else { assert false; return }
+    let .Some(b) = source(next, 1) else { assert false; return }
+    assert a != b && (a | b) >> 16 == 0
+    assert work(mut all[0], 2) == []
+}
+
+test "pieces: a draft is shown at its own scale until the finished piece replaces all of it" {
+    let all = states(4, 1)
+    let list = shows([(1, 0, 100)])
+    assert all[0].settle(mut list, 0)
+    let .Some(n) = all[0].next() else { assert false; return }
+    assert n.draft
+    let ticket = all[0].start(n, 1)
+    assert all[0].next() is .None
+    assert all[0].painted(ticket, 256, true)
+    all[0].free(n.worker)
+    all[0].budget(0, 0, 4)
+    let steps: Vec<Upload> = []
+    while all[0].upload() is .Some(u) { steps.push(u) }
+    // Its rows in one go, then the second texture, which only the last step completes.
+    assert steps.len() == 2 && !steps[0].beside && steps[0].rows == 256 && !steps[0].last && steps[1].beside && steps[1].last
+    let shown = shows([(1, 0, 100)])
+    assert all[0].settle(mut shown, 16) && source(shown, 0) == .Some(steps[0].cell | 1 << 16 | SOFT)
+    let .Some(better) = all[0].next() else { assert false; return }
+    let second = all[0].start(better, 0)
+    assert !better.draft && all[0].painted(second, 128, false)
+    all[0].budget(0, 0, 4)
+    let part = all[0].upload()
+    assert part is .Some(u) && u.rows == 128 && !u.last && u.cell != steps[0].cell
+    let half = shows([(1, 0, 100)])
+    assert all[0].settle(mut half, 32) && source(half, 0) == .Some(steps[0].cell | 1 << 16 | SOFT)
+}
+
+test "pieces: the old version stays until the new one is complete" {
+    let all = states(3, 1)
+    let list = shows([(1, 0, 100)])
+    assert all[0].settle(mut list, 0)
+    assert work(mut all[0], 0) == [(1, 0)]
+    let old = shows([(1, 1, 100)])
+    assert all[0].settle(mut old, 16)
+    let .Some(before) = source(old, 0) else { assert false; return }
+    // No draft takes the place of a finished old one.
+    let .Some(n) = all[0].next() else { assert false; return }
+    assert n.version == 1 && !n.draft
+    assert work(mut all[0], 3) == [(1, 0)]
+    let new = shows([(1, 1, 100)])
+    assert all[0].settle(mut new, 32)
+    assert source(new, 0) is .Some(after) && after != before
+}
+
+test "pieces: what left the picture is dropped at once and its painter answers for nothing" {
+    let all = states(4, 2)
+    let list = shows([(1, 0, 100), (2, 0, 50)])
+    assert all[0].settle(mut list, 0)
+    let tickets: Vec<u32> = []
+    while all[0].next() is .Some(n) { tickets.push(all[0].start(n, 0)) }
+    assert tickets.len() == 2 && all[0].painted(tickets[0], 128, false)
+    let next = shows([(2, 0, 50), (3, 0, 10)])
+    assert all[0].settle(mut next, 16)
+    assert all[0].drop() == tickets[0] && all[0].drop() == 0
+    assert !all[0].painted(tickets[0], 128, false) && all[0].painted(tickets[1], 128, false)
+    // Its painter is still at it.
+    assert all[0].next() is .None
+    all[0].free(0)
+    assert all[0].next() is .Some(n) && n.place == 3 && n.worker == 0
+}
+
+test "pieces: cells go to what is in view and never away from it" {
+    let all = states(3, 1)
+    let list = shows([(1, 0, 100), (2, 0, 90)])
+    assert all[0].settle(mut list, 0)
+    all[0].expect(1, 9, 0, SIDE, 100)
+    // Two in view, and the third cell is for what replaces one of them.
+    assert work(mut all[0], 0) == [(1, 0), (2, 0)]
+    let crowd = shows([(1, 0, 100), (2, 1, 90), (3, 0, 80)])
+    assert all[0].settle(mut crowd, 16)
+    assert work(mut all[0], 0) == [(2, 0)]
+    let still = shows([(1, 0, 100), (2, 1, 90), (3, 0, 80)])
+    assert all[0].settle(mut still, 32)
+    assert source(still, 0).is_some() && source(still, 1).is_some()
+    // The old version is of no use now, so the third gets in.
+    assert source(still, 2) is .None && work(mut all[0], 0) == [(3, 0)]
+    // An expected piece takes no cell from one that is needed sooner.
+    let away = shows([])
+    assert all[0].settle(mut away, 48)
+    for (place, due) in [(1u32, 100u32), (2, 200), (5, 300), (6, 900)] { all[0].expect(1, place, if place == 2 { 1 } else { 0 }, SIDE, due) }
+    let done = work(mut all[0], 0)
+    for (place, _) in done { assert place != 6 }
+}
+
+test "pieces: a lost card gets everything again" {
+    let all = states(4, 1)
+    let list = shows([(1, 0, 100)])
+    assert all[0].settle(mut list, 0)
+    assert work(mut all[0], 0) == [(1, 0)]
+    all[0].lost(CELLS.to_u32())
+    let next = shows([(1, 0, 100)])
+    assert all[0].settle(mut next, 16) && source(next, 0) is .None
+    assert work(mut all[0], 1) == [(1, 1), (1, 0)]
+}
+
+test "pieces: a failure waits longer each time and hides nothing" {
+    let all = states(4, 1)
+    let now = 0xffffff00u32 // a clock that starts over soon
+    for pause in [250u32, 500, 1000, 2000, 4000, 8000, 8000] {
+        let list = shows([(1, 0, 100)])
+        assert all[0].settle(mut list, now)
+        let .Some(n) = all[0].next() else { assert false; return }
+        let ticket = all[0].start(n, 0)
+        all[0].free(n.worker)
+        all[0].failed(ticket, now)
+        let soon = shows([(1, 0, 100)])
+        now = after(now, pause - 1)
+        assert all[0].settle(mut soon, now) && all[0].next() is .None
+        now = after(now, 1)
+    }
+}
+
+test "pieces: a slow upload halves what a frame gets and quiet frames bring it back" {
+    let all = states(4, 1)
+    let list = shows([(1, 0, 100)])
+    assert all[0].settle(mut list, 0)
+    let .Some(n) = all[0].next() else { assert false; return }
+    let ticket = all[0].start(n, 0)
+    for _ in 0..4 { assert all[0].painted(ticket, 128, false) }
+    // A hole gets four times as much, which is all of it here.
+    all[0].budget(0, 16667, 4)
+    let rows = 0u32
+    while all[0].upload() is .Some(u) { rows += u.rows }
+    assert rows == 512
+    all[0].budget(9000, 16667, 4)
+    assert all[0].units == 2
+    all[0].spent = 1
+    all[0].budget(9000, 16667, 4)
+    all[0].spent = 1
+    all[0].budget(9000, 16667, 4)
+    assert all[0].units == 1
+    for _ in 0..12 { all[0].spent = 1; all[0].budget(100, 16667, 4) }
+    assert all[0].units == 4
+    // One missed frame counts as well.
+    all[0].spent = 1
+    all[0].budget(100, 40000, 4)
+    assert all[0].units == 2
+}
+
+test "pieces: a damaged list is refused" {
+    let all = states(4, 1)
+    let list = shows([(1, 0, 100)])
+    list[39] = 129
+    assert !all[0].settle(mut list, 0)
+    list[39] = 40
+    assert !all[0].settle(mut list, 0)
+    let far = shows([(1, 0, 100)])
+    far[HEAD + 3] = 77
+    assert all[0].settle(mut far, 0) && source(far, 0) is .None
+    assert !states_open(1, 1) && !states_open(257, 1) && !states_open(4, 5)
+}
+
+priv fn states_open(cells: u32, painters: u32) -> bool {
+    let all = states(4, 1)
+    all[0].open(cells, painters)
+}
+
+@overflow(wrap)
+priv fn after(now: u32, ms: u32) -> u32 { now + ms }

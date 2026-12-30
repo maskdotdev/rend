@@ -25,12 +25,14 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let strips = if !plan.pictures || plan.fonts { "" } else {
         kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive)?)?
     }
+    let painter = if plan.pieces { kernel_built(root, kernel_pieces(root, given)?)? } else { "" }
     let imports = html_imports(plan)
     let files: Vec<str> = [HTML_HOST.clone(), HTML_PAGE.clone(), HTML_TAPE.clone(), HTML_UNPACK.clone(), HTML_OPEN.clone(), html_boot(plan.adaptive), "rend"]
     for one in imports { for file in art_modules(root, one.file)? { if !core_among(files, file) { files.push(file.clone()) } } }
     files.append_move(html_styles(plan))
     files.append_move(html_recordings(project))
     if plan.pictures { files.append_move(stage_strings(field(pictures, "files"))) }
+    files.append_move(stage_strings(field(field(project, "pieces"), "files")))
     for track in player_items(field(project, "music"), "tracks") {
         let file = explain_text(track, "file")
         music_file(root, file)?
@@ -38,13 +40,13 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     }
     for file in path_sources(root, HTML_BUNDLER, "bundle", false)? { files.push(file.clone()) }
     let inputs = ["$root/$file" for file in files]
-    for file in [module.clone(), art.clone(), strips.clone()] { if file != "" { inputs.push(file.clone()) } }
+    for file in [module.clone(), art.clone(), strips.clone(), painter.clone()] { if file != "" { inputs.push(file.clone()) } }
 
     let settings = kept_hash([project.encode(), html_question(plan.ask), kept_hash(kept_code(root, HTML_CODE)?), pages.code.clone()])
     let title = explain_text(project, "title")
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/page", title,
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
-        { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips)?)? })?
+        { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips, painter)?)? })?
     "$dir/$title.html"
 }
 

@@ -466,9 +466,9 @@ priv fn path_skip_blank(bytes: [u8], from: u64) -> u64 {
 
 // Traverse once in dependency order. Catalog checks share library entries across games.
 // Builds get a fresh graph and a checked list of source paths, never cached game data.
-priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_graph(mut s: PathSpace, game: Found, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
     let packages: Vec<PathPackage> = [PathPackage {
-        name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, game.home)?
+        name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, own)?
     }]
     let next = 0u64
     while next < packages.len() {
@@ -488,7 +488,7 @@ priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { st
                 }
                 continue
             }
-            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), manifest: s.open(dep.name, folder, game.home)? })
+            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), manifest: s.open(dep.name, folder, own)? })
         }
     }
     packages
@@ -496,7 +496,7 @@ priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { st
 
 /// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
 priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let packages = path_graph(mut s, game)?
+    let packages = path_graph(mut s, game, game.home)?
     let homes: Vec<str> = []
     for i in 0..packages.len() {
         let home = packages[i].home.clone()
