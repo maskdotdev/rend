@@ -122,6 +122,15 @@ Pieces in view come first, from the middle outwards, then those ahead of a movin
 
 A screen can be up to 65,536 pixels on each side, with up to one world per pixel. A step below one is taken as one. The centre can be up to 2²¹ worlds east or west of the origin and a world past either end north or south. An empty or invalid view, a level above 22 or a request for more than 1,024 pieces including the margin gives an empty list. Reuse the list from one call to the next.
 
+**While a game draws** it has nowhere to keep that list, and a new one each time allocates. Give `plan` a slice on the stack instead. It writes the same pieces in the same order, says how many there are and never allocates.
+
+```blood
+let room = [map.Wanted { x: 0, y: 0, column: 0, soon: 0 }; 64]
+let wanted = room[..view.plan(view.level(), mut room)]
+```
+
+A valid view always wants at least one piece, so 0 means that the view is invalid or that the slice is too short. Either way `room` stays as it was. `map.MOST_PIECES` are always enough and take 24 KiB. Work out how many your largest screen wants and test it, as [Survey](../tests/games/survey/src/survey_tests.blood) does.
+
 When zooming out, do not ask for a whole grid at the old, finer level. For each picture still held, `view.copies(old_level, x, y)` gives the first visible column and the number of copies, or `.None`. The next copy is `1 << old_level` columns further east. Draw by column, fetch by the wrapped `x`, and keep just one picture of each piece.
 
 Load in this order:
@@ -163,6 +172,8 @@ The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` 
 | 3, in the middle | none | 2.6 ms | 2.6 ms | 5.1 ms | 5.0 ms |
 
 The times in V8 include making the coast and reading the tile.
+
+`map_bench.views` times the lists of a `View` instead, needs no tile and also counts what they allocate.
 
 On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured on December 29, 2026):
 

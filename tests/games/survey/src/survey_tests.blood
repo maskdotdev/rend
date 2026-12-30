@@ -60,6 +60,24 @@ test "the agent finds all stations and the same seed plays the same" (seed: u64)
     assert World.outcome(w) == 1 && w.seams >= 3 && w == again
 }
 
+test "the room for pieces is enough at every level and place" {
+    let room = [map.Wanted { x: 0, y: 0, column: 0, soon: 0 }; 16] // as in `draw`
+    let pieces: Vec<map.Wanted> = []
+    for zoom in WIDEST..DEEPEST + 1 {
+        let w = World { zoom }
+        let wide = map.WORLD >> zoom.to_i64()
+        for across in 0..32i64 {
+            for down in 0..32i64 {
+                w.x = wide * across / 32
+                w.y = map.WORLD / 2 + wide * down / 32
+                let v = w.view()
+                v.pieces(v.level(), mut pieces)
+                assert pieces.len() > 0 && room[..v.plan(v.level(), mut room)] == pieces[..]
+            }
+        }
+    }
+}
+
 // One tile written by hand: the layer "land" is 8 units wide, and an area covers its western half.
 const TILE: [u8; 29] = [
     26, 27, 120, 2, 10, 4, 108, 97, 110, 100, // layer, version, name
