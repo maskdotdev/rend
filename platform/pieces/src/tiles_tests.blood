@@ -1,0 +1,213 @@
+namespace pieces
+
+// A server, a card and painters that only exist here, so every order of events can be tried.
+
+priv const BOTH_SIDES: u32 = 256 | 256 << 16
+
+/// Pieces lie in a row. Each one needs its own tile and the next, and a draft made of one tile for four pieces.
+priv fn row_order(mut o: rend.Order, place: u32, version: u32) {
+    o.begin(rend.Piece { place, version, width: 256, height: 256 })
+    o.draft([rend.TileKey { z: 1, x: place / 4, y: version }], 2)
+    o.final([rend.TileKey { z: 3, x: place, y: version }, rend.TileKey { z: 3, x: place + 1, y: version }])
+}
+
+priv struct Sim { s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
+
+priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
+    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, most: [0; 16], gone: [0; 128], leaving: 0,
+        chains: [0; 256], slots: [Slot {}; 1024], needs: [Need {}; 512] }]
+    assert t[0].open([most], limit)
+    let s = states(cells, 2)
+    s[0].tiled = 1
+    Sim { s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
+}
+
+priv fn row_list(from: u32, count: u32, version: u32) -> Vec<u32> {
+    let all: Vec<(u32, u32, u32)> = []
+    for i in 0..count { all.push((from + i, version, 100)) }
+    let out = shows(all)
+    for i in 0..count.to_u64() { out[HEAD + 8 * all.len() + 4 * i + 3] = BOTH_SIDES; out[HEAD + 8 * i + 4] = BOTH_SIDES }
+    out
+}
+
+/// One frame: what the desk of a game with tiles does, with painters that need no time.
+priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
+    w.t[0].asks = ASKS
+    w.s[0].budget(0, 0, 16)
+    loop {
+        while w.s[0].drop() != 0 { }
+        while w.s[0].upload() is .Some(u) { }
+        loop {
+            let gone = w.t[0].forget()
+            if gone == 0 { break }
+            // Only something that came or is on its way can be forgotten, and only once.
+            let known = false
+            for i in 0..w.had.len() { if w.had[i] == gone { let _ = w.had.swap_remove(i)?; known = true; break } }
+            for i in 0..w.way.len() { let (ticket, _, _) = w.way[i]; if ticket == gone { let _ = w.way.swap_remove(i)?; known = true; break } }
+            assert known
+        }
+        loop {
+            let entry = w.t[0].unasked(w.s[0])
+            if entry == ENTRIES { break }
+            let e = w.s[0].entries[entry]
+            row_order(mut w.o[0], e.place, e.version)
+            assert w.t[0].take(mut w.s[0], entry, w.o[0])
+        }
+        w.t[0].refresh(mut w.s[0])
+        if w.t[0].fetch(mut w.s[0], now) is .Some(f) { w.way.push((f.ticket, f.key, now.to_u64())); w.fetched += 1; continue }
+        w.t[0].refresh(mut w.s[0])
+        let .Some(n) = w.s[0].next() else { break }
+        let list = [0u32; 64]
+        let count = w.t[0].list(n.entry, n.ready - 1, mut list)
+        assert count == if n.ready == 4 { 2u32 } else { 1 }
+        // Everything that a painter gets is there.
+        for i in 0..count.to_u64() { let there = false; for had in w.had { if had == list[i] { there = true } }; assert there }
+        let shrink = if n.ready == 4 { 0u32 } else { 2 }
+        let ticket = w.s[0].start(n, shrink)
+        w.painted.push((n.place, shrink))
+        assert w.s[0].painted(ticket, 256 >> shrink, false)
+        w.s[0].free(n.worker)
+    }
+    w.sound()
+}
+
+priv fn Sim.sound(w: Sim) {
+    let held = 0u64
+    let loading = 0u32
+    let refs = Vec.filled(SLOTS, 0u32)
+    for n in w.t[0].needs { if n.live != 0 { for i in 0..n.ends[3].to_u64() { refs[n.slots[i].to_u64()] += 1 } } }
+    for i in 0..SLOTS {
+        let o = w.t[0].slots[i]
+        held += o.size.to_u64()
+        if o.state == LOADING { loading += 1 }
+        assert o.refs == refs[i]
+        assert (o.state == ABSENT) == (o.ticket == 0)
+    }
+    assert held == w.t[0].held && loading == w.t[0].loading && loading <= LOADS && loading.to_u64() == w.way.len()
+    // A single piece may go beyond the limit, and nothing else.
+    assert held <= w.t[0].limit || loading <= 1
+}
+
+priv fn Sim.came(mut w: Sim, i: u64, size: u32, how: u32, now: u32) -> rend.TileKey fails { std.NotFound } {
+    let (ticket, key, _) = w.way.swap_remove(i)?
+    w.t[0].arrived(mut w.s[0], ticket, size, how, now)
+    if how == CAME { w.had.push(ticket) }
+    key
+}
+
+test "tiles: a draft of one shared tile comes first and no painter gets a piece before its tiles" {
+    let w = sim(16, 4096)
+    let list = row_list(0, 4, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    // One for the drafts of all four, then five for the finished ones. None is asked for twice.
+    assert w.way.len() == 6 && w.fetched == 6 && w.painted.len() == 0
+    let (_, first, _) = w.way[0]
+    assert first == rend.TileKey { z: 1, x: 0, y: 0 }
+    let _ = w.came(0, 1000, CAME, 200)?
+    w.frame(200)?
+    assert w.painted.len() == 4
+    for (_, shrink) in w.painted { assert shrink == 2 }
+    while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, 300)? }
+    w.frame(300)?
+    assert w.painted.len() == 8 && w.s[0].unfinished() == 0 && w.fetched == 6
+}
+
+test "tiles: one that is missing on the server is there with nothing, and one that failed comes later" {
+    let w = sim(16, 4096)
+    let list = row_list(0, 1, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    assert w.way.len() == 3
+    // The draft's tile exists nowhere. The finished piece gets one of its two.
+    let _ = w.came(0, 0, CAME, 100)?
+    let _ = w.came(0, 0, CAME, 100)?
+    let lost = w.came(0, 0, FAILED, 100)?
+    w.frame(100)?
+    assert w.painted == [(0, 2)] && w.way.len() == 0
+    for (at, tries) in [(349u32, 0u64), (350, 1)] { w.frame(at)?; assert w.way.len() == tries }
+    let _ = w.came(0, 0, FAILED, 400)?
+    for (at, tries) in [(899u32, 0u64), (900, 1)] { w.frame(at)?; assert w.way.len() == tries }
+    let (_, again, _) = w.way[0]
+    assert again == lost
+    let _ = w.came(0, 77, CAME, 1000)?
+    w.frame(1000)?
+    assert w.painted == [(0, 2), (0, 0)]
+    // Too large is not worth another try soon.
+    let next = row_list(8, 1, 0)
+    assert w.s[0].settle(mut next, 1016)
+    w.frame(1016)?
+    while w.way.len() != 0 { let _ = w.came(0, 0, TOO_MUCH, 1100)? }
+    w.frame(60_000)?
+    assert w.way.len() == 0
+}
+
+test "tiles: a fetch ends early only when nobody needs it and another one waits" {
+    let w = sim(64, 4096)
+    let list = row_list(0, 14, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    assert w.way.len() == 16
+    // One further. All but the first two are still needed, and there are more to fetch.
+    let next = row_list(2, 14, 0)
+    assert w.s[0].settle(mut next, 16)
+    w.frame(16)?
+    let near = 0u64
+    for (_, key, _) in w.way { if key.z == 3 { assert key.x >= 2; near += 1 } }
+    assert w.way.len() == 16 && near >= 12
+    // Back at once: what goes on loading is not asked for again.
+    let before = w.fetched
+    let small = row_list(4, 4, 0)
+    assert w.s[0].settle(mut small, 32)
+    w.frame(32)?
+    assert w.fetched == before && w.way.len() == 16
+}
+
+test "tiles: a new version has no draft and leaves the old piece alone" {
+    let w = sim(16, 4096)
+    let list = row_list(0, 1, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    while w.way.len() != 0 { let _ = w.came(0, 10, CAME, 10)? }
+    w.frame(10)?
+    let next = row_list(0, 1, 1)
+    assert w.s[0].settle(mut next, 20) && source(next, 0).is_some()
+    w.frame(20)?
+    assert w.way.len() == 2
+    for (_, key, _) in w.way { assert key.z == 3 && key.y == 1 }
+}
+
+test "tiles: whatever the camera and the server do, nothing leaks, room stays bounded and everything arrives" {
+    for (cells, limit) in [(40u32, 4096u32), (12, 300), (6, 100)] {
+        let w = sim(cells, limit)
+        let seed = 7u32 + cells
+        let from = 40u32
+        let version = 0u32
+        for step in 0..600u32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let now = step * 16
+            if seed >> 28 < 5 { from = std.num.min(from + (seed >> 20 & 3), 200) } else if seed >> 28 < 8 { from -= std.num.min(from, seed >> 20 & 7) }
+            if seed >> 16 & 63 == 0 { version ^= 1 }
+            let list = row_list(from, 4, version)
+            assert w.s[0].settle(mut list, now)
+            for i in 0..4u32 { w.s[0].expect(1, from + 4 + i, version, BOTH_SIDES, 300 * i) }
+            w.frame(now)?
+            for _ in 0..(seed >> 12 & 3) {
+                if w.way.len() == 0 { break }
+                let how = if seed >> 8 & 7 == 0 { FAILED } else { CAME }
+                let _ = w.came((seed >> 4).to_u64() % w.way.len(), if how == CAME { seed % 65537 } else { 0 }, how, now)?
+            }
+        }
+        // It rests, and the server answers.
+        for step in 0..400u32 {
+            let now = 10_000 + step * 50
+            let list = row_list(from, 4, version)
+            assert w.s[0].settle(mut list, now)
+            w.frame(now)?
+            if w.way.len() != 0 { let _ = w.came(0, 60_000, CAME, now)? }
+        }
+        assert w.s[0].unfinished() == 0
+        // The smallest room is less than one piece needs. That one gets in all the same.
+        assert w.t[0].held <= std.num.max(w.t[0].limit, 120_000)
+    }
+}

@@ -10,10 +10,11 @@ pub const BOTH: u32 = 2
 pub const REFUSED_FILES: u32 = 0xffffffff
 
 /// What a job may use. `table` has three words for each file: the number, where it begins in `bytes` and its length. First come
-/// those that the order names, in its order, and then those that the painter asked for.
-struct Bench { job: rend.Job, files: [rend.File; 16], count: u64 }
+/// those that the order names, in its order, and then those that the painter asked for. `spans` has where each tile of the stage
+/// begins in `tiled`, and its length.
+struct Bench { job: rend.Job, files: [rend.File; 16], count: u64, tiles: [rend.Tile; 64], tiled: u64 }
 
-fn bench(order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes: [u8]) -> Option<Bench> {
+fn bench(order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8]) -> Option<Bench> {
     if !order.whole() { return .None }
     let piece = order.asked()
     let shrink = order.shrink(stage)
@@ -30,12 +31,22 @@ fn bench(order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes:
         if i < wanted.len() && table[3 * i] != wanted[i] || end > bytes.len() { return .None }
         files[i] = rend.File { number: table[3 * i], bytes: bytes[at..end] }
     }
-    .Some(Bench { job: rend.Job { piece, shrink, width, height, from, to }, files, count })
+    let keys = order.tiles(stage)
+    if spans.len() != 2 * keys.len() { return .None }
+    let tiles = [rend.Tile { key: rend.TileKey { source: 0, z: 0, x: 0, y: 0 }, bytes: tiled[..0] }; 64]
+    for i in 0..keys.len() {
+        let at = spans[2 * i].to_u64()
+        let end = at + spans[2 * i + 1].to_u64()
+        if end > tiled.len() { return .None }
+        tiles[i] = rend.Tile { key: keys[i], bytes: tiled[at..end] }
+    }
+    .Some(Bench { job: rend.Job { piece, shrink, width, height, from, to }, files, count, tiles, tiled: keys.len() })
 }
 
 /// Writes the numbers of the files that this stage needs besides those in `table` and returns how many. A host begins with an
 /// empty table, gets those of the order first and asks again until there are none. More than `FILES` in all is REFUSED_FILES.
-pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u32], bytes: [u8], mut out: [u32]) -> u32 {
+pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8],
+                                mut out: [u32]) -> u32 {
     let had = table.len() / 3
     let filed = order.filed()
     if had < filed.len() {
@@ -43,10 +54,9 @@ pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u3
         for i in had..filed.len() { out[i - had] = filed[i] }
         return (filed.len() - had).to_u32()
     }
-    let .Some(b) = bench(order, stage, 0, 1, table, bytes) else { return REFUSED_FILES }
-    let none: [rend.Tile; 0] = []
+    let .Some(b) = bench(order, stage, 0, 1, table, bytes, spans, tiled) else { return REFUSED_FILES }
     let wish = rend.More.new()
-    p.more(b.job, rend.Given { data: order.given(), tiles: none[..], files: b.files[..b.count] }, mut wish)
+    p.more(b.job, rend.Given { data: order.given(), tiles: b.tiles[..b.tiled], files: b.files[..b.count] }, mut wish)
     if !wish.whole() { return REFUSED_FILES }
     let n = 0u64
     for number in wish.asked() {
@@ -62,14 +72,13 @@ pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u3
 
 /// Paints the rows `from` up to `to` of one stage of the order. Returns REFUSED when the painter fails or anything does not fit
 /// together, so a host never shows half of an answer.
-pub fn paint<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes: [u8],
+pub fn paint<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8],
                               mut out: [u32], mut beside: [u8]) -> u32 {
-    let .Some(b) = bench(order, stage, from, to, table, bytes) else { return REFUSED }
+    let .Some(b) = bench(order, stage, from, to, table, bytes, spans, tiled) else { return REFUSED }
     let size = (to - from).to_u64() * b.job.width.to_u64()
     if out.len() < size || beside.len() != 0 && beside.len() < size { return REFUSED }
-    let none: [rend.Tile; 0] = []
     let room = if beside.len() == 0 { 0u64 } else { size }
-    match p.paint(b.job, rend.Given { data: order.given(), tiles: none[..], files: b.files[..b.count] }, mut out[..size], mut beside[..room]) {
+    match p.paint(b.job, rend.Given { data: order.given(), tiles: b.tiles[..b.tiled], files: b.files[..b.count] }, mut out[..size], mut beside[..room]) {
         .Failed => REFUSED,
         .Color => COLOR,
         .Both => if room == 0 { REFUSED } else { BOTH },

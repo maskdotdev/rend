@@ -142,5 +142,5 @@ priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
     // Music has a part for pages that start before they have been read. No other page needs it.
     if !plan.quads { return if draw_truthy(field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
-        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked)]
+        ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendTiles", !core_empty(field(field(plan.project, "pieces"), "tiles"))), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked)]
 }
