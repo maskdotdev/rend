@@ -30,6 +30,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
+  recorder               the simulator of the bug recorder, also with one safeguard of the recorder missing at a time
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
@@ -85,6 +86,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
         "typing" if known => typing(root, browser)?,
+        "recorder" if options.is_empty() => recorder_faults(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,

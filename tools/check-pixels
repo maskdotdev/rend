@@ -73,6 +73,7 @@ check_phase 'Fault detection'
 if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
 else node tests/pixels/check.mjs
 fi
+./tools/checks/run recorder
 check_phase 'Commands: devices, inspection, shared runs, a bad connection and tuning'
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
 ./tools/checks/run tune-refusals

@@ -1,0 +1,170 @@
+namespace recorder
+
+// What one call promises. tests/recorder plays whole runs and breaks the storage at every step.
+
+@overflow(wrap)
+fn dice(mut state: u64) -> u64 {
+    state += PRIME
+    let z = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9
+    z ^ (z >> 29)
+}
+
+/// A ring of two runs, the second of which goes on for some segments.
+fn played(shape: Shape, mut mem: [u32]) -> Recorder {
+    let g = Recorder.open(shape, 7, [11, 12], mut mem)
+    let world = Vec.filled(shape.world, 5u32)
+    let rest = Vec.filled(shape.rest, 6u32)
+    let out = Vec.filled(shape.out, 7u32)
+    for run in 0..2u32 {
+        assert g.start(mut mem, 40 + run, 2, [])
+        for tick in 0..if run == 0 { 5u32 } else { 90u32 } {
+            let batch: [u32] = if tick % 9 == 4 { [tick, 3, 2] } else { [] }
+            if g.due(batch.len()) { world[0] = tick; assert g.segment(mut mem, world, rest, out) }
+            assert g.note(mut mem, tick / 4, tick, 1, batch)
+        }
+    }
+    g
+}
+
+fn small() -> Shape { try { plan(1100, 20, 3, 4, 8, 60)? } catch { Unfit { .. } => Shape {} } }
+
+test "a ring has room for what it promises" {
+    for (words, world, ticks) in [(4000u64, 100u64, 600u64), (262144u64, 9000u64, 10800u64), (300000u64, 90000u64, 100u64)] {
+        let s = plan(words, world, 100, 16, 40, ticks)?
+        assert s.words() <= words && s.words() + s.slots > words && s.slots >= FEWEST && s.slots <= SLOTS
+        assert (s.slots - 1) * s.span >= ticks && s.span <= SPAN && s.room >= FIXED + s.state() + LINE + s.most
+    }
+    // The words it asks for are enough, and one less is not.
+    let least = try { plan(10, 500, 3, 16, 40, 100)?; 0u64 } catch { Unfit { words, .. } => words }
+    assert plan(least, 500, 3, 16, 40, 100)?.slots == FEWEST
+    assert try { plan(least - 1, 500, 3, 16, 40, 100)?; false } catch { Unfit { words, .. } => words == least }
+    assert try { plan(4000, 100, 0, 16, 0, 0xffffffff)?; false } catch { Unfit { words, ticks } => words == 0 && ticks > 60 }
+    assert try { plan(4000, 0, 0, 16, 0, 60)?; false } catch { Unfit { .. } => true }
+}
+
+test "a recorder refuses what does not fit" {
+    let s = small()
+    let mem = Vec.filled(s.words(), 0u32)
+    let none = Recorder.open(s, 1, [], mut mem[1..])
+    assert !none.start(mut mem, 1, 1, []) && !none.note(mut mem, 0, 0, 0, []) && !none.withdraw(mut mem)
+    let g = Recorder.open(s, 1, [], mut mem)
+    let world = Vec.filled(s.world, 0u32)
+    // A run opens first. Then every part has its length.
+    assert !g.segment(mut mem, world, [1, 2, 3], [1, 2, 3, 4]) && !g.note(mut mem, 0, 0, 0, []) && !g.withdraw(mut mem)
+    let nine = [0u32; 9]
+    assert !g.start(mut mem, 1, 1, nine) && g.start(mut mem, 1, 1, nine[..8])
+    assert !g.segment(mut mem, world, [1, 2], [1, 2, 3, 4]) && !g.note(mut mem, 0, 0, 0, nine) && !g.note(mut mem, 0, 65536, 0, [])
+    assert g.note(mut mem, 0, 65535, 65535, []) && g.withdraw(mut mem) && !g.withdraw(mut mem)
+}
+
+test "a report has the reason and every segment that is left" {
+    let s = small()
+    let mem = Vec.filled(s.words(), 0u32)
+    let g = played(s, mut mem)
+    let found = [Piece {}; 32]
+    let covers = [0u32; 192]
+    let open = survey(mem, mut found)
+    assert !open.closed && open.reason == .Killed && open.count == s.slots && g.seq > s.slots && !pack(mem, found, open, mut covers)
+    assert close(mut mem, .Picture, 31, [1, 2])
+    let shut = survey(mem, mut found)
+    assert shut.closed && shut.reason == .Picture && shut.detail == 31 && shut.note(mem)[1] == 2 && shut.who(mem)[1] == 12 && !shut.worn
+    assert !pack(mem, found, shut, mut covers[1..]) && pack(mem, found, shut, mut covers)
+    for i in 1..shut.count { assert found[i].linked && found[i].flaw == .None && found[i].seq == found[i - 1].seq + 1 }
+    // Another reason replaces the first, and a report cannot be closed again.
+    assert close(mut mem, .Asked, 0, []) && survey(mem, mut found).reason == .Asked
+    assert !close(mut covers, .Asked, 0, [])
+    for r in [Reason.Asked, Reason.Rules, Reason.Refused, Reason.Picture, Reason.Renderer, Reason.Killed, Reason.Other] { assert reason_of(r.code()) == r }
+}
+
+test "a later format is named and not guessed at" {
+    let s = small()
+    let mem = Vec.filled(s.words(), 0u32)
+    let _ = played(s, mut mem)
+    let last = mem.len() - COVER
+    for at in [0u64, last] {
+        mem[at + C_FORMAT] = FORMAT + 1
+        reseal(mut mem[at..at + COVER])
+    }
+    let found = [Piece {}; 32]
+    assert survey(mem, mut found).flaw == .Format && !close(mut mem, .Asked, 0, [])
+    assert survey(mem[..COVER], mut found).flaw == .Short && survey([], mut found).flaw == .Short
+}
+
+fn reseal(mut c: [u32]) { put_wide(mut c, C_CHECK, total(SEED_COVER, c[..C_CHECK])) }
+
+/// Somebody can write a report that has all its checksums and still lies about everything. Reading it has to end, without a
+/// word outside of the file.
+test "a report that somebody made up is read to its end" {
+    let s = small()
+    let state = 3u64
+    let sound = 0u64
+    let mem = Vec.filled(s.words(), 0u32)
+    let _ = played(s, mut mem)
+    let ring = mem.clone()
+    let found = [Piece {}; 32]
+    for round in 0..4000u64 {
+        for i in 0..mem.len() { mem[i] = ring[i] }
+        for _ in 0..1 + dice(mut state) % 4 {
+            let odd = [0u32, 1, 2, 31, 32, 65535, 65536, 0x7fffffff, 0xffffffff, (dice(mut state) & 0xffffffff).to_u32(), (dice(mut state) & 255).to_u32()]
+            let word = odd[dice(mut state) % odd.len()]
+            let at = COVER + dice(mut state) % s.slots * s.room
+            match dice(mut state) % 4 {
+                0 => {
+                    let which = if dice(mut state) % 2 == 0 { 0 } else { mem.len() - COVER }
+                    mem[which + 3 + dice(mut state) % (C_CHECK - 3)] = word
+                },
+                1 => { mem[at + 1 + dice(mut state) % 13] = word },
+                2 => { mem[at + FRONT + dice(mut state) % 14] = word },
+                _ => { mem[at + FIXED + dice(mut state) % (s.room - FIXED)] = word },
+            }
+        }
+        let last = mem.len() - COVER
+        reseal(mut mem[..COVER])
+        reseal(mut mem[last..])
+        for slot in 0..s.slots {
+            let at = COVER + slot * s.room
+            let log = at + FIXED + if mem[at + F_BLANK] == 1 { 0 } else { s.state() }
+            if round % 2 == 0 {
+                let state_sum = total(SEED_STATE, mem[at + FIXED..log])
+                put_wide(mut mem, at + F_STATE, state_sum)
+            }
+            let front = total(SEED_FRONT, mem[at..at + F_CHECK])
+            put_wide(mut mem, at + F_CHECK, front)
+            // Lines that belong to this front, then heads that count them or anything else.
+            let chain = front
+            let n = log
+            loop {
+                let words = line_words(mem, n, at + s.room, s.most)
+                if words == 0 { break }
+                chain = total(chain, mem[n..n + words - 1])
+                mem[n + words - 1] = short(chain)
+                n += words
+            }
+            for side in 0..2u64 {
+                let h = at + FRONT + side * HEAD
+                if round % 3 == 0 { put_wide(mut mem, h + H_CHAIN, chain) }
+                let head_sum = total(front, mem[h..h + H_CHECK])
+                put_wide(mut mem, h + H_CHECK, head_sum)
+            }
+        }
+        let size = if round % 5 == 0 { dice(mut state) % mem.len() } else { mem.len() }
+        let told = survey(mem[..size], mut found)
+        sound += told.count
+        for i in 0..told.count {
+            let cursor = found[i].read()
+            let events = 0u64
+            loop {
+                match cursor.next(mem[..size]) {
+                    .End => { break },
+                    .Open { from, to, .. } => { assert from <= to && to <= size },
+                    .Tick { from, to, .. } => { assert from <= to && to <= size },
+                }
+                events += 1
+            }
+            assert events <= SPAN + s.room
+        }
+        let covers = [0u32; 192]
+        let _ = pack(mem[..size], found, told, mut covers)
+    }
+    assert sound > 4000
+}

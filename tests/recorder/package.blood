@@ -1,0 +1,1 @@
+Package { name: "recorder_sim", caps: [.Env, .Stdio], entry: "recorder_sim.main", deps: [Dep { name: "recorder" }] }

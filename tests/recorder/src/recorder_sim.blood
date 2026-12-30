@@ -1,0 +1,27 @@
+namespace recorder_sim
+
+// ./rend blood run recorder_sim.main -- [FIRST] [COUNT] [STEPS]   tries other seeds, or repeats one.
+
+fn number(words: [str], at: u64, otherwise: u64) -> u64 {
+    if at >= words.len() { return otherwise }
+    std.num.parse_u64(words[at]) ?? otherwise
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let words = std.os.args()
+    let first = number(words, 0, 1)
+    let count = number(words, 1, 1000)
+    let steps = number(words, 2, 300)
+    let all = Tally {}
+    let bad: u64 = 0
+    for seed in first..first + count {
+        try { all.add(simulate(seed, steps)?) } catch { Broken { message } => { std.sys.Stdio.write_out("$message\n")?; bad += 1 } }
+        if bad >= 10 { break }
+    }
+    std.sys.Stdio.write_out("${all.runs} runs, ${all.steps} steps, ${all.segments} segments, ${all.reports} reports. Broken on purpose: ${all.torn} torn, ${all.flipped} flipped, ${all.lost} lost, ${all.misplaced} misplaced, ${all.cut} cut, ${all.killed} killed. ${all.named} of them hit something and were named.\n")?
+    if bad == 0 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { try { run()? } catch { std.sys.IoError { .. } => 2 } }
+}

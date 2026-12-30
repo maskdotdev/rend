@@ -1,0 +1,423 @@
+namespace recorder
+
+// Finds what is sound in a ring or in a report. Both have the same covers and segments, so there is one reader. It takes
+// nothing for granted, reads no word outside of its slice and names what it leaves out. It allocates nothing either, because a
+// player needs it to make a report in memory that is short.
+
+/// Why a run stopped. A host adds a text of its own.
+@derive(Copy, Eq)
+pub enum Reason {
+    Asked, // somebody wanted a report
+    Rules, // the rules stopped in a tick or while a run opened
+    Refused, // the session did not take an input
+    Picture, // the code that draws stopped
+    Renderer, // the graphics card was lost or refused a picture
+    Killed, // the ring was still open when the game began again
+    Other,
+}
+
+/// What is wrong with a ring, a report or one of its segments.
+@derive(Copy, Eq)
+pub enum Flaw {
+    None,
+    Short, // not even the covers are there
+    Covers, // both covers are damaged
+    Format, // a later version wrote it
+    Sizes, // its covers do not fit together with its length
+    Empty, // nothing was in this slot, or its segment was just being written
+    Front, // the front of the segment is damaged
+    Place, // it is in the wrong slot, so a write went to the wrong place
+    Stale, // an older segment, so the write that should have replaced it got lost
+    Heads, // both heads are damaged. The lines are there up to the last sound one.
+    Log, // a line is damaged. Those before it are there.
+    Cut, // the file ends here
+}
+
+/// One segment. Places are words of the whole ring or report.
+@derive(Copy, Eq) @repr(C)
+pub struct Piece {
+    /// The slot, or the place in a report.
+    slot: u64 = 0,
+    at: u64 = 0,
+    /// How many words are worth keeping.
+    words: u64 = 0,
+    seq: u32 = 0, run: u32 = 0,
+    /// The tick of the run at which it begins, and how many are noted. The last one may not have ended.
+    tick: u32 = 0, ticks: u32 = 0,
+    /// Where the copy of the world is. A segment that begins with a run has none and is `blank`.
+    state: u64 = 0,
+    log: u64 = 0, end: u64 = 0,
+    flaw: Flaw = .Empty,
+    blank: bool = false,
+    /// Whether the copy is sound. Without it, play has to come from the segment before.
+    whole: bool = false,
+    /// Whether it follows the piece before it without a gap.
+    linked: bool = false,
+    /// Whether one of two heads is damaged or old. The last tick may be missing then, or be one that the player waited.
+    late: bool = false,
+    /// Whether its heads are damaged and the piece after it told how it ended. Nothing is missing.
+    mended: bool = false,
+}
+
+/// Whether anything of it can be played.
+pub fn Piece.usable(p: Piece) -> bool { p.flaw is .None | .Heads | .Log | .Cut && p.log != 0 }
+
+@derive(Copy, Eq)
+pub struct Survey {
+    /// None when at least one cover could be read. The pieces have flaws of their own.
+    flaw: Flaw = .Short,
+    shape: Shape = Shape {},
+    session: u64 = 0,
+    /// Where the sound cover is.
+    cover: u64 = 0,
+    /// Whether one of the two covers is damaged.
+    worn: bool = false,
+    packed: bool = false, closed: bool = false,
+    reason: Reason = .Killed, detail: u32 = 0,
+    /// Usable pieces, which come first in the order of play, and all of them.
+    count: u64 = 0, all: u64 = 0,
+    /// Segments that were damaged when the report was made.
+    lost: u32 = 0,
+    /// Words behind the last piece that belong to nothing.
+    extra: u64 = 0,
+}
+
+fn sealed(c: [u32]) -> bool { c[0] == COVER_MAGIC && wide(c, C_CHECK) == total(SEED_COVER, c[..C_CHECK]) }
+
+pub fn Reason.code(r: Reason) -> u32 {
+    match r { .Asked => 0, .Rules => 1, .Refused => 2, .Picture => 3, .Renderer => 4, .Killed => 5, .Other => 6 }
+}
+
+pub fn reason_of(code: u32) -> Reason {
+    match code { 0 => .Asked, 1 => .Rules, 2 => .Refused, 3 => .Picture, 4 => .Renderer, 5 => .Killed, _ => .Other }
+}
+
+/// Reads all of it. `found` needs room for SLOTS pieces.
+pub fn survey(mem: [u32], mut found: [Piece]) -> Survey {
+    let out = Survey {}
+    if mem.len() < 2 * COVER || found.len() < SLOTS { return out }
+    let first = sealed(mem[..COVER]) && mem[C_COPY] == 0
+    let last = mem.len() - COVER
+    let second = sealed(mem[last..]) && mem[last + C_COPY] == 1
+    if !first && !second { out.flaw = .Covers; return out }
+    // When a ring is closed, one cover follows the other.
+    let at = if !first || (second && mem[last + C_PHASE] > mem[C_PHASE]) { last } else { 0 }
+    let c = mem[at..at + COVER]
+    out.cover = at
+    out.worn = !first || !second
+    if c[C_FORMAT] != FORMAT { out.flaw = .Format; return out }
+    out.packed = c[C_PHASE] == PHASE_PACKED
+    out.closed = c[C_PHASE] != PHASE_OPEN
+    out.session = wide(c, C_SESSION)
+    out.reason = if out.closed { reason_of(c[C_REASON]) } else { .Killed }
+    out.detail = c[C_DETAIL]
+    out.lost = c[C_LOST]
+    let s = Shape {
+        slots: c[C_SLOTS].to_u64(), room: c[C_ROOM].to_u64(), world: c[C_WORLD].to_u64(), rest: c[C_REST].to_u64(),
+        out: c[C_OUT].to_u64(), most: c[C_MOST].to_u64(),
+    }
+    out.shape = s
+    out.flaw = .Sizes
+    if s.slots < FEWEST || s.slots > SLOTS || s.world == 0 || s.room < FIXED + s.state() + LINE + s.most { return out }
+    if out.packed {
+        if c[C_PIECES].to_u64() > s.slots { return out }
+        let next = COVER
+        let age: u32 = 32 // of a segment, counted back from the newest
+        for i in 0..c[C_PIECES].to_u64() {
+            let words = c[C_LENGTHS + i].to_u64()
+            if words > s.room { return out }
+            found[i] = piece(mem, s, out.session, i, next, words)
+            loop {
+                if age == 0 { return out }
+                age -= 1
+                if (c[C_AGES] >> age) & 1 != 0 { break }
+            }
+            if found[i].log != 0 && found[i].seq.to_u64() + age.to_u64() != c[C_NEWEST].to_u64() { found[i].flaw = .Place }
+            next += words
+        }
+        out.all = c[C_PIECES].to_u64()
+        out.extra = if mem.len() > next + COVER { mem.len() - next - COVER } else { 0 }
+    } else {
+        let newest: u32 = 0
+        for i in 0..s.slots {
+            found[i] = piece(mem, s, out.session, i, COVER + i * s.room, s.room)
+            if found[i].log != 0 && found[i].slot == found[i].seq.to_u64() % s.slots { newest = std.num.max(newest, found[i].seq) }
+        }
+        for i in 0..s.slots {
+            if found[i].log == 0 { continue }
+            if found[i].slot != found[i].seq.to_u64() % s.slots { found[i].flaw = .Place }
+            else if found[i].seq.to_u64() + s.slots <= newest.to_u64() { found[i].flaw = .Stale }
+        }
+        out.all = s.slots
+    }
+    out.flaw = .None
+    order(mut found[..out.all])
+    for i in 0..out.all {
+        if !found[i].usable() { break }
+        out.count = i + 1
+        if i == 0 || found[i].seq.to_u64() != found[i - 1].seq.to_u64() + 1 { continue }
+        let one = found[i - 1]
+        let sum = parent(mem, found[i])
+        if one.flaw == .Heads || one.late { one = mend(mem, one, sum, s) }
+        found[i].linked = one.flaw == .None && !one.late && (one.mended || sum == whole(mem, one))
+        found[i - 1] = one
+    }
+    out
+}
+
+fn parent(mem: [u32], p: Piece) -> u64 { wide(mem, p.at + F_PARENT) }
+
+/// The checksum of a whole segment, which the next one names.
+fn whole(mem: [u32], p: Piece) -> u64 {
+    let front = wide(mem, p.at + F_CHECK)
+    let walk = follow(mem, p.log, p.end, front, 0xffffffff)
+    ending(front, walk.chain, p.ticks, p.end - p.log)
+}
+
+/// Finds out how a segment ended whose heads are damaged. `sum` is what the next one says about it.
+fn mend(mem: [u32], p: Piece, sum: u64, s: Shape) -> Piece {
+    let out = p
+    let front = wide(mem, p.at + F_CHECK)
+    // The last line can be one that no sound head counts. No head knows of more than one.
+    let ends = [p.end, p.end + line_words(mem, p.end, std.num.min(p.at + s.room, mem.len()), s.most)]
+    for end in ends {
+        let walk = follow(mem, p.log, end, front, s.most)
+        if walk.end != end { continue }
+        for ticks in walk.ticks..SPAN.to_u32() + 1 {
+            if ending(front, walk.chain, ticks, end - p.log) != sum { continue }
+            out.end = end
+            out.words = end - p.at
+            out.ticks = ticks
+            out.flaw = .None
+            out.late = false
+            out.mended = true
+            return out
+        }
+    }
+    out
+}
+
+/// Usable pieces first and the oldest of them at the front. The others keep their order.
+fn order(mut found: [Piece]) {
+    for i in 1..found.len() {
+        let one = found[i]
+        let at = i
+        while at > 0 && one.usable() && (!found[at - 1].usable() || found[at - 1].seq > one.seq) {
+            found[at] = found[at - 1]
+            at -= 1
+        }
+        found[at] = one
+    }
+}
+
+/// Reads the segment that should be at `at`. `words` is all that it may use.
+fn piece(mem: [u32], s: Shape, session: u64, slot: u64, at: u64, words: u64) -> Piece {
+    let p = Piece { slot, at }
+    let end = std.num.min(at + words, mem.len())
+    let short = at + words > mem.len()
+    if words < FIXED || end < at + FIXED { p.flaw = if short { .Cut } else { .Front }; return p }
+    let f = mem[at..at + FRONT]
+    if f[0] == 0 { p.flaw = .Empty; return p }
+    p.flaw = .Front
+    let front = wide(f, F_CHECK)
+    if f[0] != FRONT_MAGIC || front != total(SEED_FRONT, f[..F_CHECK]) { return p }
+    if f[F_SLOT].to_u64() != f[F_SEQ].to_u64() % s.slots { return p }
+    p.seq = f[F_SEQ]
+    p.run = f[F_RUN]
+    p.tick = f[F_TICK]
+    if wide(f, F_SESSION) != session { p.flaw = .Stale; return p }
+    p.blank = f[F_BLANK] == 1
+    let log = at + FIXED + if p.blank { 0 } else { s.state() }
+    if log > end { p.flaw = if short { .Cut } else { .Front }; return p }
+    p.log = log
+    p.state = at + FIXED
+    p.whole = p.blank || total(SEED_STATE, mem[p.state..log]) == wide(f, F_STATE)
+
+    let one = head(mem, at + FRONT, front, 0)
+    let two = head(mem, at + FRONT + HEAD, front, 1)
+    p.late = !one || !two
+    let a = mem[at + FRONT]
+    let b = mem[at + FRONT + HEAD]
+    // The newer one is one turn ahead. If it is not, a write got lost.
+    if one && two && std.num.max(a, b) - std.num.min(a, b) != 1 { p.late = true }
+    let h = at + FRONT + if one && (!two || a > b) { 0 } else { HEAD }
+    // Behind the last line that a head counts may be the rest of one that was taken back.
+    let known = one || two
+    let stop = if known { log + mem[h + H_END].to_u64() } else { end }
+    let walk = follow(mem, log, std.num.min(stop, end), front, s.most)
+    if known && walk.end == stop && walk.chain == wide(mem, h + H_CHAIN) {
+        p.ticks = mem[h + H_TICKS]
+        p.flaw = .None
+    } else if known {
+        // The last line may have been written only in part, or another one that was taken back is still in its place.
+        let line = (mem[h + H_LAST] >> 1).to_u64()
+        let tick = mem[h + H_LAST] & 1
+        let before = if log + line > stop { log } else { stop - line }
+        walk = follow(mem, log, std.num.min(before, end), front, s.most)
+        if line != 0 && walk.end == before && mem[h + H_TICKS] >= tick {
+            p.ticks = mem[h + H_TICKS] - tick
+            p.flaw = .None
+            p.late = true
+        } else {
+            // How long the last sound line went on is unknown. It counts for its own tick.
+            p.ticks = walk.ticks
+            p.flaw = if stop > end && short { .Cut } else { .Log }
+        }
+    } else {
+        p.ticks = walk.ticks
+        p.flaw = .Heads
+    }
+    p.end = walk.end
+    p.words = p.end - at
+    p
+}
+
+fn head(mem: [u32], at: u64, front: u64, side: u32) -> bool {
+    let h = mem[at..at + HEAD]
+    h[H_TURN] != 0 && h[H_TURN] % 2 == side && h[H_TICKS].to_u64() <= SPAN && wide(h, H_CHECK) == total(front, h[..H_CHECK])
+}
+
+/// How far a log is sound: where it ends, its chain and the ticks that its lines prove.
+@derive(Copy)
+struct Walk { end: u64, chain: u64, ticks: u32 }
+
+fn follow(mem: [u32], from: u64, to: u64, front: u64, most: u64) -> Walk {
+    let walk = Walk { end: from, chain: front, ticks: 0 }
+    loop {
+        let words = line_words(mem, walk.end, to, most)
+        if words == 0 { return walk }
+        let line = mem[walk.end..walk.end + words]
+        let tick = line[0] & 65535
+        let chain = total(walk.chain, line[..words - 1])
+        if short(chain) != line[words - 1] || tick < walk.ticks { return walk }
+        walk.end += words
+        walk.chain = chain
+        walk.ticks = if line[0] & L_OPEN != 0 { tick } else { tick + 1 }
+    }
+}
+
+/// The words of the line at `at`, or 0 if none fits there.
+fn line_words(mem: [u32], at: u64, to: u64, most: u64) -> u64 {
+    if at >= to { return 0 }
+    let first = mem[at]
+    if first & 0xfff00000 != L_TAG || first & (L_KEYS | L_POINT | L_MESSAGE | L_OPEN) == 0 { return 0 }
+    let n: u64 = 1
+    if first & L_OPEN != 0 {
+        if first & (L_KEYS | L_POINT | L_MESSAGE) != 0 { return 0 }
+        n = 3
+    }
+    if first & L_KEYS != 0 { n += 1 }
+    if first & L_POINT != 0 { n += 1 }
+    if first & (L_OPEN | L_MESSAGE) != 0 {
+        if at + n >= to || mem[at + n].to_u64() > most { return 0 }
+        n += 1 + mem[at + n].to_u64()
+    }
+    if at + n + 1 > to { 0 } else { n + 1 }
+}
+
+// Reading what happened
+
+/// Where a reader is in the log of one piece.
+@derive(Copy)
+pub struct Cursor { at: u64 = 0, end: u64 = 0, tick: u32 = 0, ticks: u32 = 0, keys: u32 = 0, point: u32 = 0 }
+
+/// What comes next. The messages are the words from `from` to `to`.
+@derive(Copy, Eq)
+pub enum Event {
+    Open { seed: u32, profile: u32, from: u64, to: u64 },
+    Tick { keys: u32, x: u32, y: u32, from: u64, to: u64 },
+    End,
+}
+
+pub fn Piece.read(p: Piece) -> Cursor { Cursor { at: p.log, end: p.end, ticks: p.ticks } }
+
+/// Only for a piece that `survey` found usable in the same words.
+pub fn Cursor.next(mut c: Cursor, mem: [u32]) -> Event {
+    let from: u64 = 0
+    let to: u64 = 0
+    if c.at < c.end && mem[c.at] & 65535 == c.tick {
+        let first = mem[c.at]
+        let n = c.at + 1
+        if first & L_OPEN != 0 {
+            let start = c.at + 4
+            let stop = start + mem[c.at + 3].to_u64()
+            let open = Event.Open { seed: mem[n], profile: mem[n + 1], from: start, to: stop }
+            c.at = stop + 1
+            c.keys = 0
+            c.point = 0
+            return open
+        }
+        if first & L_KEYS != 0 { c.keys = mem[n]; n += 1 }
+        if first & L_POINT != 0 { c.point = mem[n]; n += 1 }
+        if first & L_MESSAGE != 0 {
+            from = n + 1
+            to = from + mem[n].to_u64()
+            n = to
+        }
+        c.at = n + 1
+    }
+    if c.tick >= c.ticks { return .End }
+    c.tick += 1
+    .Tick { keys: c.keys, x: c.point & 65535, y: c.point >> 16, from, to }
+}
+
+// Making a report
+
+/// Writes into both covers of a ring why the run stopped. It needs no writer, so the next start can do it for a game that was
+/// killed. Doing it again changes only the reason. `note` is text in words, NOTE of them at most.
+pub fn close(mut mem: [u32], reason: Reason, detail: u32, note: [u32]) -> bool {
+    if mem.len() < 2 * COVER || note.len() > NOTE { return false }
+    let last = mem.len() - COVER
+    let first = sealed(mem[..COVER]) && mem[C_COPY] == 0
+    if !first && !(sealed(mem[last..]) && mem[last + C_COPY] == 1) { return false }
+    let good: u64 = if first { 0 } else { last }
+    if mem[good + C_FORMAT] != FORMAT || mem[good + C_PHASE] == PHASE_PACKED { return false }
+    // Finish the other one first, so that one of them is sound at every moment.
+    for at in [last - good, good] {
+        if at != good { for i in 0..COVER { mem[at + i] = mem[good + i] } }
+        end_cover(mut mem[at..at + COVER], if at == 0 { 0 } else { 1 }, reason, detail, note)
+    }
+    true
+}
+
+fn end_cover(mut c: [u32], copy: u64, reason: Reason, detail: u32, note: [u32]) {
+    c[C_COPY] = copy.to_u32()
+    c[C_PHASE] = PHASE_CLOSED
+    c[C_REASON] = reason.code()
+    c[C_DETAIL] = detail
+    for i in 0..NOTE { c[C_NOTE + i] = if i < note.len() { note[i] } else { 0 } }
+    put_wide(mut c, C_CHECK, total(SEED_COVER, c[..C_CHECK]))
+}
+
+/// Writes the covers of a report into `out`, which has 2 * COVER words. The report is the first half of `out`, the
+/// words of each usable piece in their order and the second half of `out`. The host can send them from where they are, so a
+/// report needs no second copy of the ring.
+pub fn pack(mem: [u32], found: [Piece], s: Survey, mut out: [u32]) -> bool {
+    if s.flaw != .None || s.packed || !s.closed || out.len() != 2 * COVER { return false }
+    let lost: u32 = 0
+    for i in s.count..s.all { if found[i].flaw != .Empty { lost += 1 } }
+    for copy in 0..2u64 {
+        for i in 0..COVER { out[copy * COVER + i] = mem[s.cover + i] }
+        pack_cover(mut out[copy * COVER..(copy + 1) * COVER], copy, found[..s.count], lost)
+    }
+    true
+}
+
+fn pack_cover(mut c: [u32], copy: u64, found: [Piece], lost: u32) {
+    c[C_COPY] = copy.to_u32()
+    c[C_PHASE] = PHASE_PACKED
+    c[C_PIECES] = found.len().to_u32()
+    c[C_LOST] = lost
+    // Which segments these are, so that none can stand in the place of another.
+    let newest = if found.len() == 0 { 0 } else { found[found.len() - 1].seq }
+    let ages: u32 = 0
+    for p in found { ages |= 1 << (newest - p.seq) }
+    c[C_NEWEST] = newest
+    c[C_AGES] = ages
+    for i in 0..SLOTS { c[C_LENGTHS + i] = if i < found.len() { found[i].words.to_u32() } else { 0 } }
+    put_wide(mut c, C_CHECK, total(SEED_COVER, c[..C_CHECK]))
+}
+
+/// What the host said about itself, and the text of the stop.
+pub fn Survey.who(s: Survey, mem: [u32]) -> [u32] { mem[s.cover + C_WHO..s.cover + C_WHO + WHO] }
+pub fn Survey.note(s: Survey, mem: [u32]) -> [u32] { mem[s.cover + C_NOTE..s.cover + C_NOTE + NOTE] }
