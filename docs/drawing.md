@@ -84,6 +84,52 @@ can opt into build-time compression for permanent atlas pages with
 `presentation.blocks`. Backdrops and single-channel font masks keep their
 existing formats.
 
+## Paint parts of the picture
+
+*Under construction. The game's side and the list below are there. No player shows a piece yet, so a build refuses `pieces`.*
+
+A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
+parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
+
+```blood
+let ground = rend.Piece { place: 4 * row + column, version: w.season, width: 512, height: 512 }
+c.piece(ground, rend.area(x, y, 256, 256))
+```
+
+The same numbers always mean the same pixels, so a change of what a piece shows needs another `version`. A picture can name
+128 different ones. Until something of a piece is there it draws nothing, and an older version stays until the new one is
+finished. No world learns which of them is there, and no recording holds them.
+
+Two more functions of the game answer the player. Neither can change the world.
+
+```blood
+fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
+    o.data([w.seed, p.place])      // up to 16,384 numbers
+    o.file(2)                      // up to 16 of the project's files, as bytes
+    o.draft([], 2)                 // first at a quarter of the width and height
+    o.final([])                    // then whole. The list names tiles from a server
+}
+fn soon(w: World, mut ahead: rend.Ahead) { ahead.add(next_page(w), 400) } // likely to show in 400 ms
+```
+
+The painter is a package of its own in the game's folder, and its struct is a `rend.Painter`.
+
+```blood
+pub struct Ground { decoded: u32, wood: [u32; 65_536] }
+
+impl rend.Painter for Ground {
+    fn paint(mut p: Ground, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        // Rows job.from up to job.to, premultiplied RGBA with red in the lowest byte.
+        .Color
+    }
+}
+```
+
+The struct stays between jobs and begins as zeros, so decoded files and working space belong there. Several painters run side
+by side, each with its own struct, and any of them can begin anew at any time. What it keeps may save time but never change a
+pixel. The same goes for how many rows a job has. A painter returns `Both` when it also filled `beside`, a second value for
+each pixel that only a material sees.
+
 ## Draw from the world
 
 For a world of words, define `draw` with the arguments of `paint` and replace its final argument by `mut frames: [rend.Canvas]`. Draw into `frames[0]` and return 1 for a complete picture. The session begins and finishes this one borrowed list. It selects the visible practice world, history and backdrop just as for pixels. A refusal or overflow keeps the picture due.
@@ -596,7 +642,7 @@ Everything here uses whole numbers, so all devices draw the same list. Adding a 
 
 ## The list
 
-A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
+A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, then the rows of [painted pieces](#paint-parts-of-the-picture) of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
 
 | Word | Header |
 | ---: | --- |
@@ -610,6 +656,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
 | 38 | How many clip boxes follow the lights, 0 to 255 |
+| 39 | For a game with `pieces`, how many rows follow the boxes, 0 to 128. Ignore it for any other game |
 
 For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
 
@@ -628,7 +675,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 0 for everything else |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 14 for a painted piece, and 15 is kept free. 0 for everything else |
 | | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
@@ -639,6 +686,8 @@ Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, 
 For a straight, unclipped glow, the low and high halves of word 3 are signed fractions of the full width and height in units of 1/32768. Zero leaves an axis alone. A positive fraction hides that much from the left or top, a negative one from the right or bottom. Only one axis can be nonzero. The session rounds toward zero after leaving 1/16 of a stage pixel inside the occluding solid. This is a drawing shortcut. A renderer can always ignore the hint and draw the entire glow, as the reference does.
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
+
+**Painted pieces.** The rows begin at the next whole quad behind the boxes, at word `40 + 8 * (word 32 + word 33 + (word 38 + 1) / 2)` with whole division. A row holds the painter, the place, the version, and the width with the height in its upper 16 bits. A sprite or material on page 14 has the number of its row, counted from 0, in word 3 and the size of that piece in word 4, so its source is always the whole piece. A list names what it wants and never where that lies on the card or whether it is there.
 
 WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
 

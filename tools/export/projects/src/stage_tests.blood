@@ -60,7 +60,7 @@ test "stage: settings size the engine's own files" {
     files.insert("engine/src/play.blood", "SCREEN: u32 = 0 SCREEN: u32 = 0 WHEEL: u32 = 0 TYPING: u32 = 0")
     files.insert("engine/src/form.blood", "BYTES: u64 = 200 [Line; 4] [Line; 4] 1_824")
     files.insert("engine/src/typing.blood", "[u8; 200] [u8; 200]")
-    files.insert("engine/src/canvas.blood", "ATLAS_PAGES: u32 = 14 CLIPS: u64 = 255 1_279 1_279 const SHARP_ATLAS: bool = false")
+    files.insert("engine/src/canvas.blood", "ATLAS_PAGES: u32 = 14 CLIPS: u64 = 255 1_344 1_344 const SHARP_ATLAS: bool = false")
     files.insert("engine/src/reader.blood", "[Entry; 1_024] [u8; 16_384] 1_024")
     let project = stage_project(r#","screen":{"kind":1},"wheel":true,"typing":{"fields":2,"bytes":10,"kind":3},"reader":{"entries":7,"bytes":8},"presentation":{"quads":100,"clips":true,"sharp":true,"atlas":["a","b"]}"#)
     stage_sizes(mut files, project)?
@@ -78,16 +78,16 @@ test "stage: settings size the engine's own files" {
     // A game without detail gets the engine as it was before there was any.
     let whole = "fn f() {\n    view() // with detail\n    draw()\n}\n"
     for (wanted, left) in [("true", whole.clone()), ("false", "fn f() {\n    draw()\n}\n")] {
-        files.insert("engine/src/canvas.blood", "1_279 1_279")
+        files.insert("engine/src/canvas.blood", "1_344 1_344")
         files.insert("engine/src/detail.blood", "pub enum Detail")
         files.insert("engine/src/play.blood", whole.clone())
         stage_sizes(mut files, stage_project(",\"presentation\":{\"detail\":$wanted}"))?
         assert files.contains("engine/src/detail.blood") == (wanted == "true")
         assert files.lookup("engine/src/play.blood") == .Some(left.clone())
     }
-    files.insert("engine/src/canvas.blood", "1_279")
+    files.insert("engine/src/canvas.blood", "1_344")
     let refused = try { stage_sizes(mut files, .Null)?; "" } catch { Invalid { message } => message }
-    assert refused == "engine/src/canvas.blood must name its room for quads twice as 1_279"
+    assert refused == "engine/src/canvas.blood must name its room for quads twice as 1_344"
 }
 
 test "stage: a game outside the repository is built in games" {
@@ -146,5 +146,27 @@ test "stage: a game without detail compiles the engine as if there were none" {
             let text = left.lookup(path) ?? ""
             assert !text.contains("viewed(") && !text.contains("Detail")
         }
+    }
+}
+
+priv fn stage_room(list: str) -> u64 { std.num.parse_u64((list.split("quads: [Quad; ")[1]).split("]")[0]) ?? 0 }
+
+test "stage: a game without painted pieces has none of their file, lines or room" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let pier = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
+        let plan = source_plan(root, Found { name: "pier", home: "tests/games/pier" }, "game")?
+        let left = Map.new<str, str>()
+        let _ = stage_game(root, pier, plan, false, mut left)?
+        let whole = Map.new<str, str>()
+        let _ = stage_game(root, pond_with(pier, "pieces", std.json.Value.parse(r#"{"painter":"painter"}"#) ?? .Null), plan, false, mut whole)?
+        assert whole.contains("engine/src/pieces.blood") && !left.contains("engine/src/pieces.blood")
+        for (name, marked) in [("play", 4u64), ("canvas", 2), ("clips", 1)] {
+            let path = "engine/src/$name.blood"
+            assert (whole.lookup(path) ?? "").split(" // with pieces\n").len() == marked + 1
+            assert !(left.lookup(path) ?? "").contains("with pieces")
+        }
+        let list = "engine/src/canvas.blood"
+        assert stage_room(whole.lookup(list) ?? "") == stage_room(left.lookup(list) ?? "") + STAGE_PIECES
     }
 }

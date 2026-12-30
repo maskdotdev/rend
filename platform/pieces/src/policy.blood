@@ -1,0 +1,450 @@
+namespace pieces
+
+// Decides which painted pieces lie on the graphics card, what is painted next and how much of it is uploaded in a frame.
+// docs/drawing.md says what a game may expect. There is no clock, no card and no game in here. A host passes the time in
+// and does what `drop`, `upload` and `paint` answer. The rules of a game never learn about any of it.
+//
+// All cards keep one array of equal cells. A piece that is shown always keeps its cell. What replaces it goes into another
+// one first, so nothing ever shows half of an upload.
+
+pub const ENTRIES: u64 = 512 // twice what one picture can show and expect
+pub const CELLS: u64 = 256
+pub const PAINTERS: u64 = 4
+const JOBS: u64 = 2 * PAINTERS // while one is uploaded, its painter already works on the next
+const ROWS: u64 = 128
+const HEAD: u64 = 40 // words before the first quad
+pub const PAGE: u32 = 14 // the page of a quad that shows a piece
+pub const SOFT: u32 = 1 << 24 // its cell has a second texture
+const BAND: u32 = 65536 // pixels that are painted and sent at once
+const NONE: u64 = 0xffffffffffffffff
+const UNIT: u32 = 65536 // bytes
+const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
+const LATER: u32 = 500 // an expected piece takes a cell only from one that is due so much later
+
+const EMPTY: u32 = 0
+const DRAFT: u32 = 1
+const FINAL: u32 = 2
+
+const IN_VIEW_EMPTY: u64 = 0
+const IN_VIEW: u64 = 1
+const EXPECTED: u64 = 2
+
+@derive(Copy, Eq) @repr(C)
+struct Entry {
+    painter: u32 = 0, place: u32 = 0, version: u32 = 0, size: u32 = 0,
+    seen: u32 = 0, ahead: u32 = 0, // the pictures that last showed and last expected it
+    held: u32 = 0, covered: u32 = 0, // the last picture in which it stood in for a newer version, and in which an older one did for it
+    due: u32 = 0, area: u32 = 0, // milliseconds, and pixels of the stage
+    stage: u32 = 0, cell: u32 = 0, shrink: u32 = 0, soft: u32 = 0,
+    job: u32 = 0, // its number and 1
+    fails: u32 = 0, again: u32 = 0
+}
+
+@derive(Copy, Eq) @repr(C)
+struct Job {
+    ticket: u32 = 0, // 0 for a free one
+    entry: u32 = 0, cell: u32 = 0, shrink: u32 = 0,
+    painted: u32 = 0, sent: u32 = 0, soft: u32 = 0, beside: u32 = 0 // rows, whether any has a second value, rows of those
+}
+
+/// Everything about the pieces of one picture. A host keeps it as memory that starts as zeros and calls `open` once.
+@repr(C)
+pub struct State {
+    cells: u32, painters: u32, frame: u32, now: u32, tickets: u32,
+    units: u32, clean: u32, cadence: u32, left: u32, spent: u32,
+    busy: [u32; 4], // the ticket that each painter works on
+    owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
+    jobs: [Job; 8],
+    entries: [Entry; 512]
+}
+
+const TAKEN: u32 = 0xffffffff
+
+/// How many rows a piece of this width is painted at once. Bands change nothing in a picture.
+pub fn band(width: u32) -> u32 { std.num.max(8u32, BAND / std.num.max(width, 1) & ~7) }
+
+fn Entry.width(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size & 0xffff) >> shrink) }
+fn Entry.height(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size >> 16) >> shrink) }
+
+/// Forgets everything. One cell is always kept for what replaces a piece in view, so there have to be two.
+pub fn State.open(mut s: State, cells: u32, painters: u32) -> bool {
+    if cells < 2 || cells.to_u64() > CELLS || painters == 0 || painters.to_u64() > PAINTERS { return false }
+    s.cells = cells
+    s.painters = painters
+    s.frame = 1
+    s.now = 0
+    s.tickets = 0
+    s.units = 0
+    s.clean = 0
+    s.cadence = 0
+    s.left = 0
+    s.spent = 0
+    s.busy = [0; 4]
+    s.owner = [0; 256]
+    s.jobs = [Job {}; 8]
+    s.entries = [Entry {}; 512]
+    true
+}
+
+/// The card lost what it had. Everything is painted again, which gives the same pixels.
+pub fn State.lost(mut s: State) {
+    s.owner = [0; 256]
+    s.jobs = [Job {}; 8]
+    for i in 0..ENTRIES {
+        s.entries[i].cell = 0
+        s.entries[i].stage = EMPTY
+        s.entries[i].job = 0
+    }
+}
+
+// ---- One picture ----
+
+fn State.wanted(s: State, e: Entry) -> bool { e.painter != 0 && (e.seen == s.frame || e.ahead == s.frame) }
+fn State.kept(s: State, e: Entry) -> bool { s.wanted(e) || e.held == s.frame }
+
+/// When it was last of any use.
+fn Entry.last(e: Entry) -> u32 { std.num.max(std.num.max(e.seen, e.ahead), e.held) }
+
+/// The entry of a piece, made now if there was none. ENTRIES when every one of them is in use.
+fn State.find(mut s: State, painter: u32, place: u32, version: u32, size: u32) -> u64 {
+    let spare = ENTRIES
+    let age = 0xffffffffu32
+    for i in 0..ENTRIES {
+        let e = s.entries[i]
+        if e.place == place && e.version == version && e.painter == painter && e.size == size { return i }
+        if age == 0 || e.job != 0 || s.kept(e) { continue }
+        let last = if e.painter == 0 { 0 } else { e.last() }
+        if spare == ENTRIES || last < age { spare = i; age = last }
+    }
+    if spare == ENTRIES || painter == 0 { return ENTRIES }
+    s.release(spare)
+    s.entries[spare] = Entry { painter, place, version, size }
+    spare
+}
+
+fn State.release(mut s: State, entry: u64) {
+    let cell = s.entries[entry].cell
+    if cell != 0 { s.owner[cell.to_u64() - 1] = 0 }
+    s.entries[entry].cell = 0
+    s.entries[entry].stage = EMPTY
+}
+
+/// What a quad gets as its source for an entry: the cell, how often it was halved and whether it has a second texture.
+/// The highest bit is only there to tell the first cell from none.
+fn Entry.source(e: Entry) -> u32 {
+    if e.cell == 0 { 0 } else { 0x80000000 | (e.cell - 1) | e.shrink << 16 | if e.soft != 0 { SOFT } else { 0 } }
+}
+
+/// While nothing of a new version is there, the old one stays.
+fn State.older(mut s: State, entry: u64) -> u32 {
+    let e = s.entries[entry]
+    let best = ENTRIES
+    for i in 0..ENTRIES {
+        let o = s.entries[i]
+        if o.cell == 0 || o.place != e.place || o.painter != e.painter || o.size != e.size { continue }
+        if best == ENTRIES || o.last() > s.entries[best].last() { best = i }
+    }
+    if best == ENTRIES { return 0 }
+    s.entries[best].held = s.frame
+    s.entries[entry].covered = s.frame
+    s.entries[best].source()
+}
+
+/// Begins a picture with a finished list. Each quad with a piece gets the place of that piece on the card. One that is not
+/// there yet loses its size, so whatever the game drew under it stays in view. Returns false for a damaged list.
+@overflow(wrap)
+pub fn State.settle(mut s: State, mut list: [u32], now: u32) -> bool {
+    s.frame += 1
+    s.now = now
+    if list.len() < HEAD { return false }
+    let quads = list[32].to_u64() + list[33].to_u64()
+    let table = HEAD + 8 * (quads + (list[38].to_u64() + 1) / 2)
+    let rows = list[39].to_u64()
+    if rows > ROWS || table + 4 * rows > list.len() { return false }
+    if rows == 0 { return true }
+    let shown = [0u32; 128]
+    let entry = [0u32; 128]
+    for i in 0..rows {
+        let at = table + 4 * i
+        let e = s.find(list[at], list[at + 1], list[at + 2], list[at + 3])
+        entry[i] = e.to_u32()
+        if e == ENTRIES { continue }
+        s.entries[e].seen = s.frame
+        s.entries[e].area = 0
+    }
+    // Only now is it known which entries this picture needs, so none of them stands in for another by accident.
+    for i in 0..rows {
+        let e = entry[i].to_u64()
+        if e == ENTRIES { continue }
+        shown[i] = s.entries[e].source()
+        if shown[i] == 0 { shown[i] = s.older(e) }
+    }
+    for i in 0..quads {
+        let at = HEAD + 8 * i
+        if (list[at + 6] >> 20) & 15 != PAGE || list[at + 4] == 0 { continue }
+        let row = list[at + 3].to_u64()
+        let source = 0u32
+        if row < rows {
+            source = shown[row]
+            let e = entry[row].to_u64()
+            if e != ENTRIES {
+                let w = (list[at + 2] & 0xffff | (list[at] >> 24) << 16) >> 7
+                let h = (list[at + 2] >> 16 | (list[at + 1] >> 24) << 16) >> 7
+                let more = std.num.min(w.to_u64() * h.to_u64(), 0xffffff)
+                s.entries[e].area = std.num.min(s.entries[e].area.to_u64() + more, 0xfffffff).to_u32()
+            }
+        }
+        if source == 0 {
+            list[at] &= 0xffffff
+            list[at + 1] &= 0xffffff
+            list[at + 2] = 0
+        }
+        list[at + 3] = source & 0x7fffffff
+    }
+    true
+}
+
+/// A piece that the game expects to show in so many milliseconds.
+pub fn State.expect(mut s: State, painter: u32, place: u32, version: u32, size: u32, due: u32) {
+    let e = s.find(painter, place, version, size)
+    if e == ENTRIES { return }
+    if s.entries[e].ahead != s.frame || due < s.entries[e].due { s.entries[e].due = due }
+    s.entries[e].ahead = s.frame
+}
+
+// ---- What to do next ----
+
+/// Smaller is sooner. What is in view and empty comes first, the largest of it before the rest.
+fn State.urgency(s: State, e: Entry) -> u64 {
+    if e.painter == 0 { return NONE }
+    if e.seen == s.frame {
+        let empty = e.cell == 0 && e.covered != s.frame
+        return (if empty { IN_VIEW_EMPTY } else { IN_VIEW }) << 32 | (0xffffffff - e.area).to_u64()
+    }
+    if e.ahead == s.frame { return EXPECTED << 32 | e.due.to_u64() }
+    NONE
+}
+
+fn Job.live(j: Job) -> bool { j.ticket != 0 }
+
+/// Ends the work on a piece that nobody wants any more, and returns its ticket. 0 when there is none.
+pub fn State.drop(mut s: State) -> u32 {
+    for i in 0..JOBS {
+        let j = s.jobs[i]
+        if j.ticket == 0 || s.wanted(s.entries[j.entry.to_u64()]) { continue }
+        s.end(i)
+        return j.ticket
+    }
+    0
+}
+
+fn State.end(mut s: State, job: u64) {
+    let j = s.jobs[job]
+    if j.cell != 0 { s.owner[j.cell.to_u64() - 1] = 0 }
+    s.entries[j.entry.to_u64()].job = 0
+    s.jobs[job] = Job {}
+}
+
+/// Where a piece could go. `cell` is a free one and 1, `from` the entry that gives its own up. Without either everything there
+/// is of more use.
+@derive(Copy, Eq)
+struct Room { cell: u32 = 0, from: u64 = 512 }
+
+fn State.room(s: State, entry: u64) -> Room {
+    let e = s.entries[entry]
+    let free = 0u32
+    let first = 0u32
+    for i in 0..s.cells.to_u64() {
+        if s.owner[i] == 0 { free += 1; if first == 0 { first = i.to_u32() + 1 } }
+    }
+    // The last free cell belongs to what replaces something in view.
+    if free > 1 || free == 1 && (e.cell != 0 || e.covered == s.frame) { return Room { cell: first } }
+    let in_view = e.seen == s.frame
+    let best = ENTRIES
+    let old = 0xffffffffu32
+    let far = if in_view { 0u32 } else { std.num.min(e.due, 0x7fffffff) + LATER }
+    for i in 0..ENTRIES {
+        let o = s.entries[i]
+        if o.cell == 0 || o.job != 0 || i == entry || o.seen == s.frame || o.held == s.frame { continue }
+        if o.ahead != s.frame {
+            if old == 0xffffffff || o.last() < old { best = i; old = o.last() }
+        } else if old == 0xffffffff && (in_view || o.due > far) && (best == ENTRIES || o.due > s.entries[best].due) { best = i }
+    }
+    Room { from: best }
+}
+
+/// A piece to paint and who paints it.
+@derive(Copy, Eq)
+pub struct Next { entry: u64, painter: u32, place: u32, version: u32, size: u32, worker: u32, draft: bool, priv room: Room }
+
+/// The piece whose paint is missing most, while a painter is free.
+pub fn State.next(s: State) -> Option<Next> {
+    let worker = 0u64
+    while worker < s.painters.to_u64() && s.busy[worker] != 0 { worker += 1 }
+    if worker == s.painters.to_u64() || s.slot() == JOBS { return .None }
+    let class = IN_VIEW_EMPTY
+    while class <= EXPECTED {
+        let best = ENTRIES
+        let least = NONE
+        for i in 0..ENTRIES {
+            let e = s.entries[i]
+            if e.stage == FINAL || e.job != 0 || e.painter == 0 || e.fails != 0 && early(s.now, e.again) { continue }
+            let now = s.urgency(e)
+            if now >> 32 >= class && now < least { least = now; best = i }
+        }
+        if best == ENTRIES { return .None }
+        let room = s.room(best)
+        let e = s.entries[best]
+        if room.cell != 0 || room.from != ENTRIES {
+            return .Some(Next { entry: best, painter: e.painter, place: e.place, version: e.version, size: e.size, worker: worker.to_u32(),
+                draft: least >> 32 == IN_VIEW_EMPTY, room })
+        }
+        // The others like it find no room either. What only replaces its own older one may.
+        class = (least >> 32) + 1
+    }
+    .None
+}
+
+fn State.slot(s: State) -> u64 {
+    let i = 0u64
+    while i < 2 * s.painters.to_u64() { if s.jobs[i].ticket == 0 { return i }; i += 1 }
+    JOBS
+}
+
+@overflow(wrap)
+fn early(now: u32, then: u32) -> bool { (now - then) & 0x80000000 != 0 }
+
+/// Starts what `next` just found, halved `shrink` times. Returns its ticket.
+@overflow(wrap)
+pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
+    let slot = s.slot()
+    let cell = by.room.cell
+    if cell == 0 {
+        cell = s.entries[by.room.from].cell
+        s.release(by.room.from)
+    }
+    s.owner[cell.to_u64() - 1] = TAKEN
+    s.tickets += 1
+    if s.tickets == 0 { s.tickets = 1 }
+    s.jobs[slot] = Job { ticket: s.tickets, entry: by.entry.to_u32(), cell, shrink }
+    s.entries[by.entry].job = slot.to_u32() + 1
+    s.busy[by.worker.to_u64()] = s.tickets
+    s.tickets
+}
+
+fn State.job(s: State, ticket: u32) -> u64 {
+    if ticket != 0 { for i in 0..JOBS { if s.jobs[i].ticket == ticket { return i } } }
+    JOBS
+}
+
+/// A painter finished the next rows of a piece. Returns false if nobody wants them any more.
+pub fn State.painted(mut s: State, ticket: u32, rows: u32, soft: bool) -> bool {
+    let i = s.job(ticket)
+    if i == JOBS { return false }
+    let j = s.jobs[i]
+    let height = s.entries[j.entry.to_u64()].height(j.shrink)
+    if rows == 0 || rows > height - j.painted { return false }
+    s.jobs[i].painted += rows
+    if soft { s.jobs[i].soft = 1 }
+    true
+}
+
+/// A painter is free again, whatever became of its work.
+pub fn State.free(mut s: State, worker: u32) { if worker.to_u64() < PAINTERS { s.busy[worker.to_u64()] = 0 } }
+
+/// This piece could not be painted. It is tried again after a while, and what was there stays.
+@overflow(wrap)
+pub fn State.failed(mut s: State, ticket: u32, now: u32) {
+    let i = s.job(ticket)
+    if i == JOBS { return }
+    let entry = s.jobs[i].entry.to_u64()
+    s.end(i)
+    s.refuse(entry, now)
+}
+
+@overflow(wrap)
+pub fn State.refuse(mut s: State, entry: u64, now: u32) {
+    let fails = std.num.min(s.entries[entry].fails, 5)
+    s.entries[entry].again = now + (PAUSE << fails)
+    s.entries[entry].fails = fails + 1
+}
+
+// ---- Uploads ----
+
+/// Begins the uploads of one frame. `busy` is how long those of the last one took and `gap` the time between two frames,
+/// both in microseconds. A device that is late gets less, down to one unit, and more again after some quiet frames.
+pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
+    if s.units == 0 { s.units = most }
+    let late = false
+    // A gap outside of these is a paused page or no display at all.
+    if gap >= 4000 && gap <= 100000 {
+        if s.cadence == 0 { s.cadence = gap }
+        late = gap > s.cadence + s.cadence / 2 + 1500
+        s.cadence = (s.cadence * 7 + gap) / 8
+    }
+    if s.spent > 0 {
+        if busy > 1500 || late {
+            s.units = std.num.max(1u32, s.units / 2)
+            s.clean = 0
+        } else if busy <= 750 {
+            s.clean += 1
+            if s.clean >= 4 { s.units = std.num.min(most, s.units + std.num.max(1u32, s.units / 4)); s.clean = 0 }
+        }
+    }
+    s.spent = 0
+    s.left = s.units * UNIT
+    // A hole in the picture is worse than a late one.
+    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = s.units * UNIT * 4; break } }
+}
+
+/// Rows to copy from a job to its cell. `beside` says that they belong to the second texture. `last` completes the piece,
+/// which the next picture then shows.
+@derive(Copy, Eq)
+pub struct Upload { ticket: u32, y: u32, rows: u32, cell: u32, width: u32, beside: bool, last: bool }
+
+/// The next upload that fits into this frame. There is always room for the first one, so a slow device gets there too.
+pub fn State.upload(mut s: State) -> Option<Upload> {
+    let best = JOBS
+    let least = NONE
+    for i in 0..JOBS {
+        let j = s.jobs[i]
+        if j.ticket == 0 { continue }
+        let e = s.entries[j.entry.to_u64()]
+        if j.sent == j.painted && j.sent != e.height(j.shrink) { continue }
+        let now = s.urgency(e)
+        if now < least { least = now; best = i }
+    }
+    if best == JOBS { return .None }
+    let j = s.jobs[best]
+    let e = s.entries[j.entry.to_u64()]
+    let width = e.width(j.shrink)
+    let height = e.height(j.shrink)
+    let beside = j.sent == height
+    let y = if beside { j.beside } else { j.sent }
+    let row = if beside { width } else { 4 * width }
+    let fit = std.num.max(s.left / row & ~7, if s.spent == 0 { 8u32 } else { 0 })
+    if fit == 0 { return .None }
+    // Rows of two bands lie in two buffers.
+    let high = band(width)
+    let rows = std.num.min(std.num.min(fit, high - y % high), (if beside { height } else { j.painted }) - y)
+    s.spent += rows * row
+    s.left -= std.num.min(s.left, rows * row)
+    if beside { s.jobs[best].beside += rows } else { s.jobs[best].sent += rows }
+    let last = y + rows == height && (beside || j.soft == 0)
+    if last { s.show(best) }
+    .Some(Upload { ticket: j.ticket, y, rows, cell: j.cell - 1, width, beside, last })
+}
+
+fn State.show(mut s: State, job: u64) {
+    let j = s.jobs[job]
+    let entry = j.entry.to_u64()
+    s.release(entry)
+    s.entries[entry].cell = j.cell
+    s.entries[entry].stage = if j.shrink == 0 { FINAL } else { DRAFT }
+    s.entries[entry].shrink = j.shrink
+    s.entries[entry].soft = j.soft
+    s.entries[entry].fails = 0
+    s.entries[entry].job = 0
+    s.owner[j.cell.to_u64() - 1] = entry.to_u32() + 1
+    s.jobs[job] = Job {}
+}

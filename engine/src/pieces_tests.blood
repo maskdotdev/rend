@@ -1,0 +1,124 @@
+namespace rend
+
+priv const GROUND: Piece = Piece { place: 7, width: 512, height: 256 }
+
+priv fn drawn() -> Canvas {
+    let c = Canvas.open()
+    c.begin(400, 300, 0)
+    c
+}
+
+// The words of a list as a host reads them.
+priv fn row_of(c: Canvas, i: u64) -> [u32; 4] {
+    let q = c.quads[c.count.to_u64() + c.lights.to_u64() + (c.rest[BOXES].to_u64() + 1) / 2 + i / 2]
+    if i & 1 == 0 { [q.x, q.y, q.size, q.from] } else { [q.part, q.color, q.effect, q.kind] }
+}
+
+test "pieces: a list names each one once, behind its quads, lights and boxes" {
+    let c = drawn()
+    c.solid(area(0, 0, 400, 300), 0x203040ff)
+    c.piece(GROUND, area(0, 0, 100, 50))
+    c.piece(Piece { version: 3, ..GROUND }, area(100, 0, 100, 50))
+    c.light(20, 20, 9, 0xffffffff)
+    c.clip(area(10, 10, 200, 200))
+    c.piece(GROUND, area(0, 100, 100, 50), 0xffffff80, true)
+    c.piece_material(2, Piece { place: 0xffffffff, painter: 4, width: 8, height: 2048 }, area(0, 150, 100, 50), 0, 5, 6)
+    c.unclip()
+    // Out of sight it needs no painter.
+    c.piece(Piece { place: 99, ..GROUND }, area(500, 0, 100, 50))
+    assert c.finish()
+    assert c.count == 5 && c.lights == 1 && c.rest[BOXES] == 1 && c.rest[1] == 3
+    let size = 512u32 | 256 << 16
+    assert row_of(c, 0) == [1, 7, 0, size] && row_of(c, 1) == [1, 7, 3, size] && row_of(c, 2) == [4, 0xffffffff, 0, 8 | 2048 << 16]
+    let wanted = [0u32, 1, 0, 2]
+    for i in 0..4u64 {
+        let q = c.quads[i + 1]
+        assert q.from == wanted[i] && (q.effect >> 20) & 15 == 14
+    }
+    assert c.quads[3].kind & 0xffff == SPRITE | FINE | MIRROR && c.quads[3].effect >> 24 == 1
+    assert c.quads[4].color == 0 && c.quads[4].effect & 0xfffff == 5 | 6 << 10
+}
+
+test "pieces: 128 different ones fit into a full list and the next one refuses it" {
+    for clips in [false, true] {
+        let c = drawn()
+        while c.count < 1024 - 128 { c.solid(area(1, 1, 2, 2), 0xff) }
+        if clips { for i in 0..CLIPS { c.clip(area(0, 0, 399 - i.to_i32(), 300)); c.piece(Piece { place: 1, ..GROUND }, area(100, 0, 199, 9)); c.unclip(); c.count -= 1 } }
+        for i in 0..128u32 { c.piece(Piece { place: i, ..GROUND }, area(0, 0, 9, 9)) }
+        assert c.count == 1024 && c.refused == 0
+        let more = Canvas.open()
+        for i in 0..c.quads.len() { more.quads[i] = c.quads[i] }
+        assert c.finish() && c.rest[1] == 128
+        for i in 0..128u64 { assert row_of(c, i)[2] == 0 && row_of(c, i)[3] == 512 | 256 << 16 }
+        if !clips { for i in 0..128u64 { assert row_of(c, i)[1] == i.to_u32() } }
+    }
+    let c = drawn()
+    for i in 0..129u32 { c.piece(Piece { place: i, ..GROUND }, area(0, 0, 9, 9)) }
+    assert !c.finish() && c.refused == MANY_PIECES
+    c.begin(400, 300, 0)
+    c.piece(GROUND, area(0, 0, 9, 9))
+    assert c.finish() && c.rest[1] == 1
+}
+
+test "pieces: sides have to be whole eighths up to 2048" {
+    for (w, h, fine) in [(8u32, 8u32, true), (2048, 8, true), (12, 8, false), (0, 8, false), (8, 2056, false)] {
+        let c = drawn()
+        c.piece(Piece { place: 1, width: w, height: h }, area(0, 0, 9, 9))
+        assert c.finish() == fine
+    }
+}
+
+test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
+    let orders = [Order { of: GROUND, refused: 0, drafts: 0, shrinks: [0; 4], ends: [0; 4], filed: 0, files: [0; 16],
+        keys: [TileKey { z: 0, x: 0, y: 0 }; 64], count: 0, words: [0; 16_384] }]
+    orders[0].begin(GROUND)
+    assert orders[0].whole() && orders[0].shrink(0) == 0 && orders[0].length() == 289
+    let key = TileKey { z: 4, x: 2, y: 3 }
+    orders[0].draft([key], 3)
+    orders[0].draft([key, key], 1)
+    orders[0].final([key, key, key])
+    orders[0].file(2)
+    orders[0].data([1, 2])
+    orders[0].data([3])
+    assert orders[0].whole() && orders[0].shrink(0) == 3 && orders[0].shrink(1) == 1 && orders[0].shrink(2) == 0
+    assert orders[0].ends == [1, 3, 0, 6] && orders[0].given() == [1, 2, 3] && orders[0].length() == 292
+    // A finer draft cannot come before a coarser one.
+    orders[0].draft([], 2)
+    assert !orders[0].whole()
+    orders[0].begin(GROUND)
+    assert orders[0].whole() && orders[0].given().len() == 0
+    let many = [7u32; 16_384]
+    orders[0].data(many)
+    assert orders[0].whole()
+    orders[0].data([1])
+    assert !orders[0].whole()
+}
+
+struct Stripes { decoded: u32, shade: u32 }
+
+impl Painter for Stripes {
+    fn paint(mut p: Self, job: Job, given: Given, mut out: [u32], mut beside: [u8]) -> Painted {
+        for f in given.files { if p.decoded != f.number { p.shade = f.bytes[0].to_u32(); p.decoded = f.number } }
+        for y in job.from..job.to { for x in 0..job.width {
+            out[((y - job.from) * job.width + x).to_u64()] = 0xff000000 | p.shade + given.data[0] + y
+        } }
+        .Color
+    }
+}
+
+test "pieces: a painter keeps what it decoded and bands do not change a pixel" {
+    let p = Stripes { decoded: 0, shade: 0 }
+    let file = [7u8]
+    let files = [File { number: 3, bytes: file[..] }]
+    let data = [16u32]
+    let tiles: [Tile; 0] = []
+    let given = Given { data: data[..], tiles: tiles[..], files: files[..] }
+    let job = Job { piece: Piece { place: 1, width: 8, height: 8 }, shrink: 0, width: 8, height: 8, from: 0, to: 8 }
+    let whole = [0u32; 64]
+    let parts = [0u32; 64]
+    let none: [u8; 0] = []
+    assert p.paint(job, given, mut whole[..], mut none[..]) == .Color && p.decoded == 3
+    p.paint(Job { to: 4, ..job }, given, mut parts[..32], mut none[..])
+    p.paint(Job { from: 4, ..job }, given, mut parts[32..], mut none[..])
+    assert whole == parts && whole[0] == 0xff000017 && whole[63] == 0xff00001e
+}
