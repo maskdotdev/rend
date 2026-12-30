@@ -22,7 +22,12 @@ enum {
     FRAMES = 2, // The card may still read the list of the picture before.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
-    LARGEST = 16384
+    LARGEST = 16384,
+#ifdef REND_REPEATS
+    REPEATS = 1 // One texture more, behind the pages.
+#else
+    REPEATS = 0
+#endif
 };
 
 typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal rounds its size up to 8 bytes.
@@ -149,6 +154,47 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
     free(bytes);
     return made;
 }
+
+#ifdef REND_REPEATS
+// A shader takes the numbers as they are, so no color is multiplied by its alpha.
+static id<MTLTexture> repeating(const QuadArt *packed, id<MTLSamplerState> *how) {
+    id<MTLTexture> made = nil;
+    for (unsigned i = 0; i < packed->repeating; i++) {
+        const Part file = packed->repeats[i];
+        CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)[NSData dataWithBytesNoCopy:(void *)file.bytes
+                                                              length:file.size freeWhenDone:NO], NULL);
+        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        Image *plain = image ? image_pixels(image) : NULL;
+        const NSUInteger side = image ? CGImageGetWidth(image) : 0;
+        const bool square = plain && side == CGImageGetHeight(image) && (!made || side == made.width);
+        CGImageRelease(image);
+        if (square && !made) {
+            MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                            width:side height:side mipmapped:YES];
+            form.textureType = MTLTextureType2DArray;
+            form.arrayLength = packed->repeating;
+            made = [card newTextureWithDescriptor:form];
+        }
+        if (square) [made replaceRegion:MTLRegionMake2D(0, 0, side, side) mipmapLevel:0 slice:i withBytes:plain->pixels
+                            bytesPerRow:(NSUInteger)plain->pitch bytesPerImage:0];
+        if (plain) image_free(plain);
+        if (!square || !made) return nil;
+    }
+    id<MTLCommandBuffer> work = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
+    [copies generateMipmapsForTexture:made];
+    [copies endEncoding];
+    [work commit];
+    [work waitUntilCompleted];
+    MTLSamplerDescriptor *form = [MTLSamplerDescriptor new];
+    form.minFilter = form.magFilter = MTLSamplerMinMagFilterLinear;
+    form.mipFilter = MTLSamplerMipFilterLinear;
+    form.sAddressMode = form.tAddressMode = MTLSamplerAddressModeRepeat;
+    *how = [card newSamplerStateWithDescriptor:form];
+    return copies && work.status == MTLCommandBufferStatusCompleted ? made : nil;
+}
+#endif
 
 // The library that the build put into this executable. It needs no compiler here, only the translation for this card,
 // which macOS keeps. The signature covers it together with the code, so it never belongs to another build. The sum is
@@ -352,7 +398,7 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     if (!valid) return false;
     if (!answered && !setup(error)) return false;
     if (!bank) return refuse(error, @"could not decode a background page");
-    if (!packed.sharp && !open_queue(error)) return false;
+    if ((REPEATS || !packed.sharp) && !open_queue(error)) return false;
     // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
     id<MTLTexture> next[MAX_PAGES + 1];
     for (unsigned i = 0; i <= packed.count; i++) {
@@ -379,7 +425,14 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
         if (work.status != MTLCommandBufferStatusCompleted) return refuse(error, @"Could not finish the atlas copies.");
     }
     if (!next[1]) return refuse(error, @"Could not load the background. Check the picture.");
-    for (unsigned i = packed.count + 1; i <= pages; ++i) pictures[i] = nil;
+#ifdef REND_REPEATS
+    id<MTLSamplerState> wrapping = nil;
+    id<MTLTexture> repeats = repeating(&packed, &wrapping);
+    if (!repeats || !wrapping) return refuse(error, @"Could not load the pictures that repeat.");
+    pictures[packed.count + 1] = repeats;
+    samplers[packed.count + 1] = wrapping;
+#endif
+    for (unsigned i = packed.count + 1 + REPEATS; i <= pages; ++i) pictures[i] = nil;
     pages = packed.count;
     strips = packed.strips;
     for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];
@@ -416,10 +469,10 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
 #endif
     [to setVertexBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setFragmentBytes:uniforms length:sizeof *uniforms atIndex:0];
-    [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1)];
-    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
-    [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1)];
-    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
+    [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1 + REPEATS)];
+    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + REPEATS)];
+    [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1 + REPEATS)];
+    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1 + REPEATS)];
 }
 
 static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count, bool glows) {

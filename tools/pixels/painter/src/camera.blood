@@ -8,6 +8,8 @@ struct Camera {
     pages: Vec<Page>, backs: Vec<Page>,
     /// What the renderer reads: one page, or several behind a table with the width and the words of each.
     atlas: Vec<u32>, changed: bool,
+    /// Pictures that repeat, all with sides of `side`, each with every smaller copy behind it.
+    repeats: Vec<Vec<u32>> = [], side: u64 = 0,
     /// The columns and rows of a picture that the host wants, or none for all of it.
     xs: Vec<u64>, ys: Vec<u64>,
 }
@@ -49,18 +51,51 @@ fn Camera.back(mut c: Camera, index: u64, width: u64, height: u64, move pixels: 
     c.backs[index] = Page { width, texels: move pixels }
 }
 
+/// Keeps a picture that repeats. A shader takes its numbers as they are, so nothing is multiplied by its alpha.
+fn Camera.repeat(mut c: Camera, index: u64, side: u64, move pixels: Vec<u32>) fails { Refused } {
+    if index != c.repeats.len() || side == 0 || side > 1024 || side.popcount() != 1 || c.side != 0 && side != c.side || pixels.len() != side * side {
+        fail Refused { message: "Pictures that repeat must be squares of one size" }
+    }
+    c.changed = true
+    c.side = side
+    let from = 0u64
+    let wide = side
+    while wide > 1 {
+        let next = from + wide * wide
+        for y in 0..wide / 2 {
+            for x in 0..wide / 2 {
+                let at = from + 2 * y * wide + 2 * x
+                let out = 0u32
+                for shift in [0u32, 8, 16, 24] {
+                    let sum = (pixels[at] >> shift & 255) + (pixels[at + 1] >> shift & 255) + (pixels[at + wide] >> shift & 255) + (pixels[at + wide + 1] >> shift & 255)
+                    out |= (sum + 2) / 4 << shift
+                }
+                pixels.push(out)
+            }
+        }
+        from = next
+        wide /= 2
+    }
+    c.repeats.push(move pixels)
+}
+
+/// Whether the renderer reads a single page without a table.
+fn Camera.single(c: Camera) -> bool { c.pages.len() == 1 && c.repeats.is_empty() }
+
 fn Camera.ready(mut c: Camera) fails { Refused } {
     if !c.changed { return }
     c.changed = false
     let count = c.pages.len()
     if count == 0 { fail Refused { message: "The renderer needs an atlas" } }
-    if count == 1 { return }
+    if c.single() { return }
     let size = 1 + 2 * count
     for page in c.pages { size += page.texels.len() }
+    for one in c.repeats { size += one.len() }
     c.atlas = Vec.with_capacity(size)
-    c.atlas.push(count.to_u32())
+    c.atlas.push((count | c.side << 16).to_u32())
     for page in c.pages { c.atlas.push(page.width.to_u32()); c.atlas.push(page.texels.len().to_u32()) }
     for page in c.pages { c.atlas.append_cloned(page.texels) }
+    for one in c.repeats { c.atlas.append_cloned(one) }
 }
 
 fn Camera.stage(c: Camera, shot: Shot) -> Stage fails { Refused } {
@@ -77,10 +112,10 @@ fn Camera.stage(c: Camera, shot: Shot) -> Stage fails { Refused } {
     Stage { page, w, h, left: (shot.width - w) / 2, top: (shot.height - h) / 2 }
 }
 
-fn Camera.texels(c: Camera) -> [u32] { if c.pages.len() == 1 { c.pages[0].texels.view_of() } else { c.atlas.view_of() } }
+fn Camera.texels(c: Camera) -> [u32] { if c.single() { c.pages[0].texels.view_of() } else { c.atlas.view_of() } }
 
 /// The width of a single page. Several have theirs in the table before them.
-fn Camera.across(c: Camera) -> u32 { if c.pages.len() == 1 { c.pages[0].width.to_u32() } else { 0 } }
+fn Camera.across(c: Camera) -> u32 { if c.single() { c.pages[0].width.to_u32() } else { 0 } }
 
 const BAD_LIST: str = "The renderer refused the list. Check the quad kinds, pages and source rectangles."
 

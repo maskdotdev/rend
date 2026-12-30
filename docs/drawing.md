@@ -393,6 +393,24 @@ A phone's graphics card reserves room for the longest way through a program, for
 
 `material` needs the same around its own branches. **Area decides where a material belongs, not what it is about.** A game with 50 materials had the red edge of the screen at low health and the cracks over it among its plates. Moving those two short ones to the map's program took a quarter off the drawing time of a software card without changing the picture. [`./rend pace`](games.md#measure-how-smoothly-it-runs) names the materials that cover the most. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
+## Pictures that repeat
+
+Water, sand and cloth need noise that goes on in every direction. Name up to 8 pictures for it in `export.json`, and a material of the game or of a package reads them with `repeated`.
+
+```json
+"presentation": { "fragment": ["sand.frag"], "repeats": ["art/grain.png", "art/ripple.png"] }
+```
+
+```glsl
+vec4 grain = repeated(0, uv * 4.0, 0.0); // the first picture, four times across the area
+```
+
+`vec4 repeated(int which, vec2 at, float level)` counts the pictures from 0. `at` goes from 0 to 1 once across a picture and may be any number. The four channels are plain numbers from 0 to 1, whatever alpha says, so each can hold something else. Between four texels it mixes smoothly.
+
+`level` chooses a smaller copy, as `textureLod` does: 0 is the picture itself, 1 is half as large, and so on down to one texel. Pass the logarithm of how many texels fall on one pixel of the screen, or 0 where the picture is never shrunk. With a level that is too low distant noise flickers and a phone reads more memory.
+
+Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
+
 ## A package with a shader
 
 A package can bring materials that any game may use. A game names it in `package.blood` and calls its functions, and the build does the rest: it adds the shader, hands out the numbers and switches on what the package needs. Put a `rend.json` beside the `package.blood` of the package.
@@ -408,7 +426,7 @@ A package can bring materials that any game may use. A game names it in `package
 | `needs` | What it switches on in `presentation`. So far that is `detail` |
 | `settings` | What a game may choose, with the usual values: true, false or a whole number up to 65535 |
 
-The shader defines one function with the name of the package. `which` counts its own materials from 0.
+The shader defines one function with the name of the package, so that cannot be a word that GLSL keeps for itself, such as `filter` or `patch`. `which` counts its own materials from 0.
 
 ```glsl
 vec4 rug(int which, vec2 uv, uint data, vec2 effects) {
@@ -654,6 +672,8 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
 
 In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
+
+[Pictures that repeat](#pictures-that-repeat) stand at the start of the background part: `RPR1`, then their number and the byte length of each as little-endian 32-bit words, followed by the PNG files in order with no gaps. Right behind them follows the background part of a game without any. A player must not multiply their colors by alpha.
 
 A list of backgrounds occupies the background part of the same RPA1 artwork. It starts with `RBG1`, then the number of pictures and the byte length of each as little-endian 32-bit words, followed by the pictures in order with no gaps. One background file still travels as its original bytes. The page applies to `backdrop` and materials sampling `uBack`. Older packets cannot select a nonzero page.
 

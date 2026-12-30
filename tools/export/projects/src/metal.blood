@@ -19,6 +19,12 @@ template <typename T, int N> matrix<T, N, N> rend_over(matrix<T, N, N> m, matrix
 }
 "#
 
+/// Follows the prelude only where a shader reads a stack of pictures.
+priv const METAL_STACK: str = r#"struct Pictures { texture2d_array<float> pixels; sampler how; };
+// GL takes the nearest picture and Metal cuts the number off.
+static float4 rend_layer(Pictures from, float3 at, float copy) { return from.pixels.sample(from.how, at.xy, uint(max(floor(at.z + 0.5f), 0.0f)), level(copy)); }
+"#
+
 /// Both shaders as pairs of a file name and its text, and what their host supplies: `attributes` and `uniforms` as pairs
 /// of a name and its type, and the names of the pictures. Attributes and textures count from 0 in that order, and the
 /// uniforms are the struct in buffer 0 of both functions, rend_vertex and rend_fragment. With `height` that struct ends
@@ -30,6 +36,8 @@ priv struct MetalJob {
     attributes: Vec<(str, str)>,
     uniforms: Vec<(str, str)>,
     samplers: Vec<str>,
+    /// Which of the samplers are a sampler2DArray.
+    stacks: Vec<str> = [],
     height: bool = false,
     clips: bool = false,
 }
@@ -80,7 +88,7 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
     let position = shade_find(vertex, "gl_Position")
 
     let parameters = ""
-    for i in 0..job.samplers.len() { parameters = "$parameters, texture2d<float> texture$i [[texture($i)]], sampler sampler$i [[sampler($i)]]" }
+    for i in 0..job.samplers.len() { parameters = "$parameters, ${if job.stacks.contains(job.samplers[i]) { "texture2d_array" } else { "texture2d" }}<float> texture$i [[texture($i)]], sampler sampler$i [[sampler($i)]]" }
     let records = ""
     let fields = ""
     let passed = ""
@@ -98,7 +106,7 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
         attributes = "$attributes${metal_field(job.attributes[i].0, metal_named(job.attributes[i].1)?, " [[attribute($i)]]")}"
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("$METAL_PRELUDE\nstruct Uniforms {\n$uniforms};\nstruct Attributes {\n$attributes};\nstruct Varyings {\n")
+    out.push_str("$METAL_PRELUDE${if job.stacks.is_empty() { "" } else { METAL_STACK }}\nstruct Uniforms {\n$uniforms};\nstruct Attributes {\n$attributes};\nstruct Varyings {\n")
     out.push_str("    float4 position [[position]];\n$fields};\n\n")
     // A build can compile either stage alone, each with its own rules for arithmetic.
     out.push_str("#ifndef REND_ONLY_FRAGMENT\n$vertex_text\n")
@@ -115,7 +123,7 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
 /// What both shaders may name.
 priv fn metal_hosts(job: MetalJob) -> Vec<ShadeHost> {
     let out = [ShadeHost { name: one.0.clone(), way: "", kind: one.1.clone(), flat: false } for one in job.uniforms]
-    for name in job.samplers { out.push(ShadeHost { name: name.clone(), way: "", kind: "sampler2D", flat: false }) }
+    for name in job.samplers { out.push(ShadeHost { name: name.clone(), way: "", kind: if job.stacks.contains(name) { "sampler2DArray" } else { "sampler2D" }, flat: false }) }
     out
 }
 
@@ -191,7 +199,7 @@ priv fn metal_define(mut w: MetalWriter, r: ShadeReader, own: u64) fails { Inval
 priv fn metal_type(of: ShadeType) -> str {
     let one = if of.side > 0 { "float${of.side}x${of.side}" } else {
         let base = match of.base { .Void => "void", .Sampler => "Picture", .Float => "float", .Int => "int", .Uint => "uint", .Bool => "bool" }
-        if of.n > 1 { "$base${of.n}" } else { base.clone() }
+        if of.base == .Sampler && of.n == 2 { "Pictures" } else if of.n > 1 { "$base${of.n}" } else { base.clone() }
     }
     if of.count > 0 { "array<$one, ${of.count}>" } else { one }
 }
@@ -359,6 +367,7 @@ priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { 
     let picture = metal_var(mut w, r, r.exprs[e].var)
     if name == "textureSize" { return "int2($picture.pixels.get_width(), $picture.pixels.get_height())" }
     if name == "texelFetch" { return "$picture.pixels.read(uint2(${metal_value(mut w, r, r.exprs[e].a)?}))" }
+    if r.exprs[r.exprs[e].a].of.n == 3 { return "rend_layer($picture, ${metal_value(mut w, r, r.exprs[e].a)?}, ${metal_value(mut w, r, r.exprs[e].b)?})" }
     let level = if r.exprs[e].b != SHADE_NONE { ", level(${metal_value(mut w, r, r.exprs[e].b)?})" }
         else if w.vertex { ", level(0.0f)" }
         else { "" }
@@ -543,7 +552,7 @@ priv fn metal_request(request: std.json.Value) -> str fails { Invalid } {
     metal_shaders(MetalJob {
         vertex: parts[0].clone(), fragment: parts[1].clone(),
         attributes: metal_types(field(request, "attributes")), uniforms: metal_types(field(request, "uniforms")),
-        samplers: stage_strings(field(request, "samplers")),
+        samplers: stage_strings(field(request, "samplers")), stacks: stage_strings(field(request, "stacks")),
         height: draw_truthy(field(request, "height")), clips: draw_truthy(field(request, "clips")),
     })?
 }

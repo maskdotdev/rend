@@ -47,6 +47,7 @@ priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPack
     if has(raw, "shader") {
         let shader = explain_text(raw, "shader")
         if shader.starts_with("@") || !is_file(shader, ["frag"]) { fail draw_bad(config, "needs the name of a .frag file in its folder for shader") }
+        if shade_reserved(name) { fail draw_bad(config, "cannot have a shader, as its function would be called $name and GLSL keeps that word for itself. Choose another name for the package") }
         let path = path_join(home, shader)
         path_inside(root, path, own)?
         count = media_integer(field(raw, "materials"), 1, MATERIAL_MOST) ?? fail draw_bad(config, "needs materials, how many its shader has, from 1 to $MATERIAL_MOST")

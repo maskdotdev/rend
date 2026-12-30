@@ -184,6 +184,7 @@ priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, fil
     let text = ""
     for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
     if field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
+    if field(presentation, "repeats").len() > 0 { text = "${text}set(REND_REPEATS ON)\n" }
     if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
     text
 }
@@ -301,6 +302,8 @@ priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fa
     for word in [4u64, 12, 16, 20] { at += packet_u32(block, tail + word) }
     let end = at + packet_u32(block, tail + 24)
     if end > tail || tail - end > 3 { fail packet_invalid("Truncated packet artwork") }
+    let start = at
+    at += packet_repeats(block[at..end])?.end
     if at == end || block[at] != 82 { return block }
     let pages: Vec<Vec<u8>> = []
     let size = at + 44
@@ -317,7 +320,7 @@ priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fa
     out.push_bytes(back)
     while out.len() % 4 != 0 { out.push_byte(0) }
     out.push_bytes(block[tail..tail + 24])
-    out.push_u32_le(back.len().to_u32())
+    out.push_u32_le((at - start + back.len()).to_u32())
     out.push_bytes(block[tail + 28..])
     if out.len() > PORTABLE_LIMIT { fail packet_invalid("Portable artwork exceeds 16 MiB") }
     (move out).into_vec()

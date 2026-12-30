@@ -84,6 +84,21 @@ test "materials: a package that is wrong itself is refused" {
     }
 }
 
+test "materials: a package with a shader cannot have a name that GLSL keeps" {
+    provide { std.sys.MemFs } {
+        material_fixture()?
+        path_put("/repo/examples/loom/package.blood", "Package { name: \"loom\", caps: [], deps: [Dep { name: \"filter\", source: .Path { path: \"filter\" } }] }")?
+        path_put("/repo/examples/loom/filter/package.blood", "Package { name: \"filter\", caps: [] }")?
+        path_put("/repo/examples/loom/filter/src/filter.blood", "namespace filter\n")?
+        path_put("/repo/examples/loom/filter/filter.frag", MATERIAL_RUG.replace("rug", "filter"))?
+        path_put("/repo/examples/loom/filter/rend.json", "{}")?
+        // Without a shader the name is as good as any.
+        assert material_shown("{}")?.contains(r#"{"name":"filter","shader":""#)
+        path_put("/repo/examples/loom/filter/rend.json", r#"{"shader":"filter.frag","materials":1}"#)?
+        assert material_shown("{}")? == "examples/loom/filter/rend.json cannot have a shader, as its function would be called filter and GLSL keeps that word for itself. Choose another name for the package"
+    }
+}
+
 test "materials: a build writes numbers and settings into a package and nowhere else" {
     provide { std.sys.MemFs } {
         material_fixture()?

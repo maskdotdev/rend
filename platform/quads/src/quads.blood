@@ -100,7 +100,9 @@ fn levels(width: u64, height: u64) -> [Level; 4] {
 
 /// The picture or the light on it. `rows` has whole rows from `first`.
 @derive(Copy)
-struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool, clock: u32 = 0 }
+struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool, clock: u32 = 0,
+    /// Pictures that repeat, for the materials of a game: squares of `side`, each with its smaller copies down to one texel.
+    repeats: [u32] = [], side: u64 = 0 }
 
 /// What sprites and backdrops read.
 @derive(Copy)
@@ -132,7 +134,8 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
     if across > MAX_ATLAS || down > MAX_ATLAS || across * down != back.len() { return false }
     // A single page has its width in the argument. Several have a table of widths and lengths before the texels.
     let table = atlas_width == 0 && atlas.len() != 0
-    let pages = if table { atlas[0].to_u64() } else { 1 }
+    let pages = if table { atlas[0].to_u64() & 0xffff } else { 1 }
+    let side = if table { atlas[0].to_u64() >> 16 } else { 0 }
     let at = if table { 1 + 2 * pages } else { 0 }
     if pages == 0 || pages > 14 || at > atlas.len() { return false }
     let art = [Art { atlas, width: 0, height: 0, levels: levels(0, 0), back, back_width: across, back_height: down }; 14]
@@ -147,10 +150,13 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
             back, back_width: across, back_height: down }
         at += size
     }
-    if at != atlas.len() || !valid(list, art[..pages]) { return false }
+    // What repeats follows the pages.
+    let words = if side == 0 { 0 } else { (4 * side * side - 1) / 3 }
+    if side != 0 && (side > 1024 || side.popcount() != 1 || at == atlas.len() || (atlas.len() - at) % words != 0) { return false }
+    if side == 0 && at != atlas.len() || !valid(list, art[..pages]) { return false }
 
     let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
-        first, rows, light: false, clock: list[CLOCK] }
+        first, rows, light: false, clock: list[CLOCK], repeats: atlas[at..], side }
     let dim = dimmed(view)
     let dark = list[DARK]
     if dark != 0 && light.len() < dim.width * dim.rows { return false }
