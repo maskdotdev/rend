@@ -74,18 +74,6 @@ priv fn picture_stop(move host: PictureHost) needs { std.sys.Process } {
     child.abort()
 }
 
-/// Gives a program one line of JSON and returns the one that it answers. Its input stays open until then, so it hears when this
-/// command ends before it does.
-priv fn picture_asked(root: str, exe: str, args: [str], title: str, order: std.json.Value) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
-    let host = picture_host(root, exe, args, title)?
-    errdefer picture_stop(move host)
-    host.say(std.bytes.of_str("${order.encode()}\n"))?
-    while (host.child.read_stdout_some(mut host.got) ?? 0) != 0 {}
-    let told = std.json.Value.parse_bytes(host.got.view_of()) ?? fail host.wrong()
-    picture_leave(move host)
-    told
-}
-
 priv fn picture_message(kind: u32, words: u64, rest: [u64]) -> Vec<u8> {
     let out = Vec.filled(32, 0u8)
     out.put_u32_le(0, kind)
@@ -225,7 +213,7 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
         picture_holds(v, width, height, PAINT_LARGEST)?
         return [picture_cut(frame, width, v.x, v.y, v.w, v.h, v.zoom) for frame in frames]
     }
-    if e.hosts.is_empty() && e.browsers.is_empty() { e.open()? }
+    if e.hosts.is_empty() && e.browsers.is_empty() { easel_open(mut e)? }
     if !e.browsers.is_empty() { return [e.photo(frame, width, height)? for frame in frames] }
     let asks: Vec<EaselAsk> = []
     for frame in frames { asks.push(e.ask(frame, width, height)?) }
@@ -302,10 +290,14 @@ priv fn Easel.answer(mut e: Easel, size: u64) -> Vec<u8> needs { std.sys.Process
     bytes
 }
 
-/// Starts the painter and gives it the pictures of the game, or starts a browser.
-priv fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+/// A screenshot can use either renderer. A comparison needs a specific reference.
+priv enum EaselReference { Either, Cpu, Web }
+
+priv fn easel_open(mut e: Easel, reference: EaselReference = .Either)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     // Whatever is wrong with the files of a game shows here.
     let block = packet_prefix(player_bytes(art_build(e.root, packet_numbered(e.project))?)?)?
+    if reference is .Web { e.browse("The reference needs WebGL", block)?; return }
     let own = e.quads && !core_empty(field(field(e.project, "presentation"), "fragment"))
     let kernel: Result<Kernel, Invalid> = if own { .Err(Invalid { message: "The CPU does not know the game's own material" }) } else { try { kernel_painter(e.root, e.project)? } }
     match move kernel {
@@ -314,7 +306,10 @@ priv fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
             e.hosts.push_linear(move host)
             e.pages(block)?
         },
-        .Err(Invalid { message }) => e.browse(message, block)?,
+        .Err(Invalid { message }) => {
+            if reference is .Cpu { fail Invalid { message } }
+            e.browse(message, block)?
+        },
     }
 }
 

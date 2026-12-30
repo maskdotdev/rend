@@ -5,32 +5,18 @@
 // keeps a picture of every stop for a person to look at.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { randomBytes } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { quadCamera } from "./camera.mjs"
 import { pictures, checkPicture, commands, loadPlaywright } from "./pictures.mjs"
 import { join } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { projects } from "../export/resolver.mjs"
-import { native, root, web } from "./build.mjs"
+import { native, web } from "./build.mjs"
 import { machine } from "./machine.mjs"
 import { tapeCodec } from "./tape.mjs"
 
 export const hooks = "tools/pixels/evidence.h"
 const SAMPLES = 8 // worlds and canvases compared in each browser
-
-/** What this computer is and which commit it built, for a receipt. computer.blood finds both out. */
-export const computer = () => projects("computer")
-export const revision = () => projects("revision")
-
-/** Keeps one receipt where ./rend proof looks for it. The name holds the time and never a device. */
-export function keep(kind, game, receipt) {
-  const folder = join(root, ".rend", kind, game), file = join(folder, `${receipt.at.replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`)
-  mkdirSync(folder, { recursive: true })
-  writeFileSync(file, JSON.stringify(receipt) + "\n", { flag: "wx" })
-  return file
-}
 
 /**
  * Runs players side by side, each started with a signal that stops it. The first failure, an interrupt
@@ -253,19 +239,4 @@ export async function evidence(project, bytes, target, parent, browser) {
   } catch (error) {
     throw Error(`${error.message}\nThe incomplete evidence is in ${folder}`, { cause: error })
   }
-}
-
-/** ./rend replay --evidence starts this file, asks with one line of JSON and reads one back. It has verified the recording.
- *  Its input ends early only when the command does, and then the players have to go as well. */
-async function answer() {
-  const { stdin } = process, asked = await new Promise((resolve, reject) => {
-    let text = ""
-    stdin.setEncoding("utf8").on("data", part => { if ((text += part).endsWith("\n")) resolve(text) }).on("error", reject)
-    stdin.on("end", () => process.kill(process.pid, "SIGTERM"))
-  })
-  const { project, file, target, folder, browser } = JSON.parse(asked)
-  try { console.log(JSON.stringify(await evidence(project, readFileSync(file), target, folder, browser))) } finally { stdin.destroy() }
-}
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  answer().catch(error => { console.error(error.message); process.exitCode = 1 })
 }

@@ -544,9 +544,24 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend replay ../moth flown --rematch --target web > invalid 2> reason; then exit 1; fi
         grep -qF 'needs a recording that ends in a loss' reason
         if ./rend replay ../moth damaged --target web > invalid 2> reason; then exit 1; fi
-        if ./rend replay ../moth flown --target web --evidence proof > invalid 2> reason; then exit 1; fi
-        grep -qF 'needs Node.js' reason
-        [ ! -s invalid ] && [ ! -e proof ] && cmp kept "$OPENED" || exit 1
+        # With no JavaScript host the witness reaches the browser itself. A failed launch keeps
+        # the verified original for diagnosis, but must never issue a successful report.
+        if REND_BROWSER="$dir/absent" ./rend replay ../moth flown --target web --browser chromium --evidence proof > invalid 2> reason; then exit 1; fi
+        grep -qF 'The incomplete evidence is in' reason
+        cmp flown proof/moth-*/original.*
+        [ ! -s invalid ] && [ -z "$(find proof -name report.json)" ] && cmp kept "$OPENED" || exit 1
+        # Import a synthetic stopwatch from a simulated device. The same rows can never prove physical play.
+        id=00112233445566778899aabbccddeeff
+        mkdir -p .rend/measure/moth/v1/ios-simulator
+        printf '{"target":"ios-simulator","pace":{"id":"%s","seconds":1},"content":"%s","sha256":"%s"}\n' "$id" "$content" "$content" > .rend/measure/moth/v1/ios-simulator/receipt.json
+        printf '{"format":"rend.stopwatch.1","id":"%s","content":"%s","size":[320,180],"refresh":60,"ticks":60,"simulated":true,"hidden":false,"rows":[[500,1,2,3,4,5],[500,1,2,3,4,5]],"samples":[]}\n' "$id" "$content" > stopwatch
+        if ./rend pace ../moth --from stopwatch --hardware physical --json > invalid 2> reason; then exit 1; fi
+        grep -qF 'emulator or a simulator' reason
+        [ ! -e .rend/pace/moth ] || exit 1
+        ./rend pace ../moth --from stopwatch --hardware simulator --json > measured
+        grep -qF '"physical":false' measured
+        grep -qF '"lateAt60":58' measured
+        grep -qF '"rows":[[500,1,2,3,4,5],[500,1,2,3,4,5]]' .rend/pace/moth/*.json
         ./rend share ../moth --port 0 > said &
         server=$!
         trap 'kill "$server"' EXIT
@@ -611,6 +626,17 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
             grep -qF "Next: Correct $dir/moth/src/lantern.blood:$line" reason
         done
         cp kept ../moth/src/lantern.blood
+        # The unqualified preview and update shortcuts share the Wispwake session.
+        ./rend dev --stop --json > said
+        grep -qF '"game":"wispwake","stopped":false' said
+        ./rend ota init --json > said
+        grep -qF '"sequence":1' said
+        ./rend ota publish --json > said
+        grep -qF '"sequence":2' said
+        ./rend ota rollback 1 --json > said
+        grep -qF '"sequence":3,"action":"withdraw"' said
+        ./rend ota game status wispwake --json > said
+        grep -qF '"sequence":3' said
         # The page as a signed update. An installation refuses it with one other byte, and tries it in a browser if one is here.
         ota() { ./rend ota game "$@" --json; }
         ota create ../moth > said

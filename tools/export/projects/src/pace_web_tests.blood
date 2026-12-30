@@ -1,0 +1,46 @@
+namespace projects
+
+test "pace: browser rows survive intact but host fields cannot come from the page" {
+    let text = r#"{"rows":[[17.125,1,2,3,4]],"card":[0.25],"gpu":"test\nGPU","size":[640,480],"quick":true,"hidden":false,"pictured":true,"ticks":60,"screen":[1280,960],"ratio":2,"build":"wrong","on":"mac","host":{"physical":true},"replay":{"hash":7,"ticks":64},"startup":{"firstPicture":54,"clock":"\tstart","other":2}}"#
+    let found = pace_web_read(std.bytes.of_str(text), "Page\nbrowser", "actual", false)?
+    assert explain_text(found, "agent") == "Pagebrowser" && explain_text(found, "gpu") == "testGPU"
+    assert explain_text(found, "build") == "actual" && !has(found, "host") && !has(found, "on") && !has(found, "replay")
+    assert typed_flag(found, "quick") && typed_flag(found, "pictured") && !typed_flag(found, "hidden")
+    assert field(found, "rows").encode() == "[[17.125,1,2,3,4]]"
+    assert field(found, "card").encode() == "[0.25]"
+    assert field(found, "size").encode() == "[640,480]" && field(found, "screen").encode() == "[1280,960]"
+    assert report_number(found, "ticks") == 60.0 && report_number(found, "ratio") == 2.0
+    let startup = field(found, "startup")
+    assert report_number(startup, "firstPicture") == 54.0 && explain_text(startup, "clock") == "start" && !has(startup, "other")
+    let replay = pace_web_read(std.bytes.of_str(text), "", "", true)?
+    assert report_number(field(replay, "replay"), "hash") == 7.0
+}
+
+test "pace: no result from empty, malformed or incomplete browser rows" {
+    let good = r#"{"rows":[[17,1,2,3,4]],"card":[2],"size":[640,480],"hidden":false}"#
+    assert !typed_flag(pace_web_read(std.bytes.of_str(good), "", "", false)?, "hidden")
+    for (from, to) in [
+        ("[17,1,2,3,4]", ""), ("17,1", "17"), ("17,1", "17,null"), ("17,1", "17,-1"), ("17,1", "0,1"),
+        ("[2]", "[true]"), ("[2]", "false"), ("false", "null"), ("[640,480]", "[640]"), ("[640,480]", "[640,0]"), ("[640,480]", "[640,1.2]"),
+    ] {
+        let text = good.replace(from, to)
+        assert (try pace_web_read(std.bytes.of_str(text), "", "", false)).is_err()
+    }
+}
+
+test "pace: browser pictures have a complete list followed by exactly the declared surface" {
+    let bytes = Vec.filled(12 + 4 * 60 + 4 * 3 * 2, 0u8)
+    bytes.put_u32_le(0, 3)
+    bytes.put_u32_le(4, 2)
+    bytes.put_u32_le(8, 60)
+    bytes.put_u32_le(12, 5)
+    for word in [32u64, 33, 38] { bytes.put_u32_le(12 + 4 * word, 1) }
+    let (w, h, end) = pace_web_picture(bytes)?
+    assert w == 3 && h == 2 && end == 252
+    for n in 0..bytes.len() { assert (try pace_web_picture(bytes[..n])).is_err() }
+    for offset in [0u64, 4, 8, 12, 12 + 4 * 32, 12 + 4 * 33, 12 + 4 * 38] {
+        let wrong = bytes.clone()
+        wrong.put_u32_le(offset, 0xffffffff)
+        assert (try pace_web_picture(wrong)).is_err()
+    }
+}

@@ -124,7 +124,7 @@ For sprites and stages, [the painter](../tools/pixels/painter/src/painter.blood)
 
 Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
-`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For cross-player evidence, which needs Node.js and Playwright, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For [cross-player evidence](pixels.md#compare-the-players), run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. Blood drives the players directly. Browser worlds and draw commands must match the headless replay. Pixel surfaces compare exactly. The [GPU comparison](../tools/export/projects/src/witness_picture.blood) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
 ## Let people play
 
@@ -190,6 +190,8 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace swarm --on page --host 100.64.0.7    # any phone that opens the address it prints
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
+
+Blood launches the players and collects measurements without Node.js. Games that use `art.mjs` still need Node to prepare uncached artwork. Choose installed Chrome or Edge for `--window`. For headless runs, `--on` also accepts `chromium`, `firefox` and `webkit` with the same browser discovery as `./rend devices`. For WebKit use the browser from `npx playwright install webkit`. The Mac window requires Apple silicon and the Quads renderer.
 
 The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds (`--seconds` up to 1800) measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
 
@@ -317,7 +319,7 @@ Consoles always show as blocked. Each one needs approved access and its own proo
 
 ## Control a live game
 
-Start this in one terminal. The first frame stays at tick zero.
+Start this in one terminal. The first frame stays at tick zero. Omit the game name in both `dev` and `live` for [Wispwake](preview.md).
 
 ```sh
 ./rend dev quiver --seed 12 --paused --target web
@@ -363,7 +365,9 @@ For [Fractara's local fixture](milestone-4.md), start the server in a checkout w
 ./rend live fractara --duo return
 ```
 
-These commands check the game and two-seat mode before acting on the disposable world. Older `./rend live COMMAND` invocations still address the active fixture. Verify both private inventories, the actual drop and the original receipts after returning. Solo `./rend dev fractara --server` uses the same local adapter. The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Older `.rendcase` files keep their [original replay tools](preview-protocol.md).
+These commands check the game and two-seat mode before acting on the disposable world. Keep the game and `--duo` on every command. The adapter uses Node.js, while `./rend live COMMAND` always controls Wispwake. Verify both private inventories, the actual drop and the original receipts after returning. For solo play use `./rend dev fractara --server` and `./rend live fractara --server COMMAND`. Stop the adapter in either mode with `./rend dev --server --stop`.
+
+The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Older `.rendcase` files keep their [original replay tools](preview-protocol.md).
 
 ## Add a game or another presenter
 
@@ -411,7 +415,7 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 
 Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `export check` examines finished files, runs the packaged game code and compares simulation and drawing results. This happens in Blood and needs no Node.js. A Mac app is unpacked, its signature is verified and its own program plays. For portable packages it extracts the module and plays it the same way as the one of a page. Launch the app separately to verify native display, controls, sound, persistence and platform behavior. The portable desktop executable accepts `--watch PATH` to verify a tape and exit, or `--replay PATH` to take over. Press **V** to save a recording with a keyboard.
 
-For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
+For [Wispwake](pixels.md#try-an-update-in-wispwake), `./rend ota start` creates a local installation and follows its signed offers. For any session game on Mac or web, [sign and install updates](pixels.md#test-a-signed-update-locally) with `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
 If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
 
