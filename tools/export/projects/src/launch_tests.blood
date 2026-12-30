@@ -69,3 +69,38 @@ test "launch: evidence needs players and a folder of its own" {
         assert launch_said(typed, ["browser", "firefox", "target", "web", "evidence", "/proof"]) == "--browser must be chromium or webkit"
     }
 }
+
+/// A different run encoding and a new magic are both allowed. Neither excuses a change to an input.
+priv fn launch_saved(before: [u32], after: [u32]) -> str {
+    let original = tape_bytes(before)
+    try {
+        replay_saved(tape_example(), tape_open(tape_example(), original)?, original, tape_bytes(after), "Mac")?
+    } catch { Invalid { message } => message.clone() }
+}
+
+test "launch: evidence compares every recorded input and message across versions" {
+    let before = tape_file(0x3148544d, 5, [[4, 12, 8, 3]], [(2, "16 1 77")])
+    let later = tape_file(0x3248544d, 5, [[4, 12, 8, 1], [4, 12, 8, 2]], [(2, "16 1 77")])
+    assert launch_saved(before, before) == "identical"
+    assert launch_saved(before, later) == "same inputs"
+    assert launch_saved(later, before) == "Mac holds a recording for older rules"
+    assert launch_saved(before, tape_file(0x3248544d, 4, [[4, 12, 8, 3]], [(2, "16 1 77")])) == "Mac holds another recording"
+    for last in [[2u32, 12, 8, 2], [4, 11, 8, 2], [4, 12, 9, 2]] {
+        assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 1], last], [(2, "16 1 77")])) == "Mac changed input 1"
+    }
+    assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [(2, "16 1 76")])) == "Mac changed input 2"
+    assert launch_saved(before, tape_file(0x3248544d, 5, [[4, 12, 8, 3]], [])) == "Mac changed input 2"
+    assert launch_saved(before, []) == "Replay file is too short"
+}
+
+test "launch: Mac evidence orders all surfaces by input and requires the last" {
+    let shots = replay_surfaces(["12-256.bgra", "2-0.bgra", "2-0.packets", "recording.qvr", "11-128.bgra"], 12)?
+    assert shots.len() == 3
+    assert shots[0].0 == 2 && shots[0].1 == 0 && shots[1].0 == 11 && shots[1].1 == 128
+    assert shots[2].0 == 12 && shots[2].1 == 256
+    assert (try replay_surfaces(["2-256.bgra"], 12)).is_err()
+    assert (try replay_surfaces([], 12)).is_err()
+    for bad in ["x.bgra", "1-2-3.bgra", "2-257.bgra", "13-0.bgra", "02-0.bgra"] {
+        assert (try replay_surfaces([bad.clone(), "12-256.bgra"], 12)).is_err()
+    }
+}

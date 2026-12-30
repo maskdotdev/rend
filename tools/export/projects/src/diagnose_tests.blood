@@ -127,9 +127,9 @@ test "diagnose: the game is found behind the options of a command" {
     assert diagnose_asked(["--colour", "red", "../moth"]) == "" && diagnose_asked(["--target"]) == ""
 }
 
-test "diagnose: evidence without Node.js says to install it" {
+test "diagnose: a JavaScript art recipe names its missing runtime" {
     provide { std.sys.MemFs } {
-        let found = diagnose("/repo", "/games", "replay", "", "--evidence watches the players with Playwright, which needs Node.js 20 or newer. Everything else works without it")
+        let found = diagnose("/repo", "/games", "pack", "", "examples/siege/art.mjs needs Node.js 20 or newer on PATH to make the art for Emberfall")
         assert found.next == "Install Node.js, then run the same command again" && found.place.is_none()
     }
 }

@@ -257,7 +257,8 @@ priv fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
         while at < s.links.len() && s.links[at].id != event.token.raw { at += 1 }
         if at == s.links.len() { continue }
         if event.writable { s.links[at].full = false }
-        if s.links[at].out.is_empty() { serve_hear(mut s.links[at], held < SERVE_HELD, now) }
+        // Leave room for one whole upload even when the caller accepts pictures larger than the shared budget.
+        if s.links[at].out.is_empty() { serve_hear(mut s.links[at], held < std.num.max(SERVE_HELD, s.most + SERVE_TIDY + SERVE_PULL), now) }
         else if event.error { s.links[at].over = true }
     }
     serve_settle(mut s, mut ready, now)?

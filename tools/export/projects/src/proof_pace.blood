@@ -1,7 +1,7 @@
 namespace projects
 
 // How a measurement of ./rend pace holds up against the sustained target. Every number is counted again from the raw
-// rows. tools/pixels/pace.mjs wrote a summary into the same file, and this never reads it.
+// rows. The command also writes a summary into the same file. This never reads it.
 
 priv const PROOF_HZ: f64 = 60.0
 priv const PROOF_SECONDS: f64 = 1200.0
@@ -120,7 +120,7 @@ priv fn proof_pace_receipts(mut p: std.json.Pull, mut found: ProofPace) fails { 
 
 // ---- Counting ----
 
-/// The same rank as pace.mjs: the value below which `part` of the list lies.
+/// The same rank as the pace report: the value below which `part` of the list lies.
 priv fn proof_rank(sorted: [f64], part: f64) -> f64 {
     if sorted.len() == 0 { return 0.0 }
     let at = std.f64.floor(part * sorted.len().to_f64()).to_u64()

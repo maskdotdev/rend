@@ -82,8 +82,7 @@ Pictures need no window, browser or graphics card. The game's own shaders are co
                   input N with --at N, or up to three seconds before the end. [ and ] seek, R retries, Escape cancels
   --evidence DIR  play the whole recording in developer builds of the players, compare their worlds and pictures with a
                   headless run, then close them. The Mac window plays in real time and must stay visible. Chromium and
-                  WebKit run on a simulated clock. The report and captures go to a new folder in DIR. This alone needs
-                  Node.js and Playwright
+                  WebKit run on a simulated clock. The report and captures go to a new folder in DIR.
   --browser NAME  with --evidence, use only chromium or webkit
 
 Inspect answers one question about a recording of a typed world, by the names of its fields.

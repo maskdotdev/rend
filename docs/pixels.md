@@ -355,15 +355,16 @@ The export check reads the downloads, verifies their receipts, runs the packaged
 
 ## Compare the players
 
-To test a recording from your own game, use the same command as for [the Quiver shot](#change-one-shot). Install the browsers once.
+Blood drives each player directly and checks its recording against the original. To try [the Quiver shot](#change-one-shot) with just an installed Chromium browser, run the first command. The second also checks the Mac player and WebKit.
 
 ```sh
-npm install --prefix .rend/qa playwright
-.rend/qa/node_modules/.bin/playwright install chromium webkit
+./rend replay quiver "$run/early.qvr" --target web --browser chromium --evidence .rend/qa/runs
 ./rend replay quiver "$run/early.qvr" --target both --evidence .rend/qa/runs
 ```
 
-Each run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. A game that draws packets must send the same ones, and its picture may differ by what a GPU rounds. This checks correctness. Measure display speed separately. Choose `--target web` or `--target macos` to run just those checks, and `--browser chromium` for one browser.
+The witness runs without Node.js. Set `REND_BROWSER=/path/to/browser` to select a Chromium executable. WebKit needs the browser that `npx playwright install webkit` downloads. The Mac player needs an unlocked Apple silicon Mac.
+
+Each successful run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. A game that draws packets must send the same ones, and its picture may differ by what a GPU rounds. This checks correctness. Measure [display speed](games.md#measure-how-smoothly-it-runs) separately. Choose `--target macos` for the Mac alone or `--target web --browser webkit` for WebKit alone.
 
 ## Edit a running game
 
@@ -435,3 +436,30 @@ An interrupted download leaves the installed game and its save alone. The next a
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
 `./tools/check-updates` repeats the failure and recovery tests in disposable folders. Five games each go through six releases, two of them broken on purpose, and one updater is killed during a trial. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The tests with `--browser webkit` need the WebKit that `npx playwright install webkit` downloads.
+
+### Try an update in Wispwake
+
+`./rend ota` uses the same local installer for Wispwake. These commands assume a fresh installation in `.rend/updates/wispwake`, so the first release is number 1. For a separate installation, add the same `--dir DIR` to every command. Keep this terminal running.
+
+```sh
+./rend ota start
+```
+
+In another terminal, change `points_per_hit` in [rules.blood](../examples/wispwake/src/rules.blood) from 100 to 250 and save. Publish the edit, then wait for `status` to show that the installed sequence has caught up with the offer.
+
+```sh
+./rend ota publish
+./rend ota status
+```
+
+Play the new rule, then offer the first build again. The rollback gets a new sequence. Check the installed sequence before stopping the player. Restore the source edit separately.
+
+```sh
+./rend ota rollback 1
+./rend ota report
+./rend ota stop
+```
+
+The default target is web. For both builds use `./rend ota init --targets web,macos` before starting and the same `--targets` with each publish. Choose `--target macos` on `start`, `status`, `report` and `stop` for the Mac installation. `start --no-open` runs the activation trial and exits. `report` adds expiry and build sizes.
+
+The [old two-server lab](milestone-5.md) stays separate. `./rend ota status --dir .rend/ota` reads its signed offer only. Existing keys and saves stay there. The new commands use a local folder and build from the checkout, so omit the old port and example flags.

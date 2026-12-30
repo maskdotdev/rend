@@ -2,6 +2,8 @@
 
 [Quickstart](../README.md) · [Frame contract](preview-protocol.md#fractara-checkpoint-and-requests) · [Verification](verification.md) · [Roadmap](roadmap.md#3-the-first-playable-encounter)
 
+> **Current commands.** To follow this milestone with the [local Node adapter](games.md#debug-multiplayer), use `./rend dev fractara --server --restart` to start and `./rend live fractara --server COMMAND` for each control below. Stop the adapter with `./rend dev --server --stop`. Unnamed `live` commands control Wispwake.
+
 Hunt a Phase Skitterer in a native window or browser. The Blood game draws the world, handles a crowded tap, lets you throw Bolas and shows the actual drop in Items. In solo mode each window or tab gets a disposable copy of the Fractara server. Two solo clients can roll different loot. For one shared hunt and a server fork, [use duo mode](milestone-4.md).
 
 ## Start a hunt

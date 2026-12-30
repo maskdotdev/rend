@@ -1,0 +1,156 @@
+// The other side of a measurement. A fresh WebAssembly session plays the recording without the player, up to the input
+// that the player reached. Evidence asks for many pictures in order. Each pace run has a stopping point of its own.
+// The processor draws every picture here, so a graphics card is never compared with itself.
+namespace projects
+
+priv struct WitnessRun { module: WasmModule, reel: PictureReel }
+priv struct PictureWitness { run: WitnessRun, easel: Easel }
+
+priv fn witness_run(root: str, project: std.json.Value, tape: Recording) -> WitnessRun
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let folder = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$folder/game.wasm")?
+    let module = wasm_read(bytes)?
+    let reel = picture_reel(module, bytes, html_sized(project, folder)?, picture_art(root, project)?, tape, true)?
+    WitnessRun { module, reel }
+}
+
+priv fn witness_seek(mut w: WitnessRun, tape: Recording, tick: u64) fails { Invalid } {
+    if tick < w.reel.tick || tick > tape.length.to_u64() { fail Invalid { message: "Unexpected replay input $tick" } }
+    while w.reel.tick < tick { picture_step(w.module, mut w.reel, tape)? }
+    if tick == tape.length.to_u64() && runs_hash(w.reel.seat) != tape.final_hash { fail Invalid { message: PICTURE_DIVERGED } }
+}
+
+/// A timed run must stop before the recording ends. Check the hash outside the measured interval.
+priv fn witness_replay(root: str, project: std.json.Value, tape: Recording, proof: std.json.Value, device: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let ticks = core_integer(field(proof, "ticks")) ?? 0
+    let hash = core_integer(field(proof, "hash")) ?? 0x1_0000_0000
+    if ticks == 0 || ticks >= tape.length.to_u64() || hash > 0xffff_ffff {
+        fail Invalid { message: "Missing or incomplete $device replay measurement" }
+    }
+    let run = witness_run(root, project, tape)?
+    witness_seek(mut run, tape, ticks)?
+    if runs_hash(run.reel.seat).to_u64() != hash { fail Invalid { message: "The $device replay diverged after $ticks inputs." } }
+    let out = std.json.object()
+    out.push("ticks", std.json.Value.from_u64(ticks))
+    out.push("hash", std.json.Value.from_u64(hash))
+    out.finish()
+}
+
+priv fn witness_open(root: str, project: std.json.Value, tape: Recording) -> PictureWitness
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    PictureWitness { run: witness_run(root, project, tape)?, easel: move easel_new(root, project, .None) }
+}
+
+priv fn witness_close(move w: PictureWitness) needs { std.sys.Fs, std.sys.Process } {
+    let PictureWitness { easel, .. } = move w
+    easel_leave(move easel, true)
+}
+
+/// Compare the complete world from a page, every draw command, then every pixel. A Mac window keeps BGRA surfaces.
+priv fn witness_check(mut w: PictureWitness, tape: Recording, tick: u64, alpha: u64, world: [u8], pixels: [u8], packets: [u8], label: str, mac: bool) -> f64
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    witness_seek(mut w.run, tape, tick)?
+    if !mac {
+        let part = w.run.reel.seat.room.world
+        if w.run.reel.seat.machine.memory[part.at..part.at + 4 * part.words] != world { fail Invalid { message: "$label reached another world" } }
+    }
+    let frame = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, alpha)?
+    if !w.easel.shown {
+        if mac { for i in 0..frame.len() / 4 {
+            let r = frame[4 * i]
+            frame[4 * i] = frame[4 * i + 2]
+            frame[4 * i + 2] = r
+        } }
+        if frame.view_of() != pixels { fail Invalid { message: "$label drew another picture" } }
+        return 0.0
+    }
+    // Sprite and stage games draw into a fixed-capacity buffer. Only its used commands travel to the presenter.
+    witness_commands(mut frame, packets, label)?
+    let frames: Vec<Vec<u8>> = [move frame]
+    let made = easel_develop(mut w.easel, move frames)?
+    witness_colors(made[0], pixels, label, mac)?
+}
+
+priv fn witness_commands(mut frame: Vec<u8>, packets: [u8], label: str) fails { Invalid } {
+    if frame.len() < 160 || (module_word(frame, 0, 0) != 5 && module_word(frame, 0, 32) == 0) {
+        fail Invalid { message: "$label produced an invalid draw packet count" }
+    }
+    let used = 4 * module_used(frame, ModulePart { at: 0, words: frame.len() / 4 })
+    if used > frame.len() || frame[..used] != packets {
+        fail Invalid { message: "$label produced different drawing commands" }
+    }
+    frame.truncate(used)
+}
+
+@inline(always) priv fn witness_delta(a: u8, b: u8) -> u64 { if a >= b { (a - b).to_u64() } else { (b - a).to_u64() } }
+
+/// Evidence allows GPU rounding on a picture only once the commands have matched exactly.
+priv fn witness_colors(expected: [u8], shown: [u8], label: str, mac: bool) -> f64 fails { Invalid } {
+    if expected.len() != shown.len() || shown.is_empty() || shown.len() % 4 != 0 { fail Invalid { message: "$label produced the wrong picture size" } }
+    let total = 0u64
+    let changed = 0u64
+    let red = if mac { 2u64 } else { 0u64 }
+    for i in 0..shown.len() / 4 {
+        let at = i * 4
+        let by = witness_delta(expected[at], shown[at + red]) + witness_delta(expected[at + 1], shown[at + 1]) + witness_delta(expected[at + 2], shown[at + 2 - red])
+        total += by
+        if by > 48 { changed += 1 }
+    }
+    let mean = total.to_f64() / (3 * (shown.len() / 4)).to_f64()
+    if mean > 2.0 || changed * 400 > shown.len() {
+        fail Invalid { message: "$label drew another picture (mean channel difference ${report_fixed(mean, 3)}, $changed pixels over tolerance)" }
+    }
+    mean
+}
+
+/// Pace asks the processor to draw at the size of the measured screen, which can differ from the game's stage.
+priv fn witness_compare(root: str, project: std.json.Value, width: u64, height: u64, list: [u8], pixels: [u8]) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if !single_quads(project) || list.len() < 160 || module_word(list, 0, 0) != 5 { fail Invalid { message: "Incomplete quad list" } }
+    let e = easel_new(root, project, .None)
+    errdefer easel_leave(move e, false)
+    e.project = assess_with(assess_with(project, "width", std.json.Value.from_u64(width)), "height", std.json.Value.from_u64(height))
+    let frames: Vec<Vec<u8>> = [list.to_vec()]
+    let made = easel_develop(mut e, move frames)?
+    let result = witness_difference(made[0], pixels, width)?
+    easel_leave(move e, true)
+    result
+}
+
+/// The limits in docs/drawing.md include the worst 8 by 8 square. A missing letter can disappear into a screen average.
+priv fn witness_difference(expected: [u8], shown: [u8], width: u64) -> std.json.Value fails { Invalid } {
+    let count = shown.len() / 4
+    if expected.len() != shown.len() || shown.len() % 4 != 0 || count == 0 || width == 0 || count % width != 0 {
+        fail Invalid { message: "The pictures have different sizes" }
+    }
+    let across = (width + 7) / 8
+    let squares = Vec.filled(across * ((count / width + 7) / 8), 0u64)
+    let sum = 0u64
+    let worst = 0u64
+    let off = 0u64
+    let highest = 0u64
+    for i in 0..count {
+        let at = 4 * i
+        let red = witness_delta(expected[at], shown[at])
+        let green = witness_delta(expected[at + 1], shown[at + 1])
+        let blue = witness_delta(expected[at + 2], shown[at + 2])
+        let by = red + green + blue
+        if by == 0 { continue }
+        let most = std.num.max(red, std.num.max(green, blue))
+        worst = std.num.max(worst, most)
+        if most > 8 { off += 1 }
+        sum += by
+        let square = (i / width / 8) * across + (i % width / 8)
+        squares[square] += by
+        highest = std.num.max(highest, squares[square])
+    }
+    let out = std.json.object()
+    out.push("mean", media_number(sum.to_f64() / (3 * count).to_f64()))
+    out.push("worst", std.json.Value.from_u64(worst))
+    out.push("off", media_number(off.to_f64() / count.to_f64()))
+    out.push("square", media_number(highest.to_f64() / 192.0))
+    out.push("same", .Bool { value: sum <= 3 * count && off * 1000 <= count && highest <= 3 * 192 })
+    out.finish()
+}

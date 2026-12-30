@@ -1,0 +1,146 @@
+namespace projects
+
+priv fn pace_test_result(text: str) -> std.json.Value fails { std.json.Bad } {
+    let found = std.json.Value.parse(text)?
+    let out = std.json.object()
+    html_pick(mut out, found, ["on", "gpu", "size", "refresh", "footprint", "peak", "quick", "startup", "hidden", "agent", "replay"])
+    play_fields(mut out, pace_summary(found))
+    out.finish()
+}
+
+test "pace: the rate, late intervals and screen size go to the phone as well as the terminal" {
+    let result = pace_test_result(r#"{"on":"page","gpu":"test","size":[1920,1080],"rows":[[10,1,2,0.5,100000],[30,1,2,0.5,100000],[10,1,2,0.5,100000]]}"#)?
+    assert pace_reply(result) == "60.0 pictures a second at 1920 x 1080. 1 missed intervals at 60 Hz over 3 pictures."
+    assert pace_explain(result) == "page: 60.0 pictures a second at 1920 x 1080, typical interval 10.00 ms, 100,000 quads
+  3 pictures, 2 missed intervals at the observed pace, 1 at 60 Hz, longest wait 30.0 ms
+  intervals p50 10.00, p95 30.00 ms, 0 over 100 ms
+  work 3.50 ms (99% under 3.50): ticks 1.00 ms (99% under 1.00), list 2.00 ms (99% under 2.00), showing 0.50 ms (99% under 0.50)
+  test"
+    assert field(result, "card").is_null() && field(result, "waiting").is_null()
+    assert !has(result, "presented") && !has(result, "lateAtMax") && !has(result, "stalls") && !has(result, "resources")
+}
+
+test "pace: an even display can still fall short of a fixed target" {
+    let rows: Vec<str> = ["[33.333,1,2,0.5,900]" for _ in 0..300u64]
+    let text = "{\"rows\":[${std.text.join(rows, ",")}],\"refresh\":120}"
+    let result = pace_test_result(text)?
+    assert typed_whole(result, "late") == 0 && typed_whole(result, "lateAt60") == 300 && typed_whole(result, "lateAtMax") == 900
+    assert (report_number(result, "rate") - 30.0).abs() < 0.01
+    assert pace_explain(result).contains("900 at the 120 Hz screen maximum")
+    for hz in ["0", "-1", "\"120\"", "null"] {
+        assert !has(pace_test_result(text.replace(":120}", ":$hz}"))?, "lateAtMax")
+    }
+}
+
+test "pace: count every interval skipped and rank the whole run, including stalls" {
+    let rows: Vec<str> = ["[16.667,1,2,0.5,900]" for _ in 0..100u64]
+    rows[10] = "[33.333,1,2,0.5,900]"
+    rows[20] = "[83.333,1,2,0.5,900]"
+    let text = "{\"rows\":[${std.text.join(rows, ",")}]}"
+    let result = pace_test_result(text)?
+    assert typed_whole(result, "late") == 5 && typed_whole(result, "lateAt60") == 5
+    assert report_number(result, "longest") == 83.333
+    for i in 0..5u64 { rows[i] = "[100,0,0,0,1200]" }
+    rows[99] = "[125,1,3,1,1200]"
+    let stopped = pace_test_result("{\"rows\":[${std.text.join(rows, ",")}]}")?
+    assert report_number(stopped, "typical") == 16.667 && report_number(stopped, "p95") == 100.0
+    assert typed_whole(stopped, "over100") == 1 && report_number(field(stopped, "work"), "p99") == 5.0
+    assert pace_explain(stopped).contains("900 to 1,200 quads")
+}
+
+test "pace: twelve consecutive intervals establish a rhythm, a missed picture does not" {
+    let rows: Vec<str> = []
+    for (gap, count) in [("8.333", 12u64), ("16.667", 1), ("8.333", 12), ("33.333", 11), ("16.667", 60)] {
+        for _ in 0..count { rows.push("[$gap,0,0,0,1]") }
+    }
+    let result = pace_test_result("{\"rows\":[${std.text.join(rows, ",")}],\"quick\":true}")?
+    let rhythms = field(result, "rhythms")
+    assert rhythms.len() == 2 && typed_whole(explain_item(rhythms, 0), "hz") == 120
+    assert (report_number(explain_item(rhythms, 0), "seconds") - 0.199992).abs() < 0.000001
+    assert (report_number(explain_item(rhythms, 1), "seconds") - 1.00002).abs() < 0.000001
+    let text = pace_explain(result)
+    assert text.contains("changed its rhythm: 120 pictures a second for 0.2 s, 60 pictures a second for 1.0 s")
+    assert text.contains("A worker listened to the display")
+    let fast = pace_test_result(r#"{"rows":[[8.333,1,1,1,0],[16.667,1,1,1,0],[8.333,1,1,1,0]]}"#)?
+    assert typed_whole(fast, "late") == 1 && typed_whole(fast, "lateAt60") == 0
+}
+
+test "pace: graphics waits include retries, and older rows have no invented stall counts" {
+    let result = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12,4,6,1,1,1,1],[8,1,2,0.5,90,2,0,2,0,0,0,0]],
+        "card":[1.5,2.5],"footprint":5242880,"peak":6815744,"refresh":120}"#)?
+    let stalls = field(result, "stalls")
+    assert report_number(field(result, "work"), "mean") == 3.5 && report_number(field(result, "waiting"), "mean") == 7.0
+    assert report_number(field(result, "waiting"), "most") == 12.0
+    assert report_number(field(stalls, "list"), "mean") == 2.0 && report_number(field(stalls, "drawable"), "mean") == 5.0
+    assert report_number(stalls, "longest") == 6.0
+    for key in ["listMisses", "drawableMisses", "unusedLists", "resumed"] { assert typed_whole(stalls, key) == 1 }
+    let text = pace_explain(result)
+    assert text.contains("graphics card 2.00 ms (99% under 2.50)") && text.contains("memory 5.0 MiB, most 6.5")
+    assert text.contains("1 resumed in the same refresh")
+    let before = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12,4,6,1,1,1]]}"#)?
+    assert !has(field(before, "stalls"), "resumed")
+    let old = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12],[8,1,2,0.5,90,2]]}"#)?
+    assert !has(old, "stalls") && report_number(field(old, "waiting"), "mean") == 7.0
+}
+
+test "pace: Metal drops extend the gap, missing receipts break it, and input response is an estimate" {
+    let result = pace_test_result(r#"{"rows":[[8,1,2,0.5,100]],"refresh":120,
+        "receipts":[[0,9],[8,-1],[17,26],[25,null],[34,60],[42,68],[50,null]]}"#)?
+    let shown = field(result, "presented")
+    assert typed_whole(shown, "count") == 4 && typed_whole(shown, "dropped") == 1 && typed_whole(shown, "pending") == 2
+    assert typed_whole(shown, "intervals") == 2 && report_number(shown, "longest") == 17.0
+    assert typed_whole(shown, "lateAtMax") == 1 && typed_whole(shown, "lateAt60") == 0 && typed_whole(result, "lateAtMax") == 0
+    assert report_number(field(shown, "latency"), "mean") == 17.5
+    let response = field(result, "response")
+    assert field(response, "estimate").as_bool() == .Some(true)
+    assert (report_number(response, "mean") - 17.5 - 1000.0 / 120.0).abs() < 0.000001
+    assert (report_number(response, "p95") - 26.0 - 1000.0 / 60.0).abs() < 0.000001
+    let text = pace_explain(result)
+    assert text.contains("Metal reported 4 presented, 1 dropped, 2 unconfirmed, 0 missed at 60 Hz, longest gap 17.00 ms")
+    assert text.contains("This is an estimate, nobody pressed")
+    let empty = pace_test_result(r#"{"rows":[[8,1,2,0.5,100]],"receipts":[[0,null],[8,null]]}"#)?
+    for key in ["longest", "lateAt60", "latency"] { assert field(field(empty, "presented"), key).is_null() }
+    assert !has(empty, "response") && !pace_explain(empty).contains("longest gap")
+}
+
+test "pace: the first and last two minutes describe resources separately" {
+    let result = pace_test_result(r#"{"rows":[[16.6,1,2,0.5,100]],"samples":[[0,0,1000000,0,0],[120000,12000,1000120,6000,0],
+        [600000,60000,6000000,30000,3],[1080000,156000,1001080,54000,1],[1200000,180000,1001200,60000,0]]}"#)?
+    let resources = field(result, "resources")
+    let all = field(resources, "all")
+    let first = field(resources, "first")
+    let last = field(resources, "last")
+    assert report_number(first, "processorPercent") == 10.0 && report_number(last, "processorPercent") == 20.0 && report_number(all, "processorPercent") == 15.0
+    assert explain_text(first, "thermal") == "nominal" && explain_text(last, "thermal") == "fair" && explain_text(all, "thermal") == "critical"
+    assert typed_whole(first, "memory") == 1000120 && typed_whole(last, "memory") == 1001200 && typed_whole(all, "memory") == 6000000
+    assert typed_whole(first, "milliwatts") == 50 && typed_whole(last, "milliwatts") == 50
+    let text = pace_explain(result)
+    assert text.contains("first two minutes: 10% of one processor, 1.0 MiB, about 50 mW, thermal state nominal")
+    assert text.contains("last two minutes: 20% of one processor, 1.0 MiB, about 50 mW, thermal state fair")
+}
+
+test "pace: unavailable sensors and missing optional fields stay out of the report" {
+    let result = pace_test_result(r#"{"rows":[[16.6,1,2,0.5,100,2]],"samples":[[0,5,10000000,null,null],[60000,6005,30000000,null,null]],
+        "on":"android","gpu":"test","size":[1600,720],"startup":{"firstPicture":699.5,"clock":"start"},"hidden":true,
+        "agent":"fixture","replay":{"ticks":314,"hash":4294967295}}"#)?
+    let resources = field(result, "resources")
+    assert !has(resources, "first") && !has(resources, "last")
+    let all = field(resources, "all")
+    assert field(all, "milliwatts").is_null() && field(all, "thermal").is_null()
+    let text = pace_explain(result)
+    for bad in ["null", "NaN", "undefined", "thermal", "mW", "two minutes"] { assert !text.contains(bad) }
+    assert text.contains("first picture 700 ms after it began (start)")
+    assert text.contains("Replay matched the headless world after 314 inputs (hash 4294967295).")
+    assert text.ends_with("It was in the background for a while, so do not trust this.")
+    // One sample in each end window can establish a memory peak but no rate.
+    let sparse = pace_test_result(r#"{"rows":[[16,1,2,0.5,10]],"samples":[[0,0,1048576,null,null],[240000,24000,2097152,null,null]]}"#)?
+    assert pace_explain(sparse).contains("first two minutes: 1.0 MiB\n  last two minutes: 2.0 MiB")
+}
+
+test "pace: fixed units also round whole milliseconds and thousandths of a pixel" {
+    let values: Vec<(f64, str)> = [(0.0, "0.000"), (0.000499, "0.000"), (0.0005, "0.001"), (0.0625, "0.063"), (0.99951, "1.000"), (4.125, "4.125")]
+    for (n, text) in values {
+        assert report_fixed(n, 3) == text
+    }
+    assert report_fixed(99.499, 0) == "99" && report_fixed(99.5, 0) == "100"
+}
