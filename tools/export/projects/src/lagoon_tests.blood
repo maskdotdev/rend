@@ -184,9 +184,6 @@ priv fn Lagoon.wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> 
         if own >> 11 != page >> 11 || (own % 2048 + 2049 - page % 2048) % 2048 > 2 { fail Invalid { message: "The water of the page is at step ${page % 2048} and not ${own % 2048}" } }
         std.bytes.store_u32_le_slice(mut list, 4 * (at + 5), page.to_u32())
     }
-    // The table of the pieces lies behind the quads, two in each place.
-    let from = reel.view.screen.at + list.len()
-    for b in reel.seat.machine.memory[from..from + (module_word(list, 0, 39) + 1) / 2 * 32] { list.push(b) }
     l.flat.paint([lagoon_flat(list)], pond_view([480, 320]))?[0].clone()
 }
 

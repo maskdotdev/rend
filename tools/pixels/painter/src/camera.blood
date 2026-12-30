@@ -4,8 +4,11 @@ namespace painter
 /// A page with its smaller copies behind it, or none.
 struct Page { width: u64 = 0, texels: Vec<u32> = [] }
 
+/// A painted piece under the four numbers that a list calls it by. What lies beside the colors comes behind them.
+struct Painted { key: [u32; 4], words: Vec<u32> }
+
 struct Camera {
-    pages: Vec<Page>, backs: Vec<Page>,
+    pages: Vec<Page>, backs: Vec<Page>, pieces: Vec<Painted> = [],
     /// What the renderer reads: one page, or several behind a table with the width and the words of each.
     atlas: Vec<u32>, changed: bool,
     /// Pictures that repeat, all with sides of `side`, each with every smaller copy behind it.
@@ -79,6 +82,38 @@ fn Camera.repeat(mut c: Camera, index: u64, side: u64, move pixels: Vec<u32>) fa
     c.repeats.push(move pixels)
 }
 
+/// Keeps a painted piece or drops it.
+fn Camera.piece(mut c: Camera, key: [u32; 4], beside: bool, move words: Vec<u32>) fails { Refused } {
+    for i in 0..c.pieces.len() { if c.pieces[i].key == key { let _ = c.pieces.remove(i) ?? break; break } }
+    if words.is_empty() { return }
+    let texels = (key[3] & 0xffff).to_u64() * (key[3] >> 16).to_u64()
+    if words.len() != if beside { 2 * texels } else { texels } { fail Refused { message: "A painted piece has another size than its colors" } }
+    c.pieces.push(Painted { key, words })
+}
+
+/// The pieces that a list names, in its order.
+fn Camera.shown(c: Camera, list: [u32]) -> Vec<quads.Piece> fails { Refused } {
+    let out: Vec<quads.Piece> = []
+    // Without rows a list ends with its boxes, also in the middle of a place.
+    if list[39] == 0 { return out }
+    let from = 40 + 8 * (list[32].to_u64() + list[33].to_u64() + (list[38].to_u64() + 1) / 2)
+    if from + 4 * list[39].to_u64() > list.len() { fail Refused { message: "Incomplete quad list" } }
+    for row in 0..list[39].to_u64() {
+        let at = from + 4 * row
+        let key = [list[at], list[at + 1], list[at + 2], list[at + 3]]
+        let found = false
+        for one in c.pieces {
+            if one.key != key { continue }
+            let texels = (key[3] & 0xffff).to_u64() * (key[3] >> 16).to_u64()
+            out.push(quads.Piece { width: (key[3] & 0xffff).to_u64(), height: (key[3] >> 16).to_u64(), color: one.words[..texels], beside: one.words[texels..] })
+            found = true
+            break
+        }
+        if !found { fail Refused { message: "Painter ${key[0]} has not painted place ${key[1]}, version ${key[2]}" } }
+    }
+    out
+}
+
 /// Whether the renderer reads a single page without a table.
 fn Camera.single(c: Camera) -> bool { c.pages.len() == 1 && c.repeats.is_empty() }
 
@@ -130,7 +165,7 @@ fn Camera.spots(c: Camera, shot: Shot) -> Vec<u8> fails { Refused } {
     let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
     let drawn = Vec.filled(w * h, 0u32)
     if !quads.spots(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(), w.to_u32(), h.to_u32(),
-        mask, mut light, mut drawn) { fail Refused { message: BAD_LIST } }
+        mask, mut light, mut drawn, c.shown(shot.list)?) { fail Refused { message: BAD_LIST } }
     let out = Vec.filled(4 * c.xs.len() * c.ys.len(), 0u8)
     let at = 0u64
     for y in c.ys {
@@ -154,7 +189,7 @@ fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { 
     if to > from {
         let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
         if !quads.render(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(),
-            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn) {
+            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn, c.shown(shot.list)?) {
             fail Refused { message: BAD_LIST }
         }
     }

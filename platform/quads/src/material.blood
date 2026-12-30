@@ -7,5 +7,5 @@ namespace quads
 const MATERIALS: bool = false
 const VALUES: u64 = 0 // how many boxes at the start hold the numbers of the picture instead
 
-/// Fills the pixels of a quad of kind 128 or above. `p` is already cut to its clip.
-fn fill(q: Quad, p: Place, view: View, pages: [Art], mask: [u32], mut dst: [u32]) {}
+/// Fills the pixels of a quad of kind 128 or above. `p` is already cut to its clip, and `art` is what the quad reads itself.
+fn fill(q: Quad, p: Place, view: View, art: Art, pages: [Art], mask: [u32], mut dst: [u32]) {}

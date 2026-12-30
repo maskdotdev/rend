@@ -30,6 +30,8 @@ fn Camera.back(mut c: Camera, index: u64, width: u64, height: u64, move pixels: 
 
 fn Camera.repeat(mut c: Camera, index: u64, side: u64, move pixels: Vec<u32>) fails { Refused } { fail Refused { message: "Only a game with quads has pictures that repeat" } }
 
+fn Camera.piece(mut c: Camera, key: [u32; 4], beside: bool, move words: Vec<u32>) fails { Refused } { fail Refused { message: "Only a game with quads has painted pieces" } }
+
 fn Camera.ready(mut c: Camera) fails { Refused } {}
 
 /// The renderer already draws the columns and rows of its lens and nothing else.

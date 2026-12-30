@@ -8,6 +8,7 @@ priv const PAINT_DRAW: u32 = 3
 priv const PAINT_GO: u32 = 4
 priv const PAINT_METER: u32 = 5
 priv const PAINT_REPEAT: u32 = 6
+priv const PAINT_PIECE: u32 = 7
 
 /// How large the longest side of a stage may be when quads are drawn at this size, and when finished pixels are repeated.
 priv const PAINT_DRAWN: u64 = 4096
@@ -169,6 +170,8 @@ struct Easel {
     backs: Vec<Vec<u8>> = [], first: u64 = 0, files: Vec<u64> = [],
     /// The columns and rows of the stage that a measurement reads. Then every picture has only the pixels where they meet.
     xs: Vec<u64> = [], ys: Vec<u64> = [],
+    /// The painter of the game, once a list has a painted piece, and the pieces that ours has.
+    artists: Vec<PieceArtist> = [], pieces: Vec<PieceKept> = [], room: u64 = PIECE_TEXELS,
 }
 
 /// What to ask the painter for: a picture of this size and a piece of it.
@@ -251,9 +254,18 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
             asked = i
             e.fresh(frames[i])?
         }
+        let used = if e.quads { 4 * module_used(frames[i], ModulePart { at: 0, words: frames[i].len() / 4 }) } else { frames[i].len() }
+        if e.quads && module_word(frames[i], 0, 39) != 0 {
+            if e.crowded(frames[i], used)? {
+                e.answers(asks[asked..i], mut out)?
+                asked = i
+                e.tidy(frames[i], used)?
+            }
+            e.supply(frames[i], used)?
+        }
         let a = asks[i]
-        e.say(picture_message(PAINT_DRAW, frames[i].len() / 4, [a.width, a.height, a.x, a.y, a.w, a.h]))?
-        e.say(frames[i])?
+        e.say(picture_message(PAINT_DRAW, used / 4, [a.width, a.height, a.x, a.y, a.w, a.h]))?
+        e.say(frames[i][..used])?
     }
     e.answers(asks[asked..], mut out)?
     if !e.quads { if e.view is .Some(v) { if v.zoom > 1 { return [picture_cut(piece, v.w, 0, 0, v.w, v.h, v.zoom) for piece in out] } } }
@@ -276,12 +288,12 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
     EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom }
 }
 
-priv fn Easel.say(mut e: Easel, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
+fn Easel.say(mut e: Easel, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
     e.hosts[0].say(bytes)?
 }
 
 /// Lets it draw what was asked for and takes the pictures.
-priv fn Easel.answers(mut e: Easel, asks: [EaselAsk], mut out: Vec<Vec<u8>>) needs { std.sys.Process } fails { Invalid } {
+fn Easel.answers(mut e: Easel, asks: [EaselAsk], mut out: Vec<Vec<u8>>) needs { std.sys.Process } fails { Invalid } {
     if asks.is_empty() { return }
     e.say(picture_message(PAINT_GO, 0, []))?
     for one in asks { out.push(e.answer(if e.xs.is_empty() { 4 * one.w * one.h } else { 4 * e.xs.len() * e.ys.len() })?) }

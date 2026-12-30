@@ -8,6 +8,9 @@
 //   5 words columns rows 0 0 0 0         from now on every answer has only the pixels where these columns and rows of the
 //                                        picture meet, row by row. The words are the columns and then the rows, ascending
 //   6 words index side 0 0 0 0           a picture that repeats, in RGBA
+//   7 words painter place version size beside 0
+//                                        a painted piece: its premultiplied colors, and with `beside` a word for each texel with
+//                                        that value in its highest byte. `size` has the height above 16 bits. No words drop it
 //
 // The answers come in the order of the questions, each as two words and bytes: 1, their number and the piece in RGBA, or 0, their
 // number and a sentence that says why there is none. camera.blood knows how one kind of game is drawn.
@@ -20,6 +23,7 @@ const DRAW: u32 = 3
 const GO: u32 = 4
 const METER: u32 = 5
 const REPEAT: u32 = 6
+const PIECE: u32 = 7
 
 struct Refused { message: str }
 
@@ -129,6 +133,7 @@ fn serve() needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoE
                 metered = true
             },
             REPEAT => camera.repeat(at[0], at[1], move body)?,
+            PIECE => camera.piece([head[2], head[3], head[4], head[5]], at[4] != 0, move body)?,
             _ => fail Refused { message: "Unknown message ${head[0]}" },
         }
     }

@@ -125,6 +125,7 @@ priv fn check_summary(mut s: CheckState) {
         s.parts[CHECK_FLASH].tried.push("${check_plural(s.frames, "frame")} drawn, up to ${s.span} in a row from different parts of a run, judged against WCAG 2.3.1.")
         if explain_truthy(field(shown, "quads")) {
             s.parts[CHECK_FLASH].tried.push("Its quads were drawn on the CPU, which every graphics card is compared with.")
+            if piece_bare(s.project) != "" { s.parts[CHECK_FLASH].unchecked.push(piece_bare(s.project)) }
         } else if explain_truthy(shown) {
             let width = typed_whole(s.project, "width")
             let height = typed_whole(s.project, "height")
