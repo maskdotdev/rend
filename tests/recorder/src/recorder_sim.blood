@@ -1,14 +1,19 @@
 namespace recorder_sim
 
 // ./rend blood run recorder_sim.main -- [FIRST] [COUNT] [STEPS]   tries other seeds, or repeats one.
+// `-- cost` measures instead.
 
 fn number(words: [str], at: u64, otherwise: u64) -> u64 {
     if at >= words.len() { return otherwise }
     std.num.parse_u64(words[at]) ?? otherwise
 }
 
-fn run() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let words = std.os.args()
+    if words.len() == 1 && words[0] == "cost" {
+        for line in cost() { std.sys.Stdio.write_out("$line\n")? }
+        return 0
+    }
     let first = number(words, 0, 1)
     let count = number(words, 1, 1000)
     let steps = number(words, 2, 300)
