@@ -51,6 +51,8 @@ fn browser_stop(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
 /// Faults for platform/web/transport.mjs. Each takes something away that the trial has to miss.
 struct Damage { name: str, from: str, to: str }
 
+const CODELESS: u64 = 6 // the one of them that takes the code of a broken stream away
+
 fn damages() -> Vec<Damage> {
     [
         Damage { name: "keeps the end of a stream to itself", from: ".then(() => tell(ENDED, n, stream),", to: ".then(() => {}," },

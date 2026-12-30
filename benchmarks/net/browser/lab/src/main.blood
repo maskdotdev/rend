@@ -4,18 +4,23 @@ namespace net_lab
 
 /// A run with browsers in the place of the players.
 @derive(Copy)
-struct Outing { job: Job, browser: u8 = CHROMIUM, fault: u8 = 0, hides: bool = false } // whether another page comes in front of the first player's
+struct Outing {
+    job: Job, browser: u8 = CHROMIUM, fault: u8 = 0,
+    hides: bool = false, // whether another page comes in front of the first player's
+    street: u8 = 0 // for a browser outside the container
+}
 
 fn Outing.words(o: Outing) -> Vec<str> {
     let words = o.job.words()
     words.push("browser=${o.browser}")
     words.push("fault=${o.fault}")
     words.push("hides=${if o.hides { "1" } else { "0" }}")
+    words.push("street=${o.street}")
     words
 }
 
 fn read_outing(words: [str]) -> Outing fails { Broken } {
-    Outing { job: read_job(words)?, browser: word(words, "browser", 1)?.to_u8(), fault: word(words, "fault", 0)?.to_u8(), hides: word(words, "hides", 0)? == 1 }
+    Outing { job: read_job(words)?, browser: word(words, "browser", 1)?.to_u8(), fault: word(words, "fault", 0)?.to_u8(), hides: word(words, "hides", 0)? == 1, street: word(words, "street", 0)?.to_u8() }
 }
 
 pub fn main() -> u8 {

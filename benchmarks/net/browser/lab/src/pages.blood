@@ -176,9 +176,10 @@ fn serve_page(o: Outing, words: str, here: std.sys.SocketAddr, within: u64) -> b
             "/transport.mjs" => pages.answer(q.visitor, "text/javascript", std.bytes.of_str(spoiled(o.fault, read_text("${MATERIAL}/transport.mjs")?)?).view_of()),
             "/page.wasm" => pages.answer(q.visitor, "application/wasm", read("${MATERIAL}/page.wasm")?.view_of()),
             "/words" => pages.answer(q.visitor, "text/plain", std.bytes.of_str(words).view_of()),
+            "/which" => pages.answer(q.visitor, "text/plain", std.bytes.of_str("${o.job.number} ${std.sys.Process.pid()}").view_of()), // for whoever opens WebKit
             "/now" => pages.answer(q.visitor, "text/plain", std.bytes.of_str("${std.sys.Clock.now()}").view_of()),
             "/traffic" => {
-                let t = traffic(if o.browser == WEBKIT { "eth0" } else { "way" })?
+                let t = traffic(o.card())?
                 pages.answer(q.visitor, "text/plain", std.bytes.of_str("${t.sent} ${t.received} ${t.packets_out} ${t.packets_in}").view_of())
             },
             "/ready" => { offset = std.num.parse_f64(text) ?? 0.0; save("${mine}.ready", std.bytes.of_str("${std.sys.Clock.now()}").view_of())?; pages.answer(q.visitor, "text/plain", []) },

@@ -49,11 +49,12 @@ fn me(part: str, o: Outing, net: str) -> std.sys.Command needs { std.sys.Process
 
 /// The page's half of a trial.
 fn try_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
-    let room = "10.77.${o.job.seat + 1}0.1"
-    let words = "trial=${if o.fault == 0 { net_page.PATIENCE } else { 12 }}\nhashes=${hash_of("near")?}\n"
-    for path in ["https://${room}:${PORT}/a", "https://${room}:${PORT}/b", "https://${room}:${PORT}/nowhere", "https://${room}:4499/d", "https://${room}:${PORT}/e",
-        "ws://${room}:${PORT}/f", "ws://${room}:${PORT}/g", "ws://${room}:4499/h", "https://${room}:${PORT}/i"] { words = "${words}url=${path}\n" }
-    let _ = serve_page(o, words, std.sys.SocketAddr.localhost(HOME), 60_000_000_000)?
+    let room = o.room()
+    let port = o.game_port()
+    let words = "trial=${if o.fault == 0 { net_page.PATIENCE } else { 17 }}\nhashes=${hash_of("near")?}\n"
+    for path in ["https://${room}:${port}/a", "https://${room}:${port}/b", "https://${room}:${port}/nowhere", "https://${room}:4499/d", "https://${room}:${port}/e",
+        "ws://${room}:${port}/f", "ws://${room}:${port}/g", "ws://${room}:4499/h", "https://${room}:${port}/i"] { words = "${words}url=${path}\n" }
+    let _ = serve_page(o, words, o.home(), 60_000_000_000)?
 }
 
 /// What a browser cannot do, or not always. It stands here by name, so that the exam stays as strict as it is for everything
@@ -64,7 +65,10 @@ fn habits() -> Vec<Habit> {
     [
         Habit { browser: FIREFOX, instead: "a heard of no stop", of: "a stopped 99", why: "never tells the server that the page wants no more of a stream" },
         Habit { browser: FIREFOX, instead: "a few datagrams beside busy streams", of: "a datagrams beside busy streams", why: "drops datagrams while its streams still have something to send" },
-        Habit { browser: FIREFOX, instead: "i broke, the browser ended the connection, 256", of: "i closed in order, 7 enough", why: "ended the connection before its last word was read" }
+        Habit { browser: FIREFOX, instead: "i broke, the browser ended the connection, 256", of: "i closed in order, 7 enough", why: "ended the connection before its last word was read" },
+        Habit { browser: WEBKIT, instead: "a broken 0", of: "a broken 88", why: "does not say with which code the server broke a stream off" },
+        Habit { browser: WEBKIT, instead: "c silent for 5 s", of: "c an error in words", why: "says nothing about a session that the server refused, or only much later" },
+        Habit { browser: WEBKIT, instead: "e silent for 5 s", of: "e an error in words", why: "says nothing about a certificate that it did not take, or only much later" }
     ]
 }
 
@@ -79,7 +83,8 @@ fn play_two(o: Outing, server: str, page: str) -> str needs { std.sys.Process, s
     site_close(o.job)
     site_open(o.job)?
     defer site_close(o.job)
-    let both: Vec<std.sys.Command> = [me(server, o, "r${n}")?, me(page, o, "p${n}-1")?]
+    street_open(o, server == "doors")?
+    let both: Vec<std.sys.Command> = [me(server, o, "r${n}")?, me(page, o, o.yard())?]
     for out in std.sys.run_batch(both, 2) catch { e => fail Broken { why: "${e}" } } {
         if !(out.status is .Code { code: 0 }) { fail Broken { why: "${out.stdout}${out.stderr}" } }
     }
@@ -134,17 +139,19 @@ fn trials(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Cloc
     let number = 0u32
     let easy = net_bench.Line { round: 20 }
     let lines = [easy, net_bench.Line { round: 150, loss: 20 }, net_bench.Line { round: 150, loss: 50 }]
-    for browser in [CHROMIUM, FIREFOX] {
-        if asked != 0 && asked != browser { continue }
+    for browser in [CHROMIUM, FIREFOX, WEBKIT] {
+        if asked != browser && (asked != 0 || browser == WEBKIT) { continue }
         for line in lines { number += 1; outings.push(Outing { job: Job { number, setup: net_bench.Setup { way: net_bench.QUIC }, line }, browser }) }
         if !faults { continue }
-        for i in 0..damages().len() { number += 1; outings.push(Outing { job: Job { number, setup: net_bench.Setup { way: net_bench.QUIC }, line: easy }, browser, fault: (i + 1).to_u8() }) }
+        for i in 0..damages().len() {
+            if browser == WEBKIT && i == CODELESS { say("--  WebKit gives no code for a stream that the server broke off, so nobody can see a transport lose it"); continue }
+            number += 1
+            outings.push(Outing { job: Job { number, setup: net_bench.Setup { way: net_bench.QUIC }, line: easy }, browser, fault: (i + 1).to_u8() })
+        }
     }
-    let commands: Vec<std.sys.Command> = []
-    for o in outings { commands.push(me("trial", o, "")?) }
     let bad = 0u64
     let at = 0u64
-    for out in std.sys.run_batch(commands, 8) catch { e => fail Broken { why: "${e}" } } {
+    for out in run_all("trial", outings, 8, [])? {
         let o = outings[at]
         at += 1
         let lines: Vec<str> = []

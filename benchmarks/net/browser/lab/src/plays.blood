@@ -8,11 +8,11 @@ const HEAD_START: u64 = 9_000_000_000 // for the browsers, until tick 0
 /// The page's half of a play.
 fn game_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
     let s = o.job.setup
-    let room = if o.browser == WEBKIT { "localhost:${PORT + o.job.seat.to_u16()}" } else { "10.77.${o.job.seat + 1}0.1:${PORT}" }
+    let room = "${o.room()}:${o.game_port()}"
     let words = "way=${s.way}\nrepeats=${if s.repeats { "1" } else { "0" }}\nseed=${s.seed}\nstart=${s.start}\nsteps=${s.steps}\nzero=${s.zero}\nseat=${o.job.seat}\ntail=${TAIL}\nhashes=${hash_of("near")?}\nurl=https://${room}/play\nurl=ws://${room}/play\n"
     if o.hides && o.job.seat == 0 { words = "${words}hide=${s.start + 600}\n" }
     let end = s.zero + o.job.last().to_u64() * net_bench.TICK_NS + 12_000_000_000
-    let _ = serve_page(o, words, std.sys.SocketAddr.localhost(HOME), end.saturating_sub(std.sys.Clock.now()))?
+    let _ = serve_page(o, words, o.home(), end.saturating_sub(std.sys.Clock.now()))?
     let mine = "${o.job.dir()}/page${o.job.seat + 1}"
     if std.sys.Fs.exists(mine) catch { _ => false } { save("${o.job.dir()}/player${o.job.seat + 1}", read(mine)?.view_of())? }
 }
@@ -25,11 +25,13 @@ fn play_game(o: Outing, watched: bool) needs { std.sys.Process, std.sys.Fs, std.
     site_close(o.job)
     site_open(o.job)?
     defer site_close(o.job)
+    street_open(o, false)?
     let j = Job { setup: net_bench.Setup { zero: std.sys.Clock.now() + HEAD_START, ..o.job.setup }, ..o.job }
     let all = Outing { job: j, ..o }
     let cmds: Vec<std.sys.Command> = [
-        me("host", all, "r${n}")?, me("page", Outing { job: Job { seat: 0, ..j }, ..o }, "p${n}-1")?, me("page", Outing { job: Job { seat: 1, ..j }, ..o }, "p${n}-2")?
+        me("host", all, "r${n}")?
     ]
+    for seat in 0u8..2 { let one = Outing { job: Job { seat, ..j }, ..o }; cmds.push(me("page", one, one.yard())?) }
     if j.trouble == net_bench.RESTART { cmds.push(me("again", all, "r${n}")?) } else if j.trouble != net_bench.NONE { cmds.push(me("trouble", all, "")?) }
     if watched {
         for card in ["r1", "p1"] {

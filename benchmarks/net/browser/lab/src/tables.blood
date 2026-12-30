@@ -10,14 +10,8 @@ fn asked_browsers(words: [str]) -> Vec<u8> fails { Broken } {
 /// Plays each of them in a process of its own, and returns what it said and how many things were wrong. One that did not even
 /// get that far has none.
 fn play_all(outings: [Outing], width: u64, more: [str]) -> Vec<(Vec<str>, Option<u64>)> needs { std.sys.Process } fails { Broken } {
-    let cmds: Vec<std.sys.Command> = []
-    for o in outings {
-        let c = me("game", o, "")?
-        for w in more { std.sys.arg(mut c, w) }
-        cmds.push(c)
-    }
     let all: Vec<(Vec<str>, Option<u64>)> = []
-    for out in std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } } {
+    for out in run_all("game", outings, width, more)? {
         let lines: Vec<str> = []
         for l in "${out.stdout}${out.stderr}".split("\n") { if l != "" { lines.push(l.clone()) } }
         let count: Option<u64> = if lines.is_empty() { .None } else { .Some(std.num.parse_u64(lines[lines.len() - 1].replace(" wrong", "")) catch { _ => std.u64.MAX }) }
@@ -157,9 +151,11 @@ fn prove_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys
             let dropped = 0u64
             for k in 0..counts.len().saturating_sub(2) { if counts[k] == (if down { "p1" } else { "r1" }) { dropped = std.num.parse_u64(counts[k + 2]) catch { _ => 0 } } }
             let lost = (before.packets + before.notices).saturating_sub(after.packets + after.notices)
-            let right = before.packets > 0 && lost > 0 && lost == dropped && before.others == 0 && after.others == 0
+            // WebKit knocks over TCP as well, with one hello, and hangs up as soon as QUIC has answered.
+            let knocks = if o.browser == WEBKIT { 12u64 } else { 0 }
+            let right = before.packets > 0 && lost > 0 && lost == dropped && before.others <= knocks && after.others <= knocks
             if !right { bad += 1 }
-            out("${if right { "ok " } else { "BAD" }} ${name}, ${if down { "to" } else { "from" }} the page: ${before.packets} UDP packets came to the wire and ${after.packets} left it, the largest with ${before.largest} bytes. The queue dropped ${dropped}. ${before.others} were no UDP")
+            out("${if right { "ok " } else { "BAD" }} ${name}, ${if down { "to" } else { "from" }} the page: ${before.packets} UDP packets came to the wire and ${after.packets} left it, the largest with ${before.largest} bytes. The queue dropped ${dropped}. ${before.others} were no UDP${if before.others > 0 && right { ", from its first knock over TCP" } else { "" }}")
         }
         for l in said { if l.contains("UDP packets sent") { out("    ${l}"); break } }
     }
@@ -171,6 +167,7 @@ fn hide_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.
     prepare()?
     let outings: Vec<Outing> = []
     for browser in asked_browsers(words)? {
+        if browser == WEBKIT { fail Broken { why: "WebKit runs without a window here, and nobody can put another page in front of it" } }
         for way in [net_bench.QUIC, net_bench.WEBSOCKET] {
             outings.push(Outing { job: Job { number: outings.len().to_u32() + 1, setup: net_bench.Setup { way, repeats: way == net_bench.QUIC, steps: 3000 }, line: net_bench.Line { round: 50, loss: 20 } }, browser, hides: true })
         }
@@ -206,9 +203,9 @@ fn open_doors(o: Outing) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys
 }
 
 fn call_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
-    let words = "call=,https://10.77.10.1:${PORT}/play\n"
-    for i in 0..DOORS.len { words = "${words}call=${hash_of(DOORS[i])?},https://10.77.10.1:${PORT + i.to_u16()}/play\n" }
-    let _ = serve_page(o, words, std.sys.SocketAddr.localhost(HOME), 28_000_000_000)?
+    let words = "call=,https://${o.room()}:${o.game_port()}/play\n"
+    for i in 0..DOORS.len { words = "${words}call=${hash_of(DOORS[i])?},https://${o.room()}:${o.game_port() + i.to_u16()}/play\n" }
+    let _ = serve_page(o, words, o.home(), 28_000_000_000)?
 }
 
 /// Which certificates a browser takes when nobody has signed them.

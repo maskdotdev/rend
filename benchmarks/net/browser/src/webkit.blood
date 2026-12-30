@@ -1,0 +1,89 @@
+namespace net_browser
+
+// WebKit runs on the Mac itself, beside the container. Whenever a page server appears in there, a WebKit of its own visits it,
+// and it goes when that server does. So the lab needs no word about browsers that it cannot start. It is the WebKit that
+// Playwright installs, which is not Safari.
+
+const STREETS: u64 = 5 // as in the lab
+
+/// The ports of the loopback that lead into the container, first those of the game and then those of the page servers.
+fn game_port(street: u64, seat: u64) -> u64 { 4433 + street * 10 + seat }
+fn page_port(street: u64, seat: u64) -> u64 { 18080 + street * 10 + seat }
+
+/// The certificates are tried at the ports of four servers.
+fn published(doors: bool) -> Vec<str> {
+    let all: Vec<str> = []
+    for street in 0..(if doors { 1 } else { STREETS }) {
+        for seat in 0u64..(if doors { 4 } else { 2 }) {
+            for kind in ["udp", "tcp"] { all.push("127.0.0.1:${game_port(street, seat)}:${game_port(street, seat)}/${kind}") }
+            if seat < 2 { all.push("127.0.0.1:${page_port(street, seat)}:${page_port(street, seat) - 10_000}") }
+        }
+    }
+    all
+}
+
+/// Where Playwright keeps its newest WebKit.
+fn webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { Stuck } {
+    let home = std.os.env("HOME") catch { NotFound => fail Stuck { why: "HOME is not set" } }
+    let caches = "${home}/Library/Caches/ms-playwright"
+    let best = ""
+    for e in std.sys.Fs.list(caches) catch { e => fail Stuck { why: "${caches}: ${e}" } } {
+        if e.name.starts_with("webkit-") && e.name > best { best = e.name.clone() }
+    }
+    if best == "" { fail Stuck { why: "There is no WebKit in ${caches}. Install it with npx playwright install webkit" } }
+    "${caches}/${best}/pw_run.sh"
+}
+
+linear struct Seat { port: u64, visits: str = "", browser: Option<std.sys.IoChild> = .None, next: u64 = 0 }
+
+/// Who serves pages at this port, or nothing. Docker takes every call and hangs up again if there is nobody.
+fn asks(port: u64) -> str needs { std.sys.Net } {
+    let said = std.bytes.Bytes.new()
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) ?? return ""
+    std.sys.Net.send(fd, std.bytes.of_str("GET /which HTTP/1.1\r\n\r\n").view_of()) ?? ()
+    while (std.sys.Net.recv_upto(fd, mut said, 4096) ?? 0) > 0 {}
+    std.sys.Net.close_quiet(move fd)
+    let text = std.text.from_utf8_lossy(said.view_of())
+    if !text.starts_with("HTTP/1.1 200 ") { return "" }
+    let end = text.find("\r\n\r\n") ?? return ""
+    text[end + 4..].clone()
+}
+
+fn Seat.leave(mut s: Seat) needs { std.sys.Process } {
+    if std.Option.take(mut s.browser) is .Some(b) { b.abort() }
+}
+
+/// Runs the container, and beside it a WebKit for each page server in it.
+fn attend(move c: std.sys.Command, profiles: str) -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { Stuck } {
+    let program = webkit()?
+    let _ = ask("rm", ["-rf", profiles.clone()])?
+    let _ = ask("mkdir", ["-p", profiles.clone()])?
+    let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let lab = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { e => fail Stuck { why: "docker: ${e}" } }
+    let seats = Vec.new_linear<Seat>()
+    defer seats.drain_with { move s => { let Seat { browser, .. } = move s; if move browser is .Some(b) { b.abort() } } }
+    for street in 0..STREETS { for seat in 0u64..2 { seats.push_linear(Seat { port: page_port(street, seat) }) } }
+    let visits = 0u64
+    while (lab.wait_within(100_000_000) ?? .None) is .None {
+        for i in 0..seats.len() {
+            let now = std.sys.Clock.now()
+            if now < seats[i].next { continue }
+            // A page that is there wants no company, only somebody who notices its end.
+            let which = asks(seats[i].port)
+            seats[i].next = now + (if which == "" { 100_000_000 } else { 1_000_000_000 })
+            if which == seats[i].visits { continue }
+            seats[i].leave()
+            seats[i].visits = which.clone()
+            if which == "" { continue }
+            visits += 1
+            let browser = std.sys.command(program)
+            for w in ["--headless", "--user-data-dir=${profiles}/${visits}", "http://localhost:${seats[i].port}/"] { std.sys.arg(mut browser, w) }
+            let child = std.sys.spawn_io(browser, quiet) catch { e => {
+                lab.abort()
+                fail Stuck { why: "WebKit: ${e}" }
+            } }
+            if std.mem.replace(mut seats[i].browser, .Some(move child)) is .Some(old) { old.abort() }
+        }
+    }
+    if (lab.close_exit() catch { e => fail Stuck { why: "docker: ${e}" } }) is .Code { code } { code } else { 1 }
+}

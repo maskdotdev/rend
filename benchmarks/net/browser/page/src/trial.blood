@@ -8,6 +8,8 @@ namespace net_page
 const NAMES: [str; 10] = ["", "a", "b", "c", "d", "e", "f", "g", "h", "i"]
 const A: u32 = 1
 const B: u32 = 2
+const C: u32 = 3
+const D: u32 = 4
 const E: u32 = 5
 const F: u32 = 6
 const G: u32 = 7
@@ -16,8 +18,7 @@ const I: u32 = 9
 const MESSAGES: u32 = 40
 pub const PATIENCE: u64 = 40 // seconds for all of it
 const GOODBYE: u64 = 3_000_000_000
-const D: u32 = 4
-const WAITS: u64 = 5_000_000_000 // for somebody who is not there. Then the page hangs up, and that has to work as well
+const WAITS: u64 = 5_000_000_000 // for a word about a line that cannot open. Then the page hangs up, and that has to work as well
 
 struct Flow { stream: u32, tag: u8 = 0, check: Check, begun: bool = false, stopped: bool = false }
 
@@ -31,8 +32,8 @@ pub struct Trial {
     priv moves: Moves, priv moved: u32 = 0, priv waits: u64 = 0, priv quiet: u64 = 0, priv turns: u64 = 0,
     priv owed: Vec<u64>, // bytes that the browser has not taken yet, for each line
     priv all: bool = false, // the server has everything
-    priv leaving: bool = false, priv left: u64 = 0, priv hung: bool = false,
-    priv echoed: u32 = 0, priv damaged: bool = false,
+    priv leaving: bool = false, priv left: u64 = 0, priv hung: Vec<bool>,
+    priv echoed: u32 = 0, priv damaged: bool = false, priv broken: bool = false,
     priv words: Vec<bool>,
     priv closed: Vec<bool>,
     pub over: bool = false
@@ -42,7 +43,7 @@ pub struct Trial {
 pub fn Trial.new(move urls: Vec<str>, move hashes: Vec<u8>, patience: u64) -> Trial {
     let other = hashes.clone()
     if other.len() > 0 { other[0] = other[0] ^ 1 }
-    Trial { urls, hashes, other, patience: patience * 1_000_000_000, moves: Moves.new(), owed: Vec.filled(10, 0u64), words: Vec.filled(10, false), closed: Vec.filled(10, false) }
+    Trial { urls, hashes, other, patience: patience * 1_000_000_000, moves: Moves.new(), owed: Vec.filled(10, 0u64), words: Vec.filled(10, false), hung: Vec.filled(10, false), closed: Vec.filled(10, false) }
 }
 
 fn Trial.fact(mut t: Trial, line: u32, text: str) { t.facts.push("${NAMES[line.to_u64()]} ${text}") }
@@ -141,7 +142,7 @@ fn Trial.streamed(mut t: Trial, mut port: Port, kind: u8, stream: u32, code: u32
     let at = 0u64
     while at < t.flows.len() && t.flows[at].stream != stream { at += 1 }
     if at == t.flows.len() { t.fact(A, "event ${kind} of an unknown stream"); return }
-    if kind == BROKEN { if !t.flows[at].stopped { t.fact(A, "broken ${code}") }; return }
+    if kind == BROKEN { if !t.flows[at].stopped { t.broken = true; t.fact(A, "broken ${code}") }; return }
     if kind == ENDED {
         if t.flows[at].stopped { return }
         let (tag, said) = (t.flows[at].tag, t.flows[at].check.said(if t.flows[at].stream < 9 || t.flows[at].tag == ECHO { HALF } else { WHOLE }))
@@ -177,10 +178,14 @@ pub fn Trial.turn(mut t: Trial, mut port: Port, now: u64) {
     if t.began == 0 { t.begin(mut port, now); return }
     t.turns += 1
     let late = now > t.began + t.patience
-    if !t.hung && !t.closed[D.to_u64()] && now > t.began + WAITS {
-        t.hung = true
-        t.story = "${t.story}the browser still waits for d, and the page hangs up\n"
-        port.close(D, 0, "")
+    for line in [C, D, E] {
+        let at = line.to_u64()
+        if t.hung[at] || t.closed[at] || t.has("${NAMES[at]} opened") || now < t.began + WAITS { continue }
+        t.hung[at] = true
+        t.story = "${t.story}the browser still waits for ${NAMES[at]}, and the page hangs up\n"
+        // Nobody is at the end of d, so only time can tell. The other two have been refused by somebody.
+        if line != D && !t.words[at] { t.words[at] = true; t.fact(line, "silent for 5 s") }
+        port.close(line, 0, "")
     }
     if t.has("a opened") && !t.closed[A.to_u64()] && !t.leaving {
         // First as many as the browser takes, later one in a picture, as a game does it.
@@ -196,7 +201,7 @@ pub fn Trial.turn(mut t: Trial, mut port: Port, now: u64) {
         if t.moved == MOVES && t.waits == 0 && t.all && t.owed[A.to_u64()] == 0 && !t.has("a sent all of its streams") { t.fact(A, "sent all of its streams") }
         let enough = t.moves.count() == MOVES.to_u64() || now > t.quiet + 2_000_000_000 // for those that are still on their way
         let still = 0u64
-        for d in DURING { if !t.has(d) { still += 1 } }
+        for d in DURING { if !t.has(d) && !(t.broken && d == "a broken 88") { still += 1 } }
         if (still <= 2 && enough) || now > t.began + t.patience - 8_000_000_000 {
             t.fact(A, t.moves.beside())
             t.fact(A, t.moves.said())

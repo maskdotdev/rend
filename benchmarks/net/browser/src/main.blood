@@ -6,6 +6,7 @@ namespace net_browser
 //   ./rend blood run net_browser.main -- quick        one play of each at 2%, about a minute and a half
 //   ./rend blood run net_browser.main -- recover      what goes wrong, and how it ends
 //   ./rend blood run net_browser.main -- trials       all that platform/web/transport.mjs has to do, and faults in it
+//   ./rend blood run net_browser.main -- trial        one of them with all that happened, for example browser=2 round=150 loss=50 fault=1
 //   ./rend blood run net_browser.main -- hidden       another page in front for half a minute
 //   ./rend blood run net_browser.main -- certificates which certificates a browser takes without an authority
 //   ./rend blood run net_browser.main -- proof        which packets were UDP, and which of them Linux dropped
@@ -13,7 +14,8 @@ namespace net_browser
 //   ./rend blood run net_browser.main -- check        types of all the parts and tests of the page, without a container
 //
 // Words such as browser=2 (1 is Chromium, 2 Firefox), seeds=2, loss=20 (in tenths of a percent), steps=1200 and width=3 change
-// what is played. The container reaches no network and publishes nothing. Everything it leaves is in .rend/net-browser/out, and
+// what is played. With browser=3 it is Playwright's WebKit on this Mac, and the container gets some ports of the loopback.
+// Otherwise it reaches no network and publishes nothing. Everything it leaves is in .rend/net-browser/out, and
 // `./rend blood run net_bench.main -- replay .rend/net-browser/out/chromium` plays those tapes again without any of this.
 
 struct Stuck { why: str }
@@ -26,7 +28,7 @@ const IMAGE: str = "rend-net-browser-lab"
 const HERE: str = "benchmarks/net/browser"
 const H3: str = "393de0f268ff1bf53662c4c1e4ec606c4888ab166364b1f18dde2b2f0891feb5" // the locked http.h3, which the patch is for
 
-const TASKS: [str; 8] = ["measure", "quick", "recover", "trials", "hidden", "certificates", "proof", "patch"]
+const TASKS: [str; 9] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -35,12 +37,12 @@ pub fn main() -> u8 {
     }
 }
 
-fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Stuck } {
+fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Stuck } {
     let what = if args.is_empty() || args[0].contains("=") { "measure" } else { args[0].clone() }
     if what == "check" { stage()?; return check()? }
     let known = false
     for t in TASKS { if t == what { known = true } }
-    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, hidden, certificates, proof, patch or check" } }
+    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch or check" } }
     let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
     for a in args { if a.contains("=") { words.push(a.clone()) } }
     stage()?
@@ -51,13 +53,17 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes")
     let _ = ask("docker", ["build", "-q", "-t", BASE.clone(), "-f", "benchmarks/net/lab/Dockerfile", "tools"])?
     let _ = ask("docker", ["build", "-q", "-t", IMAGE.clone(), "--build-arg", "LAB=${BASE}", "-f", "${HERE}/lab/Dockerfile", HERE.clone()])?
+    let outside = false
+    for w in words { if w == "browser=3" { outside = true } }
     let c = std.sys.command("docker")
+    for w in ["run", "--rm", "--init", "--name", "rend-net-browser-run", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g"] { std.sys.arg(mut c, w) }
+    if outside { for p in published(what == "certificates") { std.sys.arg(mut c, "-p"); std.sys.arg(mut c, p) } } else { for w in ["--network", "none"] { std.sys.arg(mut c, w) } }
     for w in [
-        "run", "--rm", "--init", "--name", "rend-net-browser-run", "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g",
         "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out",
         "-v", "${browsers}/${BROWSERS[0].folder()}:/chromium:ro", "-v", "${browsers}/${BROWSERS[1].folder()}:/firefox:ro", IMAGE.clone(), "sh", "-c", if what == "patch" { PATCH.clone() } else { BUILD.clone() }, "lab"
     ] { std.sys.arg(mut c, w) }
     for w in words { std.sys.arg(mut c, w) }
+    if outside { return attend(move c, "${here}/${HOME}/webkit")? }
     run(move c)?
 }
 
