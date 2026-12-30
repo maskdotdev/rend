@@ -39,6 +39,30 @@ test "materials: a package that a game names brings its shader, numbers and sett
     }
 }
 
+test "materials: a game's name can stand behind its packages and a comment with another" {
+    provide { std.sys.MemFs } {
+        material_fixture()?
+        let usual = material_shown("{}")?
+        assert usual.contains("rug/rug.frag")
+        let file = "/repo/examples/loom/package.blood"
+        let deps = path_read(file)?.replace("Package { name: \"loom\", ", "").replace("] }] }", "] }]").replace("} }] }", "} }]")
+        path_put(file, "// name: \"old\"\nPackage { $deps, name: \"loom\" }\n")?
+        assert material_shown("{}")? == usual
+        // Such a comment gives no name, and the manifest has to follow the same rules as before.
+        path_put(file, "// name: \"loom\"\nPackage { $deps }\n")?
+        assert material_shown("{}")? == "examples/loom/package.blood must name its package '', not 'undefined'"
+        path_put(file, "Package { deps: [Dep { name: \"loom\" }], caps: [], name: \"loom\" }")?
+        assert material_shown("{}")? == "examples/loom/package.blood depends on itself"
+        path_put(file, "Package { deps: [Dep { name: \"rend\" }], caps: [.Fs], name: \"loom\" }")?
+        assert material_shown("{}")? == "examples/loom/package.blood must set caps: []. Games get no capabilities"
+        // A manifest that a link brings in from elsewhere is none of the game's.
+        path_put("/elsewhere/package.blood", "Package { name: \"loom\", caps: [] }")?
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.symlink("/elsewhere/package.blood", file)?
+        assert material_shown("{}")? == "examples/loom/package.blood must be in this repository or the game's folder, without links"
+    }
+}
+
 test "materials: a wrong setting of a game is refused" {
     provide { std.sys.MemFs } {
         material_fixture()?

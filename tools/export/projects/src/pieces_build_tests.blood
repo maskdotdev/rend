@@ -91,6 +91,15 @@ priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stag
     out
 }
 
+test "pieces: a painter's name can stand behind its packages and a comment with another" {
+    provide { std.sys.MemFs } {
+        path_put("/repo/game/painter/package.blood", "// name: \"old\"\nPackage { caps: [], deps: [Dep { name: \"rend\" }], name: \"brushes\" }")?
+        let project = std.json.Value.parse(r#"{"pieces":{"painter":"game/painter"}}"#)?
+        let painter = pieces_painter("/repo", project)?
+        assert painter.name == "brushes" && painter.home == "game/painter"
+    }
+}
+
 test "pieces: a compiled painter gives the same pixels in any bands and on any instance" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

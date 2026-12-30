@@ -123,6 +123,20 @@ test "path: a member is found by the first name in its manifest" {
     assert path_first_name("Package { caps: [] }") is .None
 }
 
+test "path: a member's name is never that of a comment or a dependency" {
+    assert path_first_name("// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }], name: \"kit\" }") == .Some("kit")
+    assert path_first_name("Package { about: \"name: }\", ffi: Ffi { name: \"c\" }, name: // name: \"old\"\n \"kit\" }") == .Some("kit")
+    assert path_first_name("// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }] }") is .None
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/repo/examples/kit/package.blood", "// name: \"old\"\nPackage { deps: [Dep { name: \"rend\" }], caps: [], name: \"kit\" }")?
+        assert path_discover_message() == "ant moth"
+        // The first member here has the engine's name only in its dependencies.
+        path_put("/repo/workspace.blood", "Workspace { members: [\"examples/kit\", \"engine\"] }")?
+        assert path_discover_message() == "ant moth"
+    }
+}
+
 test "path: discovery lists games and accepts their libraries" {
     provide { std.sys.MemFs } {
         path_fixture()?

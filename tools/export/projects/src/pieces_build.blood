@@ -222,8 +222,7 @@ pub fn rend_desk_used(d: [pieces.Desk]) -> u32 { d[0].state.used() }
 /// The painter is a program of its own, which can use packages that the game does not.
 priv fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.sys.Fs } fails { Invalid } {
     let home = explain_text(field(project, "pieces"), "painter")
-    let parts = path_read(path_resolve(root, "$home/package.blood"))?.split("name: \"")
-    Found { name: if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }, home: home.clone() }
+    Found { name: path_first_name(path_read(path_resolve(root, "$home/package.blood"))?) ?? "", home: home.clone() }
 }
 
 /// The module that a player's workers paint with.
