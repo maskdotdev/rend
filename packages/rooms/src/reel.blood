@@ -3,6 +3,7 @@ namespace rooms
 // Reads recordings and plays them again.
 
 /// A recording that cannot be read, or that these rules do not play as it was.
+@derive(Eq)
 pub struct Parted { pub tick: u32, pub why: str }
 
 pub struct Piece {
@@ -61,8 +62,9 @@ fn read_piece(body: [u8], size: u64) -> Option<Piece> {
 fn count_of(mut r: std.bytes.Reader) -> Option<u64> {
     let n = 0u64
     let shift = 0u64
-    while shift < 63 {
+    while shift < 64 {
         let b = r.u8() ?? return .None
+        if shift == 63 && b > 1 { return .None } // more than 64 bits
         n |= (b & 127).to_u64() << shift
         if b < 128 { return .Some(n) }
         shift += 7

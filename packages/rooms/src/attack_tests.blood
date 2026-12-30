@@ -1,0 +1,229 @@
+namespace rooms
+
+// Everything here tries to change a room that it has no right to change. The measure is always the same: the recording of
+// what `step` was given has to be the one of a room that nobody attacked, byte for byte.
+
+priv const ENEMY: u64 = 5000 // the numbers of the lines that attack
+
+/// Plays a while and returns the recording. Whoever attacks opens lines, says greetings with everything they could know,
+/// and sends random bytes, also on lines that are over.
+priv fn siege(seed: u64, attacks: bool) -> (std.bytes.Bytes, Count, str) {
+    let said = ""
+    let m = pond_match(seed, 3, Road { delay_ms: 30, sway_ms: 10, loss: 200 })
+    let used = m.guests[0].secret
+    let rng = std.rand.seeded(seed + 1)
+    let line = ENEMY
+    for round in 0..600u64 {
+        m.run(10, pond_words)
+        // A ticket belongs to whoever brings it first, so it has to be a used one.
+        if !attacks || round < 50 { continue }
+        if round % 7 == 0 { line += 1; let _ = m.host.opened(line, 99 + rng.below(3), rng.below(2) == 0, m.now) }
+        let to = if rng.below(4) == 0 { ENEMY + rng.below(line - ENEMY + 1) } else { line }
+        let bytes = std.bytes.Bytes.new()
+        let hello = Hello { kind: 1 + rng.below(2).to_u8(), stamp: m.host.stamp, secret: Secret { a: rng.next(), b: rng.next() }, epoch: 1 + rng.below(5).to_u32(), facts: 0, talk: 0 }
+        let kind = rng.below(6)
+        if kind == 0 { hello.secret = used; bytes = hello.write() } // a ticket that was used
+        else if kind == 1 { bytes = hello.write() } // a guess
+        else if kind == 2 { hello.stamp += 1; bytes = hello.write() }
+        else if kind == 3 { let half = hello.write(); bytes.push_bytes(half.view_of()[..rng.below(33)]) }
+        else { for _ in 0..rng.below(300) { bytes.push_byte((rng.next() & 255).to_u8()) } }
+        m.host.heard(to, if kind < 4 { net.CONTROL } else { rng.below(256).to_u8() }, bytes.view_of(), m.now)
+        if rng.below(9) == 0 { m.host.closed(line) }
+    }
+    for i in 0..3u64 { let g = m.guests[i]; if g.dials != 1 || !g.playing() || g.wrong > 0 { said = "${said} attacks ${attacks} guest ${i} dials ${g.dials} playing ${g.playing()} refused ${(g.refused ?? .Full).said()} wrong ${g.wrong} count cut ${m.host.count.cut} ignored ${m.host.count.ignored} back ${m.host.count.back}" } }
+    (m.tape(pond_words), m.host.count, said)
+}
+
+test "whoever has no seat changes nothing, whatever they send" (seed: u64) {
+    let (calm, _, a) = siege(seed % 100_000, false)
+    let (loud, count, b) = siege(seed % 100_000, true)
+    assert a == "" && b == ""
+    assert calm.view_of().to_vec() == loud.view_of().to_vec()
+    assert count.refused > 20 && count.joined == 3 && count.back == 0 && count.cut == 0
+}
+
+/// A player with a seat of their own, who writes their bytes themselves.
+priv fn cheat(say: (Match<Pond, Diver, Baker>, u64) -> (u8, std.bytes.Bytes)) -> (Match<Pond, Diver, Baker>, Pond, u64) {
+    let m = pond_match(4, 2, Road { delay_ms: 20 })
+    m.run(5000, pond_words)
+    let line = m.line(1)
+    let before = m.host.room
+    let (channel, bytes) = say(m, line)
+    m.host.heard(line, channel, bytes.view_of(), m.now)
+    (m, before, line)
+}
+
+priv fn after_ask(m: Match<Pond, Diver, Baker>, line: u64, tick: u32, kind: u8, slices: u32) -> (u8, std.bytes.Bytes) {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(m.host.places[m.host.seat(line) ?? 0].session.lanes[0].heard() + 1)
+    out.push_u32_le(tick)
+    out.push_u32_le(tick)
+    out.push_byte(kind)
+    let b = Bits {}
+    b.put(slices, 7)
+    b.end()
+    out.push_bytes(b.out.view_of())
+    (ASKS, out)
+}
+
+/// Whether the line was cut for it, and nothing reached the room.
+priv fn cut_for(m: Match<Pond, Diver, Baker>, before: Pond, line: u64) -> bool {
+    let waits = 0u64
+    for p in m.host.places { waits += p.asked.len() }
+    m.host.seat(line) is .None && waits == 0 && pond_words(m.host.room) == pond_words(before)
+}
+
+test "a player cannot send what only the store may say, nor what is outside its limits" {
+    // Baked is an answer of the store, Bake an order of the room, 9 has no name. All of them would be free bread.
+    for kind in [6u8, 7, 1, 9, 0, 255] {
+        let (m, before, line) = cheat { m, line => after_ask(m, line, 300, kind, 5) }
+        assert cut_for(m, before, line)
+    }
+    // More slices than anybody may ask for.
+    let (m, before, line) = cheat { m, line => after_ask(m, line, 300, 5, 101) }
+    assert cut_for(m, before, line)
+}
+
+test "a wish counts once, and one from the past or the far future is not trusted with its time" {
+    for tick in [0u32, 1, 4_000_000_000] {
+        let (m, before, line) = cheat { m, line => after_ask(m, line, tick, 5, 2) }
+        let _ = before
+        let seat = m.host.seat(line) ?? 9
+        assert m.host.places[seat].asked.len() == 1
+        let due = (m.host.places[seat].asked.pop_front() ?? { assert false; return }).due
+        assert due > m.host.tick && due <= m.host.tick + 1 + 30
+        // The same message again, and one that leaves out a number.
+        let (channel, bytes) = after_ask(m, line, tick, 5, 2)
+        let old = std.bytes.Bytes.new()
+        old.push_u32_le(1)
+        old.push_bytes(bytes.view_of()[4..])
+        m.host.heard(line, channel, old.view_of(), m.now)
+        assert m.host.places[seat].asked.is_empty()
+        let later = std.bytes.Bytes.new()
+        later.push_u32_le(std.bytes.load_u32_le(bytes.view_of(), 0) + 1)
+        later.push_bytes(bytes.view_of()[4..])
+        m.host.heard(line, channel, later.view_of(), m.now)
+        assert m.host.places[seat].asked.is_empty()
+        m.host.heard(line, channel, bytes.view_of(), m.now)
+        assert m.host.places[seat].asked.len() == 1
+    }
+}
+
+test "more wishes than anybody can press end the line" {
+    let m = pond_match(4, 2, Road { delay_ms: 20 })
+    m.run(5000, pond_words)
+    let line = m.line(1)
+    let seat = m.host.seat(line) ?? 9
+    let sent = 0u64
+    while m.host.seat(line) is .Some(_) && sent < 1000 {
+        let (channel, bytes) = after_ask(m, line, m.host.tick, 5, 1)
+        m.host.heard(line, channel, bytes.view_of(), m.now)
+        sent += 1
+    }
+    assert sent > 60 && sent < 100
+    // What waits is what they could have asked for anyway, and the room lets each duck have one order at a time.
+    let _ = seat
+    let orders = m.served.len()
+    m.run(1000, pond_words)
+    assert m.served.len() <= orders + 2
+}
+
+test "what is held cannot go beyond the stick, press unknown keys or change what is settled" {
+    let s = Steers {}
+    let h = Holds {}
+    for tick in 1..6u32 { h.say(tick, Hold { keys: 0xffff, x: 100 }) }
+    let out = std.bytes.Bytes.new()
+    h.write(mut out)
+    assert s.hear(out.view_of(), 1) is .Some(_)
+    for tick in 1..4u32 { assert s.settle(tick, 12) == Hold { keys: 1, x: 100 } }
+    // The same ticks once more, with something else in them.
+    let g = Holds {}
+    for tick in 1..6u32 { g.say(tick, Hold { x: -100 }) }
+    let again = std.bytes.Bytes.new()
+    g.write(mut again)
+    let settled = s.held
+    assert s.hear(again.view_of(), 1) is .Some(_) && s.held == settled
+    assert s.settle(4, 12) == Hold { x: -100 }
+    // -128 is one more than the stick goes.
+    let b = Bits {}
+    b.put(9, 32)
+    b.put(1, 4)
+    b.put(1, 1)
+    b.put(0, 1)
+    b.put(2, 2)
+    b.put(0, 8)
+    b.put(0, 2)
+    b.end()
+    assert s.hear(b.out.view_of(), 1) is .None
+    // Ticks that are too far ahead to be kept.
+    let far = Holds {}
+    far.say(4_000_000_000, Hold { x: 5 })
+    let away = std.bytes.Bytes.new()
+    far.write(mut away)
+    let before = s.ticks
+    assert s.hear(away.view_of(), 1) is .Some(_) && s.ticks == before
+}
+
+test "a key does not stay down when its player falls silent" {
+    let s = Steers {}
+    let h = Holds {}
+    h.say(1, Hold { keys: 1, x: 100 })
+    let out = std.bytes.Bytes.new()
+    h.write(mut out)
+    let _ = s.hear(out.view_of(), 1)
+    for tick in 1..14u32 { assert s.settle(tick, 12).x == 100 }
+    assert s.settle(14, 12) == Hold {} && s.late == 13
+}
+
+test "random bytes never break the reader of what is held" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let bytes: Vec<u8> = []
+    for _ in 0..rng.below(40) { bytes.push((rng.next() & 255).to_u8()) }
+    let s = Steers {}
+    let before = s.ticks
+    let used = s.hear(bytes, 7)
+    if used is .Some(n) { assert n <= bytes.len() } else { assert s.ticks == before }
+}
+
+test "one address cannot take every line, and a crowd of addresses gives nobody a fresh start" {
+    let d = Door {}
+    for _ in 0..LINES { assert d.knock(7, 1) }
+    assert !d.knock(7, 1) && d.knock(8, 1)
+    for _ in 0..LINES { d.leave(7) }
+    for _ in LINES..KNOCKS { assert d.knock(7, 1); d.leave(7) }
+    assert !d.knock(7, 1)
+    // Many others come. This one is not forgotten by it.
+    for n in 0..VISITORS * 2 { if d.knock(1000 + n, 2) { d.leave(1000 + n) } }
+    assert !d.knock(7, 3) && d.visitors.len() <= VISITORS
+    assert d.knock(7, KNOCK_NS + 4)
+}
+
+test "a ticket opens one seat, for half a minute" {
+    let m = pond_match(4, 1, Road {})
+    m.run(1000, pond_words)
+    let ticket = m.host.ticket(77, m.now) ?? Secret {}
+    let greet = Hello { kind: TICKET, stamp: m.host.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }
+    assert m.host.opened(701, 1, false, m.now) && m.host.opened(702, 1, false, m.now)
+    m.host.heard(701, net.CONTROL, greet.write().view_of(), m.now)
+    m.host.heard(702, net.CONTROL, greet.write().view_of(), m.now)
+    assert m.host.seat(701) is .Some(_) && m.host.seat(702) is .None && m.host.count.joined == 2
+    let late = m.host.ticket(78, m.now) ?? Secret {}
+    let after = m.now + TICKET_NS + 1
+    assert m.host.opened(703, 1, false, after)
+    m.host.heard(703, net.CONTROL, Hello { secret: late, ..greet }.write().view_of(), after)
+    assert m.host.seat(703) is .None && m.host.count.joined == 2
+}
+
+test "an answer that nobody waits for is not taken, and none twice" {
+    let m = pond_match(4, 1, Road {})
+    m.shop_ms = 100_000 // the shop itself never answers here
+    m.run(4000, pond_words)
+    assert m.host.open.len() == 1
+    let number = m.host.open[0]
+    assert !m.host.answered(number + 1, 7, [3])
+    assert !m.host.answered(number, 6, [3, 3]) && !m.host.answered(number, 7, [101]) && !m.host.answered(number, 7, [])
+    assert m.host.answered(number, 7, [3])
+    assert !m.host.answered(number, 7, [3])
+    m.run(100, pond_words)
+    assert m.host.room.ducks[0].bread == 3
+}

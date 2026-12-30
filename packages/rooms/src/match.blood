@@ -13,6 +13,7 @@ pub struct Road { pub delay_ms: u64 = 0, pub sway_ms: u64 = 0, pub loss: u64 = 0
 
 struct Reply { at: u64, order: Order }
 
+/// Beside the channels of a session there are 254, a line that opens, and 253, one that ends.
 struct Flight { line: u64, up: bool, channel: u8, bytes: std.bytes.Bytes }
 
 /// One connection, of which a player may have had several.
@@ -31,6 +32,8 @@ pub struct Match<R: Room, B: Bot, S: Shop> {
     pub shop_ms: u64 = 40,
     pub listens: bool = false,
     pub taps: Vec<Tap> = [], // everything that left the server, if somebody listens
+    pub lag: u64 = 0, // ms that the server begins every tick too late
+    pub muted: u64 = 0, // so many of the first players have a network that lets no UDP through
     priv offsets: Vec<u64> = [],
     priv lines: Vec<Option<u64>> = [], // the newest path of each guest
     priv deaf: Vec<u64> = [], // until when nothing gets through to or from them
@@ -105,7 +108,7 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
     if m.due == 0 { m.due = m.now }
     if m.now >= m.due && !m.host.over {
         m.fill()
-        m.host.turn(m.now, m.due, words)
+        m.host.turn(m.now, m.due - std.num.min(m.lag * MS, m.due), words)
         m.ticks.push(m.now)
         m.due += m.host.plan.tick_ns()
         for o in move std.mem.replace(mut m.host.asked, []) {
@@ -133,7 +136,8 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
     if m.guests[i].anew {
-        if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.ends(old) } }
+        // The old line says goodbye, if that gets through.
+        if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.post(old, true, 253, std.bytes.Bytes.new(), 1) } }
         let whole = m.guests[i].plain
         m.paths.push(Path { guest: i, whole, said: m.now })
         let id = m.paths.len()
@@ -152,6 +156,8 @@ fn Match.drains<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
 }
 
 fn Match.ends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64) {
+    // A test may have a line of its own, without a way to anybody.
+    if id > m.paths.len() { m.host.closed(id); return }
     if !m.paths[id - 1].open { return }
     m.paths[id - 1].open = false
     m.host.closed(id)
@@ -170,8 +176,8 @@ fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool
     let path = m.paths[id - 1]
     let at = m.now
     for _ in 0..ways {
-        while true {
-            let deaf = at < m.deaf[path.guest]
+        while at < m.now + SLOTS * MS {
+            let deaf = at < m.deaf[path.guest] || (!path.whole && path.guest < m.muted)
             if !deaf && m.rng.below(10_000) >= m.road.loss { break }
             if channel == net.LOOSE && !path.whole { return }
             // The sender notices after a way there and back, and a little more.
@@ -194,6 +200,7 @@ fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) 
     if f.up {
         if !path.open { return }
         m.paths[f.line - 1].said = m.now
+        if f.channel == 253 { m.paths[f.line - 1].open = false; m.host.closed(f.line); return }
         if f.channel == 254 {
             if m.host.opened(f.line, 7 + i, path.whole, m.now) { m.post(f.line, false, 254, std.bytes.Bytes.new(), 1) } else { m.ends(f.line) }
         } else { m.host.heard(f.line, f.channel, f.bytes.view_of(), m.now) }

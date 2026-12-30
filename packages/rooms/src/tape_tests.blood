@@ -1,0 +1,146 @@
+namespace rooms
+
+// Recordings: from every piece, over the joints, damaged, cut short and played by other rules.
+
+priv fn recorded(seed: u64, ms: u64) -> std.bytes.Bytes {
+    let m = pond_match(seed, 3, Road { delay_ms: 30, sway_ms: 10, loss: 200 })
+    m.run(ms, pond_words)
+    m.tape(pond_words)
+}
+
+priv fn played(tape: [u8], from: u32) -> Result<u32, Parted> { try { play_all(tape, from)? } }
+
+priv fn play_all(tape: [u8], from: u32) -> u32 fails { Parted } {
+    let (all, _) = pieces(tape)
+    let r = Replay.new(pond_plan(4), all, from, pond_from)?
+    while r.next(pond_words)? { r.play(pond_words)? }
+    r.tick
+}
+
+test "a recording plays from every piece to the end, and is the same state at every joint" {
+    let tape = recorded(3, 23_000)
+    let (all, broken) = pieces(tape.view_of())
+    assert broken is .None && all.len() == 5
+    let end = all[4].first + all[4].ticks - 1
+    for p in all { assert played(tape.view_of(), p.first) == .Ok(end) && played(tape.view_of(), p.first + p.ticks / 2) == .Ok(end) }
+}
+
+test "holds of any kind come back from a recording" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let plan = pond_plan(3)
+    let t = Tape.new(plan, 1, 2, 5)
+    let seats: Vec<Seat> = [Seat {}, Seat {}, Seat {}]
+    let all: Vec<Vec<Seat>> = []
+    t.begin(1, [1, 2, 3], 9)
+    let angle = 0.0f64
+    for tick in 0..299u32 {
+        for i in 0..3u64 {
+            let h = seats[i].hold
+            let kind = rng.below(6)
+            if kind == 0 { h.keys = (rng.next() & 0xffff).to_u16() }
+            if kind == 1 { h.x = (rng.below(255).to_i32() - 127).to_i8() }
+            if kind == 2 { h.y = (rng.below(255).to_i32() - 127).to_i8() }
+            if kind == 3 { angle += 0.05f64; h.x = (angle.cos() * 127.0f64).round().to_i32().to_i8(); h.y = (angle.sin() * 127.0f64).round().to_i32().to_i8() }
+            seats[i] = Seat { hold: h, ..seats[i] }
+        }
+        if rng.below(20) == 0 { let i = rng.below(3); seats[i] = Seat { taken: true, here: rng.below(2) == 0, life: seats[i].life + 1, who: rng.next(), hold: seats[i].hold } }
+        all.push(seats.clone())
+        t.turn(seats, [], [])
+        if t.checks() { t.check([tick]) }
+    }
+    t.end([4])
+    while t.work() {}
+    let bytes = std.bytes.Bytes.new()
+    for p in t.done { bytes.push_bytes(p.view_of()) }
+    let (found, broken) = pieces(bytes.view_of())
+    assert broken is .None && found.len() == 1
+    let reel = found[0].open() ?? { assert false; return }
+    let now = reel.seats
+    let event = 0u64
+    for tick in 0..299u64 {
+        while event < reel.events.len() && reel.events[event].0.to_u64() == tick {
+            if reel.events[event].1 is .Seat { index, seat } { now[index] = seat }
+            event += 1
+        }
+        for i in 0..3u64 { assert Seat { hold: reel.holds[tick * 3 + i], ..now[i] } == all[tick][i] }
+    }
+    assert reel.words == [1, 2, 3] && reel.next == 9
+}
+
+test "a damaged recording is never played as if it were whole" (seed: u64) {
+    let tape = recorded(5, 11_000).view_of().to_vec()
+    let (whole, _) = pieces(tape)
+    let rng = std.rand.seeded(seed)
+    for _ in 0..20 {
+        // One bit in the wrong place, anywhere.
+        let at = rng.below(tape.len())
+        let bit = 1u8 << rng.below(8).to_u8()
+        tape[at] ^= bit
+        let (all, broken) = pieces(tape)
+        assert broken is .Some(_) && all.len() < whole.len()
+        tape[at] ^= bit
+        // Cut short, as when the computer went off while it was written.
+        let (some, short) = pieces(tape[..at])
+        let complete = 0u64
+        let end = 0u64
+        for p in whole { end += p.size; if end <= at { complete += 1 } }
+        assert some.len() == complete
+        if short is .None { let sum = 0u64; for p in some { sum += p.size }; assert sum == at }
+    }
+}
+
+test "a piece that is missing in the middle is noticed" {
+    let tape = recorded(5, 17_000)
+    let (all, _) = pieces(tape.view_of())
+    let from = all[0].size
+    let without = std.bytes.Bytes.new()
+    without.push_bytes(tape.view_of()[..from])
+    without.push_bytes(tape.view_of()[from + all[1].size..])
+    let (some, broken) = pieces(without.view_of())
+    assert some.len() == 1 && broken is .Some(_)
+}
+
+/// The same pond, but bread goes to whoever swims next to the one who asked. The number of orders stays the same.
+@derive(Copy)
+priv struct Crooked { pond: Pond }
+
+impl Room for Crooked {
+    fn open(seed: u64) -> Self { Crooked { pond: Pond.open(seed) } }
+    fn step(mut z: Self, seats: [Seat], mail: [Letter], mut store: Store) {
+        Pond.step(mut z.pond, seats, mail, mut store)
+        for i in 0..store.orders.len() { store.orders[i].words[0] += 1 }
+    }
+    fn view(z: Self, seat: u64, mut out: View) { Pond.view(z.pond, seat, mut out) }
+}
+
+priv fn crooked(tape: [u8]) -> Result<u32, Parted> {
+    try {
+        let (all, _) = pieces(tape)
+        let r = Replay.new(pond_plan(4), all, 1, { (w: [u32]) -> Crooked => Crooked { pond: pond_from(w) } })?
+        while r.next({ (z: Crooked) -> Vec<u32> => pond_words(z.pond) })? { r.play({ (z: Crooked) -> Vec<u32> => pond_words(z.pond) })? }
+        r.tick
+    }
+}
+
+test "a purchase for somebody else is found before its recorded answer is used, although there are as many as before" {
+    let tape = recorded(3, 9000)
+    assert played(tape.view_of(), 1) is .Ok(_)
+    let .Err(e) = crooked(tape.view_of()) else { assert false; return }
+    // In that very tick, and the state is still the same.
+    let (all, _) = pieces(tape.view_of())
+    let reel = all[0].open() ?? { assert false; return }
+    let first = 0u32
+    for (tick, event) in reel.events { if event is .Order { order } { if first == 0 { first = tick + 1; assert e.why.contains("Bake { who: ${order.words[0] + 1}, slices: ${order.words[1]} }") } } }
+    assert e.tick == first && e.why.contains("asks the store for")
+}
+
+test "a full piece waits for nobody: no tick packs more than one part of it" {
+    let m = pond_match(3, 3, Road {})
+    let most = 0u64
+    for _ in 0..12_000 {
+        let before = if m.host.tape.jobs.is_empty() { 0u64 } else { m.host.tape.jobs[0].next }
+        m.run(1, pond_words)
+        if !m.host.tape.jobs.is_empty() { most = std.num.max(most, m.host.tape.jobs[0].next.saturating_sub(before)) }
+    }
+    assert most == 1 && m.host.tape.done.len() == 2
+}

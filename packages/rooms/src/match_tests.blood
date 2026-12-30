@@ -88,3 +88,180 @@ test "four players over 150 ms and five percent loss hold exactly what view show
     assert share_of(j.ages, 990) < 130_000
     for w in j.walked { assert w > 500 }
 }
+
+priv fn pond_match(seed: u64, players: u64, road: Road) -> Match<Pond, Diver, Baker> {
+    let plan = pond_plan(4)
+    let m: Match<Pond, Diver, Baker> = Match.new(plan, seed, players, road)
+    m.host.tape = Tape.new(plan, 77, 5, 5)
+    m.listens = true
+    for i in 0..players { m.guests[i].logs = true }
+    m
+}
+
+/// Ends the match, plays its recording again and holds every player against it.
+priv fn pond_after(mut m: Match<Pond, Diver, Baker>, from: u64) -> Judge {
+    let tape = m.tape(pond_words)
+    let (all, broken) = pieces(tape.view_of())
+    assert broken is .None
+    let j = pond_judge(m.host.plan, move all, 1, m.taps)
+    for i in 0..m.guests.len() { let n = m.notes(i); assert m.guests[i].wrong == 0; j.compare(n, m.ticks, from) }
+    assert j.leaked == [] && j.different == []
+    j
+}
+
+/// How many slices the store baked for everybody together, and how many the ducks have eaten or are still waiting for.
+priv fn slices(m: Match<Pond, Diver, Baker>) -> (u32, u32) {
+    let eaten = 0u32
+    for d in m.host.room.ducks { eaten += d.bread }
+    (m.shop.slices, eaten)
+}
+
+test "whoever is cut off comes back to the same duck, and nothing they asked for is lost or done twice" (seed: u64) {
+    let m = pond_match(seed % 1_000_000, 3, Road { delay_ms: 40, sway_ms: 30, loss: 300 })
+    m.run(4000, pond_words)
+    for _ in 0..3 {
+        let who = m.rng.below(3)
+        m.cut(who, 1000 + m.rng.below(7000))
+        m.run(m.rng.below(9000), pond_words)
+    }
+    m.run(8000, pond_words)
+    for i in 0..3u64 {
+        assert m.guests[i].playing() && m.guests[i].lost == 0
+        let seat = m.host.seat(m.line(i)) ?? 9
+        assert m.host.places[seat].life == 1
+        // Everything that a player asked for came in, once and in its order.
+        let said = m.guests[i].session.lanes[0].said()
+        let there = m.host.places[seat].session.lanes[0].heard()
+        assert there <= said && said - there <= 2
+    }
+    let _ = pond_after(mut m, 3_000_000_000)
+}
+
+test "a seat waits for twenty seconds and then belongs to nobody" {
+    let m = pond_match(9, 2, Road { delay_ms: 20 })
+    m.run(3000, pond_words)
+    let seat = m.host.seat(m.line(1)) ?? 9
+    m.cut(1, 40_000)
+    // It takes ten seconds without a word until the server counts a line as gone.
+    m.run(29_000, pond_words)
+    assert m.host.places[seat].taken
+    m.run(2000, pond_words)
+    assert !m.host.places[seat].taken && m.host.count.left == 1
+    m.run(16_000, pond_words)
+    // Their token opens nothing any more, and they know why. With a new ticket they start as a new duck.
+    assert m.guests[1].refused == .Some(.Unknown)
+    m.admit(1)
+    m.run(5000, pond_words)
+    assert m.guests[1].playing() && m.host.places[seat].life == 2
+    let _ = pond_after(mut m, 3_000_000_000)
+}
+
+test "the newest line has the seat, and the older one has no say left" {
+    let m = pond_match(5, 2, Road { delay_ms: 20 })
+    m.run(5000, pond_words)
+    let old = m.line(1)
+    let seat = m.host.seat(old) ?? 9
+    let asks = m.host.places[seat].session.lanes[0].heard()
+    // The same player comes in once more, from another device.
+    let ticket = m.host.ticket(1001, m.now) ?? Secret {}
+    assert m.host.opened(900, 55, false, m.now)
+    let hello = Hello { kind: TICKET, stamp: m.host.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }
+    m.host.heard(900, net.CONTROL, hello.write().view_of(), m.now)
+    assert m.host.peers.len() == 3
+    assert m.host.seat(900) == .Some(seat)
+    assert m.host.seat(old) is .None
+    assert m.host.count.joined == 2
+    let ignored = m.host.count.ignored
+    m.run(1000, pond_words)
+    // What the old one said since then counted for nothing, and it was told why and did not fight for the seat.
+    assert m.host.count.ignored > ignored && m.host.places[seat].session.lanes[0].heard() == 0 && asks > 0
+    assert m.guests[1].refused == .Some(.Taken) && !m.paths[old - 1].open
+    assert m.host.places[seat].steers.held == Hold {}
+}
+
+test "chat reaches whoever is close, and no recording" {
+    let m = pond_match(5, 4, Road { delay_ms: 20 })
+    m.run(2000, pond_words)
+    m.host.room.ducks[2].x = 1000
+    m.host.room.ducks[0].x = -1000
+    m.host.room.ducks[1].x = -900
+    m.host.talks(0, std.bytes.of_str("Beware of the heron"), m.now)
+    let heard = 0u64
+    for p in m.host.places { heard += p.session.lanes[1].waiting() }
+    assert heard == 2
+    m.host.tape.end(pond_words(m.host.room))
+    while m.host.tape.work() {}
+    for piece in m.host.tape.done {
+        let (all, _) = pieces(piece.view_of())
+        for part in all[0].parts { assert !std.text.from_utf8_lossy(part.view_of()).contains("heron") }
+    }
+}
+
+test "a room that began anew is another room, and what the shop did stays done" {
+    let m = pond_match(6, 2, Road { delay_ms: 30, loss: 200 })
+    m.run(9000, pond_words)
+    let (baked, _) = slices(m)
+    assert baked > 0
+    m.restart(7)
+    m.run(3000, pond_words)
+    for g in m.guests { assert g.refused == .Some(.Unknown) }
+    m.admit(0)
+    m.admit(1)
+    m.run(6000, pond_words)
+    for g in m.guests { assert g.playing() && g.wrong == 0 }
+    assert m.shop.slices > baked && m.host.count.joined == 2
+}
+
+test "UDP that does not get through ends in a WebSocket, and the same session goes on" {
+    let m = pond_match(6, 2, Road { delay_ms: 30 })
+    m.run(3000, pond_words)
+    let seat = m.host.seat(m.line(0)) ?? 9
+    m.muted = 1
+    m.run(12_000, pond_words)
+    assert m.guests[0].plain
+    assert m.guests[0].playing()
+    assert m.host.places[seat].whole
+    assert m.host.places[seat].life == 1 && m.guests[0].lost == 0
+    let _ = pond_after(mut m, 3_000_000_000)
+}
+
+test "a room that is late leaves out the decoration first, then turns away who is new, and still answers everybody" {
+    let m = pond_match(8, 3, Road { delay_ms: 20 })
+    m.run(3000, pond_words)
+    m.lag = 40
+    let served = m.served.len()
+    let seen: Vec<u32> = []
+    for _ in 0..40 { m.run(50, pond_words); if !seen.contains(m.host.level) { seen.push(m.host.level) } }
+    assert seen == [0, 1, 2, 3]
+    let ticket = m.host.ticket(5000, m.now) ?? Secret {}
+    assert m.host.opened(901, 56, false, m.now)
+    m.host.heard(901, net.CONTROL, Hello { kind: TICKET, stamp: m.host.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }.write().view_of(), m.now)
+    assert m.host.count.refused == 1 && m.host.count.joined == 3
+    m.run(5000, pond_words)
+    // Whoever plays already got every slice.
+    assert m.served.len() > served
+    for i in 0..3u64 {
+        assert m.guests[i].playing()
+        for d in m.guests[i].seen.all<Owns>() { assert d.bread + 9 >= m.host.room.ducks[m.guests[i].seen.seat].bread }
+        assert m.guests[i].seen.all<Ripple>().is_empty()
+    }
+    m.lag = 0
+    m.run(12_000, pond_words)
+    assert m.host.level == 0 && m.guests[0].seen.all<Ripple>().len() == 1
+    let _ = pond_after(mut m, 3_000_000_000)
+}
+
+test "a player gets a new token while they play, and the old one opens nothing any more" {
+    let m = pond_match(8, 1, Road { delay_ms: 20 })
+    m.run(3000, pond_words)
+    let before = m.guests[0].token()
+    // Half of ten minutes goes by.
+    m.host.places[0].until = m.now + 1_000_000_000
+    m.run(1000, pond_words)
+    let after = m.guests[0].token()
+    assert !before.is(after) && m.host.places[0].token.is(after) && m.host.places[0].next is .None
+    assert m.host.opened(902, 57, false, m.now)
+    let hello = Hello { kind: TOKEN, stamp: m.host.stamp, secret: before, epoch: 9, facts: 0, talk: 0 }
+    m.host.heard(902, net.CONTROL, hello.write().view_of(), m.now)
+    assert m.host.seat(902) is .None && m.host.seat(m.line(0)) == .Some(0)
+}
