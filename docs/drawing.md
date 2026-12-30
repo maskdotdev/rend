@@ -86,7 +86,8 @@ existing formats.
 
 ## Paint parts of the picture
 
-*Under construction. The game's side and the list below are there. No player shows a piece yet, so a build refuses `pieces`.*
+*Under construction. The game's side, the painter's module and the list below are there. No player shows a piece yet, so a
+build refuses `pieces`.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
@@ -112,13 +113,15 @@ fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
 fn soon(w: World, mut ahead: rend.Ahead) { ahead.add(next_page(w), 400) } // likely to show in 400 ms
 ```
 
-The painter is a package of its own in the game's folder, and its struct is a `rend.Painter`.
+The painter is a package of its own in the game's folder. Its struct is always called `Painter` and needs `@repr(C)`, like a
+`World`.
 
 ```blood
-pub struct Ground { decoded: u32, wood: [u32; 65_536] }
+@repr(C)
+pub struct Painter { decoded: u32, wood: [u32; 65_536] }
 
-impl rend.Painter for Ground {
-    fn paint(mut p: Ground, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+impl rend.Painter for Painter {
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
         // Rows job.from up to job.to, premultiplied RGBA with red in the lowest byte.
         .Color
     }
@@ -129,6 +132,15 @@ The struct stays between jobs and begins as zeros, so decoded files and working 
 by side, each with its own struct, and any of them can begin anew at any time. What it keeps may save time but never change a
 pixel. The same goes for how many rows a job has. A painter returns `Both` when it also filled `beside`, a second value for
 each pixel that only a material sees.
+
+```json
+"pieces": { "painter": "painter", "side": 512, "painters": 2, "memoryMiB": 64, "files": ["art/wood.bin"], "beside": true }
+```
+
+`painter` is the folder of that package. No piece may be wider or higher than `side`, a multiple of 8 from 64 to 2048 and 512 by
+itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
+how many work at once, 1 to 4 and usually 2. `stateMiB` limits the struct of each, usually to 4, and `filesMiB` the files that
+each keeps, usually to 16. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
 ## Draw from the world
 

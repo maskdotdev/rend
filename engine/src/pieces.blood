@@ -95,6 +95,8 @@ pub fn Order.whole(o: Order) -> bool { o.refused == 0 && o.of.sound() }
 pub fn Order.asked(o: Order) -> Piece { o.of }
 /// How often the sides of a draft are halved, 0 for the finished piece.
 pub fn Order.shrink(o: Order, stage: u32) -> u32 { if stage < o.drafts { o.shrinks[stage.to_u64()] } else { 0 } }
+/// The numbers of the files it asked for.
+pub fn Order.filed(o: Order) -> [u32] { o.files[..o.filed.to_u64()] }
 pub fn Order.given(o: Order) -> [u32] { o.words[..o.count.to_u64()] }
 /// How many 32-bit words of it a painter needs. The rest is left over from others.
 pub fn Order.length(o: Order) -> u32 { ORDER_HEAD + o.count }
