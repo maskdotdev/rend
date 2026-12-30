@@ -41,6 +41,24 @@ float coastValue(vec2 place) {
 #endif
 }
 
+// The value at a place, the same with every driver. Some filter a picture to 8 bits, which moves a line of foam, so here
+// the four texels around are mixed. Open water and land are the same all around, and one read shows that.
+float coastSmooth(vec2 place, float slope) {
+    float value = coastValue(place);
+    if (value <= 0.0 || value >= 1.0) return value;
+    vec2 first = floor(place - 0.5) + 0.5, part = place - first;
+    vec4 four = vec4(coastValue(first), coastValue(first + vec2(1.0, 0.0)), coastValue(first + vec2(0.0, 1.0)), coastValue(first + 1.0));
+    vec2 rows = mix(four.xz, four.yw, part.x);
+    value = mix(rows.x, rows.y, part.y);
+    // Beside a bridge the distance jumps, and what lies between two such values means nothing. No shore is as steep as that
+    // over a texel. The steeper it is, the more the nearest value counts.
+    vec2 most = max(four.xy, four.zw), least = min(four.xy, four.zw);
+    float jump = (max(most.x, most.y) - min(least.x, least.y)) / slope;
+    if (jump <= 1.5) return value;
+    rows = part.x < 0.5 ? four.xz : four.yw;
+    return mix(value, part.y < 0.5 ? rows.x : rows.y, min(2.0 * jump - 3.0, 1.0));
+}
+
 float coastSpan() { return float(8u << (vQuad.z >> 11u & 15u)); }
 
 // World pixels from the shore to where the water counts as deep. A painter counts at most 512 texels.
@@ -97,19 +115,7 @@ vec4 coastPlain(bool fine, float deep, float reach, vec2 at, float scale, float 
 vec4 coast(int which, vec2 uv, uint data, vec2 effects) {
     float span = coastSpan(), scale = span / (2.0 * vSize.x), reach = coastReach();
     vec2 part = coastPart(), place = uv * part;
-    float value = coastValue(place), left = max(1.0 - value * (255.0 / 254.0), 0.0);
-    // Beside a bridge the distance jumps, and what lies between two such values means nothing. No shore is as steep as that
-    // over a texel, or over a pixel of the screen where that is more. The steeper it is, the more the nearest value counts.
-    // Hardly any pixel stands there, so the others only compare squares.
-    float apart = fwidth(left);
-    if (apart > 0.0) {
-        float wide = max(span / part.y, scale), slope = wide * reach;
-        if (apart * apart * slope > 2.25 * scale * scale) {
-            float jump = apart * sqrt(slope) / scale;
-            value = mix(value, coastValue(floor(place) + 0.5), min(2.0 * jump - 3.0, 1.0));
-            left = max(1.0 - value * (255.0 / 254.0), 0.0);
-        }
-    }
+    float value = coastSmooth(place, sqrt(span / (part.y * reach))), left = max(1.0 - value * (255.0 / 254.0), 0.0);
     float deep = value > 0.998 ? -1.0 : left * left * reach;
     vec2 at = vec2(uvec2(data >> 15u, data >> 23u) & 255u) * 8.0 + uv * span;
     float turn = float(data & 2047u) / 2048.0;
