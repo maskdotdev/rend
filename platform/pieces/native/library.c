@@ -5,12 +5,15 @@
 #include <string.h>
 #ifdef __linux__
 #include <sys/resource.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #endif
 
 enum {
     DROP = 1, UPLOAD, LOAD, COMING = 8, STRIPS = 16, STRIP = 262144, // As library.blood says. No picture has more strips.
     WAITING = 2 * STRIP / 64 * 85 * 4, // Bytes that wait for the card. The thread rests while there are more.
-    STACK = 8 << 20, ROUND = 3000000, STILL = 20000000, // Nanoseconds.
+    STACK = 8 << 20, ROUND = 3000000, STILL = 20000000, REST = 250000000, // Nanoseconds.
 };
 
 typedef struct { LibraryRoom room; uint32_t rows; } Strip;
@@ -28,6 +31,7 @@ static const uint32_t *places;
 static size_t count, head, waiting; // `head` are the bytes in front of the pictures and `waiting` those of strips.
 static uint32_t format, turns, spent; // Microseconds.
 static uint64_t last, start; // of the uploads for one picture on the screen.
+static uint64_t rested; // When the policy wanted nothing and nothing was on its way, or 0 since then.
 static bool started, closing, steady, spoke;
 static pthread_t thread;
 static pthread_mutex_t door = PTHREAD_MUTEX_INITIALIZER; // For the jobs and `waiting`.
@@ -138,6 +142,8 @@ static void *work(void *unused) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); // Somebody waits for it, but the picture goes first.
 #elif defined(__linux__)
     setpriority(PRIO_PROCESS, 0, 5); // Of this thread alone.
+#elif defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
     opener_thread_enter();
     uint64_t box = 0;
@@ -160,8 +166,12 @@ static void *work(void *unused) {
 static void feed(void) {
     for (;;) {
         size_t left = 0;
-        for (unsigned i = 0; i < COMING; i++) if (jobs[i].turn) left += (size_t)jobs[i].wide * (jobs[i].high - jobs[i].got);
-        if (left >= STRIP) return;
+        bool ready = false;
+        for (unsigned i = 0; i < COMING; i++) {
+            if (jobs[i].turn) left += (size_t)jobs[i].wide * (jobs[i].high - jobs[i].got);
+            else if (jobs[i].ticket && !jobs[i].got) ready = true;
+        }
+        if (!ready || left >= STRIP) return;
         const uint32_t ticket = library_ask(LIBRARY_DECODE, 0, 0, NULL);
         Job *job = ticket ? job_of(ticket) : NULL;
         if (!job) return;
@@ -210,7 +220,7 @@ static void begin(const uint32_t *act) {
     library_ask(LIBRARY_ARRIVED, act[0], 0, NULL); // Its file is here already.
 }
 
-static void send(const uint32_t *act) {
+static void upload(const uint32_t *act) {
     Job *job = job_of(act[0]);
     const uint32_t first = act[1], rows = act[2], place = act[3], wide = act[4], halved = place >> 21 & 3;
     const unsigned i = first / act[6];
@@ -218,6 +228,8 @@ static void send(const uint32_t *act) {
     const uint32_t y = first % act[6];
     size_t at[4];
     strip_size(wide, job->strips[i].rows, job->base, at);
+    const LibraryRoom room = job->strips[i].room; // Only this side gives it back, so the thread may go on meanwhile.
+    pthread_mutex_unlock(&door);
     for (uint32_t k = halved; k < 4; k++) {
         const uint32_t level = k - halved, width = wide >> k;
         const size_t row = (size_t)width * 4; // Four rows of blocks have as many bytes as one of pixels.
@@ -226,9 +238,15 @@ static void send(const uint32_t *act) {
             .at = at[k] + from, .row = row, .size = format ? (size_t)(rows >> k) * width : (size_t)(rows >> k) * row, .level = level,
             .x = (place & 255) * 8 >> level, .y = ((place >> 8 & 255) * 8 >> level) + (first >> k), .layer = place >> 16 & 31, .width = width, .height = rows >> k,
         };
-        library_copy(job->strips[i].room, &copy);
+        library_copy(room, &copy);
     }
+    pthread_mutex_lock(&door);
     if (y + rows == job->strips[i].rows) give_back(job, i);
+}
+
+static bool idle(void) {
+    for (unsigned i = 0; i < COMING; i++) if (jobs[i].ticket) return false;
+    return true;
 }
 
 // Without `began` nothing goes to the card.
@@ -236,12 +254,13 @@ static bool go(uint64_t began, uint32_t now) {
     bool shown = false;
     for (;;) {
         uint32_t act[8] = {0};
-        const uint32_t busy = began ? (uint32_t)((library_clock() - began) / 1000) : UINT32_MAX;
+        const uint64_t at = library_clock();
+        const uint32_t busy = !began ? UINT32_MAX : at > began ? (uint32_t)((at - began) / 1000) : 0; // `began` may be rounded up.
         const uint32_t what = library_ask(LIBRARY_NEXT, now, busy, act);
         if (what == DROP) finish(act[0]);
         else if (what == LOAD) begin(act);
         else if (what == UPLOAD) {
-            send(act);
+            upload(act);
             spent = (uint32_t)((library_clock() - start) / 1000);
             if (!act[5]) continue;
             finish(act[0]);
@@ -249,6 +268,7 @@ static bool go(uint64_t began, uint32_t now) {
         } else break;
     }
     feed();
+    rested = idle() ? library_clock() : 0;
     return shown;
 }
 
@@ -280,10 +300,12 @@ void library_card(uint32_t now) {
     pthread_mutex_lock(&door);
     for (unsigned i = 0; i < COMING; i++) finish(jobs[i].ticket);
     format = now;
-    last = 0;
+    last = rested = 0;
     steady = false;
     pthread_mutex_unlock(&door);
 }
+
+void library_sent(void) { if (spent) spent = (uint32_t)((library_clock() - start) / 1000); }
 
 bool library_fill(bool drawn, uint64_t began) {
     const uint64_t now = library_clock(), since = now - last;
@@ -292,7 +314,9 @@ bool library_fill(bool drawn, uint64_t began) {
     bool shown = false;
     pthread_mutex_lock(&door);
     const bool heard = hear(clock);
-    if (since < (drawn ? ROUND : STILL)) { // A loop without a picture to draw comes by more often than a display.
+    // Only a new picture or time changes what the policy wants. Time brings back what failed or found no room.
+    if (rested && now - rested < REST) steady = false;
+    else if (since < (drawn ? ROUND : STILL)) { // A loop without a picture to draw comes by more often than a display.
         if (heard) go(0, clock);
     } else {
         library_ask(LIBRARY_BUDGET, spent, steady ? (uint32_t)(since / 1000 < UINT32_MAX ? since / 1000 : UINT32_MAX) : 0, NULL);

@@ -314,9 +314,11 @@ priv fn inside_shelf(data: [u8]) fails { Invalid } {
         let (at, size) = (from + packet_u32(data, place), packet_u32(data, place + 4))
         let sides = packet_u32(data, row + 4)
         export_need(i == 0 || packet_u32(data, row - 12) < packet_u32(data, row), "library.bin has its pictures in the wrong order")?
-        export_need(size >= 16 && at + size <= data.len(), "truncated picture ${i + 1} in library.bin")?
+        export_need(size > 16 && at + size <= data.len(), "truncated picture ${i + 1} in library.bin")?
         let same = packet_has(data, at, "RPI2") && packet_u32(data, at + 4) == sides & 65535 && packet_u32(data, at + 8) == sides >> 16
         export_need(same, "library.bin has another picture ${i + 1} than its table says")?
+        let known = (packet_u32(data, at + 12) == 4 || packet_u32(data, at + 12) == 8) && sides & 65535 > 0 && sides & 65535 <= 2048 && sides >> 16 > 0 && sides >> 16 <= 2048
+        export_need(known, "library.bin has a picture ${i + 1} that no player opens")?
         let next = at + 16
         while next < at + size {
             export_need(next + 8 <= at + size, "truncated picture ${i + 1} in library.bin")?

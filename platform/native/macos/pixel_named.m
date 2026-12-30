@@ -41,16 +41,19 @@ bool library_read(size_t at, size_t size, void *bytes) {
 }
 
 bool library_room(size_t size, LibraryRoom *room) {
-    id<MTLBuffer> buffer = [quads_card() newBufferWithLength:size options:MTLResourceStorageModeShared];
-    if (!buffer) return false;
-    room->bytes = buffer.contents;
-    room->own = (void *)CFBridgingRetain(buffer);
-    return true;
+    @autoreleasepool { // The thread has none.
+        id<MTLBuffer> buffer = [quads_card() newBufferWithLength:size options:MTLResourceStorageModeShared];
+        if (!buffer) return false;
+        room->bytes = buffer.contents;
+        room->own = (void *)CFBridgingRetain(buffer);
+        return true;
+    }
 }
 
-void library_leave(LibraryRoom room) { CFRelease(room.own); } // A copy keeps the memory until the card has made it.
+void library_leave(LibraryRoom room) { @autoreleasepool { CFRelease(room.own); } } // A copy keeps the memory until the card has made it.
 
 void library_copy(LibraryRoom room, const LibraryCopy *c) {
+    if (*problem) return;
     if (!to) {
         copies = quads_aside(&spoiled, problem);
         to = [copies blitCommandEncoder];
@@ -102,7 +105,7 @@ bool named_open(const void *of, char error[512]) {
     NSString *path = [NSBundle.mainBundle pathForResource:@"library" ofType:@"bin"];
     struct stat about;
     file = path ? open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC) : -1;
-    if (file < 0 || fstat(file, &about) || !library_open((size_t)about.st_size)) return refuse(error, "library.bin is missing or damaged");
+    if (file < 0 || fstat(file, &about) || about.st_size <= 0 || !library_open((size_t)about.st_size)) return refuse(error, "library.bin is missing or damaged");
 #ifdef REND_LIBRARY_BLOCKS
     if (quads_card().supportsBCTextureCompression) pack = 4; // BC7
 #endif
@@ -136,8 +139,10 @@ bool named_fill(double began, char error[512]) {
         library_card(pack);
     }
     const bool shown = library_fill(true, (uint64_t)(began * 1e9));
+    if (!to) return shown;
     [to endEncoding];
     [copies commit];
+    library_sent();
     to = nil;
     copies = nil;
     return shown;

@@ -14,6 +14,8 @@ void library_card(uint32_t format);
 // Once for every picture on the screen, or for none. It sends to the card what fits into one picture. `drawn` says that one was shown since
 // the last call, and `began` when the host began to upload other things for this one, or 0. True if another picture would show more.
 bool library_fill(bool drawn, uint64_t began);
+// For a host that hands its copies over after library_fill, whose time counts too.
+void library_sent(void);
 // The policy just learned what the next picture needs. What it asks for begins at once.
 void library_settled(void);
 // Waits for the strip that is being opened.

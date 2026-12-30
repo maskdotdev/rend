@@ -5,7 +5,9 @@
 #include <string.h>
 
 enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11, MAX_PAGES = 14, MAX_BACKGROUNDS = 64 };
-#ifdef REND_REPEATS
+#ifdef REND_LIBRARY
+enum { MOST_PAGES = 10 }; // Its pictures take the place behind those.
+#elif defined(REND_REPEATS)
 enum { MOST_PAGES = 11 }; // Repeating pictures and what a phone keeps for itself take the other places.
 #else
 enum { MOST_PAGES = MAX_PAGES };

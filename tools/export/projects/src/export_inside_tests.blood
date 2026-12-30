@@ -204,8 +204,8 @@ test "inside: a player with a library has each of its pictures undamaged" {
         if at >= 12 && at < 16 || at >= 24 && at < 28 || at >= 44 && at < 48 || at >= first && at < 80 { continue }
         let bad = good.clone()
         bad[at] ^= 1
-        // The numbers may be any others in the same order, and only the opener knows the codec.
-        if core_among(["4", "16", "60", "92"], "${at & ~3}") { continue }
+        // The numbers may be any others in the same order.
+        if core_among(["4", "16"], "${at & ~3}") { continue }
         assert inside_kept(bad) != ""
     }
     for size in [1u64, 20, 47, good.len() - 1] { assert inside_kept(good[0..size].to_vec()) != "" }
