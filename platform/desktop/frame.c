@@ -145,11 +145,6 @@ static size_t used_words(const uint32_t *frame) {
     return PACKETS + STRIDE * (size_t)frame[COUNT];
 }
 
-#ifdef REND_OTA
-bool same_frame(const uint32_t *a, const uint32_t *b) {
-    return a[COUNT] == b[COUNT] && !memcmp(a, b, used_words(a) * sizeof *a);
-}
-#endif
 
 uint32_t frame_hash(const uint32_t *frame) {
     uint32_t hash = 2166136261u;

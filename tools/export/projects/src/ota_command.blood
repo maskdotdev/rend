@@ -26,8 +26,8 @@ Shortcuts for Foxfire
 
 Run ./rend ota start and then ./rend ota publish in another terminal.
 Only a successful trial changes the installation. Close the window or press
-Ctrl-C to finish. The old two-server lab stays separate. Use status or report
-with --dir .rend/ota to inspect its signed offer without changing it.
+Ctrl-C to finish. status and report with --dir .rend/ota read the signed offer
+of an old two-server lab without changing it.
 "#
 
 priv fn ota_asked(args: [str]) -> UpdatesAsk fails { Invalid } {

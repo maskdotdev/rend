@@ -746,7 +746,7 @@ The [session](../tools/pixels/session.blood.in) passes a single 32-bit profile t
 
 ### Over-the-air delivery is a core engine feature
 
-The [general game installer](../tools/export/projects/src/installation.blood) currently stages complete builds locally on Mac and web. [Foxfire](pixels.md#try-an-update-in-foxfire) uses the same installer. The [original lab](milestone-5.md) tested a separate signed update flow. Ordinary [exports](pixels.md#test-a-signed-update-locally) omit the installer. Bring the lab’s recovery checks into the optional updater with target-specific storage and transport. A game author declares a channel and content packs. Rend handles packaging, validation, recovery and reporting. The starter must still work with updates disabled.
+The [general game installer](../tools/export/projects/src/installation.blood) currently stages complete builds locally on Mac and web. [Foxfire](pixels.md#try-an-update-in-foxfire) uses the same installer. An [earlier lab](milestone-5.md), no longer in the repository, tested a separate signed update flow. Ordinary [exports](pixels.md#test-a-signed-update-locally) omit the installer. Bring the lab’s recovery checks into the optional updater with target-specific storage and transport. A game author declares a channel and content packs. Rend handles packaging, validation, recovery and reporting. The starter must still work with updates disabled.
 
 | Change | Default delivery decision |
 | --- | --- |
@@ -842,7 +842,7 @@ Use the [repository checks](../AGENTS.md#before-handing-off) for the affected ar
 | Native CLI or its dependencies | `./tools/check-blood` from a fresh source copy with only the native toolchain on its path |
 | Shared session or inspection | A failing regression first, affected Blood tests, `./rend test`, `./tools/check`, `./tools/check-games --full`, `./tools/check-pixels` and the relevant `inspect:` tests in `tests/commands` |
 | Replay, input or portable interface | Add `./tools/check --full`, `./tools/check-wasm --all-cursors`, C and web cross-read tests, supported recording cases and `./rend devices` on every available device |
-| Saves and updates | Add `./tools/check-ota`, the [session update tests](../tools/check-updates), live interruption tests, delivered downloads and real recovery on every claimed target |
+| Saves and updates | Add the [session update tests](../tools/check-updates), live interruption tests, delivered downloads and real recovery on every claimed target |
 | Visible behavior or player | Add `./tools/check-preview --live`, `./tools/check-games --full --live`, website and supported link tests, an inspected replay sheet, and the affected platform and game suites |
 | Riftfall or siege | Add their dedicated checks, including visible performance verification for a performance claim. Keep independent controls and behavioral expectations. |
 

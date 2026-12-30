@@ -1,2 +1,0 @@
-// Marker for the fake compiler.
-// if words[0] != SCHEMA { fail .Incompatible }

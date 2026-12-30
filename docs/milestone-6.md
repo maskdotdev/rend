@@ -48,7 +48,7 @@ Use `--out DIR` to pick another root. Each `GAME/vN/TARGET[-ARCH]` directory con
 | `ios-simulator` | Mac with Xcode, arm64 simulator and an iOS 17+ runtime, or 17.4+ for a session game. ZIP of an ad hoc signed simulator app. | Extract the ZIP. Run `xcrun simctl install UDID Sunskip.app` then `xcrun simctl launch UDID org.rend.sunskip`. |
 | `ios` | Xcode builds a separate arm64 iPhone/iPad `.app` for iOS 17+, or 17.4+ for a session game, and checks that it is unsigned. | Extract the ZIP for signing and provisioning. It cannot be installed as delivered. |
 
-The Android test key stays under `.rend/export/keys/`. Keep it private and use a separate production signing workflow. These offline packages contain no updater. Version 2 replaces the entire download. [Milestone 5](milestone-5.md) covers the separate internal channel for signed changes to code and assets. No store upload or console distribution is part of these commands.
+The Android test key stays under `.rend/export/keys/`. Keep it private and use a separate production signing workflow. These offline packages contain no updater. Version 2 replaces the entire download. [Milestone 5](milestone-5.md) describes an earlier internal channel for signed changes to code and assets. No store upload or console distribution is part of these commands.
 
 ## Make another game
 

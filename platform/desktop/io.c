@@ -11,7 +11,6 @@
 #endif
 
 #define LINE_BYTES 1024
-#define MAX_SEQUENCE UINT64_C(9007199254740991) // The largest integer that JavaScript counts exactly.
 #define RESTORE_STATE 4 // The field with state word 0.
 #define MAX_FIELDS (RESTORE_STATE + (int)REND_STATE)
 
@@ -168,23 +167,15 @@ bool wire_watch(char *err) {
     return watcher != NULL;
 }
 
-// No max here is near UINT64_MAX, so the total cannot wrap.
-static bool parse_decimal(const char *text, uint64_t max, uint64_t *value) {
+static bool parse_u32(const char *text, uint32_t *value) {
     uint64_t total = 0;
     if (!*text) return false;
     for (; *text; text++) {
         if (*text < '0' || *text > '9') return false;
         total = total * 10 + (uint64_t)(*text - '0');
-        if (total > max) return false;
+        if (total > UINT32_MAX) return false;
     }
-    *value = total;
-    return true;
-}
-
-static bool parse_u32(const char *text, uint32_t *value) {
-    uint64_t wide;
-    if (!parse_decimal(text, UINT32_MAX, &wide)) return false;
-    *value = (uint32_t)wide;
+    *value = (uint32_t)total;
     return true;
 }
 
@@ -237,19 +228,7 @@ static bool parse_call(char **field, CallCommand *call, char *err) {
 }
 
 static bool parse_hold(char **field, HoldCommand *hold, char *err) {
-    if (!parse_word(field, 2, 1, &hold->held, err)) return false;
-#ifdef REND_OTA
-    if (!field[3]) return true;
-    if (hold->held) {
-        snprintf(err, REND_ERROR, "HOLD takes a release only when it lets go");
-        return false;
-    }
-    if (parse_decimal(field[3], MAX_SEQUENCE, &hold->sequence) && hold->sequence) return true;
-    snprintf(err, REND_ERROR, "HOLD field 3 is not an integer from 1 to %" SDL_PRIu64, MAX_SEQUENCE);
-    return false;
-#else
-    return true;
-#endif
+    return parse_word(field, 2, 1, &hold->held, err);
 }
 
 static bool parse_restore(char **field, RestoreCommand *restore, char *err) {
@@ -297,9 +276,6 @@ static WireStatus parse_line(char *line, Command *command, char *err) {
         return WIRE_INVALID;
     }
     int wanted = forms[kind].fields;
-#ifdef REND_OTA
-    if (kind == COMMAND_HOLD && count == wanted + 1) wanted = count; // With the release.
-#endif
     if (count != wanted) {
         snprintf(err, REND_ERROR, "%s needs %d fields separated by single spaces, got %d", field[0], wanted, count);
         return WIRE_INVALID;

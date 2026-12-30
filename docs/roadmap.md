@@ -6,7 +6,7 @@ For the next supported release, see the [engineering plan](engineering-plan.md).
 
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)
 
-**[Milestone 6](milestone-6.md) builds standalone games for desktop, web and mobile.** Start with [headless playtesting](playtesting.md) or a [live preview](preview.md). The [Fractara encounter](milestone-3.md), [shared worlds](milestone-4.md) and [internal updates](milestone-5.md) have separate runners. Each stage records the checks still needed for release.
+**[Milestone 6](milestone-6.md) builds standalone games for desktop, web and mobile.** Start with [headless playtesting](playtesting.md) or a [live preview](preview.md). The [Fractara encounter](milestone-3.md) and [shared worlds](milestone-4.md) have separate runners. Each stage records the checks still needed for release.
 
 The stages below depend on evidence. Several can overlap. Estimates should follow measurements of the first working session, the toolchain, and the target devices.
 
@@ -97,7 +97,7 @@ One passing Fractara loot run on December 21 used a 390 × 844 browser viewport.
 
 ### 5. Exercise real package updates
 
-**Working on the internal Wispwake channel.** [Update the installed games](milestone-5.md) on macOS and web, keep playing while content downloads, reject a broken trial and withdraw an accepted release. The checks cover Chromium and WebKit. The process termination checks use native and Chromium. A third test installation disables Wasm in its profile and refuses the game before writing a save. Public release channels remain closed.
+**[Signed updates](pixels.md#test-a-signed-update-locally) work locally for every session game on Mac and web.** They reject a broken trial and withdraw an accepted release. An [earlier internal channel](milestone-5.md) for Wispwake, no longer in the repository, also downloaded over HTTP and switched the running game without closing it. Public release channels remain closed.
 
 Use two compatible shells and one deliberately incompatible shell. Test a data-only change, a rule change, and a change that needs an absent capability. Install the base game, stage a verified update, activate it, kill the process at each transition, and recover. Repeat after low storage, bad metadata, stalled downloads, a failed migration, and unavailable servers.
 

@@ -1,7 +1,6 @@
 // Desktop development host. It owns the window, clock, devices and active revision.
 // The game module owns everything it draws and every rule. REND_MOBILE builds the same host as an
-// iOS or Android app. REND_OTA builds the desktop host for tools/build-ota-host, which plays .wasm
-// games through platform/portable/interpreter.c and loads no native game code.
+// iOS or Android app.
 #include "wire.h"
 #include "stage.h"
 #include <stdio.h>
@@ -22,7 +21,7 @@
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
-#if defined(REND_MOBILE) || defined(REND_OTA) || defined(_WIN32)
+#if defined(REND_MOBILE) || defined(_WIN32)
 #define MODULE_SUFFIX ".wasm"
 #elif defined(__APPLE__)
 #define MODULE_SUFFIX ".dylib"
@@ -81,9 +80,6 @@ typedef struct {
     Renderer *renderer;
     Game *game; // Null until the first LOAD succeeds.
     char revision[WIRE_TOKEN], module[WIRE_TOKEN];
-#ifdef REND_OTA
-    char release[32]; // The confirmed release label, empty until the first confirmation.
-#endif
     Opening opening;
 
     uint32_t *frame, *next; // The accepted frame, and space for a candidate.
@@ -134,9 +130,6 @@ static const char *game_name(const Host *h) {
 static void update_title(Host *h) {
     char title[REND_ERROR];
     const char *build = h->revision;
-#ifdef REND_OTA
-    if (h->release[0]) build = h->release;
-#endif
     int used = snprintf(title, sizeof title, "%s | Rend%s%s%s", game_name(h), build[0] ? " | " : "", build,
                         h->paused ? " | Paused" : "");
     if (h->error[0]) {
@@ -489,12 +482,6 @@ static bool restore(Host *h, Game *game, char *err) {
         snprintf(err, REND_ERROR, "restart required: the new module changes the running state");
         return false;
     }
-#ifdef REND_OTA
-    if (h->next[ACTIVATED] || h->next[COMMAND] || h->next[PAUSE_REQUEST]) {
-        snprintf(err, REND_ERROR, "the installed game acted on a plain render");
-        return false;
-    }
-#endif
     return true;
 }
 
@@ -612,21 +599,9 @@ static bool hold_game(Host *h, const HoldCommand *hold, char *err) {
         return false;
     }
     if (!render_state(h, h->frame, h->paused, err)) return false;
-    bool draw = true;
-#ifdef REND_OTA
-    // LOAD and the independent health check still present. A hold around those frames can
-    // acknowledge the last presentation when every word, including every draw, matches.
-    draw = h->dirty || h->error[0] || h->activated || h->command || !same_frame(h->frame, h->next);
-#endif
-    if (draw && !show_state(h, h->paused, err)) return false;
+    if (!show_state(h, h->paused, err)) return false;
     if (h->held && !hold->held) drain_events(h);
     h->held = hold->held;
-#ifdef REND_OTA
-    if (!h->held) {
-        if (hold->sequence) snprintf(h->release, sizeof h->release, "Release %" SDL_PRIu64, hold->sequence);
-        else h->release[0] = '\0';
-    }
-#endif
     return true;
 }
 
@@ -636,9 +611,7 @@ static const char *restore_fault(const Host *h, const RestoreCommand *saved) {
     if (!h->game) return "no revision is loaded";
     if (!h->held) return "RESTORE needs a held game";
     if (strcmp(saved->revision, h->revision)) return "RESTORE is for another revision";
-#ifndef REND_OTA // An update has to bring back a game with a fixed stage too.
     if (!dynamic_stage(h->frame)) return "this game does not support RESTORE";
-#endif
     if (saved->state[0] != h->frame[0]) return "RESTORE has an unsupported state schema";
     if (saved->state[HELD_POINTER]) return "RESTORE has a held contact";
     if (saved->state[SUSPENDED]) return "RESTORE has a suspended game";

@@ -449,4 +449,4 @@ Play the new rule, then offer the first build again. The rollback gets a new seq
 
 The default target is web. For both builds use `./rend ota init --targets web,macos` before starting and the same `--targets` with each publish. Choose `--target macos` on `start`, `status`, `report` and `stop` for the Mac installation. `start --no-open` runs the activation trial and exits. `report` adds expiry and build sizes.
 
-The [old two-server lab](milestone-5.md) stays separate. `./rend ota status --dir .rend/ota` reads its signed offer only. Existing keys and saves stay there. The new commands use a local folder and build from the checkout, so omit the old port and example flags.
+The [old two-server lab](milestone-5.md) is no longer in the repository. `./rend ota status --dir .rend/ota` still reads the signed offer of an existing one and leaves its keys and saves alone. The new commands use a local folder and build from the checkout, so omit the old port and example flags.
