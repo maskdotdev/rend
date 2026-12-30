@@ -138,6 +138,11 @@ priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     std.sys.Clock.sleep(std.time.millis(300))
     let _ = c.ask(tab, "advance(30)")?
     if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(1) { fail Invalid { message: "One broken piece took others along" } }
+
+    // Without a graphics card the page says so, like that of any other game.
+    let none = c.open(PIECES_WIDE, "HTMLCanvasElement.prototype.getContext = () => null; if (globalThis.OffscreenCanvas) OffscreenCanvas.prototype.getContext = () => null")?
+    c.go(none, g.url)?
+    c.until(none, "String(document.body?.innerText.includes('needs WebGL 2'))", "true")?
     if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "One broken piece stopped the game" } }
 
     // A program that stops takes its painter along, and the next one begins anew.

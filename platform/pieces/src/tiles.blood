@@ -149,7 +149,8 @@ pub fn Tiles.take(mut t: Tiles, mut s: State, entry: u64, order: rend.Order) -> 
         // Nobody fetches what it was made of only to make it better.
         for i in n.from(3)..n.ends[3].to_u64() { if n.slots[i] == NOWHERE { t.leave(entry); s.entries[entry].lacks = 0; break } }
     }
-    s.entries[entry].known = 1
+    // Without its needs it is asked for again as soon as it is not finished any more.
+    s.entries[entry].known = if t.needs[entry].live != 0 { 1 } else { 0 }
     s.stale = 1
     true
 }
@@ -327,11 +328,9 @@ const WHOLE: u64 = 2 // everything in view
 const AHEAD: u64 = 3 // a draft of what shows soon
 const LATE: u64 = 4
 
-/// After any change: lets go of what pieces named that nobody wants any more, so its slots are free for new ones. Returns whether a
-/// finished piece wishes for something.
-pub fn Tiles.prune(mut t: Tiles, mut s: State) -> bool {
-    if s.stale == 0 { return false }
-    let wishing = false
+/// After any change: lets go of what pieces named that nobody wants any more, so its slots are free for new ones.
+pub fn Tiles.prune(mut t: Tiles, mut s: State) {
+    if s.stale == 0 { return }
     for i in 0..ENTRIES {
         if t.needs[i].live == 0 { continue }
         let e = s.entries[i]
@@ -340,17 +339,14 @@ pub fn Tiles.prune(mut t: Tiles, mut s: State) -> bool {
         if lost { t.asked = 0 }
         // The entry may belong to another piece by now, which nobody has asked for.
         if lost || e.known == 0 || e.job == 0 && (e.stage == FINAL && e.lacks == 0 || !s.wanted(e)) { t.leave(i); s.entries[i].known = 0; s.entries[i].ready = 0; continue }
-        if e.stage != FINAL { continue }
-        t.wish(i)
-        wishing = true
+        if e.stage == FINAL { t.wish(i) }
     }
-    wishing
 }
 
-/// After any change: which stage of each piece could be painted now, and how much each tile is missing.
+/// After any change and `prune`: which stage of each piece could be painted now, and how much each tile is missing.
 pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
     if s.stale == 0 { return }
-    let wishing = t.prune(mut s)
+    let wishing = false
     s.stale = 0
     t.brought = 0
     if t.news != 0 { t.notice() }
@@ -359,6 +355,7 @@ pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
         if t.needs[i].live == 0 { continue }
         let e = s.entries[i]
         s.entries[i].ready = 0
+        if t.needs[i].live == WISHING { wishing = true }
         if e.stage == FINAL || !s.wanted(e) || e.job != 0 && s.jobs[e.job.to_u64() - 1].shrink == 0 { continue }
         let drafts = t.needs[i].drafts.to_u64()
         let view = e.seen == s.frame

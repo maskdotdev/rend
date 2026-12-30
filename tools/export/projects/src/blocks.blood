@@ -343,13 +343,11 @@ pub fn painted_blocks(mut pixels: [u32], width: u32, height: u32, format: u32) -
     let h = height.to_u64()
     if w == 0 || w > 4096 || w%4 != 0 || h == 0 || h > 4096 || h%4 != 0 || pixels.len() < w*h || format < 3 || format > 4 { return 0 }
     let dst = 0u64
-    let row: [u32;16384] = [0;16384]
     for y in 0..h/4 {
-        // Four rows of pixels give one of blocks in the same place.
-        let _ = std.slice.copy_from(mut row[..w*4],pixels[y*w*4..(y+1)*w*4])
+        // A block never lies over pixels of the ones after it.
         for x in 0..w/4 {
             let colors: [u32;16] = [0;16]
-            for i in 0..16 { colors[i] = row[i/4*w+x*4+i%4] }
+            for i in 0..16 { colors[i] = pixels[(y*4+i/4)*w+x*4+i%4] }
             let words = if format == 3 { gpu_astc(colors,255) } else { gpu_bc7(colors) }
             for k in 0..4 { pixels[dst+k] = words[k] }
             dst += 4

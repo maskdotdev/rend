@@ -1160,9 +1160,9 @@ function paintPieces({ files, side: most, filesMiB, stateMiB, beside, tiles, blo
     const sizes = files.slice(1).map(([size]) => size), room = Math.min(filesMiB * MIB, sizes.reduce((a, b) => a + b, 0))
     const shelf = code.rend_shelf_size()
     const at = { shelf: allocate(shelf), sizes: allocate(4 * sizes.length + 4), wanted: allocate(4 * MOST), table: allocate(12 * MOST),
-      asked: allocate(4 * MOST), order: allocate(code.rend_order_size()), room: allocate(room + 1), color: allocate(4 * BAND), soft: allocate(BAND) }
+      asked: allocate(4 * MOST), order: allocate(code.rend_order_size()), room: allocate(room + 1), color: allocate(4 * ROOM), soft: beside ? allocate(ROOM) : 16 }
     if (tiles) at.spans = allocate(8 * 64)
-    if (blocks && beside) at.packed = allocate(BAND / 2)
+    if (blocks && beside) at.packed = allocate(ROOM / 2)
     new Uint8Array(code.memory.buffer, at.shelf, shelf).fill(0)
     new Uint32Array(code.memory.buffer, at.sizes, sizes.length).set(sizes)
     return { code, at, room, box: code.rend_painter_new(), least: code.memory.buffer.byteLength }
@@ -1237,7 +1237,7 @@ function paintPieces({ files, side: most, filesMiB, stateMiB, beside, tiles, blo
       const rows = Math.min(band, height - y), pixels = rows * width
       const got = code.rend_paint(box, at.order, 1, stage, y, y + rows, at.table, 3 * count, at.room, room, ...laid, at.color, pixels, at.soft, beside ? pixels : 0)
       if (!got) return "The painter refused a piece"
-      if ((hue || side && got === 2) && !code.rend_pack(at.color, BAND, at.soft, beside ? pixels : 0, at.packed ?? 16, at.packed ? BAND / 8 : 0, width, rows, hue, got === 2 ? side : 0)) {
+      if ((hue || side && got === 2) && !code.rend_pack(at.color, ROOM, at.soft, beside ? pixels : 0, at.packed ?? 16, at.packed ? ROOM / 8 : 0, width, rows, hue, got === 2 ? side : 0)) {
         return "A piece has no blocks"
       }
       const whole = (width + 3 & ~3) * (rows + 3 & ~3)
@@ -1284,11 +1284,11 @@ export function createPieces(config, ask, redraw, card) {
     warned.add(message)
   }
 
-  // Asks the card which blocks it knows. The answer can change when the browser gives the card back.
+  // Asks the card which blocks it knows. Without one the presenter says so later. The answer can change when the browser gives the card back.
   function choose(card) {
-    const old = ways, knows = name => PACKED && config.blocks && card.getExtension(name)
-    ways = [knows("EXT_texture_compression_bptc") ? [4, 0x8e8c, 1] : knows("WEBGL_compressed_texture_astc") ? [3, 0x93b0, 1] : [0, card.RGBA8, 4],
-      knows("EXT_texture_compression_rgtc") ? [5, 0x8dbb, .5] : knows("WEBGL_compressed_texture_etc") ? [6, 0x9270, .5] : [0, card.R8, 1]]
+    const old = ways, knows = name => PACKED && config.blocks && card?.getExtension(name)
+    ways = [knows("EXT_texture_compression_bptc") ? [4, 0x8e8c, 1] : knows("WEBGL_compressed_texture_astc") ? [3, 0x93b0, 1] : [0, card?.RGBA8, 4],
+      knows("EXT_texture_compression_rgtc") ? [5, 0x8dbb, .5] : knows("WEBGL_compressed_texture_etc") ? [6, 0x9270, .5] : [0, card?.R8, 1]]
     if (old && !ways.some((way, i) => way[0] !== old[i][0])) return
     cells = Math.min(256, Math.floor(memoryMiB * MIB / (side * side * (ways[0][2] + (beside ? ways[1][2] : 0)))))
     return old
@@ -1405,6 +1405,7 @@ export function createPieces(config, ask, redraw, card) {
   function lost() {
     colors = soft = undefined
     ask("rend_desk_lost", desk, 1, cells, packed())
+    for (const painter of painters) if (painter?.ticket) painter.worker.postMessage({ stop: painter.ticket })
     jobs.clear()
   }
 
