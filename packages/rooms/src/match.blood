@@ -136,7 +136,7 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
 
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
-    if m.guests[i].anew {
+    if m.guests[i].calls(there) {
         // The old line says goodbye, if that gets through.
         if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.post(old, true, 253, std.bytes.Bytes.new(), 1) } }
         let whole = m.guests[i].plain

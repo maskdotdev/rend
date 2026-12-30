@@ -5,6 +5,7 @@ namespace rooms
 const SPARE: u32 = 2 // ticks that a hold arrives before its own, on an ordinary day
 const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the line is gone
 const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
+const PAUSE_NS: u64 = 125_000_000 // before the second call of a row. Each pause is twice as long as the one before
 const AGE_NS: u64 = 4_000_000_000 // after which a measurement of the way is replaced, because ways change
 
 /// What a picture showed, for whoever judges it later.
@@ -35,12 +36,15 @@ pub struct Guest<B: Bot> {
     priv since: u64 = 0, // when the room last moved something, or when this try began
     priv welcomed: u64 = 0, // when, or 0
     priv failed: u32 = 0,
+    priv called: u64 = 0,
+    priv tries: u32 = 0, // since the last welcome
     priv waiting: Vec<(u32, std.bytes.Bytes)> = [], // changes that belong to a later picture
     priv early: Vec<(u8, std.bytes.Bytes)> = [], // what overtook the welcome
     priv applied: u32 = 0,
     priv asking: Bucket = Bucket { left: 20_000 },
-    pub anew: bool = false, // whoever drives this should drop the line and begin another
+    pub anew: bool = false, // the line is of no use any more
     pub plain: bool = false, // QUIC does not get through here, so everything goes over a WebSocket
+    pub always_plain: bool = false, // and nothing else is possible, because this program has no QUIC
     pub out: Vec<Parcel> = [],
     pub refused: Option<Why> = .None,
     pub logs: bool = false,
@@ -67,9 +71,17 @@ pub fn Guest.admit<B: Bot>(mut g: Guest<B>, ticket: Secret) {
     g.anew = true
 }
 
+/// Whether the driver should drop the line and begin another. Nobody calls a server that is down sixty times a second.
+pub fn Guest.calls<B: Bot>(mut g: Guest<B>, now: u64) -> bool {
+    if g.always_plain { g.plain = true }
+    g.anew && (g.tries == 0 || now >= g.called + (PAUSE_NS << std.num.min(g.tries - 1, 4).to_u64()))
+}
+
 /// The driver begins to connect.
 pub fn Guest.dialed<B: Bot>(mut g: Guest<B>, now: u64) {
     g.anew = false
+    g.called = now
+    g.tries += 1
     g.since = now
     g.welcomed = 0
     g.dials += 1
@@ -102,6 +114,7 @@ pub fn Guest.heard<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8], now: u64) 
         g.welcomed = now
         g.since = now
         g.failed = 0
+        g.tries = 0
         for (which, body) in std.mem.replace(mut g.early, []) { g.told(which, body.view_of()) }
         return
     }
@@ -197,8 +210,9 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
         if g.welcomed == 0 {
             g.failed += 1
-            // UDP does not get through here. The same session goes on over a WebSocket.
-            if g.failed >= 2 { g.plain = true }
+            // If UDP does not get through here, the same session goes on over a WebSocket. If that does not either, the server
+            // may only have been away, and the better way deserves another try.
+            if g.failed % 2 == 0 { g.plain = !g.plain }
         }
         g.anew = true
     }
