@@ -189,19 +189,6 @@ priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
 }
 
-/// The sources of the Blood program that paints for examples/FROM, if it has one.
-priv fn art_generators(root: str, from: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let home = "examples/$from/art"
-    if !path_exists("$root/$home/package.blood") { return [] }
-    let files: Vec<str> = ["$home/package.blood"]
-    files.append_cloned(path_sources(root, home, home, true)?)
-    if path_exists("$root/$home/painter/package.blood") {
-        files.push("$home/painter/package.blood")
-        files.append_cloned(path_sources(root, "$home/painter", "$home/painter", true)?)
-    }
-    files
-}
-
 /// A browser module and all its relative imports, in discovery order.
 priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let found: Vec<str> = [file.clone()]
@@ -240,20 +227,4 @@ priv fn art_words(text: [u8], word: str) -> Vec<u64> {
     let bytes = std.bytes.of_str(word)
     if text.len() < bytes.len() { return [] }
     [at for at in 0..text.len() - bytes.len() + 1 if text[at] == bytes[0] && text[at..at + bytes.len()] == bytes && (at == 0 || !noise_word(text[at - 1]))]
-}
-
-/// The program that examples/NAME/art compiles to. A recipe hands it pictures and gets the finished ones back.
-priv fn art_generator(root: str, name: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    if !media_name(name, "_") { fail Invalid { message: "Invalid generator name" } }
-    let sources = art_generators(root, name)?
-    if sources.is_empty() { fail Invalid { message: "examples/$name/art has no generator" } }
-    let files: Vec<str> = ["$root/$file" for file in ["rend", "workspace.blood", "package.lock"]]
-    for file in sources { files.push("$root/$file") }
-    let by = player_tools(root, "native")?
-    let compiler = build_stamp(by.compiler)?
-    let dir = kept_folder("$root/.rend/pixels/$name/generator", "$name artwork",
-        || kept_hash([compiler.clone(), kept_contents(files)? ?? ""]),
-        { dir => let _ = player_ask("$root/rend", ["blood", "build", "${name}_art.main", "--release", "-o", "$dir/draw"], root, by.env)? })?
-    "$dir/draw"
 }

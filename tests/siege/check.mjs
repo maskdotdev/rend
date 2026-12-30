@@ -5,7 +5,6 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { gzipSync } from "node:zlib"
-import { packArt } from "../../examples/siege/art.mjs"
 import { built, run, seedPage, siege, tape as recording } from "../../tools/siege/build.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
@@ -15,7 +14,6 @@ import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkEmberfall } from "./emberfall.mjs"
-import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 import { checkBands, checkGrand, requireCadence } from "./grand.mjs"
 
@@ -39,16 +37,11 @@ const folder = base
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => siege(legion, ...args)
-let art, codec
 const players = values.live && !!legion
 const files = players ? { ...built("both", legion), proof: built("proof", legion).native } : { ...built("agent", legion), ...built("module", legion) }
-if (players) await packArt(folder, { legion, inspect(sheet, packed) {
-  art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
-} })
 const { wasm } = files
 if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
-  run(process.execPath, ["tests/siege/pack.mjs"])
   run("./rend", ["blood", "test", "tools/siege/worker", "--format=compact"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   if (legion === true) run(process.execPath, ["tests/siege/stream.mjs"])
@@ -73,8 +66,8 @@ assert.equal(idle.verdict, "breached")
 // the actual log of the in-browser agent as well as every word of the two battle states.
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
-if (codec) checkCodec(game, codec.field, codec.reference)
-if (codec && values.grand) checkBands(game, codec.field)
+// ./tools/check-siege puts the field there after it compared it with the painting.
+if (players && values.grand) checkBands(game, readFileSync(join(folder, "field.rpk")))
 function world() {
   const length = layout.words
   const address = game.blood_alloc(4 * length, 16)
@@ -249,7 +242,7 @@ function macRunner() {
 if (!legion) {
   summary.emberfall = await checkEmberfall({ full: values.full, live: values.live, folder, agent, idle })
 } else if (values.live && values.grand) {
-  await checkGrand({ values, files, folder, summary, art, cli, prove: macRunner() })
+  await checkGrand({ values, files, folder, summary, cli, prove: macRunner() })
   if (values.full) {
     summary.tactics = await checkTactics(folder)
     assert.equal(summary.tactics.positions, 2268)

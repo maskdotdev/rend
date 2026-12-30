@@ -39,7 +39,7 @@ test "a common letter comes before a rare one in whatever order they are asked f
         let b = album(root, font_options("{\"letters\":\"ういあ日本丱丱\",$settings}"))?
         let source = album_table(a)?
         assert source == album_table(b)?
-        assert source.contains("namespace book\n\n// noto-sans-jp 500, written by tools/art/squares.mjs.\n")
+        assert source.contains("namespace book\n\n// noto-sans-jp 500, written by ./rend font squares.\n")
         assert source.contains("\npub const JP: rend.Squares = ") && source.contains("first: 3, columns: 2")
         assert album_pages(a) == 2 && album_pages(b) == 2
         for i in 0..2 { assert album_page(a, i)? == album_page(b, i)? }

@@ -110,7 +110,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if op == "metal-shaders" && args.len() == 3 { return metal_request(player_settings()?)? }
     if op == "metal-library" && args.len() == 4 { return app_quads_request(root, path_resolve(args[1], args[3]), player_settings()?)? }
-    if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
     if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     if settings || (op == "targets" && args.len() == 4) {
@@ -144,13 +143,6 @@ priv fn run(args: [str]) -> u8
     if args.len() >= 3 && args[2] == "ota" { return ota_command(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "pace" { return pace_command(args[0], args[1], args[3..]) }
     try {
-        if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
-            let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
-            if args[2] == "mural-words" { std.sys.Stdio.write_out(mural_batch(input)?)? }
-            else if args[2] == "png-rows" { std.sys.Stdio.write_out(png_rows(input)?)? }
-            else { std.sys.Stdio.write_out(palette_png(input)?)? }
-            return 0
-        }
         if args.len() == 3 && args[2] == "wasm-calls" {
             let input = std.sys.Stdio.read_all_bytes(256 << 20)?
             std.sys.Stdio.write_out(wasm_batch(input)?)?
@@ -160,31 +152,6 @@ priv fn run(args: [str]) -> u8
             let input = std.sys.Stdio.read_all_bytes(64 << 20)?
             let text = module_replay(input, build_number(args[3]), build_number(args[4]))?
             std.sys.Stdio.write_out(text)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "icon-rgb" {
-            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
-            std.sys.Stdio.write_out(icon_rgb(input)?)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "paint-plate" {
-            let input = std.sys.Stdio.read_all_bytes(72 << 20)?
-            std.sys.Stdio.write_out(paint_plate(input)?)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "fit-row" {
-            let input = std.sys.Stdio.read_all_bytes(64 << 20)?
-            std.sys.Stdio.write_out(fit_row(input)?)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "font-glyphs" {
-            let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            std.sys.Stdio.write_out(glyph_batch(input)?)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "font-distances" {
-            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
-            std.sys.Stdio.write_out(distance_batch(input)?)?
             return 0
         }
         if args.len() > 3 && args[2] == "page-convert" {
@@ -209,22 +176,8 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(out.view_of())?
             return 0
         }
-        if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {
-            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
-            let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
-            let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
-            std.sys.Stdio.write_out(recipe_pack(args[0], path_resolve(args[0], home), game, args[2] == "picture-cells")?)?
-            return 0
-        }
         if args.len() == 3 && args[2] == "pack-packets" {
             std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
-            return 0
-        }
-        if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {
-            let data = std.sys.Stdio.read_all_bytes(32 << 20)?
-            let reader = CellInput { data: move data }
-            let packed = if args[2] == "pack-cells" { cell_pack(mut reader)? } else { cell_plates(mut reader)? }
-            std.sys.Stdio.write_out(packed)?
             return 0
         }
         if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {

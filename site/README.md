@@ -5,7 +5,6 @@ Use the [pixel game toolchain](../docs/pixels.md) with Node 22.16+, Clang, wasm-
 From the Rend root, install the dependencies and start the loopback server.
 
 ```sh
-npm ci --prefix tools/art
 npm ci --prefix site
 (cd site && npx playwright install chromium webkit)
 npm start --prefix site

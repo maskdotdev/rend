@@ -85,7 +85,7 @@ priv fn packet_read(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails 
 }
 
 /// The finished game.rpk, a size and a zlib stream. `prefix` holds the bytes of the game's own packed artwork as
-/// tools/art/pack.mjs writes them, or none. `prepared` is the atlas that a tool made, or empty.
+/// its recipe writes them, or none. `prepared` is the atlas that a tool made, or empty.
 priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     packet_compress(packet_block(root, project, prefix, prepared)?)
 }

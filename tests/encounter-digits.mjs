@@ -2,9 +2,8 @@
 // font atlas, never game state. Each count from 10 to 99 is drawn as stage.frag would sample it and
 // compared with the picture. Positions follow hud_bag, hud_stack and type.blood.
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { decodePng } from '../tools/lib/png.mjs'
 
-const { createCanvas, loadImage } = createRequire(new URL('../tools/art/package.json', import.meta.url))('@napi-rs/canvas')
 const METRICS = new URL('../examples/fractara/src/metrics.blood', import.meta.url)
 
 const TALL = { w: 390, h: 844, sheetX: 16, sheetY: 558 }
@@ -24,12 +23,7 @@ const MIN_LEAD = 0.03 // Over the second best count.
 
 const round = units => Math.floor((units + ATLAS.line / 2) / ATLAS.line)
 
-async function pixels(path) {
-  const image = await loadImage(path)
-  const { width, height } = image
-  const context = createCanvas(width, height).getContext('2d')
-  context.drawImage(image, 0, 0)
-  return { width, height, data: context.getImageData(0, 0, width, height).data }
+const pixels = async path => decodePng(await readFile(path), path)
 }
 
 // The centers, in logical pixels, of the screenshot pixels inside an area, with their blue values.

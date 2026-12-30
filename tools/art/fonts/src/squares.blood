@@ -36,7 +36,7 @@ priv fn album(root: str, obj: std.json.Value) -> Album needs { std.sys.Fs } fail
     let columns = side/(em+12)
     if columns == 0 || side%8 != 0 || side > 2048 { fail bad("Choose a side divisible by 8, from ${em+12} to 2048.") }
     // The generated table is part of the asset digest, including this header.
-    let prefix = source_prefix(obj,std.text.ascii_upper_str(lang),"$family $weight, written by tools/art/squares.mjs.")?
+    let prefix = source_prefix(obj,std.text.ascii_upper_str(lang),"$family $weight, written by ./rend font squares.")?
     let cells = select(folder,obj,family,weight)?
     if first == 0 || first+(cells.len()+columns*columns-1)/(columns*columns) > 0x40000000 { fail bad("Give the first picture a file number starting at 1.") }
     Album { folder,family,weight,em,columns,first,prefix,cells }

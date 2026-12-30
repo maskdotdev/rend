@@ -1,7 +1,6 @@
 namespace projects
 
-// Lossless transcode of mural v1 streams into entropy-packed plates. This writes the same bytes as packPlate in
-// tools/lib/plates.mjs and refuses the same input with the same words.
+// Lossless transcode of mural v1 streams into entropy-packed plates. engine/src/mural.blood reads them.
 //
 // words[0..127]  quantization steps, exactly as in v1
 // words[128..]   rANS stream with 58 shared tables:

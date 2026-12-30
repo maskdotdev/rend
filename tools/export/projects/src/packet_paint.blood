@@ -27,35 +27,3 @@ priv fn icon_rgb(png: [u8]) -> Vec<u8> fails { Invalid } {
     }
     out
 }
-
-// The painting never crosses the process boundary as uncompressed pixels.
-// The input begins with the same 40-byte settings as a mural batch entry.
-priv fn paint_plate(src: [u8]) -> Vec<u8> fails { Invalid } {
-    if src.len() < 52 { fail packet_invalid("Incomplete painting") }
-    let w = packet_u32(src,0)
-    let h = packet_u32(src,4)
-    if w == 0 || h == 0 || w > TEXTURE_SIDE || h > TEXTURE_SIDE { fail packet_invalid("Invalid painting dimensions") }
-    let file = src[40..]
-    let webp = packet_has(file,0,"RIFF")
-    let image = if webp { recipe_webp("Painting",file)? } else { texture_png(file,"Painting")? }
-    let xs = [filter_tap(0,image.width,w,image.width,x) for x in 0..w]
-    let pixels = Vec.filled<u8>(40+w*h*4,0)
-    for i in 0..40 { pixels[i] = src[i] }
-    for y in 0..h {
-        let tap = filter_tap(0,image.height,h,image.height,y)
-        for x in 0..w {
-            let p = filter_pixel(image,xs[x],tap,webp)
-            let alpha = p>>24
-            let at = 40+4*(y*w+x)
-            if alpha == 0 { continue }
-            if alpha == 255 { pixels.put_u32_le(at,p); continue }
-            let scale = 1.0f32/255.0
-            let inverse = 1.0f32/(alpha.to_f32()*scale)
-            for c in 0..3 {
-                let v = (p>>(8*c).to_u32())&255
-                pixels[at+c] = (v.to_f32()*scale*inverse*255.0).round_ties_even().to_u8()
-            }
-        }
-    }
-    mural_encode(pixels)?
-}

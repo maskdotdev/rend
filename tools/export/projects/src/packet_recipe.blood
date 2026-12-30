@@ -1,6 +1,6 @@
 namespace projects
 
-// File recipes and the canvas reference in tests/canvas-art.mjs share the same atlas writer. A recipe never
+// Every recipe that is a file uses this atlas writer. It never
 // executes a module or follows a path out of the project's assets directory.
 pub fn recipe_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }

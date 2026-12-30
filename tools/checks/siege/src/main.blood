@@ -13,28 +13,51 @@ priv fn raw(packed: [u8], tag: u32) -> Vec<u32> fails { projects.Invalid } {
     [std.bytes.load_u32_le(data, 4*i) for i in 0..data.len()/4]
 }
 
-priv fn refuse(words: [u32], at: u64, value: u32) fails { projects.Invalid } {
-    let broken = words.to_vec()
-    broken[at] = value
-    let before = broken.clone()
-    if siege.prepare(mut broken, 0) != 0 || broken != before { fail bad("Failed to reject damaged terrain at word $at without modifying it") }
+// What the player of this computer makes of a field, or nothing if it refuses it.
+priv fn opened(words: [u32], order: u32) -> Option<Vec<u32>> fails { projects.Invalid } {
+    let field = words.to_vec()
+    if siege.prepare(mut field, order) == 1 { return .Some(field) }
+    if field != words { fail bad("The player changed a field that it refused") }
+    .None
 }
 
-priv fn compare(a: [u32], b: [u32], legion: bool) fails { projects.Invalid } {
+// The browser's player runs the same rules after another code generator. Its module is played here, without a browser.
+priv struct Player { module: projects.WasmModule, machine: projects.WasmMachine, at: u64 }
+
+priv fn browser(bytes: [u8], words: u64) -> Player fails { projects.Invalid } {
+    let module = projects.wasm_read(bytes)?
+    let machine = projects.wasm_open(module, bytes)?
+    let _ = projects.wasm_call(module, mut machine, "__wasm_call_ctors", [])?
+    let at = projects.wasm_call(module, mut machine, "blood_alloc", [4*words, 16])? & 0xffffffff
+    if at == 0 || at+4*words > machine.memory.len() { fail bad("The browser's player has no room for the field") }
+    Player { module, machine, at }
+}
+
+priv fn Player.opened(mut player: Player, words: [u32], order: u32) -> Option<Vec<u32>> fails { projects.Invalid } {
+    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut player.machine.memory, player.at+4*i, words[i]) }
+    let taken = projects.wasm_call(player.module, mut player.machine, "siege_prepare", [player.at, words.len(), order.to_u64()])? & 0xffffffff
+    let field = [std.bytes.load_u32_le(player.machine.memory, player.at+4*i) for i in 0..words.len()]
+    if taken == 1 { return .Some(field) }
+    if field != words { fail bad("The browser's player changed a field that it refused") }
+    .None
+}
+
+// Both players have to open the coded field to the same words as the plain one, in both orders of
+// the colors, and have to refuse an overlapping stream, missing data and a broken distribution.
+priv fn compare(coded: [u32], plain: [u32], wasm: [u8]) fails { projects.Invalid } {
+    if coded.len() != plain.len() { fail bad("The coded field has another length than the plain one") }
+    let web = browser(wasm, coded.len())?
     for order in [0u32, 1] {
-        let field = a.to_vec()
-        let reference = b.to_vec()
-        if siege.prepare(mut field, order) != 1 || siege.prepare(mut reference, order) != 1 || field != reference {
-            fail bad("The player's decoded field differs from the reference in color order $order")
+        let .Some(expected) = opened(plain, order)? else { fail bad("The player refused the plain field") }
+        for (name, seen) in [("Mac", opened(coded, order)?), ("browser", web.opened(coded, order)?), ("browser", web.opened(plain, order)?)] {
+            if seen != .Some(expected.clone()) { fail bad("The $name player's field differs from the reference in color order $order") }
         }
     }
-    if legion {
-        let at = a[2].to_u64()+a[3].to_u64()
-        refuse(a, at, 16)?
-        refuse(a, at, 331776)?
-        refuse(a, at+1, 0)?
-        refuse(a, at+2, 0xffffffff)?
-        refuse(a, at+165887, a[at+165887]^0x80000000)?
+    let at = coded[2].to_u64()+coded[3].to_u64()
+    for (word, value) in [(at, 16u32), (at, 331776), (at+1, 0), (at+2, 0xffffffff), (at+165887, coded[at+165887]^0x80000000)] {
+        let broken = coded.to_vec()
+        broken[word] = value
+        if !opened(broken, 0)?.is_none() || !web.opened(broken, 0)?.is_none() { fail bad("A player took ground that is damaged at word $word") }
     }
 }
 
@@ -72,7 +95,8 @@ priv fn finish(dir: str, roster: str) needs { std.sys.Fs } fails { projects.Inva
 priv fn inspect(dir: str, roster: str, prepared: str, build: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { projects.Invalid, std.sys.IoError } {
     let legion = roster != "siege"
-    let native = (read_json(build)?.get("native") ?? .Null).as_str() ?? fail bad("Missing Mac app")
+    let players = read_json(build)?
+    let native = (players.get("native") ?? .Null).as_str() ?? fail bad("Missing Mac app")
     let name = if legion { "field.rpk" } else { "game.rpk" }
     let shipped = std.sys.Fs.read("$native/Contents/Resources/$name")?
     let icon = std.sys.Fs.read("$prepared/Citadel.icns")?
@@ -91,7 +115,10 @@ priv fn inspect(dir: str, roster: str, prepared: str, build: str)
     let reference = siege_recipe.pack_field(sheet.pixels, legion, false)?
     let plain = raw(reference, if legion { 0x36444c46 } else { 0x35444c46 })?
     if legion && packed.len() >= reference.len() { fail bad("The compact field did not save space") }
-    compare(actual, plain, legion)?
+    if legion {
+        let wasm = (players.get("wasm") ?? .Null).as_str() ?? fail bad("Missing WebAssembly player")
+        compare(actual, plain, std.sys.Fs.read(wasm)?)?
+    }
     let pixels = unpack(plain)?
     for i in 1536*864u64..pixels.len() {
         if pixels[i] != sheet.pixels[i] { fail bad("Foreground pixel changed at (${i%1536}, ${i/1536})") }

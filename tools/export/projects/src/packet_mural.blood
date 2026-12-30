@@ -121,25 +121,3 @@ priv fn mural_encode(src: [u8]) -> Vec<u8> fails { Invalid } {
     while out.len()%4 != 0 { out.push_byte(0) }
     std.bytes.Bytes.into_vec(move out)
 }
-
-// Keep a series of small plates in one process. There is no state shared
-// between tiles or between images, so a single plate encodes identically.
-priv fn mural_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
-    let out = std.bytes.Bytes.new()
-    let at = 0u64
-    let count = 0u64
-    while at < src.len() {
-        if at+40 > src.len() || count >= 64 { fail packet_invalid("Invalid mural batch") }
-        let w = packet_u32(src,at)
-        let h = packet_u32(src,at+4)
-        if w > 4096 || h > 4096 { fail packet_invalid("Invalid mural dimensions") }
-        let end = at+40+4*w*h
-        if end > src.len() { fail packet_invalid("Incomplete mural pixels") }
-        let words = mural_encode(src[at..end])?
-        out.push_u32_le(words.len().to_u32())
-        out.push_bytes(words)
-        at = end
-        count += 1
-    }
-    std.bytes.Bytes.into_vec(move out)
-}

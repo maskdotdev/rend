@@ -278,7 +278,7 @@ async function compareBrowser(name, file, folder, reference, rewound, replay) {
   } finally { await browser.close() }
 }
 
-export async function checkGrand({ values, files, folder, summary, art, cli, prove }) {
+export async function checkGrand({ values, files, folder, summary, cli, prove }) {
   const dir = join(folder, "native")
   mkdirSync(dir)
   prove("--demo", "--smooth", values.full ? "--proof-agent" : "--proof", dir)

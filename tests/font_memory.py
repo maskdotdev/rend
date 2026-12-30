@@ -60,7 +60,8 @@ def check(binary, label, options, budget, repeats, pages):
             source, peak, ms = measure(binary, "squares" if pages else "latin", path, options)
             peaks.append(peak)
             samples.append(ms)
-            digest = hashlib.sha256(source)
+            # The comment above the table says which command wrote it and may be worded differently.
+            digest = hashlib.sha256(b"".join(line for line in source.splitlines(True) if not line.startswith(b"//")))
             if pages:
                 require(b"columns: 19, em: 40" in source, "unexpected cell grid")
                 require(len(list(path.glob("*.webp"))) == pages, "wrong number of pages")
@@ -87,7 +88,7 @@ def check(binary, label, options, budget, repeats, pages):
     require(len(hashes) == 1, f"{label} output changed across runs")
     require(min(peaks) > 0 and max(peaks) <= budget * MIB, f"{label} missing RSS or over budget")
     if pages == 31:
-        require(hashes == {"34b8ef8ac6da5e2e77f34c072fd7ee3833b46f33b51dd0003fde63770ee3e5a3"},
+        require(hashes == {"b4b1d21c6edb4de35157cd6eece70355eaf05810be702c141ca269c9f69d6403"},
                 "Hangul table or page bytes changed")
 
 

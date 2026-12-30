@@ -54,16 +54,13 @@ priv fn pages_get(pages: Pages, kind: PageKind, page: [u8]) -> Vec<u8> needs { s
     made
 }
 
-/// The command behind tools/pixels/lossless.mjs. `what` names one of the kinds above, a format and a layout for the
-/// graphics card, or a whole package of artwork.
+/// The command behind tools/pixels/lossless.mjs, with which independent checks read the pages of a player. `what` names
+/// one of the kinds above, with a format and a layout for the graphics card.
 priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let pages = pages_open(root)?
     match what[0] {
-        "smaller" => pages_get(pages, .Smaller, page)?, "mask" => pages_get(pages, .Mask, page)?,
         "native" => pages_get(pages, .Native { mask: false }, page)?, "native-mask" => pages_get(pages, .Native { mask: true }, page)?,
         "gpu" => pages_get(pages, .Gpu { format: build_number(what[1]).to_u32(), layout: build_number(what[2]).to_u8(), early: what.len() > 3 }, page)?,
-        "web" => pages_web(pages, page, core_among(what, "small"), core_among(what, "early"))?,
-        "package" => pages_lighter(pages, page, true)?,
         _ => fail Invalid { message: "Unknown page conversion ${what[0]}" },
     }
 }

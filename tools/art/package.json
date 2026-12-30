@@ -2,12 +2,9 @@
   "name": "rend-art",
   "private": true,
   "type": "module",
-  "description": "Fonts for Blood artwork tools and optional Canvas comparisons",
+  "description": "Latin fonts for ./rend font",
   "dependencies": {
     "@fontsource/cinzel": "5.3.1",
     "@fontsource/fira-sans": "5.3.1"
-  },
-  "devDependencies": {
-    "@napi-rs/canvas": "0.1.100"
   }
 }

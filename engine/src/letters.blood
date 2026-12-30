@@ -1,6 +1,6 @@
 namespace rend
 
-// Text for games that draw with a Canvas. tools/art/letters.mjs stamps the glyphs into free space
+// Text for games that draw with a Canvas. `./rend font letters` stamps the glyphs into free space
 // in a game's atlas and prints the `Letters` value to paste next to its drawing code. Each letter
 // is one packet, so a score popup costs two or three of the 1,024 in a frame.
 

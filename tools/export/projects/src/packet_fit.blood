@@ -84,28 +84,3 @@ priv fn fit_image(mut out: Vec<u8>, row: FitRow, src: [u8], name: str, i: u64, r
     let image = if webp { recipe_webp(name,src)? } else { texture_png(src,name)? }
     fit_cells(mut out,image,webp,row,i,if repeat { row.count } else { 1u64 })?
 }
-
-// Eight header words followed by length-prefixed PNG or WebP files. A single
-// input can fill a whole row. In that case decode it and find its bounds once.
-priv fn fit_row(data: [u8]) -> Vec<u8> fails { Invalid } {
-    if data.len() < 36 { fail packet_invalid("Incomplete sprite row") }
-    let row = FitRow { width:packet_u32(data,0), height:packet_u32(data,4), count:packet_u32(data,8),
-        cell_w:packet_u32(data,12), cell_h:packet_u32(data,16), percent:packet_u32(data,20),
-        mirror:packet_u32(data,24) == 1, threshold:packet_u32(data,28) }
-    if packet_u32(data,24) > 1 { fail packet_invalid("Invalid sprite row") }
-    let out = fit_buffer(row)?
-    let pos = 32u64
-    for i in 0..row.count {
-        if pos+4 > data.len() { fail packet_invalid("Missing sprite in row") }
-        let size = packet_u32(data,pos)
-        pos += 4
-        if size < 8 || pos+size > data.len() { fail packet_invalid("Invalid sprite length") }
-        let src = data[pos..pos+size]
-        pos += size
-        let repeat = i == 0 && pos == data.len()
-        fit_image(mut out, row, src, "Sprite", i, repeat)?
-        if repeat { break }
-    }
-    if pos != data.len() { fail packet_invalid("Unexpected bytes after sprite row") }
-    out
-}

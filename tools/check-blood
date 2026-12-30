@@ -74,9 +74,9 @@ cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine", "examples/siege", "examples/emberfall"] }' > "$dir/catalog/workspace.blood"
 
-# Blank atlas and bough for the native Foxfire generator. The three on-frame
-# eyes must come from the generator itself.
-dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=1 2>/dev/null
+# The pictures that the recipe of Foxfire redraws.
+mkdir -p "$dir/src/examples/foxfire/assets"
+cp examples/foxfire/assets/atlas.png examples/foxfire/assets/bough.png "$dir/src/examples/foxfire/assets/"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
@@ -101,8 +101,8 @@ done
     (cd "$dir/stream" && "$BLOOD" test --db .blood --format=compact) > "$dir/stream.txt" 2>&1 || { cat "$dir/stream.txt" >&2; exit 1; }
     grep -q 'executed=13 passed=13 failed=0 skipped=0 refused=0' "$dir/stream.txt" || { cat "$dir/stream.txt" >&2; exit 1; }
     echo 'Blood-only texture residency passed'
-    ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
-    "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"
+    ./rend blood test examples/foxfire/recipe --engine native --format=compact > "$dir/foxfire.txt" 2>&1 || { cat "$dir/foxfire.txt" >&2; exit 1; }
+    echo 'Blood-only Foxfire artwork passed'
     (cd "$dir/catalog"
         # Nothing here may need WebAssembly, whatever this computer has.
         BLOOD_WASM_LD=$dir/none
@@ -477,11 +477,6 @@ done
     ./rend retry sample.rendcase --candidate working --repeat 100 --json > retry
     grep -qF '"assertion_passed":true,' retry
 )
-test "$(wc -c < "$dir/crows.rgba")" -eq $((4 * 1024 * 512))
-printf '\377\351\250\377' > "$dir/eye.rgba"
-for x in 28 140 252; do
-    dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
-done
 cmp tools/cli/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 
 # A page holds a player for the browser in JavaScript. An export reads that as data and runs none of it. From here on

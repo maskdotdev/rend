@@ -1,6 +1,6 @@
 namespace siege_recipe
 
-// Repository fixtures from tests/siege/pack.mjs. The checksums cover every byte of the original
+// Fixtures from the packer in JavaScript that this one replaced. The checksums cover every byte of the original
 // uncompressed stream. Different zlib encoders need not choose the same block boundaries.
 priv fn field_fixture(sheet: [u32], edition: u32) -> Vec<u8>
     needs { std.test.Asserts } fails { projects.Invalid, std.compress.deflate.Error } {

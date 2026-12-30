@@ -66,56 +66,10 @@ export function building(op, args, settings, env = {}) {
   })
 }
 
-// Plate streams, masks and PCM can be larger than command-line limits.
-export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
-export const pictureStream = project => packBinary("picture-cells", JSON.stringify(project))
-export function readPictureCells(project) {
-  const bytes = pictureStream(project)
-  let offset = 0
-  const word = () => { const n = bytes.readUInt32LE(offset); offset += 4; return n }
-  const count = word(), glyphs = word()
-  const read = glyph => {
-    const width = word(), height = word(), value = word(), length = word()
-    const pixels = bytes.subarray(offset, offset + length)
-    offset += length
-    if (pixels.length !== length || length !== (glyph ? Math.ceil(width * height / 2) : width * height * 4)) {
-      throw Error("Invalid picture cell")
-    }
-    return glyph ? { width, height, advance: value, mask: pixels } : { width, height, stored: value, rgba: pixels }
-  }
-  const tiles = Array.from({ length: count }, () => read(false))
-  const type = Array.from({ length: glyphs }, () => read(true))
-  if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
-  return { tiles, type }
-}
-
 /** Draws a frame of a project in Blood, from one file to another. */
 export const drawFrame = (project, from, to) => building("draw-frame", [from, to], project)
-/** The program that examples/NAME/art compiles to, for that folder's art.mjs. */
-export const artGenerator = name => building("art-generator", [name])
 /** A finished game.rpk with nothing but the presentation of a project. */
 export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
-export function packCells(input) { return packBinary("pack-cells", input) }
-
-export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {
-  if (files.length !== 1 && files.length !== count) throw Error("Expected one picture or a picture for each sprite")
-  function words(...values) {
-    const bytes = Buffer.alloc(4 * values.length)
-    values.forEach((v, i) => bytes.writeUInt32LE(v, 4 * i))
-    return bytes
-  }
-  const header = words(width, height, count, cellWidth, cellHeight, percent, Number(mirror), threshold)
-  const input = Buffer.concat([header, ...files.flatMap(file => [words(file.length), file])])
-  return packBinary("fit-row", input)
-}
-
-export const pngRows = input => packBinary("png-rows", input)
-export const iconRgb = input => packBinary("icon-rgb", input)
-export const paintPlate = input => packBinary("paint-plate", input)
-export const muralWords = input => packBinary("mural-words", input)
-export const paletteImage = input => packBinary("palette-png", input)
-export const fontGlyphs = input => packBinary("font-glyphs", input)
-export const fontDistances = input => packBinary("font-distances", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
   const raw = webColors(input)
@@ -133,7 +87,7 @@ export const convertPage = (input, ...what) => packBinary("page-convert", input,
 function packBinary(op, input, more = []) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op, ...more]
-  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" ? 65 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
@@ -154,22 +108,4 @@ export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
   if (result.error) throw result.error
   if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
   return result.stdout
-}
-
-export function packPlates(files, width, height) {
-  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
-  const input = [word(width), word(height)]
-  for (const file of files) {
-    const data = readFileSync(file)
-    input.push(word(data.length), data)
-  }
-  const output = packBinary("pack-plates", Buffer.concat(input))
-  let at = 0
-  const plates = files.map(() => {
-    const n = output.readUInt32LE(at)
-    at += 4 + n
-    return output.subarray(at - n, at)
-  })
-  if (at !== output.length) throw Error("Incomplete Blood plate batch")
-  return plates
 }

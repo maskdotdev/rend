@@ -1,6 +1,6 @@
 namespace rend
 
-// Sharp text at any size and turn, for games with the quads renderer. tools/art/font.mjs puts the letters into the
+// Sharp text at any size and turn, for games with the quads renderer. `./rend font latin` puts the letters into the
 // game's atlas and writes the `Font` constant that knows them. Each letter that shows is one quad.
 //
 // `Canvas.text`, `centered` and `number` draw with a font as they do with `Letters`. `words` can do more.
@@ -12,7 +12,7 @@ const NO_BREAK: u32 = 160
 const WHOLE: i64 = 1000 // metrics are in thousandths of the size
 const LARGEST: i64 = 0x100000000 // 65,536 pixels, in as many parts
 
-/// What tools/art/font.mjs knows about the letters. `em` is their size in texels. A line that is `size` high has its
+/// What `./rend font latin` knows about the letters. `em` is their size in texels. A line that is `size` high has its
 /// baseline at `rise` thousandths, and the next line of a paragraph starts `line` thousandths below.
 ///
 /// Both tables hold numbers of 6 bits as characters. A line of `marks` is one letter, in the order of their codes: 3

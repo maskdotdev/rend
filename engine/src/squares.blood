@@ -4,7 +4,7 @@ namespace rend
 const SQUARE_PAGE: u32 = 1
 const NO_SQUARES: u32 = 7
 
-/// tools/art/squares.mjs writes pairs of three six-bit digits, ordered by character.
+/// `./rend font squares` writes pairs of three six-bit digits, ordered by character.
 /// The first number is the code, the second the cell in reading order over all files.
 pub struct Squares { cells: str = "", first: u32 = 0, columns: u32 = 0, em: u32 = 0 }
 

@@ -1,6 +1,6 @@
 namespace rend
 
-// Produced by tools/lib/rans.mjs with the same sequence as below. Keep
+// Produced once by a separate writer with the same sequence as below. Keep
 // this fixture fixed so a coordinated writer and reader drift is visible.
 priv const INK_STREAM: [u32; 12] = [
     35782929, 71566131, 107349333, 143132535, 178915737, 214698939, 250482141,

@@ -7,6 +7,7 @@ base=.rend/qa/milestone-9
 roster=siege
 prefix=siege
 flag=
+target=native
 live=false
 evidence=false
 for arg in "$@"; do
@@ -15,8 +16,8 @@ for arg in "$@"; do
         --help) exec node tests/siege/check.mjs "$@" ;;
         --evidence) evidence=true ;;
         --evidence=*) base=${arg#*=} ;;
-        --legion) roster=legions; prefix=legion; flag=$arg ;;
-        --grand) roster=grand_siege; prefix=grand; flag=$arg ;;
+        --legion) roster=legions; prefix=legion; flag=$arg; target=both ;;
+        --grand) roster=grand_siege; prefix=grand; flag=$arg; target=both ;;
         --live) live=true ;;
     esac
 done
@@ -25,13 +26,12 @@ mkdir -p -- "$base"
 folder=$(mktemp -d "$base/$prefix-XXXXXX")
 ./rend blood test examples/siege/recipe tools/checks/siege --engine native --format=compact
 
-# The old canvas painter still supplies a second field to the independent
-# Wasm codec and split-frame tests. It never writes the release evidence.
+# Compare the field that the players carry with a fresh painting before anything plays.
 if "$live"; then
     program="$folder/check-field"
     trap 'rm -f "$program"' EXIT
     ./rend blood build siege_check.main --release -o "$program"
-    ./rend siege ${flag:+"$flag"} build --target native > "$folder/build.json"
+    ./rend siege ${flag:+"$flag"} build --target "$target" > "$folder/build.json"
     fresh=$(./rend art "$roster" --renderer pixels)
     "$program" "$folder" "$roster" "$fresh" "$folder/build.json"
 fi

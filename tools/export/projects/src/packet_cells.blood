@@ -29,9 +29,6 @@ priv fn cell_image(mut header: Vec<u8>, index: u64, offset: u64, w: u64, h: u64,
     header.put_u32_le(at+8, h.to_u32())
     header.put_u32_le(at+12, advance.to_u32())
 }
-priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
-    cell_write(mut r, false)?
-}
 
 // Recipes that extend this bank can take it before compression.
 priv fn cell_write(mut r: CellInput, raw_only: bool) -> Vec<u8> fails { Invalid } {
@@ -124,22 +121,4 @@ pub fn cell_plate(packed: [u8], w: u64, h: u64, i: u64) -> Vec<u8> fails { Inval
     try { packet_plate(raw, w, h)? } catch {
         Invalid { message } => fail packet_invalid("Backdrop $i $message")
     }
-}
-
-// A game may keep smaller plates after its ordinary atlas. Keep offsets and
-// game-specific trailers with the recipe and share the same mural codec.
-priv fn cell_plates(mut r: CellInput) -> Vec<u8> fails { Invalid } {
-    let w = r.word()?
-    let h = r.word()?
-    if w == 0 || h == 0 || w > 4096 || h > 4096 { fail packet_invalid("Invalid plate dimensions") }
-    let out = std.bytes.Bytes.new()
-    let i = 0u64
-    while r.pos < r.data.len() {
-        let data = cell_plate(r.blob()?, w, h, i)?
-        if out.len() + data.len() + 4 > 16 << 20 { fail packet_invalid("Too many packed plates") }
-        out.push_u32_le(data.len().to_u32())
-        out.push_bytes(data)
-        i += 1
-    }
-    out.view_of().to_vec()
 }

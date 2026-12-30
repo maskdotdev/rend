@@ -524,7 +524,7 @@ test "a sound gets the narrowest code that stays close to it, or none" {
         given.append_cloned(recipe_bytes([pcm.len().to_u32()]))
         given.append_cloned(pcm)
     }
-    let words = recipe_opened(cell_pack(mut CellInput { data: std.bytes.Bytes.from_vec(given.clone()) })?)?
+    let words = recipe_opened(cell_write(mut CellInput { data: std.bytes.Bytes.from_vec(given.clone()) }, false)?)?
     let raw = recipe_bytes(words)
     for i in 0..own.len() {
         let (bits, size, digest) = expected[i]
@@ -537,7 +537,7 @@ test "a sound gets the narrowest code that stays close to it, or none" {
     let long = given.clone()
     long.append_cloned(recipe_bytes([0]))
     for row in [(given.slice(0, given.len() - 1), "Incomplete art data"), (long, "Unexpected data after the artwork")] {
-        let said = try { let _ = cell_pack(mut CellInput { data: std.bytes.Bytes.from_vec(row.0.clone()) })?; "" } catch { Invalid { message } => message }
+        let said = try { let _ = cell_write(mut CellInput { data: std.bytes.Bytes.from_vec(row.0.clone()) }, false)?; "" } catch { Invalid { message } => message }
         assert said == row.1
     }
 }

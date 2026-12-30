@@ -91,10 +91,9 @@ Run `./tools/check-fractara --native` for the game, recipe, preview and worker t
 
 Run `./tools/check-fractara-worker --postgres` to test snapshot rollback in a temporary PostgreSQL 16 cluster. It uses the server programs described above and needs neither the Go server nor a Fractara checkout.
 
-The separate **live QA suite** needs the live setup above, Node.js and [Playwright with its browsers](preview.md#repeat-the-checks). Install the image reader for the screenshot checks before running the suite.
+The separate **live QA suite** needs the live setup above, Node.js and [Playwright with its browsers](preview.md#repeat-the-checks).
 
 ```sh
-npm ci --prefix tools/art
 ./tools/check-fractara --live --pace 8 --evidence .rend/qa/runs
 ./tools/check-fractara --live --browser webkit --pace 8 --evidence .rend/qa/runs
 ```
