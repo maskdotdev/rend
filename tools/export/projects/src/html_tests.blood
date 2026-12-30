@@ -250,6 +250,16 @@ test "an ordered shader needs less to sort its materials" {
     }
 }
 
+test "a file of a game for the look of a package is no shader beside it" {
+    for (extra, wanted) in [("", "orderedMaterials"), (",\"own.frag\"", "materials")] {
+        provide { std.sys.MemFs } {
+            media_put("/work/examples/a", "{\"wave.frag\":\"#define REND_ORDERED 1\\n\",\"look.frag\":\"float a;\\n\",\"own.frag\":\"float b;\\n\"}")?
+            let plan = html_planned("{\"home\":\"examples/a\",\"presentation\":{\"quads\":64,\"fragment\":[\"wave.frag\",\"look.frag\"$extra],\"packages\":[{\"name\":\"wave\",\"shader\":\"wave.frag\",\"files\":[\"look.frag\"]}]}}", "{}")?
+            assert plan.arrange == wanted
+        }
+    }
+}
+
 test "a page hears nothing of the settings for developers" {
     let out = std.json.object()
     html_client(mut out, html_json(r#"{"title":"Moth","name":"moth","home":"/secret","words":9,"width":4,"height":5,"history":7,"typed":true,"keys":3,

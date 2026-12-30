@@ -1,7 +1,8 @@
 namespace cove
 
 // Eight buoys in a cove. Put a flag on each while it blinks. The water moves with the package `coast`, on four pieces of
-// ground from the atlas that a slow camera passes, so a seam between them would show.
+// ground from the atlas that a slow camera passes, so a seam between them would show. With an even seed it is night, and
+// the buoys and a lantern that moves light the water and the ground.
 
 const BUOYS: u32 = 8
 const PACE: u32 = 24 // ticks that a buoy blinks
@@ -63,6 +64,11 @@ impl rend.play.Game for World {
             let at = rend.area(x * LARGE - left - 5, y * LARGE - 5, 10, 10)
             c.ellipse(at, if w.over() == i { 0xffe070ff } else { 0xc8503cff })
             if w.flags & 1 << i != 0 { c.solid(rend.area(at.x + 5, at.y - 14, 12, 8), 0xf4f0e8ff) }
+        }
+        if w.seed % 2 == 0 {
+            c.dusk(0x304060ff)
+            for (x, y) in PLACES { c.light(x * LARGE - left, y * LARGE, 44, 0x806030ff) }
+            c.light(240, 160 + rend.sin(w.tick * 60) * 100 / 65536, 90, 0xa09070ff)
         }
         for i in 0..w.missed { c.disc(20 + i.to_i32() * 18, 304, 6, 0xe0604cff) }
     }

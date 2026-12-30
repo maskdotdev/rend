@@ -33,3 +33,44 @@ fn view(mut lists: [Canvas], choice: u32) { lists[0].files[0] = choice }
 
 /// Whether these are bits that a host may pass.
 fn viewed(choice: u32) -> bool { choice < 8 && choice & 3 != 3 }
+
+// ---- Less by itself ----
+//
+// A host keeps one word for a device whose player has not chosen. Like the choice itself it has the detail in bits 16 and
+// 17. The rest counts: pictures in bits 0 to 6, late ones in 7 to 11, a bad stretch before this one in 12, the quickest
+// gap of the visit in quarters of a millisecond in 18 to 25 and pictures to leave out in 26 to 31.
+
+const LATE: u32 = 23000 // microseconds. More is less than 45 pictures a second on any display
+const HALVED: u32 = 28000 // a browser that saves power never gets below this
+const CRAWL: u32 = 40000 // late even for such a browser
+const STRETCH: u32 = 120 // pictures that are judged together
+const MANY: u32 = 30 // late ones among them that make the stretch a bad one
+const PAUSE: u32 = 1000000 // longer than this nobody was drawing
+const SETTLE: u32 = 45 // pictures after a break or a change, when a device loads and compiles
+
+/// Hears of the time in microseconds between two pictures, or 0 after a break, and returns the new word. Two bad stretches
+/// in a row take away one step of the detail. It never comes back by itself, because a picture that changes to and fro
+/// disturbs more than one with less in it. Whoever chose for themselves is never asked.
+pub fn ease(state: u32, gap: u32) -> u32 {
+    let tier = (state >> 16) & 3
+    if tier >= 2 { return state }
+    let quickest = (state >> 18) & 255
+    if gap == 0 || gap > PAUSE { return eased(tier, quickest, SETTLE) }
+    let quarter = std.num.clamp(gap / 250, 1, 255)
+    if quickest == 0 || quarter < quickest { quickest = quarter }
+    let left = state >> 26
+    if left > 0 { return eased(tier, quickest, left - 1) }
+    // Thirty even pictures a second may be all that a browser gives. Then the last step would only cost the picture.
+    let limit = if tier == 1 && quickest * 250 >= HALVED { CRAWL } else { LATE }
+    let seen = (state & 127) + 1
+    let late = ((state >> 7) & 31) + if gap > limit { 1u32 } else { 0 }
+    let before = state & 4096
+    if late >= MANY {
+        if before != 0 { return eased(tier + 1, quickest, SETTLE) }
+        return eased(tier, quickest, 0) | 4096
+    }
+    if seen >= STRETCH { return eased(tier, quickest, 0) }
+    eased(tier, quickest, 0) | before | late << 7 | seen
+}
+
+fn eased(tier: u32, quickest: u32, left: u32) -> u32 { tier << 16 | quickest << 18 | left << 26 }
