@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSy
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { readProject } from "../../tools/export/project.mjs"
-import { field } from "./build.mjs"
+import { field } from "../../tools/siege/build.mjs"
 import { native, wasm, web } from "../../tools/pixels/build.mjs"
 import { evidence, hooks, playMac, playWeb, together } from "../../tools/pixels/evidence.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"

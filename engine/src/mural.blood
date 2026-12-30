@@ -305,7 +305,7 @@ priv fn mural_channel(value: i32) -> u32 {
 //   18..21 last nonzero AC, luma and chroma, above slot 2 then below 3
 //   22..33 slots 1 and 2, by DC slope: nine luma tables, then three chroma
 //   34..57 other AC, by activity: three luma bands of six tables, then six chroma
-// Every context here is mirrored by packPlate in tools/lib/plates.mjs.
+// Every context here is mirrored by packet_plate in tools/export/projects/src/packet_plate.blood.
 
 priv const PLATE_TABLES: u64 = 58
 priv const PLATE_LAST: u64 = 8

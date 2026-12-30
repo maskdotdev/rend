@@ -1,0 +1,230 @@
+namespace artwork
+
+// Packs artwork as a build does and opens it with the code that every game ships. The two share nothing but the format, so
+// a mistake on one side shows. recipe_tests.blood beside the packer says which pictures and letters a recipe gives.
+
+/// Numbers that look random and are the same for a seed on every computer.
+struct Dice { state: u64 }
+fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % sides
+}
+
+fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
+fn words(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, 4 * i) for i in 0..bytes.len() / 4] }
+
+/// A color of four bits a channel as a game draws it: with eight bits, multiplied by its alpha and rounded to the nearest.
+fn drawn(rgba: [u8]) -> u32 {
+    let a = rgba[3].to_u32() * 17
+    let out = a << 24
+    for i in 0..3u64 { out = out | (2 * 17 * rgba[i].to_u32() * a + 255) / 510 << (8 * i).to_u32() }
+    out
+}
+
+/// A round wave with a rough edge, or only clicks, which no code can follow.
+fn sound(mut d: Dice, samples: u64, clicks: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let half = 30 + d.roll(200).to_i64()
+    let loud = 2000 + d.roll(28000).to_i64()
+    for i in 0..samples {
+        let at = i.to_i64() % half
+        let high = 4 * loud * at / half * (half - at) / half
+        let value = if clicks { if i % 100 == 99 { 32767 } else { 0i64 } } else { (if i.to_i64() / half % 2 == 0 { high } else { 0 - high }) + d.roll(9).to_i64() }
+        let bits = ((value + 65536) % 65536).to_u64()
+        out.push((bits & 255).to_u8())
+        out.push((bits >> 8).to_u8())
+    }
+    out
+}
+
+fn wav(pcm: [u8], rate: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le((36 + pcm.len()).to_u32())
+    out.push_str("WAVEfmt ")
+    for value in [16u32, 65537, rate, 2 * rate, 1048578] { out.push_u32_le(value) }
+    out.push_str("data")
+    out.push_u32_le(pcm.len().to_u32())
+    out.push_bytes(pcm)
+    (move out).into_vec()
+}
+
+fn sample(words: [u32], i: u64) -> i64 {
+    let bits = (words[i / 2] >> (16 * (i % 2)).to_u32() & 65535).to_i64()
+    if bits > 32767 { bits - 65536 } else { bits }
+}
+
+/// A coded sound may be a little off everywhere, but never by much and never for long.
+fn close(was: [u32], now: [u32], samples: u64) -> bool {
+    let (noise, energy) = (0i64, 0i64)
+    for i in 0..samples {
+        let off = sample(was, i) - sample(now, i)
+        if off >= 1000 || off <= -1000 { return false }
+        noise += off * off
+        energy += sample(was, i) * sample(was, i)
+    }
+    noise * 1585 <= energy
+}
+
+/// A picture with soft slopes, noise and holes.
+fn painting(mut d: Dice, width: u64, height: u64) -> projects.Texture {
+    let pixels: Vec<u32> = []
+    for y in 0..height {
+        for x in 0..width {
+            let light = (x * 255 / width) | (y * 255 / height) << 8 | ((x + 2 * y) % 256) << 16
+            let alpha = if (x / 5 + y / 7) % 4 == 0 { 0u64 } else if (x + y) % 3 == 0 { d.roll(256) } else { 255 }
+            pixels.push(((light ^ d.roll(1 << 24) & 0x1f1f1f) | alpha << 24).to_u32())
+        }
+    }
+    projects.Texture { width, height, pixels }
+}
+
+@timeout(ms: 120000)
+test "a game finds every pixel, letter, sound and backdrop of its recipe" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let temp = std.r#test.TempDir.with_prefix("rend-artwork")?
+        defer { temp.close() ?? () }
+        let home = std.sys.Fs.resolve(temp.path())?
+        std.sys.Fs.make_dir_all("$home/assets")?
+        let dice = Dice { state: 2027 }
+        let picture = painting(mut dice, 96, 64)
+        std.sys.Fs.write("$home/assets/a.png", projects.png_file(picture)?)?
+        let clips = [sound(mut dice, 3001, false), sound(mut dice, 400, true), sound(mut dice, 1, false), sound(mut dice, 2500, false)]
+        for i in 0..clips.len() { std.sys.Fs.write("$home/assets/s$i.wav", wav(clips[i], 11025))? }
+        let sky = projects.painting_words(picture, 320, 180, 60.0)?
+        let packed: Vec<u8> = []
+        std.compress.deflate.deflate_zlib_level_into(sky, 9, mut packed)
+        std.sys.Fs.write("$home/assets/sky.mrl", packed)?
+        std.sys.Fs.write("$home/assets/pack.json", std.bytes.of_str(r#"{"backdrops":["sky.mrl","sky.mrl"],
+            "sprites":[{"file":"a.png","width":24,"height":32},{"file":"a.png","width":48,"height":64,"count":1,"scaled":[31,77]},
+                {"file":"a.png","width":32,"height":32,"count":4,"diamond":{"frame":2,"radius":13}},{"file":"a.png","width":96,"height":64,"smooth":true,"scaled":[40,30]}],
+            "fonts":[{"family":"fira-sans","size":11},{"family":"cinzel","size":30}],"sounds":["s0.wav","s1.wav","s2.wav","s3.wav"]}"#))?
+        let game = std.json.Value.parse(r#"{"width":320,"height":180,"audio":{"count":4,"table":24,"rate":11025}}"#)?
+        let block = projects.recipe_pack(root, home, game, false)?
+        let cells = projects.recipe_pack(root, home, game, true)?
+        let a = words(std.compress.deflate.inflate_zlib(block[36..], std.compress.deflate.Options { max_out: 6291456 })?)
+        assert a.len() * 4 == word(block, 32)
+
+        let atlas = rend.Atlas { width: 320, height: 180, backdrops: 2, sprites: 8 + 1 + 4 + 1, fonts: 2, cues: 4 }
+        let before = a.clone()
+        let frame: Vec<u32> = [0 for _ in 0..320 * 180]
+        assert word(cells, 0) == 14 && word(cells, 4) == 2 * 95
+        assert atlas.fits(a) && atlas.prepare(mut a, mut frame)
+
+        let at = 8u64
+        for id in 0..14u32 {
+            let art = atlas.sprite(a, id)
+            assert (art.w.to_u64(), art.h.to_u64()) == (word(cells, at), word(cells, at + 4))
+            assert word(cells, at + 12) == (art.w * art.h * 4).to_u64()
+            at += 16
+            for y in 0..art.h {
+                let row = art.row(a, y)
+                for x in 0..art.w {
+                    assert row.get(a, x) == drawn(cells[at..at + 4])
+                    at += 4
+                }
+            }
+        }
+        for font in 0..2u32 {
+            for code in 32..127u32 {
+                let art = atlas.glyph(a, font, code)
+                assert (art.w.to_u64(), art.h.to_u64(), art.advance.to_u64()) == (word(cells, at), word(cells, at + 4), word(cells, at + 8))
+                let size = word(cells, at + 12)
+                assert size == ((art.w * art.h).to_u64() + 1) / 2
+                at += 16
+                for i in 0..(art.w * art.h).to_u64() {
+                    let bits = a[art.at + i / 8] >> (4 * (i % 8)).to_u32() & 15
+                    assert bits == (cells[at + i / 2] >> (4 * (i % 2)).to_u8() & 15).to_u32()
+                }
+                at += size
+            }
+        }
+        assert at == cells.len()
+
+        for i in 0..clips.len() {
+            let (from, samples) = (a[24 + 2 * i].to_u64(), a[25 + 2 * i].to_u64())
+            assert samples == clips[i].len() / 2
+            let clip = clips[i].clone()
+            while clip.len() % 4 != 0 { clip.push(0) }
+            let now = a[from..from + (samples + 1) / 2]
+            // Clicks and a single step stay as they were.
+            assert (before[48 + i] == 0) == (i == 1 || i == 2)
+            if before[48 + i] == 0 { assert now == words(clip).view_of() } else { assert close(words(clip), now, samples) }
+        }
+
+        // The packer writes the painting again in fewer bytes. No pixel may change by that.
+        let straight: Vec<u32> = [0 for _ in 0..320 * 180]
+        assert rend.unpack_mural(words(sky), 320, 180, mut straight)
+        for i in 0..2u32 {
+            assert atlas.backdrop(a, i, mut frame) && frame == straight
+            frame[7] = 1
+        }
+        assert before[5].to_u64() * 4 < sky.len()
+    }
+}
+
+/// Sprites of any size with runs, slopes, noise and clear pixels.
+fn sprites(mut d: Dice) -> Vec<projects.ArtTile> {
+    let tiles: Vec<projects.ArtTile> = []
+    for _ in 0..1 + d.roll(9) {
+        let (width, height, kind) = (1 + d.roll(40), 1 + d.roll(24), d.roll(4))
+        let rgba: Vec<u8> = []
+        for i in 0..width * height {
+            let clear = d.roll(5) == 0 && kind != 0
+            for channel in 0..4u64 {
+                rgba.push((match kind {
+                    0 => if channel == 3 { 15u64 } else { 9 },
+                    1 => (i % width + channel * i / width) % 16,
+                    _ => d.roll(16),
+                }).to_u8())
+            }
+            if clear { rgba[4 * i + 3] = 0 }
+        }
+        tiles.push(projects.ArtTile { width, height, rgba })
+    }
+    tiles
+}
+
+test "sprites of any size come back to the bit" (seed: u64) {
+    let dice = Dice { state: seed }
+    let tiles = sprites(mut dice)
+    let (entries, expected): (Vec<u32>, Vec<u32>) = ([], [])
+    for tile in tiles {
+        for value in [0u64, tile.width, tile.height, 0] { entries.push(value.to_u32()) }
+        for i in 0..tile.width * tile.height { expected.push(drawn(tile.rgba[4 * i..4 * i + 4])) }
+    }
+    let got: Vec<u32> = [1 for _ in 0..expected.len()]
+    let stream = words(projects.packet_tiles(tiles)?)
+    assert rend.unpack_tiles(stream, entries, mut got) && got == expected
+    // Nothing in the stream is spare.
+    assert !rend.unpack_tiles(stream[..stream.len() - 1], entries, mut got)
+}
+
+test "a sound of any length stays close" (seed: u64) {
+    let dice = Dice { state: seed }
+    let samples = 1 + dice.roll(1500)
+    let clicks = dice.roll(4) == 0
+    let clip = sound(mut dice, samples, clicks)
+    let (stream, width) = projects.packet_cue(clip)
+    if samples > 200 { assert (width == 0) == clicks }
+    while clip.len() % 4 != 0 { clip.push(0) }
+    if width == 0 { assert stream.view_of() == clip[..2 * samples]; return }
+    while stream.len() % 4 != 0 { stream.push(0) }
+    assert stream.len() < clip.len()
+    let got: Vec<u32> = [0 for _ in 0..(samples + 1) / 2]
+    assert rend.unpack_cue(words(stream), width.to_u32(), samples.to_u32(), mut got)
+    assert close(words(clip), got, samples)
+}
+
+test "a backdrop of any size shows the painting that it was made from" (seed: u64) {
+    let dice = Dice { state: seed }
+    let (width, height) = (1 + dice.roll(90), 1 + dice.roll(70))
+    let sky = projects.painting_words(painting(mut dice, 1 + dice.roll(50), 1 + dice.roll(50)), width, height, (10 + dice.roll(90)).to_f64())?
+    let plate = words(projects.packet_plate(sky, width, height)?)
+    let (one, two): (Vec<u32>, Vec<u32>) = ([0 for _ in 0..width * height], [1 for _ in 0..width * height])
+    assert rend.unpack_mural(words(sky), width.to_u32(), height.to_u32(), mut one)
+    assert rend.unpack_plate(plate, width.to_u32(), height.to_u32(), mut two)
+    assert one == two
+    assert !rend.unpack_plate(plate[..plate.len() - 1], width.to_u32(), height.to_u32(), mut two)
+}

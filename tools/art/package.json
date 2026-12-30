@@ -2,7 +2,7 @@
   "name": "rend-art",
   "private": true,
   "type": "module",
-  "description": "Fonts for Blood artwork tools and optional Canvas comparisons",
+  "description": "Fonts for the artwork tools, and the canvas of one check of Fractara's digits",
   "dependencies": {
     "@fontsource/cinzel": "5.3.1",
     "@fontsource/fira-sans": "5.3.1"

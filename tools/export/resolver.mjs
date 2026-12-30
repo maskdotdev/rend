@@ -66,37 +66,12 @@ export function building(op, args, settings, env = {}) {
   })
 }
 
-// Plate streams, masks and PCM can be larger than command-line limits.
-export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
-export const pictureStream = project => packBinary("picture-cells", JSON.stringify(project))
-export function readPictureCells(project) {
-  const bytes = pictureStream(project)
-  let offset = 0
-  const word = () => { const n = bytes.readUInt32LE(offset); offset += 4; return n }
-  const count = word(), glyphs = word()
-  const read = glyph => {
-    const width = word(), height = word(), value = word(), length = word()
-    const pixels = bytes.subarray(offset, offset + length)
-    offset += length
-    if (pixels.length !== length || length !== (glyph ? Math.ceil(width * height / 2) : width * height * 4)) {
-      throw Error("Invalid picture cell")
-    }
-    return glyph ? { width, height, advance: value, mask: pixels } : { width, height, stored: value, rgba: pixels }
-  }
-  const tiles = Array.from({ length: count }, () => read(false))
-  const type = Array.from({ length: glyphs }, () => read(true))
-  if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
-  return { tiles, type }
-}
-
 /** Puts everything that examples/NAME/art makes into a folder. */
 export const artFiles = (name, folder) => building("art-files", [name, folder])
 /** Draws a frame of a project in Blood, from one file to another. */
 export const drawFrame = (project, from, to) => building("draw-frame", [from, to], project)
 /** A finished game.rpk with nothing but the presentation of a project. */
 export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
-export function packCells(input) { return packBinary("pack-cells", input) }
-
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
   const raw = webColors(input)
@@ -118,7 +93,7 @@ function packBinary(op, input, more = []) {
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
-export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
+function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
   let result
   // On macOS even a 3x3 PNG can leave a synchronous socket waiting for
   // EOF. Use a private, unlinked descriptor for every artwork command.

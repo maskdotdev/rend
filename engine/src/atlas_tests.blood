@@ -89,7 +89,7 @@ priv fn bare(n: u64) -> Vec<u32> {
     a
 }
 
-/// One opaque texel, as tests/art.mjs packs it: 193 words for 2 words of rows. With `more`, a font
+/// One opaque texel, as recipe_tests.blood packs it: 193 words for 2 words of rows. With `more`, a font
 /// of one-word masks and a sound of one word follow.
 priv fn lone_texel(more: bool) -> Vec<u32> {
     let first: u64 = if more { 448 } else { 68 }

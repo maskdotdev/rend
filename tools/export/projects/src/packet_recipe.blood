@@ -1,6 +1,6 @@
 namespace projects
 
-// File recipes and the canvas reference in tests/canvas-art.mjs share the same atlas writer. A recipe never
+// recipe_tests.blood knows what a canvas made of the same recipes. A recipe never
 // executes a module or follows a path out of the project's assets directory.
 priv fn recipe_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
@@ -84,7 +84,7 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
 
 /// The packed block of the game in `folder`, an absolute path. Its first 32 bytes count what the four parts take
 /// before and after compression. `pictures_only` gives the trimmed sprites and glyphs instead.
-priv fn recipe_pack(root: str, folder: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+pub fn recipe_pack(root: str, folder: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let parts = recipe_parts(folder, game)?
     if pictures_only { recipe_cells(root, parts)? } else { cell_packed(recipe_raw(root, parts)?) }
 }

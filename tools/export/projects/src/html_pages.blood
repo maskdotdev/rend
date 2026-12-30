@@ -54,7 +54,7 @@ priv fn pages_get(pages: Pages, kind: PageKind, page: [u8]) -> Vec<u8> needs { s
     made
 }
 
-/// The command behind tools/pixels/lossless.mjs. `what` names one of the kinds above, a format and a layout for the
+/// What the Node checks in tests/pixels/ ask for a page. `what` names one of the kinds above, a format and a layout for the
 /// graphics card, or a whole package of artwork.
 priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let pages = pages_open(root)?

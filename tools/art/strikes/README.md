@@ -12,11 +12,11 @@ at size 4. The last offset is the file length. Each character has one advance
 byte and a row-major mask, low nibble first. Width is advance plus four and
 height is the ceiling of 29 times the size divided by 20.
 
-For intentional font updates, use the locked dependencies in tools/art on
-Apple silicon macOS and run `node tests/font-strikes.mjs --write` at the
-repository root. Run it without the flag to compare against the reference.
-Keep the font licenses current and check both atlas digests and displayed
-text when changing glyphs. No canvas library is needed to use these files.
+Skia drew these masks once, on Apple silicon macOS, and nothing here draws
+them again. They stay as they are so that the text of older games keeps its
+pixels, and `recipe_tests.blood` in tools/export/projects holds the digests of
+what it packs with them. For other letters, give a recipe a `.ttf` of
+the project or use the outlines below.
 
 The two `.rfo` files are the same fonts as outlines, for programs that paint
 letters of any size with [easel](../easel). After RFO1 comes one zlib stream:

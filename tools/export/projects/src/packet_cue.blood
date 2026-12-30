@@ -1,8 +1,7 @@
 namespace projects
 
-// Adaptive differential PCM for short mono sound cues. This writes the same bytes as encodeCue in tools/lib/cue.mjs
-// and checks the decoded peak error and signal energy before picking a width. Every quantity is an exact integer below 2^53, so
-// the sums that JavaScript keeps in doubles are the same here.
+// Adaptive differential PCM for short mono sound cues. This checks the decoded peak error and signal energy before
+// picking a width. tests/artwork reads the cues again with the engine.
 
 priv const CUE_BEAM: u64 = 16
 priv const CUE_HEADER: u64 = 4
@@ -19,7 +18,7 @@ priv const CUE_SEEDS: [i64; 48] = [
 ]
 
 /// The narrowest stream that keeps a cue close enough and its bits per sample, or the PCM itself and zero.
-priv fn packet_cue(pcm: [u8]) -> (Vec<u8>, u64) {
+pub fn packet_cue(pcm: [u8]) -> (Vec<u8>, u64) {
     let samples = Vec.with_capacity<i64>(pcm.len() / 2)
     for i in 0..pcm.len() / 2 { samples.push(cue_i16(pcm[2 * i].to_i64() | pcm[2 * i + 1].to_i64() << 8)) }
     for width in 5..8u64 {

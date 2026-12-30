@@ -1,7 +1,7 @@
 namespace projects
 
-// Lossless transcode of mural v1 streams into entropy-packed plates. This writes the same bytes as packPlate in
-// tools/lib/plates.mjs and refuses the same input with the same words.
+// Lossless transcode of mural v1 streams into entropy-packed plates. tests/artwork reads them
+// again with the engine.
 //
 // words[0..127]  quantization steps, exactly as in v1
 // words[128..]   rANS stream with 58 shared tables:
@@ -60,7 +60,7 @@ priv const PLATE_ZIGZAG: [u64; 64] = [
 ]
 
 /// Repacks an uncompressed mural v1 stream, little-endian words, without changing any coefficient.
-priv fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+pub fn packet_plate(source: [u8], width: u64, height: u64) -> Vec<u8> fails { Invalid } {
     if width < 1 || width > PLATE_SIDE || height < 1 || height > PLATE_SIDE {
         fail packet_invalid("plate: size must be 1..${PLATE_SIDE}, got ${width}x${height}")
     }

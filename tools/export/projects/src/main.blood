@@ -182,21 +182,8 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(out.view_of())?
             return 0
         }
-        if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {
-            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
-            let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
-            let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
-            std.sys.Stdio.write_out(recipe_pack(args[0], path_resolve(args[0], home), game, args[2] == "picture-cells")?)?
-            return 0
-        }
         if args.len() == 3 && args[2] == "pack-packets" {
             std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "pack-cells" {
-            let data = std.sys.Stdio.read_all_bytes(32 << 20)?
-            let reader = CellInput { data: move data }
-            std.sys.Stdio.write_out(cell_pack(mut reader)?)?
             return 0
         }
         if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {

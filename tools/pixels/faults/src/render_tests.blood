@@ -154,3 +154,31 @@ test "render: an edit of a shader counts at once, also one of the same length" {
         assert ran.status == 1 && ran.err.contains("own.frag:2: Rend cannot draw switch")
     }
 }
+
+@tag("faults")
+test "render: a WebP background arrives to the bit, and an edit of it counts at once" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-render")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([], [Edit { from: r#""renderer": "quads""#, to: r#""renderer": "stage", "presentation": { "background": "lake.webp" }"# },
+            Edit { from: r#""width": 320"#, to: r#""width": 480"# }, Edit { from: r#""height": 180"#, to: r#""height": 270"# }])?
+        // One picture over the whole stage at its own size, without waves, a glow or a tint.
+        try { std.sys.Fs.make_dir_all("${g.home}/assets")? } catch { e => fail wrong(e, g.home) }
+        g.put("assets/material.json", r#"{ "water": 0, "glow": 0, "exposure": 1, "hue": 0 }"#)?
+        let input = frame(12328, 480, 270, 0, [Shape { kind: 2, w: 480, h: 270 }])
+        let source: Vec<u8> = []
+        source.push_bytes(try { std.sys.Fs.read("examples/riftfall/assets/chambers/1.webp")? } catch { e => fail wrong(e, "the chamber") }.view_of())
+        let damaged = source.clone()
+        damaged[23] = 0
+        for (lake, good) in [(source.clone(), true), (damaged, false), (source, true)] {
+            try { std.sys.Fs.write_atomic("${g.home}/lake.webp", lake)? } catch { e => fail wrong(e, "the background") }
+            let ran = drawn(temp.path(), g.home, input)?
+            if !good { assert ran.status == 1 && ran.pixels.is_empty() && ran.err.contains("VP8"); continue }
+            if ran.status != 0 { fail bad(ran.err) }
+            // The answer of dwebp 1.6.0 for the file.
+            assert hex(std.crypto.sha256(ran.pixels)) == "0afb58397443d45ab88b9596cd835eabbfbd41b297fac2dea785309e302947a8"
+        }
+    }
+}

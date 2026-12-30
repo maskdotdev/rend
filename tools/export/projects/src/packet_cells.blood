@@ -1,6 +1,6 @@
 namespace projects
 
-// The image host sends six little-endian words, then length-prefixed plates,
+// A recipe gives six little-endian words, then length-prefixed plates,
 // tile descriptors and their RGBA channels, glyphs with masks, and PCM clips.
 // Only this writer decides offsets in the player's version-six atlas.
 priv struct CellInput { data: std.bytes.Bytes, pos: u64 = 0 }
@@ -31,8 +31,6 @@ priv fn cell_image(mut header: Vec<u8>, index: u64, offset: u64, w: u64, h: u64,
 }
 /// A finished block and where its rooms, sprites, letters and effects end behind the header.
 priv struct CellBlock { header: u64, ends: [u64; 4], raw: Vec<u8> }
-
-priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } { cell_packed(cell_block(mut r)?) }
 
 priv fn cell_block(mut r: CellInput) -> CellBlock fails { Invalid } {
     let w = r.word()?

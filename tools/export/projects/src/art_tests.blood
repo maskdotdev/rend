@@ -36,3 +36,22 @@ test "the inputs of a recipe are its own files once and the letters of its famil
         assert recipe_inputs("/work", parts) == ["/work/case/assets/a.png", "/work/case/assets/face.ttf", "/work/case/assets/s.wav", "/work/tools/art/strikes/cinzel.rfs"]
     } }
 }
+
+test "finished artwork follows an edit of the game's own shader and is there again after it is undone" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-art")?
+        defer { temp.close() ?? () }
+        let dir = std.sys.Fs.resolve(temp.path())?
+        paint_tree(dir)?
+        for name in ["stage.vert", "draw.frag"] { paint_put("$dir/engine/shaders/$name", path_read("engine/shaders/$name")?)? }
+        let project = std.json.Value.parse(r#"{"name":"paint","title":"Paint","home":"game","width":640,"height":360,"renderer":"stage","presentation":{"material":[0,1,1,0],"fragment":["paint.frag"]}}"#)?
+        let files: Vec<str> = []
+        for shade in ["0.0", "0.0", "1.0", "0.0"] {
+            paint_put("$dir/game/paint.frag", "out vec4 c; void main() { c = vec4($shade); }\n")?
+            let file = art_build(dir, project)?
+            assert packet_seen(player_bytes(file)?)?.fragment.contains("vec4($shade)")
+            files.push(file)
+        }
+        assert files[0] == files[1] && files[0] == files[3] && files[0] != files[2]
+    }
+}

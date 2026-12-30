@@ -99,7 +99,6 @@ if [ ! -f site/Grand-Siege.html ] || [ ! -x ./rend ]; then
   echo "Extract the full Studio archive before starting." >&2
   exit 1
 fi
-[ -d tools/art/node_modules/@napi-rs/canvas ] || npm ci --prefix tools/art --no-audit --no-fund
 [ -x site/node_modules/.bin/playwright ] || npm ci --prefix site --no-audit --no-fund
 # Only the local rollback trial uses this browser. WebKit is optional for contributors running tests.
 site/node_modules/.bin/playwright install --only-shell chromium

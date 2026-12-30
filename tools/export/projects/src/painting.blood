@@ -109,7 +109,7 @@ priv fn painting_sample(row: [u8], index: u64, depth: u64) -> u64 {
 }
 
 /// Draws an opened painting at the size of a plate and returns its unpacked words.
-priv fn painting_words(image: Texture, w: u64, h: u64, quality: f64) -> Vec<u8> fails { Invalid } {
+pub fn painting_words(image: Texture, w: u64, h: u64, quality: f64) -> Vec<u8> fails { Invalid } {
     let xs = [filter_tap(0, image.width, w, image.width, x) for x in 0..w]
     let src = std.bytes.Bytes.with_capacity(40 + 4 * w * h)
     src.push_u32_le(w.to_u32())

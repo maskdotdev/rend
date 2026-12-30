@@ -1,7 +1,6 @@
 namespace projects
 
-// The expected text and footers are written from tools/pixels/packet-art.mjs. Nothing here runs it, so a comparison
-// of whole packages belongs to the host that still has Node.
+// The expected text and footers are written from the reader of a page, tools/pixels/packet-art.mjs. Nothing here runs it.
 
 const PACKET_SHADERS: str = r#"{"engine/shaders/quads.vert":"qv // a\n","engine/shaders/quads.frag":"  // @PAGE@ p@N@;\n// @CLIPS@ clip\nqf\n","engine/shaders/sprites.vert":"sv\n","engine/shaders/sprites.frag":"sf\n","engine/shaders/stage.vert":"tv\n","engine/shaders/stage.frag":"tf\n","g/own.vert":"ov","g/a.frag":"// @PAGE@ x\na","g/b.frag":"b // c","g/assets/material.json":"{\"water\":9,\"water\":1,\"glow\":0.5,\"exposure\":-0.0,\"hue\":2}"}"#
 
@@ -377,6 +376,19 @@ test "the repository's own shaders and games pack" {
             assert seen.atlas == std.sys.Fs.read("${root}/examples/${row.0}/assets/atlas.png")?
             assert !seen.vertex.contains("//") && seen.fragment.contains("main")
             if row.0 == "wispwake" { assert seen.lake == std.sys.Fs.read("${root}/examples/wispwake/assets/lake.png")? }
+        }
+        // A new game has one page, no clips and no letters, so of the marked lines only those for outlines are left.
+        let project = std.json.Value.parse(r#"{"home":"templates/lantern","renderer":"quads","width":640,"height":360,"presentation":{"quads":2048}}"#)?
+        let seen = packet_seen(packet_pack(root, project, [], "")?)?
+        for (file, packed) in [("engine/shaders/quads.vert", seen.vertex.clone()), ("engine/shaders/quads.frag", seen.fragment.clone())] {
+            let lines: Vec<str> = []
+            for line in path_read("$root/$file")?.split("\n") {
+                let head = line.trim_start()
+                if ["PAGE", "PAGES", "PICK", "CLIPS", "FONTS"].any({ name => head.starts_with("// @$name@ ") }) { continue }
+                let code = line.replace("// @OUTLINES@ ", "")
+                lines.push(if code.contains("//") { code.split("//")[0].trim_end().clone() } else { code })
+            }
+            assert packed == std.text.join(lines, "\n")
         }
     }
 }
