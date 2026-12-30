@@ -13,6 +13,22 @@ const LIBRARY_PAGE: u32 = 15
 @derive(Copy, Eq) @repr(C)
 pub struct Picture { id: u32, width: u32, height: u32 }
 
+/// The pictures that a game will show soon. The player brings these once everything in view is there.
+pub struct Coming { priv count: u32, priv ids: [u32; 64], priv due: [u32; 64] }
+
+pub fn Coming.new() -> Coming { Coming { count: 0, ids: [0; 64], due: [0; 64] } }
+/// `in_ms` says when it will show, as far as anybody can tell. More than 64 are ignored.
+pub fn Coming.add(mut a: Coming, p: Picture, in_ms: u32) {
+    let at = a.count.to_u64()
+    if at == a.ids.len() { return }
+    a.ids[at] = p.id
+    a.due[at] = in_ms
+    a.count += 1
+}
+pub fn Coming.len(a: Coming) -> u64 { a.count.to_u64() }
+/// The number of a picture and when it will show.
+pub fn Coming.at(a: Coming, i: u64) -> (u32, u32) { (a.ids[i], a.due[i]) }
+
 /// Shows a picture around a point, as `put` does with a piece of the atlas.
 pub fn Canvas.art(mut c: Canvas, p: Picture, at: Put) {
     let from = c.count

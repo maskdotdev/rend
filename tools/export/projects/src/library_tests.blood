@@ -95,7 +95,8 @@ test "album: the settings of a library have limits and usual values" {
         assert album_asked(r#""folder":"art","memoryMiB":11"#).contains(r#""memoryMiB":11"#)
         for wrong in [r#""folder":"art","memoryMiB":10"#, r#""folder":"art","memoryMiB":513"#] { assert album_asked(wrong).contains("library.memoryMiB") }
         for wrong in ["", r#""folder":"other""#, r#""folder":"../art""#, r#""folder":"/work/games/x/art""#] { assert album_asked(wrong).contains("needs library.folder") }
-        assert album_asked(r#""folder":"art","blocks":true"#).contains("blocks")
+        assert album_asked(r#""folder":"art","blocks":true"#) == r#"{"folder":"games/x/art","memoryMiB":64,"blocks":true}"#
+        assert album_asked(r#""folder":"art","blocks":1"#).contains("library.blocks") && album_asked(r#""folder":"art","block":true"#).contains("block")
         assert !album_asked(r#""folder":"art""#, 10).contains("leaves room") && album_asked(r#""folder":"art""#, 11).contains("leaves room for 10")
     }
 }

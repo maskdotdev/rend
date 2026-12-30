@@ -93,6 +93,8 @@ pub trait Game {
     fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {} // with pieces
     /// The pieces that will show soon, so that they are there in time. // with pieces
     fn soon(w: Self, mut ahead: rend.Ahead) {} // with pieces
+    /// The pictures of the library that will show soon, so that they are there in time. // with library
+    fn soon_art(w: Self, mut coming: rend.Coming) {} // with library
     /// The track that fits this world, numbered from 1. Zero asks for silence.
     fn music(w: Self) -> u32 { 0 }
     /// The controls in reading order and announcements of the last tick, for a project with reader.

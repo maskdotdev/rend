@@ -659,8 +659,12 @@ const frame = guard((now) => {
     return;
   }
   if (@PICTURES@) pictures.upload();
-  if (@PIECES@) pieces.upload(now);
-  if (@LIBRARY@) library.upload(now);
+  if (@LIBRARY@) {
+    // Both share the time of one frame.
+    const begun = performance.now();
+    if (@PIECES@) pieces.upload(now);
+    library.upload(now, begun);
+  } else if (@PIECES@) pieces.upload(now);
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
     if (!@VARIANTS@) resizeSurface();
@@ -1019,7 +1023,7 @@ function install({ game: next, at, size }, paths) {
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
   if (@PIECES@) pieces.open(runAt, deskAt);
-  if (@LIBRARY@) library.open();
+  if (@LIBRARY@) library.open(runAt);
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
     reader.reset(readerAt, buffer);
@@ -1221,7 +1225,7 @@ async function start() {
     deskAt = allocate(game.rend_desk_size() / 4);
   }
   if (@LIBRARY@) {
-    library = createLibrary(project, ask, () => { dirty = true; });
+    library = createLibrary(project, ask, () => { dirty = true; }, graphics);
     showLibrary(library);
     libraryAt = allocate(library.size(game) / 4);
   }
@@ -1230,7 +1234,7 @@ async function start() {
   else artAt = allocate(1);
   look();
   if (@PIECES@) pieces.open(runAt, deskAt);
-  if (@LIBRARY@) library.open();
+  if (@LIBRARY@) library.open(runAt);
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };

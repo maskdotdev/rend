@@ -11,7 +11,7 @@ priv fn html_library(root: str, plan: HtmlPlan, strips: str, beside: str) -> Htm
     library_fits(plan.project, pictures)?
     pictures.sort_by_key(|one| one.id)
     let settings = std.json.object()
-    html_pick(mut settings, library, ["memoryMiB"])
+    html_pick(mut settings, library, ["memoryMiB", "blocks"])
     settings.push("table", string_value(html_base64(library_table(root, plan.project, pictures)?)))
     if strips != "" { settings.push("strips", string_value(strips)) }
     let text = std.bytes.Bytes.new()

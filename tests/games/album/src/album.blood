@@ -50,6 +50,19 @@ impl rend.play.Game for World {
         .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
     }
 
+    /// The other frames of the flag and the next two columns on both sides. A column goes by in 28 ticks.
+    fn soon_art(w: Self, mut coming: rend.Coming) {
+        for frame in rend.art.FLAG_WAVE { coming.add(frame, 130) }
+        let first = w.x / STEP
+        let last = (w.x + WIDTH - 1) / STEP
+        for i in 1..3i32 { for row in 0..ROWS {
+            let right = (last + i) * ROWS + row
+            let left = (first - i) * ROWS + row
+            if right < STAMPS { coming.add(rend.art.STAMPS_PLAIN[right.to_u64()], (i * 460).to_u32()) }
+            if left >= 0 { coming.add(rend.art.STAMPS_PLAIN[left.to_u64()], (i * 460 + 100).to_u32()) }
+        } }
+    }
+
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
         c.solid(rend.area(0, 0, WIDTH, 360), 0x3a4c44ff)
         if w.held & 4 != 0 {

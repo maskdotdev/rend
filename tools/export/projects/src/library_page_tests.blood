@@ -8,9 +8,10 @@ priv const ALBUM_STILL: str = "(p => p.unsharp === 0 && p.coming === 0 ? 'still'
 /// The numbers of the elements with these pictures, in the order of the page.
 priv const ALBUM_STAMP: str = "document.getElementById('art@')"
 
-priv fn album_game(root: str, options: str = "{}", memory: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn album_game(root: str, options: str = "{}", memory: u64 = 0, blocks: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let project = resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
     if memory != 0 { project = pond_with(project, "library", pond_with(field(project, "library"), "memoryMiB", std.json.Value.from_u64(memory))) }
+    if blocks { project = pond_with(project, "library", pond_with(field(project, "library"), "blocks", .Bool { value: true })) }
     let url = html_build(root, project, std.json.Value.parse(options) ?? .Null)?
     let dir = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$dir/game.wasm")?
@@ -87,7 +88,7 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     let start = c.look(tab)?
     for i in 0..first.len() { if first[i] != ALBUM_GROUND[i % 4] && first[i] != start[i] { fail Invalid { message: "Something wrong shows at first at pixel ${i / 4}" } } }
 
-    // What is there only at the last moment is late here, because nothing is brought ahead yet.
+    // The game says which stamps come next, so none is missing on the way.
     c.hold(tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..200u64 {
@@ -96,8 +97,7 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     }
     c.release(tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
-    std.sys.Stdio.eprintln("of 200 pictures of a walk $late lacked a stamp")
-    if late > 60 { fail Invalid { message: "$late of 200 pictures of a walk lacked a stamp" } }
+    if late != 0 { fail Invalid { message: "$late of 200 pictures of a walk lacked something" } }
     album_rest(mut c, tab, "the walk")?
     g.agrees(root, mut c, tab, "the walk")?
     let ticks = c.ask(tab, "rendTest.snapshot()[0]")?.as_u64() ?? 0
@@ -219,8 +219,117 @@ priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         let bytes = news.recv() ?? 0
         let refused = news.recv() ?? 0
         std.sys.Stdio.eprintln("$count pictures with $bytes bytes, and $refused that failed at first")
-        // Eight stamps and a flag at first, then four stamps and no more than the other flags.
-        if count < 13 || count > 16 || refused < 3 { fail Invalid { message: "The page fetched $count pictures" } }
+        // Four flags, eight stamps in view and four that come next, then the four after those.
+        if count != 20 || refused < 3 { fail Invalid { message: "The page fetched $count pictures" } }
+    }
+}
+
+/// Painted pieces and pictures by name on one page, which share the time of a frame.
+priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let bell = "        c.put(BELL,"
+    let shown = """
+        if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
+        for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
+
+        """
+    let g = pieces_game(root, [("src/museum.blood", bell, "$shown$bell")], "", false, "{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+    let tab = c.visit(g.url, PIECES_WIDE, true)?
+    let _ = c.ask(tab, "advance(1)")?
+    pieces_rest(mut c, tab, "the start")?
+    album_rest(mut c, tab, "the start")?
+    g.agrees(root, mut c, tab, "the start")?
+    c.hold(tab, "ArrowRight")?
+    let late = 0u64
+    for _ in 0..100u64 {
+        if c.ask(tab, "advance(1); rendPieces().empty")?.as_u64() != .Some(0) { late += 1 }
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    c.release(tab, "ArrowRight")?
+    if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
+    // The lamp asks for every piece in view again, and for a cover.
+    c.hold(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    c.release(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    for what in ["the lamp", "the new card"] {
+        pieces_rest(mut c, tab, what)?
+        album_rest(mut c, tab, what)?
+        g.agrees(root, mut c, tab, what)?
+        if what == "the lamp" { c.lose(tab)? }
+    }
+}
+
+/// The start, all covers and one of them, as they are once everything rests, with the numbers of the library after that.
+priv fn album_views(mut c: Chrome, tab: str, what: str) -> (Vec<Vec<u8>>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let out: Vec<Vec<u8>> = []
+    for key in ["", "ArrowUp", "Space"] {
+        if key != "" { c.hold(tab, key)? }
+        let _ = c.ask(tab, "advance(1)")?
+        album_rest(mut c, tab, "$what with '$key'")?
+        out.push(c.look(tab)?)
+        if key != "" { c.release(tab, key)? }
+    }
+    (out, c.ask(tab, "rendLibrary()")?)
+}
+
+/// The greatest difference of a channel. Where a picture lies on the card follows from the order in which files arrive, and a filter can
+/// round one level differently at another place.
+priv fn album_level(a: [u8], b: [u8]) -> u32 {
+    let most = if a.len() == b.len() { 0u8 } else { 255 }
+    for i in 0..std.num.min(a.len(), b.len()) { most = std.num.max(most, std.num.max(a[i], b[i]) - std.num.min(a[i], b[i])) }
+    most.to_u32()
+}
+
+/// How many texels all layers have.
+priv fn album_room(now: std.json.Value) -> u64 {
+    let n = 1u64
+    for side in ["layers", "wide", "high"] { n *= field(now, side).as_u64() ?? 0 }
+    n
+}
+
+/// Blocks of every kind look like the files and take a quarter of the card, also when the browser gives another card back.
+priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
+    // In thousandths of a level. BC7 and ASTC have finer colors than BC3 and ETC2.
+    // The names that the card does not know, and those of the card that comes after it.
+    for (hidden, card) in [("", ""), ("bptc", "bptc"), ("bptc|astc", "bptc|astc"), ("bptc|astc|s3tc", "bptc|astc|s3tc"), ("compress", "compress"), ("", "compress"), ("compress", "bptc")] {
+        let tab = pieces_card(mut c, url, hidden)?
+        if card != hidden {
+            let _ = c.ask(tab, "advance(1); hidden = '$card'; (window.lost = $PAGE_CARD.getExtension('WEBGL_lose_context')).loseContext()")?
+            c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+            std.sys.Clock.sleep(std.time.millis(100))
+            let _ = c.ask(tab, "window.lost.restoreContext()")?
+            c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+        }
+        let what = "without '$card' after '$hidden'"
+        let packed = card != "compress"
+        let (shown, now) = album_views(mut c, tab, what)?
+        let error = c.say(tab, "String($PAGE_CARD.getError())")?
+        if error != "0" { fail Invalid { message: "WebGL refused a call $what: $error" } }
+        for i in 0..3u64 {
+            let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
+            std.sys.Stdio.eprintln("$what, picture $i: ${by.mean} apart, ${by.off} pixels, ${by.square} in a square, ${now.encode()}")
+            let most = album_level(exact[i], shown[i])
+            if packed == (most <= 1) || by.mean > (if card.contains("s3tc") { 4000u64 } else if card.contains("astc") { 1500 } else { 300 }) { fail Invalid { message: "Picture $i is wrong $what" } }
+        }
+        let (room, before) = (album_room(now), album_room(plain))
+        if !packed && room != before || packed && room <= before { fail Invalid { message: "The card has $room texels $what and $before for pixels" } }
+        if hidden != "" || !packed { continue }
+        // All covers fit beside each other now, so a second look at each brings none again.
+        let sent = 0u64
+        for round in 0..3u64 {
+            for _ in 0..6u64 {
+                c.hold(tab, "Space")?
+                let _ = c.ask(tab, "advance(1)")?
+                album_rest(mut c, tab, "a cover $what")?
+                c.release(tab, "Space")?
+                let _ = c.ask(tab, "advance(1)")?
+            }
+            let all = c.ask(tab, "rendLibrary().sent")?.as_u64() ?? 0
+            if round == 2 && all != sent { fail Invalid { message: "${all - sent} bytes came again $what" } }
+            sent = all
+        }
     }
 }
 
@@ -232,6 +341,8 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "walk" => album_walk(root, mut c)?,
             "all" => album_all(root, mut c)?,
             "fail" => album_fail(root, mut c)?,
+            "both" => album_both(root, mut c)?,
+            "blocks" => album_blocks(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
         let thrown = chrome_close(move c)
@@ -265,3 +376,15 @@ test "album: a page on a site fetches the pictures that it shows and asks again 
 
 @tag("browser") @timeout(ms: 90000)
 test "album: WebKit: a page on a site fetches the pictures that it shows and asks again for one that failed" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "site") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: painted pieces and pictures by name share a page" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "both") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: WebKit: painted pieces and pictures by name share a page" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "both") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "album: blocks take less of the card, look the same and give way to pixels on one that has none" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "blocks") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "album: WebKit: blocks take less of the card, look the same and give way to pixels on one that has none" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "blocks") } }

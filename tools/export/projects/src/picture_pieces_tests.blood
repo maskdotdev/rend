@@ -67,6 +67,24 @@ test "pieces: a picture of a recording has every piece whole, however few the pa
 }
 
 @timeout(ms: 180000)
+test "pieces: the material of a piece looks the same in a game that also has pictures that repeat or a library" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "museum")?
+        let list = easel_list(p, [(1, 40)])?
+        let alone = easel_only(p, list)?
+        let repeats = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#)?
+        let library = std.json.Value.parse("{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+        for i in 1..4u64 {
+            let project = p.project.clone()
+            if i & 1 != 0 { project = pond_with(project, "presentation", pond_with(field(project, "presentation"), "repeats", repeats)) }
+            if i & 2 != 0 { project = pond_with(project, "library", library) }
+            assert easel_only(Pond { root: root.clone(), project, module: p.module.clone(), bytes: p.bytes.clone() }, list)? == alone
+        }
+    }
+}
+
+@timeout(ms: 180000)
 test "pieces: the pieces that no list named for longest go first, and a painter that keeps too much begins again" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

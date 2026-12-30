@@ -104,7 +104,7 @@ c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
 
 - `art` places a picture like `put` does with a piece of the atlas, and `art_over` stretches it over an area like `sprite`. Both take turns, tints, flashes, outlines and mirrors.
 - Files that end in `_0`, `_1` and so on, or `_00`, `_01`, are frames. The build also writes them as an array under the name without the number, here `creatures/wolf_walk_0.png` and those after it. A gap between them stops the build.
-- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size. Other kinds of files in it do nothing.
+- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size, and a page opens those whose sides are multiples of 8 with a little less work and memory. Other kinds of files in it do nothing.
 - A misspelled name stops the build at its line, and two files that would get the same constant stop it with both names.
 - Atlas pages stay for letters, for what a material reads and for the pictures that are always in view. A game with a library has room for 10 of them, with those of `pictures`.
 - It needs the quads renderer.
@@ -116,7 +116,13 @@ A picture is a number to the game, 32 bits made from its name. A world can keep 
 A page opens a picture when the game first shows it, and keeps it until another one needs the room.
 
 - **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **`soon_art`** names pictures that will show soon, so that they are there in time. They come once everything in view is there, the first of them first, and take only room that is free or that nothing has shown lately. A game names up to 64. Like `draw` it reads the world and cannot change it.
+
+  ```blood
+  fn soon_art(w: World, mut coming: rend.Coming) { coming.add(rend.art.ROOMS_HALL, 400) } // likely to show in 400 ms
+  ```
 - **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit.
+- **`"blocks": true`** keeps the pictures on the card in blocks of 4 by 4 pixels, a quarter of the bytes, if the card knows any: BC7, else ASTC, BC3 or ETC2. More of them then fit into `memoryMiB`. The page makes the blocks itself, so files and downloads stay as they are. Colors differ a little from the file, most where several that do not lie on one line meet within a block, as in small pixel art. In the test game that is less than a third of a level of 255 on average with BC7 and ASTC, up to 1.4 with BC3 and 3.5 with ETC2. Each side of a picture then takes a multiple of 32 texels on the card, so a library of tiny pictures gains nothing. Without the setting, and on a card without blocks, every pixel is as in the file. `./rend replay` always shows it that way.
 - **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
 - **A file that fails** leaves only its own place empty, and the page asks for it again after a while.
 - An offline export carries all files. A served page fetches those that it shows, and each keeps its address until its content changes.

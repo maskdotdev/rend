@@ -23,7 +23,8 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let project = plan.project.clone()
     let pictures = field(project, "pictures")
     let strips = if (!plan.pictures || plan.fonts) && !plan.library { "" } else {
-        kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive)?)?
+        let library = draw_truthy(field(field(project, "library"), "blocks"))
+        kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive, library)?)?
     }
     let painter = if plan.pieces { kernel_built(root, kernel_pieces(root, given)?)? } else { "" }
     let imports = html_imports(plan)
