@@ -1580,3 +1580,106 @@ test "a plan never allocates and neither does a kept list, however many pieces" 
         assert n == list.len() && n >= (side * side).to_u64()
     }
 }
+
+// Up and down, with whole words of 64 pixels, one more and one less, with one band and with several.
+priv const SIZES: [u32; 17] = [512, 1024, 512, 1, 65, 64, 63, 1023, 3, 600, 257, 1025, 129, 16, 1000, 2, 511]
+
+test "a painter that gets another size paints as a new one does" {
+    let bytes = town()
+    let t = tile()
+    t.read(bytes.view_of())?
+    let art = leaves()
+    let rules = look()
+    rules.push(Rule { layer: "land", color: RED, field: 1 })
+    rules.push(Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000, dash: 2000, gap: 900, field: 1 })
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
+    let p = painter(7)
+    for i in 0..SIZES.len() {
+        let side = SIZES[i]
+        // The right half has roads and woods that run out of the picture, which is what reaches beyond the last pixel.
+        let piece = Piece { deeper: 1, x: 1, y: i.to_u32() & 1, tile_x: 9651, tile_y: 12311 }
+        p.resize(side)
+        let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+        p.paint_fields(t, bytes.view_of(), piece, 255, rules, both(art), fields, mut out)
+        assert out == show_fields(bytes, side, piece, rules, both(art), fields)?
+    }
+}
+
+test "a painter that gets another size sees the same shores beside a tile, also after a damaged one" {
+    let world = isles(5)
+    let bytes = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(1)
+    for i in 0..SIZES.len() {
+        let side = SIZES[i]
+        let piece = Piece { deeper: 1, x: i.to_u32() & 1, y: 1 }
+        let rules = deep(side / 8 + 1)
+        rules.push(Rule { layer: "water", color: 0xdef3fa80, width: 700, rim: true })
+        let bad: Vec<u64> = if i % 3 == 1 { [4, 6] } else { [] }
+        let beside = some_of(sides, [0, 1, 2, 3, 4, 5, 6, 7], bad)
+        p.resize(side)
+        let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+        let damaged = p.paint_beside(t, bytes.view_of(), piece, 255, rules, [], [], beside, mut out)
+        let (fresh, count) = show_beside(bytes, side, piece, rules, beside)?
+        assert out == fresh && damaged == count
+    }
+}
+
+test "a new width finds nothing of the last one" {
+    let c = cover(512)
+    let left = 0u64
+    for side in [512u64, 1024, 100, 1024, 64, 4096, 1, 65, 511, 2, 1000] {
+        c.resize(side)
+        assert c.sums.len() >= c.across * c.high && c.marks.len() >= c.words * c.high && c.rows.len() >= c.high
+        for sum in c.sums { assert sum == 0 }
+        for word in c.marks { assert word == 0 }
+        for word in c.rows { assert word == 0 }
+        // Two edges that leave the picture on its right, one steep and one flat.
+        let wide = side.to_i64() * 256
+        let high = c.high.to_i64() * 256
+        c.edge(wide - 300, 0, wide + 200, high)
+        c.edge(0 - 500, high, wide + 900, 0)
+        let out = Vec.filled(side * c.high, 0xff000000u32)
+        c.paint(Ink { color: 0xffffffff, strength: 256, share: 0 }, mut out)
+        for sum in c.sums { if sum != 0 { left += 1 } }
+    }
+    assert left > 100 // so there was something to find
+}
+
+test "once a painter had its largest size, going back and forth allocates nothing" {
+    let bytes = town()
+    let world = isles(2)
+    let sea = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let all = list(sides)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let water = tile()
+    water.read(sea.view_of())?
+    let art = leaves()
+    let pictures = both(art)
+    let rules = look()
+    rules.push(Rule { layer: "land", color: RED, picture: 1, field: 1 })
+    let shores = deep(40)
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
+    let out = Vec.filled(1024 * 1024, 0u32)
+    let p = painter(256)
+    let settled = 0u64
+    for round in 0..3u64 {
+        if round == 1 { settled = std.perf.heap_allocs() }
+        for side in [1024u32, 256, 512, 1, 1023, 65] {
+            let size = side.to_u64() * side.to_u64()
+            p.resize(side)
+            p.paint_fields(t, bytes.view_of(), Piece {}, 255, rules, pictures, fields, mut out.slice_mut(0, size))
+            let _ = p.paint_beside(water, sea.view_of(), Piece {}, 255, shores, [], [], all, mut out.slice_mut(0, size))
+        }
+    }
+    assert std.perf.heap_allocs() == settled
+    // It keeps what the largest needs and not the sum of all.
+    let one = cover(1024)
+    assert p.cover.sums.len() == one.sums.len() && p.cover.marks.len() == one.marks.len() && p.cover.rows.len() == one.rows.len()
+}

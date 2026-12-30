@@ -20,6 +20,15 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 
 `pixels` holds 1024 × 1024 opaque RGBA pixels. Keep the tile and the painter and use them again. After the first picture nothing is allocated.
 
+**One painter is enough for several sizes**, such as a piece and its drafts. `resize` gives it the side of the next picture:
+
+```blood
+painter.resize(256)
+painter.paint(ground, bytes, piece, sea, rules, [], mut draft) // 256 x 256
+```
+
+The pixels are the same as those of a new painter, whatever it painted before. It keeps the most memory that any size has needed and gives nothing back until it is dropped. Once it has painted each size with the same tiles and rules, going back and forth allocates nothing. The same side again costs nothing. `resize` takes 1 to 4096, like `map.painter`, and traps on anything else, so check a side that comes from outside. Lengths in rules are in pixels and do not follow the size, so give a draft its own.
+
 - **`read`** takes the bytes of one tile, already unpacked, and the names of the layers that the rules need. Names and shops are most of a city's tile, so leaving them out saves the most. Damaged bytes fail with `map.Damaged` and the place.
 - **`Piece`** chooses a part of the tile. `deeper: 2` cuts it into 4 × 4 and shows it four times as large, sharp at any size, because it is painted from the shapes. Neighboring pieces fit together to the last bit, whatever size the others have. `side << deeper` may be up to 65,536 pixels for a whole tile.
 - **`Rule`** paints one kind of thing. Later rules go over earlier ones.

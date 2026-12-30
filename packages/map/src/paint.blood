@@ -39,7 +39,7 @@ pub struct Piece {
 
 fn Piece.fits(p: Piece, side: u64) -> bool { side > 0 && side <= LARGEST && p.deeper < 16 && side << p.deeper <= 65536 && p.x >> p.deeper == 0 && p.y >> p.deeper == 0 }
 
-/// Paints pictures of one size. It keeps its memory from one to the next.
+/// Paints pictures of one size until `resize` gives it another. It keeps its memory from one to the next.
 pub struct Painter {
     priv cover: Cover,
     priv inside: Vec<u8> = [], // how much of each pixel of a band lies inside the areas whose rim is drawn
@@ -54,6 +54,11 @@ pub fn painter(side: u32) -> Painter {
     assert side > 0 && side.to_u64() <= LARGEST
     Painter { cover: cover(side.to_u64()) }
 }
+
+/// Paints pictures of another size from now on, `side` pixels wide and high and up to 4096, with the same pixels as a new
+/// painter. It keeps the most memory that any size has needed, so going back and forth allocates nothing. Any other
+/// `side` is a mistake of the caller and traps, as with `painter`.
+pub fn Painter.resize(mut p: Painter, side: u32) requires side > 0 && side.to_u64() <= LARGEST { p.cover.resize(side.to_u64()) }
 
 /// From the units of a layer to 256ths of a pixel of the piece.
 @derive(Copy)
