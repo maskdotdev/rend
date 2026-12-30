@@ -224,7 +224,7 @@ priv fn html_picture_list(root: str, project: std.json.Value, pages: Pages, earl
 priv fn html_pieces(root: str, plan: HtmlPlan, painter: str, beside: str) -> HtmlFiles needs { std.sys.Fs } fails { Invalid } {
     let pieces = field(plan.project, "pieces")
     let settings = std.json.object()
-    html_pick(mut settings, pieces, ["side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "tiles", "blocks"])
+    html_pick(mut settings, pieces, ["side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "tiles", "blocks", "covers"])
     let text = std.bytes.Bytes.new()
     let rows: Vec<std.json.Value> = []
     let paths: Vec<str> = [painter.clone()]

@@ -612,12 +612,15 @@ test "a malformed list leaves the picture alone" {
     }
     assert refused(good[..good.len() - 1], back) && refused(good[..39], back) && refused([], back)
     // The same faults in a quad and in a light.
-    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 },
+    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 }, Shape { kind: 0x4000 }, Shape { kind: 0x2000 },
         Shape { effect: 1001 }, Shape { extra: 1001 }, Shape { extra: 1024 }, Shape { extra: 0x4000 },
         Shape { across: 8, ..sprite }, Shape { down: 7, ..sprite },
         Shape { across: 0, ..sprite }, Shape { down: 0, ..sprite }, Shape { kind: GLYPH, across: 8, ..sprite }] {
         assert refused(listed([bad, Shape {}], 1, 1, 0x000000ff), back) && refused(listed([Shape {}, bad], 1, 1, 0x000000ff), back)
     }
+    // What only stands in is drawn all the same.
+    let marked = listed([Shape { kind: STANDS_IN }], 0, 0, 0)
+    assert !refused(marked, back)
     let behind = listed([Shape { kind: BACKDROP }], 0, 0, 0)
     assert refused(behind, []) && !refused(behind, back)
 }

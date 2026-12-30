@@ -1,0 +1,109 @@
+namespace atrium
+
+// A floor of large slabs. A program beside the game paints them, see painter/. Dust and a small overview of the whole floor lie
+// under them until they are there. This is the smallest game that says so with `stand_in` and `opaque`, for slabs that fill the
+// stage together and for samples that each have a place of their own.
+
+const SLAB: i32 = 256 // units of the floor
+const ACROSS: i32 = 24
+const DOWN: i32 = 8
+const FINE: i32 = 16 // of these make a unit
+const ZOOM: i32 = 150 // in 256ths, so the slabs meet between the pixels
+const VIEW: i32 = 640 * 256 / ZOOM * FINE
+const HIGH: i32 = 360 * 256 / ZOOM * FINE
+const PACE: i32 = 131
+const LONG: u32 = 3600
+const OVERVIEW: u32 = 1000
+const SAMPLES: i32 = 6
+
+const BELL: rend.Rect = rend.Rect { x: 0, y: 0, w: 48, h: 48 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, x: i32 = 0, y: i32 = 0, light: u32 = 0, samples: u32 = 0, tilt: u32 = 0, held: u32 = 0 }
+
+fn far() -> i32 { ACROSS * SLAB * FINE - VIEW }
+fn deep() -> i32 { DOWN * SLAB * FINE - HIGH }
+fn World.over(w: World) -> bool { w.x >= far() || w.tick >= LONG }
+fn World.slab(w: World, column: i32, row: i32) -> rend.Piece { rend.Piece { place: (row * ACROSS + column).to_u32(), version: w.light, width: 256, height: 256 } }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if input.keys & 1 != 0 { w.x = std.num.min(w.x + PACE, far()) }
+        if input.keys & 2 != 0 { w.x = std.num.max(w.x - PACE, 0) }
+        if input.keys & 4 != 0 { w.y = std.num.min(w.y + PACE, deep()) }
+        let new = input.keys & ~w.held
+        if new & 8 != 0 { w.light ^= 1 }
+        if new & 16 != 0 { w.samples ^= 1 }
+        if new & 32 != 0 { w.tilt ^= 1 }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { if policy == 0 || w.tick % 90 < 70 { 1 } else if w.tick % 90 == 80 { 8 } else { 5 } }
+    fn outcome(w: Self) -> u32 { if w.x >= far() { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.x.to_u32()
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {
+        o.data([w.seed])
+        if p.place != OVERVIEW { o.draft([], 3) }
+        o.final([])
+    }
+
+    fn soon(w: Self, mut ahead: rend.Ahead) {
+        let next = (w.x + VIEW) / (SLAB * FINE) + 1
+        if next >= ACROSS { return }
+        for row in w.y / (SLAB * FINE)..=std.num.min((w.y + HIGH) / (SLAB * FINE), DOWN - 1) { ahead.add(w.slab(next, row), 500) }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        if w.samples != 0 { w.show(mut c); return }
+        let eye = rend.Camera { x: w.x + VIEW / 2, y: w.y + HIGH / 2, unit: FINE.to_u32(), zoom: ZOOM.to_u32(), turn: w.tilt * 400 }
+        let size = SLAB * FINE
+        let under = c.drawn()
+        c.material(1, rend.area(0, 0, 640, 360), w.seed)
+        c.look(eye)
+        c.piece(rend.Piece { place: OVERVIEW, width: 192, height: 64 }, rend.area(0, 0, ACROSS * size, DOWN * size))
+        c.stand_in(under)
+        let slabs = c.drawn()
+        for row in std.num.max(w.y / size - 1, 0)..std.num.min((w.y + HIGH) / size + 2, DOWN) {
+            for column in std.num.max(w.x / size - 1, 0)..std.num.min((w.x + VIEW) / size + 2, ACROSS) {
+                let to = rend.area(column * size, row * size, size, size)
+                if (row + column) & 1 == 0 { c.piece(w.slab(column, row), to) } else { c.piece_material(0, w.slab(column, row), to, 0) }
+            }
+        }
+        c.opaque(slabs)
+        c.put(BELL, rend.Put { x: ACROSS * size - 40 * FINE, y: w.y + HIGH / 2 })
+        c.stage()
+        c.solid(rend.area(12, 12, 1 + w.x / 1000, 4), 0xf0e6d0ff)
+    }
+}
+
+/// Samples of the slabs in a grid. The last one is smaller than the dust under it, which therefore stays.
+fn World.show(w: World, mut c: rend.Canvas) {
+    c.solid(rend.area(0, 0, 640, 360), 0x1c1a18ff)
+    let under = c.drawn()
+    for i in 0..SAMPLES { c.material(1, sample(i), w.seed + i.to_u32()) }
+    c.stand_in(under)
+    let slabs = c.drawn()
+    for i in 0..SAMPLES {
+        let to = sample(i)
+        if i == SAMPLES - 1 { to.w -= 1 }
+        c.piece(w.slab(w.x / (SLAB * FINE) + i, 0), to)
+    }
+    c.opaque(slabs)
+}
+
+fn sample(i: i32) -> rend.Area { rend.area(20 + i % 3 * 205, 20 + i / 3 * 165, 190, 155) }

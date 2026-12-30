@@ -149,5 +149,5 @@ priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
     let repeats = plan.ask.preview || draw_truthy(field(field(plan.project, "presentation"), "repeats"))
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
         ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendLibrary", plan.library), ("rendTiles", !core_empty(field(field(plan.project, "pieces"), "tiles"))),
-        ("rendPacked", draw_truthy(field(field(plan.project, "pieces"), "blocks"))), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
+        ("rendPacked", draw_truthy(field(field(plan.project, "pieces"), "blocks"))), ("rendCovers", pieces_cover(plan.project)), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
 }

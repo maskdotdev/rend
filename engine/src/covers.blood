@@ -1,0 +1,26 @@
+namespace rend
+
+// What a game draws under its painted pieces only until they are there, see "What only stands in" in docs/drawing.md. The player
+// leaves it out while nobody could see it. No world learns when that is.
+//
+// Only a game with `pieces.covers` is built with this file.
+
+const STANDS_IN: u32 = 1 << 12 // both in the last word of a quad. platform/pieces/src/covers.blood reads them and takes them off
+const HIDES: u32 = 1 << 13
+
+/// Everything drawn since `from`, which `drawn` gave, only stands in for what comes later. A player may leave out any of it that
+/// finished pieces marked with `opaque` hide completely.
+pub fn Canvas.stand_in(mut c: Canvas, from: u32) {
+    if from > c.count { c.refuse(MALFORMED); return }
+    for i in from.to_u64()..c.count.to_u64() { c.quads[i].kind |= STANDS_IN }
+}
+
+/// Promises that the painted pieces drawn since `from` let nothing through once they are finished: every texel of a `piece` has an
+/// alpha of 255, and the shader of a `piece_material` returns an alpha of 1 for all of its area. Nobody checks that. Other quads
+/// among them stay as they are.
+pub fn Canvas.opaque(mut c: Canvas, from: u32) {
+    if from > c.count { c.refuse(MALFORMED); return }
+    for i in from.to_u64()..c.count.to_u64() {
+        if c.quads[i].effect >> 20 & 15 == PIECE_PAGE { c.quads[i].kind |= HIDES }
+    }
+}

@@ -10,7 +10,7 @@ priv const PIECES_PAGES: u64 = 12
 priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let p = field(raw, "pieces")
     if !typed || field(raw, "renderer").as_str() != .Some("quads") { fail Invalid { message: "$config needs a typed world and the quads renderer for pieces" } }
-    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks"], config)?
+    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks", "covers"], config)?
     let painter = field(p, "painter").as_str() ?? ""
     let folder = source_path(home, painter)
     if painter == "" || painter.starts_with("@") || !path_exists(path_join(root, "$folder/package.blood")) {
@@ -36,6 +36,7 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 16, 1, 256, config)?))
     if beside { out.push("beside", .Bool { value: true }) }
     if draw_switch(p, "blocks", config, "pieces.blocks")? { out.push("blocks", .Bool { value: true }) }
+    if draw_switch(p, "covers", config, "pieces.covers")? { out.push("covers", .Bool { value: true }) }
     let place = pieces_number(p, "placeBits", 0, 0, 32, config)?
     if place != 0 { out.push("placeBits", std.json.Value.from_u64(place)) }
     let files = std.buf.new<std.json.Value>()
@@ -85,6 +86,7 @@ priv fn pieces_desk(project: std.json.Value) -> str {
     let tiles = field(field(project, "pieces"), "tiles")
     let place = field(field(project, "pieces"), "placeBits").as_u64() ?? 0
     let desk = PIECES_DESK.replace("open(cells, painters, packed)", "open(cells, painters, packed, $place)")
+    if pieces_cover(project) { desk = "$desk$PIECES_COVERS" }
     if core_empty(tiles) { return desk }
     let most = std.text.join(["${field(explain_item(tiles, i), "mostKiB").as_u64() ?? 0}u32" for i in 0..tiles.len()], ", ")
     let limit = (field(field(project, "pieces"), "tilesMiB").as_u64() ?? 0) << 10
@@ -93,6 +95,14 @@ priv fn pieces_desk(project: std.json.Value) -> str {
         .replace("d[0].desk.state.budget(", "d[0].budget(").replace("pieces.next<World>(r, mut d[0].desk,", "pieces.next_tiled<World>(r, mut d[0],")
     "$text$PIECES_TILED"
 }
+
+priv fn pieces_cover(project: std.json.Value) -> bool { draw_truthy(field(field(project, "pieces"), "covers")) }
+
+/// A host that does not call it draws everything.
+priv const PIECES_COVERS: str = r#"
+@export("rend_desk_cover")
+pub fn rend_desk_cover(d: [pieces.Desk], mut list: [u32], across: u32, down: u32) -> u32 { d[0].state.cover(mut list, across, down) }
+"#
 
 priv const PIECES_TILED: str = r#"
 @export("rend_desk_list")
@@ -120,6 +130,7 @@ priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most
 priv fn player_pieces_files(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
     let names: Vec<str> = ["package", "src/pace"]
     if player_pieces(project) { for name in ["src/policy", "src/session", "src/tiles"] { names.push(name.clone()) } }
+    if pieces_cover(project) { names.push("src/covers") }
     if library_of(project) { names.push("src/library") }
     for file in names { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
 }
