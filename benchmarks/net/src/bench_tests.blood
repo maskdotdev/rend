@@ -18,6 +18,7 @@ struct Table {
     flights: Vec<Flight> = [], queues: Vec<Queue> = [],
     lines: Vec<u64> = [], airs: Vec<u64> = [], ready: Vec<u64> = [],
     next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false, moves: u64 = 0, dialed: u64 = 0,
+    dies: u64 = 0, lives: u64 = 0, // when the server goes, and when the next one is there
     welcome: u64 = 0 // milliseconds that the room's words on the first channel take longer
 }
 
@@ -120,11 +121,24 @@ fn Table.run(mut t: Table, millis: u64) {
             if t.players[seat].player.anew { t.dial(seat, now) }
             else if t.ready[seat] != 0 && now >= t.ready[seat] { t.join(seat, now) }
         }
-        if now >= zero + (turns + 1) * TICK_NS { turns += 1; t.room.turn(now) }
+        if t.dies != 0 && now >= t.dies {
+            // What is on its way to a dead server gets lost.
+            t.flights.retain { f => !f.up }
+            if now >= t.lives { t.dies = 0; t.starts_again(now) }
+        } else if now >= zero + (turns + 1) * TICK_NS { turns += 1; t.room.turn(now) }
         t.room_says(now)
         if now >= zero + frames * TICK_NS + 5 * MS { frames += 1; for seat in 0..SEATS { t.players[seat].frame(now) } }
         for seat in 0..SEATS { t.player_says(seat, now) }
     }
+}
+
+/// All that the next server has is the tape. Its last entry was only half written.
+fn Table.starts_again(mut t: Table, now: u64) {
+    let left = std.bytes.Bytes.new()
+    left.push_bytes(t.room.bytes())
+    left.push_byte(HEARD)
+    left.push_u32_le(7)
+    if (try { RoomTape.again(left.view_of(), now)? }) is .Ok(next) { t.room = next.0 }
 }
 
 fn Table.tapes(t: Table) -> Vec<std.bytes.Bytes> {
@@ -253,6 +267,20 @@ test "a tape plays again on its own, and one changed byte is noticed" {
     assert found >= 10
     let cut = try { let _ = replay_room(room.view_of()[0..room.len() - 5])?; false } catch { Parted { why, .. } => why == CUT }
     assert cut
+}
+
+test "a room goes on from its tape after its server died" (seed: u64) {
+    let s = Setup { way: if seed % 2 == 0 { QUIC } else { WEBSOCKET }, repeats: seed % 4 == 0, seed: seed + 40, start: 480, steps: 1500, zero: 77 * MS }
+    let w = window(RESTART, s) ?? return
+    let t = table(s, 25, 10, seed + 1)
+    // Any moment will do, also one between a purchase and its receipt.
+    t.dies = w.from + seed * 7 * MS
+    t.lives = t.dies + w.to - w.from
+    t.run((480 + 1500 + 300) * 1000 / 60)
+    assert t.exam(RESTART)?.wrongs == []
+    let quiet = table(s, 25, 10, seed + 1)
+    quiet.run((480 + 1500 + 300) * 1000 / 60)
+    assert !quiet.exam(RESTART)?.wrongs.is_empty()
 }
 
 test "each trouble is found on the tapes, and so is its absence" (seed: u64) {

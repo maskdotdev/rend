@@ -9,6 +9,7 @@ pub const BOTH: u8 = 3 // a WebSocket for what has to arrive and QUIC for what m
 
 const SPARE: u32 = 2 // ticks that a command arrives before its own, on an ordinary day
 const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the connection is gone
+const PATIENCE_NS: u64 = 4_000_000_000 // with UDP, from the first try that got no answer
 const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
 
 /// A shot of the play and what became of it. Without an answer `verdict` stays 0.
@@ -33,7 +34,7 @@ pub struct Player {
     priv frames: u64 = 0,
     priv base: Option<u32> = .None, // the tick of frame 0
     priv tries: u32 = 0,
-    priv failed: u32 = 0, // tries in a row that got no answer
+    priv trying: u64 = 0, // when the first of the tries was that got no answer yet, or 0
     priv greeted: bool = false,
     priv welcomed: u64 = 0, // when, or 0
     priv air_open: bool = false,
@@ -61,6 +62,7 @@ pub fn Player.new(seed: u64, seat: u64, move steps: Vec<Step>, start: u32, way: 
 pub fn Player.dials_now(mut p: Player, now: u64) {
     p.anew = false
     p.since = now
+    if p.trying == 0 { p.trying = now }
     p.dials += 1
     p.greeted = false
     p.welcomed = 0
@@ -99,7 +101,7 @@ pub fn Player.heard(mut p: Player, part: u8, channel: u8, bytes: [u8], now: u64)
         if !p.session.resume(welcome.epoch, welcome.heard.view_of()) { p.anew = true; return }
         p.welcomed = now
         p.since = now
-        p.failed = 0
+        p.trying = 0
         if p.air_open { p.greet(AIR) }
         return
     }
@@ -167,14 +169,10 @@ fn Player.moved(mut p: Player, bytes: [u8], now: u64) {
 /// One picture. The player looks, acts and says what it did.
 pub fn Player.frame(mut p: Player, now: u64) {
     let first = p.out.len()
-    if !p.anew && now > p.since + QUIET_NS {
-        if p.welcomed == 0 {
-            p.failed += 1
-            // UDP does not get through here. The same session goes on over a WebSocket.
-            if p.failed >= 2 && p.way != WEBSOCKET { p.way = WEBSOCKET }
-        }
-        p.anew = true
-    }
+    if !p.anew && now > p.since + QUIET_NS { p.anew = true }
+    // UDP does not get through here. The same session goes on over a WebSocket. How often it was tried does not count, because
+    // a browser may refuse at once what gets no answer somewhere else.
+    if p.trying > 0 && now > p.trying + PATIENCE_NS && p.way != WEBSOCKET { p.way = WEBSOCKET; p.anew = true }
     // The second connection never came. Everything goes on over the first, which works.
     if p.way == BOTH && p.welcomed > 0 && !p.air && now > p.welcomed + 2 * QUIET_NS { p.way = WEBSOCKET }
     if p.base is .None && p.welcomed > 0 && now > p.welcomed + WARM_NS {
