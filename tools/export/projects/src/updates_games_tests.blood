@@ -245,9 +245,10 @@ test "real updates: foxfire in a browser, also when the updater is killed" {
         defer real_end(move it)
         let save = lab_number(it.game.save)
         real_sign(it, 7)?
-        // It takes orders and never answers. It ends when the updater does, because then nobody holds the other end.
+        // The browser reads commands on descriptor 3. Standard input is /dev/null,
+        // so reading it would release the lock before the second updater arrives.
         let program = "${it.tree}/silent"
-        probe_program(program, "#!/bin/sh\nexec cat >/dev/null\n")?
+        probe_program(program, "#!/bin/sh\nexec cat <&3 >/dev/null\n")?
         let command = std.sys.command("${it.tree}/rend")
         for arg in ["ota", "game", "activate", "foxfire"] { std.sys.arg(mut command, arg) }
         std.sys.in_dir(mut command, it.tree)
