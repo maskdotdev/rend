@@ -63,25 +63,3 @@ priv fn distance_rows(mask: [u8], w: u64, h: u64, fine: u64, mut out: std.bytes.
         }
     }
 }
-
-// Batch consecutive glyphs to amortize process startup. Each mask is
-// little-bit-first and carries the output dimensions and sampling rate.
-priv fn distance_batch(input: [u8]) -> Vec<u8> fails { Invalid } {
-    let at = 0u64
-    let out = std.bytes.Bytes.new()
-    while at < input.len() {
-        if at+12 > input.len() { fail packet_invalid("Incomplete glyph header") }
-        let w = packet_u32(input,at)
-        let h = packet_u32(input,at+4)
-        let fine = packet_u32(input,at+8)
-        at += 12
-        if w == 0 || h == 0 || w > 512 || h > 512 || (fine != 8 && fine != 16) {
-            fail packet_invalid("Invalid glyph size or sampling rate")
-        }
-        let end = at+w*h*fine*fine/8
-        if end > input.len() { fail packet_invalid("Incomplete glyph mask") }
-        distance_rows(input[at..end],w,h,fine,mut out)
-        at = end
-    }
-    out.view_of().to_vec()
-}

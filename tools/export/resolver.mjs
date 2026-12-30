@@ -88,12 +88,8 @@ export const packPackets = project => packBinary("pack-packets", JSON.stringify(
 export function packCells(input) { return packBinary("pack-cells", input) }
 
 export const pngRows = input => packBinary("png-rows", input)
-export const iconRgb = input => packBinary("icon-rgb", input)
-export const paintPlate = input => packBinary("paint-plate", input)
-export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontGlyphs = input => packBinary("font-glyphs", input)
-export const fontDistances = input => packBinary("font-distances", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
   const raw = webColors(input)
@@ -111,7 +107,7 @@ export const convertPage = (input, ...what) => packBinary("page-convert", input,
 function packBinary(op, input, more = []) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op, ...more]
-  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 

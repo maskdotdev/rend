@@ -1,7 +1,7 @@
 // What a game's assets/pack.json asks for. All of it is checked before anything is decoded, and every mistake
 // names its place. The recipe lists the files that go into the one block that every Rend pixel player reads:
 //
-//   backdrops  up to six full-screen .mrl plates. Make them with tools/art/plate.mjs.
+//   backdrops  up to six full-screen .mrl plates. Make them with `./rend plate`.
 //   sprites    .webp or .png sheets in rows of equal frames. "count" leaves out blank frames at the end, "scaled"
 //              resizes every frame and "diamond" cuts one frame to a radius in output pixels. Texels stay exact
 //              unless "smooth" is true, which suits painted art and softens it slightly even at its original size.

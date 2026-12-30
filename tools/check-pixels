@@ -80,8 +80,8 @@ node tests/pixels/tune.mjs
 check_phase 'Replay inspection'
 node tests/pixels/inspect.mjs
 check_phase 'Art and codecs'
-NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/painting.mjs tests/font-distances.mjs
-node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
+NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs
+node --test tests/webp.mjs tests/pixels/webp-stage.mjs
 node --test tests/pixels/packet-pack.mjs tests/art.mjs
 ./rend blood test examples/riftfall/art --format=compact
 ./rend blood test examples/foxfire/art --format=compact

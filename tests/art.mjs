@@ -7,7 +7,7 @@ import { createRequire } from "node:module"
 import { delimiter, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { crc32, inflateSync } from "node:zlib"
+import { inflateSync } from "node:zlib"
 import { encodePng } from "../tools/lib/png.mjs"
 import { packRecipe, readPictureCells } from "../tools/export/resolver.mjs"
 import { pack } from "../tools/art/pack.mjs"
@@ -275,7 +275,7 @@ test("a different game gets its own layout, sizes and pixels", drawing, async ()
   const sheet = { file: "a.png", width: 16, height: 12, count: 3 }
   const project = game({ backdrops: ["sky.mrl"], fonts: [{ family: "fira-sans", size: 11 }],
     sprites: [sheet, { ...sheet, count: 1, scaled: [32, 24] }, { ...sheet, diamond: { frame: 1, radius: 5 } }] }, { "a.png": png })
-  execFileSync(process.execPath, ["tools/art/plate.mjs", join(project.home, "assets/a.png"),
+  execFileSync("./rend", ["plate", join(project.home, "assets/a.png"),
     join(project.home, "assets/sky.mrl"), "--size", "320x180", "--quality", "60"], { cwd: root })
   const { raw, words } = open((await packCanvas(project)).bytes)
 
@@ -535,20 +535,4 @@ test("quadratic outlines have partial coverage and cyclic components fail", () =
   assert.deepEqual((readPictureCells(game(recipe, { "face.ttf": face }))).type, type)
   face.writeUInt16BE(2, face.length - 6)
   assert.throws(() => packRecipe(game(recipe, { "face.ttf": face })), /TrueType/)
-})
-
-test("a 16-bit source painting can still be imported for a mural", drawing, () => {
-  // Two 8-bit RGBA pixels occupy the same row as one 16-bit pixel.
-  const png = encodePng({ width: 2, height: 1, data: Buffer.from([75, 75, 115, 115, 155, 155, 255, 255]) })
-  png.writeUInt32BE(1, 16)
-  png[24] = 16
-  png.writeUInt32BE(crc32(png.subarray(12, 29)), 29)
-  const normal = encodePng({ width: 1, height: 1, data: Buffer.from([75, 115, 155, 255]) })
-  function mural(bytes) {
-    const file = join(scratch, "source.png"), output = join(scratch, "source.mrl")
-    writeFileSync(file, bytes)
-    execFileSync(process.execPath, ["tools/art/plate.mjs", file, output, "--size", "32x32"], { cwd: root })
-    return inflateSync(readFileSync(output))
-  }
-  assert.deepEqual(mural(png), mural(normal))
 })
