@@ -10,7 +10,16 @@ uniform sampler2D uBack;
 // @PAGES@ flat in uint vPage;
 // @PAGE@ uniform sampler2D uPage@N@;
 uniform float uTime; // the clock of the scene in seconds
+// @REPEATS@ uniform highp sampler2DArray uRepeats; // presentation.repeats, plain numbers that go on in every direction
+// @REPEATS@ vec4 repeated(int which, vec2 at, float level) { return textureLod(uRepeats, vec3(at, float(which)), level); }
 
+// @VALUES@ flat in uvec4 vValues;
+// @VALUES@ flat in uvec4 vMore;
+// @VALUES@ in vec2 vSpot;
+// @VALUES@ // One of the eight numbers that the game gave this picture with Canvas.value.
+// @VALUES@ uint value(int which) { uvec4 row = which < 4 ? vValues : vMore; return row[which & 3]; }
+// @VALUES@ // Where the middle of this pixel lies on the stage, in stage pixels from its top left corner.
+// @VALUES@ vec2 spot() { return vSpot; }
 // @CLIPS@ in vec4 vEdges;
 #ifdef REND_SUBPIXEL_4
 flat in float vMargin;

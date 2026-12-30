@@ -1,0 +1,31 @@
+namespace rend
+
+// Numbers that hold for one picture, for the shaders of a game. Only a game with `values` in its export.json is built with this
+// file and with the lines of canvas.blood and clips.blood that end in "with values".
+//
+// They take the first rows of the table of clip boxes. Every host already counts, copies, compares and uploads that table, so
+// none has to know about them.
+
+// stage.blood makes it 2 for such a game. Each row holds four numbers.
+const VALUE_ROWS: u32 = 0
+
+/// Gives the shaders of the game one of eight numbers, `which` from 0 to 7. It holds for the whole picture, also for what is
+/// drawn already, and the last call counts. Each picture starts with zeros. See "Numbers for one picture" in docs/drawing.md.
+pub fn Canvas.value(mut c: Canvas, which: u32, number: u32) {
+    if which >= 4 * VALUE_ROWS { c.refuse(MALFORMED); return }
+    let row = c.room() + (which / 4).to_u64()
+    match which & 3 {
+        0 => c.quads[row].x = number,
+        1 => c.quads[row].y = number,
+        2 => c.quads[row].size = number,
+        _ => c.quads[row].from = number,
+    }
+}
+
+fn Canvas.no_values(mut c: Canvas) {
+    for i in 0..VALUE_ROWS.to_u64() {
+        let row = c.room() + i
+        c.quads[row] = Quad { x: 0, y: 0, size: 0, from: 0, ..c.quads[row] }
+    }
+    c.rest[BOXES] = VALUE_ROWS
+}

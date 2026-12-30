@@ -19,8 +19,16 @@
 #else
 #define BLOCK_FUNCTIONS(X)
 #endif
+#ifdef REND_REPEATS
+#define REPEAT_FUNCTIONS(X) \
+    X(PFNGLTEXIMAGE3DPROC, glTexImage3D) \
+    X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D)
+#else
+#define REPEAT_FUNCTIONS(X)
+#endif
 #define GL_FUNCTIONS(X) \
     BLOCK_FUNCTIONS(X) \
+    REPEAT_FUNCTIONS(X) \
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
@@ -97,6 +105,9 @@ struct Quads {
     bool staging[MAX_PAGES];
 #endif
     unsigned pages;
+#ifdef REND_REPEATS
+    GLuint repeats;
+#endif
 #ifdef REND_STREAM
     GLuint blank;
 #endif
@@ -256,6 +267,48 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
+#ifdef REND_REPEATS
+enum { REPEATS = 13 }; // Their unit, behind the last page that such a game may have.
+
+// A shader takes the numbers as they are, so no color is multiplied by its alpha. GL repeats a texture by itself.
+static GLuint load_repeats(const QuadArt *packed, char *error) {
+    GLuint made = 0;
+    glGenTextures(1, &made);
+    glActiveTexture(GL_TEXTURE0 + REPEATS);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, made);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    int side = 0;
+    for (unsigned i = 0; i < packed->repeating; i++) {
+        SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(packed->repeats[i].bytes, packed->repeats[i].size), true);
+        SDL_Surface *image = decoded;
+        if (decoded && decoded->format != SDL_PIXELFORMAT_RGBA32) {
+            image = SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32);
+            SDL_DestroySurface(decoded);
+        }
+        if (image && !i) {
+            side = image->w;
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, side, side, (GLsizei)packed->repeating, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
+        const bool fits = image && image->w == side && image->h == side;
+        if (fits) {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
+            glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, (GLint)i, side, side, 1, GL_RGBA, GL_UNSIGNED_BYTE, image->pixels);
+        }
+        SDL_DestroySurface(image);
+        if (!fits) {
+            glDeleteTextures(1, &made);
+            fail(error, "A picture that repeats does not decode. ", SDL_GetError());
+            return 0;
+        }
+    }
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    if (glGetError() == GL_NO_ERROR) return made;
+    glDeleteTextures(1, &made);
+    fail(error, "The graphics card refused the pictures that repeat", "");
+    return 0;
+}
+#endif
+
 static GLuint link_program(Part vertex, Part fragment, char *error) {
     return link_variant(vertex, fragment, false, error);
 }
@@ -268,6 +321,9 @@ static void use_program(Quads *q, GLuint program) {
     q->screen = glGetUniformLocation(program, "uScreen");
     q->time = glGetUniformLocation(program, "uTime");
     glUniform1i(glGetUniformLocation(program, "uBack"), 1);
+#ifdef REND_REPEATS
+    glUniform1i(glGetUniformLocation(program, "uRepeats"), REPEATS);
+#endif
     for (unsigned i = 0; i < q->pages; i++) {
         char name[24] = "uAtlas";
         if (i) snprintf(name, sizeof name, "uPage%u", i);
@@ -441,6 +497,10 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     }
     q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error);
     if (!q->back) return false;
+#ifdef REND_REPEATS
+    q->repeats = load_repeats(&packed, error);
+    if (!q->repeats) return false;
+#endif
     for (unsigned i = 0; i < q->pages; i++) {
         const unsigned unit = i ? i + 2 : 0;
         const unsigned levels = packed.sharp ? 0 : LEVELS;
@@ -793,6 +853,9 @@ void quads_close(Quads *q) {
     glDeleteTextures((GLsizei)q->pages, q->atlas);
 #endif
     glDeleteTextures(2, (GLuint[]){q->back, q->light});
+#ifdef REND_REPEATS
+    glDeleteTextures(1, &q->repeats);
+#endif
     glDeleteFramebuffers(1, &q->target);
 #ifdef REND_OPENING
     if (q->pending.program) cancel_link(q);

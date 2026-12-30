@@ -224,10 +224,16 @@ priv fn shade_expect(mut r: ShadeReader, text: str) fails { Invalid } {
         fail shade_wrong(r, shade_peek_at(r, 0), "expected '$text' and found '${shade_peek_text(r, 0)}'")
     }
 }
-/// Takes the next token if it is a name.
+/// Words that GLSL ES 3.00 keeps for later. A browser refuses them as names, so nothing else may take them.
+priv const SHADE_RESERVED: str = " active asm atomic_uint attribute cast class coherent common double dvec2 dvec3 dvec4 enum extern external filter fixed fvec2 fvec3 fvec4 goto half hvec2 hvec3 hvec4 inline input interface long namespace noinline noperspective output partition patch public readonly resource restrict sample short sizeof static subroutine superp template this typedef union unsigned using varying volatile writeonly "
+
+priv fn shade_reserved(name: str) -> bool { SHADE_RESERVED.contains(" $name ") }
+
+/// Takes the next token if it is a name for something new.
 priv fn shade_take_name(mut r: ShadeReader) -> str fails { Invalid } {
     let text = shade_peek_text(r, 0)
     if shade_peek_mark(r, 0) != .Name { fail shade_wrong(r, shade_peek_at(r, 0), "expected a name and found '$text'") }
+    if shade_reserved(text) { fail shade_wrong(r, shade_peek_at(r, 0), "GLSL keeps '$text' for itself. Choose another name") }
     r.next = r.next + 1
     text
 }
@@ -246,6 +252,7 @@ priv fn shade_named_type(text: str) -> Option<ShadeType> {
     match text {
         "void" => .Some(shade_type(.Void, 1)),
         "sampler2D" => .Some(shade_type(.Sampler, 1)),
+        "sampler2DArray" => .Some(shade_type(.Sampler, 2)),
         _ => .None,
     }
 }
@@ -260,7 +267,7 @@ priv fn shade_type_name(of: ShadeType) -> str {
             .Uint => ("uint", "uvec"),
             .Bool => ("bool", "bvec"),
         }
-        if of.n == 1 { alone.clone() } else { "$many${of.n}" }
+        if of.n == 1 { alone.clone() } else if of.base == .Sampler { "sampler2DArray" } else { "$many${of.n}" }
     }
     if of.count > 0 { "$one[${of.count}]" } else { one }
 }
@@ -767,6 +774,7 @@ priv fn shade_takes(params: [ShadeParam], given: [ShadeType]) -> bool {
 }
 
 /// Reads a picture. `a` of the result is the place, `b` the smaller copy that it asks for, if any, and `var` the picture.
+/// A stack of pictures has two numbers for its type. Only textureLod reads it, so no renderer has to find the copy.
 priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
     let takes = match name {
         "texture" => "vec2",
@@ -777,7 +785,12 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
     }
     let names: Vec<str> = []
     for i in 1..args.len() { names.push(shade_type_name(r.exprs[args[i]].of)) }
-    if args.len() < 2 || r.exprs[args[0]].k != .Sampler || std.text.join(names, ", ") != takes {
+    let stack = args.len() > 1 && r.exprs[args[0]].k == .Sampler && r.exprs[args[0]].of.n == 2
+    if stack {
+        if name != "textureLod" || std.text.join(names, ", ") != "vec3, float" || !r.given.levels {
+            fail shade_wrong(r, at, "read a sampler2DArray with textureLod, a vec3 and a level")
+        }
+    } else if args.len() < 2 || r.exprs[args[0]].k != .Sampler || std.text.join(names, ", ") != takes {
         fail shade_wrong(r, at, "$name takes a sampler2D and ($takes)")
     }
     let last = args[args.len() - 1]
@@ -1139,7 +1152,7 @@ priv fn shade_define(mut r: ShadeReader, of: ShadeType, name: str, at: ShadeAt) 
             let nameless = shade_is(r, ",") || shade_is(r, ")")
             let word = if nameless { "" } else { shade_take_name(mut r)? }
             if shade_length(mut r)? > 0 { fail shade_wrong(r, place, "Rend cannot draw arrays as parameters outside a browser") }
-            if (both || out) && kind.base == .Sampler { fail shade_wrong(r, place, "a sampler2D can only go in") }
+            if (both || out) && kind.base == .Sampler { fail shade_wrong(r, place, "a ${shade_type_name(kind)} can only go in") }
             params.push(ShadeParam { of: kind, into: !out, out: both || out, var: SHADE_NONE })
             names.push(word)
             places.push(place)

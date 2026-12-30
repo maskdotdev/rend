@@ -10,6 +10,9 @@ uniform sampler2D uAtlas;
 // @PIECES@ uniform highp sampler2DArray uPieces;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
+// @VALUES@ flat out uvec4 vValues; // the numbers of this picture, which take the first two boxes
+// @VALUES@ flat out uvec4 vMore;
+// @VALUES@ out vec2 vSpot; // the place on the stage
 // @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
 
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
@@ -123,5 +126,8 @@ void main() {
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
 
     vec2 place = (middle + shown) / uScreen;
+    // @VALUES@ vValues = uBoxes[0];
+    // @VALUES@ vMore = uBoxes[1];
+    // @VALUES@ vSpot = place * uStage;
     gl_Position = empty ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }

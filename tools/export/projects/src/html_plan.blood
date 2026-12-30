@@ -51,7 +51,7 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
     HtmlPlan {
         typed: draw_truthy(field(project, "typed")), pads: field(project, "buttons").len() > 0,
         panel: draw_truthy(field(project, "music")) || draw_truthy(field(project, "vibration")) || draw_truthy(field(presentation, "detail")),
-        shown: draw_truthy(presentation), quads, clips: ask.preview || draw_truthy(field(presentation, "clips")),
+        shown: draw_truthy(presentation), quads, clips: ask.preview || draw_truthy(field(presentation, "clips")) || draw_truthy(field(presentation, "values")),
         lists: ask.preview || field(presentation, "atlas").is_array() || field(presentation, "background").is_array(),
         baked: draw_truthy(field(presentation, "blocks")) && !ask.preview, arrange,
         pictures: draw_truthy(pictures), fonts: draw_truthy(field(pictures, "fonts")),
@@ -63,8 +63,12 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
 /// A shader can say that all quads of one material follow each other. Then a page needs less to sort them.
 priv fn html_arrange(root: str, project: std.json.Value) -> str needs { std.sys.Fs } fails { Invalid } {
     let ordered = false
-    let split = false
-    for file in stage_strings(field(field(project, "presentation"), "fragment")) {
+    let presentation = field(project, "presentation")
+    let brought = 0u64
+    for row in player_items(presentation, "packages") { if explain_text(row, "shader") != "" { brought += 1 + field(row, "files").len() } }
+    // Shaders of packages have a program of their own beside the game's.
+    let split = brought > 0 && field(presentation, "fragment").len() > brought
+    for file in stage_strings(field(presentation, "fragment")) {
         for line in path_read("$root/${source_path(explain_text(project, "home"), file)}")?.split("\n") {
             if line == "#define REND_ORDERED 1" { ordered = true }
             if line.starts_with("#define REND_SPLIT ") { split = true }
@@ -141,7 +145,8 @@ priv fn html_recordings(project: std.json.Value) -> Vec<str> {
 priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
     // Music has a part for pages that start before they have been read. No other page needs it.
     if !plan.quads { return if draw_truthy(field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
+    let repeats = plan.ask.preview || draw_truthy(field(field(plan.project, "presentation"), "repeats"))
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
         ("rendPictures", plan.pictures), ("rendPieces", plan.pieces), ("rendTiles", !core_empty(field(field(plan.project, "pieces"), "tiles"))),
-        ("rendPacked", draw_truthy(field(field(plan.project, "pieces"), "blocks"))), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked)]
+        ("rendPacked", draw_truthy(field(field(plan.project, "pieces"), "blocks"))), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked), ("rendRepeats", repeats)]
 }

@@ -65,6 +65,7 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
             members.push(stage_path(root, name, home, from))
         }
     }
+    stage_materials(root, project, plan, mut files)?
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
     if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
@@ -73,6 +74,18 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
     members
+}
+
+/// Gives the packages of a game the numbers and settings that its presentation has for them.
+priv fn stage_materials(root: str, project: std.json.Value, plan: std.json.Value, mut files: Map<str, str>) fails { Invalid } {
+    let home = explain_text(project, "home")
+    for row in player_items(field(project, "presentation"), "packages") {
+        for package in player_items(plan, "packages") {
+            let name = explain_text(package, "name")
+            if name != explain_text(row, "name") { continue }
+            material_constants(mut files, stage_path(root, explain_text(project, "name"), home, path_join(explain_text(package, "home"), "src/$name.blood")), row)?
+        }
+    }
 }
 
 /// What a JS host builds a game from: its packages with their folders in the workspace as `at`, every file with its text
@@ -180,16 +193,18 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail or pieces neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
+    // Without detail, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
     // had written them.
     if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
     let painted = !core_empty(field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
+    let values = !core_empty(field(presentation, "values"))
+    if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {
         let atlas = field(presentation, "atlas")
         let pages: u64 = if !core_empty(pictures) { first + places } else if atlas.is_array() { atlas.len() } else { 1 }
-        let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
+        let slots: u64 = if !core_empty(field(presentation, "clips")) { STAGE_CLIPS } else if values { DRAW_VALUE_SLOTS } else { 0 }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
         let parts = stage_text(files, list)?.split("1_344")

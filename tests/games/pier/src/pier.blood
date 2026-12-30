@@ -83,7 +83,7 @@ fn World.pond(w: World, time: i64, mut c: rend.Canvas) {
     let shore = s.height / 2 - 20
     c.solid(rend.area(0, 0, s.width, shore), 0x7a5a78ff)
     c.solid(rend.area(0, shore, s.width, s.height - shore), 0x283c58ff)
-    let pond = water.Water { level: shore, time, tint: 0xd8c8e0e0, first: 1 }
+    let pond = water.Water { level: shore, time, tint: 0xd8c8e0e0 }
     // A row of posts along the far shore.
     for i in 0..s.width / 90 + 1 {
         let at = rend.Put { x: i * 90 + 20, y: shore - 32, color: 0xc8a890ff, mirror: i % 2 == 1 }

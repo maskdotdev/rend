@@ -1,0 +1,1 @@
+Package { name: "quilt", caps: [], deps: [Dep { name: "rend" }, Dep { name: "water" }, Dep { name: "sewing", source: .Path { path: "sewing" } }] }

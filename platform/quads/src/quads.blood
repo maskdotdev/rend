@@ -100,7 +100,11 @@ fn levels(width: u64, height: u64) -> [Level; 4] {
 
 /// The picture or the light on it. `rows` has whole rows from `first`.
 @derive(Copy)
-struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool, clock: u32 = 0 }
+struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool, clock: u32 = 0,
+    /// Pictures that repeat, for the materials of a game: squares of `side`, each with its smaller copies down to one texel.
+    repeats: [u32] = [], side: u64 = 0,
+    /// The numbers of the picture, also for those materials.
+    values: [u32; 8] = [0; 8] }
 
 /// What sprites and backdrops read.
 @derive(Copy)
@@ -132,7 +136,8 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
     if across > MAX_ATLAS || down > MAX_ATLAS || across * down != back.len() { return false }
     // A single page has its width in the argument. Several have a table of widths and lengths before the texels.
     let table = atlas_width == 0 && atlas.len() != 0
-    let pages = if table { atlas[0].to_u64() } else { 1 }
+    let pages = if table { atlas[0].to_u64() & 0xffff } else { 1 }
+    let side = if table { atlas[0].to_u64() >> 16 } else { 0 }
     let at = if table { 1 + 2 * pages } else { 0 }
     if pages == 0 || pages > 14 || at > atlas.len() { return false }
     let art = [Art { atlas, width: 0, height: 0, levels: levels(0, 0), back, back_width: across, back_height: down }; 14]
@@ -147,10 +152,17 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
             back, back_width: across, back_height: down }
         at += size
     }
-    if at != atlas.len() || !valid(list, art[..pages]) { return false }
+    // What repeats follows the pages.
+    let words = if side == 0 { 0 } else { (4 * side * side - 1) / 3 }
+    if side != 0 && (side > 1024 || side.popcount() != 1 || at == atlas.len() || (atlas.len() - at) % words != 0) { return false }
+    if side == 0 && at != atlas.len() || !valid(list, art[..pages]) { return false }
 
     let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
-        first, rows, light: false, clock: list[CLOCK] }
+        first, rows, light: false, clock: list[CLOCK], repeats: atlas[at..], side }
+    if VALUES != 0 {
+        let from = HEADER_WORDS + QUAD_WORDS * (list[COUNT].to_u64() + list[LIGHTS].to_u64())
+        for i in 0..4 * VALUES { view.values[i] = list[from + i] }
+    }
     let dim = dimmed(view)
     let dark = list[DARK]
     if dark != 0 && light.len() < dim.width * dim.rows { return false }
@@ -183,17 +195,17 @@ fn valid(list: [u32], art: [Art]) -> bool {
     let quads = list[COUNT].to_u64() + list[LIGHTS].to_u64()
     let end = HEADER_WORDS + quads * QUAD_WORDS
     let boxes = list[BOXES].to_u64()
-    if boxes > 255 || list.len() < end + 4 * boxes || list[LIT] > list[COUNT] { return false }
+    if boxes > 255 || boxes < VALUES || list.len() < end + 4 * boxes || list[LIT] > list[COUNT] { return false }
     if list[DARK] != 0 && list[DARK] & 255 != 255 { return false }
     for side in [list[STAGE], list[STAGE + 1]] { if side < MIN_STAGE || side.to_u64() > MAX_SIDE { return false } }
-    for i in 0..boxes {
+    for i in VALUES..boxes {
         let at = end + 4 * i
         if list[at] >= list[at + 2] || list[at + 1] >= list[at + 3] ||
             list[at + 2] > list[STAGE] * 256 || list[at + 3] > list[STAGE + 1] * 256 { return false }
     }
     for i in 0..quads {
         let q = quad(list, i)
-        if q.clip > list[BOXES] || (q.clip != 0 || q.kind >= MATERIAL) && i >= list[COUNT].to_u64() { return false }
+        if q.clip > list[BOXES] || q.clip != 0 && q.clip.to_u64() <= VALUES || (q.clip != 0 || q.kind >= MATERIAL) && i >= list[COUNT].to_u64() { return false }
         if q.page >= art.len() || !q.known(art[q.page]) { return false }
     }
     true

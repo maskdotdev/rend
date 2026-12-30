@@ -30,15 +30,129 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
         fields = "$fields    uPage$i: ShadePicture,\n"
         filled = "$filled        uPage$i: shade_page(pages, $i, ${i >= letters}),\n"
     }
+    let repeats = false
+    for part in parts { repeats = repeats || part.1.contains(SHADE_REPEATS_LINE) }
+    if repeats {
+        hosts.push(ShadeHost { name: "uRepeats", way: "uniform", kind: "sampler2DArray", flat: false })
+        fields = "$fields    uRepeats: ShadePictures,\n"
+        filled = "$filled        uRepeats: shade_pictures(view.repeats, view.repeats.len().to_u32(), view.side.to_u32()),\n"
+    }
+    let values = false
+    for part in parts { values = values || part.1.contains(SHADE_VALUES_LINE) }
+    if values {
+        for name in ["vValues", "vMore"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: true }) }
+        hosts.push(ShadeHost { name: "vSpot", way: "in", kind: "vec2", flat: false })
+        fields = "$fields    vValues: [u32; 4],\n    vMore: [u32; 4],\n    vSpot: [f32; 2],\n    vSpot_dx: [f32; 2],\n    vSpot_dy: [f32; 2],\n"
+        filled = "$filled$SHADE_VALUES"
+    }
     let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))], levels: true })?
     if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     let inputs = SHADE_QUADS.replace("    // PAGES\n", fields).replace("        // FILLED\n", filled)
+    if repeats { inputs = "$inputs$SHADE_REPEATS" }
+    if values { inputs = stage_first(inputs, "const VALUES: u64 = 0", "const VALUES: u64 = $DRAW_VALUE_SLOTS") }
     stage_first(shade_emit(r, inputs), "namespace worker_entry", "namespace quads")
 }
+
+/// What quads.frag declares only for a game with pictures that repeat.
+priv const SHADE_REPEATS_LINE: str = "uniform highp sampler2DArray uRepeats;"
+
+/// And only for one with numbers for a picture.
+priv const SHADE_VALUES_LINE: str = "flat in uvec4 vValues;"
+
+priv const SHADE_VALUES: str = r#"        vValues: [view.values[0], view.values[1], view.values[2], view.values[3]],
+        vMore: [view.values[4], view.values[5], view.values[6], view.values[7]],
+        vSpot: [p.x.to_f32() / 65536.0 * (view.stage_width.to_f32() / view.width.to_f32()),
+            p.y.to_f32() / 65536.0 * (view.stage_height.to_f32() / view.height.to_f32())],
+        vSpot_dx: [view.stage_width.to_f32() / view.width.to_f32(), 0.0],
+        vSpot_dy: [0.0, view.stage_height.to_f32() / view.height.to_f32()],
+"#
+
+priv const SHADE_REPEATS: str = r#"
+// ---- Pictures that repeat ----
+
+/// Squares of one size, each with all its smaller copies behind it down to a single texel. Their colors are not
+/// multiplied by their alpha.
+@derive(Copy)
+struct ShadePictures { texels: view [u32], side: u32, words: u32, last: u32 }
+
+fn shade_pictures(texels: view [u32], length: u32, side: u32) -> ShadePictures {
+    // 4/3 of a square without its last third of a texel.
+    let words = (4 * side * side - 1) / 3
+    ShadePictures { texels, side, words, last: length / words - 1 }
+}
+
+@inline
+@overflow(wrap)
+fn shade_wrapped(s: ShadePictures, first: simd<i32, 4>, side: simd<i32, 4>, x: simd<i32, 4>, y: simd<i32, 4>) -> ShadeTexel {
+    let last = side - shade_i(1)
+    let at = shade_to_u(first + (y & last) * side + (x & last))
+    let found = std.simd.u32x4.from_array([
+        s.texels[at.lane(0).to_u64()], s.texels[at.lane(1).to_u64()], s.texels[at.lane(2).to_u64()], s.texels[at.lane(3).to_u64()],
+    ])
+    ShadeTexel {
+        r: std.simd.u32x4.to_f32(found & shade_u(255)) / shade_f(255.0),
+        g: std.simd.u32x4.to_f32((found >> shade_u(8)) & shade_u(255)) / shade_f(255.0),
+        b: std.simd.u32x4.to_f32((found >> shade_u(16)) & shade_u(255)) / shade_f(255.0),
+        a: std.simd.u32x4.to_f32(found >> shade_u(24)) / shade_f(255.0),
+    }
+}
+
+/// The color between the texels of a copy, which may be another one for each of the four pixels.
+fn shade_repeat(s: ShadePictures, first: simd<i32, 4>, copy: simd<i32, 4>, u: simd<f32, 4>, v: simd<f32, 4>) -> ShadeTexel {
+    let sides = [s.side.to_i32(); 4]
+    let behind = [0i32; 4]
+    for n in 0..4u64 {
+        let side = s.side >> copy.to_array()[n].to_u32()
+        sides[n] = side.to_i32()
+        // All the larger copies together have 4/3 of what the largest has more than this one.
+        behind[n] = (4 * (s.side * s.side - side * side) / 3).to_i32()
+    }
+    let side = std.simd.i32x4.from_array(sides)
+    let start = first + std.simd.i32x4.from_array(behind)
+    let across = u * std.simd.i32x4.to_f32(side) - shade_f(0.5)
+    let down = v * std.simd.i32x4.to_f32(side) - shade_f(0.5)
+    let left = shade_floor(across)
+    let top = shade_floor(down)
+    let fx = across - left
+    let fy = down - top
+    let column = std.simd.f32x4.to_i32(left)
+    let row = std.simd.f32x4.to_i32(top)
+    let a = shade_wrapped(s, start, side, column, row)
+    let b = shade_wrapped(s, start, side, column + shade_i(1), row)
+    let c = shade_wrapped(s, start, side, column, row + shade_i(1))
+    let d = shade_wrapped(s, start, side, column + shade_i(1), row + shade_i(1))
+    ShadeTexel {
+        r: shade_mix(shade_mix(a.r, b.r, fx), shade_mix(c.r, d.r, fx), fy),
+        g: shade_mix(shade_mix(a.g, b.g, fx), shade_mix(c.g, d.g, fx), fy),
+        b: shade_mix(shade_mix(a.b, b.b, fx), shade_mix(c.b, d.b, fx), fy),
+        a: shade_mix(shade_mix(a.a, b.a, fx), shade_mix(c.a, d.a, fx), fy),
+    }
+}
+
+/// The color of picture `z` at a place that starts over at every whole number, in the copy that `level` names or a mix of two.
+fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, level: simd<f32, 4>) -> ShadeTexel {
+    let none = shade_f(0.0)
+    let layer = shade_min(shade_max(shade_floor(z + shade_f(0.5)), none), shade_f(s.last.to_f32()))
+    let first = std.simd.f32x4.to_i32(layer) * shade_i(s.words.to_i32())
+    let u = x - shade_floor(x)
+    let v = y - shade_floor(y)
+    let last = shade_f(s.side.trailing_zeros().to_f32())
+    let depth = shade_pick_f(level > none, shade_min(level, last), none)
+    let near = shade_floor(depth)
+    let share = depth - near
+    let c = shade_repeat(s, first, std.simd.f32x4.to_i32(near), u, v)
+    if !shade_any(share > none) { return c }
+    let d = shade_repeat(s, first, std.simd.f32x4.to_i32(shade_min(near + shade_f(1.0), last)), u, v)
+    ShadeTexel {
+        r: shade_mix(c.r, d.r, share), g: shade_mix(c.g, d.g, share), b: shade_mix(c.b, d.b, share), a: shade_mix(c.a, d.a, share),
+    }
+}
+"#
 
 /// What a list of quads gives its shader. Colors are premultiplied, also those of the pictures.
 priv const SHADE_QUADS: str = r#"
 const MATERIALS: bool = true
+const VALUES: u64 = 0 // how many boxes hold the numbers of the picture
 
 /// A picture with 0xAABBGGRR for each texel, in rows from the top, and its smaller copies behind it. Outside it, the
 /// nearest texel at its edge is read. `first` is where the copy in use begins. With `letters` its alpha is what a shader finds in red.

@@ -5,8 +5,18 @@
 #include <string.h>
 
 enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11, MAX_PAGES = 14, MAX_BACKGROUNDS = 64 };
+#ifdef REND_REPEATS
+enum { MOST_PAGES = 11 }; // Repeating pictures and what a phone keeps for itself take the other places.
+#else
+enum { MOST_PAGES = MAX_PAGES };
+#endif
 typedef struct { const void *bytes; uint32_t size; } Part;
-typedef struct { Part parts[PARTS], pages[MAX_PAGES], backgrounds[MAX_BACKGROUNDS]; unsigned count, rooms; bool sharp, strips; } QuadArt;
+typedef struct { Part parts[PARTS], pages[MAX_PAGES], backgrounds[MAX_BACKGROUNDS]; unsigned count, rooms; bool sharp, strips;
+#ifdef REND_REPEATS
+    Part repeats[8]; // Pictures that repeat, before the backgrounds in their part.
+    unsigned repeating;
+#endif
+} QuadArt;
 
 // A directory starts on a byte boundary. Read and check it before lending out any images.
 static inline bool quad_pages(Part source, uint32_t offset, unsigned least, unsigned most, Part *pages, unsigned *length) {
@@ -43,7 +53,23 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
     // Older artwork only understands vertex IDs 0..3.
     static const char strips[] = "const int GLOW_STRIP = 4;";
     out->strips = out->parts[VERTEX].size >= sizeof strips - 1 && !memcmp(out->parts[VERTEX].bytes, strips, sizeof strips - 1);
-    const Part back = out->parts[BACK];
+    Part back = out->parts[BACK];
+#ifdef REND_REPEATS
+    const uint8_t *front = back.bytes;
+    uint32_t taken = 8;
+    out->repeating = 0;
+    if (back.size < taken || memcmp(front, "RPR1", 4)) return false;
+    memcpy(&out->repeating, front + 4, 4);
+    if (!out->repeating || out->repeating > 8 || back.size < (taken += 4 * out->repeating)) return false;
+    for (unsigned i = 0; i < out->repeating; i++) {
+        uint32_t size;
+        memcpy(&size, front + 8 + 4 * i, 4);
+        if (!size || size >= back.size - taken) return false;
+        out->repeats[i] = (Part){front + taken, size};
+        taken += size;
+    }
+    back = (Part){front + taken, back.size - taken};
+#endif
     if (back.size >= 4 && !memcmp(back.bytes, "RBG1", 4)) {
         if (!quad_pages(back, 4, 1, MAX_BACKGROUNDS, out->backgrounds, &out->rooms)) return false;
     } else {
@@ -57,7 +83,7 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
         out->pages[0] = atlas;
         return true;
     }
-    return quad_pages(atlas, 0, 2, MAX_PAGES, out->pages, &out->count);
+    return quad_pages(atlas, 0, 2, MOST_PAGES, out->pages, &out->count);
 }
 
 // Sample a bounded amount of the list, even for 100,000 sprites. Four of eight

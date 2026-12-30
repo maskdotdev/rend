@@ -1,0 +1,18 @@
+namespace sewing
+
+// Pieces of cloth for a quilt. It belongs to one game and shows what a package with a shader of its own needs at least.
+
+const MATERIAL: u32 = 0
+const SEAM: bool = false
+const THREADS: u32 = 4 // that cross a piece in each direction
+
+/// A piece in one color with its seam in another, if the game asked for seams.
+pub fn cloth(mut c: rend.Canvas, to: rend.Area, color: u32, thread: u32) {
+    c.material(MATERIAL, to, color)
+    if SEAM { c.material(MATERIAL + 1, to, thread) }
+}
+
+pub fn button(mut c: rend.Canvas, to: rend.Area, color: u32) { c.material(MATERIAL + 2, to, color) }
+
+/// How many threads a piece of the game's cloth has.
+pub fn threads() -> u32 { THREADS * 2 }

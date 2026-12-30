@@ -1,0 +1,1 @@
+{ "shader": "sewing.frag", "materials": 3, "settings": { "seam": false, "threads": 4 } }

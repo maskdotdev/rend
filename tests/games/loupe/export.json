@@ -1,0 +1,9 @@
+{
+  "id": "games.test.loupe", "title": "Loupe", "display": "Loupe", "description": "Move the magnifier over the old sheet and find six red stamps.",
+  "renderer": "quads", "width": 480, "height": 320,
+  "keys": 15, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "ArrowDown": 4, "ArrowUp": 8 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Right" },
+  "policies": ["patient", "hasty"], "metrics": { "found": "sum", "ticks": "max" },
+  "tape": { "magic": ["LUP1"], "extension": "loupe" },
+  "presentation": { "atlas": "atlas.png", "fragment": ["paper.frag"], "clips": true, "values": true }
+}

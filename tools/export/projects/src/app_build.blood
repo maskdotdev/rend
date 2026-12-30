@@ -154,7 +154,8 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
     if ask.qa { out.push("-DREND_QA") }
     if ask.preview { out.push("-DREND_PREVIEW") } else if ask.updates { out.push("-DREND_TRIAL") }
     if ask.practice { out.push("-DREND_TYPED_PRACTICE") }
-    if draw_truthy(field(presentation, "clips")) { out.push("-DREND_CLIPS") }
+    if draw_truthy(field(presentation, "clips")) || draw_truthy(field(presentation, "values")) { out.push("-DREND_CLIPS") }
+    if field(presentation, "repeats").len() > 0 { out.push("-DREND_REPEATS") }
     if draw_truthy(field(presentation, "detail")) { out.push("-DREND_DETAIL") }
     if quads {
         // A Metal player calls hundreds of Objective-C selectors. Compact arm64 stubs

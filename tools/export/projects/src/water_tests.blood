@@ -15,7 +15,7 @@ priv const POND_REFLECTION: str = "        pond.mirror(mut c, POST, at)\n"
 priv const POND_WHOLE: u64 = 40 // words of a list before its quads
 
 /// A build of the fixture. `project` knows the size of its world.
-priv struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: WasmModule }
+struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: WasmModule }
 
 /// A copy of an object in which this name has another value.
 priv fn pond_with(from: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
@@ -47,21 +47,23 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
     Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
 }
 
-/// A run that begins on a stage of this size.
-priv fn pond_tape(size: [u64]) -> Recording {
-    let data: Vec<u32> = [1, 6, size[0].to_u32(), size[1].to_u32(), 0, 0, 0, 0]
-    Recording { seed: 3, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
+/// A run that begins on a stage of this size. Without one the stage is the game's own.
+priv fn pond_tape(size: [u64], seed: u32 = 3) -> Recording {
+    let data: Vec<u32> = if size.is_empty() { [] } else { [1, 6, size[0].to_u32(), size[1].to_u32(), 0, 0, 0, 0] }
+    Recording { seed, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
 }
 
-priv fn Pond.reel(p: Pond, size: [u64]) -> PictureReel fails { Invalid } { picture_reel(p.module, p.bytes, p.project, [], pond_tape(size), true)? }
+fn Pond.reel(p: Pond, size: [u64], seed: u32 = 3) -> PictureReel fails { Invalid } {
+    picture_reel(p.module, p.bytes, p.project, [], pond_tape(size, seed), true)?
+}
 
-priv fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { Invalid } {
+fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { Invalid } {
     runs_step(p.module, mut reel.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
     reel.tick += 1
 }
 
 /// The key that this bot of the game presses.
-priv fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { Invalid } {
+fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { Invalid } {
     let r = reel.seat.room
     let span = reel.seat.game.span
     (wasm_call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, span, bot, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
@@ -97,7 +99,8 @@ priv fn pond_rules(p: Pond) fails { Invalid } {
         let own: Vec<u64> = []
         for kind in pond_kinds(picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?) { if kind >= 128 && !own.contains(kind) { own.push(kind) } }
         own.sort()
-        assert own == if tier == 0 { [128u64, 129, 130] } else { [] }
+        // The planks of the game itself, then the two that the build gave to water.
+        assert own == if tier == 0 { [128u64, 254, 255] } else { [] }
         // Calm water has no time, so a picture between two ticks is the same one and costs nothing.
         let still = picture_drawn(p.module, mut reel.seat, reel.view, tier << 16 | POND_CALM)?
         for blend in [100u64, 256] { assert picture_drawn(p.module, mut reel.seat, reel.view, blend | tier << 16 | POND_CALM)?[4 * POND_WHOLE..] == still[4 * POND_WHOLE..] }
@@ -128,7 +131,7 @@ priv fn Pond.moment(p: Pond, size: [u64], tier: u64) -> Vec<u8> fails { Invalid 
 priv fn pond_view(size: [u64], zoom: u64 = 1) -> Option<PicturePiece> { .Some(PicturePiece { x: 0, y: 0, w: size[0], h: size[1], zoom }) }
 
 /// What the painter of ./rend replay makes of these lists.
-priv fn Pond.paint(p: Pond, move lists: Vec<Vec<u8>>, view: Option<PicturePiece>) -> Vec<Vec<u8>>
+fn Pond.paint(p: Pond, move lists: Vec<Vec<u8>>, view: Option<PicturePiece>) -> Vec<Vec<u8>>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let e = easel_new(p.root, p.project, view)
     let made = try { easel_develop(mut e, move lists)? }
@@ -290,10 +293,10 @@ test "pond: a page shows on every tier what the painter draws" {
 // ---- Recorded runs ----
 
 /// The recording of a whole run of this bot, at most two minutes long, and its ticks.
-priv fn Pond.played(p: Pond, bot: u64) -> (Vec<u8>, u64) fails { Invalid } {
+fn Pond.played(p: Pond, bot: u64, size: [u64]) -> (Vec<u8>, u64) fails { Invalid } {
     let seed = bot + 1
     let format = tape_format(p.project)
-    let opening = pond_tape(POND_WIDE)
+    let opening = pond_tape(size)
     opening.seed = seed.to_u32()
     let reel = picture_reel(p.module, p.bytes, p.project, [], opening, true)?
     let note = tape_note(format, opening.data)
@@ -308,7 +311,7 @@ priv fn Pond.played(p: Pond, bot: u64) -> (Vec<u8>, u64) fails { Invalid } {
 /// Plays the run of a bot in a page and compares twelve moments all over it with the painter, in turn on every tier.
 priv fn pond_course(p: Pond, bot: u64, mut c: Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let (tape, length) = p.played(bot)?
+    let (tape, length) = p.played(bot, POND_WIDE)?
     if length < 600 { fail Invalid { message: "Bot $bot ended after $length ticks" } }
     let options = std.json.object()
     options.push("tape", string_value(html_base64(tape)))
@@ -352,7 +355,7 @@ test "pond: two recorded runs agree with the painter across changes of tier" {
 
 // ---- The Mac player's renderer ----
 
-/// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the pier's own shaders.
+/// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the game's own shaders.
 priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let art = packet_prefix(player_bytes(art_build(p.root, p.project)?)?)?
     let presentation = field(p.project, "presentation")
@@ -363,8 +366,10 @@ priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.P
     let library = app_quads(p.root, shaders.0, shaders.1, dir, app_compiler(p.root)?)?
     packet_publish("$dir/art", art)?
     let mac = "${p.root}/$APP_MAC"
-    let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED", "-DREND_CLIPS",
+    let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
         "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
+    if draw_truthy(field(presentation, "clips")) || draw_truthy(field(presentation, "values")) { args.push("-DREND_CLIPS") }
+    if field(presentation, "repeats").len() > 0 { args.push("-DREND_REPEATS") }
     for word in library { args.push(word.clone()) }
     for name in ["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"] { args.push("-framework"); args.push(name.clone()) }
     for arg in ["-lz", "-o", "$dir/metal"] { args.push(arg.clone()) }
