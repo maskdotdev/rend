@@ -83,6 +83,8 @@ static bool idle(char *error) {
         if (CACurrentMediaTime() > end) strlcpy(error, "the painters found no end", 512);
         if (*error || !refresh(error)) return false;
     }
+#else
+    (void)error;
 #endif
     return true;
 }
