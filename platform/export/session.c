@@ -714,6 +714,24 @@ static bool takeover(Player *p) {
     return true;
 }
 
+#ifdef SESSION_SAVER
+// V belongs to the game, so the usual shortcut saves. The title says so, and a paste or another shortcut is no press.
+#ifdef SDL_PLATFORM_APPLE
+#define SESSION_WINDOW SESSION_DISPLAY " · ⌘S saves a replay"
+enum { SHORTCUT = SDL_KMOD_GUI };
+#else
+#define SESSION_WINDOW SESSION_DISPLAY " · Ctrl+S saves a replay"
+enum { SHORTCUT = SDL_KMOD_CTRL };
+#endif
+static bool shortcut(Player *p, const SDL_KeyboardEvent *key) {
+    if (!key->down || !(key->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return false;
+    if (key->key == SDLK_S && (key->mod & SHORTCUT) && !p->until_end) recording(p);
+    return true;
+}
+#else
+#define SESSION_WINDOW SESSION_DISPLAY
+#endif
+
 static void pointer(Player *p, int x, int y, bool press) {
     if (p->x != (uint32_t)x || p->y != (uint32_t)y) tap(p, SESSION_POINT);
     p->x = (uint32_t)x;
@@ -848,7 +866,7 @@ static void start_pacing(Player *p) {
 }
 
 static bool open_surface(Player *p, SDL_WindowFlags flags, int w, int h) {
-    p->window = SDL_CreateWindow(SESSION_DISPLAY, w, h, flags);
+    p->window = SDL_CreateWindow(SESSION_WINDOW, w, h, flags);
     if (!p->window) return false;
 #ifdef REND_PACKED
     p->gl = SDL_GL_CreateContext(p->window);
@@ -1109,11 +1127,26 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_KEY_DOWN: {
             SDL_Scancode code = event->key.scancode;
             if (event->key.repeat || (unsigned)code >= SDL_SCANCODE_COUNT) break;
+#ifdef SESSION_SHIFT
+            const SDL_Scancode other = code == SDL_SCANCODE_LSHIFT ? SDL_SCANCODE_RSHIFT :
+                                       code == SDL_SCANCODE_RSHIFT ? SDL_SCANCODE_LSHIFT : SDL_SCANCODE_UNKNOWN;
+            // It may begin a shortcut of the system, so it leaves a replay running.
+            if (other && p->source != PLAYER) break;
+            // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
+            const uint32_t kept = p->down[other] ? bindings[other] : 0;
+#else
+            enum { kept = 0 };
+#endif
+#ifdef SESSION_SAVER
+            if (shortcut(p, &event->key)) break;
+#else
             if (event->key.down && code == SDL_SCANCODE_V && !p->until_end) recording(p);
-            else if (event->key.down && (code == SDL_SCANCODE_RETURN || bindings[code]) && takeover(p)) break;
+            else
+#endif
+            if (event->key.down && (code == SDL_SCANCODE_RETURN || bindings[code]) && takeover(p)) break;
             else if (p->source == PLAYER) {
                 p->down[code] = event->key.down;
-                if (event->key.down) tap(p, bindings[code]);
+                if (event->key.down) tap(p, bindings[code] & ~kept);
             }
             break;
         }

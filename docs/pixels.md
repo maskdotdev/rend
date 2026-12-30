@@ -246,9 +246,49 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 
 Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
 
 `KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
+
+### Use Shift and V
+
+Bind `ShiftLeft`, `ShiftRight` or `KeyV` like any other key. The binding is the whole opt-in, and a game without it keeps the same players to the last byte.
+
+```json
+"keys": 31,
+"bindings": { "Space": 1, "ShiftLeft": 2, "ShiftRight": 2, "KeyV": 4, "KeyQ": 8, "KeyE": 16 }
+```
+
+Give both sides one bit for "either Shift", or a bit each to tell them apart. There are no chords to declare. `tick` and `step` get every held key in one mask, so `keys & 2 != 0 && keys & 4 != 0` is Shift and V. The recording has the same mask, and scripts name the keys as in `--keys ShiftLeft+KeyV`.
+
+- **A held Shift stays held.** On a shared bit, pressing or releasing one side while the other is down changes nothing. Key repeats are ignored.
+- **It never sticks.** Losing the focus, entering a [text field](worlds.md#let-someone-type) or taking over a replay lets go of it. It counts again after a new press. If a browser loses the release, the next key or mouse movement lets go of it.
+- **It leaves a replay running**, since it may begin a shortcut of the system. Any other bound key still takes over.
+- **List another key first for `primary`.** The words over a waiting page name the first key with that bit, and `ShiftLeft` reads badly there.
+- **On the Mac a click with Shift plays.** Without the binding it moves the window. The bars and the [window buttons](#window-buttons) still do.
+
+A game that binds V gets another way to save. V itself then only plays, and the paste shortcut of the platform is never a press.
+
+| Player | How to save a recording |
+| --- | --- |
+| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. Keep that corner free of anything a player has to press. |
+| Mac app | **File → Save Replay…** or **Command-S** |
+| SDL on Windows and Linux | **Ctrl+S**, which the window title names. While Ctrl, Alt or the system key is down, no new key reaches such a game. |
+| SDL on the Mac | **Command-S**, also in the title |
+
+What the platforms do not allow:
+
+- On Windows, and in Safari and Chrome on the Mac, a page hears only the last of two Shift keys go up. With a bit for each side, the first one stays down until then.
+- On Windows with Num Lock on, Shift with a key of the number pad releases Shift for that key. Do not build chords from these.
+- Five quick presses of Shift offer Sticky Keys on Windows. Prefer holding to tapping.
+- Firefox opens its own menu on a right-click with Shift, and browsers may turn the wheel sideways while Shift is down.
+- A browser keeps its own shortcuts, so a page never plays a key pressed while Ctrl, Alt or Command is down. These keys cannot be bound.
+- A game that binds **Tab** takes it from the button. The button then needs a mouse or a finger.
+- Android and iOS show no way to save in the SDL player. V needed a keyboard there too.
+
+`./tools/checks/run keys --browser --portable` checks all of this except the Mac app. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
+
+### Write the rules
 
 In `src/game.blood`, supply three functions. They return 1 on success and 0 on refusal. Rend generates the player bindings under `.rend/`.
 

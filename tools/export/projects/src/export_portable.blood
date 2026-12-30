@@ -6,7 +6,8 @@ namespace projects
 priv const PORTABLE_LIMIT: u64 = 16777216
 priv const PORTABLE_NATIVE: str = "./tools/export/native"
 /// SDL's names for the keys whose own name does not say it.
-priv const PORTABLE_KEYS: [(str, str); 16] = [("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
+priv const PORTABLE_KEYS: [(str, str); 18] = [("ShiftLeft", "LSHIFT"), ("ShiftRight", "RSHIFT"),
+    ("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
     ("Quote", "APOSTROPHE"), ("Enter", "RETURN"), ("IntlBackslash", "NONUSBACKSLASH"), ("IntlYen", "INTERNATIONAL3"), ("IntlRo", "INTERNATIONAL1"),
     ("NumpadMultiply", "KP_MULTIPLY"), ("NumpadDivide", "KP_DIVIDE"), ("NumpadEnter", "KP_ENTER"), ("NumpadAdd", "KP_PLUS"),
     ("NumpadSubtract", "KP_MINUS"), ("NumpadDecimal", "KP_PERIOD"), ("NumpadEqual", "KP_EQUALS"), ("NumLock", "NUMLOCKCLEAR")]

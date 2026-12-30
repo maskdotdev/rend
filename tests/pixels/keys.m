@@ -1,5 +1,5 @@
 // Feeds AppKit events straight to the Mac player's view, without a window or an application, and prints
-// what its ticks received. Run by keys.mjs, which lists the events.
+// what its ticks received. Run by keys.mjs and keys_tests.blood, which list the events.
 #define main player_main
 #include "../../platform/native/macos/pixels.m"
 #undef main
@@ -42,6 +42,12 @@ static void key(unsigned short code, char action) {
     else [stage keyDown:event];
 }
 
+// Shift has no key events, only flags.
+static void flags_changed(unsigned short code, unsigned long all) {
+    [stage flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:all timestamp:0
+        windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code]];
+}
+
 static void mouse(NSEventType type, int x, int y) {
     NSEvent *event = [NSEvent mouseEventWithType:type location:NSMakePoint(x + 0.5, HEIGHT - y - 0.5) modifierFlags:0
         timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
@@ -67,6 +73,7 @@ int main(int argc, char **argv) {
         for (int i = 2, ticks = 0; i < argc; i++) {
             const bool before = fullscreen;
             int a = 0, b = 0;
+            unsigned long all = 0;
             char action = 0;
             if (!strcmp(argv[i], ".")) {
                 const uint32_t x = pointer_x, y = pointer_y;
@@ -78,6 +85,7 @@ int main(int argc, char **argv) {
             else if (sscanf(argv[i], "^%d,%d", &a, &b) == 2) mouse(NSEventTypeLeftMouseUp, a, b);
             else if (!strcmp(argv[i], "~")) [host windowDidResignKey:[NSNotification notificationWithName:@"" object:nil]];
             else if (!strcmp(argv[i], "&")) fought -= 1;
+            else if (sscanf(argv[i], "%d=%lx", &a, &all) == 2) flags_changed((unsigned short)a, all);
             else if (sscanf(argv[i], "%d%c", &a, &action) == 2) key((unsigned short)a, action);
             else return 2;
             toggles += fullscreen != before;

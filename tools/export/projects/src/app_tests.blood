@@ -29,8 +29,6 @@ test "the C code gets the names, sizes and keys of a project" {
     let kept = try { app_header(app_changed(r#"{"typed":true,"frameWords":9,"bindings":{},"save":{"words":4,"schema":2},"audio":{"count":3,"table":5,"rate":8000}}"#))? } catch { Invalid { message } => message.clone() }
     for line in ["REND_FRAME_WORDS 9\n#define REND_FRAME_SPAN 9\n", "REND_WORLD_SPAN 1\n", "REND_KEYS {0}\n", "REND_SAVE \"\"\n",
         "REND_GAME_ID \"dev.rend.moth\"\n", "REND_SAVE_SCHEMA 2u\n", "REND_CUES 3\n", "REND_CUE_RATE 8000\n"] { assert kept.contains(line) }
-    let reserved = try { app_header(app_changed(r#"{"bindings":{"KeyV":1}}"#))? } catch { Invalid { message } => message.clone() }
-    assert reserved == "KeyV is reserved for saving a replay"
 }
 
 test "the C code gets the recording format" {

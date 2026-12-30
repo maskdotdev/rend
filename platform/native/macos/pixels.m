@@ -1089,6 +1089,30 @@ static void restored(void) {
 
 // Input
 
+#ifdef REND_SHIFT
+enum { SHIFT_PLAYS = 1 };
+// AppKit has no key events for Shift, only flags with a bit for each side, from IOLLEvent.h. A keyboard without those
+// bits still says which key changed. A press needs its own event, so a key held since before a shortcut stays released.
+static void shift_keys(unsigned short changed, NSEventModifierFlags all) {
+    static const struct { unsigned short code; NSEventModifierFlags bit; } sides[] = {{kVK_Shift, 2}, {kVK_RightShift, 4}};
+    for (unsigned i = 0; i < 2; i++) {
+        const unsigned short code = sides[i].code;
+        const bool down = (all & NSEventModifierFlagShift) && ((all & 6) ? (all & sides[i].bit) != 0 : (code == changed || key_held[code]));
+        if (!down) key_held[code] = 0;
+        else if (code == changed && !key_held[code] && !demo && !watching) {
+#ifdef REND_TYPED_PRACTICE
+            if (at_loss) continue;
+#endif
+            key_held[code] = key_masks[code];
+            // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
+            pace[TAPS] |= key_masks[code] & ~key_held[sides[1 - i].code];
+        }
+    }
+}
+#else
+enum { SHIFT_PLAYS = 0 };
+#endif
+
 @implementation Stage
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -1171,8 +1195,8 @@ static void restored(void) {
     if (armed) return; // It acts on release, if the pointer is still there.
     if (spectating && hit != MOVE_WINDOW) {
         take_over(false);
-    } else if (!inside || hit == MOVE_WINDOW || (event.modifierFlags & NSEventModifierFlagShift)) {
-        // The bars, a strip the game leaves free and Shift move the window.
+    } else if (!inside || hit == MOVE_WINDOW || (!SHIFT_PLAYS && (event.modifierFlags & NSEventModifierFlagShift))) {
+        // The bars, a strip the game leaves free and Shift, unless the game has it, move the window.
         if (!fullscreen) [window performWindowDragWithEvent:event];
     } else {
 #ifdef REND_TYPED_PRACTICE
@@ -1206,7 +1230,9 @@ static void restored(void) {
     const unsigned short code = event.keyCode;
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
     const uint32_t mask = key_masks[code];
+#ifndef REND_SAVER
     if (code == kVK_ANSI_V) { save_replay(); return; }
+#endif
     if (demo || watching) {
         if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
         return;
@@ -1238,6 +1264,9 @@ static void restored(void) {
 }
 - (void)flagsChanged:(NSEvent *)event { // AppKit drops key-ups while Command is down.
     if (event.modifierFlags & NSEventModifierFlagCommand) release_inputs(false);
+#ifdef REND_SHIFT
+    else shift_keys(event.keyCode, event.modifierFlags);
+#endif
 }
 @end
 
@@ -1249,6 +1278,9 @@ static void restored(void) {
 - (BOOL)canBecomeMainWindow { return YES; }
 - (void)performClose:(id)sender { (void)sender; [self close]; }
 - (void)toggleFullScreen:(id)sender { (void)sender; toggle_fullscreen(); }
+#ifdef REND_SAVER
+- (void)saveReplay:(id)sender { (void)sender; save_replay(); }
+#endif
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(performClose:)) return YES;
     return !self.miniaturized && !(fullscreen && item.action == @selector(miniaturize:));
@@ -1258,6 +1290,11 @@ static void restored(void) {
 static void open_menus(void) {
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
     [bar addItemWithTitle:@REND_TITLE action:nil keyEquivalent:@""].submenu = app;
+#ifdef REND_SAVER
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"]; // V belongs to the game.
+    [bar addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+    [file addItemWithTitle:@"Save Replay…" action:@selector(saveReplay:) keyEquivalent:@"s"].target = window;
+#endif
     [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = view;
     [app addItemWithTitle:@"Quit " REND_TITLE action:@selector(terminate:) keyEquivalent:@"q"];
     [view addItemWithTitle:@"Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]

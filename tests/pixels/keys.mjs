@@ -103,7 +103,6 @@ async function buildMac(project, name) {
 const playMac = (exe, demo, events) => JSON.parse(execFileSync(exe, [String(Number(demo)),
   ...events.map(event => event.replace(/^\w+/, code => macCodes[code]))], { encoding: "utf8", timeout: 10000 }))
 
-assert.throws(() => game({ KeyV: F }), /KeyV is reserved for saving a replay/)
 assert.throws(() => game({ KeyÅ: F }), /not a key every player can bind/)
 
 // Every case ends by saving, so V has to work whatever F does.

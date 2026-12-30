@@ -28,6 +28,7 @@ priv fn key_of(code: str) -> Key fails { Wrong } {
         "Enter" => return Key { code: "Enter", key: "Enter", number: 13, text: "\r", edit: "insertNewline:" },
         "Tab" => return Key { code: "Tab", key: "Tab", number: 9 },
         "Escape" => return Key { code: "Escape", key: "Escape", number: 27, edit: "cancelOperation:" },
+        "ShiftLeft" | "ShiftRight" => return Key { code: code.clone(), key: "Shift", number: 16 },
         "ArrowLeft" => return Key { code: "ArrowLeft", key: "ArrowLeft", number: 37, edit: "moveLeft:" },
         "ArrowUp" => return Key { code: "ArrowUp", key: "ArrowUp", number: 38, edit: "moveUp:" },
         "ArrowRight" => return Key { code: "ArrowRight", key: "ArrowRight", number: 39, edit: "moveRight:" },
