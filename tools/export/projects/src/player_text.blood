@@ -161,6 +161,9 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if player_asks(project, "music") {
         out.push(player_export("rend_music", "(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }"))
     }
+    if web && player_asks(field(project, "presentation"), "detail") {
+        out.push(player_export("rend_ease", "(state: u32, gap: u32) -> u32 { rend.ease(state, gap) }"))
+    }
     if web && player_asks(project, "reader") {
         out.push(player_export("rend_read", "(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }"))
     }

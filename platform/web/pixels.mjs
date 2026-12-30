@@ -563,6 +563,24 @@ function step(delay, input, restoring) {
 
 // How much to draw and whether to keep still, as docs/drawing.md packs them. Only the picture hears of it.
 let detail = 0, calm = 0;
+// Until the player chooses, late pictures may lower the detail. Blood judges them and keeps its counts in `eased`.
+let eased = 0, chosen = true, dial, seen = 0, drawn = 0;
+
+function ease(tier) {
+  detail = tier << 16;
+  dial.value = 100 - 50 * tier;
+  dirty = true;
+}
+
+function judge(gap) {
+  // The card may answer for a picture one refresh later. A picture that stays the same says nothing about it.
+  if (frames !== seen) drawn = 2;
+  seen = frames;
+  if (drawn-- <= 0) return;
+  const next = game.rend_ease(eased, gap * 1000) >>> 0;
+  if ((next ^ eased) & 3 << 16) ease(next >> 16 & 3);
+  eased = next;
+}
 
 function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
@@ -666,6 +684,7 @@ const frame = guard((now) => {
   }
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
+  if (@DETAIL@ && !@PACE@ && !chosen) judge(loadedWall ? 0 : elapsed);
   // A one-off decode counts towards simulation time. Leave it out of the
   // display cadence estimate so interpolation survives a room change. A display is as fast as its quick pictures, so a few
   // late ones hardly count.
@@ -1203,6 +1222,11 @@ async function start() {
   if (@DETAIL@) {
     // Thirds of the slider, so that its ends are the ends.
     settings.slider("Detail", value => { detail = (value > 2 / 3 ? 0 : value > 1 / 3 ? 1 : 2) << 16; dirty = true; });
+    dial = document.querySelector("#settings label:last-child input");
+    dial.addEventListener("input", () => { chosen = true; });
+    try { chosen = localStorage.getItem(`rend:${project.name}:Detail`) !== null; } catch { chosen = false; }
+    // Nobody knows a phone's card before it has drawn, so it starts in the middle.
+    if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
   if (@TYPED@) hints = createHints(project);
