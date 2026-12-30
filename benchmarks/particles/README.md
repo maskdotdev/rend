@@ -41,6 +41,21 @@ All 1,925 particle and 300 Riftfall Metal pictures matched byte for byte, includ
 
 The signed Mac executables changed from 210,608 to 194,384 bytes for Particles and from 623,680 to 508,656 for Riftfall. Web pages grew by 245 and 294 bytes respectively. The current Android release package for Particles went from 693,114 to 680,826 bytes. The stencil option adds 1,096 bytes to the native player but fits in the same aligned package size. Each Android export replayed 100 runs with the same hash.
 
+### Four walls on Android 11
+
+The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
+
+We also built QA versions which select the four-wall policy for automatic play. The first two series each ran the six possible orders of the three builds. With 12 seconds per launch, the reference, default and stencil versions missed 163, 308 and 243 intervals at 60 Hz in the first series and 180, 269 and 283 in the second. In the second series median list time fell from 276 to 221.5 µs with the default build. Host CPU use exceeded 98% in two of the slow launches.
+
+In the next two series, each of eight blocks installed the reference APK twice and each updated build once. Every build occupied each position twice. We compared each update with the midpoint of the two reference readings in its block. The table shows medians of those eight paired differences. The reference gap is the median absolute difference between identical installs.
+
+| Pass | Host CPU use | Reference gap in missed intervals | Change with default | Change with stencil | List time with default | List time with stencil |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Continuous | 88.2% | 60 | −21.5 | −4 | −62 µs | −75 µs |
+| CPU check before launch | 37.5% | 1 | −0.25 | 0 | −38 µs | −40 µs |
+
+On the last pass we waited up to a minute for a two-second sample at or below 50% CPU use. We kept all 32 runs, including eight that started at the time limit. The default build prepared the list faster in 14 of 16 blocks across both passes. For swap pacing, the changes in both directions are small compared with the variation between identical installs. These runs used the Mac’s OpenGL ES translator. We still need measurements of presentation and energy use on older phones.
+
 ## Single panel and multiple panels
 
 On 28 December 2026, the same seed and recordings ran on an M5 Pro Mac with 48 GB of memory, on mains power with Low Power Mode off. The arrows go from `429087d` (one panel) to `98455cc` (up to eight). The following observations are specific to this machine.
