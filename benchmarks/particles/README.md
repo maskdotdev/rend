@@ -147,6 +147,20 @@ Overall, 44,417 → 44,490 pictures finished on time out of 51,840. The differen
 
 The median absolute change in callback-to-completion time was 0.471 ms between repeats of the same build and 0.470 ms between adjacent runs of different builds. These medians describe 36 pairs of each kind using each launch's median time. One six-wall run reported two completions out of submission order. Gaps use presentation-independent GPU timestamps sorted by completion time. Each deadline check still uses the corresponding submission.
 
+### GPU work after the surface change
+
+We rebuilt `cfeb2272` and `1835e24f` from separate Git archives. Both used Blood 0.0.26, the same compiled shaders and the same recordings. We repeated all 35,200 timed Metal commands. Each result is the median of eight block medians, with 50 commands per build in each block. The two renderers alternated command order. Compare the times within this run because the Mac was under different load in the [earlier comparison](#gpu-work-and-list-preparation).
+
+| Scene | GPU at 320 × 180 | GPU at 1280 × 720 | GPU at 3024 × 1701 | Change at 3024 |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 0.159 → 0.092 ms | 0.828 → 0.420 ms | 4.472 → 2.215 ms | −50.5% |
+| Six joined walls | 0.085 → 0.057 ms | 0.335 → 0.284 ms | 1.636 → 1.370 ms | −16.3% |
+| Eight staggered walls | 0.425 → 0.102 ms | 1.572 → 0.474 ms | 7.514 → 2.601 ms | −65.4% |
+
+All 96 blocks across those three scenes and four widths, including 640 pixels, used less GPU time. The 16 medians for the short wall, open stream, small particles and translucent veil changed by −0.27% to +0.09%. At 3024 pixels the closed shutters went from 15.512 to 0.082 ms, **190×** using unrounded times. The one-pixel opening measured 10.03× and the moving shutters 1.27×. The closed case removes nearly the entire stream before it reaches the GPU. Its speedup does not extend to a typical frame or to simulation.
+
+The two builds reproduced all 850 input lists and 24 generated headers from their respective sides of the first comparison. We repeated the 1,925 particle and 300 Riftfall image comparisons with zero changed bytes. The Wasm checks and both native interpolation samples still agreed, including every recorded world. The surface change left all measured package sizes unchanged. Smaller targets test pixel cost on this Mac. A physical older phone still needs a separate measurement.
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
