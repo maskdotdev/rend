@@ -46,8 +46,28 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule], sight: Optio
             if rule.follows_rim() && !(i > 0 && rules[i - 1].follows_rim() && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
         }
         if s.sides.len() == 0 { continue }
+        // Only strips are listed that an edge in sight can ask for.
+        let top = 0u64
+        let bottom = STRIPS - 1
+        if seen is .Some(f) && s.areas > 1 {
+            let high = std.i32.MAX
+            let low = std.i32.MIN
+            for side in s.sides {
+                if f.pen.misses(f.to.spot(side.a), f.to.spot(side.b)) { continue }
+                high = std.num.min(high, std.num.min(side.a.y, side.b.y))
+                low = std.num.max(low, std.num.max(side.a.y, side.b.y))
+            }
+            let more = (layer.extent / 512).to_i32() + 2 // how far beside an edge it is asked
+            if high > low {
+                top = 1
+                bottom = 0
+            } else {
+                top = strip(high - more, layer.extent)
+                bottom = strip(low + more, layer.extent)
+            }
+        }
         // An area alone has nothing to touch.
-        let sorted = s.areas > 1 && s.sort(layer.extent)
+        let sorted = s.areas > 1 && top <= bottom && s.sort(layer.extent, top, bottom)
         for n in layer.first..layer.last {
             let rim = s.rims[n]
             if !rim.asked { continue }
@@ -86,15 +106,16 @@ fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str) 
 
 fn strip(y: i32, extent: u32) -> u64 { std.num.clamp(y.to_i64() * STRIPS.to_i64() / extent.to_i64(), 0, STRIPS.to_i64() - 1).to_u64() }
 
-/// Lists for each strip the edges that cross it. Returns false if there are too many.
-fn Seams.sort(mut s: Seams, extent: u32) -> bool {
+/// Lists for each strip from `top` to `bottom` the edges that cross it. Returns false if there are too many.
+fn Seams.sort(mut s: Seams, extent: u32, top: u64, bottom: u64) -> bool {
     s.strips.clear()
     for _ in 0..STRIPS + 1 { s.strips.push(0) }
     let count = 0u64
     for side in s.sides {
         if side.a.y == side.b.y { continue } // no row of places crosses it
-        let from = strip(std.num.min(side.a.y, side.b.y), extent)
-        let to = strip(std.num.max(side.a.y, side.b.y), extent)
+        let from = std.num.max(strip(std.num.min(side.a.y, side.b.y), extent), top)
+        let to = std.num.min(strip(std.num.max(side.a.y, side.b.y), extent), bottom)
+        if from > to { continue }
         count += to + 1 - from
         if count > LISTED { return false }
         for i in from..to + 1 { s.strips[i + 1] += 1 }
@@ -104,7 +125,7 @@ fn Seams.sort(mut s: Seams, extent: u32) -> bool {
     for n in 0..s.sides.len() {
         let side = s.sides[n]
         if side.a.y == side.b.y { continue }
-        for i in strip(std.num.min(side.a.y, side.b.y), extent)..strip(std.num.max(side.a.y, side.b.y), extent) + 1 {
+        for i in std.num.max(strip(std.num.min(side.a.y, side.b.y), extent), top)..std.num.min(strip(std.num.max(side.a.y, side.b.y), extent), bottom) + 1 {
             s.listed[s.strips[i].to_u64()] = n.to_u32()
             s.strips[i] += 1
         }

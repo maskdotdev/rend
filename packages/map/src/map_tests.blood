@@ -1432,3 +1432,41 @@ test "what a tile knows of one two tiles on does not count against that one" {
     assert out[63] >> 24 == 0
     assert show_beside(open, 64, Piece {}, deep(10), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 - 1 }])?.0[63] >> 24 > 150
 }
+
+test "waters of a tile beside this one that are out of sight are not sorted, and those in sight only there" {
+    let sea = sketch("water")
+    draw(mut sea, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    let open = one(sea)
+    let t = tile()
+    t.read(open.view_of())?
+    let out = Vec.filled(64 * 64, 0u32)
+    for (x, some) in [(1000i64, false), (20, true)] {
+        // Basins of 100 units, two and two beside each other, from the top of the tile to its end.
+        let s = sketch("water")
+        for y in 0..40i64 { for side in 0..2i64 { draw(mut s, 3, [square(x + 100 * side, 100 * y, 100)], "") } }
+        let bytes = one(s)
+        let p = painter(64)
+        let piece = Piece { deeper: 3, x: 7, y: 2 }
+        let _ = p.paint_beside(t, open.view_of(), piece, 255, deep(20), [], [], [Beside { bytes: bytes.view_of(), east: 1, south: 0 }], mut out)
+        // The whole tile has 160 edges that go down, over 25 strips each.
+        assert (p.seams.listed.len() > 0) == some && p.seams.listed.len() < 2500
+        // The same shores as a painter finds that looks at all of it.
+        let all = tile()
+        all.read(bytes.view_of())?
+        let sight = Sight { piece, side: 64 * 256, east: 1, south: 0, reach: 20 * 256 }
+        let rules = deep(20)
+        let a = Seams {}
+        let b = Seams {}
+        a.find(all, bytes.view_of(), rules, .Some(sight))
+        b.find(all, bytes.view_of(), rules)
+        let frame = sight.frame(all.layers[0])
+        let seen = 0u64
+        let known = 0u64
+        for s in [a, b] { for n in 0..s.ends.len() {
+            let line = s.line(n)
+            for k in 1..line.len() { if !frame.pen.misses(frame.to.spot(line[k - 1]), frame.to.spot(line[k])) { seen += 1 } }
+            if known == 0 && n + 1 == s.ends.len() { known = seen }
+        } }
+        assert !some && seen == 0 || some && known > 0 && seen == 2 * known
+    }
+}
