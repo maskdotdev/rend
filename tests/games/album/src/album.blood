@@ -57,6 +57,12 @@ impl rend.play.Game for World {
             c.art(w.kept, rend.Put { x: 320, y: 180, scale: 512 })
             return
         }
+        if w.held & 8 != 0 {
+            // The covers do not fit into memory together as large as their files are.
+            for i in 0..COVERS.to_i32() { c.art(rend.art.COVERS_BOOK[i.to_u64()], rend.Put { x: 110 + i % 3 * 210, y: 66 + i / 3 * 126, scale: 40 }) }
+            for i in 0..12i32 { c.art(rend.art.STAMPS_PLAIN[i.to_u64()], rend.Put { x: 45 + i * 50, y: 310, scale: 90 }) }
+            return
+        }
         for i in w.x / STEP * ROWS..std.num.min(((w.x + WIDTH - 1) / STEP + 1) * ROWS, STAMPS) {
             let x = i / ROWS * STEP - w.x + STEP / 2
             let y = 92 + i % ROWS * STEP

@@ -86,7 +86,7 @@ existing formats.
 
 ## Show pictures by name
 
-*Under construction. The pictures of `./rend replay` and `./rend check` show a library. A page and the other players do not yet, and their builds say so.*
+*Under construction. A page and the pictures of `./rend replay` and `./rend check` show a library. The Mac player and the portable player do not yet, and a build for one of them refuses `library`. `./rend dev` opens such a game in the browser, and asks for a refresh when a picture changed.*
 
 Creatures, items and portraits often come in hundreds, and a picture needs only a few of them. Put each into a file of its own, in one folder of the game, and name the folder in `export.json`.
 
@@ -112,6 +112,14 @@ c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
 A picture is a number to the game, 32 bits made from its name. A world can keep one, like `portrait: rend.Picture`, as long as the file keeps its name. **No game learns which pictures are there.** A recording, a replay and a rollback therefore never wait for one.
 
 `./rend replay`, `./rend check` and tests always see every picture whole and sharp.
+
+A page opens a picture when the game first shows it, and keeps it until another one needs the room.
+
+- **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit.
+- **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
+- **A file that fails** leaves only its own place empty, and the page asks for it again after a while.
+- An offline export carries all files. A served page fetches those that it shows, and each keeps its address until its content changes.
 
 ## Paint parts of the picture
 

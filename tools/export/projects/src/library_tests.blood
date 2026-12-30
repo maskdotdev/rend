@@ -92,11 +92,20 @@ test "album: the settings of a library have limits and usual values" {
     provide { std.sys.MemFs } {
         path_put("/work/games/x/art/a.png", "")?
         assert album_asked(r#""folder":"art""#) == r#"{"folder":"games/x/art","memoryMiB":64}"#
-        assert album_asked(r#""folder":"art","memoryMiB":8"#).contains(r#""memoryMiB":8"#)
-        for wrong in [r#""folder":"art","memoryMiB":7"#, r#""folder":"art","memoryMiB":513"#] { assert album_asked(wrong).contains("library.memoryMiB") }
+        assert album_asked(r#""folder":"art","memoryMiB":11"#).contains(r#""memoryMiB":11"#)
+        for wrong in [r#""folder":"art","memoryMiB":10"#, r#""folder":"art","memoryMiB":513"#] { assert album_asked(wrong).contains("library.memoryMiB") }
         for wrong in ["", r#""folder":"other""#, r#""folder":"../art""#, r#""folder":"/work/games/x/art""#] { assert album_asked(wrong).contains("needs library.folder") }
         assert album_asked(r#""folder":"art","blocks":true"#).contains("blocks")
         assert !album_asked(r#""folder":"art""#, 10).contains("leaves room") && album_asked(r#""folder":"art""#, 11).contains("leaves room for 10")
+    }
+}
+
+test "album: a page needs room for two layers, whose sides follow the largest pictures" {
+    for (width, height, memory, least) in [(1024u64, 1024u64, 11u64, 0u64), (1024, 1024, 10, 11), (1025, 90, 21, 22), (90, 1025, 22, 0), (2048, 1025, 42, 43), (1025, 1025, 43, 0)] {
+        let project = std.json.Value.parse("{\"library\":{\"memoryMiB\":$memory}}")?
+        let one = LibraryPicture { file: "a.png", name: "a", id: 1, width, height }
+        let said = try { library_fits(project, [one])?; "" } catch { Invalid { message } => message }
+        assert said == if least == 0 { "" } else { "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" }
     }
 }
 

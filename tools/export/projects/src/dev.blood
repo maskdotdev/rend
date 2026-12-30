@@ -11,7 +11,8 @@ Play a game in the foreground while you edit it. Rules and art reload in place a
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
   --game GAME     game name or folder instead of a positional GAME (default: foxfire)
-  --target NAME   web, macos (also native) or both (both on Apple silicon, otherwise web)
+  --target NAME   web, macos (also native) or both (both on Apple silicon, web elsewhere
+                  and for painted pieces or a library)
   --targets LIST  also accepts native,web for both players
   --stop          stop this game's preview
   --restart       stop this game's preview first, then start a new one
@@ -482,6 +483,12 @@ priv fn dev_number(given: DevGiven, option: str, most: u64) -> Option<u64> fails
     .Some(value)
 }
 
+/// Whether the game shows something that only a page can so far.
+priv fn dev_page_only(root: str, game: Found) -> bool needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
+    player_pieces(project) || library_of(project)
+}
+
 priv fn dev_command(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { Invalid } {
     let given = preview_dev(args)?
@@ -501,7 +508,7 @@ priv fn dev_command(root: str, cwd: str, args: [str])
     let seed = dev_number(given, "--seed", 0xffffffff)?
     let port = dev_number(given, "--port", 65535)? ?? 0
     let silicon = app_silicon(root)?
-    let target = given.values.lookup("--target") ?? if silicon { "both" } else { "web" }
+    let target = given.values.lookup("--target") ?? if silicon && !dev_page_only(root, game)? { "both" } else { "web" }
     if !core_among(["web", "macos", "native", "both"], target) { fail Invalid { message: "For live previews choose --target web, macos or both. Use ./rend devices for other platforms." } }
     if target != "web" && !silicon { fail Invalid { message: "The native preview needs a Mac with Apple silicon. Use --target web." } }
     let web = target == "web" || target == "both"

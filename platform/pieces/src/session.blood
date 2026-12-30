@@ -3,14 +3,10 @@ namespace pieces
 // Joins a game to the policy, for every player. After each picture a host calls `settle`, and once a frame it does what `next`
 // answers until that is NOTHING. It never looks into the desk, apart from the two parts at its beginning.
 
-pub const NOTHING: u32 = 0
-pub const DROP: u32 = 1 // act: ticket
-pub const UPLOAD: u32 = 2 // act: ticket, first row, rows, cell, width, whether it is the second texture, last, rows of a band
+// Of UPLOAD: ticket, first row, rows, cell, width, whether it is the second texture, last, rows of a band
 pub const PAINT: u32 = 3 // act: ticket, painter, stage, words of the order to pass on, width, height, rows of a band, how many tiles
 pub const FETCH: u32 = 4 // act: ticket, source, z, x, y
 pub const FORGET: u32 = 5 // act: ticket of a tile
-/// In place of the time: nothing goes to the card now. A host asks so between two frames, when a painter is done.
-pub const NO_UPLOADS: u32 = 0xffffffff
 
 /// Everything that a host keeps for pieces, as memory of zeros.
 @repr(C)

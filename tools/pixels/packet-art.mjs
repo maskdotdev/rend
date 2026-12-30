@@ -53,7 +53,7 @@ export function shaderParts(text, files) {
 // each page and PICK the one to run.
 export function quadShader(text, pages, clips = false, outlines = true, fontFirst = 0) {
   // Only a build in Blood opens the lines for painted pieces and for the numbers of a picture.
-  return text.replace(/^ *\/\/ @(PIECES|BESIDE|VALUES)@ .*\n/gm, "").replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
+  return text.replace(/^ *\/\/ @(PIECES|BESIDE|LIBRARY|VALUES)@ .*\n/gm, "").replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
     if (which === "FONTS") return fontFirst ? indent + line.replaceAll("@N@", String(fontFirst)) + "\n" : ""
     if (which === "CLIPS" || which === "OUTLINES") return (which === "CLIPS" ? clips : outlines) ? indent + line + "\n" : ""
     if (pages <= 1) return ""

@@ -26,7 +26,7 @@ priv fn library_settings(raw: std.json.Value, typed: bool, config: str, root: st
     let atlas = field(field(raw, "presentation"), "atlas")
     let pages = if atlas.is_array() { atlas.len() } else { 1u64 } + (field(field(raw, "pictures"), "places").as_u64() ?? 0)
     if pages > LIBRARY_PAGES { fail Invalid { message: "$config has $pages atlas pages and picture places, and a library leaves room for $LIBRARY_PAGES" } }
-    let memory: u64 = if has(p, "memoryMiB") { core_whole(field(p, "memoryMiB"), "library.memoryMiB", 8, 512, config)? } else { 64 }
+    let memory: u64 = if has(p, "memoryMiB") { core_whole(field(p, "memoryMiB"), "library.memoryMiB", 11, 512, config)? } else { 64 }
     let out = std.json.object()
     out.push("folder", string_value(folder))
     out.push("memoryMiB", std.json.Value.from_u64(memory))
@@ -47,6 +47,19 @@ priv fn library_pictures(root: str, project: std.json.Value) -> Vec<LibraryPictu
         known.insert(one.id, one.name.clone())
     }
     out
+}
+
+/// A player keeps them in at least two layers of one texture, so that what comes finds room beside what is in view. Each side of a
+/// layer has 1,024 texels, or 2,048 when a picture is longer there. 64 texels take 340 bytes with their smaller copies.
+priv fn library_fits(project: std.json.Value, pictures: [LibraryPicture]) fails { Invalid } {
+    let (wide, high) = (1024u64, 1024u64)
+    for one in pictures {
+        if one.width > 1024 { wide = 2048 }
+        if one.height > 1024 { high = 2048 }
+    }
+    let least = (2 * wide * high / 64 * 340 + (1 << 20) - 1) >> 20
+    let memory = field(field(project, "library"), "memoryMiB").as_u64() ?? 0
+    if memory < least { fail Invalid { message: "library.memoryMiB is $memory and has to be at least $least for the largest of its pictures" } }
 }
 
 priv fn library_walk(root: str, folder: str, within: str, mut out: Vec<LibraryPicture>) needs { std.sys.Fs } fails { Invalid } {

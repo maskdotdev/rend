@@ -12,12 +12,9 @@ pub const CELLS: u64 = 256
 pub const PAINTERS: u64 = 4
 const JOBS: u64 = 2 * PAINTERS // while one is uploaded, its painter already works on the next
 const ROWS: u64 = 128
-const HEAD: u64 = 40 // words before the first quad
 pub const PAGE: u32 = 14 // the page of a quad that shows a piece
 pub const SOFT: u32 = 1 << 24 // its cell has a second texture
 const BAND: u32 = 65536 // pixels that are painted and sent at once
-const NONE: u64 = 0xffffffffffffffff
-const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
 const LATER: u32 = 500 // an expected piece takes a cell only from one that is due so much later
 
 const EMPTY: u32 = 0
@@ -377,9 +374,6 @@ fn State.slot(s: State) -> u64 {
     while i < 2 * s.painters.to_u64() { if s.jobs[i].ticket == 0 { return i }; i += 1 }
     JOBS
 }
-
-@overflow(wrap)
-fn early(now: u32, then: u32) -> bool { (now - then) & 0x80000000 != 0 }
 
 /// Starts what `next` just found, halved `shrink` times. Returns its ticket.
 @overflow(wrap)

@@ -28,8 +28,9 @@ priv fn piece_bare(project: std.json.Value) -> str {
 /// Why the picture of a player is not compared with ours, or nothing. A page draws a piece once it is there and until then leaves
 /// it out or shows a draft, so its list is another one at the same input.
 priv fn piece_apart(project: std.json.Value) -> str {
-    if !player_pieces(project) { return "" }
-    "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's."
+    if player_pieces(project) { return "A player shows painted pieces as they get ready, so its picture cannot be compared with the CPU's." }
+    if library_of(project) { return "A player shows the pictures of its library as they arrive, so its picture cannot be compared with the CPU's." }
+    ""
 }
 
 /// Adds behind a list what the game orders from its painter for each row: how many words that are, and those.

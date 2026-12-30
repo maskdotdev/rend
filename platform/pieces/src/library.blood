@@ -7,7 +7,7 @@ namespace pieces
 // 8 by 8 texels, so each of its smaller copies has whole texels too. One that is drawn small, or that finds no room, leaves its
 // largest copies out: `halved` says how many. Nothing on the card ever moves. What replaces a picture goes somewhere else first.
 
-pub const LIBRARY_LOAD: u32 = 3 // act: ticket, number of the picture, how often it is halved at least. DROP and UPLOAD are those of pieces
+pub const LIBRARY_LOAD: u32 = 3 // act: ticket, number of the picture, how often it is halved at least
 pub const LIBRARY_PAGE: u32 = 15 // the page of a quad that shows one
 const PICTURES: u64 = 4096
 const KEPT: u64 = 1024 // most pictures on the card
@@ -104,6 +104,9 @@ pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32) -> u32 {
     l.pace = Pace {}
     l.layers
 }
+
+/// The width or height of a layer in texels.
+pub fn Library.side(l: Library, down: bool) -> u32 { 8 * if down { l.high } else { l.wide } }
 
 /// The card lost what it had, or has room for fewer layers.
 pub fn Library.lost(mut l: Library, layers: u32) {

@@ -1,7 +1,22 @@
 namespace pieces
 
-// How much goes to the graphics card in one frame, for painted pieces and for the pictures of a library. A device finds its own
-// number: one that is late gets less, down to one unit, and more again after some quiet frames.
+// What painted pieces and the pictures of a library share. A game with only one of them is built without the files of the other.
+
+pub const NOTHING: u32 = 0
+pub const DROP: u32 = 1 // act: ticket
+pub const UPLOAD: u32 = 2
+/// In place of the time: nothing goes to the card now. A host asks so between two frames, when a painter is done.
+pub const NO_UPLOADS: u32 = 0xffffffff
+
+const HEAD: u64 = 40 // words before the first quad
+const NONE: u64 = 0xffffffffffffffff
+const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
+
+@overflow(wrap)
+fn early(now: u32, then: u32) -> bool { (now - then) & 0x80000000 != 0 }
+
+// How much goes to the graphics card in one frame. A device finds its own number: one that is late gets less, down to one unit,
+// and more again after some quiet frames.
 
 const UNIT: u32 = 65536 // bytes
 const BEGIN: u32 = 4 // units of a frame at first

@@ -8,6 +8,7 @@ uniform vec2 uScreen; // how many pixels of the screen that covers
 uniform sampler2D uAtlas;
 // @PAGE@ uniform sampler2D uPage@N@;
 // @PIECES@ uniform highp sampler2DArray uPieces;
+// @LIBRARY@ uniform highp sampler2DArray uLibrary;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
 // @VALUES@ flat out uvec4 vValues; // the numbers of this picture, which take the first two boxes
@@ -55,6 +56,7 @@ void main() {
     vSheet = sheet();
     // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
     // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
+    // @LIBRARY@ if (vPage == 15u) vSheet = vec2(textureSize(uLibrary, 0).xy);
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.
@@ -121,6 +123,7 @@ void main() {
     // keeping local pixels for the coverage test on coarse rasterizers.
     vAt = vec4(at, kind == 3u ? way : halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
     // @PIECES@ if (vPage == 14u) vAt.zw = part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way));
+    // @LIBRARY@ if (vPage == 15u) vAt.zw = part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way));
 
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
