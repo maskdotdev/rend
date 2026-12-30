@@ -1,0 +1,153 @@
+namespace net_browser
+
+// Starts the lab for browsers. Chromium and Firefox run inside its container, where Linux loses packets on purpose:
+//
+//   ./rend blood run net_browser.main                 both ways at 150 ms in Chromium and Firefox, about 12 minutes
+//   ./rend blood run net_browser.main -- quick        one play of each at 2%, about a minute and a half
+//   ./rend blood run net_browser.main -- recover      what goes wrong, and how it ends
+//   ./rend blood run net_browser.main -- trials       all that platform/web/transport.mjs has to do, and faults in it
+//   ./rend blood run net_browser.main -- trial        one of them with all that happened, for example browser=2 round=150 loss=50 fault=1
+//   ./rend blood run net_browser.main -- hidden       another page in front for half a minute
+//   ./rend blood run net_browser.main -- certificates which certificates a browser takes without an authority
+//   ./rend blood run net_browser.main -- proof        which packets were UDP, and which of them Linux dropped
+//   ./rend blood run net_browser.main -- patch        the tests of `http.h3` with the patch, and a fault in it that they notice
+//   ./rend blood run net_browser.main -- check        types of all the parts and tests of the page, without a container
+//
+// Words such as browser=2 (1 is Chromium, 2 Firefox), seeds=2, loss=20 (in tenths of a percent), steps=1200 and width=3 change
+// what is played. With browser=3 it is Playwright's WebKit on this Mac, and the container gets some ports of the loopback.
+// Otherwise it reaches no network and publishes nothing. Everything it leaves is in .rend/net-browser/out, and
+// `./rend blood run net_bench.main -- replay .rend/net-browser/out/chromium` plays those tapes again without any of this.
+
+struct Stuck { why: str }
+
+const HOME: str = ".rend/net-browser"
+const STAGE: str = ".rend/net-browser/stage"
+const OUT: str = ".rend/net-browser/out"
+const BASE: str = "rend-net-browser-base"
+const IMAGE: str = "rend-net-browser-lab"
+const HERE: str = "benchmarks/net/browser"
+const H3: str = "393de0f268ff1bf53662c4c1e4ec606c4888ab166364b1f18dde2b2f0891feb5" // the locked http.h3, which the patch is for
+
+const TASKS: [str; 9] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch"]
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { start(args)? } catch { Stuck { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Stuck } {
+    let what = if args.is_empty() || args[0].contains("=") { "measure" } else { args[0].clone() }
+    if what == "check" { stage()?; return check()? }
+    let known = false
+    for t in TASKS { if t == what { known = true } }
+    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch or check" } }
+    let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
+    for a in args { if a.contains("=") { words.push(a.clone()) } }
+    stage()?
+    // The container cannot fetch anything, so all of it has to be here.
+    let here = ask("pwd", [])?
+    let browsers = "${here}/${HOME}/browsers"
+    for b in BROWSERS { fetch(b, browsers)? }
+    std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes")
+    let _ = ask("docker", ["build", "-q", "-t", BASE.clone(), "-f", "benchmarks/net/lab/Dockerfile", "tools"])?
+    let _ = ask("docker", ["build", "-q", "-t", IMAGE.clone(), "--build-arg", "LAB=${BASE}", "-f", "${HERE}/lab/Dockerfile", HERE.clone()])?
+    let outside = false
+    for w in words { if w == "browser=3" { outside = true } }
+    let c = std.sys.command("docker")
+    for w in ["run", "--rm", "--init", "--name", "rend-net-browser-run", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g"] { std.sys.arg(mut c, w) }
+    if outside { for p in published(what == "certificates") { std.sys.arg(mut c, "-p"); std.sys.arg(mut c, p) } } else { for w in ["--network", "none"] { std.sys.arg(mut c, w) } }
+    for w in [
+        "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out",
+        "-v", "${browsers}/${BROWSERS[0].folder()}:/chromium:ro", "-v", "${browsers}/${BROWSERS[1].folder()}:/firefox:ro", IMAGE.clone(), "sh", "-c", if what == "patch" { PATCH.clone() } else { BUILD.clone() }, "lab"
+    ] { std.sys.arg(mut c, w) }
+    for w in words { std.sys.arg(mut c, w) }
+    if outside { return attend(move c, "${here}/${HOME}/webkit")? }
+    run(move c)?
+}
+
+/// Builds the lab and the module of the page side by side, and then does what it was told.
+const BUILD: str = r#"cp -r /stage /lab && mkdir /tmp/page && cp /lab/transport.mjs /tmp/page/ || exit 1
+(cd /lab/page && blood build --release --target wasm32-unknown-unknown --emit cdylib -o /tmp/page/page.wasm --frozen) >&2 & page=$!
+(cd /lab/lab && blood build --release -o /tmp/lab --frozen) >&2 && wait $page && exec /tmp/lab "$@""#
+
+/// Without the patch's look at the session, a stream of an unknown one would pass. Its tests have to notice that.
+const PATCH: str = r#"cp -r /stage /lab && cd /lab && blood test h3 --format=compact > /tmp/sound 2>&1; tail -1 /tmp/sound; grep -q '^ok ' /tmp/sound || exit 1
+sed -i 's/if !state_wt_session_open(s, number) {/if false {/' h3/webtransport.blood && ! cmp -s h3/webtransport.blood /stage/h3/webtransport.blood || exit 1
+blood test h3 --format=compact > /tmp/broken 2>&1; grep -E ' passed=[0-9]+ failed=[1-9]' /tmp/broken && echo 'The tests noticed a server that takes streams of unknown sessions'"#
+
+fn run(move c: std.sys.Command) -> u8 needs { std.sys.Process } fails { Stuck } {
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${c.program}: ${e}" } }
+    if out.status is .Code { code } { code } else { 1 }
+}
+
+fn ask(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${program}: ${e}" } }
+    if !(out.status is .Code { code: 0 }) { fail Stuck { why: "${program}: ${out.stderr}${out.stdout}" } }
+    out.stdout.trim()
+}
+
+fn packages() -> str needs { std.sys.Env } fails { Stuck } {
+    let named = std.os.env("BLOOD_PKG_CACHE") ?? ""
+    if named != "" { return named }
+    "${std.os.env("HOME") catch { NotFound => fail Stuck { why: "HOME is not set" } }}/.cache/blood/v1/pkgs"
+}
+
+/// Asks the pinned compiler for something in one of the workspaces here.
+fn blood(folder: str, move words: Vec<str>) -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(ask("./rend", ["blood-path"])?)
+    c.args = words
+    std.sys.in_dir(mut c, "${ask("pwd", [])?}/${folder}")
+    let got = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${e}" } }
+    if !(got.status is .Code { code: 0 }) { fail Stuck { why: "${got.stderr}${got.stdout}" } }
+    got.stdout.trim()
+}
+
+/// Puts the sources together as a workspace of their own, with `http.h3` as the patch makes it. The game's workspace knows
+/// nothing of `quic`.
+fn stage() needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stuck } {
+    // Only this program writes there, and a source that is gone must not stay.
+    let _ = ask("rm", ["-rf", STAGE.clone()])?
+    let _ = ask("mkdir", ["-p", "${STAGE}/bench", "${STAGE}/lab", "${STAGE}/page", OUT.clone()])?
+    let _ = ask("cp", ["-R", "${HERE}/deps", "${HOME}/"])?
+    let _ = blood("${HOME}/deps", ["pkg", "fetch"])?
+    let _ = ask("cp", ["-R", "${packages()?}/${H3}", "${STAGE}/h3"])?
+    let _ = ask("chmod", ["-R", "u+w", "${STAGE}/h3"])?
+    let _ = ask("git", ["apply", "--no-index", "--directory=${STAGE}/h3", "${HERE}/webtransport.patch"])?
+    rename()?
+    for (from, to) in [
+        ("packages/net", "net"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
+        ("${HERE}/page/package.blood", "page/"), ("${HERE}/page/src", "page/src"), ("benchmarks/net/lab/src", "lab/src"),
+        ("${HERE}/lab/package.blood", "lab/"), ("${HERE}/lab/src", "lab/"), // its main.blood takes the place of the other lab's
+        ("${HERE}/lab/workspace.blood", ""), ("${HERE}/lab/package.lock", ""), ("platform/web/transport.mjs", "")
+    ] { let _ = ask("cp", ["-R", from.clone(), "${STAGE}/${to}"])? }
+    let _ = blood(STAGE, ["pkg", "fetch", "--frozen"])?
+}
+
+/// A member of a workspace has a name of its own, and its dependencies come from Blood.
+fn rename() needs { std.sys.Fs } fails { Stuck } {
+    for e in std.sys.Fs.list("${STAGE}/h3") catch { e => fail Stuck { why: "${e}" } } {
+        if !e.name.ends_with(".blood") { continue }
+        let path = "${STAGE}/h3/${e.name}"
+        let bytes = std.sys.Fs.read(path) catch { e => fail Stuck { why: "${path}: ${e}" } }
+        let text = std.text.from_utf8_lossy(bytes.view_of())
+        let next = if e.name == "package.blood" {
+            text.replace("name: \"http.h3\"", "name: \"h3\"").replace("Dep { name: \"http\", caps", "Dep { name: \"http\", source: .Blood, caps").replace("Dep { name: \"quic\", allow_ffi", "Dep { name: \"quic\", source: .Blood, allow_ffi")
+        } else { text.replace("namespace http.h3\n", "namespace h3\n") }
+        if next == text { fail Stuck { why: "${path} is not what the patch was made for" } }
+        std.sys.Fs.write(path, std.bytes.of_str(next)) catch { e => fail Stuck { why: "${path}: ${e}" } }
+    }
+}
+
+/// What the ordinary checks leave out, because these parts live in a workspace of their own.
+fn check() -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Stuck } {
+    let _ = blood(STAGE, ["check", "net_lab", "net_page", "--all-errors"])?
+    let said = blood(STAGE, ["test", "net_page", "--format=compact"])?.split("\n")
+    std.sys.Stdio.eprintln("The types of the lab and the page are right. Tests of the page: ${said[said.len() - 1]}")
+    0
+}

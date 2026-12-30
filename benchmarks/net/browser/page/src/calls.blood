@@ -1,0 +1,45 @@
+namespace net_page
+
+// Calls servers that show different certificates and writes down which of them the browser takes.
+
+struct Call { url: str, hashes: Vec<u8>, end: str = "" }
+
+pub struct Calls { priv calls: Vec<Call> = [], priv began: u64 = 0, pub over: bool = false }
+
+const RINGS: u64 = 10_000_000_000 // before a page hangs up
+
+/// `text` has the hash of a certificate, or nothing, then a comma and the address.
+pub fn Calls.add(mut c: Calls, text: str) {
+    let pair = try { std.text.split_once(text, ",")? } catch { std.NotFound { .. } => return }
+    let hashes: Vec<u8> = []
+    let _ = hashes.push_hex_decoded(pair.before) ?? 0
+    c.calls.push(Call { url: pair.after.clone(), hashes })
+}
+
+pub fn Calls.is_empty(c: Calls) -> bool { c.calls.is_empty() }
+
+pub fn Calls.event(mut c: Calls, mut port: Port, kind: u8, line: u32, bytes: [u8]) {
+    let at = line.to_u64() - 1
+    if at >= c.calls.len() || c.calls[at].end != "" { return }
+    if kind == OPENED { c.calls[at].end = "opened"; port.close(line, ENOUGH_CODE, "enough") }
+    if kind == CLOSED || kind == FAILED { c.calls[at].end = "refused, ${std.text.from_utf8_lossy(bytes)}" }
+}
+
+pub fn Calls.turn(mut c: Calls, mut port: Port, now: u64) {
+    if c.began == 0 {
+        c.began = now
+        for i in 0..c.calls.len() { port.open(i.to_u32() + 1, false, c.calls[i].url, c.calls[i].hashes.view_of()) }
+        return
+    }
+    let open = 0u32
+    for i in 0..c.calls.len() { if c.calls[i].end == "" { open += 1 } }
+    if open > 0 && now > c.began + RINGS { for i in 0..c.calls.len() { if c.calls[i].end == "" { c.calls[i].end = "no answer" } } }
+    if open == 0 { c.over = true }
+}
+
+/// How each of them ended, a line of text each.
+pub fn Calls.ends(c: Calls) -> str {
+    let all = ""
+    for one in c.calls { all = "${all}${one.end}\n" }
+    all
+}

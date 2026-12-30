@@ -1,0 +1,35 @@
+# What `http.h3` needs for WebTransport
+
+`webtransport.patch` turns the locked `http.h3` into one that can serve WebTransport. The lab applies it when it puts its sources together. Nothing of it has been sent upstream. Once a release of the package can do what this page lists, the patch can go.
+
+## What the patch adds
+
+- **The offer.** `Settings.webtransport` sends the settings of draft 02 (`0x2b603742`) and draft 07 (`0xc671706a`). Both work with the QUIC that the package already uses. `Server.peer_settings_sent` keeps every setting of the peer, also unknown ones, because they say which draft a browser speaks.
+- **Streams.** The type `0x54` for one direction and the signal `0x41` for both, each with the number of its session. The shipped package drops the first and takes the second for a damaged request, so a browser waits for an answer that never comes.
+- **Endings.** Codes of an application are mapped to those of HTTP/3 and back, for a reset and for a stop. When the session ends, its streams end with `0x170d7b68`. A stream of a session that is not open is refused with `0x3994bd84`.
+- **Closing.** `CapsuleReader` cuts capsules out of the CONNECT stream, `encode_webtransport_close` and `decode_webtransport_close` handle code and reason, and `Server.webtransport_end` answers a peer that closed.
+- **Ten tests**, which split every message at every byte.
+
+## What upstream would still need
+
+- **The client.** Only `Server` can open and write such streams. `State` handles both roles, `Client` and `Connection` have no functions for it.
+- **Newer drafts.** From draft 13 on a session has flow control of its own (`0x2b61`, `0x2b64`, `0x2b65` and their capsules), other settings (`0x14e9cd29`, from draft 15 `0x2c7cf000`) and the token `webtransport-h3` from draft 15. They also rely on `RESET_STREAM_AT`, so that the number of the session arrives even if its stream is broken off at once. That has to come from QUIC.
+- **Early streams.** A stream that overtakes the CONNECT request is refused here. The drafts allow a server to keep a few of them until the request arrives.
+- **An event for the end of a session.** Here the application reads the capsules itself.
+- **Room to write.** `quic` says when a stream can take more, `http.h3` does not pass it on.
+
+## A flaw in `quic`
+
+`Server.server_ingest_packet` in `endpoint.blood` calls `remove_slot` as soon as a packet ends the connection. Everything that arrived just before and that nobody has read yet goes with it. Firefox ends its connection 0.4 ms after the capsule with its goodbye, so code and reason are often gone before the application can ask for them. The package should keep what it has already confirmed until the application has read it, or hand it over with the event about the end.
+
+## What browsers speak
+
+All of them use the same bytes on a stream, whatever the draft. They differ in the settings and in the header of the request.
+
+| Browser | What it sends | What it takes |
+| --- | --- | --- |
+| Chromium 151 | setting `0x2b603742`, header `sec-webtransport-http3-draft02: 1` | draft 02 |
+| Firefox 162 | the same | draft 02 |
+| WebKit 26.5 of Playwright | settings `0xc671706a` and `0x14e9cd29`, flow control of draft 13 (`0x2b61` 8 MiB, `0x2b64` and `0x2b65` 100), no header | draft 07. It also offers draft 14, which nothing here can answer |
+
+Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three. What else is worth knowing about them is in [the lab's page](README.md).

@@ -1,0 +1,5 @@
+Package {
+    name: "net_browser"
+    caps: [.Fs, .Stdio, .Env, .Process, .Clock, .Net]
+    entry: "net_browser.main"
+}

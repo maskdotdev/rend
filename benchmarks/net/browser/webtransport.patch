@@ -1,0 +1,990 @@
+--- a/endpoint.blood
++++ b/endpoint.blood
+@@ -1028,6 +1028,15 @@ priv fn Server.drain_conn_state(
+             .StreamReset { stream_id, error_code } => s.events.push(.StreamReset { conn_id, stream_id, error_code })
+             .GoAway { id } => s.events.push(.GoAway { conn_id, id })
+             .Datagram { stream_id, data } => s.events.push(.Datagram { conn_id, stream_id, data: move data })
++            .WebTransportData { stream_id, session_id, data, fin } => {
++                s.events.push(.WebTransportData { conn_id, stream_id, session_id, data: move data, fin })
++            }
++            .WebTransportReset { stream_id, session_id, code } => {
++                s.events.push(.WebTransportReset { conn_id, stream_id, session_id, code })
++            }
++            .WebTransportStopped { stream_id, session_id, code } => {
++                s.events.push(.WebTransportStopped { conn_id, stream_id, session_id, code })
++            }
+             .Closed { is_application, code } => s.events.push(.PeerClosed { conn_id, is_application, code })
+             .InformationalHeaders { .. } => ()
+         }
+@@ -1497,6 +1506,143 @@ pub fn Server.send_datagram(
+     if res is .Err(e) { fail e }
+ }
+ 
++/// Opens a stream of `session_id`, one-way or in both directions. Fails with `.InvalidState` once
++/// the session has ended, and with `.Transport` while the peer allows no more streams.
++pub fn Server.webtransport_open(
++    mut s: Server,
++    conn_id: u64,
++    session_id: quic.StreamId,
++    both_ways: bool,
++) -> quic.StreamId needs { quic.Native } fails { Error } {
++    let st = s.take_open_conn_state(conn_id)?
++    let res: Result<quic.StreamId, Error> = try {
++        if !state_wt_session_open(st, session_id.raw()) {
++            fail Error.InvalidState { detail: "no open WebTransport session" }
++        }
++        let sid = if both_ways {
++            s.qsrv.open_bidi_stream(conn_id) catch { e => fail map_quic_err(e) }
++        } else {
++            s.qsrv.open_uni_stream(conn_id) catch { e => fail map_quic_err(e) }
++        }
++        let head = std.bytes.Bytes.with_capacity(16u64)
++        state_wt_opened(mut st, sid, session_id.raw(), mut head)?
++        write_stream_tx(mut s.qsrv, mut st, sid, head.view_of(), false, {
++            mut q, id, d, fin => try q.stream_write(conn_id, id, d, fin)
++        })?
++        .Ok(sid)
++    } catch { e => .Err(e) }
++    s.finish_conn_state(conn_id, move st)
++    match res {
++        .Ok(sid) => sid,
++        .Err(e) => fail e,
++    }
++}
++
++/// Writes to a stream of a session and returns how many bytes were taken. `end_stream` counts only
++/// once all of `data` was taken, so write the rest with it again.
++pub fn Server.webtransport_write(
++    mut s: Server,
++    conn_id: u64,
++    stream_id: quic.StreamId,
++    data: [u8],
++    end_stream: bool,
++) -> u64 needs { quic.Native } fails { Error } {
++    let raw = stream_id.raw()
++    let st = s.take_open_conn_state(conn_id)?
++    let res: Result<u64, Error> = try {
++        state_wt_writable(st, raw)?
++        if state_has_pending_tx(st, raw) {
++            let _ = flush_pending_tx(mut s.qsrv, mut st, stream_id, {
++                mut q, id, d, fin => try q.stream_write(conn_id, id, d, fin)
++            })
++        }
++        if state_has_pending_tx(st, raw) {
++            .Ok(0u64)
++        } else {
++            let n = s.qsrv.stream_write(conn_id, stream_id, data, end_stream) catch { e => fail map_quic_err(e) }
++            if end_stream && n == data.len() { state_wt_note_tx_end(mut st, raw) }
++            .Ok(n)
++        }
++    } catch { e => .Err(e) }
++    s.finish_conn_state(conn_id, move st)
++    match res {
++        .Ok(n) => n,
++        .Err(e) => fail e,
++    }
++}
++
++/// Breaks this side's half of a stream off with an application's `code`.
++pub fn Server.webtransport_reset(
++    mut s: Server,
++    conn_id: u64,
++    stream_id: quic.StreamId,
++    code: u32,
++) needs { quic.Native } fails { Error } {
++    let raw = stream_id.raw()
++    let st = s.take_open_conn_state(conn_id)?
++    let res: Result<(), Error> = try {
++        state_wt_writable(st, raw)?
++        let _ = st.pending_tx.remove(raw)
++        s.qsrv.stream_reset(conn_id, stream_id, webtransport_code_to_http3(code)) catch { e => fail map_quic_err(e) }
++        state_wt_note_tx_end(mut st, raw)
++        .Ok(())
++    } catch { e => .Err(e) }
++    s.finish_conn_state(conn_id, move st)
++    if res is .Err(e) { fail e }
++}
++
++/// Asks the peer to stop sending on a stream of a session.
++pub fn Server.webtransport_stop(
++    mut s: Server,
++    conn_id: u64,
++    stream_id: quic.StreamId,
++    code: u32,
++) needs { quic.Native } fails { Error } {
++    s.qsrv.stream_stop_sending(conn_id, stream_id, webtransport_code_to_http3(code)) catch { e => fail map_quic_err(e) }
++}
++
++/// Ends a session with a code and a reason. Its streams break off with
++/// `ERR_WEBTRANSPORT_SESSION_GONE`, so finish first what the peer has to read.
++pub fn Server.webtransport_close(
++    mut s: Server,
++    conn_id: u64,
++    session_id: quic.StreamId,
++    code: u32,
++    reason: str,
++) needs { quic.Native } fails { Error } {
++    let capsule = std.bytes.Bytes.new()
++    encode_webtransport_close(code, reason, mut capsule)?
++    s.webtransport_end(conn_id, session_id, capsule.view_of())?
++}
++
++/// Ends this side of the CONNECT stream after `last`, which answers a peer that ended the session.
++pub fn Server.webtransport_end(
++    mut s: Server,
++    conn_id: u64,
++    session_id: quic.StreamId,
++    last: [u8],
++) needs { quic.Native } fails { Error } {
++    s.send_data(conn_id, session_id, last, true)?
++    let st = s.take_open_conn_state(conn_id)?
++    state_wt_settle(mut st, session_id.raw())
++    while st.next_action() is .Some(act) { s.apply_stream_action(conn_id, act) }
++    s.finish_conn_state(conn_id, move st)
++}
++
++/// All settings that the peer sent, in their order, also those that HTTP/3 does not know. They tell
++/// which draft of WebTransport it speaks. Empty until `SettingsReceived`.
++pub fn Server.peer_settings_sent(s: Server, conn_id: u64) -> Vec<(u64, u64)> {
++    match s.conns.get_view(conn_id) {
++        .Some(st) => st.peer_settings_sent.clone(),
++        .None => [],
++    }
++}
++
++/// Counts and estimates of the QUIC connection, such as its congestion window.
++pub fn Server.conn_stats(s: Server, conn_id: u64) -> quic.ConnStats needs { quic.Native } fails { Error } {
++    s.qsrv.conn_stats(conn_id) catch { e => fail map_quic_err(e) }
++}
++
+ /// Sends `CONNECTION_CLOSE` to `conn_id` and removes its state.
+ pub fn Server.close_conn(
+     mut s: Server,
+--- a/frame.blood
++++ b/frame.blood
+@@ -95,6 +95,9 @@ pub fn encode_settings_frame(s: Settings, send_grease: bool, mut out: std.bytes.
+     if s.enable_datagram {
+         payload_len += varint_size(SETTING_H3_DATAGRAM)? + 1u64
+     }
++    if s.webtransport {
++        payload_len += varint_size(SETTING_WEBTRANSPORT_DRAFT02)? + varint_size(SETTING_WEBTRANSPORT_DRAFT07)? + 2u64
++    }
+     if send_grease {
+         // 0x21 + 0x1f * 3 = 0x7e (2-byte varint) with value 0
+         payload_len += varint_size(0x7eu64)? + 1u64
+@@ -122,6 +125,12 @@ pub fn encode_settings_frame(s: Settings, send_grease: bool, mut out: std.bytes.
+         let _ = varint_enc(SETTING_H3_DATAGRAM, mut out)?
+         let _ = varint_enc(1u64, mut out)?
+     }
++    if s.webtransport {
++        let _ = varint_enc(SETTING_WEBTRANSPORT_DRAFT02, mut out)?
++        let _ = varint_enc(1u64, mut out)?
++        let _ = varint_enc(SETTING_WEBTRANSPORT_DRAFT07, mut out)?
++        let _ = varint_enc(1u64, mut out)?
++    }
+     if send_grease {
+         let _ = varint_enc(0x7eu64, mut out)?
+         let _ = varint_enc(0u64, mut out)?
+@@ -135,6 +144,12 @@ pub fn encode_settings_frame(s: Settings, send_grease: bool, mut out: std.bytes.
+ /// (`0x02..=0x05`, `H3_SETTINGS_ERROR`), invalid boolean values, and truncated pairs
+ /// (`H3_FRAME_ERROR`). Ignores unknown/GREASE setting IDs.
+ pub fn decode_settings_payload(payload: [u8]) -> Settings fails { Error } {
++    let sent: Vec<(u64, u64)> = []
++    decode_settings_into(payload, mut sent)?
++}
++
++/// `decode_settings_payload` that also appends every pair, known or not, to `sent`.
++priv fn decode_settings_into(payload: [u8], mut sent: Vec<(u64, u64)>) -> Settings fails { Error } {
+     let out = Settings {
+         qpack_max_table_capacity: 0u64,
+         max_field_section_size: quic.MAX_VARINT,
+@@ -167,6 +182,7 @@ pub fn decode_settings_payload(payload: [u8]) -> Settings fails { Error } {
+             fail Error.SettingsError { detail: "excessive SETTINGS entries" }
+         }
+         seen.push(id.value)
++        sent.push((id.value, val.value))
+ 
+         if id.value == SETTING_QPACK_MAX_TABLE_CAPACITY {
+             out.qpack_max_table_capacity = val.value
+@@ -184,6 +200,8 @@ pub fn decode_settings_payload(payload: [u8]) -> Settings fails { Error } {
+                 fail Error.SettingsError { detail: "SETTINGS_H3_DATAGRAM must be 0 or 1" }
+             }
+             out.enable_datagram = val.value == 1u64
++        } else if id.value == SETTING_WEBTRANSPORT_DRAFT02 || id.value == SETTING_WEBTRANSPORT_DRAFT07 {
++            out.webtransport = out.webtransport || val.value > 0u64
+         }
+     }
+     out
+--- a/state.blood
++++ b/state.blood
+@@ -28,6 +28,7 @@ priv enum UniKind {
+     Push,
+     QpackEncoder,
+     QpackDecoder,
++    WebTransport,
+     Ignored,
+ }
+ 
+@@ -72,6 +73,7 @@ priv struct ReqStream {
+     is_head: bool = false,
+     request_headers_seen: bool = false,
+     datagram: DatagramAssoc = .Disallowed,
++    webtransport: bool = false,
+     no_body_status: bool = false,
+     rx_fin: bool = false,
+     tx_fin: bool = false,
+@@ -166,6 +168,8 @@ pub struct State {
+     priv qpack_enc_tx: CriticalTxBuf = critical_tx_new(),
+     priv qpack_dec_tx: CriticalTxBuf = critical_tx_new(),
+     priv pending_tx: std.SecureMap<u64, PendingTx>,
++    priv wt_streams: std.SecureMap<u64, WtStream>,
++    priv peer_settings_sent: Vec<(u64, u64)> = [],
+     priv actions: Vec<TransportAction> = [],
+     priv action_head: u64 = 0u64,
+     priv events: Vec<Event> = [],
+@@ -198,6 +202,7 @@ pub fn State.with_key(key: std.crypto.SipKey, role: Role, config: Config) -> Sta
+         peer_unis: std.SecureMap.with_key<u64, PeerUni>(key),
+         streams: std.SecureMap.with_key<u64, ReqStream>(key),
+         pending_tx: std.SecureMap.with_key<u64, PendingTx>(key),
++        wt_streams: std.SecureMap.with_key<u64, WtStream>(key),
+         qpack_enc: QpackEncoder.with_key(key, 0u64, 0u64, config.huffman_encode),
+         qpack_dec: QpackDecoder.new(
+             config.settings.qpack_max_table_capacity,
+@@ -344,6 +349,8 @@ priv fn State.take_pooled_buf(mut s: State, min_cap: u64) -> std.bytes.Bytes {
+     }
+ }
+ 
++priv fn state_take_pooled_buf(mut s: State, min_cap: u64) -> std.bytes.Bytes { s.take_pooled_buf(min_cap) }
++
+ priv fn State.drop_blocked_stream(mut s: State, raw: u64) {
+     for i in 0..s.blocked_streams.len() {
+         if s.blocked_streams[i] == raw {
+@@ -436,6 +443,12 @@ priv fn State.abort_stream(mut s: State, sid: quic.StreamId, code: u64) {
+ /// Releases any remaining per-stream state once the underlying QUIC stream has fully closed.
+ pub fn State.on_stream_closed(mut s: State, stream_id: quic.StreamId) {
+     let raw = stream_id.raw()
++    if s.wt_streams.remove(raw) is .Some(_) {
++        let _ = s.pending_tx.remove(raw)
++        let _ = s.peer_unis.remove(raw)
++        return
++    }
++    defer state_wt_settle(mut s, raw)
+     if stream_id.is_bidirectional() {
+         let _ = s.pending_tx.remove(raw)
+         if s.streams.remove(raw) is .Some(st) {
+@@ -532,6 +545,7 @@ pub fn State.register_client_request(mut s: State, stream_id: quic.StreamId, hea
+         is_head,
+         request_headers_seen: true,
+         datagram: request_datagram_assoc(headers),
++        webtransport: request_is_webtransport(headers),
+     })
+ }
+ 
+@@ -650,6 +664,7 @@ pub fn State.on_stream_reset(mut s: State, stream_id: quic.StreamId, error_code:
+         s.fail_conn(ERR_CLOSED_CRITICAL_STREAM, "peer stopped critical unidirectional stream")
+         return
+     }
++    if state_wt_reset(mut s, stream_id, error_code) { return }
+     if stream_id.is_bidirectional() {
+         s.drop_blocked_stream(raw)
+         let was_aborted: bool = false
+@@ -663,6 +678,7 @@ pub fn State.on_stream_reset(mut s: State, stream_id: quic.StreamId, error_code:
+         if s.enforce_critical_tx_limit() && !was_aborted {
+             s.events.push(.StreamReset { stream_id, error_code })
+         }
++        state_wt_settle(mut s, raw)
+     } else {
+         let _ = s.peer_unis.remove(raw)
+     }
+@@ -676,9 +692,11 @@ pub fn State.on_stop_sending(mut s: State, stream_id: quic.StreamId, error_code:
+         s.fail_conn(ERR_CLOSED_CRITICAL_STREAM, "peer requested STOP_SENDING on critical stream")
+         return
+     }
++    if state_wt_stopped(mut s, stream_id, error_code) { return }
+     if stream_id.is_bidirectional() {
+         state_note_stream_tx_fin(mut s, raw)
+         let _ = s.pending_tx.remove(raw)
++        state_wt_settle(mut s, raw)
+     }
+     let _ = error_code
+ }
+@@ -737,8 +755,13 @@ pub fn State.on_stream_data(mut s: State, stream_id: quic.StreamId, chunk: [u8],
+     if s.closed_err is .Some(_) { return }
+     if stream_id.is_unidirectional() {
+         s.on_uni_data(stream_id, chunk, fin)
++    } else if state_wt_owns(s, stream_id.raw())
++        || (s.role is .Client && stream_id.is_server_initiated() && s.config.settings.webtransport)
++    {
++        state_wt_feed(mut s, stream_id, chunk, fin)
+     } else {
+         s.on_bidi_data(stream_id, chunk, fin)
++        state_wt_settle(mut s, stream_id.raw())
+     }
+ }
+ 
+@@ -825,6 +848,7 @@ priv fn State.classify_uni_stream(mut s: State, stream_id: quic.StreamId, stream
+         }
+         return .Push
+     }
++    if stream_type == STREAM_WEBTRANSPORT && s.config.settings.webtransport { return .WebTransport }
+     // RFC 9114 §6.2.3: unknown/GREASE unidirectional stream types MUST be ignored
+     .Ignored
+ }
+@@ -875,6 +899,7 @@ priv fn State.dispatch_uni_body(mut s: State, stream_id: quic.StreamId, kind: Un
+                 s.fail_conn(ERR_CLOSED_CRITICAL_STREAM, "peer closed QPACK decoder stream")
+             }
+         }
++        .WebTransport => state_wt_feed(mut s, stream_id, data, fin)
+         .Ignored => {
+             if fin {
+                 let _ = s.peer_unis.remove(stream_id.raw())
+@@ -982,7 +1007,8 @@ priv fn State.process_control_frame(mut s: State) {
+     let pv = payload.view_of()
+ 
+     if ftype == FRAME_SETTINGS {
+-        let dec_res = try decode_settings_payload(pv)
++        s.peer_settings_sent.clear()
++        let dec_res = try decode_settings_into(pv, mut s.peer_settings_sent)
+         match dec_res {
+             .Err(e) => s.fail_conn(e.wire_code(), "invalid SETTINGS frame")
+             .Ok(ps) => {
+@@ -1166,6 +1192,17 @@ priv fn State.on_bidi_data(mut s: State, stream_id: quic.StreamId, chunk: [u8],
+                     s.fail_conn(ERR_FRAME_UNEXPECTED, "control-stream frame received on request stream")
+                     return
+                 }
++                if fh.frame_type == FRAME_WEBTRANSPORT && s.config.settings.webtransport && st.phase is .AwaitHeaders {
++                    // Not a frame: what looks like its length is the session, and all that follows is
++                    // the application's.
++                    let head = std.bytes.Bytes.with_capacity(8u64)
++                    if (try varint_enc(fh.payload_len, mut head)) is .Ok(_) {
++                        s.wt_streams.insert(raw, WtStream {})
++                        head.push_bytes(chunk[off..n])
++                        state_wt_feed(mut s, stream_id, head.view_of(), fin)
++                    }
++                    return
++                }
+                 if fh.frame_type == FRAME_PUSH_PROMISE {
+                     if s.role is .Server {
+                         s.fail_conn(ERR_FRAME_UNEXPECTED, "client sent PUSH_PROMISE on request stream")
+@@ -1390,6 +1427,7 @@ priv fn State.deliver_decoded_headers(
+                 if s.role is .Server {
+                     st.request_headers_seen = true
+                     st.datagram = request_datagram_assoc(headers)
++                    st.webtransport = request_is_webtransport(headers)
+                 }
+                 if meta.is_informational {
+                     // 1xx response headers: stay in AwaitHeaders
+--- a/state_tests.blood
++++ b/state_tests.blood
+@@ -781,6 +781,21 @@ priv fn assert_event_eq(ea: Event, eb: Event) needs { std.r#test.Asserts } {
+             }
+             _ => std.r#test.fail_msg("event mismatch on Datagram")
+         }
++        .WebTransportData { stream_id: sa, session_id: na, data: da, fin: fa } => match eb {
++            .WebTransportData { stream_id: sb, session_id: nb, data: db, fin: fb } => {
++                assert (sa, na, fa) == (sb, nb, fb)
++                assert std.bytes.eq(da.view_of(), db.view_of())
++            }
++            _ => std.r#test.fail_msg("event mismatch on WebTransportData")
++        }
++        .WebTransportReset { stream_id: sa, session_id: na, code: ca } => match eb {
++            .WebTransportReset { stream_id: sb, session_id: nb, code: cb } => assert (sa, na, ca) == (sb, nb, cb)
++            _ => std.r#test.fail_msg("event mismatch on WebTransportReset")
++        }
++        .WebTransportStopped { stream_id: sa, session_id: na, code: ca } => match eb {
++            .WebTransportStopped { stream_id: sb, session_id: nb, code: cb } => assert (sa, na, ca) == (sb, nb, cb)
++            _ => std.r#test.fail_msg("event mismatch on WebTransportStopped")
++        }
+         .Closed { is_application: aa, code: ca } => match eb {
+             .Closed { is_application: ab, code: cb } => {
+                 assert aa == ab
+--- a/types.blood
++++ b/types.blood
+@@ -121,6 +121,9 @@ pub struct Settings {
+     pub qpack_blocked_streams: u64 = 0u64,
+     pub enable_connect_protocol: bool = false,
+     pub enable_datagram: bool = false,
++    /// Offers WebTransport (`webtransport.blood`). It also needs `enable_connect_protocol`,
++    /// `enable_datagram` and the datagrams of QUIC.
++    pub webtransport: bool = false,
+ }
+ 
+ /// HTTP/3 connection configuration and defensive resource limits.
+@@ -315,6 +318,12 @@ pub enum Event {
+     StreamReset { stream_id: quic.StreamId, error_code: u64 },
+     GoAway { id: u64 },
+     Datagram { stream_id: quic.StreamId, data: std.bytes.Bytes },
++    /// Bytes, or the end, of a stream of a WebTransport session. The first one of a stream may be empty.
++    WebTransportData { stream_id: quic.StreamId, session_id: quic.StreamId, data: std.bytes.Bytes, fin: bool },
++    /// The peer broke its half of a stream off.
++    WebTransportReset { stream_id: quic.StreamId, session_id: quic.StreamId, code: Option<u32> },
++    /// The peer reads no more from a stream.
++    WebTransportStopped { stream_id: quic.StreamId, session_id: quic.StreamId, code: Option<u32> },
+     Closed { is_application: bool, code: u64 },
+ }
+ 
+@@ -329,6 +338,9 @@ pub enum ServerEvent {
+     StreamReset { conn_id: u64, stream_id: quic.StreamId, error_code: u64 },
+     GoAway { conn_id: u64, id: u64 },
+     Datagram { conn_id: u64, stream_id: quic.StreamId, data: std.bytes.Bytes },
++    WebTransportData { conn_id: u64, stream_id: quic.StreamId, session_id: quic.StreamId, data: std.bytes.Bytes, fin: bool },
++    WebTransportReset { conn_id: u64, stream_id: quic.StreamId, session_id: quic.StreamId, code: Option<u32> },
++    WebTransportStopped { conn_id: u64, stream_id: quic.StreamId, session_id: quic.StreamId, code: Option<u32> },
+     PeerClosed { conn_id: u64, is_application: bool, code: u64 },
+ }
+ 
+--- /dev/null
++++ b/webtransport.blood
+@@ -0,0 +1,302 @@
++/// WebTransport over HTTP/3 (draft-ietf-webtrans-http3): the streams, codes and capsules of a
++/// session that an Extended CONNECT opened.
++///
++/// A session is an accepted `CONNECT` request with `:protocol` `webtransport`. Its datagrams are
++/// RFC 9297 datagrams of that request. What a stream of a session looks like on the wire has been
++/// the same since draft 02: the type `0x54` or the signal `0x41`, then the session, then the bytes
++/// of the application. Only the settings that offer it differ, and `Settings.webtransport` sends
++/// those of the drafts 02 and 07, which need nothing from QUIC but streams and datagrams.
++namespace http.h3
++
++/// `SETTINGS_ENABLE_WEBTRANSPORT` of draft 02.
++pub const SETTING_WEBTRANSPORT_DRAFT02: u64 = 0x2b603742u64
++/// `SETTINGS_WEBTRANSPORT_MAX_SESSIONS` of draft 07.
++pub const SETTING_WEBTRANSPORT_DRAFT07: u64 = 0xc671706au64
++
++/// Type of a one-way stream that belongs to a session.
++pub const STREAM_WEBTRANSPORT: u64 = 0x54u64
++/// Signal at the start of a stream in both directions that belongs to a session.
++pub const FRAME_WEBTRANSPORT: u64 = 0x41u64
++
++/// A stream named a session that is not open here.
++pub const ERR_WEBTRANSPORT_STREAM_REJECTED: u64 = 0x3994bd84u64
++/// The session of a stream has ended.
++pub const ERR_WEBTRANSPORT_SESSION_GONE: u64 = 0x170d7b68u64
++
++/// Capsule that ends a session with a code and a reason.
++pub const CAPSULE_WEBTRANSPORT_CLOSE: u64 = 0x2843u64
++/// Capsule that asks to end a session soon.
++pub const CAPSULE_WEBTRANSPORT_DRAIN: u64 = 0x78aeu64
++
++/// Longest reason in a `CAPSULE_WEBTRANSPORT_CLOSE`.
++pub const WEBTRANSPORT_REASON_MAX: u64 = 1_024u64
++
++priv const WT_CODE_FIRST: u64 = 0x52e4a40fa8dbu64
++priv const WT_CODE_LAST: u64 = 0x52e5ac983162u64
++priv const CAPSULE_MAX: u64 = 65_536u64
++
++/// Maps an application's code to the HTTP/3 code of `RESET_STREAM` and `STOP_SENDING`, which
++/// leaves out one code in every `0x1f` that HTTP/3 reserves.
++pub fn webtransport_code_to_http3(code: u32) -> u64 {
++    let n = code.to_u64()
++    WT_CODE_FIRST + n + n / 0x1eu64
++}
++
++/// The application's code behind an HTTP/3 code, or `.None` if it is not one of a session.
++pub fn webtransport_code_from_http3(code: u64) -> Option<u32> {
++    if code < WT_CODE_FIRST || code > WT_CODE_LAST || (code - 0x21u64) % 0x1fu64 == 0u64 {
++        return .None
++    }
++    let shifted = code - WT_CODE_FIRST
++    .Some((shifted - shifted / 0x1fu64).to_u32())
++}
++
++// --------------------------------------------------------------------------
++// Capsules on the CONNECT stream (RFC 9297 §3.2)
++// --------------------------------------------------------------------------
++
++/// One capsule from the body of a CONNECT stream.
++pub struct Capsule {
++    pub kind: u64,
++    pub value: std.bytes.Bytes,
++}
++
++/// Cuts capsules out of the body of a CONNECT stream, which arrives in any pieces.
++pub struct CapsuleReader {
++    priv buf: std.bytes.Bytes = std.bytes.Bytes.new(),
++}
++
++pub fn CapsuleReader.new() -> CapsuleReader { CapsuleReader {} }
++
++/// Adds bytes of `Event.Data`.
++pub fn CapsuleReader.feed(mut r: CapsuleReader, data: [u8]) { r.buf.push_bytes(data) }
++
++/// Takes the next whole capsule. Unknown kinds come out as well and are to be ignored.
++pub fn CapsuleReader.next(mut r: CapsuleReader) -> Option<Capsule> fails { Error } {
++    let v = r.buf.view_of()
++    let kind = match (try varint_dec(v, 0u64)) {
++        .Ok(k) => k,
++        .Err(_) => return .None,
++    }
++    let size = match (try varint_dec(v, kind.len)) {
++        .Ok(n) => n,
++        .Err(_) => return .None,
++    }
++    if size.value > CAPSULE_MAX {
++        fail Error.ProtocolError { code: ERR_EXCESSIVE_LOAD, detail: "capsule exceeds 64 KiB" }
++    }
++    let head = kind.len + size.len
++    let end = head + size.value
++    if r.buf.len() < end { return .None }
++    let value = std.bytes.Bytes.with_capacity(size.value)
++    value.push_bytes(v[head..end])
++    let left = r.buf.len() - end
++    r.buf.copy_within(0u64, end, left)
++    r.buf.truncate(left)
++    .Some(Capsule { kind: kind.value, value: move value })
++}
++
++/// Appends the capsule that ends a session. A reason over `WEBTRANSPORT_REASON_MAX` is refused.
++pub fn encode_webtransport_close(code: u32, reason: str, mut out: std.bytes.Bytes) fails { Error } {
++    if reason.len() > WEBTRANSPORT_REASON_MAX {
++        fail Error.InvalidArgument { detail: "WebTransport close reason exceeds 1024 bytes" }
++    }
++    let _ = varint_enc(CAPSULE_WEBTRANSPORT_CLOSE, mut out)?
++    let _ = varint_enc(4u64 + reason.len(), mut out)?
++    let n = code.to_u64()
++    for shift in [24u64, 16u64, 8u64, 0u64] {
++        out.push_byte(((n >> shift) & 0xffu64).to_u8())
++    }
++    out.push_str(reason)
++}
++
++/// Reads the code and the reason of a `CAPSULE_WEBTRANSPORT_CLOSE`.
++pub fn decode_webtransport_close(value: [u8]) -> (u32, str) fails { Error } {
++    if value.len() < 4u64 || value.len() > 4u64 + WEBTRANSPORT_REASON_MAX {
++        fail Error.ProtocolError { code: ERR_DATAGRAM_ERROR, detail: "malformed WebTransport close" }
++    }
++    let code = 0u64
++    for i in 0u64..4u64 { code = (code << 8u64) | value[i].to_u64() }
++    let reason = std.bytes.to_str(value[4u64..value.len()]) catch { _ =>
++        fail Error.ProtocolError { code: ERR_DATAGRAM_ERROR, detail: "WebTransport close reason is not UTF-8" }
++    }
++    (code.to_u32(), reason)
++}
++
++// --------------------------------------------------------------------------
++// Streams of sessions
++// --------------------------------------------------------------------------
++
++/// What `State` remembers about a stream that belongs to a session or wants to.
++priv struct WtStream {
++    /// The session, once its number has arrived whole.
++    session: Option<u64> = .None,
++    /// The first bytes, while a number in them is not whole.
++    head: std.bytes.Bytes = std.bytes.Bytes.new(),
++    /// The signal `0x41` has yet to come. HTTP/3 reads it itself on streams of the client.
++    signal_due: bool = false,
++    rx_end: bool = false,
++    tx_end: bool = false,
++    /// Refused, or its session has ended. What still arrives is dropped.
++    gone: bool = false,
++}
++
++priv fn request_is_webtransport(headers: Vec<Header>) -> bool {
++    find_header(headers, ":method") == .Some("CONNECT") && find_header(headers, ":protocol") == .Some("webtransport")
++}
++
++priv fn wt_stream_id(raw: u64) -> Option<quic.StreamId> {
++    match (try quic.StreamId.from_raw(raw)) { .Ok(id) => .Some(id), .Err(_) => .None }
++}
++
++/// Whether `raw` is a CONNECT stream whose session both sides hold open.
++priv fn state_wt_session_open(s: State, raw: u64) -> bool {
++    let .Some(st) = s.streams.get_view(raw) else { return false }
++    st.webtransport && st.datagram is .Accepted && !st.aborted && !st.rx_fin && !st.tx_fin
++}
++
++priv fn state_wt_owns(s: State, raw: u64) -> bool {
++    s.wt_streams.len() > 0u64 && s.wt_streams.contains(raw)
++}
++
++/// Both halves that this side can end are told to end with `code`.
++priv fn state_wt_drop(mut s: State, raw: u64, mut wt: WtStream, code: u64) {
++    wt.gone = true
++    let .Some(sid) = wt_stream_id(raw) else { return }
++    let me: quic.Role = if s.role is .Server { .Server } else { .Client }
++    if sid.is_writable_by(me) && !wt.tx_end {
++        let _ = s.pending_tx.remove(raw)
++        s.actions.push(.ResetStream { stream_id: sid, error_code: code })
++    }
++    if sid.is_readable_by(me) && !wt.rx_end {
++        s.actions.push(.StopSending { stream_id: sid, error_code: code })
++    }
++}
++
++/// Feeds the bytes of a stream that is, or says it is, one of a session. The type of a one-way
++/// stream and the signal on a request stream have been read already.
++priv fn state_wt_feed(mut s: State, stream_id: quic.StreamId, chunk: [u8], fin: bool) {
++    let raw = stream_id.raw()
++    let wt = match s.wt_streams.remove(raw) {
++        .Some(known) => known,
++        .None => WtStream { signal_due: stream_id.is_bidirectional() },
++    }
++    if wt.gone || wt.rx_end {
++        s.wt_streams.insert(raw, move wt)
++        return
++    }
++    let off = 0u64
++    let opened = false
++    while wt.session is .None && off < chunk.len() {
++        wt.head.push_byte(chunk[off])
++        off += 1u64
++        let number = match (try varint_dec(wt.head.view_of(), 0u64)) {
++            .Ok(v) => v.value,
++            .Err(_) => continue,
++        }
++        wt.head.clear()
++        if wt.signal_due {
++            if number != FRAME_WEBTRANSPORT {
++                state_fail_conn(mut s, ERR_STREAM_CREATION_ERROR, "peer opened a bidirectional stream of no session")
++                return
++            }
++            wt.signal_due = false
++        } else {
++            if number % 4u64 != 0u64 {
++                state_fail_conn(mut s, ERR_ID_ERROR, "WebTransport session is not a request stream")
++                return
++            }
++            if !state_wt_session_open(s, number) {
++                wt.rx_end = fin
++                state_wt_drop(mut s, raw, mut wt, ERR_WEBTRANSPORT_STREAM_REJECTED)
++                s.wt_streams.insert(raw, move wt)
++                return
++            }
++            wt.session = .Some(number)
++            opened = true
++        }
++    }
++    if fin { wt.rx_end = true }
++    if wt.session is .Some(session) && wt_stream_id(session) is .Some(session_id) {
++        if opened || fin || off < chunk.len() {
++            let data = state_take_pooled_buf(mut s, chunk.len() - off)
++            data.push_bytes(chunk[off..chunk.len()])
++            s.events.push(.WebTransportData { stream_id, session_id, data: move data, fin })
++        }
++    }
++    s.wt_streams.insert(raw, move wt)
++}
++
++/// Processes a peer's `RESET_STREAM`. Only its half has ended. Returns whether the stream is one
++/// of a session.
++priv fn state_wt_reset(mut s: State, stream_id: quic.StreamId, error_code: u64) -> bool {
++    let raw = stream_id.raw()
++    let .Some(wt) = s.wt_streams.remove(raw) else { return false }
++    if !wt.gone && !wt.rx_end && wt.session is .Some(session) && wt_stream_id(session) is .Some(session_id) {
++        let code = webtransport_code_from_http3(error_code)
++        s.events.push(.WebTransportReset { stream_id, session_id, code })
++    }
++    wt.rx_end = true
++    s.wt_streams.insert(raw, move wt)
++    true
++}
++
++/// Processes a peer's `STOP_SENDING`. QUIC answers it with a `RESET_STREAM` of its own.
++priv fn state_wt_stopped(mut s: State, stream_id: quic.StreamId, error_code: u64) -> bool {
++    let raw = stream_id.raw()
++    let .Some(wt) = s.wt_streams.remove(raw) else { return false }
++    let _ = s.pending_tx.remove(raw)
++    if !wt.gone && !wt.tx_end && wt.session is .Some(session) && wt_stream_id(session) is .Some(session_id) {
++        let code = webtransport_code_from_http3(error_code)
++        s.events.push(.WebTransportStopped { stream_id, session_id, code })
++    }
++    wt.tx_end = true
++    s.wt_streams.insert(raw, move wt)
++    true
++}
++
++/// Ends the streams of `session` if the session has ended. Call it after anything that may have
++/// ended the CONNECT stream `session`.
++priv fn state_wt_settle(mut s: State, session: u64) {
++    if s.wt_streams.len() == 0u64 || s.closed_err is .Some(_) { return }
++    if session % 4u64 != 0u64 || state_wt_owns(s, session) || state_wt_session_open(s, session) { return }
++    let ids = s.wt_streams.keys()
++    ids.sort()
++    for raw in ids {
++        let .Some(wt) = s.wt_streams.remove(raw) else { continue }
++        if !wt.gone && wt.session == .Some(session) {
++            state_wt_drop(mut s, raw, mut wt, ERR_WEBTRANSPORT_SESSION_GONE)
++        }
++        s.wt_streams.insert(raw, move wt)
++    }
++}
++
++/// Notes a stream that this side opened for `session` and writes its start to `out`.
++priv fn state_wt_opened(
++    mut s: State,
++    stream_id: quic.StreamId,
++    session: u64,
++    mut out: std.bytes.Bytes,
++) fails { Error } {
++    let both = stream_id.is_bidirectional()
++    let _ = varint_enc(if both { FRAME_WEBTRANSPORT } else { STREAM_WEBTRANSPORT }, mut out)?
++    let _ = varint_enc(session, mut out)?
++    s.wt_streams.insert(stream_id.raw(), WtStream { session: .Some(session), rx_end: !both })
++}
++
++/// The stream `raw` if this side may still write to it.
++priv fn state_wt_writable(s: State, raw: u64) fails { Error } {
++    let .Some(wt) = s.wt_streams.get_view(raw) else {
++        fail Error.InvalidState { detail: "not a stream of a WebTransport session" }
++    }
++    if wt.gone || wt.tx_end || wt.session is .None {
++        fail Error.InvalidState { detail: "WebTransport stream has ended" }
++    }
++}
++
++priv fn state_wt_note_tx_end(mut s: State, raw: u64) {
++    if s.wt_streams.remove(raw) is .Some(wt) {
++        wt.tx_end = true
++        s.wt_streams.insert(raw, move wt)
++    }
++}
+--- /dev/null
++++ b/webtransport_tests.blood
+@@ -0,0 +1,247 @@
++/// WebTransport streams, codes and capsules against the pure `State`, without a network.
++namespace http.h3
++
++priv const WT: Settings = Settings { enable_datagram: true, enable_connect_protocol: true, webtransport: true }
++
++/// A server or client with open sessions on the request streams `sessions`.
++priv fn wt_peer(role: Role, sessions: [u64]) -> State needs { std.r#test.Asserts } fails { Error } {
++    let st = peer_state(role, Config { settings: WT })
++    feed_ctrl_settings(mut st, mk_sid(peer_ctrl_raw(role))?, WT)?
++    assert st.next_event() is .Some(.SettingsReceived { .. })
++    for raw in sessions {
++        let sid = mk_sid(raw)?
++        if role is .Server {
++            assert_feed_headers(mut st, sid, extended_connect_headers("webtransport"))?
++            state_note_response_status(mut st, raw, 200)
++        } else {
++            st.register_client_request(sid, extended_connect_headers("webtransport"))
++            assert_feed_headers(mut st, sid, [Header.new(":status", "200")])?
++        }
++        assert state_wt_session_open(st, raw)
++    }
++    st
++}
++
++/// The start of a stream of `session`, then `body`.
++priv fn wt_wire(kind: u64, session: u64, body: [u8]) -> std.bytes.Bytes fails { Error } {
++    let out = std.bytes.Bytes.new()
++    let _ = varint_enc(kind, mut out)?
++    let _ = varint_enc(session, mut out)?
++    out.push_bytes(body)
++    out
++}
++
++/// All bytes of one stream from the events so far, and whether its end came. Anything else fails.
++priv fn wt_drain(mut st: State, raw: u64, session: u64) -> (str, bool) needs { std.r#test.Asserts } {
++    let body = std.bytes.Bytes.new()
++    let ended = false
++    while st.next_event() is .Some(ev) {
++        if move ev is .WebTransportData { stream_id, session_id, data, fin } {
++            assert (stream_id.raw(), session_id.raw()) == (raw, session)
++            assert !ended
++            body.push_bytes(data.view_of())
++            ended = fin
++        } else {
++            std.r#test.fail_msg("another event than WebTransportData")
++        }
++    }
++    let text = std.bytes.to_str(body.view_of()) catch { _ => "not text" }
++    (text, ended)
++}
++
++test "WebTransport codes map to HTTP/3 and back and leave out what HTTP/3 reserves" {
++    assert webtransport_code_to_http3(0) == 0x52e4a40fa8db
++    assert webtransport_code_to_http3(255) == 0x52e4a40fa9e2
++    assert webtransport_code_to_http3(0xffffffff) == 0x52e5ac983162
++    for code in [0u32, 1u32, 28u32, 29u32, 30u32, 31u32, 255u32, 256u32, 65_535u32, 4_000_000_000u32, 0xffffffffu32] {
++        assert webtransport_code_from_http3(webtransport_code_to_http3(code)) == .Some(code)
++    }
++    let seen = 0u64
++    for code in 0x52e4a40fa8dbu64..0x52e4a40fa9e3u64 {
++        if (code - 0x21) % 0x1f == 0 {
++            assert webtransport_code_from_http3(code) is .None
++        } else {
++            assert webtransport_code_from_http3(code) == .Some(seen.to_u32())
++            seen += 1
++        }
++    }
++    assert seen == 256
++    assert webtransport_code_from_http3(0x52e4a40fa8da) is .None
++    assert webtransport_code_from_http3(0x52e5ac983163) is .None
++    assert webtransport_code_from_http3(ERR_WEBTRANSPORT_SESSION_GONE) is .None
++}
++
++test "A close capsule survives any split and unknown capsules pass by" {
++    let wire = std.bytes.Bytes.new()
++    let _ = varint_enc(0x21, mut wire)?
++    let _ = varint_enc(3, mut wire)?
++    wire.push_bytes(b"abc")
++    encode_webtransport_close(4_294_967_295u32, "gone home", mut wire)?
++    for step in [1u64, 2u64, 7u64, wire.len()] {
++        let r = CapsuleReader.new()
++        let kinds: Vec<u64> = []
++        let off = 0u64
++        while off < wire.len() {
++            let end = std.num.min<u64>(off + step, wire.len())
++            r.feed(wire.view_of()[off..end])
++            off = end
++            while r.next()? is .Some(c) {
++                kinds.push(c.kind)
++                if c.kind == CAPSULE_WEBTRANSPORT_CLOSE {
++                    assert decode_webtransport_close(c.value.view_of())? == (4_294_967_295u32, "gone home")
++                }
++            }
++        }
++        assert kinds == [0x21, CAPSULE_WEBTRANSPORT_CLOSE]
++    }
++    assert (try decode_webtransport_close(b"\x00\x00\x01")) is .Err(_)
++    assert (try decode_webtransport_close(b"\x00\x00\x00\x01\xff\xfe")) is .Err(_)
++    let long = "x".repeat(WEBTRANSPORT_REASON_MAX + 1)
++    let out = std.bytes.Bytes.new()
++    assert (try encode_webtransport_close(0u32, long, mut out)) is .Err(_)
++}
++
++test "Settings offer the drafts 02 and 07 only when asked and keep all that a peer sent" {
++    let with = std.bytes.Bytes.new()
++    let n = encode_settings_frame(WT, false, mut with)?
++    assert n == with.len()
++    let without = std.bytes.Bytes.new()
++    let _ = encode_settings_frame(Settings { enable_datagram: true, enable_connect_protocol: true }, false, mut without)?
++    assert with.len() == without.len() + 14
++    let h = decode_frame_header(with.view_of(), 0)?
++    assert h.payload_len + h.header_len == n
++    let sent: Vec<(u64, u64)> = []
++    let read = decode_settings_into(with.view_of()[h.header_len..n], mut sent)?
++    assert read == WT
++    assert sent.contains((SETTING_WEBTRANSPORT_DRAFT02, 1))
++    assert sent.contains((SETTING_WEBTRANSPORT_DRAFT07, 1))
++    let other = std.bytes.Bytes.new()
++    let _ = varint_enc(0x14e9cd29, mut other)?
++    let _ = varint_enc(5, mut other)?
++    let unknown: Vec<(u64, u64)> = []
++    assert !decode_settings_into(other.view_of(), mut unknown)?.webtransport
++    assert unknown == [(0x14e9cd29, 5)]
++}
++
++test "Streams of a session arrive whole in any split, one-way and in both directions" {
++    for (raw, kind) in [(14u64, STREAM_WEBTRANSPORT), (4u64, FRAME_WEBTRANSPORT)] {
++        let wire = wt_wire(kind, 0, b"shots and more")?
++        for step in [1u64, 2u64, 3u64, 5u64, wire.len()] {
++            let st = wt_peer(.Server, [0])?
++            let sid = mk_sid(raw)?
++            let off = 0u64
++            while off < wire.len() {
++                let end = std.num.min<u64>(off + step, wire.len())
++                feed_stream(mut st, sid, wire.view_of()[off..end], if end == wire.len() { .Fin } else { .Open })
++                off = end
++            }
++            assert wt_drain(mut st, raw, 0) == ("shots and more", true)
++            assert st.next_action() is .None
++            assert !st.is_protocol_closed()
++        }
++        // The end may also come alone, and an empty stream shows that it was opened.
++        let st = wt_peer(.Server, [0])?
++        feed_stream(mut st, mk_sid(raw)?, wt_wire(kind, 0, b"")?.view_of(), .Open)
++        assert st.next_event() is .Some(.WebTransportData { .. })
++        feed_stream(mut st, mk_sid(raw)?, b"", .Fin)
++        assert wt_drain(mut st, raw, 0) == ("", true)
++    }
++}
++
++test "A client takes streams that the server opened, and nothing else on them" {
++    let st = wt_peer(.Client, [0])?
++    feed_stream(mut st, mk_sid(1)?, wt_wire(FRAME_WEBTRANSPORT, 0, b"hello")?.view_of(), .Open)
++    assert wt_drain(mut st, 1, 0) == ("hello", false)
++    feed_stream(mut st, mk_sid(5)?, b"\x00\x01x", .Open)
++    assert_closed_sole(mut st, ERR_STREAM_CREATION_ERROR)
++}
++
++test "A stream of an unknown session is refused, and one that names no request ends the connection" {
++    for (raw, kind) in [(14u64, STREAM_WEBTRANSPORT), (8u64, FRAME_WEBTRANSPORT)] {
++        let st = wt_peer(.Server, [0])?
++        let sid = mk_sid(raw)?
++        feed_stream(mut st, sid, wt_wire(kind, 4, b"for nobody")?.view_of(), .Open)
++        if raw == 8 {
++            assert_reset_pair(mut st, sid, ERR_WEBTRANSPORT_STREAM_REJECTED)
++        } else {
++            assert st.next_action() == .Some(.StopSending { stream_id: sid, error_code: ERR_WEBTRANSPORT_STREAM_REJECTED })
++        }
++        // What follows is no new request.
++        feed_stream(mut st, sid, b"\x01\x00more", .Fin)
++        assert st.next_event() is .None
++        assert st.next_action() is .None
++        assert !st.is_protocol_closed()
++        feed_stream(mut st, mk_sid(raw + 4)?, wt_wire(kind, 3, b"")?.view_of(), .Open)
++        assert_closed_sole(mut st, ERR_ID_ERROR)
++    }
++}
++
++test "A reset or stop ends one half and carries the application's code" {
++    let st = wt_peer(.Server, [0])?
++    let sid = mk_sid(4)?
++    let session = mk_sid(0)?
++    feed_stream(mut st, sid, wt_wire(FRAME_WEBTRANSPORT, 0, b"")?.view_of(), .Open)
++    assert st.next_event() is .Some(.WebTransportData { .. })
++    st.on_stream_reset(sid, webtransport_code_to_http3(77))
++    assert st.next_event() is .Some(.WebTransportReset { stream_id, session_id, code: .Some(77) })
++        && stream_id == sid && session_id == session
++    assert (try state_wt_writable(st, 4)) is .Ok(_)
++    st.on_stop_sending(sid, 5)
++    assert st.next_event() is .Some(.WebTransportStopped { code: .None, .. })
++    assert (try state_wt_writable(st, 4)) is .Err(_)
++    st.on_stream_reset(sid, webtransport_code_to_http3(78))
++    assert st.next_event() is .None
++    st.on_stream_closed(sid)
++    assert st.wt_streams.len() == 0
++}
++
++test "The end of a session breaks off its streams and no others" {
++    for way in 0u64..4u64 {
++        let st = wt_peer(.Server, [0, 4])?
++        feed_stream(mut st, mk_sid(8)?, wt_wire(FRAME_WEBTRANSPORT, 0, b"a")?.view_of(), .Open)
++        feed_stream(mut st, mk_sid(14)?, wt_wire(STREAM_WEBTRANSPORT, 0, b"b")?.view_of(), .Open)
++        feed_stream(mut st, mk_sid(12)?, wt_wire(FRAME_WEBTRANSPORT, 4, b"c")?.view_of(), .Open)
++        while st.next_event() is .Some(_) {}
++        let session = mk_sid(0)?
++        if way == 0 { feed_stream(mut st, session, b"", .Fin) }
++        if way == 1 { st.on_stream_reset(session, 0x10c) }
++        if way == 2 { st.on_stream_closed(session) }
++        if way == 3 {
++            state_note_stream_tx_fin(mut st, 0)
++            state_wt_settle(mut st, 0)
++        }
++        assert_reset_pair(mut st, mk_sid(8)?, ERR_WEBTRANSPORT_SESSION_GONE)
++        assert st.next_action() == .Some(.StopSending { stream_id: mk_sid(14)?, error_code: ERR_WEBTRANSPORT_SESSION_GONE })
++        assert st.next_action() is .None
++        while st.next_event() is .Some(_) {}
++        feed_stream(mut st, mk_sid(8)?, b"late", .Open)
++        assert st.next_event() is .None
++        feed_stream(mut st, mk_sid(12)?, b"d", .Open)
++        assert wt_drain(mut st, 12, 4) == ("d", false)
++        assert !st.is_protocol_closed()
++    }
++}
++
++test "Without the setting nothing of a session is known" {
++    let plain = Settings { enable_datagram: true, enable_connect_protocol: true }
++    let st = peer_state(.Server, Config { settings: plain })
++    feed_ctrl_settings(mut st, mk_sid(peer_ctrl_raw(.Server))?, plain)?
++    assert st.next_event() is .Some(.SettingsReceived { .. })
++    assert_feed_headers(mut st, mk_sid(0)?, extended_connect_headers("webtransport"))?
++    state_note_response_status(mut st, 0, 200)
++    feed_stream(mut st, mk_sid(14)?, wt_wire(STREAM_WEBTRANSPORT, 0, b"x")?.view_of(), .Open)
++    feed_stream(mut st, mk_sid(4)?, wt_wire(FRAME_WEBTRANSPORT, 0, b"x")?.view_of(), .Open)
++    assert st.next_event() is .None
++    assert st.next_action() is .None
++    assert st.wt_streams.len() == 0
++    assert !st.is_protocol_closed()
++}
++
++test "Another protocol's CONNECT is no session" {
++    let st = wt_peer(.Server, [])?
++    assert_feed_headers(mut st, mk_sid(0)?, extended_connect_headers("connect-udp"))?
++    state_note_response_status(mut st, 0, 200)
++    feed_stream(mut st, mk_sid(14)?, wt_wire(STREAM_WEBTRANSPORT, 0, b"x")?.view_of(), .Open)
++    assert st.next_action() == .Some(.StopSending { stream_id: mk_sid(14)?, error_code: ERR_WEBTRANSPORT_STREAM_REJECTED })
++    assert st.next_event() is .None
++}

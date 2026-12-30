@@ -1,0 +1,135 @@
+# Can a browser do it?
+
+The [native lab](../README.md) showed that movement in datagrams stays fresh when packets get lost. Here a real page plays the same recorded game: the same `Player`, compiled to WebAssembly, against the same `Room`. It holds one signed-in session over WebTransport, with steering and movement in datagrams and with shots, purchases, chat and arrivals on streams. For comparison it plays over a WebSocket. Linux delays and loses packets below both.
+
+```sh
+./rend blood run net_browser.main                       # both ways in Chromium and Firefox, about 12 minutes
+./rend blood run net_browser.main -- quick                 # one play of each at 2% loss
+./rend blood run net_browser.main -- measure browser=3     # WebKit on this Mac, about 6 minutes
+./rend blood run net_browser.main -- recover browser=1     # what goes wrong, and how it ends
+./rend blood run net_browser.main -- trials browser=1      # everything the transport has to do, and faults in it
+./rend blood run net_browser.main -- hidden                # another page in front for half a minute
+./rend blood run net_browser.main -- certificates          # which certificates a page may accept
+./rend blood run net_browser.main -- proof                 # which packets were UDP, and which of them Linux dropped
+./rend blood run net_browser.main -- patch                 # the tests of the patched http.h3, and a fault they notice
+./rend blood run net_browser.main -- check                 # types and tests without a container
+./rend blood run net_bench.main -- replay .rend/net-browser/out/chromium   # the tapes again, without a server
+```
+
+You need Docker and about 1.5 GB. Chromium and Firefox come with a fixed SHA-256 and stay in `.rend/net-browser`. The table, a line of numbers for each play and the tapes are in `.rend/net-browser/out`. `browser=1` is Chromium, `2` Firefox and `3` the WebKit that Playwright installs.
+
+## The answer
+
+Yes, in all three. Each browser held shots, purchases, chat, arrivals and datagrams in one session, in both directions, at 2% and at 5% loss, and ended it in order on both sides. None of the 60 plays below went wrong.
+
+| | Chromium 151 | Firefox 162 | WebKit 26.5 on macOS |
+| --- | --- | --- | --- |
+| Draft it speaks here | 02 | 02 | 07 |
+| Limits held at 2% loss, of five | 5 | 4 | 5 |
+| Blocked ways, changed address, lost answer, new server, no UDP | end as they should | end as they should | end as they should |
+| Moves to the WebSocket by itself without UDP | after 4 s | after 4 s | after 4 s |
+| Tapes of page and room play again without a server | yes | yes | yes |
+
+Five plays of 60 seconds for each line, two players, 150 ms there and back. The limits are the ones that [the native lab](../README.md) fixed before anything was measured, and they count at 2% loss. "Not a hit" counts the hits on the screen that the room did not confirm.
+
+| Loss | Browser | Way | Age of positions, ms | Worst 1% | Shot to hit, ms | Worst 1% | Not a hit, of 1,200 | KiB/s down | up |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2% | Chromium | WebSocket | 103 | 304 | 203 | 392 | 402 | 9.7 | 4.9 |
+| 2% | Chromium | **WebTransport** | 84 | **101** | 197 | **203** | **0** | 12.9 | 6.1 |
+| 2% | Firefox | WebSocket | 105 | 307 | 201 | 417 | 423 | 9.6 | 4.8 |
+| 2% | Firefox | **WebTransport** | 86 | **101** | 193 | **202** | **1** | 13.0 | 7.5 |
+| 2% | WebKit | WebSocket | 102 | 308 | 203 | 419 | 417 | 9.8 | 4.8 |
+| 2% | WebKit | **WebTransport** | 83 | **100** | 194 | **207** | **0** | 12.8 | 7.0 |
+| 2% | no browser | WebSocket | 103 | 316 | 203 | 406 | 401 | 9.6 | 4.6 |
+| 2% | no browser | QUIC | 85 | 102 | 192 | 199 | 0 | 13.9 | 7.5 |
+| 5% | Chromium | WebSocket | 152 | 517 | 267 | 551 | 788 | 6.0 | 3.8 |
+| 5% | Chromium | **WebTransport** | 86 | **107** | 194 | **204** | **0** | 12.9 | 6.5 |
+| 5% | Firefox | WebSocket | 154 | 480 | 257 | 574 | 793 | 6.0 | 3.8 |
+| 5% | Firefox | **WebTransport** | 87 | **108** | 195 | **201** | **0** | 13.1 | 7.6 |
+| 5% | WebKit | WebSocket | 157 | 510 | 270 | 668 | 781 | 6.0 | 3.9 |
+| 5% | WebKit | **WebTransport** | 85 | **107** | 194 | **208** | **2** | 12.9 | 7.6 |
+| 5% | no browser | WebSocket | 153 | 486 | 265 | 565 | 772 | 6.0 | 3.0 |
+| 5% | no browser | QUIC | 85 | 104 | 192 | 199 | 0 | 14.0 | 7.6 |
+
+**The limit that Firefox missed.** One of 1,200 hits at 2% loss was not confirmed, and the limit is none. Two pictures in a row got lost, and the page shot in the 50 ms before the next one came. It aimed at a picture 15 ticks old, 288 units beside the place where the room looked, and 256 are allowed. WebKit lost two shots at 5% loss. In every browser 3 to 7 of 1,200 shots are that close to the edge, so this is chance and not a habit of Firefox. The room looks back 9 ticks. A game that wants no such shot at all has to look back further or to show movement a little later. The limit stays as it is.
+
+## What each browser cannot do
+
+**Chromium 151**
+
+- It gives no code when the server stops a stream.
+- It draws no pictures and calls no `requestAnimationFrame` in a hidden page. The connection goes on.
+
+**Firefox 162**
+
+- `cancel` on a stream never tells the server that the page wants no more of it.
+- Datagrams that it gets while its streams still have something to send are dropped, although `write()` says that all is well. A page never hears of it. Steering repeats itself in the next datagram, so a play does not suffer.
+- When the page closes a session, Firefox ends the QUIC connection 0.4 ms after its goodbye. If that packet gets lost, the server never hears code and reason. A page therefore says goodbye in a message of its own and lets the server end the session.
+- While a name lookup hangs, its WebSockets can wait for 15 seconds.
+
+**WebKit 26.5**
+
+- It says nothing about a session that the server refused or a certificate that it did not take, and reports both only after 34 seconds. A page must not wait for that. The player here gives up after 4 seconds.
+- It does not say with which code the server broke a stream off.
+- At the start it also knocks over TCP, with one TLS hello of 1.5 KB, and hangs up as soon as QUIC has answered.
+- When a page closes a WebSocket, WebKit closes its half of the TCP connection at once. A server that takes this for a broken line must still answer, or the page hears code 1006.
+
+A browser that has no WebTransport, or a network that lets no UDP through, ends the same way: after 4 seconds of tries the page moves to the WebSocket and stays there for the rest of the session.
+
+## Certificates
+
+A page can reach a server without a signed certificate if it knows the SHA-256 of that certificate. That is meant for tests and for servers that live for a few days.
+
+| Certificate | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- |
+| no hash given | refused | refused | refused |
+| hash, 13 or 14 days, ECDSA | opened | opened | opened |
+| hash, 15 days, ECDSA | refused | refused | refused |
+| hash, 13 days, RSA | refused | refused | **opened**, although the standard forbids it |
+
+A real server needs a certificate for its name from a public authority, such as Let's Encrypt, on the UDP port. Then the page needs no hash.
+
+## A page in the background
+
+Another page stood in front for 30 seconds, over both ways.
+
+- The connection lived on in Chromium and Firefox. What the server sent kept arriving, at most 50 ms apart over WebTransport and 222 ms over the WebSocket.
+- Chromium drew no picture in that time. Firefox drew one after 1, 2, 4, 8 and 16 seconds.
+- A game that only sends in `requestAnimationFrame` therefore stands still for the others. The room stops the body and keeps the session.
+- After the return the page caught up in the first picture. Nothing was wrong at the end.
+- WebKit runs without a window here, so this is not tested there.
+
+## The transport
+
+`platform/web/transport.mjs` opens a WebTransport session or a WebSocket and carries bytes to and from the module. It has 139 lines and adds 1.3 KB with Brotli, or 1.4 KB with gzip, to a page. It decides nothing. When to try again, when to give UDP up, what to leave out and what a message means is all in `page/src` and `packages/net`, in Blood.
+
+`trials` gives it everything at once, nine lines side by side: streams in both directions, echoes, a reset, a stop, 300 datagrams, a refused session, a wrong certificate, nobody there, and both ends closing first. Then it plays again with each of nine faults in the transport. Every one is noticed in Chromium and Firefox, and eight in WebKit. The ninth takes away a code that WebKit never gives.
+
+| Fault | |
+| --- | --- |
+| keeps the end of a stream to itself | hands a piece on twice |
+| swallows an error | never says that a line is over |
+| never says what the browser has sent | forgets to finish a stream |
+| loses the code of a broken stream | closes without a code and a reason |
+| hands a datagram on twice | |
+
+## What is not known
+
+- **Safari.** WebKit here is Playwright's build on macOS. Nobody has opened the page in Safari itself, on a Mac or a phone.
+- The internet, Wi-Fi, phones and networks that treat UDP worse than TCP. All of this is one computer.
+- Browsers on Intel. The builds are for 64-bit ARM.
+- More than two players, and lines that are full instead of lossy.
+
+## What makes it fair
+
+- The game, its tapes, the score and the limits are those of the native half and stayed as they were.
+- `proof` counts UDP packets before and after the lossy queue. What is missing is exactly what Linux dropped.
+- The page's clock is compared with the lab's before and after every play. They may differ by 3 ms at most.
+- A page cannot see what the kernel still holds back. Over the WebSocket it leaves old movement out only while `bufferedAmount` is not zero.
+- The WebSocket is not encrypted, as in the native half. WebTransport is.
+- WebKit has WebTransport only on macOS, so its pages run outside the container. Docker hands their UDP packets on one by one, but it ends their TCP connections and begins others. Losses therefore meet Linux's TCP, as with the other browsers, and the numbers of WebKit over the WebSocket also contain that step. A changed address of the player is one that only the server sees.
+- `http.h3` needs a patch to speak WebTransport. [Upstream notes](upstream.md) say what it does, what is missing and which draft every browser speaks.
+
+## Where things are
+
+`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `src/` stages all of it as a workspace of its own and starts it. No game and no page of Rend uses any of this yet.

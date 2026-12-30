@@ -9,6 +9,7 @@ const CLOSED: u8 = 3
 const TURN: u8 = 4
 const NOTE: u8 = 5
 const DIAL: u8 = 6
+const AGAIN: u8 = 7
 
 const MARK: u32 = 0x31544e52 // RNT1
 
@@ -69,6 +70,23 @@ fn write_note(mut tape: std.bytes.Bytes, t: Traffic, now: u64) {
     for n in [t.sent, t.received, t.packets_out, t.packets_in] { tape.push_u64_le(n) }
 }
 
+/// One entry. `word` is a connection, a digest or a tick, and what else there is depends on the kind.
+struct Entry { kind: u8, now: u64, word: u64 = 0, channel: u8 = 0, bytes: std.bytes.Bytes = std.bytes.Bytes.new(), traffic: Traffic = Traffic {} }
+
+/// The next one, or nothing if the tape ends before it does.
+fn read_entry(mut r: std.bytes.Reader) -> Option<Entry> {
+    let e = Entry { kind: r.u8() ?? return .None, now: r.u64_le() ?? return .None }
+    if e.kind == DIAL { return .Some(e) }
+    if e.kind == NOTE { e.traffic = read_note(mut r) ?? return .None; return .Some(e) }
+    e.word = r.u64_le() ?? return .None
+    if e.kind == HEARD {
+        e.channel = r.u8() ?? return .None
+        let size = r.u16_le() ?? return .None
+        e.bytes.push_bytes(r.take(size.to_u64()) ?? return .None)
+    }
+    .Some(e)
+}
+
 fn read_note(mut r: std.bytes.Reader) -> Option<Traffic> {
     .Some(Traffic { sent: r.u64_le() ?? return .None, received: r.u64_le() ?? return .None, packets_out: r.u64_le() ?? return .None, packets_in: r.u64_le() ?? return .None })
 }
@@ -90,6 +108,36 @@ pub fn RoomTape.turn(mut t: RoomTape, now: u64) {
 }
 pub fn RoomTape.note(mut t: RoomTape, traffic: Traffic, now: u64) { write_note(mut t.tape, traffic, now) }
 pub fn RoomTape.bytes(t: RoomTape) -> [u8] { t.tape.view_of() }
+
+/// The room of a server that is gone. It plays what that one wrote down, up to the last whole entry, and goes on from there.
+/// The connections went with the server, so they are closed. Returns the highest number that one of them had as well.
+pub fn RoomTape.again(bytes: [u8], now: u64) -> (RoomTape, u64) fails { Parted } {
+    let r = std.bytes.Reader.new(bytes)
+    let .Some((setup, seat)) = read_header(mut r) else { fail Parted { at: 0, why: "this is no tape" } }
+    if seat != 255 { fail Parted { at: 0, why: "this is the tape of a player" } }
+    let t = RoomTape.new(setup)
+    let there: Vec<u64> = []
+    let highest = 0u64
+    while read_entry(mut r) is .Some(e) {
+        if e.kind == NOTE { t.note(e.traffic, e.now) }
+        else if e.kind == OPENED { t.opened(e.word, e.now); there.push(e.word); highest = std.num.max(highest, e.word) }
+        else if e.kind == CLOSED { t.closed(e.word, e.now); there.retain { id => id != e.word } }
+        else if e.kind == HEARD { t.heard(e.word, e.channel, e.bytes.view_of(), e.now) }
+        else if e.kind == AGAIN { t.goes_on(e.now) }
+        else if e.kind == TURN {
+            t.turn(e.now)
+            if t.room.digest != e.word { fail Parted { at: t.room.tick.to_u64(), why: "the room is in another state" } }
+        } else { fail Parted { at: t.room.tick.to_u64(), why: "nothing like this belongs on a tape" } }
+        // It has been said, or it went with the connections.
+        t.room.out.clear()
+        t.room.ended.clear()
+    }
+    t.goes_on(now)
+    for id in there { t.closed(id, now) }
+    (t, highest)
+}
+
+fn RoomTape.goes_on(mut t: RoomTape, now: u64) { entry(mut t.tape, AGAIN, now); t.tape.push_u64_le(t.room.tick.to_u64()) }
 
 /// A player that is recorded.
 pub struct PlayerTape { pub player: Player, pub setup: Setup, priv tape: std.bytes.Bytes }
@@ -123,7 +171,8 @@ pub struct Truth {
     pub judged: Vec<u32> = [], // shots
     pub gold: Vec<u32> = [], pub items: Vec<u32> = [], pub bought: Vec<u32> = [],
     pub late: Vec<u32> = [], // ticks of the play without the player's own command
-    pub epochs: Vec<u32> = []
+    pub epochs: Vec<u32> = [],
+    pub again: Vec<u32> = [] // the last tick before another server went on
 }
 
 pub fn Truth.at(t: Truth, tick: u32, place: u64) -> Body { t.bodies[tick.to_u64() * PLACES + place] }
@@ -141,20 +190,16 @@ pub fn replay_room(tape: [u8]) -> Truth fails { Parted } {
     let late: Vec<u32> = Vec.filled(SEATS, 0u32)
     t.late = Vec.filled(SEATS, 0u32)
     while !r.is_empty() {
-        let kind = r.u8() ?? 0
-        let now = r.u64_le() ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }
-        if kind == NOTE { t.notes.push(read_note(mut r) ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }); continue }
-        let word = r.u64_le() ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }
-        if kind == OPENED { room.opened(word) }
-        else if kind == CLOSED { room.closed(word) }
-        else if kind == HEARD {
-            let channel = r.u8() ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }
-            let size = r.u16_le() ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }
-            room.heard(word, channel, r.take(size.to_u64()) ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }, now)
-        } else if kind == TURN {
-            room.turn(now)
-            if room.digest != word { fail Parted { at: room.tick.to_u64(), why: "the room is in another state" } }
-            t.times.push(now)
+        let e = read_entry(mut r) ?? fail Parted { at: room.tick.to_u64(), why: CUT.clone() }
+        if e.kind == NOTE { t.notes.push(e.traffic) }
+        else if e.kind == OPENED { room.opened(e.word) }
+        else if e.kind == CLOSED { room.closed(e.word) }
+        else if e.kind == HEARD { room.heard(e.word, e.channel, e.bytes.view_of(), e.now) }
+        else if e.kind == AGAIN { t.again.push(room.tick) }
+        else if e.kind == TURN {
+            room.turn(e.now)
+            if room.digest != e.word { fail Parted { at: room.tick.to_u64(), why: "the room is in another state" } }
+            t.times.push(e.now)
             for s in 0..SEATS {
                 if room.bought(s) > sold[s] { sold[s] = room.bought(s); t.sales.push((room.tick, s)) }
                 if room.tick >= setup.start && room.tick - setup.start < setup.steps { t.late[s] += room.late(s) - late[s] }
@@ -184,22 +229,17 @@ pub fn replay_player(tape: [u8], see: (Player, u64) -> ()) -> (Player, Setup, Ve
     let notes: Vec<Traffic> = []
     let frame = 0u64
     while !r.is_empty() {
-        let kind = r.u8() ?? 0
-        let now = r.u64_le() ?? fail Parted { at: frame, why: CUT.clone() }
-        if kind == DIAL { p.dials_now(now); continue }
-        if kind == NOTE { notes.push(read_note(mut r) ?? fail Parted { at: frame, why: CUT.clone() }); continue }
-        let word = r.u64_le() ?? fail Parted { at: frame, why: CUT.clone() }
-        if kind == OPENED { p.opened(word.to_u8()) }
-        else if kind == CLOSED { p.lost() }
-        else if kind == HEARD {
-            let channel = r.u8() ?? fail Parted { at: frame, why: CUT.clone() }
-            let size = r.u16_le() ?? fail Parted { at: frame, why: CUT.clone() }
-            p.heard(word.to_u8(), channel, r.take(size.to_u64()) ?? fail Parted { at: frame, why: CUT.clone() }, now)
-        } else if kind == TURN {
-            p.frame(now)
-            if p.digest != word { fail Parted { at: frame, why: "the player is in another state" } }
+        let e = read_entry(mut r) ?? fail Parted { at: frame, why: CUT.clone() }
+        if e.kind == DIAL { p.dials_now(e.now) }
+        else if e.kind == NOTE { notes.push(e.traffic) }
+        else if e.kind == OPENED { p.opened(e.word.to_u8()) }
+        else if e.kind == CLOSED { p.lost() }
+        else if e.kind == HEARD { p.heard(e.word.to_u8(), e.channel, e.bytes.view_of(), e.now) }
+        else if e.kind == TURN {
+            p.frame(e.now)
+            if p.digest != e.word { fail Parted { at: frame, why: "the player is in another state" } }
             frame += 1
-            see(p, now)
+            see(p, e.now)
             p.out.clear()
         } else { fail Parted { at: frame, why: "nothing like this belongs on a tape" } }
     }

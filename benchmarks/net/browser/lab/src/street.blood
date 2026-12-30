@@ -1,0 +1,71 @@
+namespace net_lab
+
+// WebKit has WebTransport only on the Mac, so its pages run outside the container. Docker publishes some ports there, on the
+// loopback alone. Behind them the packets of each player take the same lossy wire as those of the other browsers:
+//
+//   the Mac  <->  eth0, to01 of the container  <->  door, way of player 1  <->  p1 wire r1  <->  way1 of the room
+//
+// Docker hands UDP packets on one by one. A TCP connection ends at Docker, and another one goes on from there. So for WebKit
+// the wire's losses meet Linux's TCP, and the page cannot see how much of its own is still waiting.
+
+const STREETS: u64 = 5 // plays that can run at the same time, each with ports of its own
+
+/// The port that the page of this player has to call, and the one that it comes from.
+fn Outing.game_port(o: Outing) -> u16 { if o.browser == WEBKIT { PORT + o.street.to_u16() * 10 + o.job.seat.to_u16() } else { PORT } }
+fn Outing.page_port(o: Outing) -> u16 { if o.browser == WEBKIT { HOME + o.street.to_u16() * 10 + o.job.seat.to_u16() } else { HOME } }
+/// Where its page server stands, the card that counts its packets, and the room's address as the page knows it.
+fn Outing.yard(o: Outing) -> str { if o.browser == WEBKIT { "" } else { "p${o.job.number}-${o.job.seat + 1}" } }
+fn Outing.card(o: Outing) -> str { if o.browser == WEBKIT { "to${o.street}${o.job.seat + 1}" } else { "way" } }
+fn Outing.room(o: Outing) -> str { if o.browser == WEBKIT { "localhost" } else { "10.77.${o.job.seat + 1}0.1" } }
+
+fn Outing.home(o: Outing) -> std.sys.SocketAddr {
+    if o.browser == WEBKIT { std.sys.SocketAddr.unspecified(o.page_port()) } else { std.sys.SocketAddr.localhost(HOME) }
+}
+
+/// Lays the way from the Mac to both players. With `doors`, the first player gets every port that the certificates need.
+fn street_open(o: Outing, doors: bool) needs { std.sys.Process } fails { Broken } {
+    if o.browser != WEBKIT { return }
+    for s in 1u64..3 {
+        let net = "p${o.job.number}-${s}"
+        let to = "to${o.street}${s}"
+        let yard = "10.78.${o.street.to_u64() * 2 + s}"
+        ip("link del ${to}") catch { _ => () } // The kernel may still be busy with the end of the play before.
+        for line in [
+            "link add ${to} mtu 1500 type veth peer name door netns ${net} mtu 1500", "addr add ${yard}.1/24 dev ${to}", "link set ${to} up",
+            "-n ${net} addr add ${yard}.2/24 dev door", "-n ${net} link set door up"
+        ] { ip(line)? }
+        let _ = tool("ethtool", split("-K ${to} tso off gso off gro off"))?
+        ip("netns exec ${net} ethtool -K door tso off gso off gro off")?
+        ip("netns exec ${net} iptables -t nat -A PREROUTING -i door -j DNAT --to-destination 10.77.${s}0.1")?
+        ip("netns exec ${net} iptables -t nat -A POSTROUTING -o way -j MASQUERADE")?
+        always("POSTROUTING -o ${to} -j MASQUERADE")?
+        for i in 0..(if !doors { 1 } else if s == 1 { DOORS.len } else { 0 }) {
+            let port = PORT.to_u64() + o.street.to_u64() * 10 + s - 1 + i
+            for kind in ["udp", "tcp"] { always("PREROUTING -i eth0 -p ${kind} --dport ${port} -j DNAT --to-destination ${yard}.2:${PORT.to_u64() + i}")? }
+        }
+    }
+}
+
+/// A rule of the container itself, which outlives a play. The next one finds it there.
+fn always(rule: str) needs { std.sys.Process } fails { Broken } {
+    let _ = tool("iptables", split("-w -t nat -C ${rule}")) catch { _ => tool("iptables", split("-w -t nat -A ${rule}"))? }
+}
+
+/// Runs a part of the lab for each of them, at most `width` at once. With WebKit those share the streets, so the next ones
+/// wait until all of these are done.
+fn run_all(part: str, outings: [Outing], width: u64, more: [str]) -> Vec<std.sys.Output> needs { std.sys.Process } fails { Broken } {
+    let all: Vec<std.sys.Output> = []
+    let at = 0u64
+    while at < outings.len {
+        let abreast = if outings[at].browser == WEBKIT { std.num.min(width, STREETS) } else { outings.len }
+        let cmds: Vec<std.sys.Command> = []
+        for i in at..std.num.min(at + abreast, outings.len) {
+            let c = me(part, Outing { street: if outings[at].browser == WEBKIT { (i - at).to_u8() } else { 0 }, ..outings[i] }, "")?
+            for w in more { std.sys.arg(mut c, w) }
+            cmds.push(c)
+        }
+        at += cmds.len()
+        for out in std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } } { all.push(out.clone()) }
+    }
+    all
+}

@@ -1,0 +1,217 @@
+namespace net_page
+
+// The player of the lab in a page. Every channel has a stream of its own in each direction, as over QUIC in the native half,
+// and what may get lost travels in datagrams. Over a WebSocket the first byte of each message is the channel.
+
+/// The channel of the last word. It is for the server and not for the room: the page needs nothing more, and the server may end
+/// the session. If the page ended it by itself, some browsers would drop the connection before that word had arrived.
+pub const FAREWELL: u8 = 200
+pub const ENOUGH_CODE: u32 = 7 // that a session ends with in order, and the number of a WebSocket for the same
+pub const ENOUGH_SOCKET: u32 = 3007
+const ANSWER_NS: u64 = 3_000_000_000 // to the last word
+const AWAY_NS: u64 = 2_000_000_000 // without a picture. Then nobody was looking
+
+struct Out { channel: u8, stream: u32 }
+struct In { stream: u32, channel: Option<u8> = .None, cutter: net.Cutter }
+
+pub struct Game {
+    pub tape: net_bench.PlayerTape,
+    priv first: u64, // when its first picture is due
+    priv last: u64, // how many it has
+    pub frame: u64 = 0,
+    priv playing: bool = false,
+    priv urls: Vec<str>, // of WebTransport and of the WebSocket
+    priv hashes: Vec<u8>,
+    priv line: u32 = 0,
+    priv open: bool = false,
+    priv dialed: u64 = 0,
+    priv outs: Vec<Out> = [], priv ins: Vec<In> = [],
+    priv loose: Option<std.bytes.Bytes> = .None, // the newest movement, while an older one is still in the browser
+    priv waits: u64 = 0, // bytes that the browser has not sent yet
+    priv leaving: bool = false, priv alone: bool = false, // it has said its last word, and nobody answered
+    priv hide: u64, // the picture after which another page comes in front of this one, or 0
+    priv drawn: u64 = 0, priv came: u32 = 0, priv heard: u64 = 0, priv silence: u64 = 0, // the last picture, and what came since without one
+    priv late: u32 = 0, priv latest: u64 = 0, // pictures that came more than a tick after their time, and by how much at most
+    pub over: bool = false,
+    pub story: str = "" // what happened to its lines, a line of text each
+}
+
+pub fn Game.new(setup: net_bench.Setup, seat: u8, tail: u32, move urls: Vec<str>, move hashes: Vec<u8>, hide: u64) -> Game {
+    Game {
+        tape: net_bench.PlayerTape.new(setup, seat), urls, hashes, hide,
+        first: setup.zero + net_bench.mix(setup.seed, 8000, seat.to_u64()) % net_bench.TICK_NS,
+        last: (setup.start + setup.steps + tail).to_u64()
+    }
+}
+
+fn Game.tell(mut g: Game, text: str, now: u64) {
+    if g.story.len() < 20_000 { g.story = "${g.story}${(now.saturating_sub(g.first)) / 1_000_000} ms, line ${g.line}: ${text}\n" }
+}
+
+fn Game.is_socket(g: Game) -> bool { g.tape.player.way == net_bench.WEBSOCKET }
+
+fn Game.hang_up(mut g: Game, mut port: Port) {
+    if g.line > 0 { port.close(g.line, if g.is_socket() { 1000 } else { 0 }, "") }
+    g.open = false
+    g.outs.clear()
+    g.ins.clear()
+    g.loose = .None
+    g.waits = 0
+}
+
+fn Game.dial(mut g: Game, mut port: Port, now: u64) {
+    g.hang_up(mut port)
+    g.line += 1
+    g.dialed = now
+    g.tape.dials(now)
+    let socket = g.is_socket()
+    g.tell(if socket { "dials the WebSocket" } else { "dials WebTransport" }, now)
+    port.open(g.line, socket, if socket { g.urls[1] } else { g.urls[0] }, g.hashes.view_of())
+}
+
+pub fn Game.event(mut g: Game, mut port: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
+    if g.over { return } // what still waited for a line that has ended breaks off now, and that is no news
+    if kind == CLOSED || kind == FAILED {
+        let words = std.text.from_utf8_lossy(bytes)
+        g.tell(if kind == FAILED { "of line ${line}, an error: ${words}" } else if stream == 1 { "line ${line} closed in order, ${code} ${words}" } else { "line ${line} broke, ${code} ${words}" }, now)
+    }
+    if line != g.line { return } // an old one has nothing to say any more
+    if kind == MOVED || kind == HEARD {
+        g.came += 1
+        if g.heard > 0 { g.silence = std.num.max(g.silence, now - g.heard) }
+        g.heard = now
+    }
+    if kind == OPENED {
+        g.open = true
+        g.tell("open, datagrams up to ${code}", now)
+        if !g.leaving { g.tape.opened(net_bench.WHOLE, now) }
+    } else if kind == CLOSED {
+        g.open = false
+        if g.leaving { g.over = true } else if !g.tape.player.anew { g.tape.lost(now) }
+    } else if kind == SENT {
+        // Of streams the browser keeps as much as it wants, because everything on them has to arrive.
+        if stream == 0 { g.waits = g.waits.saturating_sub(code.to_u64()) }
+    } else if g.leaving {
+        return
+    } else if kind == MOVED {
+        g.tape.heard(net_bench.WHOLE, net.LOOSE, bytes, now)
+    } else if kind == HEARD {
+        if g.is_socket() { if bytes.len() > 0 { g.tape.heard(net_bench.WHOLE, bytes[0], bytes[1..], now) } }
+        else { g.streamed(stream, bytes, now) }
+    } else if kind == ENDED || kind == BROKEN || kind == REFUSED {
+        // The room ends none of its streams while the session lives. Without one of them the rest is worth nothing.
+        g.tell("a stream ended, ${kind} ${code}", now)
+        if !g.tape.player.anew { g.tape.lost(now) }
+    }
+    g.speak(mut port, now)
+}
+
+fn Game.streamed(mut g: Game, stream: u32, bytes: [u8], now: u64) {
+    if bytes.len() == 0 { return }
+    let at = 0u64
+    while at < g.ins.len() && g.ins[at].stream != stream { at += 1 }
+    if at == g.ins.len() { g.ins.push(In { stream, cutter: net.Cutter.new() }) }
+    let from = 0u64
+    if g.ins[at].channel is .None { g.ins[at].channel = .Some(bytes[0]); from = 1 }
+    let channel = g.ins[at].channel ?? return
+    g.ins[at].cutter.put(bytes[from..])
+    while g.ins[at].cutter.next() is .Some(message) { g.tape.heard(net_bench.WHOLE, channel, message.view_of(), now) }
+    if g.ins[at].cutter.is_broken() && !g.tape.player.anew { g.tell("a stream makes no sense", now); g.tape.lost(now) }
+}
+
+/// Hands on what the player has said since the last time.
+fn Game.speak(mut g: Game, mut port: Port, now: u64) {
+    if !g.open { return }
+    let socket = g.is_socket()
+    for parcel in move std.mem.replace(mut g.tape.player.out, []) {
+        // Only the newest movement waits. Behind a slow line an old one would only be in its way.
+        if parcel.channel == net.LOOSE { g.loose = .Some(move parcel.bytes); continue }
+        if socket { g.message(mut port, parcel.channel, parcel.bytes.view_of()); continue }
+        let at = 0u64
+        while at < g.outs.len() && g.outs[at].channel != parcel.channel { at += 1 }
+        let bytes = std.bytes.Bytes.new()
+        if at == g.outs.len() {
+            let stream = at.to_u32() + 1
+            g.outs.push(Out { channel: parcel.channel, stream })
+            port.order(STREAM, g.line, stream, 0, [])
+            bytes.push_byte(parcel.channel)
+        }
+        net.frame(parcel.bytes.view_of(), mut bytes)
+        port.order(SEND, g.line, g.outs[at].stream, 0, bytes.view_of())
+    }
+    if g.waits > 0 { return }
+    if std.Option.take(mut g.loose) is .Some(bytes) {
+        if socket { g.message(mut port, net.LOOSE, bytes.view_of()) }
+        else {
+            g.waits += bytes.len()
+            port.order(LOOSE, g.line, 0, 0, bytes.view_of())
+        }
+    }
+}
+
+fn Game.message(mut g: Game, mut port: Port, channel: u8, bytes: [u8]) {
+    let whole = std.bytes.Bytes.new()
+    whole.push_byte(channel)
+    whole.push_bytes(bytes)
+    g.waits += whole.len()
+    port.order(SEND, g.line, 0, 0, whole.view_of())
+}
+
+/// Every picture that is due. Returns whether the play has just begun or ended, so that somebody counts the traffic.
+pub fn Game.turn(mut g: Game, mut port: Port, now: u64) -> bool {
+    let changed = false
+    if g.drawn > 0 && now > g.drawn + AWAY_NS {
+        g.tell("no picture for ${(now - g.drawn) / 1_000_000} ms, and meanwhile ${g.came} pieces came, at most ${std.num.max(g.silence, now - g.heard) / 1_000_000} ms apart", now)
+    }
+    g.drawn = now
+    g.came = 0
+    g.silence = 0
+    if g.leaving {
+        if now > g.dialed + ANSWER_NS {
+            if g.alone { g.over = true } else {
+                g.tell("no answer to the last word", now)
+                g.alone = true
+                g.dialed = now
+                port.close(g.line, if g.is_socket() { ENOUGH_SOCKET } else { ENOUGH_CODE }, "enough")
+            }
+        }
+        return false
+    }
+    if g.tape.player.anew && now >= g.first && now >= g.dialed + 250_000_000 { g.dial(mut port, now) }
+    while g.frame < g.last && now >= g.first + g.frame * net_bench.TICK_NS {
+        let way = g.tape.player.way
+        let behind = now - (g.first + g.frame * net_bench.TICK_NS)
+        if behind > net_bench.TICK_NS * 3 / 2 { g.late += 1 }
+        g.latest = std.num.max(g.latest, behind)
+        g.tape.frame(now)
+        g.frame += 1
+        if g.tape.player.way != way { g.tell("gives UDP up", now) }
+        let plays = g.tape.player.step() is .Some(_)
+        if plays != g.playing { g.playing = plays; changed = true }
+    }
+    g.speak(mut port, now)
+    if g.frame == g.last {
+        g.leaving = true
+        g.dialed = now
+        g.tell("${g.late} of ${g.last} pictures came more than one and a half ticks after their time, the last by ${g.latest / 1_000_000} ms", now)
+        if g.open { g.farewell(mut port) } else { g.over = true }
+    }
+    changed
+}
+
+/// Whether another page should come in front now. It is true once.
+pub fn Game.hides(mut g: Game) -> bool {
+    if g.hide == 0 || g.frame < g.hide { return false }
+    g.hide = 0
+    true
+}
+
+fn Game.farewell(mut g: Game, mut port: Port) {
+    if g.is_socket() { g.message(mut port, FAREWELL, [1]); return }
+    let stream = g.outs.len().to_u32() + 1
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(FAREWELL)
+    net.frame([1], mut bytes)
+    port.order(STREAM, g.line, stream, 0, [])
+    port.order(SEND, g.line, stream, 0, bytes.view_of())
+}

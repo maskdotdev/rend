@@ -60,6 +60,7 @@ platform/web/siege-case.mjs
 platform/web/siege.mjs
 platform/web/sound.mjs
 platform/web/tactics.mjs
+platform/web/transport.mjs
 platform/web/typing.mjs
 platform/web/unpack.mjs
 platform/web/vibration.mjs

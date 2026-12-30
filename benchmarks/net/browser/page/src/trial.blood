@@ -1,0 +1,227 @@
+namespace net_page
+
+// Tries out everything that a transport has to do, all of it at once, against the lab's peer. Each line has a letter:
+// a everything on one session until the page says goodbye, b the server ends it while a stream is open, c a refused session,
+// d nobody there, e a certificate that nobody expects, i the page ends it without a word before. And over a WebSocket: f
+// messages, g the server ends it, h nobody there.
+
+const NAMES: [str; 10] = ["", "a", "b", "c", "d", "e", "f", "g", "h", "i"]
+const A: u32 = 1
+const B: u32 = 2
+const C: u32 = 3
+const D: u32 = 4
+const E: u32 = 5
+const F: u32 = 6
+const G: u32 = 7
+const H: u32 = 8
+const I: u32 = 9
+const MESSAGES: u32 = 40
+pub const PATIENCE: u64 = 40 // seconds for all of it
+const GOODBYE: u64 = 3_000_000_000
+const WAITS: u64 = 5_000_000_000 // for a word about a line that cannot open. Then the page hangs up, and that has to work as well
+
+struct Flow { stream: u32, tag: u8 = 0, check: Check, begun: bool = false, stopped: bool = false }
+
+pub struct Trial {
+    pub facts: Vec<str> = [],
+    pub story: str = "",
+    priv urls: Vec<str>, // for the nine lines
+    priv hashes: Vec<u8>, priv other: Vec<u8>, // of the peer's certificate, and of none
+    priv began: u64 = 0, priv patience: u64,
+    priv flows: Vec<Flow> = [],
+    priv moves: Moves, priv moved: u32 = 0, priv waits: u64 = 0, priv quiet: u64 = 0, priv turns: u64 = 0,
+    priv owed: Vec<u64>, // bytes that the browser has not taken yet, for each line
+    priv all: bool = false, // the server has everything
+    priv leaving: bool = false, priv left: u64 = 0, priv hung: Vec<bool>,
+    priv echoed: u32 = 0, priv damaged: bool = false, priv broken: bool = false,
+    priv words: Vec<bool>,
+    priv closed: Vec<bool>,
+    pub over: bool = false
+}
+
+/// A shorter `patience` than usual is enough on an easy network.
+pub fn Trial.new(move urls: Vec<str>, move hashes: Vec<u8>, patience: u64) -> Trial {
+    let other = hashes.clone()
+    if other.len() > 0 { other[0] = other[0] ^ 1 }
+    Trial { urls, hashes, other, patience: patience * 1_000_000_000, moves: Moves.new(), owed: Vec.filled(10, 0u64), words: Vec.filled(10, false), hung: Vec.filled(10, false), closed: Vec.filled(10, false) }
+}
+
+fn Trial.fact(mut t: Trial, line: u32, text: str) { t.facts.push("${NAMES[line.to_u64()]} ${text}") }
+
+fn Trial.has(t: Trial, fact: str) -> bool {
+    for f in t.facts { if f == fact { return true } }
+    false
+}
+
+fn Trial.begin(mut t: Trial, mut port: Port, now: u64) {
+    t.began = now
+    for line in 1u32..10 { port.open(line, line >= F && line <= H, t.urls[line.to_u64() - 1], if line == E { t.other.view_of() } else { t.hashes.view_of() }) }
+}
+
+fn Trial.send(mut t: Trial, mut port: Port, line: u32, stream: u32, bytes: [u8]) {
+    if !is_broken_off(line, stream) { t.owed[line.to_u64()] += bytes.len() }
+    port.order(SEND, line, stream, 0, bytes)
+}
+
+/// Nobody can say how much of these two the browser will send.
+fn is_broken_off(line: u32, stream: u32) -> bool { line == A && (stream == 7 || stream == 8) || line == B }
+
+fn Trial.open(mut t: Trial, mut port: Port, line: u32, stream: u32, tag: u8, both: bool, size: u64, ends: bool) {
+    port.order(STREAM, line, stream, if both { 1 } else { 0 }, [])
+    let key = stream.to_u8()
+    t.send(mut port, line, stream, [tag, key])
+    let at = 0u64
+    while at < size {
+        let n = std.num.min(size - at, 7_001)
+        t.send(mut port, line, stream, piece(key, at, n).view_of())
+        at += n
+    }
+    if ends { port.order(FINISH, line, stream, 0, []) }
+}
+
+fn Trial.opened(mut t: Trial, mut port: Port, line: u32, code: u32) {
+    if line == A {
+        t.fact(line, if code >= 1000 { "opened" } else { "opened for datagrams of ${code}" })
+        for stream in 1u32..5 { t.open(mut port, A, stream, DATA, false, WHOLE, true) }
+        for stream in 5u32..7 { t.open(mut port, A, stream, ECHO, true, HALF, true); t.flows.push(Flow { stream, tag: DATA, check: Check { key: stream.to_u8() }, begun: true }) }
+        t.open(mut port, A, 7, LEAVE, false, FEW, false)
+        t.open(mut port, A, 8, ENOUGH, false, FEW, false)
+        t.open(mut port, A, 9, TALK, true, 0, false)
+        t.flows.push(Flow { stream: 9, tag: TALK, check: Check { key: 9 }, begun: true })
+        return
+    }
+    t.fact(line, "opened")
+    if line == B {
+        t.open(mut port, B, 2, DATA, true, FEW, false)
+        t.open(mut port, B, 1, QUIT, false, 0, false)
+    } else if line == F {
+        for i in 0..MESSAGES { t.send(mut port, F, 0, message(i).view_of()) }
+    } else if line == G { t.send(mut port, G, 0, [QUIT, 0]) }
+    else if line == I { port.close(I, 7, "enough") }
+}
+
+fn message(i: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(ECHO)
+    out.push_byte(i.to_u8())
+    out.push_bytes(piece(i.to_u8(), 0, (1 + i * i * 3).to_u64()).view_of())
+    out
+}
+
+pub fn Trial.event(mut t: Trial, mut port: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
+    if line == 0 || line > I { t.facts.push("? an event of line ${line}"); return }
+    let words = if kind == BROKEN || kind == REFUSED || kind == CLOSED || kind == FAILED { std.text.from_utf8_lossy(bytes) } else { "" }
+    if words != "" || kind == CLOSED { t.story = "${t.story}${(now - t.began) / 1_000_000} ms, ${NAMES[line.to_u64()]}: event ${kind} of stream ${stream}, ${code} ${words}\n" }
+    if kind == OPENED { t.opened(mut port, line, code) }
+    else if kind == CLOSED {
+        if t.closed[line.to_u64()] { t.fact(line, "closed twice") }
+        t.closed[line.to_u64()] = true
+        t.fact(line, if stream == 1 { "closed in order, ${code} ${words}" } else { "broke" })
+    } else if kind == FAILED {
+        // One of them is enough, and browsers differ in how many they give.
+        if !t.words[line.to_u64()] && !t.has("${NAMES[line.to_u64()]} opened") && words.len() > 0 { t.words[line.to_u64()] = true; t.fact(line, "an error in words") }
+    } else if kind == SENT {
+        // A browser that says more than it was given is as wrong as one that says less.
+        if line == A && stream == 0 { t.waits = t.waits.saturating_sub(code.to_u64()) }
+        else if !is_broken_off(line, stream) {
+            if t.owed[line.to_u64()] < code.to_u64() { t.fact(line, "sent more than it had") } else { t.owed[line.to_u64()] -= code.to_u64() }
+        }
+    } else if line == F && kind == HEARD {
+        if !std.bytes.eq(bytes, message(t.echoed).view_of()) { t.damaged = true }
+        t.echoed += 1
+    } else if line == B { if (kind == BROKEN || kind == REFUSED) && stream == 2 && !t.has("b its stream ended too") { t.fact(B, "its stream ended too") } }
+    else if line == A { t.streamed(mut port, kind, stream, code, bytes) }
+}
+
+fn Trial.streamed(mut t: Trial, mut port: Port, kind: u8, stream: u32, code: u32, bytes: [u8]) {
+    if kind == MOVED { t.moves.take(bytes); return }
+    // Not every browser passes on the code of a refusal, so it is only in the story. What breaks off because the session has ended says nothing about the stream itself.
+    if t.leaving || t.closed[A.to_u64()] { return }
+    if kind == REFUSED { if stream != 7 { t.fact(A, "refused") }; return }
+    if kind == ARRIVED { t.flows.push(Flow { stream, check: Check { key: 0 } }); return }
+    let at = 0u64
+    while at < t.flows.len() && t.flows[at].stream != stream { at += 1 }
+    if at == t.flows.len() { t.fact(A, "event ${kind} of an unknown stream"); return }
+    if kind == BROKEN { if !t.flows[at].stopped { t.broken = true; t.fact(A, "broken ${code}") }; return }
+    if kind == ENDED {
+        if t.flows[at].stopped { return }
+        let (tag, said) = (t.flows[at].tag, t.flows[at].check.said(if t.flows[at].stream < 9 || t.flows[at].tag == ECHO { HALF } else { WHOLE }))
+        t.fact(A, if stream < 9 { "echo ${said}" } else { "server stream ${said}" })
+        if tag == ECHO { port.order(FINISH, A, stream, 0, []) }
+        return
+    }
+    if kind != HEARD { return }
+    if stream == 9 {
+        for b in bytes {
+            if b == LEAVE { port.order(RESET, A, 7, 77, []) }
+            if b == ENOUGH { t.all = true; t.story = "${t.story}the server has all after ${t.turns} pictures and ${t.moved} datagrams\n"; t.fact(A, "the server has all") }
+        }
+        return
+    }
+    // The first two bytes may come alone or with others.
+    let head = t.flows[at].check.key == 0
+    let from = 0u64
+    while from < bytes.len() && (!t.flows[at].begun || head && t.flows[at].check.key == 0) {
+        if !t.flows[at].begun { t.flows[at].begun = true; t.flows[at].tag = bytes[from] }
+        else { t.flows[at].check.key = bytes[from] }
+        from += 1
+        if t.flows[at].check.key == 0 { continue }
+        if t.flows[at].tag == BREAK { t.send(mut port, A, 9, [BREAK]) }
+        if t.flows[at].tag == HALT { t.flows[at].stopped = true; port.order(STOP, A, stream, 99, []) }
+        break
+    }
+    t.flows[at].check.take(bytes[from..])
+    if t.flows[at].tag == ECHO && from < bytes.len() { t.send(mut port, A, stream, bytes[from..]) }
+}
+
+pub fn Trial.turn(mut t: Trial, mut port: Port, now: u64) {
+    if t.began == 0 { t.begin(mut port, now); return }
+    t.turns += 1
+    let late = now > t.began + t.patience
+    for line in [C, D, E] {
+        let at = line.to_u64()
+        if t.hung[at] || t.closed[at] || t.has("${NAMES[at]} opened") || now < t.began + WAITS { continue }
+        t.hung[at] = true
+        t.story = "${t.story}the browser still waits for ${NAMES[at]}, and the page hangs up\n"
+        // Nobody is at the end of d, so only time can tell. The other two have been refused by somebody.
+        if line != D && !t.words[at] { t.words[at] = true; t.fact(line, "silent for 5 s") }
+        port.close(line, 0, "")
+    }
+    if t.has("a opened") && !t.closed[A.to_u64()] && !t.leaving {
+        // First as many as the browser takes, later one in a picture, as a game does it.
+        for _ in 0u32..if t.all { 1 } else { 5 } {
+            if t.moved < (if t.all { MOVES } else { MOVES / 2 }) && t.waits < 3_000 {
+                let one = move_of(t.moved)
+                t.waits += one.len()
+                port.order(LOOSE, A, 0, 0, one.view_of())
+                t.moved += 1
+            }
+        }
+        if t.moved < MOVES || t.waits > 0 { t.quiet = now }
+        if t.moved == MOVES && t.waits == 0 && t.all && t.owed[A.to_u64()] == 0 && !t.has("a sent all of its streams") { t.fact(A, "sent all of its streams") }
+        let enough = t.moves.count() == MOVES.to_u64() || now > t.quiet + 2_000_000_000 // for those that are still on their way
+        let still = 0u64
+        for d in DURING { if !t.has(d) && !(t.broken && d == "a broken 88") { still += 1 } }
+        if (still <= 2 && enough) || now > t.began + t.patience - 8_000_000_000 {
+            t.fact(A, t.moves.beside())
+            t.fact(A, t.moves.said())
+            t.leaving = true
+            t.left = now
+            t.send(mut port, A, 9, [QUIT])
+        }
+    }
+    // The server ends the session after this. A browser that ends it by itself may lose the word about it on the way.
+    if t.leaving && !t.closed[A.to_u64()] && now > t.left + GOODBYE { t.left = now; t.fact(A, "no answer to the goodbye"); port.close(A, 7, "enough") }
+    if t.echoed == MESSAGES && !t.has("f sent all") && t.owed[F.to_u64()] == 0 {
+        t.fact(F, "sent all")
+        t.fact(F, if t.damaged { "echoes damaged" } else { "echoes whole" })
+        port.close(F, 3007, "enough")
+    }
+    let open = 0u64
+    for line in 1u64..10 { if !t.closed[line] { open += 1 } }
+    if (open == 0 || late) && !t.over {
+        if t.echoed > MESSAGES { t.fact(F, "${t.echoed} echoes") }
+        t.story = "${t.story}${t.turns} pictures in ${(now - t.began) / 1_000_000} ms\n"
+        t.over = true
+    }
+}

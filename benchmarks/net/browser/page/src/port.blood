@@ -1,0 +1,64 @@
+namespace net_page
+
+// What platform/web/transport.mjs can be told to do and what it tells. Here the orders wait until it fetches them.
+
+pub const SOCKET: u8 = 1 // opens a WebSocket. The bytes are its address
+pub const SESSION: u8 = 2 // opens WebTransport. The code counts the hashes of certificates before the address
+pub const STREAM: u8 = 3 // opens a stream, in both directions if the code is 1
+pub const SEND: u8 = 4
+pub const FINISH: u8 = 5 // nothing follows on this stream
+pub const RESET: u8 = 6 // breaks a stream off that this side writes
+pub const STOP: u8 = 7 // wants no more of a stream that the server writes
+pub const LOOSE: u8 = 8 // a datagram
+pub const CLOSE: u8 = 9 // ends the line with a code and a reason
+
+pub const OPENED: u8 = 1 // the line is there. The code is the longest datagram
+pub const ARRIVED: u8 = 2 // the server opened a stream, in both directions if the code is 1
+pub const HEARD: u8 = 3
+pub const ENDED: u8 = 4 // the server has said all on this stream
+pub const BROKEN: u8 = 5 // the server broke it off, or the line did
+pub const REFUSED: u8 = 6 // the server wants no more of it
+pub const MOVED: u8 = 7 // a datagram
+pub const SENT: u8 = 8 // the browser took as many bytes as the code says, so they wait no longer. A datagram has stream 0
+pub const CLOSED: u8 = 9 // the line is over. The stream is 1 if that was in order
+pub const FAILED: u8 = 10 // an error in words
+
+const LONGEST: u64 = 65_000 // of one order, below what the page has room for
+
+pub struct Port { priv orders: Vec<std.bytes.Bytes> = [], priv at: u64 = 0 }
+
+pub fn Port.order(mut p: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8]) {
+    let from = 0u64
+    while true {
+        let size = std.num.min(bytes.len() - from, LONGEST)
+        let out = std.bytes.Bytes.new()
+        out.push_byte(kind)
+        out.push_u32_le(line)
+        out.push_u32_le(stream)
+        out.push_u32_le(code)
+        out.push_bytes(bytes[from..from + size])
+        p.orders.push(out)
+        from += size
+        if from == bytes.len() { return }
+    }
+}
+
+/// The next order, or nothing at all if none waits.
+pub fn Port.next(mut p: Port) -> std.bytes.Bytes {
+    if p.at == p.orders.len() {
+        p.orders.clear()
+        p.at = 0
+        return std.bytes.Bytes.new()
+    }
+    p.at += 1
+    std.mem.replace(mut p.orders[p.at - 1], std.bytes.Bytes.new())
+}
+
+pub fn Port.open(mut p: Port, line: u32, socket: bool, url: str, hashes: [u8]) {
+    let where = std.bytes.Bytes.new()
+    if !socket { where.push_bytes(hashes) }
+    where.push_str(url)
+    p.order(if socket { SOCKET } else { SESSION }, line, 0, if socket { 0 } else { (hashes.len() / 32).to_u32() }, where.view_of())
+}
+
+pub fn Port.close(mut p: Port, line: u32, code: u32, reason: str) { p.order(CLOSE, line, 0, code, std.bytes.of_str(reason).view_of()) }

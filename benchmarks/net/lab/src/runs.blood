@@ -206,7 +206,7 @@ fn recover(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Std
     let wrong = 0u64
     for job in jobs {
         let (room, players) = tapes(job)?
-        let exam = net_bench.examine(job.trouble, room.view_of(), players) catch { net_bench.Parted { at, why } => net_bench.Exam { wrongs: ["the tape parts at ${at}: ${why}"], story: "" } }
+        let exam = net_bench.examine(job.trouble, room.view_of(), players, false) catch { net_bench.Parted { at, why } => net_bench.Exam { wrongs: ["the tape parts at ${at}: ${why}"], story: "" } }
         let end = if exam.wrongs.is_empty() { "ends as it should" } else { "WRONG: ${std.text.join(exam.wrongs, "; ")}" }
         std.sys.Stdio.write_out("${net_bench.TROUBLES[job.trouble.to_u64()]}, ${net_bench.way_name(job.setup.way, job.setup.repeats)}: ${end}. ${exam.story}\n") catch { _ => () }
         if !exam.wrongs.is_empty() { wrong += 1 }

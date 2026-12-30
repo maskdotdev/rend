@@ -1,0 +1,192 @@
+namespace net_lab
+
+// Runs the room for pages in browsers: WebTransport through the hall and WebSockets beside it, as host.blood does for the
+// players without one. A connection's number is even for WebTransport and odd for a WebSocket.
+//
+// The tape is on the disk before anybody hears of what it says. So a server may die at any moment, and another one goes on
+// from the tape. Its players only see a line that broke.
+
+struct Seated { id: u64, threads: Threads = Threads {} }
+
+linear struct Stage {
+    tape: net_bench.RoomTape,
+    hall: Hall,
+    door: std.os.Fd,
+    wires: Vec<Wire>,
+    guests: Vec<Seated> = [],
+    next: u64, // half the number of the next WebSocket
+    log: std.os.Fd, written: u64 = 0,
+    done: bool = false, // the room is at its end, and only goodbyes count
+    left: u32 = 0, // how many have said theirs
+    story: str = ""
+}
+
+// What a server does wrong on purpose. The numbers of the transport's faults are below these.
+const FORGETS: u8 = 101 // the next server begins with an empty room
+const FORGETS_LAST: u8 = 102 // the tape on the disk lacks the last second
+const NO_TRANSPORT: u8 = 103 // no fault of the server: the browser has no WebTransport
+const DEAF_HOST: u8 = 104 // never answers a goodbye
+
+fn Stage.tell(mut s: Stage, text: str) needs { std.sys.Clock } {
+    s.story = "${s.story}${std.sys.Clock.now().saturating_sub(s.tape.setup.zero) / 1_000_000} ms: ${text}\n"
+}
+
+/// Forgets a connection, and ends it if it is still there.
+fn Stage.end(mut s: Stage, id: u64, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = 0u64
+    while at < s.wires.len() && s.wires[at].id != id { at += 1 }
+    if at < s.wires.len() {
+        let w = s.wires.swap_remove(at) ?? return
+        s.tell("WebSocket ${id} ${w.ended()}")
+        w.close()
+        if !s.done { s.tape.closed(id, now) }
+    }
+    let before = s.guests.len()
+    s.guests.retain { g => g.id != id }
+    if s.guests.len() == before { return }
+    s.hall.leave(id, 1, "another line has the seat")
+    if s.hall.at(id) is .Some(v) { s.tell("session ${id} ${s.hall.visits[v].end}") }
+    if !s.done { s.tape.closed(id, now) }
+}
+
+/// Hands on what arrived. A goodbye is not for the room.
+fn Stage.take(mut s: Stage, heard: Vec<Heard>, over: Vec<u64>, fault: u8) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now() // not before the sockets were read, as in the player
+    for m in heard {
+        if m.channel != net_page.FAREWELL { if !s.done { s.tape.heard(m.id, m.channel, m.bytes.view_of(), now) }; continue }
+        s.left += 1
+        s.tell("${m.id} says goodbye")
+        if fault == DEAF_HOST { continue }
+        for i in 0..s.wires.len() { if s.wires[i].id == m.id { s.wires[i].leave(net_page.ENOUGH_SOCKET.to_u16(), "enough") } }
+        s.hall.leave(m.id, net_page.ENOUGH_CODE, "enough")
+    }
+    for id in over { s.end(id, now) }
+    for id in std.mem.replace(mut s.tape.room.ended, []) { s.end(id, now) }
+}
+
+fn Stage.hear(mut s: Stage, ms: u64, fault: u8) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.os.Libc } fails { Broken } {
+    let heard: Vec<Heard> = []
+    let over: Vec<u64> = []
+    for n in move s.hall.hear(ms)? {
+        if n.kind == net_page.OPENED {
+            s.guests.push(Seated { id: n.visit })
+            if !s.done { s.tape.opened(n.visit, std.sys.Clock.now()) }
+        } else if n.kind == net_page.MOVED { heard.push(Heard { id: n.visit, channel: net.LOOSE, bytes: move n.bytes })
+        } else if n.kind == net_page.HEARD {
+            let stream = n.stream ?? continue
+            for i in 0..s.guests.len() { if s.guests[i].id == n.visit { if !s.guests[i].threads.hear(n.visit, stream, n.bytes.view_of(), mut heard) { over.push(n.visit) } } }
+        } else if n.kind == net_page.CLOSED || n.kind == net_page.BROKEN || n.kind == net_page.REFUSED { if !over.contains(n.visit) { over.push(n.visit) } }
+    }
+    s.take(heard, over, fault)
+    while wire_accept(s.door, s.next * 2 + 1)? is .Some(w) {
+        if !s.done { s.tape.opened(w.id, std.sys.Clock.now()) }
+        s.wires.push_linear(move w)
+        s.next += 1
+    }
+    let said: Vec<Heard> = []
+    let dead: Vec<u64> = []
+    for i in 0..s.wires.len() {
+        s.wires[i].hear(mut said)
+        if s.wires[i].dead { dead.push(s.wires[i].id) }
+    }
+    s.take(said, dead, fault)
+}
+
+/// Writes down what the room was told, and only then hands out what it says.
+fn Stage.speak(mut s: Stage) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { Broken } {
+    let all = s.tape.bytes()
+    if all.len > s.written {
+        std.sys.Fs.write_all(s.log, all[s.written..]) catch { e => fail Broken { why: "the tape: ${e}" } }
+        s.written = all.len
+    }
+    let parcels = std.mem.replace(mut s.tape.room.out, [])
+    if parcels.len() > 0 { for i in 0..s.wires.len() { s.wires[i].begin() } }
+    for parcel in move parcels {
+        if parcel.to % 2 == 1 { for i in 0..s.wires.len() { if s.wires[i].id == parcel.to { s.wires[i].say(parcel.channel, move parcel.bytes); break } } }
+        else { for i in 0..s.guests.len() { if s.guests[i].id == parcel.to { s.guests[i].threads.say(parcel.channel, move parcel.bytes); break } } }
+    }
+    for i in 0..s.wires.len() { s.wires[i].flush() }
+    for i in 0..s.guests.len() {
+        let id = s.guests[i].id
+        for k in 0..s.guests[i].threads.outs.len() {
+            if s.guests[i].threads.outs[k].tx.len() == 0 { continue }
+            if s.guests[i].threads.outs[k].id is .None { s.guests[i].threads.outs[k].id = s.hall.stream(id, false) }
+            let stream = s.guests[i].threads.outs[k].id ?? break
+            s.hall.say(id, stream, s.guests[i].threads.outs[k].tx.view_of(), false)
+            s.guests[i].threads.outs[k].tx.clear()
+        }
+        if std.Option.take(mut s.guests[i].threads.loose) is .Some(bytes) { if s.hall.at(id) is .Some(v) { s.hall.visits[v].loose = .Some(bytes) } }
+    }
+    s.hall.flush()?
+}
+
+/// Plays the room to its end. With `again` it goes on where another server died.
+fn play_stage(o: Outing, again: bool) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Broken } {
+    let job = o.job
+    let dir = job.dir()
+    save("${dir}/server", std.bytes.of_str("${std.sys.Process.pid()}").view_of())?
+    let tape = net_bench.RoomTape.new(job.setup)
+    let highest = 0u64
+    if again {
+        let left = read("${dir}/live1")?
+        if o.fault == FORGETS_LAST { let bytes = left.view_of(); let cut = std.bytes.Bytes.new(); cut.push_bytes(bytes[..bytes.len * 9 / 10]); left = cut }
+        if o.fault == FORGETS { highest = 1000 } else {
+            let (old, number) = net_bench.RoomTape.again(left.view_of(), std.sys.Clock.now()) catch { net_bench.Parted { at, why } => fail Broken { why: "the tape of the dead server: at ${at} ${why}" } }
+            tape = old
+            highest = number
+        }
+    }
+    let here = std.sys.SocketAddr.unspecified(PORT)
+    let first = highest / 2 + 1
+    let hall = hall_open(here, "near", ["/play"], first * 2, 2)?
+    let door = wire_listen(here) catch { Broken { why } => { hall.close(); fail Broken { why } } }
+    let log = std.sys.Fs.open("${dir}/live${if again { "2" } else { "1" }}", .CreateNew) catch { e => { hall.close(); std.sys.Net.close_quiet(move door); fail Broken { why: "${e}" } } }
+    let s = Stage { tape, hall: move hall, door: move door, wires: Vec.new_linear<Wire>(), next: first, log: move log }
+    defer {
+        let Stage { hall: done, door: shut, wires, log: file, .. } = move s
+        done.close()
+        std.sys.Net.close_quiet(move shut)
+        std.sys.Fs.close(move file) ?? ()
+        wires.drain_with { move w => w.close() }
+    }
+    while s.tape.room.tick < job.last() {
+        let due = job.setup.zero + (s.tape.room.tick.to_u64() + 1) * net_bench.TICK_NS
+        s.hear(if due > std.sys.Clock.now() + 1_200_000 { 1 } else { 0 }, o.fault)?
+        let now = std.sys.Clock.now()
+        if now >= due {
+            s.tape.turn(now)
+            let tick = s.tape.room.tick
+            if tick == job.setup.start || tick == job.setup.start + job.setup.steps {
+                for seat in 0..net_bench.SEATS { s.tape.note(traffic("way${seat + 1}")?, now) }
+            }
+        }
+        s.speak()?
+    }
+    s.done = true
+    // The pages end now. They may need a while to say goodbye on a bad line, and the answer may get lost too.
+    let end = std.sys.Clock.now() + 8_000_000_000
+    let near = 0u64
+    while std.sys.Clock.now() < end {
+        s.hear(1, o.fault)?
+        s.speak()?
+        if near == 0 && s.left.to_u64() == net_bench.SEATS { near = std.sys.Clock.now() + 2_000_000_000; end = std.num.min(end, near) }
+    }
+    let text = s.story.clone()
+    for v in s.hall.visits {
+        text = "${text}session ${v.id}, ${v.path}: ${v.asked}. ${v.end}"
+        if (try s.hall.server.conn_stats(v.conn)) is .Ok(c) { text = "${text}. ${c.pkt_sent} UDP packets sent, ${c.pkt_lost} lost, ${c.pkt_recv} received, ${c.smoothed_rtt_ns / 1_000_000} ms there and back" }
+        text = "${text}\n"
+    }
+    save("${dir}/server${if again { "2" } else { "1" }}.story", std.bytes.of_str(text).view_of())?
+    save("${dir}/room", s.tape.bytes())?
+}
+
+/// Ends the server as a crash does, without a word to anybody, and is the next one after a while.
+fn play_again(o: Outing) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.os.Libc } fails { Broken } {
+    let w = net_bench.window(net_bench.RESTART, o.job.setup) ?? fail Broken { why: "this play has no moment for that trouble" }
+    wait(w.from)
+    let id = std.num.parse_u64(read_text("${o.job.dir()}/server")?.trim()) catch { _ => fail Broken { why: "nobody knows the server" } }
+    std.sys.Process.kill(id, 9) catch { e => fail Broken { why: "the server does not die: ${e}" } }
+    wait(w.to)
+    play_stage(o, true)?
+}

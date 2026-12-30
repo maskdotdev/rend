@@ -1,0 +1,172 @@
+namespace net_lab
+
+// Trials of platform/web/transport.mjs: the page and the peer play everything that a transport has to do, and an exam compares
+// what both of them found with what has to be there.
+
+/// What every part of the lab needs before anything else.
+fn prepare() needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    folder(FOLDER)?
+    // Nobody here knows any names, and a question for one has to fail at once. After half a minute Firefox asks for one and
+    // waits for the answer in the thread that carries its WebSockets, which would then stand still for 15 seconds.
+    let nobody = "nameserver 127.0.0.1\noptions timeout:1 attempts:1\n"
+    if (read_text("/etc/resolv.conf") catch { _ => "" }) != nobody {
+        let mine = "${FOLDER}/names-${std.sys.Process.pid()}" // several plays may begin at once
+        save(mine, std.bytes.of_str(nobody).view_of())?
+        let _ = tool("cp", [mine, "/etc/resolv.conf"])? // Docker holds that file, so another cannot take its place
+    }
+    if !(std.sys.Fs.exists("${FOLDER}/near.pem") catch { _ => false }) { certificate("near", 13, EC)? }
+}
+
+const EC: [str; 4] = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]
+const RSA: [str; 2] = ["-newkey", "rsa:2048"]
+
+/// Certificates that no authority has signed. A browser takes one of them if the page names its hash.
+fn certificate(name: str, days: u32, key: [str]) needs { std.sys.Process } fails { Broken } {
+    let words: Vec<str> = ["req", "-x509"]
+    for w in key { words.push(w.clone()) }
+    for w in [
+        "-nodes", "-keyout", "${FOLDER}/${name}-key.pem", "-out", "${FOLDER}/${name}.pem",
+        "-days", "${days}", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test,DNS:localhost,IP:127.0.0.1,IP:10.77.10.1,IP:10.77.20.1"
+    ] { words.push(w.clone()) }
+    let _ = tool("openssl", words)?
+}
+
+/// The SHA-256 of the whole certificate, as browsers want it.
+fn hash_of(name: str) -> str needs { std.sys.Process } fails { Broken } {
+    let print = tool("openssl", ["x509", "-in", "${FOLDER}/${name}.pem", "-noout", "-fingerprint", "-sha256"])?
+    let from = print.find("=") ?? fail Broken { why: "openssl speaks another language" }
+    print[from + 1..].trim().replace(":", "").lower()
+}
+
+fn me(part: str, o: Outing, net: str) -> std.sys.Command needs { std.sys.Process } fails { Broken } {
+    let mine = std.sys.Process.self_path() catch { e => fail Broken { why: "${e}" } }
+    let c = std.sys.command(if net == "" { mine } else { "ip" })
+    if net != "" { for w in ["netns", "exec", net.clone(), mine] { std.sys.arg(mut c, w) } }
+    std.sys.arg(mut c, part)
+    for w in o.words() { std.sys.arg(mut c, w) }
+    c
+}
+
+/// The page's half of a trial.
+fn try_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let room = o.room()
+    let port = o.game_port()
+    let words = "trial=${if o.fault == 0 { net_page.PATIENCE } else { 17 }}\nhashes=${hash_of("near")?}\n"
+    for path in ["https://${room}:${port}/a", "https://${room}:${port}/b", "https://${room}:${port}/nowhere", "https://${room}:4499/d", "https://${room}:${port}/e",
+        "ws://${room}:${port}/f", "ws://${room}:${port}/g", "ws://${room}:4499/h", "https://${room}:${port}/i"] { words = "${words}url=${path}\n" }
+    let _ = serve_page(o, words, o.home(), 60_000_000_000)?
+}
+
+/// What a browser cannot do, or not always. It stands here by name, so that the exam stays as strict as it is for everything
+/// else, and a version of the browser that has learned it fails the trial until its line is gone.
+struct Habit { browser: u8, instead: str, of: str, why: str }
+
+fn habits() -> Vec<Habit> {
+    [
+        Habit { browser: FIREFOX, instead: "a heard of no stop", of: "a stopped 99", why: "never tells the server that the page wants no more of a stream" },
+        Habit { browser: FIREFOX, instead: "a few datagrams beside busy streams", of: "a datagrams beside busy streams", why: "drops datagrams while its streams still have something to send" },
+        Habit { browser: FIREFOX, instead: "i broke, the browser ended the connection, 256", of: "i closed in order, 7 enough", why: "ended the connection before its last word was read" },
+        Habit { browser: WEBKIT, instead: "a broken 0", of: "a broken 88", why: "does not say with which code the server broke a stream off" },
+        Habit { browser: WEBKIT, instead: "c silent for 5 s", of: "c an error in words", why: "says nothing about a session that the server refused, or only much later" },
+        Habit { browser: WEBKIT, instead: "e silent for 5 s", of: "e an error in words", why: "says nothing about a certificate that it did not take, or only much later" }
+    ]
+}
+
+struct Verdict { lost: str, wrongs: Vec<str> = [], habits: Vec<str> = [] }
+
+/// Runs one program at the server's place and one beside a browser, on a network of their own. Returns what it did to their packets.
+fn play_two(o: Outing, server: str, page: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let n = o.job.number
+    // Nothing of an earlier run may stay. An old page would come back with its browser, and an old result would pass for a new one.
+    let _ = tool("rm", ["-rf", o.job.dir()])?
+    folder(o.job.dir())?
+    site_close(o.job)
+    site_open(o.job)?
+    defer site_close(o.job)
+    street_open(o, server == "doors")?
+    let both: Vec<std.sys.Command> = [me(server, o, "r${n}")?, me(page, o, o.yard())?]
+    for out in std.sys.run_batch(both, 2) catch { e => fail Broken { why: "${e}" } } {
+        if !(out.status is .Code { code: 0 }) { fail Broken { why: "${out.stdout}${out.stderr}" } }
+    }
+    let (packets, dropped) = (0u64, 0u64)
+    for q in queues(o.job)? { packets += q.packets; dropped += q.dropped }
+    "the network dropped ${dropped} of ${packets + dropped} packets"
+}
+
+/// Plays a trial and returns what is wrong.
+fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let v = Verdict { lost: play_two(o, "peer", "try")? }
+    let expected: Vec<str> = []
+    for e in net_page.DURING { expected.push(e.clone()) }
+    for e in net_page.AFTER { expected.push(e.clone()) }
+    for e in net_page.NOBODY { expected.push(e.clone()) }
+    let told: Vec<str> = []
+    for e in net_page.PEER { told.push(e.clone()) }
+    for (who, file, all) in [("page", "page1", expected.view_of()), ("server", "peer", told.view_of())] {
+        let found: Vec<str> = []
+        for l in (read_text("${o.job.dir()}/${file}") catch { _ => "" }).split("\n") {
+            if l == "" { continue }
+            let fact = l.clone()
+            for h in habits() { if h.browser == o.browser && h.instead == l { fact = h.of.clone(); if !v.habits.contains(h.why) { v.habits.push(h.why.clone()) } } }
+            found.push(fact)
+        }
+        for w in net_page.compare(who, all, found) { v.wrongs.push(w.clone()) }
+    }
+    for l in read_text("${o.job.dir()}/page1.errors")?.split("\n") { if l != "" { v.wrongs.push("the page threw ${l}") } }
+    v
+}
+
+/// One trial in detail.
+fn trial(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let o = read_outing(words)?
+    let v = play_trial(o)?
+    say(read_text("${o.job.dir()}/peer.story")?)
+    say(read_text("${o.job.dir()}/page1.story") catch { _ => "no story" })
+    say(v.lost)
+    for h in v.habits { say("${BROWSERS[o.browser.to_u64()]} ${h}") }
+    for w in v.wrongs { say(w) }
+    say("${v.wrongs.len()} wrong")
+    v.wrongs.len()
+}
+
+/// The transport as it is on three networks, then with each fault unless `faults=0`. Returns how many of them did not end as they have to.
+fn trials(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let asked = word(words, "browser", 0)?.to_u8()
+    let faults = word(words, "faults", 1)? == 1
+    let outings: Vec<Outing> = []
+    let number = 0u32
+    let easy = net_bench.Line { round: 20 }
+    let lines = [easy, net_bench.Line { round: 150, loss: 20 }, net_bench.Line { round: 150, loss: 50 }]
+    for browser in [CHROMIUM, FIREFOX, WEBKIT] {
+        if asked != browser && (asked != 0 || browser == WEBKIT) { continue }
+        for line in lines { number += 1; outings.push(Outing { job: Job { number, setup: net_bench.Setup { way: net_bench.QUIC }, line }, browser }) }
+        if !faults { continue }
+        for i in 0..damages().len() {
+            if browser == WEBKIT && i == CODELESS { say("--  WebKit gives no code for a stream that the server broke off, so nobody can see a transport lose it"); continue }
+            number += 1
+            outings.push(Outing { job: Job { number, setup: net_bench.Setup { way: net_bench.QUIC }, line: easy }, browser, fault: (i + 1).to_u8() })
+        }
+    }
+    let bad = 0u64
+    let at = 0u64
+    for out in run_all("trial", outings, 8, [])? {
+        let o = outings[at]
+        at += 1
+        let lines: Vec<str> = []
+        for l in "${out.stdout}${out.stderr}".split("\n") { if l != "" { lines.push(l.clone()) } }
+        if lines.is_empty() { fail Broken { why: "a trial said nothing" } }
+        let count = lines[lines.len() - 1].clone()
+        let name = BROWSERS[o.browser.to_u64()]
+        let sound = count == "0 wrong"
+        let noticed = count.ends_with(" wrong") && !sound
+        let well = if o.fault == 0 { sound } else { noticed }
+        if !well { bad += 1 }
+        let what = if o.fault == 0 { "${o.job.line.round} ms and ${o.job.line.loss / 10}% loss" } else { "a transport that ${damages()[o.fault.to_u64() - 1].name}" }
+        say("${if well { "ok " } else { "BAD" }} ${name}, ${what}: ${count}${if o.fault == 0 { "" } else if noticed { ", such as ${lines[lines.len() - 2]}" } else { ", so nobody noticed" }}")
+        if o.fault == 0 { for l in lines { if l.starts_with("${name} ") || l.starts_with("page ") || l.starts_with("server ") || l.starts_with("the page threw") || l.contains(" datagrams were here ") || l.starts_with("the network dropped") || l.contains(" pictures ") { say("    ${l}") } } }
+        if !count.ends_with(" wrong") { say(std.text.join(lines, "\n")) }
+    }
+    bad
+}

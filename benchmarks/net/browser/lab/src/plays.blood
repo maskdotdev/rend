@@ -1,0 +1,127 @@
+namespace net_lab
+
+// Whole plays with a browser for each player, and what the tapes and the browsers say about them. The numbers come from the
+// same code as those of the players without a browser (benchmarks/net/src/score.blood), and so do the limits.
+
+const HEAD_START: u64 = 9_000_000_000 // for the browsers, until tick 0
+
+/// The page's half of a play.
+fn game_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let s = o.job.setup
+    let room = "${o.room()}:${o.game_port()}"
+    let words = "way=${s.way}\nrepeats=${if s.repeats { "1" } else { "0" }}\nseed=${s.seed}\nstart=${s.start}\nsteps=${s.steps}\nzero=${s.zero}\nseat=${o.job.seat}\ntail=${TAIL}\nhashes=${hash_of("near")?}\nurl=https://${room}/play\nurl=ws://${room}/play\n"
+    if o.hides && o.job.seat == 0 { words = "${words}hide=${s.start + 600}\n" }
+    let end = s.zero + o.job.last().to_u64() * net_bench.TICK_NS + 12_000_000_000
+    let _ = serve_page(o, words, o.home(), end.saturating_sub(std.sys.Clock.now()))?
+    let mine = "${o.job.dir()}/page${o.job.seat + 1}"
+    if std.sys.Fs.exists(mine) catch { _ => false } { save("${o.job.dir()}/player${o.job.seat + 1}", read(mine)?.view_of())? }
+}
+
+/// One play from the first cable to the last tape. With `watched`, tcpdump looks at every packet of the first player.
+fn play_game(o: Outing, watched: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let n = o.job.number
+    let _ = tool("rm", ["-rf", o.job.dir()])?
+    folder(o.job.dir())?
+    site_close(o.job)
+    site_open(o.job)?
+    defer site_close(o.job)
+    street_open(o, false)?
+    let j = Job { setup: net_bench.Setup { zero: std.sys.Clock.now() + HEAD_START, ..o.job.setup }, ..o.job }
+    let all = Outing { job: j, ..o }
+    let cmds: Vec<std.sys.Command> = [
+        me("host", all, "r${n}")?
+    ]
+    for seat in 0u8..2 { let one = Outing { job: Job { seat, ..j }, ..o }; cmds.push(me("page", one, one.yard())?) }
+    if j.trouble == net_bench.RESTART { cmds.push(me("again", all, "r${n}")?) } else if j.trouble != net_bench.NONE { cmds.push(me("trouble", all, "")?) }
+    if watched {
+        for card in ["r1", "p1"] {
+            let c = std.sys.command("timeout")
+            for w in split("-s INT ${j.last() / 60 + 18} ip netns exec w${n} tcpdump -Z root -q -n -B 8192 -s 64 -i ${card} -w ${j.dir()}/${card}.pcap ip") { std.sys.arg(mut c, w) }
+            cmds.push(c)
+        }
+    }
+    let width = cmds.len()
+    let ends = std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } }
+    for i in 0..ends.len() {
+        // The first server is killed in one of the troubles, and `timeout` ends the captures and says so.
+        if (i == 0 && j.trouble == net_bench.RESTART) || (watched && ends[i].status is .Code { code: 124 }) { continue }
+        if !(ends[i].status is .Code { code: 0 }) { fail Broken { why: "${ends[i].stdout}${ends[i].stderr}" } }
+    }
+    let text = ""
+    for q in queues(j)? { text = "${text}${q.card} ${q.packets} ${q.dropped}\n" }
+    save("${j.dir()}/queues", std.bytes.of_str(text).view_of())?
+}
+
+/// Changes the address of the first player, and catches packets that it sends from the new one. A play without them has failed.
+/// The old address is gone, and Firefox keeps its connection all the same.
+fn trouble_page(o: Outing) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    play_trouble(o.job)?
+    if o.job.trouble != net_bench.MOVED { return }
+    let _ = tool("timeout", split("5 ip netns exec w${o.job.number} tcpdump -Z root -q -n -c 20 -i p1 src host 10.77.11.3"))?
+}
+
+/// What the pages say beside their tapes: what is wrong, and what is worth knowing.
+struct Told { wrongs: Vec<str> = [], notes: Vec<str> = [] }
+
+const DRIFT_US: i64 = 3_000 // that the clock of a page may lose to the lab's during a play
+
+fn told_of(o: Outing) -> Told needs { std.sys.Fs } fails { Broken } {
+    let t = Told {}
+    let dir = o.job.dir()
+    let room = read("${dir}/room")?
+    let zero = (net_bench.replay_room(room.view_of()) catch { net_bench.Parted { at, why } => fail Broken { why: "the room's tape parts at ${at}: ${why}" } }).setup.zero
+    for seat in 1u64..3 {
+        let who = "player ${seat}"
+        let mine = "${dir}/page${seat}"
+        for l in (read_text("${mine}.errors") catch { _ => "" }).split("\n") { if l != "" { t.wrongs.push("the page of ${who} threw ${l}") } }
+        if !(std.sys.Fs.exists(mine) catch { _ => false }) { t.wrongs.push("the page of ${who} brought nothing back"); continue }
+        let ready = std.num.parse_u64(read_text("${mine}.ready") catch { _ => "" }) ?? std.u64.MAX
+        if ready > zero { t.wrongs.push("the browser of ${who} was late for the play") }
+        let drift = std.num.parse_i64(read_text("${mine}.drift") catch { _ => "" }) ?? 1_000_000
+        if drift > DRIFT_US || drift < 0 - DRIFT_US { t.wrongs.push("the clock of ${who} went wrong by ${drift} us") }
+        let story = read_text("${mine}.story")?
+        // Its last line has the end, if it was one.
+        let last = ""
+        for l in story.split("\n") { if l != "" { last = l.clone(); if (l.contains(" pictures came ") || l.contains("gives UDP up") || l.contains("no picture for")) { t.notes.push("${who}, ${l}") } } }
+        // Where nothing speaks against UDP, a page that ends on the WebSocket has failed, and where UDP cannot work, one that does not.
+        let socket = o.job.setup.way == net_bench.WEBSOCKET || o.fault == NO_TRANSPORT || (o.job.trouble == net_bench.NO_UDP && seat == 1)
+        let either = o.job.trouble != net_bench.NONE && o.job.trouble != net_bench.NO_UDP && seat == 1
+        let (over_udp, over_tcp) = (last.contains("closed in order, ${net_page.ENOUGH_CODE} enough"), last.contains("closed in order, ${net_page.ENOUGH_SOCKET} enough"))
+        if !(over_udp && (!socket || either) || over_tcp && (socket || either)) || story.contains("no answer to the last word") { t.wrongs.push("the session of ${who} did not end as it should: ${last}") }
+    }
+    let host = "${read_text("${dir}/server1.story") catch { _ => "" }}${read_text("${dir}/server2.story") catch { _ => "" }}"
+    let byes = host.split(" says goodbye").len() - 1
+    if byes != net_bench.SEATS { t.wrongs.push("the server heard ${byes} goodbyes") }
+    if o.fault != NO_TRANSPORT && o.job.setup.way == net_bench.QUIC && o.job.trouble != net_bench.NO_UDP {
+        for l in host.split("\n") { if l.contains("${net_page.ENOUGH_CODE} enough") && l.contains("UDP packets") { t.notes.push(l.clone()) } }
+    }
+    t
+}
+
+/// One play in detail.
+fn game(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let o = read_outing(words)?
+    play_game(o, word(words, "watched", 0)? == 1)?
+    let dir = o.job.dir()
+    for name in ["server1.story", "server2.story", "page1.story", "page2.story"] { say("${name}\n${read_text("${dir}/${name}") catch { _ => "" }}") }
+    let told = told_of(o)?
+    let wrongs = told.wrongs.clone()
+    for n in told.notes { say(n) }
+    let (room, players) = tapes(o.job)?
+    if o.job.trouble == net_bench.NONE {
+        let s = score_of(o.job)?
+        for w in s.wrongs { wrongs.push(w.clone()) }
+        say(browsers_say(net_bench.board([s])))
+    } else {
+        let exam = net_bench.examine(o.job.trouble, room.view_of(), players, o.job.trouble == net_bench.MOVED) catch { net_bench.Parted { at, why } => net_bench.Exam { wrongs: ["the tape parts at ${at}: ${why}"], story: "" } }
+        for w in exam.wrongs { wrongs.push(w.clone()) }
+        say(exam.story)
+    }
+    for w in wrongs { say(w) }
+    say("${wrongs.len()} wrong")
+    wrongs.len()
+}
+
+/// The names of the native half in the words of a browser.
+fn browsers_say(text: str) -> str { text.replace("QUIC", "WebTransport") }

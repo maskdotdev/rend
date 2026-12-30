@@ -1,0 +1,234 @@
+namespace net_lab
+
+// Many plays at once, and a line or a table about them. The limits are those of the native half and stand in net_bench.
+
+fn asked_browsers(words: [str]) -> Vec<u8> fails { Broken } {
+    let one = word(words, "browser", 0)?.to_u8()
+    if one == 0 { [CHROMIUM, FIREFOX] } else { [one] }
+}
+
+/// Plays each of them in a process of its own, and returns what it said and how many things were wrong. One that did not even
+/// get that far has none.
+fn play_all(outings: [Outing], width: u64, more: [str]) -> Vec<(Vec<str>, Option<u64>)> needs { std.sys.Process } fails { Broken } {
+    let all: Vec<(Vec<str>, Option<u64>)> = []
+    for out in run_all("game", outings, width, more)? {
+        let lines: Vec<str> = []
+        for l in "${out.stdout}${out.stderr}".split("\n") { if l != "" { lines.push(l.clone()) } }
+        let count: Option<u64> = if lines.is_empty() { .None } else { .Some(std.num.parse_u64(lines[lines.len() - 1].replace(" wrong", "")) catch { _ => std.u64.MAX }) }
+        all.push((lines, if count == .Some(std.u64.MAX) { .None } else { count }))
+    }
+    all
+}
+
+fn out(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${text}\n") catch { _ => () } }
+
+/// The last `count` lines before the one that counts, or the last ones if it never got to count.
+fn tail(lines: [str], count: u64) -> str {
+    let end = if !lines.is_empty() && lines[lines.len() - 1].ends_with(" wrong") { lines.len() - 1 } else { lines.len() }
+    let last: Vec<str> = []
+    for l in lines[end.saturating_sub(count)..end] { last.push(l.clone()) }
+    std.text.join(last, "; ")
+}
+
+/// Every trouble in every browser, and then a few servers that do something wrong, which the exam has to notice.
+fn recover_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let only = word(words, "trouble", 0)?.to_u8()
+    let line = net_bench.Line { round: 50, loss: 20 }
+    let outings: Vec<Outing> = []
+    for browser in asked_browsers(words)? {
+        for way in [net_bench.QUIC, net_bench.WEBSOCKET] {
+            for trouble in 1u8..net_bench.TROUBLES.len.to_u8() {
+                if (only != 0 && trouble != only) || (trouble == net_bench.NO_UDP && way == net_bench.WEBSOCKET) { continue }
+                outings.push(Outing { job: Job { setup: net_bench.Setup { way, repeats: way == net_bench.QUIC, steps: 1500 }, line, trouble }, browser })
+            }
+        }
+        if only != 0 { continue }
+        let whole = net_bench.Setup { way: net_bench.QUIC, repeats: true, steps: 1500 }
+        for (fault, trouble) in [(NO_TRANSPORT, net_bench.NONE), (FORGETS, net_bench.RESTART), (FORGETS_LAST, net_bench.RESTART), (DEAF_HOST, net_bench.NONE)] {
+            outings.push(Outing { job: Job { setup: whole, line, trouble }, browser, fault })
+        }
+    }
+    for i in 0..outings.len() { outings[i].job.number = i.to_u32() + 1 }
+    let bad = 0u64
+    let ends = play_all(outings, word(words, "width", 7)?, [])?
+    for i in 0..ends.len() {
+        let o = outings[i]
+        let (said, wrong) = ends[i]
+        let planted = o.fault != 0 && o.fault != NO_TRANSPORT
+        let well = if wrong is .Some(n) { (n > 0) == planted } else { false }
+        if !well { bad += 1 }
+        let what = if o.fault == NO_TRANSPORT { "a browser without WebTransport" } else if o.fault == FORGETS { "a second server that has forgotten everything" } else if o.fault == FORGETS_LAST { "a second server that lacks the last moments" } else if o.fault == DEAF_HOST { "a server that never answers a goodbye" } else { net_bench.TROUBLES[o.job.trouble.to_u64()].clone() }
+        let end = if wrong is .None { "could not be judged: ${tail(said, 5)}" } else if planted && well { "noticed, ${tail(said, 1)}" } else if planted { "NOBODY noticed" } else if well { "ends as it should" } else { "WRONG: ${tail(said, 6)}" }
+        let story = ""
+        for l in said { if l.starts_with("oldest picture") || l.contains("gives UDP up") { story = "${story}. ${l}" } }
+        out("${if well { "ok " } else { "BAD" }} ${BROWSERS[o.browser.to_u64()]}, ${browsers_say(net_bench.way_name(o.job.setup.way, false))}, ${what}: ${end}${story}")
+    }
+    bad
+}
+
+/// Both ways at 150 ms with 2% and 5%, as many at once as the computer takes. What it leaves in /out can be played again without it.
+fn measure_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    folder(OUT)?
+    let seeds = word(words, "seeds", 5)?
+    let first = word(words, "first", 1)?
+    let steps = word(words, "steps", 3600)?.to_u32()
+    let only = word(words, "loss", 9999)?.to_u32()
+    let bad = 0u64
+    for browser in asked_browsers(words)? {
+        let outings: Vec<Outing> = []
+        for seed in first..first + seeds {
+            for loss in [20u32, 50] {
+                if only != 9999 && loss != only { continue }
+                // In turns, so that a busy moment of the computer never meets only one of them.
+                for k in 0u64..2 {
+                    let way = if (k + seed) % 2 == 0 { net_bench.QUIC } else { net_bench.WEBSOCKET }
+                    outings.push(Outing { job: Job { number: outings.len().to_u32() + 1, setup: net_bench.Setup { way, repeats: way == net_bench.QUIC, seed, steps }, line: net_bench.Line { round: 150, loss } }, browser })
+                }
+            }
+        }
+        let name = BROWSERS[browser.to_u64()].lower()
+        say("${name}: ${outings.len()} plays of ${steps / 60} seconds. Load before: ${load()}")
+        let ends = play_all(outings, word(words, "width", 5)?, [])?
+        say("Load after: ${load()}")
+        folder("${OUT}/${name}")?
+        let scores: Vec<net_bench.Score> = []
+        let table = "seed way loss late_pictures latest_ms age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced unseen tardy_us wrongs\n"
+        for i in 0..ends.len() {
+            let o = outings[i]
+            let (said, wrong) = ends[i]
+            let which = "${browsers_say(net_bench.way_name(o.job.setup.way, false))}, ${o.job.line.name()}, seed ${o.job.setup.seed}"
+            let count = wrong ?? { say("${which} could not be judged: ${tail(said, 8)}"); bad += 1; continue }
+            if count > 0 { bad += 1; say("${which}: ${tail(said, count)}") }
+            let (late, latest) = (0u64, 0u64)
+            for l in said {
+                if !l.starts_with("player ") || !l.contains(" pictures came ") { continue }
+                let w = split(l)
+                late += std.num.parse_u64(w[6]) catch { _ => 0 }
+                latest = std.num.max(latest, std.num.parse_u64(w[w.len() - 2]) catch { _ => 0 })
+            }
+            let s = score_of(o.job)?
+            table = "${table}${o.job.setup.seed} ${o.job.setup.way} ${o.job.line.loss} ${late} ${latest} ${s.numbers()} ${count}\n"
+            if o.job.line.loss == 20 {
+                let to = "${OUT}/${name}/tapes-${o.job.setup.seed}-${o.job.setup.way}${if o.job.setup.repeats { "r" } else { "" }}"
+                folder(to)?
+                for file in ["room", "player1", "player2"] { save("${to}/${file}", read("${o.job.dir()}/${file}")?.view_of())? }
+            }
+            std.sys.Fs.remove_tree(o.job.dir()) catch { _ => () }
+            scores.push(s)
+        }
+        let text = "${BROWSERS[browser.to_u64()]}\n\n${net_bench.board(scores)}\n"
+        for one in net_bench.judge(scores, net_bench.QUIC, true) { text = "${text}${if one.holds { "holds " } else { "MISSED" }}  ${one.said}\n" }
+        text = browsers_say(text)
+        save("${OUT}/${name}/runs.txt", std.bytes.of_str(table).view_of())?
+        save("${OUT}/${name}/table.md", std.bytes.of_str(text).view_of())?
+        out(text)
+    }
+    bad
+}
+
+/// Looks at every packet of a play over WebTransport on both sides of the wire.
+fn prove_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let outings: Vec<Outing> = []
+    for browser in asked_browsers(words)? {
+        outings.push(Outing { job: Job { number: 900 + browser.to_u32(), setup: net_bench.Setup { way: net_bench.QUIC, repeats: true, steps: 600 }, line: net_bench.Line { round: 150, loss: 50 } }, browser })
+    }
+    let ends = play_all(outings, 2, ["watched=1"])?
+    let bad = 0u64
+    for i in 0..ends.len() {
+        let o = outings[i]
+        let (said, wrong) = ends[i]
+        let name = BROWSERS[o.browser.to_u64()]
+        if wrong != .Some(0) { bad += 1; out("BAD ${name}: ${tail(said, 5)}"); continue }
+        let (room, player) = (read("${o.job.dir()}/r1.pcap")?, read("${o.job.dir()}/p1.pcap")?)
+        let counts = split(read_text("${o.job.dir()}/queues")?)
+        for down in [true, false] {
+            let from: [u8; 4] = if down { [10, 77, 10, 1] } else { [10, 77, 11, 2] }
+            let before = flow(if down { room.view_of() } else { player.view_of() }, 17, from)?
+            let after = flow(if down { player.view_of() } else { room.view_of() }, 17, from)?
+            let dropped = 0u64
+            for k in 0..counts.len().saturating_sub(2) { if counts[k] == (if down { "p1" } else { "r1" }) { dropped = std.num.parse_u64(counts[k + 2]) catch { _ => 0 } } }
+            let lost = (before.packets + before.notices).saturating_sub(after.packets + after.notices)
+            // WebKit knocks over TCP as well, with one hello, and hangs up as soon as QUIC has answered.
+            let knocks = if o.browser == WEBKIT { 12u64 } else { 0 }
+            let right = before.packets > 0 && lost > 0 && lost == dropped && before.others <= knocks && after.others <= knocks
+            if !right { bad += 1 }
+            out("${if right { "ok " } else { "BAD" }} ${name}, ${if down { "to" } else { "from" }} the page: ${before.packets} UDP packets came to the wire and ${after.packets} left it, the largest with ${before.largest} bytes. The queue dropped ${dropped}. ${before.others} were no UDP${if before.others > 0 && right { ", from its first knock over TCP" } else { "" }}")
+        }
+        for l in said { if l.contains("UDP packets sent") { out("    ${l}"); break } }
+    }
+    bad
+}
+
+/// Puts another page in front of the first player's for half a minute.
+fn hide_pages(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let outings: Vec<Outing> = []
+    for browser in asked_browsers(words)? {
+        if browser == WEBKIT { fail Broken { why: "WebKit runs without a window here, and nobody can put another page in front of it" } }
+        for way in [net_bench.QUIC, net_bench.WEBSOCKET] {
+            outings.push(Outing { job: Job { number: outings.len().to_u32() + 1, setup: net_bench.Setup { way, repeats: way == net_bench.QUIC, steps: 3000 }, line: net_bench.Line { round: 50, loss: 20 } }, browser, hides: true })
+        }
+    }
+    let ends = play_all(outings, 4, [])?
+    let bad = 0u64
+    for i in 0..ends.len() {
+        let o = outings[i]
+        let (said, wrong) = ends[i]
+        let seen = read_text("${o.job.dir()}/page1.seen") catch { _ => "" }
+        let away = ""
+        for l in said { if l.contains("no picture for") && l.starts_with("player 1") { away = l.clone() } }
+        let hidden = seen.contains("hidden") && away != ""
+        if wrong != .Some(0) || !hidden { bad += 1 }
+        out("${if wrong == .Some(0) && hidden { "ok " } else { "BAD" }} ${BROWSERS[o.browser.to_u64()]}, ${browsers_say(net_bench.way_name(o.job.setup.way, false))}: ${if hidden { away } else { "the page was never hidden" }}. It noted: ${seen.replace("\n", ", ")}")
+        if wrong != .Some(0) { out("    ${tail(said, 5)}") }
+        for l in (read_text("${o.job.dir()}/page1.story") catch { _ => "" }).split("\n") { if l != "" { out("    ${l}") } }
+    }
+    bad
+}
+
+const DOORS: [str; 4] = ["near", "fortnight", "longer", "rsa"]
+
+/// A server with a certificate of its own at each of four ports, for half a minute at most.
+fn open_doors(o: Outing) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broken } {
+    let halls = Vec.new_linear<Hall>()
+    defer halls.drain_with { move h => h.close() }
+    for i in 0..DOORS.len { halls.push_linear(hall_open(std.sys.SocketAddr.unspecified(PORT + i.to_u16()), DOORS[i], ["/play"], 1, 1)?) }
+    let until = std.sys.Clock.now() + 30_000_000_000
+    while std.sys.Clock.now() < until && !(std.sys.Fs.exists("${o.job.dir()}/page1.drift") catch { _ => false }) {
+        for i in 0..halls.len() { let _ = halls[i].hear(1)?; halls[i].flush()? }
+    }
+}
+
+fn call_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let words = "call=,https://${o.room()}:${o.game_port()}/play\n"
+    for i in 0..DOORS.len { words = "${words}call=${hash_of(DOORS[i])?},https://${o.room()}:${o.game_port() + i.to_u16()}/play\n" }
+    let _ = serve_page(o, words, o.home(), 28_000_000_000)?
+}
+
+/// Which certificates a browser takes when nobody has signed them.
+fn certificates(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    certificate("fortnight", 14, EC)?
+    certificate("longer", 15, EC)?
+    certificate("rsa", 13, RSA)?
+    let bad = 0u64
+    let cases = [("no hash", false), ("its hash, 13 days", true), ("its hash, 14 days", true), ("its hash, 15 days", false), ("its hash, 13 days, but an RSA key", false)]
+    for browser in asked_browsers(words)? {
+        let o = Outing { job: Job { number: 950 + browser.to_u32(), setup: net_bench.Setup { way: net_bench.QUIC } }, browser }
+        let _ = play_two(o, "doors", "call")?
+        let ends = (read_text("${o.job.dir()}/page1") catch { _ => "" }).split("\n")
+        for i in 0..cases.len() {
+            let (what, may) = cases[i]
+            let lax = i == 4 && browser == WEBKIT // it does not look at the key, although the standard wants no RSA
+            let opens = may || lax
+            let end = if i < ends.len() { ends[i].clone() } else { "nothing" }
+            let well = (end == "opened") == opens && end != "" && end != "nothing"
+            if !well { bad += 1 }
+            out("${if well { "ok " } else { "BAD" }} ${BROWSERS[browser.to_u64()]}, ${what}: ${end}${if lax { ", although the standard forbids it" } else { "" }}")
+        }
+    }
+    bad
+}

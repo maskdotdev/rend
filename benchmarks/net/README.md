@@ -105,7 +105,7 @@ There are two kinds of bursts. Linux counts the first kind in packets. A WebSock
 - Internet, Wi-Fi and phones. All of this is one computer.
 - Any other congestion control than Cubic, and lines that are full instead of lossy.
 - More than two players in a room.
-- A browser. This is the native half.
+- Safari. The [browser lab](browser/README.md) plays the same game in Chromium, Firefox and WebKit.
 - What a player sees after smoothing. The positions here are as they came.
 
 ## What is measured

@@ -1,0 +1,209 @@
+namespace net_lab
+
+// The computer of a player: it serves the page to the browser beside it, tells it the time and takes what it brings back. The
+// page itself is a loop around the module, and all it knows is here in single lines. Its picture changes every time, as that
+// of a game does. Chromium gives a page that never changes only a third of its pictures.
+
+const HOME: u16 = 8080
+const MATERIAL: str = "/tmp/page" // the module and platform/web/transport.mjs
+
+const PAGE: [str; 47] = [
+    "<!doctype html><meta charset=utf-8><title>net</title><canvas width=64 height=64></canvas><script type=module>",
+    "const post = (path, body) => fetch(path, { method: 'POST', body });",
+    "addEventListener('error', event => post('/error', String(event.error ?? event.message)));",
+    "addEventListener('unhandledrejection', event => post('/error', String(event.reason)));",
+    "const { transport } = await import('/transport.mjs');",
+    "const { instance: { exports: program } } = await WebAssembly.instantiateStreaming(fetch('/page.wasm'));",
+    "program.__wasm_call_ctors?.();",
+    "async function clock() {",
+    "  let best = Infinity, offset = 0;",
+    "  for (let i = 0; i < 20; i++) {",
+    "    const before = performance.now(), now = Number(await (await fetch('/now')).text()), after = performance.now();",
+    "    if (after - before < best) { best = after - before; offset = now - (before + after) / 2 * 1e6; }",
+    "  }",
+    "  return offset;",
+    "}",
+    "const words = new Uint8Array(await (await fetch('/words')).arrayBuffer()), offset = await clock();",
+    "const at = program.blood_alloc(65536, 16) >>> 0;",
+    "new Uint8Array(program.memory.buffer, at, words.length).set(words);",
+    "const state = program.page_open(at, words.length, offset), carry = transport(program, state);",
+    "async function traffic() {",
+    "  const counts = (await (await fetch('/traffic')).text()).split(' ').map(Number);",
+    "  program.page_note(state, ...counts, performance.now());",
+    "}",
+    "function result(what) {",
+    "  const parts = [];",
+    "  for (let from = 0, n; (n = program.page_result(state, what, from, at, 65536)); from += n) parts.push(new Uint8Array(program.memory.buffer, at, n).slice());",
+    "  return new Blob(parts);",
+    "}",
+    "await post('/ready', String(offset));",
+    "const canvas = document.querySelector('canvas').getContext('2d');",
+    "let seen = [], pictures = 0, beats = 0;",
+    "document.addEventListener('visibilitychange', () => { seen.push(document.visibilityState + ' ' + Math.round(performance.now()) + ' ' + beats); beats = 0; });",
+    "setInterval(() => beats++, 100);",
+    "async function hide() {",
+    "  if (await (await post('/hide', '')).text() == 'open') open('/away');",
+    "  else setTimeout(post, 30000, '/show', '');",
+    "}",
+    "requestAnimationFrame(async function turn() {",
+    "  const flags = program.page_turn(state, performance.now());",
+    "  carry();",
+    "  canvas.fillStyle = pictures++ % 2 ? 'white' : 'black';",
+    "  canvas.fillRect(0, 0, 64, 64);",
+    "  if (flags & 1) traffic();",
+    "  if (flags & 4) hide();",
+    "  if (!(flags & 2)) return requestAnimationFrame(turn);",
+    "  await post('/result', result(0)); await post('/story', result(1)); await post('/seen', seen.join('\\n')); await post('/done', String(await clock()));",
+    "});</script>"
+]
+
+// Another page that comes in front and goes again.
+const ELSEWHERE: str = "<!doctype html><title>elsewhere</title><script>setTimeout(close, 30000)</script>"
+
+linear struct Visitor { id: u64, fd: std.os.Fd, rx: std.bytes.Bytes }
+struct Question { visitor: u64, path: str, body: std.bytes.Bytes }
+linear struct Pages { door: std.os.Fd, poller: std.sys.Poller, visitors: Vec<Visitor>, next: u64 = 1 }
+
+fn pages_open(here: std.sys.SocketAddr) -> Pages needs { std.sys.Net, std.sys.Poll } fails { Broken } {
+    let door = wire_listen(here)?
+    errdefer std.sys.Net.close_quiet(move door)
+    let poller = std.sys.Poll.open() catch { e => fail Broken { why: "${e}" } }
+    std.sys.Poll.register_fd(mut poller, door.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) ?? ()
+    Pages { door: move door, poller, visitors: Vec.new_linear<Visitor>() }
+}
+
+fn Pages.close(move p: Pages) needs { std.sys.Net, std.sys.Poll } {
+    let Pages { door, poller, visitors, .. } = move p
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move door)
+    visitors.drain_with { move v => { let Visitor { fd, .. } = move v; std.sys.Net.close_quiet(move fd) } }
+}
+
+fn Pages.drop(mut p: Pages, id: u64) needs { std.sys.Net, std.sys.Poll } {
+    let at = 0u64
+    while at < p.visitors.len() && p.visitors[at].id != id { at += 1 }
+    if at == p.visitors.len() { return }
+    let Visitor { fd, .. } = p.visitors.swap_remove(at) ?? return
+    std.sys.Poll.deregister_fd(mut p.poller, fd.borrow()) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// The next question that is complete, or nothing if none comes until then. A browser also opens connections and says nothing.
+fn Pages.ask(mut p: Pages, until: u64) -> Option<Question> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        let gone: Vec<u64> = []
+        for i in 0..p.visitors.len() {
+            if question(p.visitors[i].rx.view_of()) is .Some((path, from, size)) {
+                let body = std.bytes.Bytes.new()
+                body.push_bytes(p.visitors[i].rx.view_of()[from..from + size])
+                p.visitors[i].rx.clear()
+                return .Some(Question { visitor: p.visitors[i].id, path, body })
+            }
+        }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let _ = std.sys.Poll.wait(mut p.poller, mut events, .Some(until - now)) ?? 0
+        for e in events {
+            if e.token.raw == 0 {
+                let fd = std.sys.Net.accept_nonblocking(p.door) catch { _ => continue }
+                std.sys.Poll.register_fd(mut p.poller, fd.borrow(), std.sys.Token { raw: p.next }, std.sys.Interest.of(.Readable)) ?? ()
+                p.visitors.push_linear(Visitor { id: p.next, fd: move fd, rx: std.bytes.Bytes.new() })
+                p.next += 1
+                continue
+            }
+            for i in 0..p.visitors.len() { if p.visitors[i].id == e.token.raw && !p.visitors[i].hear() { gone.push(e.token.raw) } }
+        }
+        for id in gone { p.drop(id) }
+    }
+    .None
+}
+
+/// Reads what has come. Returns whether the browser is still there.
+fn Visitor.hear(mut v: Visitor) -> bool needs { std.sys.Net } {
+    while (std.sys.Net.recv_upto(v.fd, mut v.rx, 1 << 20) catch { _ => return true }) > 0 {}
+    false
+}
+
+/// The path of a whole request, and where its body is.
+fn question(rx: [u8]) -> Option<(str, u64, u64)> {
+    let mark: [u8; 4] = [13, 10, 13, 10]
+    let end = std.bytes.find(rx, 0, rx.len, mark)
+    if end >= rx.len { return .None }
+    let head = std.text.from_utf8_lossy(rx[..end])
+    let size = 0u64
+    for line in head.split("\r\n") { if line.lower().starts_with("content-length:") { size = std.num.parse_u64(line[15..].trim()) ?? 0 } }
+    if rx.len < end + 4 + size { return .None }
+    let words = split(head)
+    if words.len() < 2 { return .None }
+    .Some((words[1].clone(), end + 4, size))
+}
+
+/// Answers and hangs up.
+fn Pages.answer(mut p: Pages, to: u64, kind: str, bytes: [u8]) needs { std.sys.Net, std.sys.Poll } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 ${if kind == "" { "404 Not Found" } else { "200 OK" }}\r\nContent-Type: ${kind}\r\nContent-Length: ${bytes.len}\r\nConnection: close\r\n")
+    // With these a page gets the exact clock.
+    out.push_str("Cache-Control: no-store\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n\r\n")
+    out.push_bytes(bytes)
+    for i in 0..p.visitors.len() {
+        if p.visitors[i].id != to { continue }
+        std.sys.Net.set_nonblocking(p.visitors[i].fd, false) ?? ()
+        std.sys.Net.send(p.visitors[i].fd, out.view_of()) ?? ()
+    }
+    p.drop(to)
+}
+
+/// Serves one page from its first request to its last, and keeps what it brings. `words` are for its module.
+fn serve_page(o: Outing, words: str, here: std.sys.SocketAddr, within: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let mine = "${o.job.dir()}/page${o.job.seat + 1}"
+    let pages = pages_open(here)?
+    defer pages.close()
+    let until = std.sys.Clock.now() + within
+    let browser = browser_start(o, mine)?
+    defer browser_stop(move browser)
+    let errors = ""
+    let offset: f64 = 0.0
+    let done = false
+    while !done {
+        let q = pages.ask(until) ?? break
+        let text = std.text.from_utf8_lossy(q.body.view_of())
+        match q.path {
+            "/" => pages.answer(q.visitor, "text/html", page().view_of()),
+            "/hide" => pages.answer(q.visitor, "text/plain", std.bytes.of_str(hide(o.browser)?).view_of()),
+            "/show" => { show(o.browser)?; pages.answer(q.visitor, "text/plain", []) },
+            "/away" => pages.answer(q.visitor, "text/html", std.bytes.of_str(ELSEWHERE).view_of()),
+            "/transport.mjs" => pages.answer(q.visitor, "text/javascript", std.bytes.of_str(spoiled(o.fault, read_text("${MATERIAL}/transport.mjs")?)?).view_of()),
+            "/page.wasm" => pages.answer(q.visitor, "application/wasm", read("${MATERIAL}/page.wasm")?.view_of()),
+            "/words" => pages.answer(q.visitor, "text/plain", std.bytes.of_str(words).view_of()),
+            "/which" => pages.answer(q.visitor, "text/plain", std.bytes.of_str("${o.job.number} ${std.sys.Process.pid()}").view_of()), // for whoever opens WebKit
+            "/now" => pages.answer(q.visitor, "text/plain", std.bytes.of_str("${std.sys.Clock.now()}").view_of()),
+            "/traffic" => {
+                let t = traffic(o.card())?
+                pages.answer(q.visitor, "text/plain", std.bytes.of_str("${t.sent} ${t.received} ${t.packets_out} ${t.packets_in}").view_of())
+            },
+            "/ready" => { offset = std.num.parse_f64(text) ?? 0.0; save("${mine}.ready", std.bytes.of_str("${std.sys.Clock.now()}").view_of())?; pages.answer(q.visitor, "text/plain", []) },
+            "/error" => { errors = "${errors}${text}\n"; pages.answer(q.visitor, "text/plain", []) },
+            "/result" => { save(mine, q.body.view_of())?; pages.answer(q.visitor, "text/plain", []) },
+            "/story" => { save("${mine}.story", q.body.view_of())?; pages.answer(q.visitor, "text/plain", []) },
+            "/seen" => { save("${mine}.seen", q.body.view_of())?; pages.answer(q.visitor, "text/plain", []) },
+            "/done" => {
+                let drift = ((std.num.parse_f64(text) ?? 0.0) - offset) / 1000.0
+                save("${mine}.drift", std.bytes.of_str("${drift.to_i64()}").view_of())?
+                pages.answer(q.visitor, "text/plain", [])
+                done = true
+            },
+            _ => pages.answer(q.visitor, "", [])
+        }
+    }
+    save("${mine}.errors", std.bytes.of_str(errors).view_of())?
+    done
+}
+
+fn page() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for line in PAGE { out.push_str(line); out.push_byte(10) }
+    out
+}
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Broken } { std.text.from_utf8_lossy(read(path)?.view_of()) }
