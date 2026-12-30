@@ -23,11 +23,7 @@ fn Guest.hang_up(mut g: Guest) needs { quic.Native, std.sys.Net, std.sys.Poll } 
         std.sys.Poll.deregister_fd(mut g.poller, w.fd.borrow()) ?? ()
         w.close()
     }
-    while g.links.len() > 0 {
-        let l = g.links.pop() ?? return
-        std.sys.Poll.deregister_fd(mut g.poller, l.fd.borrow()) ?? ()
-        l.close()
-    }
+    g.give_up()
     g.told = false
     g.linked = false
 }
@@ -55,6 +51,15 @@ fn Guest.dial(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.sys.
             .Some(())
         } catch { Broken { .. } => .None }
         let _ = dialed
+    }
+}
+
+/// Drops what belongs to UDP after the player has given it up.
+fn Guest.give_up(mut g: Guest) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    while g.links.len() > 0 {
+        let l = g.links.pop() ?? return
+        std.sys.Poll.deregister_fd(mut g.poller, l.fd.borrow()) ?? ()
+        l.close()
     }
 }
 
@@ -134,6 +139,7 @@ fn play_guest(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.
         if now >= due {
             g.tape.frame(now)
             frame += 1
+            if g.tape.player.way == net_bench.WEBSOCKET { g.give_up() }
             let plays = g.tape.player.step() is .Some(_)
             if plays != playing { playing = plays; g.tape.note(traffic("way")?, now) }
         }

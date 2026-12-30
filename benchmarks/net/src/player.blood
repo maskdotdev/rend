@@ -172,6 +172,8 @@ pub fn Player.frame(mut p: Player, now: u64) {
         }
         p.anew = true
     }
+    // The second connection never came. Everything goes on over the first, which works.
+    if p.way == BOTH && p.welcomed > 0 && !p.air && now > p.welcomed + 2 * QUIET_NS { p.way = WEBSOCKET }
     if p.base is .None && p.welcomed > 0 && now > p.welcomed + WARM_NS {
         if p.clock.steers(now, SPARE) is .Some(tick) { if tick.to_u64() > p.frames { p.base = .Some(tick - p.frames.to_u32()) } }
     }

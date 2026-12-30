@@ -1,0 +1,65 @@
+namespace net_lab
+
+// Looks at the packets themselves, before and after the place where Linux drops some. If the kernel handed over many at
+// once, one loss would take all of them along and every number of this lab would be wrong.
+
+/// What a capture on one card says about one direction.
+struct Flow { packets: u64 = 0, largest: u64 = 0, notices: u64 = 0, others: u64 = 0 }
+
+fn big_u16(b: [u8], at: u64) -> u64 { b[at].to_u64() * 256 + b[at + 1].to_u64() }
+
+/// Counts the packets of one protocol from one address in a file of tcpdump.
+fn flow(file: [u8], protocol: u8, from: [u8; 4]) -> Flow fails { Broken } {
+    if file.len < 24 || std.bytes.load_u32_le(file, 0) != 0xa1b2c3d4 { fail Broken { why: "tcpdump wrote something else" } }
+    let f = Flow {}
+    let at = 24u64
+    while at + 16 <= file.len {
+        let kept = std.bytes.load_u32_le(file, at + 8).to_u64()
+        let packet = at + 16
+        at = packet + kept
+        if at > file.len || kept < 34 || big_u16(file, packet + 12) != 0x0800 { continue }
+        let ip = packet + 14
+        let same = true
+        for i in 0u64..4 { if file[ip + 12 + i] != from[i] { same = false } }
+        if !same { continue }
+        // Whoever ends first makes the kernel answer the other one that nobody is there any more.
+        if file[ip + 9] == 1 { f.notices += 1; continue }
+        if file[ip + 9] != protocol { f.others += 1; continue }
+        f.packets += 1
+        f.largest = std.num.max(f.largest, big_u16(file, ip + 2))
+    }
+    f
+}
+
+fn proof() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    papers()?
+    let jobs: Vec<Job> = []
+    for way in [net_bench.WEBSOCKET, net_bench.QUIC] {
+        jobs.push(Job { number: 900 + way.to_u32(), setup: net_bench.Setup { way, steps: 1500 }, line: net_bench.Line { round: 150, loss: 50 } })
+    }
+    let cmds: Vec<std.sys.Command> = []
+    for job in jobs { cmds.push(myself("watched", job, "")?) }
+    together(cmds, 2)?
+    let wrong = 0u64
+    for job in jobs {
+        let (room, player) = (read("${job.dir()}/r1.pcap")?, read("${job.dir()}/p1.pcap")?)
+        let protocol = if job.setup.way == net_bench.WEBSOCKET { 6u8 } else { 17 }
+        let counts = split(std.text.from_utf8_lossy(read("${job.dir()}/queues")?.view_of()))
+        for down in [true, false] {
+            let from: [u8; 4] = if down { [10, 77, 10, 1] } else { [10, 77, 11, 2] }
+            // What the room says comes in at r1 and goes on at p1. What the player says takes the other way.
+            let before = flow(if down { room.view_of() } else { player.view_of() }, protocol, from)?
+            let after = flow(if down { player.view_of() } else { room.view_of() }, protocol, from)?
+            let card = if down { "p1" } else { "r1" }
+            let dropped = 0u64
+            for i in 0..counts.len().saturating_sub(2) { if counts[i] == card { dropped = std.num.parse_u64(counts[i + 2]) catch { _ => 0 } } }
+            let (came, left) = (before.packets + before.notices, after.packets + after.notices)
+            let lost = came - std.num.min(came, left)
+            let right = lost > 0 && lost == dropped && before.largest <= 1500 && after.largest == before.largest && before.others == 0
+            if !right { wrong += 1 }
+            std.sys.Stdio.write_out("${if right { "right" } else { "WRONG" }}: ${if protocol == 6 { "TCP" } else { "UDP" }} ${if down { "to" } else { "from" }} the player: ${came} packets came to the wire and ${left} left it. ${lost} are missing and the queue dropped ${dropped}. The largest had ${before.largest} bytes. ${before.notices} were notices of the kernel at the end\n") catch { _ => () }
+        }
+        std.sys.Fs.remove_tree(job.dir()) catch { _ => () }
+    }
+    wrong
+}

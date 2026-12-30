@@ -178,16 +178,38 @@ test "a direction that is blocked for a while ends a connection and not the sess
 }
 
 test "without UDP the same session goes on over a WebSocket" {
-    // Giving UDP up takes two tries of two seconds, so this play begins later.
-    let late = setup(QUIC, false, 3)
-    late.start = 480
-    let t = table(late, 25, 0, 1)
-    t.no_udp = true
-    t.run(20000)
-    let s = t.score()?
-    assert t.players[0].player.way == WEBSOCKET
-    assert t.players[0].player.dials == 3
-    assert s.unanswered == 0 && s.wrongs == []
+    // Side by side, the WebSocket is there already. QUIC alone tries twice before it gives up.
+    for (way, dials) in [(QUIC, 3u32), (BOTH, 1)] {
+        let late = setup(way, false, 3)
+        late.start = 480
+        let t = table(late, 25, 0, 1)
+        t.no_udp = true
+        t.run(20000)
+        let s = t.score()?
+        assert t.players[0].player.way == WEBSOCKET
+        assert t.players[0].player.dials == dials
+        assert s.unanswered == 0 && s.wrongs == []
+    }
+}
+
+fn held(scores: [Score], way: u8) -> Vec<bool> {
+    let all: Vec<bool> = []
+    for one in judge(scores, way, false) { all.push(one.holds) }
+    all
+}
+
+test "the table and the verdict hold a way against the WebSocket at 150 ms and 2% loss" {
+    let scores: Vec<Score> = []
+    for (way, age, hit, denied) in [(WEBSOCKET, 300_000u32, 400_000u32, 9u32), (QUIC, 150_000, 400_000, 0), (BOTH, 151_000, 400_001, 1)] {
+        scores.push(Score { line: Line { round: 150, loss: 20 }, setup: setup(way, false, 1), ages: [age], hits: [hit], shots: 10, denied })
+        scores.push(Score { line: Line { round: 50, loss: 50, bursts: true }, setup: setup(way, false, 1), ages: [age], hits: [hit], shots: 10, unanswered: 1 })
+    }
+    assert held(scores, QUIC) == [true, true, true, true, true]
+    assert held(scores, BOTH) == [false, false, false, true, false]
+    assert judge(scores, QUIC, true).is_empty()
+    let text = board(scores)
+    assert text.contains("| 150 ms, 2% | side by side | 151 | 151 (151–151) |")
+    assert text.contains("| 50 ms, 5% in bursts | QUIC |")
 }
 
 test "a tape plays again on its own, and one changed byte is noticed" {

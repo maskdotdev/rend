@@ -64,7 +64,7 @@ fn site_open(job: Job) needs { std.sys.Process } fails { Broken } {
         tc("-n w${n} qdisc add dev p${s} root netem ${netem(job, s, false)}")?
         tc("-n w${n} qdisc add dev r${s} root netem ${netem(job, s, true)}")?
     }
-    if job.trouble == net_bench.NO_UDP { ip("-n w${n} rule add iif p1 ipproto udp blackhole")? }
+    if job.trouble == net_bench.NO_UDP { ip("-n w${n} rule add iif p1 ipproto 17 blackhole")? }
 }
 
 fn site_close(job: Job) needs { std.sys.Process } {
@@ -104,8 +104,8 @@ fn play_trouble(job: Job) needs { std.sys.Process, std.sys.Clock } fails { Broke
     wait(w.from)
     if job.trouble == net_bench.MOVED {
         // Nothing that is still under way to the old address arrives anywhere.
-        ip("-n p${n}-1 addr add 10.77.11.3/24 dev way")?
         ip("-n p${n}-1 addr del 10.77.11.2/24 dev way")?
+        ip("-n p${n}-1 addr add 10.77.11.3/24 dev way")?
         ip("-n p${n}-1 route replace default via 10.77.11.1")?
         ip("-n w${n} route add blackhole 10.77.11.2/32")?
         return

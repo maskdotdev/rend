@@ -22,6 +22,7 @@ pub struct Score {
     pub down: u64 = 0,
     pub late: u32 = 0, // ticks that were settled without the player's own command
     pub dials: u32 = 0, // connections beyond the first
+    pub fell: u32 = 0, // players that gave UDP up
     pub misplaced: u32 = 0, // positions that belong to somebody else
     pub tardy: u32 = 0, // by how much the worst 1% of all ticks and pictures were behind time
     pub wrongs: Vec<str> = [] // what is not in the right state at the end
@@ -74,6 +75,7 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
             s.down += rate(a.sent, b.sent, b.packets_out - a.packets_out, truth.setup.steps) / 2
         }
         s.dials += p.dials - 1
+        if p.way != truth.setup.way { s.fell += 1 }
         s.late += truth.late[seat]
         for wrong in amiss(truth, p, seat) { s.wrongs.push(wrong.clone()) }
     }
@@ -100,11 +102,12 @@ pub fn share(sorted: Vec<u32>, thousandths: u64) -> u32 {
     sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
 }
 
-/// The numbers of this one run in the order of the lab's list, in milliseconds, units and KiB a second.
+/// The numbers of this one run in the order of the lab's list, in milliseconds, units and KiB a second. The last
+/// is in microseconds.
 pub fn Score.numbers(s: Score) -> str {
     let (ages, errors, hits) = (s.ages.clone(), s.errors.clone(), s.hits.clone())
     ages.sort()
     errors.sort()
     hits.sort()
-    "${ms(share(ages, 500))} ${ms(share(ages, 990))} ${units(share(errors, 500))} ${units(share(errors, 990))} ${ms(share(hits, 500))} ${ms(share(hits, 990))} ${s.shots} ${s.denied} ${s.unanswered} ${kib(s.up)} ${kib(s.down)} ${s.late} ${s.dials} ${s.misplaced} ${ms(s.tardy)}"
+    "${ms(share(ages, 500))} ${ms(share(ages, 990))} ${units(share(errors, 500))} ${units(share(errors, 990))} ${ms(share(hits, 500))} ${ms(share(hits, 990))} ${s.shots} ${s.denied} ${s.unanswered} ${kib(s.up)} ${kib(s.down)} ${s.late} ${s.dials} ${s.fell} ${s.misplaced} ${s.tardy}"
 }

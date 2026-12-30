@@ -18,6 +18,9 @@ fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, s
         "trouble" => { play_trouble(read_job(words)?)?; 0 },
         "run" => { play_run(read_job(words)?, false)?; 0 },
         "measure" => { measure(words)?; 0 },
+        "watched" => { play_run(read_job(words)?, true)?; 0 },
+        "faults" => if faults(words)? == 0 { 0 } else { 1 },
+        "proof" => if proof()? == 0 { 0 } else { 1 },
         "recover" => if recover(words)? == 0 { 0 } else { 1 },
         other => fail Broken { why: "${other} is nothing that the lab can do" }
     }

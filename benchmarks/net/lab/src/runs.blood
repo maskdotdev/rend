@@ -91,7 +91,7 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     let seeds = word(words, "seeds", if quick { 2 } else { 5 })?
     let first = word(words, "first", 1)?
     let steps = word(words, "steps", if quick { 1200 } else { 3600 })?.to_u32()
-    let width = word(words, "width", 8)?
+    let width = word(words, "width", 16)?
     let lines: Vec<net_bench.Line> = []
     if quick { for round in [50u32, 150] { lines.push(net_bench.Line { round, loss: 20 }) } }
     else { for round in [50u32, 150] { for (loss, bursts) in [(0u32, false), (20, false), (50, false), (20, true), (50, true)] { lines.push(net_bench.Line { round, loss, bursts }) } } }
@@ -116,8 +116,9 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     together(cmds, width)?
     say("played in ${(std.sys.Clock.now() - began) / 1_000_000_000} s. Load after: ${load()}")
     let scores: Vec<net_bench.Score> = []
-    let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials misplaced tardy most_packets dropped wrongs\n"
+    let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced tardy_us most_packets dropped wrongs\n"
     let wrongs = 0u64
+    let (kind, tardy) = ("", 0u32)
     for job in jobs {
         let s = score_of(job)?
         let (most, dropped) = (0u64, 0u64)
@@ -138,10 +139,15 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
             folder(to)?
             for name in ["room", "player1", "player2"] { save("${to}/${name}", read("${job.dir()}/${name}")?.view_of())? }
         }
+        if std.sys.Fs.exists("${job.dir()}/congestion") catch { _ => false } {
+            let named = std.text.from_utf8_lossy(read("${job.dir()}/congestion")?.view_of())
+            if kind == "" { kind = named } else if kind != named { fail Broken { why: "the WebSockets used ${kind} and ${named}" } }
+        }
+        tardy = std.num.max(tardy, s.tardy)
         std.sys.Fs.remove_tree(job.dir()) catch { _ => () }
         scores.push(s)
     }
-    let text = "${net_bench.board(scores)}\n${wrongs} things were not in the right state at the end.\n"
+    let text = "${net_bench.board(scores)}\n${wrongs} things were not in the right state at the end. The WebSocket used ${kind} against congestion and QUIC cubic. In the busiest run the worst 1% of ticks and pictures came ${tardy} us late.\n"
     for (way, repeats) in [(net_bench.QUIC, false), (net_bench.BOTH, false), (net_bench.QUIC, true)] {
         text = "${text}\n"
         for one in net_bench.judge(scores, way, repeats) { text = "${text}${if one.holds { "holds " } else { "MISSED" }}  ${one.said}\n" }
@@ -160,7 +166,7 @@ fn troubles(words: [str]) -> Vec<Job> fails { Broken } {
             if trouble == net_bench.NO_UDP && way == net_bench.WEBSOCKET { continue }
             jobs.push(Job {
                 number: 1000 + word(words, "base", 0)?.to_u32() * 100 + jobs.len().to_u32(), trouble,
-                setup: net_bench.Setup { way, seed: word(words, "seed", 1)?, steps: 1500 }, line: net_bench.Line { round: 50, loss: 20 }
+                setup: net_bench.Setup { way, seed: word(words, "seed", 1)?, steps: 1500, repeats: word(words, "repeats", 0)? == 1 }, line: net_bench.Line { round: 50, loss: 20 }
             })
         }
     }
@@ -173,13 +179,13 @@ fn recover(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Std
     let jobs = troubles(words)?
     let cmds: Vec<std.sys.Command> = []
     for job in jobs { cmds.push(myself("run", job, "")?) }
-    together(cmds, word(words, "width", 9)?)?
+    together(cmds, word(words, "width", 17)?)?
     let wrong = 0u64
     for job in jobs {
         let (room, players) = tapes(job)?
         let exam = net_bench.examine(job.trouble, room.view_of(), players) catch { net_bench.Parted { at, why } => net_bench.Exam { wrongs: ["the tape parts at ${at}: ${why}"], story: "" } }
         let end = if exam.wrongs.is_empty() { "ends as it should" } else { "WRONG: ${std.text.join(exam.wrongs, "; ")}" }
-        std.sys.Stdio.write_out("${net_bench.TROUBLES[job.trouble.to_u64()]}, ${net_bench.way_name(job.setup.way, false)}: ${end}. ${exam.story}\n") catch { _ => () }
+        std.sys.Stdio.write_out("${net_bench.TROUBLES[job.trouble.to_u64()]}, ${net_bench.way_name(job.setup.way, job.setup.repeats)}: ${end}. ${exam.story}\n") catch { _ => () }
         if !exam.wrongs.is_empty() { wrong += 1 }
         std.sys.Fs.remove_tree(job.dir()) catch { _ => () }
     }
