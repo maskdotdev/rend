@@ -325,7 +325,10 @@ priv fn live_client(slot: LiveSlot, reply: std.json.Value, command: str, verifie
 priv fn live_serve(mut s: Dev, mut run: DevRun)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { Invalid } {
     let file = ""
-    for entry in path_list(s.live.dir)? { if file == "" && entry.name.ends_with(".ask") && live_named(entry.name[..entry.name.len() - 4]) { file = "${s.live.dir}/${entry.name}" } }
+    for entry in path_list(s.live.dir)? {
+        if entry.name == "stop" { s.stopping = true; return }
+        if file == "" && entry.name.ends_with(".ask") && live_named(entry.name[..entry.name.len() - 4]) { file = "${s.live.dir}/${entry.name}" }
+    }
     if file == "" { return }
     s.live.busy = true
     let reply = try { live_execute(mut s, mut run, std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "Unknown live command" })? } catch {

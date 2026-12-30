@@ -5,19 +5,24 @@
 // Everything happens in one loop. Builds run beside it as children of this program.
 namespace projects
 
-priv const DEV_USAGE: str = "Usage: ./rend dev GAME [options]
+priv const DEV_USAGE: str = "Usage: ./rend dev [GAME] [options]
 
-Play a game while you edit it. Rules and art reload in place and the session continues.
+Play a game in the foreground while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
-  --target NAME   web, macos or both (both on Apple silicon, otherwise web)
+  --game GAME     game name or folder instead of a positional GAME (default: wispwake)
+  --target NAME   web, macos (also native) or both (both on Apple silicon, otherwise web)
+  --targets LIST  also accepts native,web for both players
+  --stop          stop this game's preview
+  --restart       stop this game's preview first, then start a new one
+  --pid PID       choose one of several previews for --stop or --restart
   --seed N        start from this seed (default: random). The player's save is never used
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
   --paused        start at tick zero for ./rend live GAME step, verify or branch
   --json          print the address and every revision as a line of JSON. A build that fails
                   names its cause, the file and line and what to do next
-  --server        start this game's development server, when supplied
+  --server        start the development server with ./rend dev GAME --server, when supplied
   --duo           request both seats from the game's server. Implies --server
   -h, --help      show this help
 "
@@ -422,7 +427,6 @@ priv fn dev_open(mut s: Dev, mut run: DevRun)
 /// Ends everything that this preview began.
 priv fn dev_close(s: Dev, move run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals } {
     let DevRun { server, children, signals } = move run
-    if s.live.dir != "" { std.sys.Fs.remove_tree(s.live.dir) ?? () }
     children.drain_with { move one =>
         let DevChild { kind, child, .. } = move one
         if kind == .App {
@@ -433,6 +437,7 @@ priv fn dev_close(s: Dev, move run: DevRun) needs { std.sys.Fs, std.sys.Process,
     }
     server.drain_with { move one => serve_shut(move one) }
     if s.home != "" { std.sys.Fs.remove_tree(s.home) ?? () }
+    if s.live.dir != "" { std.sys.Fs.remove_tree(s.live.dir) ?? () }
     std.sys.Signals.close(move signals) ?? ()
 }
 
@@ -479,17 +484,28 @@ priv fn dev_number(given: DevGiven, option: str, most: u64) -> Option<u64> fails
 
 priv fn dev_command(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { Invalid } {
-    let given = dev_given("dev", args, ["--target", "--seed", "--port"], ["--no-open", "--paused", "--json"])?
+    let given = preview_dev(args)?
     if given.values.contains("--help") { std.sys.Stdio.write_out(DEV_USAGE) ?? (); return }
-    if given.words.len() != 1 { fail Invalid { message: "Name one game or its folder. See ./rend dev GAME --help." } }
+    let game = find_game(root, cwd, given.words[0])?
+    let pid = given.values.lookup("--pid") ?? ""
+    if given.values.contains("--stop") {
+        let stopped = preview_stop(root, game.name, pid)?
+        if given.values.contains("--json") {
+            let out = std.json.object()
+            out.push("game", string_value(game.name))
+            out.push("stopped", .Bool { value: stopped })
+            share_print((move out).finish().encode())
+        } else { share_print(if stopped { "Stopped ${game.name}." } else { "No active preview for ${game.name}." }) }
+        return
+    }
     let seed = dev_number(given, "--seed", 0xffffffff)?
     let port = dev_number(given, "--port", 65535)? ?? 0
     let silicon = app_silicon(root)?
     let target = given.values.lookup("--target") ?? if silicon { "both" } else { "web" }
-    if !core_among(["web", "macos", "native", "both"], target) { fail Invalid { message: "--target is web, macos or both." } }
+    if !core_among(["web", "macos", "native", "both"], target) { fail Invalid { message: "For live previews choose --target web, macos or both. Use ./rend devices for other platforms." } }
     if target != "web" && !silicon { fail Invalid { message: "The native preview needs a Mac with Apple silicon. Use --target web." } }
     let web = target == "web" || target == "both"
-    let game = find_game(root, cwd, given.words[0])?
+    if given.values.contains("--restart") { let _ = preview_stop(root, game.name, pid)? }
     let exe = std.sys.Process.self_path() ?? fail Invalid { message: "Cannot find this program again" }
     let random = std.sys.Random.bytes(4) ?? fail Invalid { message: "This computer gave no random numbers" }
     let s = Dev { root: root.clone(), exe, game, web, native: target != "web", seed: seed ?? packet_u32(random, 0), paused: given.values.contains("--paused"),

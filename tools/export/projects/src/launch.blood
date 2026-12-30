@@ -18,7 +18,6 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
 ./rend replay GAME FILE --target NAME opens a recording, and --rematch practices a loss. See ./rend replay GAME --help.
 "
 priv const LAUNCH_PLAYERS: [str; 3] = ["macos", "web", "both"]
-priv const LAUNCH_EVIDENCE: str = "tools/pixels/evidence.mjs"
 /// The session offers practice at the end of a lost recording. This is REMATCH in engine/src/pixels.blood.
 priv const LAUNCH_REMATCH: u32 = 256
 /// What stays as it is in the address of a file, besides letters and digits.
@@ -174,7 +173,7 @@ priv fn launch_practice(root: str, q: Query, report: std.json.Value)
 
 /// Opens a verified recording in its players, or has them watched while they play it. `report` is what the command found.
 priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     let target = (q.given.lookup("target") ?? launch_usual(root)?).clone()
     if q.given.lookup("evidence") is .Some(folder) {
         let told = launch_evidence(root, q, target, folder)?
@@ -191,17 +190,4 @@ priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.V
     if rematch && typed_flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(play_whole(text, "at", 0, PLAY_MOST_TICKS - 1)?) } }
     let opened = launch_players(root, q.project, target, Launch { file: q.file.clone(), tape: player_bytes(q.file)?, rematch, at })?
     assess_with(report, "opened", opened)
-}
-
-/// Has the players watched by Playwright and the hooks of the Mac app, which stay outside of Blood as independent witnesses.
-/// They end with this command, whose silence they hear.
-priv fn launch_evidence(root: str, q: Query, target: str, folder: str) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
-    let node = std.sys.which("node", .BinaryOnly) ?? fail Invalid { message: "--evidence watches the players with Playwright, which needs Node.js 20 or newer. Everything else works without it" }
-    let order = std.json.object()
-    order.push("project", q.project)
-    order.push("file", string_value(q.file))
-    order.push("target", string_value(target))
-    order.push("folder", string_value(folder))
-    if q.given.lookup("browser") is .Some(name) { order.push("browser", string_value(name)) }
-    picture_asked(root, node, [LAUNCH_EVIDENCE], "The witness of the players", order.finish())?
 }

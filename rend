@@ -9,7 +9,7 @@
 #   ./rend pack GAME       pack a file-based presentation and print its path
 #   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend studio          edit, play and export a scene in the native Blood app
-#   ./rend dev             run the native and web previews with hot reload
+#   ./rend dev             preview Wispwake with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
 #   ./rend --renderer quads run GAME   select a second presentation declared by the game
@@ -29,9 +29,9 @@
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play the siege on Mac and web, search it or pack it to share
-#   ./rend live ARGS...    drive the running previews and verify their frames
+#   ./rend live ARGS...    control Wispwake or a named game
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
-#   ./rend ota ARGS...     install two shells and test signed local updates
+#   ./rend ota ARGS...     try signed local updates of Wispwake
 #   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
@@ -208,45 +208,25 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share|riftfall|siege|devices) recording_command=1 ;;
-    # Only a note replays a recording, which needs the compiler.
+    run|inspect|fork|check|tune|render|runs|share|riftfall|siege|devices|pace|ota) recording_command=1 ;;
     proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
-    # Without a game these open and drive the shell and its page.
     dev|live)
-        case $1/${2:-} in
-            dev/-*|live/-*) ;;
-            live/*) if is_game "${2:-}"; then recording_command=1; fi ;;
-            dev/[a-z]*|dev/*/*|dev/.|dev/..) recording_command=1 ;;
-        esac
-        case "$recording_command $* " in
-            1*" --server "*|1*" --duo "*)
+        # Only an explicitly requested server runs the game's own JavaScript adapter.
+        # The session preview (including Wispwake with no name) always runs in Blood.
+        case " $* " in
+            *" --server "*|*" --duo "*)
                 command -v node >/dev/null 2>&1 || die 'The development server of a game requires Node.js 20 or newer.'
+                # This service owns one disposable world for the whole checkout. Stopping
+                # it is separate from closing any of the named session previews.
+                if [ "$1" = dev ] && [ "${2:-}" = --server ] && [ "${3:-}" = --stop ]; then
+                    shift 2
+                    exec node "$root/tools/preview/cli.mjs" dev "$@"
+                fi
                 exec node "$root/tools/pixels/server.mjs" "$@" ;;
-        esac ;;
+        esac
+        recording_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) if [ ! -f "${2:-}" ] && is_game "${2:-}"; then recording_command=1; fi ;;
-    # The Wispwake lab has commands of its own.
-    ota) case ${2:-} in game|pixels) recording_command=1 ;; esac ;;
-esac
-case ${1:-} in
-    pace)
-        command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/pace.mjs" "$@"
-        ;;
-    ota)
-        if [ -z "$recording_command" ]; then
-            command -v node >/dev/null 2>&1 || die 'The Wispwake update lab requires Node.js 22.16 or newer.'
-            shift
-            exec node "$root/tools/ota/cli.mjs" "$@"
-        fi
-        ;;
-    dev|live)
-        if [ -z "$recording_command" ]; then
-            command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
-            exec node "$root/tools/preview/cli.mjs" "$@"
-        fi
-        ;;
 esac
 
 # Blood has one writer per workspace. Keep the lock in the shell, never in

@@ -273,26 +273,27 @@ priv fn report_round(value: f64, places: u64) -> std.json.Value {
     media_number(std.num.parse_f64(report_fixed(value, places)) ?? value)
 }
 
-/// Number.toFixed for one or two places. It rounds the exact value of the number, and a tie away from
+/// Number.toFixed for zero to three places. It rounds the exact value of the number, and a tie away from
 /// zero, so 1.005 gives 1.00 and 0.125 gives 0.13.
 priv fn report_fixed(value: f64, places: u64) -> str {
     let size = value.abs()
-    let scale: u64 = if places == 1 { 10 } else { 100 }
+    let scale: u64 = [1u64, 10, 100, 1000][places]
     if size >= 9007199254740992.0 { return media_number(value).encode() }
     let whole = size.to_u64()
     let part: u64 = 0
     let rest = size - whole.to_f64()
-    // Less than this rounds to nothing. Every bit of anything larger fits in 62 places.
-    if rest >= 0.0009765625 {
-        let bits = (rest * 4611686018427387904.0).to_u64()
+    // Less than this rounds to nothing. Every bit of anything larger fits in 63 places.
+    if rest >= 0.00048828125 {
+        let bits = (rest * 9223372036854775808.0).to_u64()
         let high = (bits >> 32) * scale + (((bits & 0xffffffff) * scale) >> 32)
-        part = (high >> 30) + ((high >> 29) & 1)
+        part = (high >> 31) + ((high >> 30) & 1)
         if part == scale {
             whole += 1
             part = 0
         }
     }
     let sign = if value < 0.0 && whole + part > 0 { "-" } else { "" }
-    let zero = if scale == 100 && part < 10 { "0" } else { "" }
+    if places == 0 { return "$sign$whole" }
+    let zero = if places == 3 && part < 10 { "00" } else if places > 1 && part < scale / 10 { "0" } else { "" }
     "$sign$whole.$zero$part"
 }

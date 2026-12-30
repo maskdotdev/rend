@@ -139,8 +139,8 @@ priv fn run(args: [str]) -> u8
     if args.len() >= 3 && args[2] == "export" { return export_command(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "riftfall" { return riftfall_command(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "siege" { return siege_command(args[0], args[1], args[3..]) }
-    // Before the command stands `game`, or `pixels` in the older spelling.
-    if args.len() >= 4 && args[2] == "ota" { return updates_command(args[0], args[1], args[4..]) }
+    if args.len() >= 3 && args[2] == "ota" { return ota_command(args[0], args[1], args[3..]) }
+    if args.len() >= 3 && args[2] == "pace" { return pace_command(args[0], args[1], args[3..]) }
     try {
         if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
             let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
@@ -257,7 +257,8 @@ priv fn run(args: [str]) -> u8
                 std.sys.Stdio.eprintln(message)
                 return 1
             }
-            let found = diagnose(args[0], args[1], args[2], diagnose_asked(args[3..]), message)
+            let asked = if args[2] == "dev" || args[2] == "live" { preview_asked(args[2], args[3..]) } else { diagnose_asked(args[3..]) }
+            let found = diagnose(args[0], args[1], args[2], asked, message)
             if core_among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
             std.sys.Stdio.eprintln("rend: ${diagnose_text(found)}")
             1

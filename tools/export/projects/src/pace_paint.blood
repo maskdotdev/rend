@@ -1,0 +1,68 @@
+// How many times the game paints its screen and whether a fast display gets pictures between ticks.
+// Record the first policy once, then ask the full session for both pictures at each sampled tick.
+namespace projects
+
+priv fn pace_bot(job: PaceJob) -> Recording
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend pace to select the compiler" }
+    let exe = build_worker(job.root, job.project, compiler, true)?
+    let dir = export_scratch(job.root, "paint")?
+    defer { let _ = try build_clear(dir) }
+    let ask = PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
+    let _ = record_run(job.root, exe, ask, "-", "$dir/tape")?
+    tape_open(tape_format(job.project), player_bytes("$dir/tape")?)?
+}
+
+/// A change to the clock alone does not move a picture.
+priv fn pace_moves(end: [u8], middle: [u8]) -> bool {
+    end.len() != middle.len() || end[..4] != middle[..4] || end[8..] != middle[8..]
+}
+
+priv fn pace_survey(job: PaceJob) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if !single_quads(job.project) { return .Null }
+    let tape = if job.tape.is_empty() { pace_bot(job)? } else { tape_open(tape_format(job.project), job.tape)? }
+    let run = witness_run(job.root, job.project, tape)?
+    let sums = Vec.filled(256, 0.0f64)
+    let rests = 0u64
+    let jumps = 0u64
+    let plain = !run.reel.view.plain
+    let moments = [tick for tick in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if tick > 0]
+    for tick in moments {
+        witness_seek(mut run, tape, tick)?
+        let end = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL)?
+        paint_add(end, mut sums)
+        if plain && picture_outlined(end) { plain = false }
+        let middle = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL / 2)?
+        if !pace_moves(end, middle) { rests += 1 }
+        else if module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
+    }
+    let painted = paint_told(sums, moments.len())
+    let parts = field(painted, "parts")
+    let rows: Vec<std.json.Value> = []
+    for key in core_keys(parts) { rows.push(media_list([string_value(key), field(parts, key)])) }
+    let out = std.json.object()
+    add(mut out, painted, "times")
+    out.push("parts", media_list(move rows))
+    out.push("jumps", media_number(jumps.to_f64() / moments.len().to_f64()))
+    out.push("rests", media_number(rests.to_f64() / moments.len().to_f64()))
+    out.push("plain", .Bool { value: plain })
+    out.finish()
+}
+
+priv fn pace_paint_text(paint: std.json.Value) -> str {
+    let parts = field(paint, "parts")
+    let names: Vec<str> = []
+    for i in 0..std.num.min(8u64, parts.len()) {
+        let row = parts.at(i) ?? continue
+        let times = pace_cell(row, 1)
+        if times >= 0.01 { names.push("${(row.at(0) ?? .Null).as_str() ?? ""} ${report_fixed(times, 2)}") }
+    }
+    let lines: Vec<str> = [
+        "Its pictures paint their screen ${report_fixed(report_number(paint, "times"), 1)} times over: ${std.text.join(names, ", ")}",
+        "At ${report_fixed(report_number(paint, "rests") * 100.0, 0)}% of the moments nothing moved between two ticks, so the graphics card of a browser could rest.",
+    ]
+    if typed_flag(paint, "plain") { lines.push("No sprite had an outline. If none ever has, `\"outlines\": false` in presentation makes every sprite and letter cheaper.") }
+    if report_number(paint, "jumps") > 0.5 { lines.push("Things move between two ticks, and a fast display does not show it, because the scene of `describe` has no action or a clock that does not grow by one with every tick.") }
+    std.text.join(lines, "\n")
+}

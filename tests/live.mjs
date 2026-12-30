@@ -58,7 +58,7 @@ if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
 if (options.windows) env.REND_WINDOWS_HOST = resolve(root, env.REND_WINDOWS_HOST || '.rend/windows/RendPreview.exe')
 const scratch = await mkdtemp(join(tmpdir(), 'rend-play-'))
 const here = name => join(scratch, name)
-const cli = async (...args) => JSON.parse((await exec(here('rend'), [...args, '--json'], { env, cwd: scratch })).stdout)
+const cli = async (...args) => JSON.parse((await exec(here('tools/preview/test-client'), [...args, '--json'], { env, cwd: scratch })).stdout)
 const rules = 'examples/wispwake/src/rules.blood'
 const frame = 'examples/wispwake/src/frame.blood'
 const shader = 'engine/shaders/stage.frag'

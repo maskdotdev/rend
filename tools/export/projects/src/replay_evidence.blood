@@ -1,0 +1,127 @@
+// Plays an already verified recording in developer builds. Each player finishes and closes before the next opens.
+// Keep the original, the pictures and the player's own recording together, even when a comparison fails.
+namespace projects
+
+priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    let bytes = player_bytes(q.file)?
+    let tape = tape_open(tape_format(q.project), bytes)?
+    let app = ""
+    let page = ""
+    if target != "web" {
+        let options = std.json.object()
+        options.push("qa", .Bool { value: true })
+        options.push("qaHeader", string_value("tools/pixels/evidence.h"))
+        app = app_build(root, q.project, options.finish())?
+    }
+    if target != "macos" {
+        let options = std.json.object()
+        options.push("tape", string_value(html_base64(bytes)))
+        page = path_resolve(root, html_build(root, q.project, options.finish())?)
+    }
+
+    build_make(parent)?
+    let folder = "$parent/${explain_text(q.project, "name")}-${live_id()?}"
+    try { std.sys.Fs.create_dir_mode(folder, 448)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
+    let extension = explain_text(field(q.project, "tape"), "extension")
+    let file = "$folder/original.$extension"
+    live_write(file, bytes)?
+    let wanted = q.given.lookup("browser") ?? ""
+    let out = std.json.object()
+    out.push("folder", string_value(folder))
+    for name in ["macos", "chromium", "webkit"] {
+        if name == "macos" {
+            if app == "" { continue }
+        } else if page == "" || wanted != "" && name != wanted { continue }
+        let dir = "$folder/$name"
+        try {
+            build_make(dir)?
+            let seen = if name == "macos" { replay_mac(root, q.project, app, file, dir, tape)? }
+                else { replay_web(root, q.project, name, page, dir, tape)? }
+            let saved = player_bytes("$dir/recording.$extension")?
+            let recording = replay_saved(tape_format(q.project), tape, bytes, saved, dir)?
+            out.push(name, assess_with(seen, "recording", string_value(recording)))
+        } catch { Invalid { message } => fail Invalid { message: "$message\nThe incomplete evidence is in $folder" } }
+    }
+    out.finish()
+}
+
+/// An old recording can come back in a newer format. Check each input and its messages even when the final hash agrees.
+priv fn replay_saved(format: TapeFormat, tape: Recording, original: [u8], saved: [u8], folder: str) -> str fails { Invalid } {
+    if saved == original { return "identical" }
+    let after = tape_open(format, saved)?
+    if after.seed != tape.seed || after.profile != tape.profile || after.length != tape.length || after.final_hash != tape.final_hash {
+        fail Invalid { message: "$folder holds another recording" }
+    }
+    if after.version < tape.version { fail Invalid { message: "$folder holds a recording for older rules" } }
+    for tick in 0..tape.length {
+        let a = tape.input(tick)
+        let b = after.input(tick)
+        if a.keys != b.keys || a.x != b.x || a.y != b.y || tape.data[a.start..a.end] != after.data[b.start..b.end] {
+            fail Invalid { message: "$folder changed input $tick" }
+        }
+    }
+    "same inputs"
+}
+
+/// The QA player watches its parent and stops if the command is interrupted. Give a visible window time to play in real time.
+priv fn replay_window(program: str, file: str, folder: str, ticks: u64)
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+    let command = std.sys.command(program)
+    for arg in ["--replay", file.clone()] { std.sys.arg(mut command, arg) }
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !name.is_empty() && name != "REND_PROOF" && name != "REND_MEASURE" { env.push("$name=$value") }
+    }
+    env.push("REND_PROOF=$folder")
+    command.env = .Some(env)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
+        ?? fail Invalid { message: "Cannot start $program" }
+    let seconds = 60 + (ticks + 39) / 40
+    if (child.wait_within(seconds * SERVE_SECOND) ?? .None).is_none() {
+        child.abort()
+        fail Invalid { message: "The Mac player did not finish in $seconds seconds. A Mac window needs an unlocked, visible display." }
+    }
+    if (child.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "The Mac player stopped before it could finish the replay" } }
+}
+
+/// The QA hooks name surfaces after the number of inputs played and the blend between ticks. Read them in playback order.
+priv fn replay_surfaces(names: [str], length: u64) -> Vec<(u64, u64)> fails { Invalid } {
+    let shots: Vec<(u64, u64)> = []
+    for name in names {
+        let stem = name.strip_suffix(".bgra") ?? continue
+        let parts = stem.split("-")
+        let bad = Invalid { message: "Unexpected Mac surface $name" }
+        if parts.len() != 2 { fail bad }
+        let tick = std.num.parse_u64(parts[0]) ?? fail bad
+        let alpha = std.num.parse_u64(parts[1]) ?? fail bad
+        if tick > length || alpha > PICTURE_FULL || stem != "$tick-$alpha" { fail bad }
+        shots.push((tick, alpha))
+    }
+    shots.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
+    if shots.is_empty() || shots[shots.len() - 1].0 != length { fail Invalid { message: "The Mac player kept no final surface" } }
+    shots
+}
+
+priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, folder: str, tape: Recording) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    let program = "$app/Contents/MacOS/${explain_text(project, "title")}"
+    replay_window(program, file, folder, tape.length.to_u64())?
+    let names = [entry.name.clone() for entry in path_list(folder)?]
+    let shots = replay_surfaces(names, tape.length.to_u64())?
+    let packed = draw_truthy(field(project, "presentation"))
+    let witness = witness_open(root, project, tape)?
+    defer witness_close(move witness)
+    let most = 0.0f64
+    for (tick, alpha) in shots {
+        let name = "$tick-$alpha"
+        let pixels = player_bytes("$folder/$name.bgra")?
+        let packets: Vec<u8> = if packed { player_bytes("$folder/$name.packets")? } else { [] }
+        most = std.f64.max(most, witness_check(mut witness, tape, tick, alpha, [], pixels, packets, "Mac at $name", true)?)
+    }
+    let out = std.json.object()
+    out.push("clock", string_value("real time"))
+    out.push("surfaces", std.json.Value.from_u64(shots.len()))
+    if packed { out.push("maxMean", core_number(std.json.Value.from_f64(most))) }
+    out.finish()
+}

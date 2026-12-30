@@ -148,7 +148,7 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
   } finally {
     shutdown = performance.now()
     await browser?.close().catch(() => {})
-    if (existsSync(here('.rend/preview/session.json'))) await cli('dev', '--stop')
+    if (existsSync(here('.rend/preview/session.json'))) await cli('dev', '--server', '--stop')
     // Deleting the cwd while the worker is still running can strand PostgreSQL.
     assert.ok(!existsSync(here('.rend/preview/owner')), 'Preview still running. Preserved ' + scratch)
     assert.deepEqual([...(await clusters()), ...(await binaries())], [], 'World still in use. Preserved ' + scratch)

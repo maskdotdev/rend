@@ -256,16 +256,24 @@ priv fn page_shown(mut p: TrialPage, frames: u64) -> Option<(u64, u64, Vec<u8>)>
     if !page_flat(pixels) { return .Some((width, height, pixels)) }
     if items[3].as_bool() != .Some(true) { return .None }
     page_look(mut p, PAGE_ALONE.replace("ALONE", "true"), PAGE_ANSWER)?
-    let png = if p.webkit {
-        let url = explain_text(page_order(mut p, "Page.snapshotRect", "{\"x\":0,\"y\":0,\"width\":${p.width},\"height\":${p.height},\"coordinateSystem\":\"Viewport\"}", PAGE_ANSWER)?, "dataURL")
-        url[(url.find(",") ?? 0) + 1..].clone()
-    } else { explain_text(page_order(mut p, "Page.captureScreenshot", "{\"format\":\"png\"}", PAGE_ANSWER)?, "data") }
+    let png = page_screenshot(mut p)?
     page_look(mut p, PAGE_ALONE.replace("ALONE", "false"), PAGE_ANSWER)?
-    let picture = texture_png(html_unbase64(png) ?? [], "the screenshot")?
+    let picture = texture_png(png, "the screenshot")?
     if picture.width != width || picture.height != height { return .None }
     let seen: Vec<u8> = Vec.with_capacity(pixels.len())
     for word in picture.pixels { seen.push_u32_le(word) }
     if page_flat(seen) { .None } else { .Some((width, height, seen)) }
+}
+
+/// The whole page in PNG, including anything over the canvas.
+priv fn page_screenshot(mut p: TrialPage) -> Vec<u8> needs { std.sys.Clock } fails { Invalid } {
+    let png = if p.webkit {
+        let rect = "{\"x\":0,\"y\":0,\"width\":${p.width},\"height\":${p.height},\"coordinateSystem\":\"Viewport\"}"
+        let url = explain_text(page_order(mut p, "Page.snapshotRect", rect, PAGE_ANSWER)?, "dataURL")
+        url.strip_prefix("data:image/png;base64,") ?? fail Invalid { message: "WebKit took no screenshot" }
+    } else { explain_text(page_order(mut p, "Page.captureScreenshot", "{\"format\":\"png\"}", PAGE_ANSWER)?, "data") }
+    if png == "" { fail Invalid { message: "The browser took no screenshot" } }
+    html_unbase64(png) ?? fail Invalid { message: "The browser returned a damaged screenshot" }
 }
 
 priv fn page_flat(pixels: [u8]) -> bool {
@@ -335,7 +343,7 @@ priv fn page_send(mut p: TrialPage, method: str, params: str) -> u64 fails { Inv
     let kind = method.split(".")[0]
     let line = if core_among(["Browser", "Playwright"], kind) || !p.webkit && kind == "Target" && method != "Target.setAutoAttach" { "$said}" }
     else if !p.webkit { "$said,\"sessionId\":\"${p.page}\"}" }
-    else if core_among(["Emulation", "Target"], kind) { "$said,\"pageProxyId\":\"${p.page}\"}" }
+    else if core_among(["Emulation", "Input", "Target"], kind) { "$said,\"pageProxyId\":\"${p.page}\"}" }
     else {
         p.last += 1
         let inner = "{\"targetId\":\"${page_target(p, p.page)}\",\"message\":${string_value("$said}").encode()}}"
@@ -378,11 +386,14 @@ priv fn page_message(mut p: TrialPage, until: u64) -> Option<std.json.Value> nee
             p.cursor = from + 1
             return .Some(said)
         }
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(held[p.cursor..])
-        p.got = rest
-        p.cursor = 0
-        from = p.got.len()
+        // A canvas can span hundreds of pipe reads. Drop earlier messages once, then append to the same buffer.
+        if p.cursor != 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(held[p.cursor..])
+            p.got = rest
+            p.cursor = 0
+            from = p.got.len()
+        }
         let now = std.sys.Clock.now()
         let more = try { p.child.read_stdout_within(mut p.got, if until > now { until - now } else { 0 })? } catch {
             std.sys.IoError { kind: .TimedOut, .. } => return .None

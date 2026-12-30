@@ -1,9 +1,10 @@
 // ./rend live GAME COMMAND: what somebody types. The preview that ./rend dev started does it, see live_control.blood.
 namespace projects
 
-priv const LIVE_USAGE: str = "Usage: ./rend live GAME COMMAND [options]
+priv const LIVE_USAGE: str = "Usage: ./rend live [GAME] COMMAND [options]
 
-Control the players opened by ./rend dev GAME. Use --paused at startup for tick zero.
+Control the players opened by ./rend dev [GAME]. Use --paused at startup for tick zero.
+  --game GAME        game name or folder instead of a positional GAME (default: wispwake)
   status, inspect    report seed, input count, hash, pause and window suspension
   pause, resume      stop or start the simulation clock
   step [N]           apply --keys and --point for 1 to 600 ticks while paused
@@ -14,7 +15,7 @@ Control the players opened by ./rend dev GAME. Use --paused at startup for tick 
   record --save FILE save a recording verified from its starting seed
   capture            save a paused picture of each player
   verify             capture and check each player's recording by replaying it
-  --target NAME      web, macos or both (default: the preview's targets)
+  --target NAME      web, macos (also native), both or all (default: all open targets)
   --keys KEYS        a mask, none, or bindings such as KeyA+Space
   --point X,Y        a point in game pixels
   --out FOLDER       directory for pictures (default: .rend/qa/runs)
@@ -26,7 +27,7 @@ A local branch has no server effects.
 "
 
 /// The folder of the preview that runs this game. Its name has the number of its process.
-priv fn live_folder(root: str, name: str, pid: str, asked: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let base = "$root/.rend/pixels"
     let prefix = ".live-$name."
     let found: Vec<(str, str)> = []
@@ -43,9 +44,9 @@ priv fn live_folder(root: str, name: str, pid: str, asked: str) -> str needs { s
             found.push((number, "$base/${entry.name}"))
         }
     }
-    if found.is_empty() { fail Invalid { message: "No active preview for $name. Start ./rend dev ${explain_shell(asked)} --paused first." } }
+    if found.is_empty() { return .None }
     if found.len() > 1 { fail Invalid { message: "Choose --pid from ${std.text.join([number.clone() for (number, _) in found], ", ")}" } }
-    found[0].1.clone()
+    .Some(found[0].1.clone())
 }
 
 /// Hands a command to the preview and waits for what came of it.
@@ -147,7 +148,7 @@ priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> s
 /// Returns what to print.
 priv fn live_line(root: str, cwd: str, args: [str]) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
-    let given = dev_given("live", args, ["--target", "--pid", "--keys", "--point", "--save", "--out"], ["--json"])?
+    let given = preview_live(args)?
     if given.values.contains("--help") { return LIVE_USAGE.trim_end().clone() }
     let count = given.words.len()
     if count < 2 || count > 3 || !core_among(LIVE_OPERATIONS, given.words[1]) { fail Invalid { message: LIVE_USAGE.trim_end().clone() } }
@@ -163,7 +164,8 @@ priv fn live_line(root: str, cwd: str, args: [str]) -> str
         save = path_resolve(cwd, save)
         if path_exists(save) { fail Invalid { message: "Choose an unused recording path" } }
     }
-    let folder = live_folder(root, name, given.values.lookup("--pid") ?? "", given.words[0])?
+    let folder = live_find(root, name, given.values.lookup("--pid") ?? "")? ??
+        fail Invalid { message: "No active preview for $name. Start ./rend dev ${explain_shell(given.words[0])} --paused first." }
     let ask = std.json.object()
     ask.push("command", string_value(command))
     if count == 3 { ask.push("count", string_value(given.words[2])) }

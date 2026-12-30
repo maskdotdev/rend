@@ -1,0 +1,86 @@
+// Both spellings open the same foreground session. No process-wide "current game" is needed.
+namespace projects
+
+priv const PREVIEW_DEFAULT: str = "wispwake"
+
+/// The command word of an unnamed live request must never become the game in a diagnostic.
+priv fn preview_asked(command: str, args: [str]) -> str {
+    let given = if command == "dev" { preview_dev(args) ?? return "" } else { preview_live(args) ?? return "" }
+    if given.words.is_empty() { "" } else { given.words[0].clone() }
+}
+
+priv fn preview_dev(args: [str]) -> DevGiven fails { Invalid } {
+    let given = dev_given("dev", args, ["--target", "--targets", "--seed", "--port", "--game", "--pid"],
+        ["--no-open", "--paused", "--json", "--stop", "--restart"])?
+    if given.values.contains("--help") { return given }
+    if given.words.is_empty() { given.words.push((given.values.lookup("--game") ?? PREVIEW_DEFAULT).clone()) }
+    else if given.words.len() != 1 || given.values.contains("--game") { fail Invalid { message: "Name one game or its folder, either directly or with --game." } }
+    if given.values.lookup("--pid") is .Some(pid) {
+        if (dev_whole(pid) ?? 0) == 0 { fail Invalid { message: "Choose a positive --pid from ./rend dev." } }
+    }
+    if given.values.contains("--stop") {
+        for option in ["--restart", "--target", "--targets", "--seed", "--port", "--paused", "--no-open"] {
+            if given.values.contains(option) { fail Invalid { message: "Use --stop without $option." } }
+        }
+    } else if given.values.contains("--pid") && !given.values.contains("--restart") {
+        fail Invalid { message: "Use --pid with --stop or --restart." }
+    }
+    if given.values.lookup("--targets") is .Some(list) {
+        if given.values.contains("--target") { fail Invalid { message: "Choose --target or --targets." } }
+        let target = match list {
+            "web,native" | "native,web" | "web,macos" | "macos,web" => "both",
+            _ => list.clone(),
+        }
+        given.values.insert("--target", target)
+    }
+    given
+}
+
+priv fn preview_live(args: [str]) -> DevGiven fails { Invalid } {
+    let given = dev_given("live", args, ["--game", "--target", "--pid", "--keys", "--point", "--save", "--out", "--tick", "--pointer"], ["--json"])?
+    if given.values.contains("--help") { return given }
+    if given.values.contains("--tick") { fail Invalid { message: "The session player has no --tick guard. Pause it and inspect its input count before stepping." } }
+    if given.values.contains("--pointer") { fail Invalid { message: "The session player uses one pointer. Use step --keys primary --point X,Y to press and step --point X,Y to release." } }
+    if given.values.lookup("--target") is .Some(target) {
+        if target == "native" { given.values.insert("--target", "macos") }
+        else if target == "all" { given.values.insert("--target", "") }
+        else if !core_among(["web", "macos", "both"], target) { fail Invalid { message: "Choose --target web, macos, both or all." } }
+    }
+    // A game can itself be named like a command. A command in second place keeps the named form.
+    let named = given.words.len() > 1 && core_among(LIVE_OPERATIONS, given.words[1])
+    if given.values.contains("--game") || !named && !given.words.is_empty() {
+        let words = [given.values.lookup("--game") ?? PREVIEW_DEFAULT].to_vec()
+        for word in given.words { words.push(word.clone()) }
+        given.words = words
+    }
+    if given.words.len() >= 2 {
+        let op = given.words[1]
+        if core_among(["down", "up", "cancel"], op) {
+            fail Invalid { message: "Use step --keys primary --point X,Y to press and step --point X,Y to release. The session player has no separate cancel command." }
+        }
+        if core_among(["tap", "key", "help-panel"], op) {
+            fail Invalid { message: "Use step --keys with a binding such as KeyA, KeyD or KeyH, then step --keys none to release." }
+        }
+        if op == "reload" { fail Invalid { message: "Saving a change reloads it automatically. Use ./rend dev GAME --restart for a fresh session." } }
+        if op == "replay" || op == "fork" {
+            fail Invalid { message: "Use ./rend live GAME record --save FILE, then ./rend $op GAME FILE. Old screenshot sidecars are not session recordings." }
+        }
+    }
+    given
+}
+
+/// Request a clean shutdown in this preview's private folder. A PID alone may already belong to someone else.
+/// The preview removes its folder only after it closes its players and gives up the port.
+priv fn preview_stop(root: str, name: str, pid: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let folder = live_find(root, name, pid)? ?? {
+        if pid != "" { fail Invalid { message: "No active preview for $name with pid $pid." } }
+        return false
+    }
+    build_write("$folder/stop", "")?
+    let started = std.sys.Clock.now()
+    while path_exists(folder) {
+        if std.sys.Clock.now() - started > 15000 * DEV_MS { fail Invalid { message: "The $name preview did not confirm shutdown. Check its terminal." } }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    true
+}

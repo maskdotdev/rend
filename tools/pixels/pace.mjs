@@ -1,49 +1,11 @@
-// Runs `./rend pace`. A device plays a game by itself at the full resolution of its screen and reports how evenly the
-// pictures came and where the time went. Nothing is averaged away: every late picture counts.
-import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { loadavg, networkInterfaces, tmpdir } from "node:os"
-import { basename, join } from "node:path"
-import { pathToFileURL } from "node:url"
-import { parseArgs, promisify } from "node:util"
-import { gameArgument, readGame } from "../export/project.mjs"
-import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
-import { content, native, root, web } from "./build.mjs"
-import { quadCamera } from "./camera.mjs"
-import { computer, keep, reference, revision } from "./evidence.mjs"
-import { number } from "./input.mjs"
-import { difference } from "./pictures.mjs"
+import { web } from "./build.mjs"
+import { reference } from "./evidence.mjs"
 import { machine, usedWords } from "./machine.mjs"
-import { explain as painting, survey } from "./paint.mjs"
 
-const usage = `Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--json]
-       ./rend pace GAME --from FILE --hardware physical|simulator [--device MODEL] [--os VERSION] [--power MODE] [--json]
-
-Let a device play GAME by itself at the full resolution of its screen and say how many pictures came late.
-
-  --replay FILE   play this recording instead of the game's own bot, so that every device and every version draws the same run
-
-  --on NAMES      chromium, firefox, webkit   with Playwright in .rend/qa, which usually draws without a graphics card
-                  chrome, edge  the browsers installed on this computer, with its graphics card (default chrome)
-                  mac           the Mac player over the whole screen, for a game with the quads renderer
-                  page          any browser that opens the address printed here, such as one on a phone. Ctrl-C stops
-  --seconds N     how long to measure, after 3 seconds of warming up (default 20). ./rend proof needs 1200
-  --window        with chrome or edge, a window over the whole screen, which follows the display
-  --host ADDRESS  with page, an address of this computer that the device can reach
-  --port N        with page, a port that stays the same
-  --device MODEL, --os VERSION, --power MODE, --hardware physical|simulator
-                  with page, what the answers come from. A page cannot know, and ./rend proof counts none without it
-  --from FILE     check pace.json of a package that ./rend export GAME --pace made, instead of measuring. --hardware is
-                  required, and --device and --os only where the device could not name itself
-  --json          print one JSON report
-
-A browser without a window has no display to keep up with, so its lateness says little and its milliseconds more.
-`
-const browsers = ["chromium", "firefox", "webkit", "chrome", "edge"]
-const hooks = "tools/pixels/pace.h"
 const LIMIT = 48 << 20, PICTURE = 128 << 20
 
 /** Each row holds a target interval, milliseconds of ticks, drawing and showing, and a quad count.
@@ -193,40 +155,7 @@ export async function serve(project, take, see, { host = "127.0.0.1", port = 0, 
   return { url: `http://${host}:${server.address().port}/`, build, close() { server.close(); server.closeAllConnections() } }
 }
 
-/** Compares what a device showed with the same list drawn by the CPU at the same size. */
-export async function compare(project, { width, height, list, pixels }) {
-  const expected = await (await quadCamera(project))(list, width, height)
-  return { ...difference(expected, pixels, width), size: [width, height] }
-}
-
-/** Opens the Mac player with a stopwatch and returns what a page would have sent. */
-async function mac(project, seconds, tape, begin) {
-  if (!project.presentation?.quads) throw Error("The Mac player measures games that draw quads")
-  const app = await native(project, { qa: true, qaHeader: hooks }), dir = mkdtempSync(join(tmpdir(), "rend-pace-")), file = join(dir, "rows.json")
-  try {
-    // The system reads these settings only when it opens an app itself. Without them the memory looks larger than it is.
-    const { stdout } = await promisify(execFile)("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", join(app, "Contents/Info.plist")])
-    // Use the exact bytes the survey checked, even if the original file changes during the build.
-    const copy = join(dir, "recording")
-    if (tape) writeFileSync(copy, tape)
-    const program = join(app, "Contents/MacOS", project.title), stop = begin()
-    await promisify(execFile)(program, tape ? ["--replay", copy] : ["--demo", "--seed", "1"],
-      { env: { ...process.env, ...JSON.parse(stdout), REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" }).finally(stop)
-    return { ...JSON.parse(readFileSync(file, "utf8")), build: digest(readFileSync(program)) }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-}
-
 const hex = (text, size) => typeof text === "string" && text.length === size && /^[0-9a-f]+$/.test(text)
-
-/** The exported package that wrote a measurement, found by the number that only it has. */
-export function measured(id, folder) {
-  const releases = existsSync(folder) ? readdirSync(folder, { recursive: true }).filter(name => basename(name) === "receipt.json") : []
-  for (const name of releases) {
-    const receipt = JSON.parse(readFileSync(join(folder, name), "utf8"))
-    if (receipt.pace?.id === id) return receipt
-  }
-  throw Error("No package here wrote this measurement. Export it again with --pace, or run this where it was exported")
-}
 
 /** Reads what the stopwatch of platform/export/pace.h wrote. A device says what it is, and only a person whether it is real. */
 export function stopwatch(text, find, { device = "", os = "", power = "", hardware } = {}) {
@@ -246,109 +175,4 @@ export function stopwatch(text, find, { device = "", os = "", power = "", hardwa
   const memory = samples.map(row => row[2])
   return { target: receipt.target, build: receipt.sha256, content, size, refresh, ticks, hidden, gpu, loads, rows, samples, footprint: memory.at(-1) ?? 0, peak: Math.max(0, ...memory),
     ...(startup && { startup }), host: { local: false, model: device || model, os: os || system, cores, physical: hardware === "physical" }, power: { source: power } }
-}
-
-async function main(args) {
-  const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    replay: { type: "string" }, from: { type: "string" }, on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, window: { type: "boolean" },
-    device: { type: "string", default: "" }, os: { type: "string", default: "" }, power: { type: "string", default: "" }, hardware: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
-  } })
-  if (o.help) return console.log(usage.trimEnd())
-  if (positionals.length !== 1) throw Error("Name one game")
-  const from = o.from === undefined ? null : { text: readFileSync(o.from, "utf8"), at: statSync(o.from).mtime.toISOString() }, game = gameArgument(positionals[0]), tape = o.replay === undefined ? null : readFileSync(o.replay)
-  process.chdir(root)
-  const project = readGame(game), on = o.on.split(","), port = number(o.port, "port", 0, 65535)
-  let seconds = number(o.seconds, "seconds", 1, 1800)
-  const recording = tape && (await machine(project)).codec.openTape(tape)
-  if (recording) {
-    // Both players warm up for 3 seconds. Leave a second before the recording hands control back.
-    const { length } = recording, room = Math.floor(length / 60) - 4
-    if (room < 1) throw Error(`${o.replay} is ${(length / 60).toFixed(1)} seconds long, and measuring takes at least 5`)
-    if (seconds > room) console.error(`The recording is short, so this measures ${seconds = room} seconds.`)
-  } else if (!project.demo) throw Error(`${project.title} has no bot that plays it. Pass a recording with --replay`)
-  for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
-  const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
-  if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
-  if (o.hardware && !["physical", "simulator"].includes(o.hardware)) throw Error("--hardware takes physical or simulator")
-  if (o.window && !on.some(name => ["chrome", "edge"].includes(name))) throw Error("--window goes with chrome or edge")
-  if (from) {
-    const { rows, samples, ...about } = stopwatch(from.text, id => measured(id, join(root, ".rend/measure", project.name)), o)
-    const result = { schema: "rend.pace.1", game: project.name, on: about.target, at: from.at, revision: revision(), plays: "its bot from seed 1",
-      headless: false, ...about, ...summarize({ rows, samples, refresh: about.refresh }) }
-    keep("pace", project.name, { ...result, rows, samples })
-    if (about.content !== await content(project)) console.error("The game has changed since. This measurement belongs to other content.")
-    return console.log(o.json ? JSON.stringify([result], null, 2) : explain(result))
-  }
-  const folder = join(root, ".rend/pace", project.name), results = [], here = computer(), identity = { content: await content(project), revision: revision() }, paint = await survey(project, tape)
-  if (paint && !o.json) console.log(painting(paint))
-  let answered, watch
-  // Other work can spoil a measurement in its middle, so the load is noted all along.
-  const begin = () => {
-    const at = new Date().toISOString(), loads = [loadavg()[0]], timer = setInterval(() => loads.push(loadavg()[0]), 15e3)
-    watch = () => { loads.push(loadavg()[0]); return { at, loads: loads.map(load => Math.round(load * 100) / 100) } }
-    return () => clearInterval(timer)
-  }
-  const take = (on, found) => {
-    const { rows, card, receipts, samples, ...about } = found, { power, ...computer } = here, page = on === "page"
-    const seen = page ? { at: new Date().toISOString(), loads: [] } : watch()
-    const result = { schema: "rend.pace.1", game: project.name, target: on === "mac" ? "macos" : "web", on, ...seen, ...identity, plays: tape ? "recording " + digest(tape) : "its bot from seed 1",
-      host: page ? { local: false, model: o.device, os: o.os, physical: o.hardware === "physical" } : computer, power: page ? { source: o.power } : power,
-      headless: !page && on !== "mac" && !o.window, refresh: 0, ...about, ...summarize(found), ...(paint && { paint }) }
-    keep("pace", project.name, { ...result, rows, card, receipts, samples })
-    results.push(result)
-    if (!o.json) console.log(explain(result))
-    return result
-  }
-  if (on.includes("mac")) {
-    const report = await mac(project, seconds, tape, begin)
-    if (recording) await checkedReplay(project, recording, report.replay, "Mac")
-    take("mac", report)
-  }
-  if (on.every(name => name === "mac")) { if (o.json) console.log(JSON.stringify(results, null, 2)); return }
-  const server = await serve(project, found => {
-    const result = take(answered?.on ?? "page", { ...found, build: server.build })
-    if (!found.pictured) answered?.resolve()
-    return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} missed intervals at 60 Hz over ${result.pictures} pictures.`
-  }, async found => {
-    try {
-      const { mean, worst, off, square, same, size } = await compare(project, found)
-      Object.assign(results.at(-1), { picture: { mean, worst, off, square, same } })
-      if (!same) process.exitCode = 1
-      const said = `The picture of ${size.join(" x ")} is ${same ? "the same as the CPU's within the limits" : "NOT the same as the CPU's"}: ` +
-        `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8, the worst square of 8 x 8 by ${square.toFixed(1)}.`
-      if (!o.json) console.log("  " + said)
-      return said + " You can close this page."
-    } catch (error) {
-      const said = `Nothing here draws the same list to compare it. ${error.message}.`
-      if (!o.json) console.log("  " + said)
-      return said + " You can close this page."
-    } finally { answered?.resolve() }
-  }, { host: o.host, port, seconds, tape, recording, refused: error => {
-    if (answered) answered.reject(error)
-    else console.error(error.message)
-  } })
-  // One after another, because two browsers at once would measure each other.
-  for (const name of on.filter(name => browsers.includes(name))) {
-    let close
-    const stop = begin()
-    try {
-      const open = ["chrome", "edge"].includes(name) ? installedBrowser(name, o.window ? ["--start-fullscreen", "--window-size=1920,1080"] : ["--window-size=1920,1080", "--hide-scrollbars"], { window: o.window })
-        : await playwrightBrowser(name, { context: { viewport: { width: 1920, height: 1080 } } })
-      await new Promise((resolve, reject) => {
-        answered = { on: name, resolve, reject }
-        setTimeout(() => reject(Error(`${name} gave no answer`)), seconds * 1000 + 60e3).unref()
-        open(server.url).then(found => { close = found }, reject)
-      })
-    } catch (error) {
-      if (!(error instanceof Skip)) process.exitCode = 1
-      console.error(`${name}: ${error.message.split("\n")[0]}`)
-    } finally { stop(); answered = undefined; await close?.() }
-  }
-  if (on.includes("page")) return console.error(`Open ${server.url} on the device. Answers go to ${folder}`)
-  server.close()
-  if (o.json) console.log(JSON.stringify(results, null, 2))
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(process.argv.slice(2)).catch(error => { console.error("rend: " + error.message); process.exit(1) })
 }
