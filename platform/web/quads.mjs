@@ -369,6 +369,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     gl.bindTexture(kind, made)
     gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR) // It repeats and is smooth by itself.
     gl.texStorage3D(kind, Math.log2(side) + 1, gl.RGBA8, side, side, images.length)
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE) // Only elements heed it, and only these are elements.
     images.forEach((image, i) => gl.texSubImage3D(kind, 0, 0, 0, i, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, image))
     gl.generateMipmap(kind)
     return made
@@ -642,8 +643,16 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
-  // Alpha is a number like the others here, so nothing may be multiplied by it.
-  const numbers = bytes => createImageBitmap(new Blob([bytes], { type: "image/png" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" })
+  // Alpha is a number like the others here, so nothing may be multiplied by it. In WebKit on Linux an ImageBitmap has been, whatever
+  // its options say, and a color under a small alpha is lost. An element is read from its file again for the card.
+  // `decode` can wait until someone looks at the page, so this does not ask for it.
+  const numbers = bytes => new Promise((done, failed) => {
+    const image = new Image(), url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }))
+    image.close = () => image.removeAttribute("src")
+    image.onload = () => { URL.revokeObjectURL(url); done(image) }
+    image.onerror = () => { URL.revokeObjectURL(url); failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:")) }
+    image.src = url
+  })
   function close(art) {
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())

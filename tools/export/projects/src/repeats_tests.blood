@@ -122,6 +122,23 @@ test "repeats: a shader reads a stack only at a level that it names" {
     }
 }
 
+test "repeats: a damaged file ends the build and never reaches a page" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let project = resolve_game(root, Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
+        let dir = "$root/.rend/qa/quilt-damaged-${std.sys.Process.pid()}"
+        build_make(dir)?
+        let bytes = player_bytes("$root/tests/games/quilt/grain.png")?
+        bytes[bytes.len() / 2] ^= 255
+        packet_publish("$dir/grain.png", bytes)?
+        let pictures: Vec<std.json.Value> = [string_value("@${path_relative(root, "$dir/grain.png")}")]
+        let broken = pond_with(project, "presentation", pond_with(field(project, "presentation"), "repeats", media_list(pictures)))
+        let said = pond_said(try { let _ = art_build(root, broken)? })
+        build_clear(dir)?
+        assert said.contains("grain.png")
+    }
+}
+
 // ---- Pixels ----
 
 priv fn quilt_build(root: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
@@ -234,6 +251,8 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
     let page = html_build(p.root, p.project, options.finish())?
     let tab = c.visit("file://$page?test", [480, 320], true)?
     let at = 0u64
+    let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
+    let far = 0.0f64
     let lists: Vec<Vec<u8>> = []
     let shown: Vec<Vec<u8>> = []
     for i in 0..4u64 {
@@ -242,7 +261,11 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
         at = tick
         lists.push(c.words(tab, "rendTest.packets()")?)
         shown.push(c.look(tab)?)
+        far = std.num.max(far, quilt_apart(shown[i], stacks, tick, (tick * 5 % 1536).to_f64() / 256.0))
     }
+    std.sys.Stdio.eprintln("quilt in a page: at most $far levels apart")
+    // A card mixes texels in steps of its own, so it gets one level more than the painter.
+    if far > 2.0 { fail Invalid { message: "The page shows other numbers than the files" } }
     // The page of a test counts in the pixels of the game, so only Metal draws larger here.
     for zoom in 1..(if dir == "" { 2u64 } else { 3 }) {
         let painted = p.paint(lists.clone(), pond_view([480, 320], zoom))?
@@ -254,17 +277,20 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
     }
 }
 
-@tag("browser") @timeout(ms: 180000)
-test "repeats: a page draws a recorded run like the painter" {
-    provide { std.sys.Host } {
-        let p = quilt_build(std.sys.Fs.resolve(".")?)?
-        let c = chrome_open()?
-        let done = try { quilt_compare(p, "", mut c)? }
-        let thrown = chrome_close(move c)
-        assert pond_said(done) == ""
-        assert thrown == ""
-    }
+priv fn quilt_page(kind: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail Invalid { message: "There is no folder" } }
+    let p = quilt_build(root)?
+    let c = chrome_open(kind)?
+    let done = try { quilt_compare(p, "", mut c)? }
+    let thrown = chrome_close(move c)
+    (pond_said(done), thrown)
 }
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: a page draws a recorded run like the painter" { provide { std.sys.Host } { assert quilt_page("chromium")? == ("", "") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: WebKit: a page draws a recorded run like the painter" { provide { std.sys.Host } { assert quilt_page("webkit")? == ("", "") } }
 
 @tag("metal") @timeout(ms: 180000)
 test "repeats: the renderer of the Mac player draws a recorded run like the painter" {
