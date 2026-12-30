@@ -60,6 +60,22 @@ Median host CPU use fell from 76.1% to 38.3% on the repeat. At 120 Hz with four 
 
 At 60 Hz the update had six long gaps on the repeat. The callback ending each gap began 2.54 to 14.92 ms late. None of those six callbacks recorded a timeout on a surface or draw list. The updated player still missed nine more deadlines than the reference in this pass. Timing the GPU in isolation would miss that cost.
 
+### Replaying the same callbacks
+
+We saved the callback times from all 108 launches of the repeat. Each of the two players then ran all 108 schedules on the Metal queue. Both saw the same skipped slots, including 19 at 120 Hz. Each scene contributed 12 schedules per rate. Each player supplied six and ran first in three of each six. A timer still adds some delay. Across all 108 launches per player, the median of the 95th percentile wake errors was 0.079 → 0.086 ms.
+
+| Clock | On time / slots per build | Missed GPU intervals | Callback to GPU completion | 95th percentile |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 12,960 → 12,960 / 12,960 | 2 → 2 | 8.47 → 7.18 ms | 9.37 → 9.31 ms |
+| 60 Hz | 25,906 → 25,909 / 25,920 | 4 → 6 | 7.79 → 6.54 ms | 9.09 → 8.39 ms |
+| 120 Hz | 42,237 → 50,690 / 51,840 | 111 → 116 | 6.41 → 5.84 ms | 8.02 → 7.56 ms |
+
+Times here start when the callback actually ran. Both time columns take the median of the 36 launch measurements. The counts keep every picture. A picture that arrived right before its deadline can still leave a long gap after an early one.
+
+At 120 Hz, eight walls accounted for 8,074 of the 8,453 additional pictures ready on time. Missed intervals fell from 37 to 19 there, rose from 43 to 46 with four walls and rose from 31 to 51 with six. Across the 36 schedules there were 12 improvements, 12 ties and 12 regressions in missed intervals.
+
+With six walls, 5 → 12 missed intervals first crossed the 1½-period threshold at GPU completion. Another 3 → 10 first crossed it at wake-up. We counted gaps touching out-of-order completions, missing callbacks and missing submissions separately before comparing the requested time, wake, submission and completion of consecutive frames. The longest original stall explained only part of the variation. Both builds inherited the same 11 skipped callbacks when we replayed that schedule. They missed 22 → 17 GPU intervals and finished 1,376 → 1,392 pictures on time out of 1,440.
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
