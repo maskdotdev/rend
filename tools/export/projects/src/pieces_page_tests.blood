@@ -13,13 +13,15 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
     if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
-    let edits = std.json.object()
+    let texts = Map.new<str, str>()
     for (file, from, to) in changes {
         let path = "tests/games/$name/$file"
-        let text = path_read("$root/$path")?
+        let text = texts.lookup(path) ?? path_read("$root/$path")?
         if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
-        edits.push(path, string_value(text.replace(from, to)))
+        texts.insert(path, text.replace(from, to))
     }
+    let edits = std.json.object()
+    for path in texts.keys() { edits.push(path, string_value(texts.lookup(path) ?? "")) }
     if changes.len() != 0 { project = pond_with(project, "edits", edits.finish()) }
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = player_checked(root, project, "web", "press")?

@@ -3,6 +3,8 @@
 // milliseconds between two ticks. UNTIL says when to take the picture: "now", "draft" with something in every place, "rest" or
 // "idle", which is "rest", and before each tick the painters end all that they have to do, however busy this computer is, or a number,
 // which waits until so many are unfinished.
+// A preview also takes ">" and a revision, which it exchanges the game for after the ticks. REND_PREVIEW names its folder, as for the app,
+// and the answer goes beside the picture. Then it waits like "rest".
 // The words of the world and the list go beside it, and each step prints how many pieces and pictures were empty, unfinished and on the
 // card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks they are in, or 0.
 #import <Foundation/Foundation.h>
@@ -16,6 +18,9 @@
 #include "pixel_quads.h"
 #include "project.h"
 #include "game.h"
+#ifdef REND_PREVIEW
+#include "pixel_preview.h"
+#endif
 #include <stdalign.h>
 #include <string.h>
 
@@ -105,6 +110,37 @@ static unsigned bare(void) {
     return n;
 }
 
+#ifdef REND_PREVIEW
+static const void *const unasked[] __attribute__((used)) = {preview_asked, preview_answer}; // Only the app has them.
+
+// What reload() in pixels.m does.
+static bool exchange(const char *revision, const char *answer, char *error) {
+    const PreviewSession session = {
+        .run = run, .history = history, .previous = previous, .output = out, .wall = wall, .art = (uint32_t **)(uintptr_t)&art, .art_words = &words,
+        .words = REND_WORDS, .world = WORLD, .history_words = HISTORY, .wall_words = REND_BACKDROP ? PIXELS : 0, .pixels = PIXELS,
+        .seed = 5, .version = REND_TAPE_VERSION, .access = REPLAY,
+    };
+    NSString *home = @(getenv("REND_PREVIEW")), *receipt = [home stringByAppendingPathComponent:@"receipt"];
+    [NSFileManager.defaultManager removeItemAtPath:receipt error:nil];
+    [@(revision) writeToFile:[home stringByAppendingPathComponent:@"next"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    for (int i = 0; i < 2 * PREVIEW_POLL; i++) @autoreleasepool {
+        if (!refresh(error)) return false;
+        if (preview_refresh(&session)) {
+#ifdef REND_PIECES
+            if (!pieces_exchange(error)) return false;
+#endif
+#ifdef REND_LIBRARY
+            if (!named_exchange(error)) return false;
+#endif
+        }
+        if (![NSFileManager.defaultManager fileExistsAtPath:receipt]) continue;
+        return [[NSData dataWithContentsOfFile:receipt] writeToFile:[@(answer) stringByAppendingString:@".receipt"] atomically:NO];
+    }
+    strlcpy(error, "the preview took no revision", 512);
+    return false;
+}
+#endif
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         char error[512] = "expected artwork, a color and five words for every step";
@@ -132,6 +168,9 @@ int main(int argc, char **argv) {
                 if (atoi(argv[i + 2])) usleep((useconds_t)atoi(argv[i + 2]) * 1000);
                 if (*until == 'i') good = good && idle(error);
             }
+#ifdef REND_PREVIEW
+            if (*until == '>') good = good && exchange(until + 1, argv[i + 4], error);
+#endif
             const double end = CACurrentMediaTime() + 20;
             for (bool first = true; good; first = false) @autoreleasepool {
                 good = refresh(error);

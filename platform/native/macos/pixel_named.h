@@ -12,5 +12,10 @@ bool named_settle(uint32_t *list, uint32_t words, uint32_t width, uint32_t heigh
 // CACurrentMediaTime. Returns whether a picture has to be drawn again.
 bool named_fill(double began, char error[512]);
 void named_close(void);
+#ifdef REND_PREVIEW
+// Like pieces_try and pieces_exchange.
+const char *named_try(void *library, const void *world, uint32_t *list, uint32_t words);
+bool named_exchange(char error[512]);
+#endif
 // How many pictures of the last list are missing, how many less sharp than they should be, and how many squares of the card are taken.
 void named_told(uint32_t counts[3]);

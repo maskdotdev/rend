@@ -12,6 +12,24 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef REND_PREVIEW
+#define ENTRIES(X) X(library_size) X(library_open) X(library_settle) X(library_next) X(library_decode) X(library_arrived) X(library_failed) \
+    X(library_budget) X(library_lost) X(library_side) X(library_missing) X(library_unsharp) X(library_used)
+#include "pixel_exchange.h"
+#define rend_library_size game.library_size
+#define rend_library_open game.library_open
+#define rend_library_settle game.library_settle
+#define rend_library_next game.library_next
+#define rend_library_decode game.library_decode
+#define rend_library_arrived game.library_arrived
+#define rend_library_failed game.library_failed
+#define rend_library_budget game.library_budget
+#define rend_library_lost game.library_lost
+#define rend_library_side game.library_side
+#define rend_library_missing game.library_missing
+#define rend_library_unsharp game.library_unsharp
+#define rend_library_used game.library_used
+#endif
 
 static const void *world;
 static pieces_Library *state;
@@ -161,3 +179,25 @@ void named_close(void) {
     free(state);
     state = NULL;
 }
+
+#ifdef REND_PREVIEW
+const char *named_try(void *library, const void *copy, uint32_t *list, uint32_t words) {
+    Game g;
+    // The state of another engine has another size, and only a restart can follow it.
+    if (!game_find(library, &g) || g.library_size() != sizeof *state) return "library_size";
+    size_t size;
+    const uint32_t *table = library_table(&size);
+    pieces_Library *trial = calloc(1, sizeof *trial);
+    const char *wrong = !trial || g.library_open(trial, 1, table, size, REND_LIBRARY_MEMORY * 1024, pack != 0) < 2 ? "library_open"
+        : !g.library_settle(copy, 1, trial, 1, list, words, REND_WIDTH, REND_HEIGHT, 0) ? "library_settle" : NULL;
+    free(trial);
+    if (!wrong) tried = g;
+    return wrong;
+}
+
+bool named_exchange(char error[512]) {
+    named_close(); // It waits for the thread, so nothing of the old game comes later.
+    game = tried;
+    return named_open(world, error);
+}
+#endif

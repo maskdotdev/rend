@@ -11,6 +11,13 @@ bool pieces_settle(uint32_t *list, uint32_t words, char error[512]);
 // Sends what fits into this refresh, before anything is drawn. Returns whether a picture has to be drawn again.
 bool pieces_fill(double now, char error[512]);
 void pieces_close(void);
+#ifdef REND_PREVIEW
+// Whether the game in `library`, which dlopen gave, can order all pieces of this list, which it drew of `world`. Nothing is painted. The
+// answer is NULL or the name of the function that could not. The world and the list have to be copies.
+const char *pieces_try(void *library, const void *world, uint32_t *list, uint32_t words);
+// Begins anew with the last game that could, after packet_prepare.
+bool pieces_exchange(char error[512]);
+#endif
 // How many pieces of the last list show nothing, how many are not finished, and how many cells are taken.
 void pieces_told(uint32_t counts[3]);
 #ifdef REND_PIECES_WATCHED // For tests: nothing is being painted or on its way to the card.

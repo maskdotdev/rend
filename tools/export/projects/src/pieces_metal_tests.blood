@@ -26,7 +26,7 @@ priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value) nee
 }
 
 /// tests/pixels/pieces.m for this game.
-priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let own = player_checked(root, plain, "native", "")?
     let project = html_sized(plain, own)?
     let painter = if player_pieces(project) { path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
@@ -42,7 +42,7 @@ priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value) needs { std.
     // A program without a bundle has its resources beside it.
     if painter != "" { packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)? }
     if opener != "" { packet_publish("$dir/library.bin", library_packed(root, project)?)? }
-    let ask = app_asked(project, std.json.object().finish(), true)?
+    let ask = app_asked(project, std.json.Value.parse(options) ?? .Null, true)?
     let args: Vec<str> = ["$root/tests/pixels/pieces.m"]
     let flags = app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
     for i in 1..flags.len() { if !flags[i].ends_with("/pixels.m") && !flags[i].ends_with("/pixel_devices.m") { args.push(flags[i].clone()) } }
@@ -59,7 +59,7 @@ fn PieceMac.play(m: PieceMac, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> n
 
 priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)], hole: str = PIECES_WOOD) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     // Metal's own checks stop the program at any wrong call.
-    let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, hole.clone()]
+    let args: Vec<str> = ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, hole.clone()]
     for i in 0..steps.len() { for word in ["${steps[i].0}", "${steps[i].1}", "${steps[i].2}", steps[i].3.clone(), "$dir/$i"] { args.push(word.clone()) } }
     let said = app_run("/usr/bin/env", args, root)?.split("\n")
     if said.len() != steps.len() { fail Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
@@ -159,7 +159,7 @@ priv struct StoneStep { mood: StoneMood, keys: u32 = 0, ticks: u64 = 0, pause: u
 priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve, steps: [StoneStep]) -> (Vec<PieceTold>, Vec<u64>, bool)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let command = std.sys.command("/usr/bin/env")
-    for word in ["MTL_DEBUG_LAYER=1", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, "141820"] { std.sys.arg(mut command, word) }
+    for word in ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, "141820"] { std.sys.arg(mut command, word) }
     for i in 0..steps.len() { for word in ["${steps[i].keys}", "${steps[i].ticks}", "${steps[i].pause}", steps[i].until.clone(), "$dir/$i"] { std.sys.arg(mut command, word) } }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) ?? fail Invalid { message: "The player did not start" }

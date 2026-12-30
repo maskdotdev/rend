@@ -28,6 +28,7 @@ typedef struct {
     PREVIEW_ENTRIES(X)
 #undef X
     __typeof__(&game_last_trap_msg) trap;
+    void *library; // Null for the one inside the app.
 } PreviewGame;
 
 static PreviewGame preview_game = {
@@ -65,6 +66,20 @@ static bool preview_refuse(const PreviewGame *g, const char *entry) {
     return false;
 }
 
+// Whether the revision can say what its pieces and pictures are, which a host asks for after drawing.
+static bool preview_settle(const PreviewGame *g, const uint32_t *run, uint32_t *list) {
+    const char *wrong = NULL;
+#ifdef REND_PIECES
+    wrong = pieces_try(g->library, run, list, REND_FRAME_WORDS);
+#endif
+#ifdef REND_LIBRARY
+    if (!wrong) wrong = named_try(g->library, run, list, REND_FRAME_WORDS);
+#endif
+    (void)run;
+    (void)list;
+    return !wrong || preview_refuse(g, wrong);
+}
+
 // Runs the revision on a copy of the live session. On success the copy's wall is ready to show
 // and `output` holds the live public words with this library's own private ones.
 static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t *art, uint32_t art_words,
@@ -94,6 +109,7 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
         if ((!tick || last) && g->draw(run, s->world, history, s->history_words, previous, s->world, art, art_words,
                 scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_SPAN, o, PREVIEW_OUTPUT) != 1)
             return preview_refuse(g, "draw");
+        if ((!tick || last) && !preview_settle(g, run, pixels)) return false;
         if (!tick || last) { // Every button under the pointer, in a window and in full screen.
             uint32_t *picture = calloc(s->pixels, word);
             bool drawn = picture != NULL;
@@ -120,6 +136,7 @@ static bool preview_open(const char *path, PreviewGame *g) {
     PREVIEW_ENTRIES(X)
 #undef X
     found = found && (g->trap = (__typeof__(g->trap))dlsym(library, "game_last_trap_msg"));
+    g->library = library;
     // Libraries stay mapped until exit, because each one registers its own thread cleanup.
     if (!found) snprintf(preview_error, sizeof preview_error, "%s", dlerror() ?: "the library is incomplete");
     return found;
@@ -182,8 +199,8 @@ static bool preview_load(const PreviewSession *s, const char *base) {
 // Only a successful trial changes the revision reported to live commands.
 static char preview_installed[65];
 
-// Call once per display refresh, between ticks. Returns true after a reload. The host then restarts
-// sound from the new art, stops recording and redraws. A refused revision changes nothing.
+// Call once per display refresh, between ticks. Returns true after a reload. The host then exchanges
+// its pieces and its library, restarts sound from the new art, stops recording and redraws. A refused revision changes nothing.
 static bool preview_refresh(const PreviewSession *s) {
     static unsigned refreshes;
     static char seen[65];

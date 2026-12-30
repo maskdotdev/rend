@@ -1042,6 +1042,15 @@ static void reload(void) {
         .seed = seed, .profile = recording.profile, .version = recording.version, .access = access,
     };
     if (preview_refresh(&session)) {
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
+        char error[512];
+#endif
+#ifdef REND_PIECES
+        if (!pieces_exchange(error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+        if (!named_exchange(error)) die(@(error));
+#endif
         pixel_audio_start(art, art_words);
         recording.failed = true; // It would mix two sets of rules.
         dirty = true;

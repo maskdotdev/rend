@@ -12,6 +12,28 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef REND_PREVIEW
+#ifdef REND_PIECES_TILES
+#define TILED(X) X(desk_arrived) X(desk_misses)
+#else
+#define TILED(X)
+#endif
+#define ENTRIES(X) X(desk_size) X(desk_open) X(desk_settle) X(desk_next) X(desk_painted) X(desk_ended) X(desk_budget) X(desk_lost) \
+    X(desk_empty) X(desk_unfinished) X(desk_used) TILED(X)
+#include "pixel_exchange.h"
+#define rend_desk_open game.desk_open
+#define rend_desk_settle game.desk_settle
+#define rend_desk_next game.desk_next
+#define rend_desk_painted game.desk_painted
+#define rend_desk_ended game.desk_ended
+#define rend_desk_budget game.desk_budget
+#define rend_desk_lost game.desk_lost
+#define rend_desk_empty game.desk_empty
+#define rend_desk_unfinished game.desk_unfinished
+#define rend_desk_used game.desk_used
+#define rend_desk_arrived game.desk_arrived
+#define rend_desk_misses game.desk_misses
+#endif
 
 enum { DROP = 1, UPLOAD, PAINT, FETCH, FORGET, JOBS = 2 * PAINTERS, SIDE = REND_PIECES_SIDE };
 
@@ -259,6 +281,46 @@ void pieces_close(void) {
     free(desk);
     desk = NULL;
 }
+
+#ifdef REND_PREVIEW
+const char *pieces_try(void *library, const void *copy, uint32_t *list, uint32_t words) {
+    Game g;
+    // The desk of another engine has another size, and only a restart can follow it.
+    if (!game_find(library, &g) || g.desk_size() != sizeof *desk) return "desk_size";
+    __typeof__(desk) trial = calloc(1, sizeof *desk);
+    const char *wrong = !trial || !g.desk_open(trial, 1, cells, 1, packed) ? "desk_open" : !g.desk_settle(copy, 1, trial, 1, list, words, 0) ? "desk_settle" : NULL;
+    const uint32_t *act = (const uint32_t *)trial;
+    // Every job is done at once, until there is none in two pictures.
+    for (uint32_t now = 1, still = 0; !wrong && still < 2 && now < 4096; now++) {
+        const uint32_t what = g.desk_next(copy, 1, trial, 1, now, 0);
+        still = what ? 0 : still + 1;
+        if (!what && g.trap() && *g.trap()) wrong = "desk_next"; // It has no other answer for that.
+        else if (!what) g.desk_budget(trial, 1, 0, 16000, 16);
+        if (what == PAINT) {
+            const uint32_t ticket = act[0], painter = act[1];
+            g.desk_painted(trial, 1, ticket, act[5], 1);
+            g.desk_ended(trial, 1, painter, ticket, 0, now);
+        }
+#ifdef REND_PIECES_TILES
+        if (what == FETCH) g.desk_arrived(trial, 1, act[0], 1, 0, now);
+#endif
+    }
+    free(trial);
+    if (!wrong) tried = g;
+    return wrong;
+}
+
+bool pieces_exchange(char error[512]) {
+    pieces_close(); // It waits for the painters, so nothing of the old game comes later.
+    for (unsigned i = 0; i < JOBS; i++) {
+        jobs[i].ticket = 0;
+        jobs[i].sheet = nil;
+    }
+    for (unsigned i = 0; i < PAINTERS; i++) painting[i] = nil;
+    game = tried;
+    return pieces_open(world, error);
+}
+#endif
 
 #ifdef REND_PIECES_WATCHED
 bool pieces_idle(void) {
