@@ -1,0 +1,10 @@
+{
+  "id": "games.test.lagoon", "title": "Lagoon", "display": "Lagoon", "description": "Sail past the islands to the last one. The current carries you back when you let go.",
+  "renderer": "quads", "width": 480, "height": 320,
+  "keys": 3, "bindings": { "ArrowRight": 1, "ArrowLeft": 2 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Sail" },
+  "policies": ["steady", "lazy"], "metrics": { "sailed": "max", "ticks": "max" },
+  "tape": { "magic": ["LAG1"], "extension": "lagoon" },
+  "presentation": { "atlas": "atlas.png", "packages": { "coast": { "reach": 48 } } },
+  "pieces": { "painter": "painter", "side": 128, "memoryMiB": 4, "filesMiB": 1, "beside": true, "files": ["art/islands.mvt"] }
+}

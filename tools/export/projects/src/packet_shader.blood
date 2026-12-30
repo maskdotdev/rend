@@ -43,7 +43,7 @@ priv fn packet_marked(line: str, pages: u64, clips: bool, outlines: bool, font_f
     while spaces < line.len() && line.byte(spaces) == 32 { spaces += 1 }
     let indent = line[0..spaces]
     let rest = line[spaces..line.len()]
-    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS", "PIECES", "BESIDE", "REPEATS"] {
+    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS", "REPEATS", "PIECES", "BESIDE"] {
         let mark = "// @${name}@ "
         if !rest.starts_with(mark) { continue }
         // packet_pieces has opened these where a game asks for them.
@@ -151,7 +151,7 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
 
 /// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
 /// also says which file of the game it means, counted from one.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool, beside: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     let parted = false
     if packages.len() > 0 { for file in files[1..] { parted = parted || std.text.from_utf8_lossy(packet_read(root, file)?).contains("#define REND_SPLIT ") } }
