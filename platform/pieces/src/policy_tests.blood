@@ -197,7 +197,9 @@ test "pieces: a lost card gets everything again" {
     let list = shows([(1, 0, 100)])
     assert all[0].settle(mut list, 0)
     assert work(mut all[0], 0) == [(1, 0)]
+    for i in 0..ENTRIES { if all[0].entries[i].cell != 0 { all[0].entries[i].ready = 4 } }
     all[0].lost(CELLS.to_u32())
+    for entry in all[0].entries { assert entry.ready == 0 }
     let next = shows([(1, 0, 100)])
     assert all[0].settle(mut next, 16) && source(next, 0) is .None
     assert work(mut all[0], 1) == [(1, 1), (1, 0)]

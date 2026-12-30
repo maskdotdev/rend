@@ -286,12 +286,12 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
 
 /// Quads are really drawn larger. Packets have no more pixels than the stage, so those are repeated afterwards.
 priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fails { Invalid } {
+    if e.quads && frame.len() < 160 { fail Invalid { message: "Incomplete quad list" } }
     let .Some(v) = e.view else { return EaselAsk { width, height, x: 0, y: 0, w: width, h: height } }
     if !e.quads {
         picture_holds(v, width, height, PAINT_LARGEST)?
         return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h }
     }
-    if frame.len() < 160 { fail Invalid { message: "Incomplete quad list" } }
     // The stage of a game that follows the screen has the size that the list says.
     let across = module_word(frame, 0, 36)
     let down = module_word(frame, 0, 37)

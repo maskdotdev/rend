@@ -119,11 +119,65 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
         let used = 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 })
         let long = list[..used + 4 * module_word(list, 0, 39)].to_vec()
         std.slice.fill(mut long[used..], 0)
-        for (wrong, why) in [(easel_ordered(list, 290, 1)?, "The painter failed for painter 1, place 9"), (long, "World.piece ordered more than fits"),
+        // A whole order that the painter itself refuses because its finished wall needs at least one tile.
+        let bare = easel_ordered(easel_ordered(list, 14, 0)?, 15, 0)?
+        for (wrong, why) in [(bare, "The painter failed for painter 1, place 9"), (easel_ordered(list, 290, 1)?, "Invalid order length"),
+            (list[..list.len() - 4].to_vec(), "Incomplete order"), (long, "World.piece ordered more than fits"),
             (list[..used].to_vec(), "Only a recording says")] {
             let said = match (try { easel_only(p, wrong)? }) { .Ok(_) => "", .Err(Invalid { message }) => message.clone() }
             std.sys.Stdio.eprintln(said)
             assert said.contains(why)
         }
+    }
+}
+
+test "pieces: the last row and every order fit before a recording is read" {
+    let list = Vec.filled(4 * (48 + 4 + 2), 0u8)
+    std.bytes.store_u32_le_slice(mut list, 4 * 38, 1)
+    assert piece_rows(list, 4 * 44)? == 44
+    std.bytes.store_u32_le_slice(mut list, 4 * 39, 1)
+    std.bytes.store_u32_le_slice(mut list, 4 * 52, 1)
+    let used = 4u64 * 52
+    let rows = piece_listed(list, used)?
+    assert rows.len() == 1 && rows[0].from == used + 4 && rows[0].to == list.len()
+    for wrong in [156u64, used - 4, used - 1, list.len() + 4] {
+        assert (try { piece_listed(list, wrong)? }) is .Err(_)
+    }
+    assert (try { piece_listed(list[..159], used)? }) is .Err(_)
+    assert (try { piece_listed(list[..list.len() - 4], used)? }) is .Err(_)
+    for word in [32u64, 33, 38, 39, 52] {
+        let bad = list.clone()
+        std.bytes.store_u32_le_slice(mut bad, 4 * word, 0xffff_ffff)
+        assert (try { piece_listed(bad, used)? }) is .Err(_)
+    }
+    let many = Vec.filled(4 * (40 + 4 * 129), 0u8)
+    std.bytes.store_u32_le_slice(mut many, 4 * 39, 129)
+    assert (try { piece_rows(many, many.len())? }) is .Err(_)
+}
+
+test "pieces: only the matching order and bounded stages can enter the painter" {
+    let key = [1u32, 9, 2, 16 | 8 << 16]
+    let order = Vec.filled(4 * 292, 0u8)
+    for (word, value) in [(0u64, 1u32), (1, 9), (2, 2), (3, 16), (4, 8), (6, 2), (11, 3), (12, 5), (290, 1)] {
+        std.bytes.store_u32_le_slice(mut order, 4 * word, value)
+    }
+    let room = order.len()
+    assert piece_final(key, order, room, 16)? == (2, 0)
+    std.bytes.store_u32_le_slice(mut order, 4 * 14, 32)
+    std.bytes.store_u32_le_slice(mut order, 4 * 15, 64)
+    assert piece_final(key, order, room, 16)? == (2, 27)
+    assert (try { piece_final(key, order, room - 4, 16)? }) is .Err(_)
+    assert (try { piece_final(key, order[..4 * 290], room, 16)? }) is .Err(_)
+    for size in [0u32, 7 | 8 << 16, 24 | 8 << 16, 8 | 24 << 16] {
+        let bad = order.clone()
+        std.bytes.store_u32_le_slice(mut bad, 4 * 3, size & 0xffff)
+        std.bytes.store_u32_le_slice(mut bad, 4 * 4, size >> 16)
+        assert (try { piece_final([1, 9, 2, size], bad, room, 16)? }) is .Err(_)
+    }
+    for (word, value) in [(0u64, 0u32), (1, 7), (2, 0), (3, 8), (4, 16), (5, 1), (6, 4), (11, 6), (12, 65),
+                         (14, 31), (14, 65), (15, 65), (15, 31), (17, 17), (290, 0), (290, 16_385)] {
+        let bad = order.clone()
+        std.bytes.store_u32_le_slice(mut bad, 4 * word, value)
+        assert (try { piece_final(key, bad, room, 16)? }) is .Err(_)
     }
 }

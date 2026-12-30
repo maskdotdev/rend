@@ -110,6 +110,7 @@ pub fn State.lost(mut s: State, cells: u32, packed: u32 = 0) {
         s.entries[i].stage = EMPTY
         s.entries[i].job = 0
         s.entries[i].lacks = 0
+        s.entries[i].ready = 0
     }
 }
 

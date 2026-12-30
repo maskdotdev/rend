@@ -10,7 +10,7 @@ priv const PIECE_FILES: u64 = 16
 /// The game's painter with the memory that it works in.
 priv struct PieceArtist {
     module: WasmModule, machine: WasmMachine, box: u64, sizes: Vec<u32>, room: ModulePart,
-    order: u64, table: u64, spans: u64, shelf: u64, lengths: u64, wanted: u64, asked: u64, out: ModulePart, beside: u64,
+    order: u64, order_bytes: u64, table: u64, spans: u64, shelf: u64, lengths: u64, wanted: u64, asked: u64, out: ModulePart, beside: u64,
     /// The bytes of its memory when it began.
     least: u64,
 }
@@ -35,7 +35,7 @@ priv fn piece_apart(project: std.json.Value) -> str {
 
 /// Adds behind a list what the game orders from its painter for each row: how many words that are, and those.
 priv fn piece_orders(m: WasmModule, mut seat: RunsSeat, v: PictureView, mut frame: Vec<u8>) fails { Invalid } {
-    let from = piece_rows(frame)
+    let from = piece_rows(frame, frame.len())?
     for row in 0..module_word(frame, 0, 39) {
         let key = piece_key(frame, from + 4 * row)
         let words = wasm_call(m, mut seat.machine, "rend_order", [seat.room.world.at, seat.game.span,
@@ -48,8 +48,16 @@ priv fn piece_orders(m: WasmModule, mut seat: RunsSeat, v: PictureView, mut fram
     }
 }
 
-/// The word at which the rows of a list begin.
-priv fn piece_rows(list: [u8]) -> u64 { 40 + 8 * (module_word(list, 0, 32) + module_word(list, 0, 33) + (module_word(list, 0, 38) + 1) / 2) }
+/// Only the list itself, before any orders, can hold the rows. An unpaired clip needs padding only before a row.
+priv fn piece_rows(list: [u8], used: u64) -> u64 fails { Invalid } {
+    if used < 160 || used > list.len() || used % 4 != 0 { fail Invalid { message: "Incomplete quad list" } }
+    let count = module_word(list, 0, 39)
+    let clips = module_word(list, 0, 38)
+    let first = 40 + 8 * (module_word(list, 0, 32) + module_word(list, 0, 33)) + 4 * clips
+    if count != 0 && clips % 2 != 0 { first += 4 }
+    if count > 128 || first + 4 * count > used / 4 { fail Invalid { message: "Invalid painted piece table" } }
+    first
+}
 
 priv fn piece_key(list: [u8], at: u64) -> [u32; 4] {
     [module_word(list, 0, at).to_u32(), module_word(list, 0, at + 1).to_u32(), module_word(list, 0, at + 2).to_u32(), module_word(list, 0, at + 3).to_u32()]
@@ -62,11 +70,12 @@ priv struct PieceRow { key: [u32; 4], from: u64, to: u64 }
 
 priv fn piece_listed(frame: [u8], used: u64) -> Vec<PieceRow> fails { Invalid } {
     let rows: Vec<PieceRow> = []
-    let first = piece_rows(frame)
+    let first = piece_rows(frame, used)?
     let at = used
     for row in 0..module_word(frame, 0, 39) {
         if at + 4 > frame.len() { fail Invalid { message: "Only a recording says what the painted pieces of a list need" } }
         let end = at + 4 + 4 * module_word(frame, at, 0)
+        if end > frame.len() { fail Invalid { message: "Incomplete order for a painted piece" } }
         rows.push(PieceRow { key: piece_key(frame, first + 4 * row), from: at + 4, to: end })
         at = end
     }
@@ -169,8 +178,9 @@ priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     let texels = typed_whole(settings, "side") * typed_whole(settings, "side")
     let beside = typed_flag(settings, "beside")
     let shelf = wasm_call(m, mut machine, "rend_shelf_size", [])?
+    let order_bytes = wasm_call(m, mut machine, "rend_order_size", [])?
     let spots: Vec<u64> = []
-    for size in [wasm_call(m, mut machine, "rend_order_size", [])?, 12 * PIECE_FILES, 8 * 64, shelf, 4 * sizes.len(), 4 * PIECE_FILES, 4 * PIECE_FILES, room, 4 * texels, if beside { texels } else { 4 }] {
+    for size in [order_bytes, 12 * PIECE_FILES, 8 * 64, shelf, 4 * sizes.len(), 4 * PIECE_FILES, 4 * PIECE_FILES, room, 4 * texels, if beside { texels } else { 4 }] {
         spots.push(picture_room(m, mut machine, (size + 3) / 4)?.at)
     }
     std.slice.fill(mut machine.memory[spots[3]..spots[3] + shelf], 0)
@@ -179,26 +189,54 @@ priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut machine.memory, spots[4] + 4 * i, sizes[i]) }
     let box = wasm_call(m, mut machine, "rend_painter_new", [])?
     let least = machine.memory.len()
-    PieceArtist { module: m, machine, least, box, sizes, room: ModulePart { at: spots[7], words: room }, order: spots[0], table: spots[1], spans: spots[2], shelf: spots[3],
+    PieceArtist { module: m, machine, least, box, sizes, room: ModulePart { at: spots[7], words: room }, order: spots[0], order_bytes, table: spots[1], spans: spots[2], shelf: spots[3],
         lengths: spots[4], wanted: spots[5], asked: spots[6], out: ModulePart { at: spots[8], words: texels }, beside: if beside { spots[9] } else { 0 } }
+}
+
+/// Check the variable length Order before copying it to the painter's reused memory. Only the final stage needs tile spans.
+priv fn piece_final(key: [u32; 4], order: [u8], capacity: u64, side: u64) -> (u64, u64) fails { Invalid } {
+    let width = (key[3] & 0xffff).to_u64()
+    let height = (key[3] >> 16).to_u64()
+    if width > side || height > side { fail Invalid { message: "${piece_told(key)} is larger than pieces.side" } }
+    if key[0] == 0 || width == 0 || height == 0 || (width | height) & 7 != 0 {
+        fail Invalid { message: "Invalid dimensions or painter for ${piece_told(key)}" }
+    }
+    if order.len() < 4 * 291 || order.len() > capacity || module_word(order, 0, 290) > 16_384 ||
+       order.len() != 4 * (291 + module_word(order, 0, 290)) {
+        fail Invalid { message: "Invalid order length for ${piece_told(key)}" }
+    }
+    if module_word(order, 0, 0) != key[0].to_u64() || module_word(order, 0, 1) != key[1].to_u64() ||
+       module_word(order, 0, 2) != key[2].to_u64() || module_word(order, 0, 3) != width || module_word(order, 0, 4) != height ||
+       module_word(order, 0, 5) != 0 { fail Invalid { message: "Wrong order for ${piece_told(key)}" } }
+    let stage = module_word(order, 0, 6)
+    if stage > 3 || module_word(order, 0, 17) > PIECE_FILES { fail Invalid { message: "Too many drafts or files for ${piece_told(key)}" } }
+    let first = 0u64
+    for i in 0..stage {
+        let end = module_word(order, 0, 11 + i)
+        if end < first || end > 64 { fail Invalid { message: "Invalid draft tiles for ${piece_told(key)}" } }
+        first = end
+    }
+    // A painter can ask for drafts without any tiles for the final piece.
+    let last = module_word(order, 0, 14)
+    let options = module_word(order, 0, 15)
+    if last > 64 || (last != 0 && last < first) || options > 64 ||
+       (options != 0 && (options < last || options < first || options > last + 32)) {
+        fail Invalid { message: "Invalid tiles for ${piece_told(key)}" }
+    }
+    (stage, std.num.max(first, last) - first)
 }
 
 /// The finished piece in RGBA, and behind it a word with what lies beside each texel when the painter gave that.
 priv fn piece_painted(root: str, project: std.json.Value, mut a: PieceArtist, key: [u32; 4], order: [u8]) -> Vec<u8>
     needs { std.sys.Fs } fails { Invalid } {
-    let width = (key[3] & 0xffff).to_u64()
+    let (stage, tiles) = piece_final(key, order, a.order_bytes, typed_whole(field(project, "pieces"), "side"))?
     let height = (key[3] >> 16).to_u64()
-    let texels = width * height
-    if texels > a.out.words { fail Invalid { message: "${piece_told(key)} is larger than pieces.side" } }
+    let texels = piece_texels(key)
     a.machine.memory.copy_from_slice(a.order, order, 0, order.len())
-    // The stage after the drafts is the finished piece. Its tiles follow theirs.
-    let stage = module_word(order, 0, 6)
-    let first = if stage == 0 { 0 } else { module_word(order, 0, 10 + stage) }
-    let tiles = std.num.max(first, module_word(order, 0, 14)) - first
     let files = piece_files(root, project, mut a, stage, tiles)?
     let got = wasm_call(a.module, mut a.machine, "rend_paint", [a.box, a.order, 1, stage, 0, height, a.table, 3 * files, a.room.at, a.room.words,
         a.spans, 2 * tiles, a.room.at, 0, a.out.at, texels, if a.beside == 0 { a.out.at } else { a.beside }, if a.beside == 0 { 0 } else { texels }])? & 0xff
-    if got == 0 || got > 2 { fail Invalid { message: "The painter failed for ${piece_told(key)}" } }
+    if got == 0 || got > 2 || got == 2 && a.beside == 0 { fail Invalid { message: "The painter failed for ${piece_told(key)}" } }
     let out = Vec.filled(4 * texels * got, 0u8)
     out.copy_from_slice(0, a.machine.memory, a.out.at, 4 * texels)
     if got == 2 {
