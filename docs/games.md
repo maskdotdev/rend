@@ -435,6 +435,15 @@ If an earlier build used different controls or capabilities, choose a separate `
 
 Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending in a slash. `receipt.json` stays on your computer. The check reads every file, plays the game and compares it with the other downloads of that version.
 
+A game that shows [pictures by name](drawing.md#show-pictures-by-name) gets more checks, both when the site is made and whenever `export check` opens it.
+
+- **The table and the paths** come from the program that the page delivers. Every picture needs a number of its own in rising order, sides from 1 to 2,048 and one path of the form `files/HASH.png` or `.webp`. The memory limit and `blocks` have to be those of the project.
+- **Every file** is opened to its last pixel. Its type, its sides and its average color have to fit the table. Two pictures may share a file. A file that is missing, damaged or that nothing names stops the check.
+- **The receipt** counts the pictures and their files under `library`, besides the hash of every file and of the page.
+- **The names** are known only while the site is made. `export` compares every number and file with the folder of the game then. `export check` relies on the hash of the page for that, so keep the receipt.
+
+The check does not start a browser, so it cannot say whether a page shows the pictures or how soon. `firstPictures` counts pictures by number only. For the offline page `web` neither command checks the pictures by name yet.
+
 - Send `Cache-Control: public, max-age=31536000, immutable` for `files/`. Each file takes its name from its contents and can be kept forever.
 - Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.
 - Upload `files/` first, then `index.html`. Leave old files in place for anyone who still has the old page open.
