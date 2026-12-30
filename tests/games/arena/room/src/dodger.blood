@@ -1,0 +1,30 @@
+namespace ring
+
+/// Somebody who strolls about and runs from a blow, though not always in time.
+pub struct Dodger { rng: std.rand.Rng, x: i32 = 0, y: i32 = 0, looks: u32 = 0 }
+
+impl rooms.Bot for Dodger {
+    fn sit(seed: u64) -> Self { Dodger { rng: std.rand.seeded(seed) } }
+
+    fn play(mut b: Self, seen: rooms.Seen, mut asks: rooms.Asks) -> rooms.Hold {
+        let (x, y) = Dodger.stand(seen) ?? return rooms.Hold {}
+        if b.looks == 0 { b.looks = 10 + b.rng.below(30).to_u32(); b.x = b.rng.range_i32(-100, 101); b.y = b.rng.range_i32(-100, 101) }
+        b.looks -= 1
+        for w in seen.all<Blow>() {
+            let (dx, dy) = (x / 64 - w.x.to_i32(), y / 64 - w.y.to_i32())
+            let long = std.num.max((dx * dx + dy * dy).to_u32().isqrt().to_i32(), 1)
+            if long < w.r.to_i32() + 20 { return rooms.Hold { x: (dx * 100 / long).to_i8(), y: (dy * 100 / long).to_i8() } }
+        }
+        rooms.Hold { x: b.x.to_i8(), y: b.y.to_i8() }
+    }
+
+    fn stand(seen: rooms.Seen) -> Option<(i32, i32)> {
+        for w in seen.all<Body>() {
+            if w.seat.to_u64() != seen.seat { continue }
+            let at = (w.x.to_i32(), w.y.to_i32())
+            for hold in seen.ahead { at = steered(at.0, at.1, hold) }
+            return .Some(at)
+        }
+        .None
+    }
+}

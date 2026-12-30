@@ -1,0 +1,10 @@
+{
+  "title": "Arena", "version": 1,
+  "room": "Ring", "bot": "Dodger",
+  "seats": 16, "ticks": 20, "body": 28,
+  "shows": {
+    "Body": { "as": "newest", "key": 1, "fields": { "seat": [0, 15], "x": [0, 40960], "y": [0, 23040] } },
+    "Look": { "as": "kept", "key": 1, "fields": { "seat": [0, 15], "color": [0, 16777215], "hits": [0, 100000] } },
+    "Blow": { "as": "kept", "key": 1, "fields": { "number": [0, 100000], "x": [0, 640], "y": [0, 360], "r": [0, 360], "lands": [0, 100000000] } }
+  }
+}

@@ -1,0 +1,36 @@
+namespace ring
+
+test "a wild stick is no faster than a full one" {
+    for (x, y) in [(127i8, 127i8), (-128, -128), (127, 0), (0, -128)] {
+        let z = Ring {}
+        let store = rooms.Store.new()
+        let seats: Vec<rooms.Seat> = Vec.filled(16, rooms.Seat {})
+        seats[2] = rooms.sits(9)
+        Ring.step(mut z, seats, [], mut store)
+        z.people[2].x = 320 * 64
+        z.people[2].y = 180 * 64
+        seats[2].hold = rooms.Hold { x, y }
+        for _ in 0..10 { Ring.step(mut z, seats, [], mut store) }
+        let (dx, dy) = ((z.people[2].x - 320 * 64).to_i64(), (z.people[2].y - 180 * 64).to_i64())
+        assert dx * dx + dy * dy <= 90 * 64 * 90 * 64
+    }
+}
+
+test "a blow is announced in time and hits whoever stands there, and nobody else" {
+    let z = Ring {}
+    let store = rooms.Store.new()
+    let seats: Vec<rooms.Seat> = Vec.filled(16, rooms.Seat {})
+    seats[0] = rooms.sits(1)
+    seats[1] = rooms.sits(2)
+    while z.lands == 0 { Ring.step(mut z, seats, [], mut store) }
+    assert z.lands - z.tick == 30
+    let seen = rooms.look(z, 5)
+    let known = seen.all<Blow>()
+    assert known.len() == 1 && known[0] == Blow { number: 0, x: 60, y: 50, r: 50, lands: z.lands }
+    z.people[0].x = 60 * 64
+    z.people[0].y = 50 * 64
+    z.people[1].x = 60 * 64
+    z.people[1].y = 101 * 64
+    for _ in 0..30 { Ring.step(mut z, seats, [], mut store) }
+    assert z.people[0].hits == 1 && z.people[1].hits == 0 && z.lands == 0
+}

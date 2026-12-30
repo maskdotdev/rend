@@ -1,0 +1,82 @@
+namespace ring
+
+// The arena's rules in a room. They are those of `server.mjs`, with one difference: whoever has said nothing for a fifth of a
+// second steers no more, because every room is like that. There it takes a second.
+//
+// Everybody sees everything here and nothing is bought, so this game needs no store.
+
+pub const WIDTH: i32 = 640
+pub const HEIGHT: i32 = 360
+const EDGE: i32 = 14
+const SPEED: i32 = 9 // in one of the 20 ticks of a second
+const FINE: i32 = 64 // parts of a point, so that a slow step counts too
+const EVERY: u32 = 80
+const WARNING: u32 = 30 // ticks in which everybody knows where the blow will land
+
+@derive(Copy) @repr(C)
+pub struct Fighter { pub there: u32 = 0, pub life: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub color: u32 = 0, pub hits: u32 = 0 }
+
+@derive(Copy) @repr(C)
+pub struct Ring {
+    pub tick: u32 = 0,
+    pub came: u32 = 0, // how many have been here
+    pub blows: u32 = 0,
+    pub lands: u32 = 0, // the tick, or 0 if none is on its way
+    pub people: [Fighter; 16] = [Fighter {}; 16]
+}
+
+impl rooms.Room for Ring {
+    fn open(seed: u64) -> Self { Ring {} }
+
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        z.tick += 1
+        for i in 0..16u64 {
+            let s = seats[i]
+            if s.taken && s.life != z.people[i].life {
+                z.came += 1
+                let n = z.came
+                z.people[i] = Fighter {
+                    there: 1, life: s.life, x: (80 + n * 97 % 480).to_i32() * FINE, y: (60 + n * 61 % 240).to_i32() * FINE,
+                    color: 0x606060 | (n.wrapping_mul(0x3d7f13) & 0x9f9f9f)
+                }
+            }
+            if !s.taken { z.people[i] = Fighter { life: z.people[i].life }; continue }
+            let (x, y) = steered(z.people[i].x, z.people[i].y, s.hold)
+            z.people[i].x = x
+            z.people[i].y = y
+        }
+        if z.tick % EVERY == 0 { z.blows += 1; z.lands = z.tick + WARNING }
+        if z.lands != 0 && z.tick >= z.lands {
+            let (x, y, r) = blow(z.blows - 1)
+            for i in 0..16u64 {
+                let (dx, dy) = ((z.people[i].x - x * FINE).to_i64(), (z.people[i].y - y * FINE).to_i64())
+                if z.people[i].there != 0 && dx * dx + dy * dy < ((r * FINE).to_i64() * (r * FINE).to_i64()) { z.people[i].hits += 1 }
+            }
+            z.lands = 0
+        }
+    }
+
+    fn view(z: Self, seat: u64, mut out: rooms.View) {
+        for i in 0..16u64 {
+            let p = z.people[i]
+            if p.there == 0 { continue }
+            out.show(Body { seat: i.to_u32(), x: p.x.to_u32(), y: p.y.to_u32() })
+            out.show(Look { seat: i.to_u32(), color: p.color, hits: p.hits })
+        }
+        if z.lands != 0 {
+            let (x, y, r) = blow(z.blows - 1)
+            out.show(Blow { number: z.blows - 1, x: x.to_u32(), y: y.to_u32(), r: r.to_u32(), lands: z.lands })
+        }
+    }
+}
+
+/// Where a blow lands and how wide.
+pub fn blow(n: u32) -> (i32, i32, i32) { ((60 + n * 197 % 520).to_i32(), (50 + n * 131 % 260).to_i32(), (50 + n * 17 % 50).to_i32()) }
+
+/// One tick of walking, the same for the room and for the player's own picture.
+pub fn steered(x: i32, y: i32, hold: rooms.Hold) -> (i32, i32) {
+    let (dx, dy) = (hold.x.to_i32(), hold.y.to_i32())
+    // Nobody is faster on the diagonal, not even by a rounded root.
+    let long = std.num.max(std.num.max(dx * dx + dy * dy - 1, 0).to_u32().isqrt().to_i32() + 1, 100)
+    (std.num.clamp(x + dx * SPEED * FINE / long, EDGE * FINE, (WIDTH - EDGE) * FINE), std.num.clamp(y + dy * SPEED * FINE / long, EDGE * FINE, (HEIGHT - EDGE) * FINE))
+}

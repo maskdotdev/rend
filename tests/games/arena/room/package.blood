@@ -1,0 +1,1 @@
+Package { name: "ring", caps: [], deps: [Dep { name: "rooms" }] }
