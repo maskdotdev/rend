@@ -4,7 +4,7 @@ priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
     let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, tiled: 0, stale: 0, fixed: 0,
-        busy: [0; 4], owner: [0; 256], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
+        busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
 }
@@ -131,6 +131,25 @@ test "pieces: another place that only its version tells apart never stands in" {
     }
     let all = states(4, 1)
     assert !all[0].open(4, 1, 33)
+}
+
+test "pieces: many pieces keep the entries that a plain search finds" {
+    let all = states(200, 1)
+    for frame in 0..60u32 {
+        let rows: Vec<(u32, u32, u32)> = [(frame * 7 + i, i % 3, 40) for i in 0..100u32]
+        let list = shows(rows)
+        assert all[0].settle(mut list, frame * 16)
+        for i in 0..100u32 { all[0].expect(1, 5000 + frame * 5 + i, 0, SIDE, 100) }
+        let taken = 0u64
+        for i in 0..ENTRIES {
+            let e = all[0].entries[i]
+            if e.painter == 0 { continue }
+            if e.seen == all[0].frame || e.ahead == all[0].frame { taken += 1 }
+            for j in i + 1..ENTRIES { assert !all[0].entries[j].shows(e.painter, e.place, e.version, e.size) }
+            assert all[0].find(e.painter, e.place, e.version, e.size) == i
+        }
+        assert taken == 200
+    }
 }
 
 test "pieces: what left the picture is dropped at once and its painter answers for nothing" {

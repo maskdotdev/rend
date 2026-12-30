@@ -59,6 +59,7 @@ pub struct State {
     fixed: u32, // the bits of a version that belong to the place
     busy: [u32; 4], // the ticket that each painter works on
     owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
+    hints: [u16; 512], // where a piece was found last, by its hash. It may be wrong
     jobs: [Job; 8],
     entries: [Entry; 512]
 }
@@ -91,6 +92,7 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bo
     s.fixed = if place == 32 { 0xffffffff } else { ~(0xffffffff >> place) }
     s.busy = [0; 4]
     s.owner = [0; 256]
+    s.hints = [0; 512]
     s.jobs = [Job {}; 8]
     s.entries = [Entry {}; 512]
     true
@@ -117,13 +119,28 @@ fn State.kept(s: State, e: Entry) -> bool { s.wanted(e) || e.held == s.frame }
 /// When it was last of any use.
 fn Entry.last(e: Entry) -> u32 { std.num.max(std.num.max(e.seen, e.ahead), e.held) }
 
+fn Entry.shows(e: Entry, painter: u32, place: u32, version: u32, size: u32) -> bool {
+    e.place == place && e.version == version && e.painter == painter && e.size == size
+}
+
 /// The entry of a piece, made now if there was none. ENTRIES when every one of them is in use.
+@overflow(wrap)
 fn State.find(mut s: State, painter: u32, place: u32, version: u32, size: u32) -> u64 {
+    // Nearly every piece was there in the picture before, so all of them are searched only for a new one.
+    let hint = (((place ^ version * 0x9e3779b1) * 0x85ebca6b + painter) >> 23).to_u64()
+    let last = s.hints[hint].to_u64()
+    if s.entries[last].shows(painter, place, version, size) { return last }
+    let found = s.search(painter, place, version, size)
+    if found != ENTRIES { s.hints[hint] = found.to_u16() }
+    found
+}
+
+fn State.search(mut s: State, painter: u32, place: u32, version: u32, size: u32) -> u64 {
     let spare = ENTRIES
     let age = 0xffffffffu32
     for i in 0..ENTRIES {
         let e = s.entries[i]
-        if e.place == place && e.version == version && e.painter == painter && e.size == size { return i }
+        if e.shows(painter, place, version, size) { return i }
         if age == 0 || e.job != 0 || s.kept(e) { continue }
         let last = if e.painter == 0 { 0 } else { e.last() }
         if spare == ENTRIES || last < age { spare = i; age = last }
