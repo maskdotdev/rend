@@ -285,9 +285,12 @@ test "real updates: quiver in a browser, also when the updater is killed" {
         let it = real_play("quiver", "web")?
         defer real_end(move it)
         real_sign(it, 7)?
-        // It takes orders and never answers. It ends when the updater does, because then nobody holds the other end.
+        // TRIAL_SHELL sends commands on descriptor 3 and connects stdin to /dev/null.
+        // Record the first command without answering. The pipe closes with the updater.
         let program = "${it.tree}/silent"
-        probe_program(program, "#!/bin/sh\nexec cat >/dev/null\n")?
+        probe_program(program, r#"#!/bin/sh
+exec cat -u <&3 >"$0.in"
+"#)?
         let command = std.sys.command("${it.tree}/rend")
         for arg in ["ota", "game", "activate", "quiver"] { std.sys.arg(mut command, arg) }
         std.sys.in_dir(mut command, it.tree)
@@ -297,9 +300,12 @@ test "real updates: quiver in a browser, also when the updater is killed" {
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
         defer (move child).abort()
         let until = std.sys.Clock.now() + 20 * SERVE_SECOND
-        let state = ""
-        while !state.contains("\"trial\"") && std.sys.Clock.now() < until { state = path_read("${it.installed}/state.json") ?? "" }
-        assert state.contains("\"trial\"")
+        // The trial record alone cannot show that the client is still waiting.
+        while (path_read("$program.in") ?? "").is_empty() && std.sys.Clock.now() < until {
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        assert !(path_read("$program.in") ?? "").is_empty()
+        assert (path_read("${it.installed}/state.json") ?? "").contains("\"trial\"")
         // A second updater has to wait its turn.
         assert (try { let _ = real_rend(it, ["activate"])?; "it ran" } catch { Invalid { message } => message }).contains("is already open")
         std.sys.Process.kill(child.pid().to_u64(), 9)?
