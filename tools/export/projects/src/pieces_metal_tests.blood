@@ -128,9 +128,9 @@ priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) 
         let wanted = lagoon_wanted(l, told[i].world, 0, told[i].list)?
         if blocks {
             // The distances to the shore are in blocks too. Without them the pictures are 3 thousandths apart and with them 151.
-            // A card with blocks for colors loses more where a road, its rim and the water meet in one: 650.
+            // Blocks for colors make that 340. With one line in each they were 600 apart, and water beside a road became road.
             let by = pond_apart(wanted, told[i].picture, 480)
-            let most: (u64, u64) = if told[i].packs { (900, 30_000) } else { (400, 9000) }
+            let most: (u64, u64) = if told[i].packs { (450, 9000) } else { (400, 9000) }
             if by.mean < 20 || by.mean > most.0 || by.square > most.1 { fail Invalid { message: "The shore in blocks is ${by.mean} apart and ${by.square} in a square" } }
             continue
         }

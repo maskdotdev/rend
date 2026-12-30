@@ -176,7 +176,7 @@ A piece of 512 × 512 pixels takes 1 MiB, and a screen needs dozens of them. `pa
 
 Pack both apart. In one block, color and depth would share a single line between two values, and piers and bridges get specks of water. The older BC3 and ETC2 keep too few colors for a dark ground and turn it blotchy.
 
-Packing a piece takes about 0.7 ms natively and 1.2 ms in V8, a little less than painting it. On real tiles the colors are off by 1.1 (BC7) and 1.5 (ASTC) of 255 on average.
+Packing a piece takes about 0.7 ms natively and 1.2 ms in V8, a little less than painting it. On real tiles the colors are off by 1.1 (BC7) and 1.5 (ASTC) of 255 on average. That was measured before a block could be cut in two halves with colors of their own, as it now is where a road with a dark rim crosses water. Such a block takes about 0.75 µs more on an M5 Pro.
 
 The package does not draw names. Letters stay sharp only if the game draws them itself, at the size of the moment.
 

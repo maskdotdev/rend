@@ -238,6 +238,227 @@ priv fn gpu_astc(p: [u32;16], low: u32) -> [u32;4] {
     [0x18042|(rg<<17),(rg>>15)|(ba<<17),ba>>15,bits]
 }
 
+// Three colors of a block seldom lie on one line, as where a road with a
+// dark rim crosses water. Both formats can cut a block in two halves with a
+// line each. These are the first 32 ways of BC7, with a bit for every pixel
+// of the second half and from bit 16 on the pixel of it whose index is a bit
+// shorter. ASTC has ways that hardly differ, and from bit 16 on their seeds.
+priv const BC7_WAYS: [u32;32] = [
+    0xfcccc,0xf8888,0xfeeee,0xfecc8,0xfc880,0xffeec,0xffec8,0xfec80,
+    0xfc800,0xfffec,0xffe80,0xfe800,0xfffe8,0xfff00,0xffff0,0xff000,
+    0xff710,0x2008e,0x87100,0x208ce,0x2008c,0x87310,0x83100,0xf8cce,
+    0x2088c,0x83110,0x26666,0x2366c,0x817e8,0x80ff0,0x2718e,0x2399c]
+priv const ASTC_WAYS: [u32;32] = [
+    0x1ccccc,0x148888,0x101111,0x1decc8,0x5b377f,0x9feec,0x6b0137,0x48137f,
+    0x95c800,0xcc0013,0x32fe80,0x7217ff,0x1f00017,0x1100ff,0x4efff0,0x270fff,
+    0x3e100ef,0xfcff71,0x33c8eff,0x2b08ce,0x9c008c,0x747310,0xd2ceff,0x1dc7331,
+    0x111088c,0x2acceef,0x1676666,0x9fcd93,0x31e813,0xf6f00f,0x125708e,0x634666]
+
+priv struct Halves { way: u64, a: [u32;2], b: [u32;2], k: [i32;16], missed: i32 }
+
+// The squares of all that a line from a to b misses, k steps along it.
+@inline(always)
+@overflow(wrap)
+priv fn off_line(c: Channels, a: u32, b: u32, k: [i32;16], steps: i32) -> i32 {
+    let sum = 0i32
+    let ar = gpu_r(a).to_i32()*steps
+    let ag = gpu_g(a).to_i32()*steps
+    let ab = gpu_b(a).to_i32()*steps
+    let aa = (a>>24).to_i32()*steps
+    let r = gpu_r(b).to_i32()-gpu_r(a).to_i32()
+    let g = gpu_g(b).to_i32()-gpu_g(a).to_i32()
+    let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
+    let alpha = (b>>24).to_i32()-(a>>24).to_i32()
+    for i in 0..16 {
+        let x = c.r[i]*steps-ar-k[i]*r
+        let y = c.g[i]*steps-ag-k[i]*g
+        let w = c.b[i]*steps-ab-k[i]*z
+        let v = c.a[i]*steps-aa-k[i]*alpha
+        sum += x*x+y*y+w*w+v*v
+    }
+    sum/(steps*steps)
+}
+
+// What the best line through these colors would miss: all of their spread
+// but that along the main direction, which two steps of a power iteration
+// find well enough. The sums are those of the colors and their products.
+@inline(always)
+priv fn off_best(n: f32, m: [f32;9]) -> f32 {
+    let rr = m[3]-m[0]*m[0]/n
+    let gg = m[4]-m[1]*m[1]/n
+    let bb = m[5]-m[2]*m[2]/n
+    let rg = m[6]-m[0]*m[1]/n
+    let rb = m[7]-m[0]*m[2]/n
+    let gb = m[8]-m[1]*m[2]/n
+    let x = rr
+    let y = rg
+    let z = rb
+    if gg > rr && gg >= bb { x = rg; y = gg; z = gb } else if bb > rr { x = rb; y = gb; z = bb }
+    let u = rr*x+rg*y+rb*z
+    let v = rg*x+gg*y+gb*z
+    let w = rb*x+gb*y+bb*z
+    let long = u*u+v*v+w*w
+    if long <= 0.0 { return 0.0 }
+    rr+gg+bb-(u*(rr*u+rg*v+rb*w)+v*(rg*u+gg*v+gb*w)+w*(rb*u+gb*v+bb*w))/long
+}
+
+// The better way to cut an opaque block, if it misses less than one line does.
+@overflow(wrap)
+priv fn halves(p: [u32;16], c: Channels, missed: i32, ways: [u32;32], steps: i32) -> Option<Halves> {
+    // Less than three of 255 for each channel, which nobody sees.
+    if missed <= 384 { return .None }
+    let all = 0xffffffffu32
+    for q in p { all &= q }
+    if all>>24 != 255 { return .None }
+    // Counted from the middle, so that small sums stay exact.
+    let each: [[f32;16];9] = [[0.0;16];9]
+    let total: [f32;9] = [0.0;9]
+    for i in 0..16 {
+        let r = (c.r[i]-128).to_f32()
+        let g = (c.g[i]-128).to_f32()
+        let b = (c.b[i]-128).to_f32()
+        for (n,v) in [(0u64,r),(1,g),(2,b),(3,r*r),(4,g*g),(5,b*b),(6,r*g),(7,r*b),(8,g*b)] { each[n][i] = v; total[n] += v }
+    }
+    let way = 0u64
+    let least = 1.0e30f32
+    for w in 0..32u64 {
+        let on: [f32;16] = [0.0;16]
+        let count = 0.0f32
+        for i in 0..16 { on[i] = (ways[w]>>i.to_u32()&1).to_f32() }
+        for i in 0..16 { count += on[i] }
+        let second: [f32;9] = [0.0;9]
+        let first: [f32;9] = [0.0;9]
+        for n in 0..9 {
+            let sum = 0.0f32
+            for i in 0..16 { sum += each[n][i]*on[i] }
+            second[n] = sum
+            first[n] = total[n]-sum
+        }
+        let off = off_best(count,second)+off_best(16.0-count,first)
+        if off < least { least = off; way = w }
+    }
+    let made = Halves { way, a: [0;2], b: [0;2], k: [0;16], missed: 0 }
+    for side in 0..2u64 {
+        let mine = p
+        // A color of this half stands in for those of the other.
+        let some = 0u32
+        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() == side { some = p[i] } }
+        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() != side { mine[i] = some } }
+        let a = mine[farthest(channels(mine),some).0]
+        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() != side { mine[i] = a } }
+        let d = channels(mine)
+        let end = farthest(d,a)
+        let b = mine[end.0]
+        let k: [i32;16] = [0;16]
+        if end.1 != 0 {
+            let step = steps.to_f32()/end.1.to_f32()
+            let far = along(d,a,b)
+            for i in 0..16 { k[i] = std.num.clamp((far[i].to_f32()*step+0.5).to_i32(),0,steps) }
+        }
+        made.missed += off_line(d,a,b,k,steps)
+        made.a[side] = a
+        made.b[side] = b
+        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() == side { made.k[i] = k[i] } }
+    }
+    if made.missed < missed { .Some(made) } else { .None }
+}
+
+// BC7 mode 1: six bits a channel with one more that a half shares, and eight
+// steps between its two colors.
+@overflow(wrap)
+priv fn halves_bc7(m: Halves) -> [u32;4] {
+    let way = BC7_WAYS[m.way]
+    let anchor = [0u64,(way>>16).to_u64()]
+    let colors: [u64;3] = [0;3]
+    let shared = 0u64
+    let turned: [bool;2] = [false;2]
+    for side in 0..2u64 {
+        turned[side] = m.k[anchor[side]] > 3
+        let ends = if turned[side] { [m.b[side],m.a[side]] } else { [m.a[side],m.b[side]] }
+        // The shared bit that suits the six numbers better.
+        let lost = [0u32;2]
+        for low in 0..2u32 { for end in ends { for c in 0..3u32 {
+            let v = end>>8*c&255
+            let back = six(v,low)<<1|low
+            back = back<<1|back>>6
+            let off = if back > v { back-v } else { v-back }
+            lost[low.to_u64()] += off*off
+        } } }
+        let low = if lost[1] < lost[0] { 1u32 } else { 0 }
+        shared |= low.to_u64()<<side
+        for e in 0..2u64 { for c in 0..3u32 { colors[c.to_u64()] |= six(ends[e]>>8*c&255,low).to_u64()<<(12*side+6*e) } }
+    }
+    let one = 2|m.way<<2|colors[0]<<8|colors[1]<<32|colors[2]<<56
+    let two = colors[2]>>8|shared<<16
+    let at = 18u64
+    for i in 0..16u64 {
+        let side = (way>>i.to_u32()&1).to_u64()
+        two |= (if turned[side] { 7-m.k[i] } else { m.k[i] }).to_u64()<<at
+        at += if i == anchor[side] { 2u64 } else { 3 }
+    }
+    [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
+}
+@inline(always)
+@overflow(wrap)
+priv fn six(v: u32, low: u32) -> u32 { std.num.min((std.num.max(v*127+127,low*255)/255-low+1)>>1,63) }
+
+// ASTC with two partitions, six bits a channel and the weights 0, 32 and 64,
+// five of them in eight bits.
+@overflow(wrap)
+priv fn halves_astc(m: Halves) -> [u32;4] {
+    let way = ASTC_WAYS[m.way]
+    let ends: [u64;2] = [0;2]
+    let k = m.k
+    for side in 0..2u64 {
+        let a = 0u32
+        let b = 0u32
+        for c in 0..3u32 {
+            a |= ((m.a[side]>>8*c&255)*63+127)/255<<8*c
+            b |= ((m.b[side]>>8*c&255)*63+127)/255<<8*c
+        }
+        // Reversed sums would signal blue contraction.
+        if gpu_dot(a,1,1,1) > gpu_dot(b,1,1,1) {
+            let swap = a
+            a = b
+            b = swap
+            for i in 0..16 { if (way>>i.to_u32()&1).to_u64() == side { k[i] = 2-k[i] } }
+        }
+        for c in 0..3u32 { ends[side] |= ((a>>8*c&63)|(b>>8*c&63)<<6).to_u64()<<12*c }
+    }
+    let weights = 0u64
+    for n in 0..4u64 {
+        let t: [u32;5] = [0;5]
+        for j in 0..5u64 { if 5*n+j < 16 { t[j] = k[5*n+j].to_u32() } }
+        let c = if t[2] != 2 { t[2]<<4|t[1]<<2|t[0] } else if t[1] == 2 { 12|t[0] } else { 3|t[0]<<2|t[1]<<4 }
+        let five = if t[4] != 2 { t[4]<<7|t[3]<<5|c } else if t[3] == 2 { c>>2<<5|28|c&3 } else { t[3]<<7|96|c }
+        weights |= five.to_u64()<<8*n
+    }
+    let one = 0x10000851u64|(way>>16).to_u64()<<13|ends[0]<<29
+    let two = ends[0]>>35|ends[1]<<1
+    // The weights run down from the top of the block.
+    for i in 0..26u64 { two |= (weights>>i&1)<<(63-i) }
+    [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
+}
+
+// A block of a painted picture as ASTC, with one line or with two.
+@overflow(wrap)
+priv fn painted_astc(p: [u32;16]) -> [u32;4] {
+    let words = gpu_astc(p,255)
+    let rg = words[0]>>17|words[1]<<15
+    let ba = words[1]>>17|words[2]<<15
+    let a = rg&255|(rg>>16&255)<<8|(ba&255)<<16|(ba>>16&255)<<24
+    let b = rg>>8&255|(rg>>24)<<8|(ba>>8&255)<<16|(ba>>24)<<24
+    let r = gpu_r(a).to_i32()-gpu_r(b).to_i32()
+    let g = gpu_g(a).to_i32()-gpu_g(b).to_i32()
+    let z = gpu_b(a).to_i32()-gpu_b(b).to_i32()
+    // None lies farther from the line than its ends from each other.
+    if r*r+g*g+z*z <= 24 { return words }
+    let k: [i32;16] = [0;16]
+    for i in 0..16 { k[i] = [0i32,2,1,3][(words[3]>>(30-2*i.to_u32())&3).to_u64()] }
+    let c = channels(p)
+    match halves(p,c,off_line(c,a,b,k,3),ASTC_WAYS,2) { .Some(m) => halves_astc(m), .None => words }
+}
+
 // BC7 mode 6: seven bits a channel with one more that all four share, and
 // sixteen steps between the two colors.
 @overflow(wrap)
@@ -252,6 +473,8 @@ priv fn gpu_bc7(p: [u32;16]) -> [u32;4] {
         let step = 15.0f32/end.1.to_f32()
         // A color can lie before a or behind b.
         for i in 0..16 { k[i] = std.num.clamp((d[i].to_f32()*step+0.5).to_i32(),0,15) }
+        // None lies farther from the line than from its first end.
+        if end.1 > 24 { match halves(p,c,off_line(c,a,b,k,15),BC7_WAYS,7) { .Some(m) => { return halves_bc7(m) }, .None => {} } }
     }
     // The first index has no top bit, so it lies in the first half.
     if k[0] > 7 {
@@ -348,7 +571,7 @@ pub fn painted_blocks(mut pixels: [u32], width: u32, height: u32, format: u32) -
         for x in 0..w/4 {
             let colors: [u32;16] = [0;16]
             for i in 0..16 { colors[i] = pixels[(y*4+i/4)*w+x*4+i%4] }
-            let words = if format == 3 { gpu_astc(colors,255) } else { gpu_bc7(colors) }
+            let words = if format == 3 { painted_astc(colors) } else { gpu_bc7(colors) }
             for k in 0..4 { pixels[dst+k] = words[k] }
             dst += 4
         }
