@@ -10,7 +10,7 @@ priv const PIECES_PAGES: u64 = 12
 priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let p = field(raw, "pieces")
     if !typed || field(raw, "renderer").as_str() != .Some("quads") { fail Invalid { message: "$config needs a typed world and the quads renderer for pieces" } }
-    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits"], config)?
+    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks"], config)?
     let painter = field(p, "painter").as_str() ?? ""
     let folder = source_path(home, painter)
     if painter == "" || painter.starts_with("@") || !path_exists(path_join(root, "$folder/package.blood")) {
@@ -28,13 +28,14 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     out.push("side", std.json.Value.from_u64(side))
     out.push("painters", std.json.Value.from_u64(pieces_number(p, "painters", 2, 1, 4, config)?))
     let memory = pieces_number(p, "memoryMiB", 64, 1, 512, config)?
-    // One to show, one to replace it with.
+    // One to show, one to replace it with. No card has to know blocks, so they do not count here.
     let cell = side * side * if beside { 5 } else { 4 }
     if (memory << 20) / cell < 2 { fail Invalid { message: "$config needs pieces.memoryMiB for at least two pieces of $side by $side" } }
     out.push("memoryMiB", std.json.Value.from_u64(memory))
     out.push("filesMiB", std.json.Value.from_u64(pieces_number(p, "filesMiB", 16, 1, 256, config)?))
     out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 16, 1, 256, config)?))
     if beside { out.push("beside", .Bool { value: true }) }
+    if draw_switch(p, "blocks", config, "pieces.blocks")? { out.push("blocks", .Bool { value: true }) }
     let place = pieces_number(p, "placeBits", 0, 0, 32, config)?
     if place != 0 { out.push("placeBits", std.json.Value.from_u64(place)) }
     let files = std.buf.new<std.json.Value>()
@@ -83,12 +84,12 @@ priv fn pieces_tiles(p: std.json.Value, config: str) -> Vec<std.json.Value> fail
 priv fn pieces_desk(project: std.json.Value) -> str {
     let tiles = field(field(project, "pieces"), "tiles")
     let place = field(field(project, "pieces"), "placeBits").as_u64() ?? 0
-    let desk = PIECES_DESK.replace("open(cells, painters)", "open(cells, painters, $place)")
+    let desk = PIECES_DESK.replace("open(cells, painters, packed)", "open(cells, painters, packed, $place)")
     if core_empty(tiles) { return desk }
     let most = std.text.join(["${field(explain_item(tiles, i), "mostKiB").as_u64() ?? 0}u32" for i in 0..tiles.len()], ", ")
     let limit = (field(field(project, "pieces"), "tilesMiB").as_u64() ?? 0) << 10
     let text = desk.replace("pieces.Desk", "pieces.TiledDesk").replace("d[0]", "d[0].desk")
-    let text = text.replace("d[0].desk.open(cells, painters, $place)", "d[0].open(cells, painters, $place, [$most], $limit)")
+    let text = text.replace("d[0].desk.open(cells, painters, packed, $place)", "d[0].open(cells, painters, packed, $place, [$most], $limit)")
         .replace("d[0].desk.state.budget(", "d[0].budget(").replace("pieces.next<World>(r, mut d[0].desk,", "pieces.next_tiled<World>(r, mut d[0],")
     "$text$PIECES_TILED"
 }
@@ -124,7 +125,7 @@ priv const PIECES_DESK: str = r#"
 pub fn rend_desk_size() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
 
 @export("rend_desk_open")
-pub fn rend_desk_open(mut d: [pieces.Desk], cells: u32, painters: u32) -> u32 { d[0].open(cells, painters) }
+pub fn rend_desk_open(mut d: [pieces.Desk], cells: u32, painters: u32, packed: u32) -> u32 { d[0].open(cells, painters, packed) }
 
 @export("rend_desk_settle")
 pub fn rend_desk_settle(r: [World], mut d: [pieces.Desk], mut list: [u32], now: u32) -> u32 { pieces.settle<World>(r, mut d[0], mut list, now) }
@@ -142,7 +143,7 @@ pub fn rend_desk_painted(mut d: [pieces.Desk], ticket: u32, rows: u32, soft: u32
 pub fn rend_desk_ended(mut d: [pieces.Desk], worker: u32, ticket: u32, failed: u32, now: u32) { d[0].ended(worker, ticket, failed != 0, now) }
 
 @export("rend_desk_lost")
-pub fn rend_desk_lost(mut d: [pieces.Desk], cells: u32) { d[0].state.lost(cells) }
+pub fn rend_desk_lost(mut d: [pieces.Desk], cells: u32, packed: u32) { d[0].state.lost(cells, packed) }
 
 @export("rend_desk_empty")
 pub fn rend_desk_empty(d: [pieces.Desk]) -> u32 { d[0].state.empty() }
@@ -171,7 +172,9 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     files.insert("$PIECES_HOME/package.blood", path_read("$root/$PIECES_HOME/package.blood")?)
     for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
-    files.insert("painting/src/painting.blood", pieces_text(name))
+    let blocks = draw_truthy(field(field(project, "pieces"), "blocks"))
+    files.insert("painting/src/painting.blood", if blocks { "${pieces_text(name)}$PIECES_BLOCKS" } else { pieces_text(name) })
+    if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
     members.push(PIECES_HOME.clone())
     members.push("painting")
     let at = members[0].clone()
@@ -214,6 +217,14 @@ pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32
     let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, spans, tiled, mut out, mut beside)
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
+}
+"#
+
+/// Packs what `rend_paint` just wrote, the colors in their place and what lies beside them into `packed`.
+priv const PIECES_BLOCKS: str = r#"
+@export("rend_pack")
+pub fn rend_pack(mut out: [u32], beside: [u8], mut packed: [u32], width: u32, rows: u32, color: u32, soft: u32) -> u32 {
+    if color != 0 && piece_blocks(mut out, width, rows, color) == 0 || soft != 0 && beside_blocks(beside, width, rows, soft, mut packed) == 0 { 0 } else { 1 }
 }
 "#
 

@@ -197,3 +197,39 @@ test "painted pictures of the wrong size are refused and left alone" {
     for (w,h,format) in [(8u32,8u32,2u32),(8,8,5),(6,8,3),(8,6,3),(0,8,3),(8,12,3),(4100,4,4)] { assert painted_blocks(mut p,w,h,format) == 0 }
     for v in p { assert v == 7 }
 }
+
+test "a band of a piece keeps every pixel in its place, whatever its width" {
+    for (w,h) in [(1u32,1u32),(1,9),(2,3),(3,8),(5,7),(29,25),(64,8),(126,16)] {
+        let wide = (w+3)/4*4
+        let high = (h+3)/4*4
+        // Blocks of one color come out exact, so each pixel says where it is by the block that it lies in.
+        let picture: Vec<u32> = []
+        let beside: Vec<u8> = []
+        for y in 0..h { for x in 0..w {
+            picture.push(0xff020000|(x/4*5+1)<<8|(y/4*9+1))
+            beside.push(if x/4 == 0 && y/4 == 1 { (255-x%4*40-y%4*3).to_u8() } else { (x/4*7+y/4*3).to_u8() })
+        } }
+        for format in [3u32,4] {
+            let p = Vec.filled((wide*high).to_u64(),7u32)
+            for i in 0..picture.len() { p[i] = picture[i] }
+            assert piece_blocks(mut p,w,h,format) == wide*high
+            for y in 0..high { for x in 0..wide {
+                let i = (y%4*4+x%4).to_u64()
+                let block = (y/4*(wide/4)+x/4).to_u64()
+                let got = if format == 4 { read_bc7(p.view_of(),block,i) } else { read_astc(p.view_of(),block,i) }
+                assert got == [y/4*9+1,x/4*5+1,2,255]
+            } }
+        }
+        for format in [5u32,6] {
+            let out = Vec.filled((wide*high/8).to_u64(),7u32)
+            assert beside_blocks(beside,w,h,format,mut out) == wide*high/2
+            for y in 0..high { for x in 0..wide {
+                let got = read_alpha(out.view_of(),(y/4*(wide/4)+x/4).to_u64(),(y%4*4+x%4).to_u64(),format)
+                let want = beside[(std.num.min(y,h-1)*w+std.num.min(x,w-1)).to_u64()].to_f64()
+                assert (got-want).abs() <= (if x/4 == 0 && y/4 == 1 { 17.0f64 } else { 0.5 }) && (want != 255.0 || got > 254.4)
+            } }
+            assert beside_blocks(beside,w,h,format,mut out[1..]) == 0 && beside_blocks(beside,w,h,4,mut out) == 0
+        }
+        assert piece_blocks(mut picture,w,h,5) == 0
+    }
+}

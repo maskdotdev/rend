@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0, packed: 0,
         busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -292,3 +292,45 @@ priv fn states_open(cells: u32, painters: u32) -> bool {
 
 @overflow(wrap)
 priv fn after(now: u32, ms: u32) -> u32 { now + ms }
+
+test "pieces: a card that keeps blocks gets as many bytes in a frame, which are more rows" {
+    // Bytes of a pixel of both textures, times two.
+    for (packed, color, beside) in [(0u32, 8u32, 2u32), (PACKED_COLOR, 2, 2), (PACKED_BESIDE, 8, 1), (PACKED_COLOR | PACKED_BESIDE, 2, 1)] {
+        let all = states(4, 1)
+        assert all[0].open(4, 1, 0, packed)
+        let list = shows([(1, 0, 100)])
+        assert all[0].settle(mut list, 0)
+        let .Some(n) = all[0].next() else { assert false; return }
+        let ticket = all[0].start(n, 0)
+        for _ in 0..4 { assert all[0].painted(ticket, 128, true) }
+        // No frame gets more than two units here.
+        let bytes = 0u32
+        let frames = 0u32
+        let last = false
+        while !last && frames < 12 {
+            all[0].budget(0, 0, 2)
+            frames += 1
+            let now = 0u32
+            while all[0].upload() is .Some(u) {
+                assert u.width == 512 && u.rows % 8 == 0 && u.y / band(512) == (u.y + u.rows - 1) / band(512)
+                now += u.rows * 512 * (if u.beside { beside } else { color }) / 2
+                last = u.last
+            }
+            assert now <= 2 * UNIT
+            bytes += now
+        }
+        assert last && bytes == 512 * 512 * (color + beside) / 2 && frames == (bytes + 2 * UNIT - 1) / (2 * UNIT)
+    }
+}
+
+test "pieces: another card can have more places, and drafts of any width have room for whole blocks" {
+    let all = states(3, 1)
+    all[0].lost(200, PACKED_COLOR)
+    assert all[0].cells == 200 && all[0].packed == PACKED_COLOR
+    all[0].lost(1000)
+    assert all[0].cells.to_u64() == CELLS && all[0].packed == 0
+    for width in 1..2049u32 {
+        let rows = band(width)
+        assert rows % 8 == 0 && (rows * (width + 3 & ~3) <= BAND)
+    }
+}

@@ -62,6 +62,7 @@ pub struct State {
     earlier: u32, patience: u32, // spent in the frame before, and quiet frames until there is more
     tiled: u32, stale: u32, // whether a piece waits for tiles, and whether anything about the pieces changed
     fixed: u32, // the bits of a version that belong to the place
+    packed: u32, // PACKED_COLOR and PACKED_BESIDE
     busy: [u32; 4], // the ticket that each painter works on
     owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
     hints: [u16; 512], // where a piece was found last, by its hash. It may be wrong
@@ -71,15 +72,20 @@ pub struct State {
 
 const TAKEN: u32 = 0xffffffff
 
-/// How many rows a piece of this width is painted at once. Bands change nothing in a picture.
-pub fn band(width: u32) -> u32 { std.num.max(8u32, BAND / std.num.max(width, 1) & ~7) }
+/// Which of the two textures the card keeps in blocks of 4 by 4 pixels, 16 bytes each for the colors and 8 for what lies beside.
+pub const PACKED_COLOR: u32 = 1
+pub const PACKED_BESIDE: u32 = 2
+
+/// How many rows a piece of this width is painted at once. Bands change nothing in a picture. They have room for whole blocks,
+/// which a small draft may not fill.
+pub fn band(width: u32) -> u32 { std.num.max(8u32, BAND / std.num.max(width + 3 & ~3, 4) & ~7) }
 
 fn Entry.width(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size & 0xffff) >> shrink) }
 fn Entry.height(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size >> 16) >> shrink) }
 
 /// Forgets everything. One cell is always kept for what replaces a piece in view, so there have to be two. The `place`
 /// highest bits of a version say where a piece is, like its place, and not which edition of it.
-pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bool {
+pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0, packed: u32 = 0) -> bool {
     if place > 32 || cells < 2 || cells.to_u64() > CELLS || painters == 0 || painters.to_u64() > PAINTERS { return false }
     s.cells = cells
     s.painters = painters
@@ -96,6 +102,7 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bo
     s.patience = 4
     s.tiled = 0
     s.stale = 1
+    s.packed = packed
     s.fixed = if place == 32 { 0xffffffff } else { ~(0xffffffff >> place) }
     s.busy = [0; 4]
     s.owner = [0; 256]
@@ -105,9 +112,11 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bo
     true
 }
 
-/// The card lost what it had. Everything is painted again, which gives the same pixels. It may have room for fewer cells now.
-pub fn State.lost(mut s: State, cells: u32) {
-    s.cells = std.num.min(std.num.max(cells, 2), s.cells)
+/// The card lost what it had. Everything is painted again, which gives the same pixels. It may have room for fewer cells now,
+/// or be another card that packs them in another way.
+pub fn State.lost(mut s: State, cells: u32, packed: u32 = 0) {
+    s.cells = std.num.clamp(cells, 2, CELLS.to_u32())
+    s.packed = packed
     s.owner = [0; 256]
     s.jobs = [Job {}; 8]
     s.stale = 1
@@ -496,7 +505,9 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
     let height = e.height(j.shrink)
     let beside = j.sent == height
     let y = if beside { j.beside } else { j.sent }
-    let row = if beside { width } else { 4 * width }
+    // Bytes, which come out right for the eight rows that go together. Only the last rows of a draft can be fewer.
+    let wide = width + 3 & ~3
+    let row = if beside { if s.packed & PACKED_BESIDE != 0 { wide / 2 } else { width } } else if s.packed & PACKED_COLOR != 0 { wide } else { 4 * width }
     let fit = std.num.max(s.left / row & ~7, if s.spent == 0 { 8u32 } else { 0 })
     if fit == 0 { return .None }
     // Rows of two bands lie in two buffers.

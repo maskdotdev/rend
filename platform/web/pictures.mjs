@@ -1054,7 +1054,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
   }
 }
 
-const TILES = import.meta.rendTiles !== false
+const TILES = import.meta.rendTiles !== false, PACKED = import.meta.rendPacked !== false
 
 // Fetches tiles, unpacks them and hands them to the painters, so none of that is done beside the game. It keeps every tile until
 // the desk forgets it.
@@ -1121,7 +1121,7 @@ function bringTiles() {
 
 // Runs in a worker and paints one piece at a time with the program of the game. A program that stopped or that keeps more than
 // the project allows begins anew. What it needs is loaded once, when the first piece asks for it.
-function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
+function paintPieces({ files, filesMiB, stateMiB, beside, tiles, blocks }) {
   const MIB = 1 << 20, BAND = 65536, MOST = 16, waiting = [], colors = [], softs = []
   const pause = new MessageChannel()
   let painter, stopped, awake, brought, bring
@@ -1162,6 +1162,7 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
     const at = { shelf: allocate(shelf), sizes: allocate(4 * sizes.length + 4), wanted: allocate(4 * MOST), table: allocate(12 * MOST),
       asked: allocate(4 * MOST), order: allocate(code.rend_order_size()), room: allocate(room + 1), color: allocate(4 * BAND), soft: allocate(BAND) }
     if (tiles) at.spans = allocate(8 * 64)
+    if (blocks && beside) at.packed = allocate(BAND / 2)
     new Uint8Array(code.memory.buffer, at.shelf, shelf).fill(0)
     new Uint32Array(code.memory.buffer, at.sizes, sizes.length).set(sizes)
     return { code, at, room, box: code.rend_painter_new(), least: code.memory.buffer.byteLength }
@@ -1215,12 +1216,13 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
 
   // Rows leave in buffers that come back once they are on the card.
   function send(from, size, room, pool) {
-    const out = pool.pop() ?? new ArrayBuffer(room)
+    let out = pool.pop()
+    if (out?.byteLength !== room) out = new ArrayBuffer(room) // another card may pack in another way
     new Uint8Array(out).set(new Uint8Array(painter.code.memory.buffer, from, size))
     return out
   }
 
-  async function paint({ ticket, stage, order, width, height, band, tiled }) {
+  async function paint({ ticket, stage, order, width, height, band, tiled, pack: [hue, side] }) {
     painter ??= await begin()
     await rest()
     if (stopped === ticket) return
@@ -1235,7 +1237,12 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
       const rows = Math.min(band, height - y), pixels = rows * width
       const got = code.rend_paint(box, at.order, 1, stage, y, y + rows, at.table, 3 * count, at.room, room, ...laid, at.color, pixels, at.soft, beside ? pixels : 0)
       if (!got) return "The painter refused a piece"
-      const color = send(at.color, 4 * pixels, 4 * BAND, colors), soft = got === 2 ? send(at.soft, pixels, BAND, softs) : null
+      if ((hue || side && got === 2) && !code.rend_pack(at.color, BAND, at.soft, beside ? pixels : 0, at.packed ?? 16, at.packed ? BAND / 8 : 0, width, rows, hue, got === 2 ? side : 0)) {
+        return "A piece has no blocks"
+      }
+      const whole = (width + 3 & ~3) * (rows + 3 & ~3)
+      const color = hue ? send(at.color, whole, BAND, colors) : send(at.color, 4 * pixels, 4 * BAND, colors)
+      const soft = got < 2 ? null : side ? send(at.packed, whole / 2, BAND / 2, softs) : send(at.soft, pixels, BAND, softs)
       self.postMessage({ ticket, rows, color, soft }, soft ? [color, soft] : [color])
     }
   }
@@ -1263,12 +1270,12 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
 
 /** Shows the pieces that a program of the game paints. The desk in the game's module decides what is painted and sent next. This
  *  has the painters, the way to the card and the two textures. `ask` calls the module. */
-export function createPieces(config, ask, redraw) {
-  const { side, memoryMiB, beside } = config, texel = beside ? 5 : 4, MIB = 1 << 20, NO_UPLOADS = 0xffffffff
+export function createPieces(config, ask, redraw, card) {
+  const { side, memoryMiB, beside } = config, MIB = 1 << 20, NO_UPLOADS = 0xffffffff
   const DROP = 1, UPLOAD = 2, PAINT = 3, FETCH = 4, FORGET = 5, COLORS = 14, SOFT = 15, ORDER = 32 // bytes of a desk before its order
   const now = () => performance.now() >>> 0, painters = [], jobs = new Map(), warned = new Set()
   const options = { ...config, files: config.files.map(([size, path]) => path ? [size, new URL(path, location.href).href] : [size]) }
-  let cells = Math.min(256, Math.floor(memoryMiB * MIB / (side * side * texel)))
+  let cells, ways // how the card keeps the colors and what lies beside: the number for the encoder, the format and bytes a pixel
   let courier // brings the tiles
   let world, desk, buffer, act, gl, colors, soft, white, spent = 0, last = 0, sent = 0, list = 0
 
@@ -1276,6 +1283,17 @@ export function createPieces(config, ask, redraw) {
     if (!warned.has(message)) console.warn("Painted pieces: " + message)
     warned.add(message)
   }
+
+  // Asks the card which blocks it knows. The answer can change when the browser gives the card back.
+  function choose(card) {
+    const old = ways, knows = name => PACKED && config.blocks && card.getExtension(name)
+    ways = [knows("EXT_texture_compression_bptc") ? [4, 0x8e8c, 1] : knows("WEBGL_compressed_texture_astc") ? [3, 0x93b0, 1] : [0, card.RGBA8, 4],
+      knows("EXT_texture_compression_rgtc") ? [5, 0x8dbb, .5] : knows("WEBGL_compressed_texture_etc") ? [6, 0x9270, .5] : [0, card.R8, 1]]
+    if (old && !ways.some((way, i) => way[0] !== old[i][0])) return
+    cells = Math.min(256, Math.floor(memoryMiB * MIB / (side * side * (ways[0][2] + (beside ? ways[1][2] : 0)))))
+    return old
+  }
+  const packed = () => (ways[0][0] ? 1 : 0) | (ways[1][0] ? 2 : 0)
 
   function begin(program, heard) {
     const url = URL.createObjectURL(new Blob(["(" + program + ")(" + JSON.stringify(options) + ")"], { type: "text/javascript" })), worker = new Worker(url)
@@ -1317,14 +1335,17 @@ export function createPieces(config, ask, redraw) {
   }
 
   function copy(ticket, y, rows, cell, width, second, band) {
-    const job = jobs.get(ticket), size = second ? 1 : 4, at = Math.floor(y / band)
-    const bytes = second && !job.soft[at] ? (white ??= new Uint8Array(65536).fill(255)).subarray(0, rows * width) :
+    const job = jobs.get(ticket), [block, format, size] = ways[second], at = Math.floor(y / band)
+    if (PACKED && block) { width = width + 3 & ~3; rows = rows + 3 & ~3 }
+    // All bits set are the greatest value in blocks as well.
+    const bytes = second && !job.soft[at] ? (white ??= new Uint8Array(65536).fill(255)).subarray(0, rows * width * size) :
       new Uint8Array((second ? job.soft : job.colors)[at], (y - at * band) * width * size, rows * width * size)
     gl.activeTexture(gl.TEXTURE0 + (second ? SOFT : COLORS))
+    sent += bytes.length
+    if (PACKED && block) return gl.compressedTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, format, bytes)
     if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, second ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, bytes)
     if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
-    sent += bytes.length
   }
 
   function arrived({ tile, size, how, failed }) {
@@ -1356,7 +1377,7 @@ export function createPieces(config, ask, redraw) {
         jobs.set(ticket, { painter: a, colors: [], soft: [] })
         if (TILES && last) courier.postMessage({ painter: a, ticket, tiles: [...new Uint32Array(buffer, desk + list, last)] })
         const order = new Uint32Array(buffer, desk + ORDER, c).slice()
-        painter.worker.postMessage({ ticket, stage: b, width, height: second, band: done, tiled: last, order }, [order.buffer])
+        painter.worker.postMessage({ ticket, stage: b, width, height: second, band: done, tiled: last, order, pack: [ways[0][0], ways[1][0]] }, [order.buffer])
       } else if (TILES && what === FETCH) {
         // By the time it is here the painters are ready.
         while (painters.length < config.painters) launch(painters.length)
@@ -1376,6 +1397,13 @@ export function createPieces(config, ask, redraw) {
     return made
   }
 
+  function lost() {
+    colors = soft = undefined
+    ask("rend_desk_lost", desk, 1, cells, packed())
+    jobs.clear()
+  }
+
+  choose(card)
   return {
     /** Begins with an empty desk, also when another build of the game takes over. */
     open(run, at) {
@@ -1390,7 +1418,7 @@ export function createPieces(config, ask, redraw) {
       }
       jobs.clear()
       new Uint8Array(buffer, desk, ask("rend_desk_size")).fill(0)
-      if (!ask("rend_desk_open", desk, 1, cells, config.painters)) throw Error("Give pieces.memoryMiB room for at least two pieces")
+      if (!ask("rend_desk_open", desk, 1, cells, config.painters, packed())) throw Error("Give pieces.memoryMiB room for at least two pieces")
     },
     bind(memory, at) { buffer = memory; act = new Uint32Array(memory, at, 8) },
     /** Puts the places on the card into a finished list. */
@@ -1413,24 +1441,22 @@ export function createPieces(config, ask, redraw) {
     },
     attach(context) {
       gl = context
+      // What was painted meanwhile may be packed for the card before.
+      if (!colors && choose(gl)) lost()
       while (!colors) {
         while (gl.getError()) if (gl.isContextLost()) return
-        colors = array(COLORS, gl.RGBA8)
-        if (beside) soft = array(SOFT, gl.R8)
+        colors = array(COLORS, ways[0][1])
+        if (beside) soft = array(SOFT, ways[1][1])
         if (gl.getError() !== gl.OUT_OF_MEMORY) return
         gl.deleteTexture(colors)
         gl.deleteTexture(soft)
         colors = soft = undefined
         if (cells === 2) throw Error("The graphics card has no memory for two pieces")
         cells = Math.max(2, cells >> 1)
-        ask("rend_desk_lost", desk, 1, cells)
+        lost()
       }
     },
-    lost() {
-      colors = soft = undefined
-      ask("rend_desk_lost", desk, 1, cells)
-      jobs.clear()
-    },
+    lost,
     stats: () => ({ empty: ask("rend_desk_empty", desk, 1), unfinished: ask("rend_desk_unfinished", desk, 1), used: ask("rend_desk_used", desk, 1), cells, sent, painting: jobs.size,
       ...(TILES ? { coming: ask("rend_desk_loading", desk, 1), held: ask("rend_desk_held", desk, 1) } : undefined) }),
   }

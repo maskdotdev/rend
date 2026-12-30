@@ -161,6 +161,19 @@ how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for 
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
 begins anew for its next job, and its memory is free until then. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
+`"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
+and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than
+one step of 255 on average in finished pieces and by two or three in drafts of an eighth. A block suffers most when it has several
+colors that do not lie on one line. Without the setting every pixel stays as it was painted.
+
+| On the card | With | Else with | Else |
+| --- | --- | --- | --- |
+| The colors, 4 bytes a pixel | BC7, 1 byte | ASTC, 1 byte | as they are |
+| What lies `beside`, 1 byte a pixel | BC4, half a byte | EAC, half a byte | as it is |
+
+A shader reads a value of 255 beside the colors as at least 254.4. One of 254 can become 255
+where its block also has much smaller ones, so leave a wider gap if a shader tells the two apart.
+
 ### Pieces from the tiles of a server
 
 A piece can be made of data that lies on a server, cut into tiles. The game names tiles by numbers, and the settings say where they are.

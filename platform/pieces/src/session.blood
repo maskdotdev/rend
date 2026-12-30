@@ -16,7 +16,7 @@ pub const NO_UPLOADS: u32 = 0xffffffff
 @repr(C)
 pub struct Desk { act: [u32; 8], order: rend.Order, state: State, ahead: rend.Ahead }
 
-pub fn Desk.open(mut d: Desk, cells: u32, painters: u32, place: u32) -> u32 { if d.state.open(cells, painters, place) { 1 } else { 0 } }
+pub fn Desk.open(mut d: Desk, cells: u32, painters: u32, packed: u32, place: u32) -> u32 { if d.state.open(cells, painters, place, packed) { 1 } else { 0 } }
 
 /// Puts the places on the card into a finished list and asks the game what will show soon.
 pub fn settle<W: rend.play.Game>(r: [W], mut d: Desk, mut list: [u32], now: u32) -> u32 {
@@ -74,8 +74,8 @@ pub fn Desk.ended(mut d: Desk, worker: u32, ticket: u32, failed: bool, now: u32)
 @repr(C)
 pub struct TiledDesk { desk: Desk, list: [u32; 64], tiles: Tiles }
 
-pub fn TiledDesk.open(mut d: TiledDesk, cells: u32, painters: u32, place: u32, most: [u32], limit: u32) -> u32 {
-    if d.desk.open(cells, painters, place) == 0 || !d.tiles.open(most, limit) { return 0 }
+pub fn TiledDesk.open(mut d: TiledDesk, cells: u32, painters: u32, packed: u32, place: u32, most: [u32], limit: u32) -> u32 {
+    if d.desk.open(cells, painters, packed, place) == 0 || !d.tiles.open(most, limit) { return 0 }
     d.desk.state.tiled = 1
     1
 }
