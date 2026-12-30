@@ -72,10 +72,19 @@ test("the starter is ready with and without Node", t => {
   for (const more of [{}, { node: "" }]) prints(host(t, { ...programs, ...more })(["tools", "starter"]), ready)
 })
 
-test("a command that needs Node says so as JSON too", t => {
-  const { status, stdout, stderr } = host(t, {})(["pace", "moth", "--json"]), { feature, ok, cause, next } = JSON.parse(stdout)
-  assert.deepEqual([status, feature, ok, next], [1, "pace", false, "Install Node.js, then run the same command again"])
-  assert.match(cause, /requires Node\.js/)
+test("pace uses the Blood tool without Node and reports a missing compiler as JSON", t => {
+  // Give the fake native project tool a known cache key. No project build is needed.
+  const rend = host(t, { sha256sum: "cached" })
+  mkdirSync(join(rend.root, "tools/export/projects"), { recursive: true })
+  const dir = join(rend.root, ".rend/projects/cached")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "projects"), '#!/bin/sh\nshift 2\n"$REND_BLOOD" "$@"\n', { mode: 0o755 })
+  const args = ["pace", "moth", "--json"]
+  prints(rend(args), "blood pace moth --json")
+  const { status, stdout, stderr } = rend(args, { BLOOD: "missing-blood" })
+  const { feature, ok, cause, next } = JSON.parse(stdout)
+  assert.deepEqual([status, feature, ok, next], [1, "pace", false, "./rend help pace"])
+  assert.equal(cause, "BLOOD is not an executable: missing-blood")
   assert.equal(stderr, "rend: " + cause)
 })
 
