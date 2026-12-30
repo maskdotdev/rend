@@ -14,8 +14,6 @@ priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: st
         row.push("refused", string_value("Bounded saves need the web or native Apple silicon player."))
     } else if has(game, "typing") {
         row.push("refused", string_value("SDL and Mac players have no text fields yet. Use --target web or online."))
-    } else if native && (field(field(game, "messages"), "queue").as_u64() ?? 0) > 0 {
-        row.push("refused", string_value("The native Mac player cannot run games with messages yet. Use --player portable or --target web."))
     } else { row.push("player", string_value(if native { "session" } else { "portable" })) }
     list.push(row.finish())
 }

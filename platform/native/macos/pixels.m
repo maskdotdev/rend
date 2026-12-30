@@ -31,6 +31,9 @@ static alignas(16) uint32_t packets[REND_FRAME_WORDS];
 #ifdef TAPE_BAG
 #include "pixel_saves.h"
 #endif
+#if TAPE_QUEUE
+#include "../../export/messages.h"
+#endif
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixels are little endian");
 
@@ -116,9 +119,11 @@ static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps not
 static PixelTape recording, replay;
 static uint32_t played;
 
+#if defined REND_TYPED_PRACTICE || TAPE_QUEUE
+enum { WAITING = 1 << 10, WON = 1 << 14, LOST = 1 << 15 }; // More of the game's flags.
+#endif
 #ifdef REND_TYPED_PRACTICE
 // Practice from a recorded loss. The recording is verified to its end first and is never written again.
-enum { WAITING = 1 << 10, WON = 1 << 14, LOST = 1 << 15 }; // More of the game's flags.
 enum { PRACTICE_OPEN, PRACTICE_REWIND, PRACTICE_FORWARD };
 typedef struct {
     alignas(16) uint32_t run[WORDS];
@@ -166,9 +171,16 @@ static bool read_front(uint32_t *bgra); // Copies the picture shown last.
 #define preferences NSUserDefaults.standardUserDefaults
 #endif
 
+#if TAPE_QUEUE
+static void report_rest(void); // Tells whoever speaks for the server that play stopped or goes on.
+#endif
+
 static _Noreturn void die(NSString *why) {
     closed = true; // An alert runs its own event loop. Keep the game out of it.
     display_link.paused = YES;
+#if TAPE_QUEUE
+    report_rest();
+#endif
     NSLog(@"%s: %@", REND_NAME, why);
 #ifdef TAPE_BAG
     bag_flush(); // Progress made before the failure still counts.
@@ -469,9 +481,16 @@ static uint32_t deliver_opening(void) {
 }
 #endif
 
+#if TAPE_QUEUE
+#include "pixel_messages.h"
+#endif
+
 static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
+#if TAPE_QUEUE
+    messages_open();
+#endif
 #ifdef TAPE_SCREEN
     history[ARRIVED] = watching ? tape_first(&replay, TAPE_SCREEN, history + INBOX) : 0;
     pointer_x = pointer_y = 0;
@@ -494,6 +513,9 @@ static void reset_game(void) {
     release_inputs(false);
     set_pace();
     dirty = true;
+#if TAPE_QUEUE
+    report_rest();
+#endif
 }
 
 static void take_over(bool home) {
@@ -544,7 +566,16 @@ static void save_replay(void) {
 static void lose_focus(void) {
     release_inputs(!demo && !watching && (flags & CANCEL));
     // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
+#if TAPE_QUEUE
+    // What a server says goes on without this player, so a world can ask to go on as well.
+    if (!demo && !watching && !REND_BLUR && !REND_CONTINUOUS) {
+        rend_rest(out, OUTPUTS);
+        read_flags();
+    }
+    report_rest();
+#else
     if (!demo && !watching && !REND_BLUR) rend_rest(out, OUTPUTS);
+#endif
 }
 
 #ifdef TAPE_BAG
@@ -632,6 +663,9 @@ static uint32_t pad_keys(void) {
 #ifdef REND_PREVIEW
 static bool preview_paused;
 static uint32_t preview_keys, preview_x, preview_y;
+#ifdef TAPE_MESSAGE_WORDS
+static uint32_t preview_batch[TAPE_BATCH], preview_words; // What the next tick of a checkpoint heard.
+#endif
 #endif
 
 #ifdef REND_TYPED_PRACTICE
@@ -797,10 +831,28 @@ static void tick(void) {
 #elif defined TAPE_MESSAGE_WORDS
     uint32_t n = history[ARRIVED] = watching ? tape_messages(&replay, played, history + INBOX) : 0;
 #endif
+#if defined REND_PREVIEW && defined TAPE_MESSAGE_WORDS
+    if (preview_words) {
+        memcpy(history + INBOX, preview_batch, preview_words * sizeof *history);
+        n = history[ARRIVED] = preview_words;
+    }
+#endif
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
+#if TAPE_QUEUE
+#ifdef REND_TYPED_PRACTICE
+    const bool live = source == PLAYER && !practice;
+#else
+    const bool live = source == PLAYER;
+#endif
+    if (live) n = messages_take(keys);
+    const uint32_t advanced = rend_advance(keys, px, py, source, SESSION);
+    if (advanced != 1) messages_refused();
+    must("rend_advance", advanced);
+#else
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
+#endif
     read_flags();
     if (flags & RESTART) {
 #ifdef REND_TYPED_PRACTICE
@@ -826,6 +878,9 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (flags & RECORD) opening_due = false;
 #endif
+#if TAPE_QUEUE
+    if (live && (flags & RECORD)) messages_taken();
+#endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
 #ifdef REND_TYPED_PRACTICE
@@ -833,6 +888,12 @@ static void tick(void) {
         else
 #endif
         take_over(false);
+#if TAPE_QUEUE
+        // The end of a recording alone must never start asking a server.
+        rend_rest(out, OUTPUTS);
+        read_flags();
+        report_rest();
+#endif
     }
 #ifdef REND_PREVIEW
     if (!preview_paused)
@@ -1056,6 +1117,9 @@ static void set_visible(bool visible) {
     } else {
         trim_hidden(visibility_epoch, 3);
     }
+#endif
+#if TAPE_QUEUE
+    if (visible) report_rest(); // Otherwise once the focus is gone.
 #endif
     if (visible) return;
 #ifdef REND_QA

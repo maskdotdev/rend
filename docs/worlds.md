@@ -340,7 +340,7 @@ Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the 
 
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
-No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
+No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 
@@ -554,7 +554,7 @@ An older game can have `send` in place of `rend.Server`. It writes one request a
 
 After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still ask.
 
-`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. If a later message no longer fits the changed world, the fork stops, names that input and saves nothing. The native Mac player refuses games with messages for now. `./rend devices` plays them from a [recording](games.md#play-the-same-on-every-device).
+`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. If a later message no longer fits the changed world, the fork stops, names that input and saves nothing. The Mac player plays such a recording as well. In live play it needs [a native adapter](#pass-messages-with-a-tick), because `messages.adapter` runs in a page. `./rend devices` plays messages from a [recording](games.md#play-the-same-on-every-device).
 
 ### Keep the connection
 
@@ -980,7 +980,15 @@ When you change the fields of a world, change `tape.magic` and give the reason a
 
 The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch, allow)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. On an interactive machine, pass `false` for `allow` to play recorded input. `request()` borrows the last request of `send` until the next tick. The machine never dispatches it. In [facts.mjs](../tools/pixels/facts.mjs), `factsBatch(world, { goods: rows })` returns the batch that makes these facts true, and `asked(world)` lists what the game asked for in the last tick.
 
-In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. For a `rend.Server` there are `rend_on_ask`, `rend_answer` and `rend_fact`, which do the same as `onAsk`, `answer` and `set`. The portable player runs no JavaScript adapter.
+The portable player and the native Mac player share [one interface in C](../platform/export/messages.h). It does what an adapter does in a page, and neither player runs a JavaScript adapter.
+
+- Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. A game that asks for something while nobody listens stops.
+- `rend_deliver(state, kind, words, count)` copies the message. `rend_room(state)` says how many more fit before the next tick takes them. One too many stops the game.
+- `rend_on_tick(state, callback)` calls its callback right before each tick of live play takes its messages, like `onTick`. A tick that ends a rest takes what waited and does not ask.
+- `rend_on_rest(state, callback)` reports the same as `onRest`, also when the system suspends play. Its callback takes `(state, resting)`.
+- For a `rend.Server` there are `rend_on_ask`, `rend_answer` and `rend_fact`, which do the same as `onAsk`, `answer` and `set`.
+
+In the portable player, use the state from `SDL_AppInit` on the player thread. The Mac player has one session, ignores `state` and takes all of these on its main thread. There a call that breaks a rule ends the player with an alert. A recording that is full stops growing and play goes on. With 32 KiB of messages a second that takes about four minutes.
 
 For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
 

@@ -94,6 +94,9 @@ typedef struct {
     RendRest rest;
     bool resting;
 #endif
+#if TAPE_QUEUE
+    RendTick asks; // before a tick of live play takes what waits
+#endif
 #ifdef SESSION_SERVER
     RendAsked asked;
     uint32_t runs;
@@ -520,6 +523,18 @@ bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t co
 }
 #endif
 
+#if TAPE_QUEUE
+void rend_on_tick(void *state, RendTick tick) {
+    Player *p = state;
+    p->asks = tick;
+}
+
+uint32_t rend_room(void *state) {
+    const Player *p = state;
+    return TAPE_QUEUE - p->count;
+}
+#endif
+
 #ifdef TAPE_WHEEL
 static uint32_t queue_wheel(Player *p, uint32_t *data) {
     uint32_t n = 2;
@@ -550,6 +565,12 @@ static bool step(Player *p) {
         for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
         keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
     }
+#if TAPE_QUEUE
+    if (p->asks && !is_resting(p)) {
+        p->asks(p);
+        if (p->error[0]) return false; // It said too much.
+    }
+#endif
 #ifdef TAPE_MESSAGE_WORDS
     uint32_t *h = vm_view(p->game, p->history);
     uint32_t n = p->source == PLAYER ? p->used : 0;

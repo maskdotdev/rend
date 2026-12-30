@@ -213,20 +213,7 @@ priv fn portable_header(project: std.json.Value, areas: [u64]) -> str fails { In
         let forecast = field(pictures, "forecast")
         if draw_truthy(forecast) { out.push(("FORECAST", "{${portable_list(forecast, "", ",")}}")) }
     }
-    out.push(("CONTINUOUS", app_flag(draw_truthy(field(field(project, "messages"), "continuous")))))
-    // Only a world with a rend.Server has these, and only then does the player compile what goes with them.
-    let server = portable_server(project)
-    if draw_truthy(server) {
-        out.push(("SERVER", app_number(server, "part", 0)))
-        out.push(("ASKS", app_number(server, "asks", 0)))
-        let facts = field(server, "facts")
-        if facts.len() > 0 {
-            out.push(("FACTS", "${facts.len()}"))
-            out.push(("FACT_WORDS", app_number(server, "all", 0)))
-            out.push(("ROWS", "{${portable_list(facts, "rows", ", ")}}"))
-            out.push(("WIDE", "{${portable_list(facts, "wide", ", ")}}"))
-        }
-    }
+    for one in app_server(project) { out.push((one.0.clone(), one.1.clone())) }
     out.push(("TOUCH", app_flag(draw_truthy(field(project, "touch")))))
     out.push(("ID", app_quoted(explain_text(project, "id"))))
     for one in out { text = "$text#define SESSION_${one.0} ${one.1}\n" }
