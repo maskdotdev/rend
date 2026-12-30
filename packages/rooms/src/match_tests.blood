@@ -124,7 +124,8 @@ test "whoever is cut off comes back to the same duck, and nothing they asked for
         m.cut(who, 1000 + m.rng.below(7000))
         m.run(m.rng.below(9000), pond_words)
     }
-    m.run(8000, pond_words)
+    // The last cut can take eight seconds more. After that there is time to come back.
+    m.run(12_000, pond_words)
     for i in 0..3u64 {
         assert m.guests[i].playing() && m.guests[i].lost == 0
         let seat = m.host.seat(m.line(i)) ?? 9

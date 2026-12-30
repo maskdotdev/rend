@@ -1,0 +1,43 @@
+namespace rooms
+
+// For tests of a room's rules, without a server: say something as a player, look with their eyes, and see what the room
+// wanted from the store.
+
+/// What the player in this seat asks for. `back` says how many ticks old the picture was that they acted on.
+pub fn letter<T: Record>(from: u64, r: T, back: u32 = 0) -> Letter {
+    let words: Vec<u32> = []
+    r.put(mut words)
+    Letter { from, number: 0, back, kind: T.kind(), words }
+}
+
+/// What the store answers to the order with this number.
+pub fn answered<T: Record>(number: u32, r: T) -> Letter { Letter { from: STORE, number, ..letter(STORE, r) } }
+
+/// Somebody who sits here and whose line is up.
+pub fn sits(who: u32, life: u32 = 1, hold: Hold = Hold {}) -> Seat { Seat { taken: true, here: true, life, who, hold } }
+
+/// What this seat sees now.
+pub fn look<R: Room>(z: R, seat: u64) -> View {
+    let v = View {}
+    R.view(z, seat, mut v)
+    v
+}
+
+/// All records of one kind in a view, in the order in which the room showed them.
+pub fn View.all<T: Record>(v: View) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..v.rows.len() {
+        if v.rows[i].kind != T.kind() { continue }
+        let end = if i + 1 < v.rows.len() { v.rows[i + 1].at.to_u64() } else { v.words.len() }
+        out.push(T.get(v.words.view_of()[v.rows[i].at.to_u64()..end]))
+    }
+    out
+}
+
+pub fn Store.new() -> Store { Store {} }
+
+/// What the room asked the store for so far.
+pub fn Store.all<T: Record>(s: Store) -> Vec<T> { [T.get(o.words) for o in s.orders if o.kind == T.kind()] }
+
+/// Everything that it asked for, to hand it to a shop.
+pub fn Store.waiting(s: Store) -> Vec<Order> { s.orders.clone() }

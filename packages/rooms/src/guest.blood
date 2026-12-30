@@ -28,8 +28,9 @@ pub struct Guest<B: Bot> {
     priv pace: net.Clock,
     priv next_pace: net.Clock,
     priv paced: u64 = 0,
-    priv base: Option<u32> = .None, // the tick of frame 0
-    priv frames: u64 = 0,
+    priv base: Option<u32> = .None, // the room's tick in the player's own tick 0
+    priv beats: u64 = 0, // ticks of the player's own
+    priv next: u64 = 0, // when the next of them is due
     priv drift: u32 = 0,
     priv since: u64 = 0, // when the room last moved something, or when this try began
     priv welcomed: u64 = 0, // when, or 0
@@ -189,7 +190,8 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
     true
 }
 
-/// One picture. The player looks, acts and says what they did.
+/// One picture, however many of them there are in a second. For every tick that has passed the player looks, acts and says
+/// what they did.
 pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     if !(g.refused is .None) { return }
     if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
@@ -205,17 +207,25 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
         if g.paced > 0 { g.pace = g.next_pace; g.next_pace = net.Clock.new(g.plan.tick_ns()) }
         g.paced = now
     }
-    let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
-    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
-        if wants is .Some(tick) { if tick.to_u64() > g.frames { g.base = .Some(tick - g.frames.to_u32()) } }
-    }
-    if g.base is .Some(base) { g.acts(base, wants, now) }
-    g.frames += 1
+    // After a long pause it goes on from now. What was not played then is not played any more.
+    if g.next == 0 || now > g.next + 500_000_000 { g.next = now }
+    while g.next <= now { g.next += g.plan.tick_ns(); g.beat(now) }
+    g.look(g.seen.steers)
     if g.logs && g.seen.tick > 0 {
         let look = Glance { at: now, seat: g.seen.seat.to_u8(), held: g.seen.tick, steers: g.seen.steers }
         if B.stand(g.seen) is .Some((x, y)) { look = Glance { x, y, stands: true, ..look } }
         g.glances.push(look)
     }
+}
+
+/// One tick of the player's own.
+fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
+    let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
+    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
+        if wants is .Some(tick) { if tick.to_u64() > g.beats { g.base = .Some(tick - g.beats.to_u32()) } }
+    }
+    if g.base is .Some(base) { g.acts(base, wants, now) }
+    g.beats += 1
     // Everybody else has seen these by now.
     g.seen.once = Table {}
     g.seen.heard.clear()
@@ -223,7 +233,7 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
 }
 
 fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) {
-    let tick = base + g.frames.to_u32()
+    let tick = base + g.beats.to_u32()
     // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
     if wants is .Some(want) {
         if want > tick + 1 || want + 1 < tick { g.drift += 1 } else { g.drift = 0 }
@@ -232,9 +242,9 @@ fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) 
             if want > tick {
                 let same = g.holds.at(tick - 1) ?? Hold {}
                 for t in tick..want { g.holds.say(t, same) }
-                g.base = .Some(want - g.frames.to_u32())
+                g.base = .Some(want - g.beats.to_u32())
                 tick = want
-            } else if g.frames.to_u32() < want { g.base = .Some(want - g.frames.to_u32()) }
+            } else if g.beats.to_u32() < want { g.base = .Some(want - g.beats.to_u32()) }
         }
     }
     g.seen.steers = tick
