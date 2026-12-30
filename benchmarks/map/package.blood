@@ -1,1 +1,1 @@
-Package { name: "map_bench", caps: [.Fs, .Stdio, .Env], entry: "map_bench.main", deps: [Dep { name: "map" }], ffi: Ffi { symbols: ["map_paint"] } }
+Package { name: "map_bench", caps: [.Fs, .Stdio, .Env], entry: "map_bench.main", deps: [Dep { name: "map" }], ffi: Ffi { symbols: ["map_paint", "map_coast"] } }

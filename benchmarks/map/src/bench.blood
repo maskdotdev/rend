@@ -7,6 +7,10 @@ namespace map_bench
 // RULES is JSON: { "layers": "water roads", "ground": 0xRRGGBBAA, "rules": [map.Rule], "repeats": [pixels] }. PICTURES are
 // words: how many there are, for each its width and its number of pixels, and then the premultiplied RGBA pixels of all.
 // `repeats` says for each how wide one repeat is painted. OUT gets the RGBA bytes.
+//
+//   map_bench coast SIDE DEEPER X Y TILE_X TILE_Y ROUNDS [beside]
+//
+// paints a made up coast and how deep its water is, on its own or with the tiles beside it.
 
 @derive(std.Json)
 struct Look { layers: str = "", ground: u32, rules: Vec<map.Rule>, repeats: Vec<u32> = [] }
@@ -29,11 +33,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
 
 fn run() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong, std.sys.IoError } {
     let args = std.os.args()
+    if args.len() > 7 && args[0] == "coast" { return run_coast(args)? }
     if args.len() < 9 { fail Wrong { why: "Usage: map_bench TILE RULES SIDE DEEPER X Y TILE_X TILE_Y ROUNDS [PICTURES|- [OUT]]" } }
     let bytes = std.sys.Fs.read(args[0])?
     let look = read(std.sys.Fs.read(args[1])?)?
-    let n = Vec.with_capacity(7)
-    for i in 2..9u64 { n.push((std.num.parse_u64(args[i]) catch { _ => fail Wrong { why: "Give whole numbers." } }).to_u32()) }
+    let n = numbers(args, 2)?
     let art: Vec<u32> = []
     if args.len() > 9 && args[9] != "-" {
         let raw = std.sys.Fs.read(args[9])?
@@ -56,8 +60,7 @@ fn run() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong, std.sys
     }
     reads.sort()
     paints.sort()
-    let sum = 2166136261u32
-    for p in out { sum = (sum ^ p).wrapping_mul(16777619) }
+    let sum = hash(out)
     let half = reads.len() / 2
     std.sys.Stdio.write_out("{\"features\":${tile.features()},\"readUs\":${reads[half] / 1000},\"paintUs\":${paints[half] / 1000},\"bestUs\":${paints[0] / 1000},\"worstUs\":${paints[paints.len() - 1] / 1000},\"hash\":$sum}\n")?
     if args.len() > 10 {
@@ -65,6 +68,41 @@ fn run() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong, std.sys
         for p in out { raw.push_u32_le(p) }
         std.sys.Fs.write(args[10], raw.into_vec())?
     }
+}
+
+fn numbers(args: Vec<str>, from: u64) -> Vec<u32> fails { Wrong } {
+    let n = Vec.with_capacity(7)
+    for i in from..from + 7 { n.push((std.num.parse_u64(args[i]) catch { _ => fail Wrong { why: "Give whole numbers." } }).to_u32()) }
+    n
+}
+
+fn hash(out: Vec<u32>) -> u32 {
+    let sum = 2166136261u32
+    for p in out { sum = (sum ^ p).wrapping_mul(16777619) }
+    sum
+}
+
+fn run_coast(args: Vec<str>) needs { std.sys.Stdio } fails { Wrong, std.sys.IoError } {
+    let n = numbers(args, 1)?
+    let s = shores(n.view_of()[..6], args.len() > 8 && args[8] == "beside") catch { map.Damaged { .. } => fail Wrong { why: "The coast is damaged." } }
+    let out = Vec.filled(n[0].to_u64() * n[0].to_u64(), 0u32)
+    let painter = map.painter(n[0])
+    let list = s.list()
+    let paints = Vec.with_capacity(n[6].to_u64() + 1)
+    let cold = 0u64
+    let settled = 0u64
+    for i in 0..std.num.max(n[6], 1) + 1 {
+        if i == 1 { settled = std.perf.heap_allocs() }
+        let begun = std.perf.now_ns()
+        if s.paint(mut painter, list, mut out) != 0 { fail Wrong { why: "A tile beside it is damaged." } }
+        let took = std.perf.now_ns() - begun
+        if i == 0 { cold = took } else { paints.push(took) }
+    }
+    let allocs = std.perf.heap_allocs() - settled
+    paints.sort()
+    let size = 0u64
+    for b in s.beside { size += b.len() }
+    std.sys.Stdio.write_out("{\"beside\":${s.near.len()},\"besideBytes\":$size,\"coldUs\":${cold / 1000},\"paintUs\":${paints[paints.len() / 2] / 1000},\"bestUs\":${paints[0] / 1000},\"allocs\":$allocs,\"hash\":${hash(out)}}\n")?
 }
 
 const MOST: u64 = 8

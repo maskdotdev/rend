@@ -86,6 +86,26 @@ The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls w
 - Keep the picture straight. A browser that is told to premultiply it turns deep water black.
 - Moving water draws the screen again and again. Do that at 30 pictures a second, stop when none is in view, and stand still for people who ask for less motion.
 
+### Let shores reach across tiles
+
+A tile knows only a narrow border of its neighbors. Close up, a rim or a depth can reach farther than that: at 1,024 pixels and one level below the tile, 64 of 4,096 units are 32 pixels. Beyond them the tile takes the water for open, and the depth jumps where the next tile begins. Hand over the tiles beside it, and it is the same from both sides:
+
+```blood
+let near: Vec<map.Neighbor> = []
+ground.neighbors(bytes, piece, level_of_tile, 1024, rules, mut near) // at most eight, often none
+// Find the bytes of those, each at near.x and near.y of the same level.
+let damaged = painter.paint_beside(ground, bytes, piece, sea, rules, pictures, fields,
+    [map.Beside { bytes: of_the_east, east: 1, south: 0 }], mut pixels)
+```
+
+- **`neighbors`** lists only tiles whose shores could be felt where this piece has water. Land and the middle of a tile ask for nothing. It goes around the world from east to west, also at level 0, where a tile is its own neighbor.
+- **`Beside`** takes the unpacked bytes of a tile of the same level, and `east` and `south` as `neighbors` gave them. They are needed only during the call. The painter reads the layers of the rims from them, one tile after the other, and keeps the memory of the largest for the next picture. `paint` and `paint_fields` never touch it.
+- **What is missing changes nothing on its side.** Give any number in any order. Each tile speaks for its own square, and where one is not there the borders of the others do, as in `paint`. A damaged one counts as missing, and the call returns how many were. Empty bytes are a tile without water, so do not pass them for one that has not arrived.
+
+**Do not wait for them.** Most lie in view and come anyway. Paint with those that are there, and paint a piece again when one more of its list arrives. Load tiles for this alone last, or not at all. A draft needs none. Keep the packed bytes and unpack them for the call.
+
+Pieces fit when all tiles on their lists are given and a whole tile is painted at least as wide as the reach, up to 512 pixels. Only the eight tiles around one are used. Tiles need a border of at least 32 of 4,096 units. With less, two waters that touch at the end of a tile can show a shore there, and water that ends right on it always does.
+
 ### Load what a view needs
 
 `View` says which pieces a screen needs, and `source` which tile each is painted from. Both only work it out. Whoever loads asks again in every frame and drops what is no longer on the list.
@@ -132,6 +152,17 @@ The package does not draw names. Letters stay sharp only if the game draws them 
 ```
 
 The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` and how often to paint. The dash stands for a file with [pictures](../benchmarks/map/src/bench.blood). It prints the median times for reading and painting in microseconds, the fastest and the slowest picture and a hash of the pixels. Use the fastest on a busy computer. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
+
+`.rend/map-bench coast 1024 1 0 0 100 200 25 beside` paints a made up coast, with the tiles beside it or without the last word on its own. As a module it is `map_coast`. With a reach of 256 pixels, in the upper left corner of tiles with 64 islands each (fastest of 60 runs, 9 in V8, on an i7-13700K, December 30, 2026):
+
+| 1,024 pixels, levels below the tile | Tiles beside it | Native, alone | Native, with them | WebAssembly in V8, alone | With them |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 of 7 KB | 10.2 ms | 11.7 ms | 15.6 ms | 17.6 ms |
+| 2 | 3 of 7 KB | 4.6 ms | 4.8 ms | 8.4 ms | 8.7 ms |
+| 3 | 3 of 7 KB | 2.8 ms | 2.8 ms | 5.4 ms | 5.7 ms |
+| 3, in the middle | none | 2.6 ms | 2.6 ms | 5.1 ms | 5.0 ms |
+
+The times in V8 include making the coast and reading the tile.
 
 On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured on December 29, 2026):
 

@@ -37,6 +37,8 @@ pub struct Piece {
     tile_x: u32 = 0, tile_y: u32 = 0 // where the tile lies in the world, so that pictures go on from one to the next
 }
 
+fn Piece.fits(p: Piece, side: u64) -> bool { side > 0 && side <= LARGEST && p.deeper < 16 && side << p.deeper <= 65536 && p.x >> p.deeper == 0 && p.y >> p.deeper == 0 }
+
 /// Paints pictures of one size. It keeps its memory from one to the next.
 pub struct Painter {
     priv cover: Cover,
@@ -44,7 +46,7 @@ pub struct Painter {
     priv ways: Vec<u32> = [], // for each picture where the pixels of a row lie in it
     priv steps: Vec<u32> = [], // and for each field
     priv layer: Vec<u32> = [], // a band with what a field gives a part of
-    priv loom: Loom = Loom {}, priv seams: Seams = Seams {}, priv shore: Shore = Shore {}
+    priv loom: Loom = Loom {}, priv seams: Seams = Seams {}, priv shore: Shore = Shore {}, priv coast: Coast = Coast {}
 }
 
 /// `side` is that of a picture in pixels, up to 4096.
@@ -89,13 +91,29 @@ pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, grou
 
 /// The same with fields, which let grounds of several kinds run into each other.
 pub fn Painter.paint_fields(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], fields: [Field], mut out: [u32]) {
+    p.shore.mix(rules)
+    p.coast.used = 0 // only the tile itself
+    p.seams.find(tile, bytes, rules)
+    p.bands(tile, bytes, piece, ground, rules, pictures, fields, mut out)
+}
+
+/// The same with tiles beside this one, so that rims and depths also know the shores in them. Each is read only if this
+/// piece has water that is close enough. Where one is missing, all stays as the border of the tile has it. Returns how many
+/// were damaged, which count as missing.
+pub fn Painter.paint_beside(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], fields: [Field], beside: [Beside], mut out: [u32]) -> u32 {
+    assert piece.fits(p.cover.side)
+    p.shore.mix(rules)
+    let damaged = p.look_around(tile, bytes, piece, rules, beside)
+    p.bands(tile, bytes, piece, ground, rules, pictures, fields, mut out)
+    damaged
+}
+
+fn Painter.bands(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], fields: [Field], mut out: [u32]) {
     let side = p.cover.side
-    assert out.len() == side * side && piece.deeper < 16 && side << piece.deeper <= 65536 && piece.x >> piece.deeper == 0 && piece.y >> piece.deeper == 0
+    assert out.len() == side * side && piece.fits(side)
     let left = ((piece.tile_x.to_u64() << piece.deeper) + piece.x.to_u64()) * side
     let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
     p.unroll(pictures, fields, left)
-    p.seams.find(tile, bytes, rules)
-    p.shore.mix(rules)
     // Every rule for one band and then the next, so that the pixels stay close by.
     let y = 0u64
     while y < side {
@@ -131,7 +149,8 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
             let g = p.shore.glows[i]
             next = g.to
             p.shore.stretches.clear()
-            p.rims(tile, bytes, piece, rule, g.reach, y)
+            p.shore.spans.clear()
+            if p.coast.used == 0 { p.rims(tile, bytes, piece, rule, g.reach, y) } else { p.coast.show(i, y, p.cover.deep, mut p.shore) }
             if g.depth == 0 && p.shore.stretches.len() == 0 { continue }
             p.collect(tile, bytes, piece, rule, false, y)
             if p.cover.top >= p.cover.bottom { continue }
