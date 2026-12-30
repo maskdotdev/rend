@@ -187,6 +187,28 @@ static void quiet_display(void) {
     expect(display.maximumDrawableCount == 2, "after recovery the player returns to two surfaces on its own");
 }
 
+// A faster renderer can still miss a group of refreshes waiting for the display.
+// Repeat three late requests per 24 submissions, as on a busy 120 Hz layer.
+// A missed offer followed by nineteen prompt ones must not be enough.
+static void clusters(int hz) {
+    expect(quads_trim(true, CACurrentMediaTime()), "the display starts a new series");
+    quads_watch = remember;
+    bool ok = true;
+    for (int i = 0; i < 120; ++i) {
+        quads_deadline(0, 1.0 / hz, 0, false);
+        const bool missed = i < 60 ? i % 20 == 0 : (i - 60) % 24 < 3;
+        if (missed && show(0)) { ok = false; break; }
+        [display free];
+        if (!show(0.5)) { ok = false; break; }
+        [finishing waitUntilCompleted];
+        finishing = nil;
+        if (i == 59 || i == 84) expect(display.maximumDrawableCount == 2, "a short burst or isolated misses still use two surfaces");
+    }
+    quads_watch = NULL;
+    if (hz == 120) expect(ok && display.maximumDrawableCount == 3, "recurring clusters at 120 Hz earn a third surface");
+    else expect(ok && display.maximumDrawableCount == 2, "a slower clock keeps the original pressure threshold");
+}
+
 // A compositor can still need three surfaces just as the player tries two.
 // Hold the first request across many callbacks. Only a second distinct late
 // surface should cut the trial short. Keep the layer active between draws.
@@ -341,6 +363,11 @@ int main(int argc, char **argv) {
         list_then_surface(false);
         list_then_surface(true);
         quiet_display();
+        clusters(30);
+        clusters(60);
+        clusters(120);
+        quiet_display();
+        quads_deadline(0, 1.0 / 60, 0, false);
         expired_surfaces();
         quiet_display();
         crowded_again();

@@ -60,6 +60,7 @@ static id<CAMetalDrawable> drawable;
 static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // A request can outlive several refreshes.
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure, quiet_left, quiet_goal;
+static double fast_period; // Only on displays faster than 80 Hz.
 static double reduced; // Last reduction on this active layer. Growth and trimming clear it.
 static dispatch_block_t pending_draw;
 static double pending_deadline;
@@ -575,8 +576,10 @@ void quads_ask(CAMetalLayer *layer) {
 }
 
 double quads_deadline(double timestamp, double target, double arrived, bool first) {
+    const double interval = target - timestamp;
+    fast_period = interval > 0 && interval < 1.0 / 80 ? interval : 0;
     if (request && request != ASKED) return arrived;
-    const double period = MIN(target - timestamp, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
+    const double period = MIN(interval, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
     // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
     if (first) return arrived + 0.8 * period;
     // Leave most of this refresh for drawing and input. Even after the target we still take ready resources.
@@ -594,15 +597,24 @@ QuadWindow quads_window(double timestamp, double target, bool first) {
     return (QuadWindow){earliest, target - period / 4};
 }
 
-// Two pictures show a key sooner than three and take less memory. A game that draws for long needs
-// the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
-// picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
+static bool trying_two(void) { return reduced > 0 && sent - reduced <= 2; }
+
+static void missed_surface(void) {
+    // A late surface counts once no matter how many refreshes the request outlives.
+    // At 120 Hz, three misses every 24 submissions would erase their own pressure
+    // between bursts. Give each initial miss the same weight in time as at 60 Hz.
+    surface_pressure += fast_period && !quiet_left && !trying_two() ? 16 : 8;
+    request = LATE;
+}
+
+// Two pictures show a key sooner than three and take less memory. A player
+// that repeatedly runs out of surfaces gets a third until the pressure eases.
 static void size_pool(CAMetalLayer *layer) {
     if (surface_pressure) surface_pressure--;
     // A ready third surface can hide a compositor that still needs it. On a
     // recent reduction, two consecutive misses (8 - 1 each) are enough to
     // restore it. One stalled request still counts once, however long it lasts.
-    const bool trial = reduced > 0 && sent - reduced <= 2;
+    const bool trial = trying_two();
     if (surface_pressure > 80 || (trial && surface_pressure >= 14)) {
         surface_pressure = 80;
         if (layer.maximumDrawableCount < 3) {
@@ -628,8 +640,8 @@ static void size_pool(CAMetalLayer *layer) {
 
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
     if (!surface_ready && waited(answered, latest)) {
-        if (request == ASKED) surface_pressure += 8;
-        request = LATE;
+        if (request == ASKED) missed_surface();
+        else request = LATE;
         return false;
     }
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
@@ -690,7 +702,7 @@ static void listen_for_frame(dispatch_group_t resource) {
 
 bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t draw) {
     // A request recovered within its own refresh costs no miss. Count a longer delay just once.
-    if (request == DEFERRED) { surface_pressure += 8; request = LATE; }
+    if (request == DEFERRED) missed_surface();
     if (surface_deadline > 0) quads_ask(layer);
     dispatch_group_t resource = needed_resource(surface_deadline);
     if (!resource) { pending_draw = nil; return false; }
