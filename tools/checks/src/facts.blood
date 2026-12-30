@@ -447,6 +447,7 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
     let list = fleet(5, 0)
     let three = backwards(list)[..3].to_vec()
     // What a game was told in each tick.
+    let sorted: Vec<u32> = []
     let runs: Vec<(str, Vec<Vec<Told>>)> = [
         ("told", [[ships(list), tide(3, 4)], [ships(three)]]),
         ("late", [[], [some_ships(list, [0])], []]),
@@ -461,6 +462,7 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
             world.tick(0, 0, 0, mail)?
             tape.add(0, 0, 0, mail)?
         }
+        if run.0 == "told" { sorted = world.state() }
         try { std.sys.Fs.write(b.kept(run.0), tape.encode(world.state()))? } catch { e => fail file_trouble(e) }
     }
     let asks = "server.tide,server.ships.count,server.ships.total,server.ships[0],server.ships[1],server.ships[3]"
@@ -470,12 +472,36 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
     let here = at(first, "at")?
     same(at(here, "world")?.encode(), "{\"server.ships.count\":3,\"server.ships.total\":3,${told_row(0, list[4])},${told_row(1, list[3])},\"server.tide.count\":1,\"server.tide[0]\":3,\"server.tide[1]\":4}",
         "The fields after two ticks")?
+    facts_placed(b, place, game, sorted, three)?
     let changed = at(here, "changed")?
     same(named(changed, "server.ships.count")?, "[5,3]", "What the second tick changed")?
     same(named(changed, "server.ships[3][0]")?, "[${list[3][0]},null]", "What the second tick took away")?
     let _ = all {
         facts_inspected(b, place)?, facts_apart(b, place)?, facts_older(b, with_more(look, ["--rules", text(first, "rules")?]), here)?
     }
+}
+
+/// A program that reads the memory of a page finds each row where --layout says, also after the list was sorted.
+priv fn facts_placed(b: Bench, place: str, game: std.json.Value, world: [u32], rows: [Vec<u32>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let layout = b.report(["inspect", place.clone(), "--layout", "--fields", "server.ships[0],server.ships[1],server.ships[2],server.ships[3]"])?
+    let made = std.json.Value.parse(std.text.from_utf8_lossy(bytes_of("${b.module(game, true)?}/world.json")?)) ?? fail Wrong { message: "world.json of the page is no JSON" }
+    same(at(layout, "layout")?.encode(), at(made, "layout")?.encode(), "The layout of the page's module")?
+    same(count(layout, "words")?, world.len(), "The words of a world")?
+    let fields = at(layout, "fields")?
+    same(fields.len(), 4 * 8, "The words of four rows")?
+    let there = 0u64
+    for i in 0..fields.len() {
+        let one = fields.at(i) ?? .Null
+        let index = count(one, "row.index")?
+        let here = index < world[count(one, "row.count")? / 4].to_u64()
+        need(here == (index < rows.len()), "Row $index is ${if here { "there" } else { "missing" }}")?
+        if !here { continue }
+        let order = count(one, "row.order")?
+        let slot = (world[order / 4] >> (order % 4 * 8).to_u32() & 65535).to_u64()
+        same(world[(count(one, "at")? + slot * count(one, "row.wide")?) / 4], rows[index][i % 8], "Word ${i % 8} of row $index")?
+        there += 1
+    }
+    same(there, rows.len() * 8, "The words that are there")?
 }
 
 priv fn facts_inspected(b: Bench, place: str) needs { std.sys.Process } fails { Wrong } {

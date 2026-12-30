@@ -1,12 +1,13 @@
 namespace projects
 
 /// A world with every type.
-priv fn lens_types() -> Map<str, TypedLayout> {
-    typed_layouts(std.text.join([
+priv fn lens_types() -> Map<str, TypedLayout> { typed_layouts(lens_header()) }
+priv fn lens_header() -> str {
+    std.text.join([
         "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int16_t x;\n    g_Kind kind;\n    bool on;\n} g_Foe;\n", typed_guard("g_Foe", 4, 2),
         "typedef struct g_World {\n    uint32_t tick;\n    int32_t debt;\n    g_Foe foes[2][3];\n    uint64_t wide;\n    int64_t deep;\n    float heat;\n    int8_t tiny[4];\n    double far;\n} g_World;\n",
         typed_guard("g_World", 64, 8),
-    ], ""))
+    ], "")
 }
 
 /// Written by hand: tick 4000000000, debt -5, foes[1][2] with x -300, kind 200 and on, wide 2^64-1, deep -7,
@@ -220,11 +221,12 @@ test "held keys have the names of the game" {
 
 // A world that knows a tide of two words and up to four ships of three. The words are written by hand.
 
-priv fn served_types() -> Map<str, TypedLayout> {
-    typed_layouts(std.text.join([
+priv fn served_types() -> Map<str, TypedLayout> { typed_layouts(served_header()) }
+priv fn served_header() -> str {
+    std.text.join([
         "typedef struct rend_Server {\n    uint32_t turn;\n    uint32_t lost;\n    uint32_t asks[3];\n    uint32_t counts[2];\n    uint32_t totals[2];\n    uint32_t known[2];\n    uint32_t words[14];\n    uint16_t order[4];\n} rend_Server;\n",
         typed_guard("rend_Server", 108, 4),
-        "typedef struct g_World {\n    uint32_t tick;\n    rend_Server server;\n} g_World;\n", typed_guard("g_World", 112, 4)], ""))
+        "typedef struct g_World {\n    uint32_t tick;\n    rend_Server server;\n} g_World;\n", typed_guard("g_World", 112, 4)], "")
 }
 
 priv fn served_facts() -> std.json.Value {

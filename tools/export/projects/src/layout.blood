@@ -1,0 +1,94 @@
+// ./rend inspect GAME --layout says where each number of a typed world is, for programs outside that read the world of a
+// running game. The places come from the build that also plays recordings, and nothing is played for them.
+namespace projects
+
+/// A field in the compact form, which has a star for each index. Entry i, j of it starts at `lens.at` plus i and j times
+/// their steps. In a list from a server the first index counts rows as the list stands, so its step is 0 and the order
+/// says the rest.
+priv struct LayoutField { lens: Lens, counts: Vec<u64>, steps: Vec<u64> }
+
+/// Refuses what needs a recording.
+priv fn layout_options(given: Map<str, str>, files: [str]) fails { Invalid } {
+    if files.len() == 0 { fail Invalid { message: "Name a game, such as ./rend inspect ../moth --layout" } }
+    if files.len() > 1 { fail Invalid { message: "--layout describes the world of every run. Leave out ${files[1]}" } }
+    for key in given.keys_view() {
+        if !core_among(["layout", "compact", "fields", "rules", "patch", "json"], key) { fail Invalid { message: "--$key needs a recording. Leave it out with --layout" } }
+    }
+}
+
+priv fn layout_report(root: str, q: Query, compiler: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    if !typed_flag(q.project, "typed") { fail Invalid { message: "${q.game} keeps its world in numbered words without names, so it has no layout" } }
+    let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
+    layout_text(q.project, path_read("${recorded_dir(exe)}/game.h")?, recorded_facts(exe)?, q.given.lookup("fields"), q.given.contains("compact"))?
+}
+
+/// The report for a header that the compiler wrote and the facts that its build knows.
+priv fn layout_text(project: std.json.Value, header: str, facts: std.json.Value, asked: Option<str>, compact: bool) -> str fails { Invalid } {
+    let name = explain_text(project, "name")
+    let (types, size) = typed_shape(project, header)?
+    let rows = std.buf.new<std.json.Value>()
+    if compact {
+        let all = layout_compact(types, "${name}_World", facts)?
+        let chosen = Set.new<str>()
+        if asked is .Some(pattern) { for f in select_lenses([one.lens.clone() for one in all], pattern)? { chosen.insert(f.path.clone()) } }
+        for one in all { if asked.is_none() || chosen.contains(one.lens.path) { rows.push(layout_row(one.lens, one.counts, one.steps, true)) } }
+    } else {
+        let fields = read_lenses(types, "${name}_World", 0, facts)?.fields
+        if asked is .Some(pattern) { fields = select_lenses(fields, pattern)? }
+        for f in fields { rows.push(layout_row(f, [], [], false)) }
+    }
+    let out = std.json.object()
+    out.push("game", string_value(name))
+    out.push("words", std.json.Value.from_u64(size / 4))
+    out.push("layout", string_value(player_layout(name, types)))
+    out.push("fields", .List { items: move rows })
+    out.finish().encode()
+}
+
+priv fn layout_row(f: Lens, counts: [u64], steps: [u64], compact: bool) -> std.json.Value {
+    let out = std.json.object()
+    out.push("path", string_value(f.path))
+    out.push("at", std.json.Value.from_u64(f.at))
+    out.push("kind", string_value(f.kind))
+    if counts.len() > 0 {
+        out.push("counts", draw_list([std.json.Value.from_u64(n) for n in counts]))
+        out.push("steps", draw_list([std.json.Value.from_u64(n) for n in steps]))
+    }
+    if f.row is .Some(row) {
+        let place = std.json.object()
+        if !compact { place.push("index", std.json.Value.from_u64(row.index)) }
+        for (key, value) in [("count", row.count), ("order", row.order), ("wide", row.wide), ("room", row.room)] {
+            place.push(key, std.json.Value.from_u64(value))
+        }
+        out.push("row", place.finish())
+    }
+    out.finish()
+}
+
+/// Each array once. The first entry of an array has its place, the second one the step, and what is left out the count.
+priv fn layout_compact(types: Map<str, TypedLayout>, world: str, facts: std.json.Value) -> Vec<LayoutField> fails { Invalid } {
+    let first = read_lenses(types, world, 1, facts)?
+    let near = Map.new<str, u64>()
+    for f in read_lenses(types, world, 2, facts)?.fields { near.insert(f.path.clone(), f.at) }
+    let out: Vec<LayoutField> = []
+    for f in first.fields {
+        let parts = f.path.split("[0]")
+        let one = LayoutField { lens: Lens { path: std.text.join(parts, "[*]"), kind: f.kind.clone(), at: f.at, row: f.row }, counts: [], steps: [] }
+        let own = if f.row.is_some() { parts.len() - 3 } else { parts.len() - 1 } // the last two indexes of a row belong to its list
+        for i in 0..own {
+            let before = std.text.join(parts[..i + 1].to_vec(), "[0]")
+            let count = typed_whole(first.left, before) + 1
+            one.counts.push(count)
+            one.steps.push(if count == 1 { 0 } else { (near.lookup("$before[1]${std.text.join(parts[i + 1..].to_vec(), "[0]")}") ?? f.at) - f.at })
+        }
+        if f.row is .Some(row) {
+            one.counts.push(row.room)
+            one.counts.push(row.wide / 4)
+            one.steps.push(0)
+            one.steps.push(4)
+        }
+        out.push(one)
+    }
+    out
+}
