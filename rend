@@ -17,6 +17,7 @@
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend inspect GAME F  look at any moment of a recording by field name, or ask why it was lost
+#   ./rend inspect GAME --layout   print where each number of a world is, for programs outside
 #   ./rend fork GAME F     replace one recorded input and play on from there
 #   ./rend check GAME      say whether a game is broken, with a command that shows each problem
 #   ./rend tune GAME       find values of a few constants that make the game as hard as you ask

@@ -88,6 +88,12 @@ test "a host learns the fields of a world and which layout they belong to" {
     let layout_of = std.json.Value.parse(r#"{"name":"g"}"#)?
     let moved = std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), player_sample_header().replace("uint32_t tick", "uint32_t tock")))?
     assert explain_text(moved, "layout") != layout
+    // What a page needs beside the world does not count.
+    let more = player_sample_header().replace("\nextern uint32_t rend_agent", "typedef struct rend_Line {\n    uint32_t id;\n} rend_Line;\n${typed_guard("rend_Line", 4, 4)}\nextern uint32_t rend_agent")
+    assert more.contains("rend_Line") && explain_text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), more))?, "layout") == layout
+    // A field inside a struct does.
+    let inner = player_sample_header().replace("int32_t x;", "int32_t z;")
+    assert explain_text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), inner))?, "layout") != layout
     // The functions do not count, and neither does the name of the game.
     let same = player_sample_header().replace("rend_list", "rend_lists").replace("g_", "game_")
     let renamed = std.json.Value.parse(r#"{"name":"game"}"#)?

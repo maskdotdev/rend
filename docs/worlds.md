@@ -228,6 +228,30 @@ The fork is repeatable. The latest recovery the search finds depends on the poli
 
 `--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` answers only `--against` for them and names a field by its number, such as `words[2]`. Use `./rend replay GAME FILE --at N` for their metrics.
 
+### Read the world of a running game
+
+A test client that copies the memory of a world needs to know where each number is. This needs no recording and prints only JSON.
+
+```sh
+./rend inspect moth --layout --fields 'x,lights[3].y'
+```
+
+```json
+{"game":"moth","words":37,"layout":"a774f572c88d7d10","fields":[{"path":"x","at":16,"kind":"int32_t"},{"path":"lights[3].y","at":72,"kind":"int32_t"}]}
+```
+
+`words` is the size of the world and `at` the byte where a number starts, in little-endian order. `kind` is its C type. Without `--fields` every number is listed. `layout` changes with the name, type or place of any field and is the one in `world.json` beside a built module. Compare the two before you read, since a world of another layout has other numbers there. `--rules NAME` describes a kept build.
+
+A row of a [list from a server](#know-what-the-server-knows) stands in a slot, and only the order of the slots follows the list. Its fields have a `row` for that, also in bytes:
+
+```json
+{"path":"server.goods[3][1]","at":2100,"kind":"uint32_t","row":{"index":3,"count":2040,"order":8098,"wide":12,"room":500}}
+```
+
+The row is there while `index` is less than the `uint32_t` at `count`. Then read the `uint16_t` at `order` and look at `at + slot * wide`. The list has room for `room` rows.
+
+`--compact` names a long array once. `lights[*].y` with `"counts":[8]` and `"steps":[16]` has its entry `i` at `at + i * 16`, and each further index adds its own step. In a row the first index has the step 0. It chooses the slot, whose number is at `order + 2 * index`. A world with 10,000 rows of 8 words takes 10 MB in full and about 1 KB like this.
+
 ### Find where a replay went wrong
 
 A recording keeps its inputs and one hash of the last world. When a replay ends in another world, `replay`, `fork`, `--practice` and `inspect` stop with exit code 1, print both hashes and save nothing. If a kept build still reproduces the recording, they also name the first moment and field where the rules here differ.
