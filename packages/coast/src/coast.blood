@@ -1,0 +1,52 @@
+namespace coast
+
+// Moving water on pictures of the ground from above, such as those of the package `map`. A second value beside the color
+// says how far each place is from the shore. docs/map.md has the rules, and coast.frag beside this folder draws it.
+//
+// It is a package of its own, so a game that does not name it is built without it.
+
+const MATERIAL: u32 = 0 // the first of the two in coast.frag. A build writes it
+const REACH: u32 = 128 // world pixels from the shore to where the water counts as deep
+
+const AROUND: i64 = 2048 // world pixels after which every pattern begins again
+const LEAST: i64 = 8 // the width of the smallest piece in world pixels, and the step of its place
+const CLOSEST: i64 = 512 // the texels that a painter can count from a shore
+
+/// What `Canvas.material` and `Canvas.piece_material` need to know.
+@derive(Copy, Eq)
+pub struct Paint { which: u32, data: u32, effect: u32, extra: u32 }
+
+/// The water of one picture. `time` is in 256ths of a tick, from `rend.moment`. `effect` and `extra` are 0 to 1000 and go
+/// to a look of the game's own, which can make weather of them.
+@derive(Copy, Eq)
+pub struct Coast { time: i64 = 0, effect: u32 = 0, extra: u32 = 0 }
+
+/// How to draw a square piece of the ground whose upper left corner lies at `x` and `y`, `span` world pixels wide. Both are
+/// multiples of `span`, which is a power of two from 8 to 2048. With `.None` the piece is drawn as it is, because the device
+/// asked for less or because it shows so much of the world that nobody sees a wave. For calm the water stands still.
+pub fn Coast.over(w: Coast, c: rend.Canvas, x: i64, y: i64, span: u32) -> Option<Paint> {
+    let wide = span.to_i64()
+    if c.detail() == .Low || span.popcount() != 1 || wide < LEAST || wide > AROUND { return .None }
+    // Two ticks are one step, so at 60 ticks a second a still view changes 30 times. 4096 ticks are once around.
+    let step = if c.calm() { 0 } else { ((w.time >> 9) & 2047).to_u32() }
+    let column = ((x & (AROUND - 1)) / LEAST).to_u32()
+    let row = ((y & (AROUND - 1)) / LEAST).to_u32()
+    let which = if c.detail() is .High { MATERIAL } else { MATERIAL + 1 }
+    .Some(Paint { which, data: step | (span.trailing_zeros() - 3) << 11 | column << 15 | row << 23, effect: w.effect, extra: w.extra })
+}
+
+/// Draws a piece from the atlas. The left half of `from` is its color and the right half the distance as a gray.
+pub fn Coast.draw(w: Coast, mut c: rend.Canvas, from: rend.Rect, to: rend.Area, x: i64, y: i64, span: u32) {
+    let half = rend.Rect { w: from.w / 2, ..from }
+    match w.over(c, x, y, span) {
+        .Some(p) => c.material(p.which, to, p.data, p.effect, p.extra, .Some(from)),
+        .None => c.sprite(to, half, 0xffffffff),
+    }
+}
+
+/// How far a painter has to count from the shore, in 256ths of a texel, for a piece `side` texels and `span` world pixels
+/// wide. This is what `depth` of a `map.Rule` takes.
+pub fn depth(side: u32, span: u32) -> u32 {
+    let texels = REACH.to_i64() * side.to_i64() * 256 / std.num.max(span, 1).to_i64()
+    std.num.min(texels, CLOSEST * 256).to_u32()
+}

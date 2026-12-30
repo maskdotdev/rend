@@ -86,6 +86,50 @@ The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls w
 - Keep the picture straight. A browser that is told to premultiply it turns deep water black.
 - Moving water draws the screen again and again. Do that at 30 pictures a second, stop when none is in view, and stand still for people who ask for less motion.
 
+#### Use the water of the package `coast`
+
+[`coast`](../packages/coast) is a second optional package that draws such water in every renderer: swell, foam that rolls in, light on the ground of the shallows and glints further out. Name it in `package.blood` and the build adds its [shader](drawing.md#a-package-with-a-shader). It needs no `map`, only a color and the distance beside it.
+
+```blood
+let sea = coast.Coast { time: rend.moment(before.tick, w.tick, blend) }
+sea.draw(mut c, source, area, x, y, span) // both halves lie side by side in the atlas
+```
+
+`x` and `y` are the upper left corner of the piece in pixels of the world, multiples of its width `span`. The width is a power of two from 8 to 2048. Reduce no coordinate yourself. The pattern begins again after 2,048 pixels and the clock after 68 seconds, both without a seam.
+
+`source` is a rectangle of the atlas with the color in its left half and the distance as a gray in its right half. The gray is what `depth` writes: 255 on land and `254 * (1 - sqrt(distance / reach))` on water. For a picture that comes from somewhere else, `sea.over(c, x, y, span)` gives the number of the material and its three values, or `.None` when the piece should be drawn as it is. `coast.depth(side, span)` is the `depth` of a rule for a piece with so many pixels on a side.
+
+| Detail | What it draws |
+| --- | --- |
+| High | Everything, with four sines for a pixel |
+| Balanced | One swell, foam and the line along the land, with one sine |
+| Low | The picture of the piece alone |
+
+For people who ask for calm the water keeps its look and stands still, so a view at rest draws nothing. Otherwise a view at rest changes 30 times a second. While the camera moves it follows the display. A game that draws no piece with water in view should pass a time that stands still.
+
+`presentation.packages.coast` has two settings. `reach` is how many pixels of the world the shallows are wide, usually 128, and at most 512 pixels of a piece. `look` names a `.frag` file of the game that draws water and land in its own way:
+
+```glsl
+vec4 coastLook(bool fine, float deep, vec2 at, float scale, float turn, vec2 own) {
+    if (deep < 0.0) return coastGround(); // land
+    float line = fract(deep / 16.0 + 11.0 * turn);
+    return vec4(mix(coastGround().rgb, vec3(1.0), 0.3 * line * line), 1.0);
+}
+```
+
+| Value | Meaning |
+| --- | --- |
+| `fine` | High and not Balanced. Keep the other branch to half the work |
+| `deep` | Pixels of the world to the shore, up to `coastReach()`, and -1.0 on land |
+| `at` | The place in the world, from 0 to 4096. A pattern in it has to repeat after 2,048 |
+| `scale` | Pixels of the world for one of the screen. Fade out what would be finer than two of the screen |
+| `turn` | From 0 to 1 in 68 seconds. Multiply it only by whole numbers, or the water jumps once a minute |
+| `own` | `effect` and `extra` of `coast.Coast` as 0.0 to 1.0, such as rain and daylight |
+
+`coastGround()` reads the color. Open water that hides the ground need not call it. Let an effect begin from nothing at the shore, or single pixels flicker there. [Pictures that repeat](drawing.md#pictures-that-repeat) can be read with `repeated`. The shader handles the jump beside a bridge by itself.
+
+[`tests/games/cove`](../tests/games/cove) is a small game with both looks.
+
 ### Load what a view needs
 
 `View` says which pieces a screen needs, and `source` which tile each is painted from. Both only work it out. Whoever loads asks again in every frame and drops what is no longer on the list.

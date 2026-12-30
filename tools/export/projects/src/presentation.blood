@@ -108,7 +108,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, typed:
         fail draw_bad(config, "needs a renderer (quads, pixels, sprites or stage)")
     }
     if !wanted.is_object() { fail draw_bad(config, "needs presentation settings") }
-    let shaders = if quads { material_rows(packages, wanted, config)? } else { std.json.Value.Null }
+    let shaders = if quads { material_rows(packages, wanted, config, folder)? } else { std.json.Value.Null }
     let given = if quads { material_needs(packages, wanted) } else { wanted.clone() }
     let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
@@ -179,7 +179,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, typed:
     }
     for file in files { draw_checked(file, config)? }
 
-    let brought: Vec<std.json.Value> = [string_value(package.file) for package in packages if quads && package.file != ""]
+    let brought = material_files(shaders)
     if brought.len() > 0 {
         if sharp { fail draw_bad(config, "cannot use a custom shader with a sharp atlas") }
         let all: Vec<std.json.Value> = []

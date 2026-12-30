@@ -424,7 +424,7 @@ A package can bring materials that any game may use. A game names it in `package
 | `shader` | A `.frag` file in the folder of the package |
 | `materials` | How many it draws, 1 to 32 |
 | `needs` | What it switches on in `presentation`. So far that is `detail` |
-| `settings` | What a game may choose, with the usual values: true, false or a whole number up to 65535 |
+| `settings` | What a game may choose, with the usual values: true, false, a whole number up to 65535, or `""` for a [file of the game](#finish-the-shader-of-a-package) |
 
 The shader defines one function with the name of the package, so that cannot be a word that GLSL keeps for itself, such as `filter` or `patch`. `which` counts its own materials from 0.
 
@@ -454,6 +454,24 @@ A game changes a setting in its `export.json`. The shader sees `RUG_THREADS` as 
 ```
 
 Numbers go from 127 down in the order of the names, so two packages never meet, and the game's own `material` needs no change. In a browser packages get a program of their own beside the game's, so a long shader of one does not slow the pixels of the other. A game that already divides its shader with `REND_SPLIT` keeps its division, and the packages are in the upper part.
+
+### Finish the shader of a package
+
+A setting whose usual value is `""` lets a game bring a part of the shader itself, such as the colors. The game names one of its own `.frag` files, and the build puts it right behind the shader of the package, in the same program. Its names follow the same rule. The shader sees that `RUG_LOOK` is defined, declares the function that it expects and leaves its own out.
+
+```glsl
+#ifdef RUG_LOOK
+vec4 rugLook(vec2 at); // in a file of the game
+#else
+vec4 rugLook(vec2 at) { return vec4(at, 0.0, 1.0); }
+#endif
+```
+
+```json
+"presentation": { "packages": { "rug": { "look": "carpet.frag" } } }
+```
+
+The Blood file of the package needs no line for such a setting.
 
 ## Let a still picture rest
 

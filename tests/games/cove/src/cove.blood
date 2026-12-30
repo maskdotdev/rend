@@ -1,0 +1,69 @@
+namespace cove
+
+// Eight buoys in a cove. Put a flag on each while it blinks. The water moves with the package `coast`, on four pieces of
+// ground from the atlas that a slow camera passes, so a seam between them would show.
+
+const BUOYS: u32 = 8
+const PACE: u32 = 24 // ticks that a buoy blinks
+const LONG: u32 = 3600
+const PIECE: i32 = 128 // texels and world pixels of a piece
+const LARGE: i32 = 2 // pixels of the stage for one of the world
+const PLACES: [(i32, i32); 8] = [(60, 28), (118, 60), (168, 26), (226, 52), (52, 122), (112, 118), (176, 126), (222, 112)]
+
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, held: u32 = 0, flags: u32 = 0, missed: u32 = 0 }
+
+/// The buoy that blinks. The seed gives the order.
+fn World.over(w: World) -> u32 { rend.below(w.seed, w.tick / PACE, BUOYS) }
+fn World.count(w: World) -> u32 { w.flags.popcount() }
+fn World.done(w: World) -> bool { w.count() == BUOYS || w.missed >= 5 || w.tick >= LONG }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.done() { return }
+        if input.keys & ~w.held != 0 {
+            let buoy = 1u32 << w.over()
+            if w.flags & buoy == 0 { w.flags |= buoy } else { w.missed += 1 }
+        }
+        w.held = input.keys
+        w.tick += 1
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.held != 0 || w.tick % PACE < 8 { return 0 }
+        if policy == 1 && w.tick % 90 > 80 || w.flags & 1 << w.over() == 0 { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.count() == BUOYS { 1 } else if w.done() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.count()
+        fields[1] = w.missed
+        fields[2] = w.tick
+        3
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.done() { 1 } else { 0 }, clock: w.tick, action: !w.done(), home: w.done() })
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let sea = coast.Coast { time: rend.moment(before.tick, w.tick, blend) }
+        let left = 16 - rend.sin(w.tick * 40) * 16 / 65536 // pixels of the stage
+        for i in 0..4i32 {
+            let (x, y) = (i % 2 * PIECE, i / 2 * PIECE)
+            sea.draw(mut c, rend.Rect { x: (i % 2 * 256).to_u32(), y: (i / 2 * PIECE).to_u32(), w: 256, h: 128 },
+                     rend.area(x * LARGE - left, y * LARGE, PIECE * LARGE, PIECE * LARGE), x.to_i64(), y.to_i64(), 128)
+        }
+        for i in 0..BUOYS {
+            let (x, y) = PLACES[i.to_u64()]
+            let at = rend.area(x * LARGE - left - 5, y * LARGE - 5, 10, 10)
+            c.ellipse(at, if w.over() == i { 0xffe070ff } else { 0xc8503cff })
+            if w.flags & 1 << i != 0 { c.solid(rend.area(at.x + 5, at.y - 14, 12, 8), 0xf4f0e8ff) }
+        }
+        for i in 0..w.missed { c.disc(20 + i.to_i32() * 18, 304, 6, 0xe0604cff) }
+    }
+}

@@ -1,0 +1,1 @@
+{ "shader": "coast.frag", "materials": 2, "needs": ["detail"], "settings": { "reach": 128, "look": "" } }
