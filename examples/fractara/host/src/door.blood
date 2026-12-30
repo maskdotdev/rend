@@ -1,0 +1,172 @@
+namespace encounter_host
+
+// The checkout's control address and the browser tabs playing through it. Only a holder of the private session
+// token can make a control request. Each tab receives a separate short-lived address for frame receipts.
+priv const DOOR_BEAT: u64 = 12000000000
+priv const DOOR_CAPTURE: u64 = 32 << 20
+priv const DOOR_POLICY: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'none'; base-uri 'none'"
+
+struct DoorEvent { kind: str, key: str = "", id: u64 = 0, body: std.json.Value = .Null }
+priv struct DoorTab { key: str, link: u64, beat: u64 }
+linear struct Door {
+    server: projects.Serve, root: str, objects: str, token: str, url: str, web: bool, tabs: Vec<DoorTab> = []
+}
+
+fn door_open(root: str, objects: str, token: str, port: u64, web: bool) -> Door
+    needs { std.sys.Net, std.sys.Poll } fails { projects.Invalid } {
+    if port > 65535 { fail projects.Invalid { message: "Choose a port from 0 to 65535." } }
+    let at = std.sys.SocketAddr.localhost(port.to_u16())
+    let upload = if web { projects.ServeUpload { prefix: "/ack/", most: DOOR_CAPTURE } } else { projects.ServeUpload {} }
+    let server = projects.serve_open(at, 4096, upload) ?? fail projects.Invalid { message: "Cannot listen at 127.0.0.1:$port. Choose another port with --port." }
+    errdefer projects.serve_shut(move server)
+    server.too_large = .Some(door_error(400, "Request too large."))
+    let own = projects.serve_port(server) ?? fail projects.Invalid { message: "Cannot read the preview port." }
+    Door { server: move server, root: root.clone(), objects: objects.clone(), token: token.clone(), url: "http://127.0.0.1:$own", web }
+}
+
+fn door_shut(move d: Door) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Door { server, tabs, .. } = move d
+    defer projects.serve_shut(move server)
+    for tab in tabs { projects.serve_event(mut server, tab.link, "data: {\"type\":\"stop\"}\n\n", true) }
+    // Let the final control reply and the browser stops leave before closing the sockets.
+    let until = std.sys.Clock.now() + 500000000
+    while projects.serve_sending(server) && std.sys.Clock.now() < until {
+        let _ = projects.serve_turn(mut server, .Some(1000000)) ?? break
+    }
+}
+
+fn Door.poll(mut d: Door, wait_us: u64) -> Vec<DoorEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    let events: Vec<DoorEvent> = []
+    let now = std.sys.Clock.now()
+    let wait = std.num.min(wait_us, DOOR_BEAT / 1000) * 1000
+    for tab in d.tabs { wait = std.num.min(wait, std.num.max(tab.beat, now) - now) }
+    let requests = projects.serve_turn(mut d.server, .Some(wait)) ?? fail projects.Invalid { message: "Cannot listen at ${d.url}." }
+    now = std.sys.Clock.now()
+    let i = 0u64
+    while i < d.tabs.len() {
+        let link = d.tabs[i].link
+        if !projects.serve_listening(d.server, link) {
+            events.push(DoorEvent { kind: "close", key: d.tabs[i].key.clone() })
+            let _ = d.tabs.remove(i) ?? break
+            continue
+        }
+        if d.tabs[i].beat <= now {
+            projects.serve_event(mut d.server, link, ": keepalive\n\n", false)
+            d.tabs[i].beat = now + DOOR_BEAT
+        }
+        i += 1
+    }
+    for request in requests {
+        if door_route(mut d, request, mut events, now) is .Some(answer) {
+            projects.serve_answer(mut d.server, request.link, answer)
+        }
+    }
+    events
+}
+
+fn Door.reply(mut d: Door, id: u64, body: std.json.Value) {
+    projects.serve_answer(mut d.server, id, door_json(200, body))
+}
+
+priv fn door_json(status: u64, value: std.json.Value) -> projects.ServeReply {
+    let body = std.bytes.Bytes.new()
+    body.push_str(value.encode())
+    projects.ServeReply { status, kind: "application/json; charset=utf-8", headers: projects.serve_headers(DOOR_POLICY), body: move body }
+}
+
+priv fn door_error(status: u64, message: str) -> projects.ServeReply {
+    door_json(status, obj([("ok", .Bool { value: false }), ("error", string_value(message))]))
+}
+
+priv fn door_route(mut d: Door, q: projects.ServeRequest, mut events: Vec<DoorEvent>, now: u64) -> Option<projects.ServeReply>
+    needs { std.sys.Fs, std.sys.Random } {
+    if "http://${q.host}" != d.url || (q.origin ?? d.url.clone()) != d.url { return .Some(door_error(403, "Origin refused.")) }
+    let api = q.method == "POST" && q.path == "/api"
+    let ack = d.web && q.method == "POST" && q.path.starts_with("/ack/") && door_hex(q.path[5..], 32)
+    if api || ack {
+        if api && (q.authorization ?? "") != "Bearer ${d.token}" { return .Some(door_error(401, "Unauthorized.")) }
+        if q.kind != "application/json" && !q.kind.starts_with("application/json;") { return .Some(door_error(400, "Expected JSON.")) }
+        if api && q.body.len() > 4096 { return .Some(door_error(400, "Request too large.")) }
+        let body = std.json.Value.parse_bytes(q.body.view_of()) ?? return .Some(door_error(400, "Expected JSON."))
+        if api {
+            events.push(DoorEvent { kind: "api", id: q.link, body: move body })
+            return .None
+        }
+        let key = q.path[5..].clone()
+        let ok = false
+        for tab in d.tabs { if key == tab.key && !body.is_null() { ok = true; break } }
+        if ok { events.push(DoorEvent { kind: "ack", key, body: move body }) }
+        return .Some(door_json(if ok { 200 } else { 404 }, obj([("ok", .Bool { value: ok })])))
+    }
+    if d.web && q.method == "GET" {
+        if q.path == "/events" {
+            let bytes = std.sys.Random.bytes(16) ?? return .Some(door_error(500, "Cannot open a preview tab."))
+            let key = std.enc.hex_str(bytes)
+            let headers = projects.serve_headers(DOOR_POLICY, "no-cache, no-transform")
+            projects.serve_events(mut d.server, q.link, headers)
+            projects.serve_event(mut d.server, q.link, "data: {\"type\":\"hello\",\"key\":\"${key}\"}\n\n", false)
+            d.tabs.push(DoorTab { key: key.clone(), link: q.link, beat: now + DOOR_BEAT })
+            events.push(DoorEvent { kind: "join", key })
+            return .None
+        }
+        if door_file(d, q.path) is .Some(file) { return .Some(file) }
+    }
+    .Some(projects.ServeReply { status: 404, headers: projects.serve_headers(DOOR_POLICY) })
+}
+
+priv fn door_hex(text: str, size: u64) -> bool {
+    if text.len() != size { return false }
+    for i in 0..size {
+        let c = text.byte(i)
+        if (c < '0' || c > '9') && (c < 'a' || c > 'f') { return false }
+    }
+    true
+}
+
+/// Only the browser shell and content-addressed files from a finished build are public.
+priv fn door_file(d: Door, path: str) -> Option<projects.ServeReply> needs { std.sys.Fs } {
+    let name = if path == "/" { "/index.html" } else { path.clone() }
+    let art = name.starts_with("/art/") && name.len() > 21 && door_hex(name[5..21], 16)
+    let kind = if art {
+        match name[21..] {
+            ".wasm" => "application/wasm", ".png" => "image/png", ".vert" | ".frag" => "text/plain", _ => return .None
+        }
+    } else {
+        match name {
+            "/index.html" => "text/html; charset=utf-8", "/stage.css" => "text/css", "/wisp.svg" => "image/svg+xml",
+            "/app.mjs" | "/host.mjs" | "/game.mjs" | "/input.mjs" | "/renderer.mjs" => "text/javascript; charset=utf-8",
+            _ => return .None
+        }
+    }
+    let file = if art { "${d.objects}/${name[5..]}" } else { "${d.root}/platform/web$name" }
+    let stat = std.sys.Fs.lstat(file) ?? return .None
+    if stat.kind != .File { return .None }
+    let bytes = std.sys.Fs.read(file) ?? return .None
+    let headers = projects.serve_headers(DOOR_POLICY, if art { "private, max-age=31536000, immutable" } else { "no-store" })
+    .Some(projects.ServeReply { kind, headers, body: std.bytes.Bytes.from_vec(move bytes) })
+}
+
+fn Door.send(mut d: Door, key: str, body: std.json.Value) {
+    let kind = txt(body, "type")
+    for tab in d.tabs {
+        if key != tab.key { continue }
+        let text = if kind == "load" { door_load(body).encode() } else { body.encode() }
+        projects.serve_event(mut d.server, tab.link, "data: $text\n\n", kind == "stop")
+        return
+    }
+}
+
+priv fn door_load(body: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if body is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys.get(i).clone()
+            let field = values.get(i)
+            let ext = match name { "game" => "wasm", "atlas" | "lake" => "png", "vert" | "frag" => name.clone(), _ => "" }
+            if ext == "" { out.push(name, field) }
+            else { out.push(name, .Str { value: "/art/${field.as_str() ?? ""}.$ext" }) }
+        }
+    }
+    (move out).finish()
+}

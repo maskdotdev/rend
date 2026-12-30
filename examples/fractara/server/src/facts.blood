@@ -1,0 +1,143 @@
+// The only numbered facts a player can learn. Handles are local to the game.
+// The gateway's character, mob and drop ids never travel in these notices.
+namespace fixture
+
+priv const FRESH: u64 = 1
+priv const HERO: u64 = 2
+priv const LIFE: u64 = 3
+priv const INVENTORY: u64 = 4
+priv const MOB: u64 = 5
+priv const HEALTH: u64 = 6
+priv const READY: u64 = 7
+priv const STUNNED: u64 = 8
+priv const DROP: u64 = 9
+priv const BAG: u64 = 10
+priv const OFFLINE: u64 = 11
+priv const REJECT: u64 = 12
+priv const CONNECTING: u64 = 13
+priv const PARTNER_WIN: u64 = 14
+
+priv const MOB_HANDLE: u64 = 2
+priv const LOOT_HANDLE: u64 = 3
+
+/// Until delivery a stun carries its absolute deadline, so its changing
+/// remaining time does not itself trigger another notice.
+@derive(Copy, Eq)
+priv struct Notice { tag: u64 = 0, value: u64 = 0, aux: u64 = 0 }
+
+priv fn remaining_ticks(deadline: u64, now: u64) -> u64 {
+    if deadline <= now { return 0 }
+    let ms = deadline - now
+    ms / 1000 * 60 + (ms % 1000 * 60 + 999) / 1000
+}
+
+priv fn notice_json(fact: Notice, now: u64) -> std.json.Value {
+    let out = std.json.object()
+    out.push("tag", number(fact.tag))
+    out.push("value", number(fact.value))
+    if fact.tag == STUNNED && fact.aux > 0 {
+        out.push("aux", number(std.num.max(1u64, remaining_ticks(fact.aux, now))))
+        out.push("expiresAtMs", number(fact.aux))
+    } else { out.push("aux", number(fact.aux)) }
+    out.finish()
+}
+
+/// A sliver of health still shows a living mob.
+priv fn fact_whole(x: f64) -> u64 {
+    if x <= 0.0 { 0 } else { x.ceil().to_u64() }
+}
+
+priv fn fact_count(x: i64) -> u64 { if x > 0 { x.to_u64() } else { 0 } }
+
+priv fn meters_between(a: Geo, b: Geo) -> u64 {
+    if !a.known || !b.known { return 0 }
+    let turn = a.lng - b.lng
+    if turn >= 180.0 { turn = turn - 360.0 }
+    if turn < -180.0 { turn = turn + 360.0 }
+    let east = turn * std.f64.cos((a.lat + b.lat) * 3.141592653589793 / 360.0)
+    let north = a.lat - b.lat
+    (std.f64.sqrt(north * north + east * east) * 111000.0).round().to_u64()
+}
+
+priv fn own_drop(v: Snapshot) -> Mote {
+    for item in v.rift_motes {
+        if item.dropped_by_character_id == v.character.character_id && item.quantity > 0.0 { return item.clone() }
+    }
+    Mote {}
+}
+
+/// A kill or either player's reward outranks a respawned mob.
+priv fn defeated(v: Snapshot, partner_win: u64) -> bool {
+    v.kill.event_id != "" || partner_win > 0 || v.inventory.rift_motes > 0 || own_drop(v).quantity > 0.0
+}
+
+priv fn settled(v: Snapshot, partner_win: u64) -> bool {
+    let c = v.character
+    v.view.synced && v.view.catalog_matched && v.inventory.synced && c.level >= 0.0 && c.gold >= 0.0 &&
+        c.health >= 0.0 && c.max_health >= 0.0 && v.inventory.bolas >= 0 && v.inventory.rift_motes >= 0 &&
+        ((v.mob.in_view && v.mob.health >= 0.0 && v.mob.max_health >= 0.0) || defeated(v, partner_win))
+}
+
+priv fn resolve_handle(target: u64, v: Snapshot, hero: u64, partner_win: u64) -> str {
+    if target == hero { return v.character.character_id.clone() }
+    if target == LOOT_HANDLE { return own_drop(v).world_item_id }
+    if target == MOB_HANDLE && v.mob.in_view && v.mob.health > 0.0 && !defeated(v, partner_win) {
+        return v.mob.mob_id.clone()
+    }
+    ""
+}
+
+priv fn facts_of(v: Snapshot, now: u64, hero: u64, partner_win: u64) -> Vec<Notice> {
+    let drop = own_drop(v)
+    let won = defeated(v, partner_win)
+    let bag = fact_count(v.inventory.rift_motes)
+    let partner = if bag > 0 || drop.quantity > 0.0 { 0u64 } else { partner_win }
+    let foe = partner == 0 && v.mob.in_view
+    let distance = if partner > 0 { 0u64 }
+        else if drop.quantity > 0.0 { meters_between(v.character.position, drop.position) }
+        else { meters_between(v.character.position, v.mob.position) }
+    let facts: Vec<Notice> = [
+        Notice { tag: HERO, value: hero, aux: fact_whole(v.character.level) },
+        Notice { tag: LIFE, value: fact_whole(v.character.health), aux: fact_whole(v.character.max_health) },
+    ]
+    if v.inventory.synced {
+        facts.push(Notice { tag: INVENTORY, value: fact_count(v.inventory.bolas), aux: fact_whole(v.character.gold) })
+    }
+    if foe { facts.push(Notice { tag: MOB, value: MOB_HANDLE, aux: fact_whole(v.mob.level) }) }
+    else { facts.push(Notice { tag: MOB }) }
+    facts.push(Notice { tag: HEALTH, value: if won { 0 } else { fact_whole(v.mob.health) }, aux: fact_whole(v.mob.max_health) })
+    facts.push(Notice { tag: READY, value: distance })
+    if !won {
+        let deadline = fact_count(v.stun.expires_at_ms)
+        facts.push(Notice { tag: STUNNED, value: MOB_HANDLE, aux: if deadline > now { deadline } else { 0 } })
+    }
+    // A credited bag wins over a stale world-item row. Removal by the server
+    // clears an expired drop without ever suggesting it reached the bag.
+    if bag > 0 {
+        if v.inventory.synced { facts.push(Notice { tag: BAG, value: bag }) }
+    } else if drop.quantity > 0.0 {
+        facts.push(Notice { tag: DROP, value: LOOT_HANDLE, aux: fact_whole(drop.quantity) })
+    } else if v.view.synced { facts.push(Notice { tag: DROP }) }
+    if partner > 0 { facts.push(Notice { tag: PARTNER_WIN, value: partner }) }
+    facts
+}
+
+/// A joining client already assumes no stun and no drop. A reconnect still
+/// needs an explicit clear when it was last told otherwise.
+priv struct Shown { last: [Notice; 15] = [Notice {}; 15] }
+
+priv fn show_fact(mut seen: Shown, fact: Notice, joining: bool, duo: bool) -> bool {
+    let live = match fact.tag {
+        LIFE | INVENTORY | HEALTH | STUNNED | DROP | BAG | PARTNER_WIN => true,
+        HERO => duo,
+        _ => false,
+    }
+    let empty = (fact.tag == STUNNED && fact.aux == 0) || (fact.tag == DROP && fact.value == 0)
+    let last = seen.last[fact.tag]
+    let changed = if last.tag == 0 { !empty } else { last != fact }
+    if (joining && !empty) || (live && changed) {
+        seen.last[fact.tag] = fact
+        return true
+    }
+    false
+}

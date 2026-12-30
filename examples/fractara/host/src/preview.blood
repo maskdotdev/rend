@@ -1,0 +1,146 @@
+// Clients keep playing the previous revision until everyone acknowledges a
+// replacement. If a GPU refuses it, restore all presenters before trying again.
+namespace encounter_host
+
+fn Host.warning(mut h: Host, reason: str) needs { std.sys.Stdio } {
+    h.error = reason.clone()
+    if reason != "" { std.sys.Stdio.eprintln(reason) }
+    let value: std.json.Value = if reason == "" { .Null } else { string_value(reason) }
+    let message = obj([("type", string_value("notice")), ("error", value)])
+    for seat in h.seats { if !seat.closed && seat.name.starts_with("web") { h.door.send(seat.key, message) } }
+}
+
+fn Host.reload(mut h: Host) needs { HostIo } fails { projects.Invalid } {
+    h.generation += 1
+    let start = std.sys.Clock.now()
+    let before = forge_stamp(h.root)
+    let next = forge(h.root, h.objects, h.native)?
+    if txt(next, "game") != txt(h.manifest, "game") {
+        let _ = verify_module("${h.objects}/${txt(next, "game")}.wasm")?
+    }
+    let built = std.sys.Clock.now()
+    let keys = [seat.key.clone() for seat in h.seats if !seat.closed]
+    let errors: Vec<str> = []
+    for key in keys {
+        let i = h.index(key) ?? continue
+        if (try h.present(key, "load", next)) is .Err(projects.Invalid { message }) {
+            if !h.seats[i].closed { errors.push("${h.seats[i].name} — $message") }
+        }
+    }
+    if !errors.is_empty() {
+        if !h.manifest.is_null() {
+            let prior = h.manifest.clone()
+            for key in keys {
+                let i = h.index(key) ?? continue
+                if (try h.present(key, "load", prior)) is .Err(projects.Invalid { message }) {
+                    errors.push("${h.seats[i].name} could not restore its previous revision. $message")
+                }
+            }
+        }
+        fail invalid(std.text.join(errors, "\n"))
+    }
+    if txt(h.manifest, "revision") != txt(next, "revision") {
+        h.build_ms = (built - start + 500000) / 1000000
+        h.present_ms = (std.sys.Clock.now() - built + 500000) / 1000000
+    }
+    h.manifest = next
+    h.stamp = before
+    if h.error != "" { h.warning("") }
+    if h.generation % 16 == 0 {
+        hunt_prune(h.objects, h.manifest, h.branches)
+    }
+}
+
+fn Host.open_native(mut h: Host) needs { HostIo } fails { projects.Invalid } {
+    if !h.desktop.is_empty() {
+        if h.opened { return }
+        let old = h.desktop.swap_remove(0) ?? fail invalid("The native window disappeared.")
+        let _ = host_pipe_close(move old, false)
+    }
+    let binary = forge_desktop(h.root, h.objects)?
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if name != "REND_START_PAUSED" { env.push("$name=$value") } }
+    env.push("REND_START_PAUSED=${if h.paused { "1" } else { "0" }}")
+    let key = host_secret(16)?
+    h.desktop.push_linear(host_pipe(binary, [], h.objects, "the native window", env)?)
+    h.window = key.clone()
+    h.seats.push(Seat { name: "native", key: key.clone() })
+    let deadline = std.sys.Clock.now() + 60000000000
+    while !h.opened {
+        if h.desktop[0].ended { fail invalid("Native window closed during startup. Check .rend/preview/server.log.") }
+        if std.sys.Clock.now() >= deadline { fail invalid("Native window did not report ready within 60 seconds.") }
+        h.pump(5000)?
+    }
+    if !h.manifest.is_null() {
+        let current = h.manifest.clone()
+        let _ = h.present(key, "load", current)?
+    }
+}
+
+fn Host.join(mut h: Host, key: str) needs { HostIo } fails { projects.Invalid } {
+    let names = Set.new<str>()
+    for i in 0..h.seats.len() {
+        if h.seats[i].closed { continue }
+        if h.duo && h.seats[i].name == "web" {
+            let old = h.seats[i].key.clone()
+            h.door.send(old, obj([("type", string_value("stop"))]))
+            h.leave(old)
+        } else { let _ = names.insert(h.seats[i].name.clone()) }
+    }
+    let name = "web"
+    let n = 2u64
+    while names.contains(name) { name = "web-$n"; n += 1 }
+    h.seats.push(Seat { key: key.clone(), name: name.clone() })
+    let msg = put(h.manifest, "paused", host_bool(h.paused))
+    let _ = h.load_and_notify(key, msg)?
+}
+
+fn Host.serve(mut h: Host, signals: std.sys.SignalWatcher) needs { HostIo, std.sys.Signals } fails { projects.Invalid } {
+    loop {
+        if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { return }
+        let turn = try h.advance(10000)
+        if h.stop != 0 { return }
+        turn?
+        let now = std.sys.Clock.now()
+        if now >= h.look {
+            h.look = now + 100000000
+            let stamp = forge_stamp(h.root)
+            if stamp != h.stamp {
+                h.stamp = stamp
+                if (try h.reload()) is .Err(projects.Invalid { message }) { h.warning(message) }
+            }
+        }
+        if !h.events.is_empty() {
+            let event = h.events.remove(0) ?? continue
+            if event.kind == "join" {
+                if (try h.join(event.key)) is .Err(projects.Invalid { message }) {
+                    h.leave(event.key)
+                    h.warning("Web — $message")
+                }
+            } else if event.kind == "api" {
+                let answer = try { h.drive(event.body)? } catch { projects.Invalid { message } => host_error(message) }
+                h.door.reply(event.id, answer)
+            }
+        }
+        if h.stop != 0 { return }
+        // Disconnected clients can still be observed by a call in progress.
+        // Reclaim them only between calls.
+        if h.seats.len() > 2 {
+            h.seats = [s.clone() for s in h.seats if !s.closed]
+        }
+    }
+}
+
+fn host_close(move h: Host) -> bool needs { HostIo } {
+    let Host { door, driver, desktop, seats, stop, .. } = move h
+    for s in seats { if !s.closed && s.name.starts_with("web") { door.send(s.key, obj([("type", string_value("stop"))])) } }
+    // Flush the browser stop before the database and processes start draining.
+    let _ = door.poll(0) ?? []
+    desktop.drain_with { move pipe => let _ = host_pipe_close(move pipe, false) }
+    let cleaned = host_pipe_close(move driver, true)
+    if stop != 0 {
+        door.reply(stop, if cleaned { obj([("ok", host_bool(true))]) } else { host_error("The fixture did not shut down cleanly. Check .rend/preview/server.log.") })
+    }
+    door_shut(move door)
+    cleaned
+}

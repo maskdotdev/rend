@@ -1,0 +1,192 @@
+// Parse a whole command before opening a connection. Session and game checks belong
+// to the caller, so even a second command after a restart uses the right preview.
+namespace encounter_host
+
+fn control_help() -> str {
+    r#"Usage: ./rend live fractara --server COMMAND [options]
+       ./rend live fractara --duo COMMAND [options]
+
+  status           Show the running revision, clients and last edit error
+  inspect          Show each client's current frame
+  capture          Save screenshots and print their paths
+  verify           Pause, advance one tick and check a fresh replay
+  reload           Rebuild the preview
+  pause, resume    Stop or start the clock
+  step [1..8]      Advance one or more ticks
+  down X Y, up X Y Press or release at a stage coordinate
+  cancel           Cancel the current press
+  help-panel       Toggle the in-game guide
+  reset            Start a new hunt for everyone
+  key KEY          Press one letter, 1, 2, Esc or Enter
+  play KEY...      Play 1 to 64 keys. Add --fresh for a new hunt and --save to keep it
+  encounter        Compare the client inventory with server storage
+  redeliver        Deliver the last pickup receipt again
+  save             Keep a screenshot and .rendcase. Assert the total with --bag N
+  replay FILE      Replay a saved case offline. Use --runs N for repeated simulation
+  fork FILE        Send alternate moves to a saved verification picture over standard input
+  retry FILE       Try --module BUILD.wasm or --change STEP:KEY in a saved case
+  checkpoint       Save both clients and the shared world
+  branch           Restore the checkpoint in a new world
+  return           Move both clients back to the original world
+  worlds           Compare the worlds and both inventories
+  stop             Shut down the preview
+
+  --target NAME    native, web or all (default)
+  --tick N         Require the client to be at this tick
+  --pointer N      Contact number for down, up or cancel
+  --json           Print one JSON object
+
+  ./rend live fractara --server play T B A P C I --fresh --save --json
+  ./rend live fractara --duo play T native:B web:A web:P --save --json"#
+}
+
+priv fn control_integer(value: str, name: str, low: u64, high: u64) -> u64 fails { projects.Invalid } {
+    let n = std.num.parse_u64(value) ?? std.u64.MAX
+    for i in 0..value.len() { if !std.text.is_ascii_digit(value.byte(i)) { n = std.u64.MAX } }
+    if value == "" || n < low || n > high {
+        fail invalid("$name must be a whole number from $low to $high, not '$value'")
+    }
+    n
+}
+
+priv fn control_key(text: str) -> str fails { projects.Invalid } {
+    let key = std.text.ascii_upper_str(text)
+    if key == "ESC" { return "Esc" }
+    if key == "ENTER" { return "Enter" }
+    if key == "R" || key == "H" {
+        let op = if key == "R" { "reset" } else { "help-panel" }
+        fail invalid("Use ./rend live fractara --server $op instead of the $key key")
+    }
+    if key == "1" || key == "2" || (key.len() == 1 && key.byte(0) >= 'A' && key.byte(0) <= 'Z') { return key }
+    fail invalid("The key must be one letter, 1, 2, Esc or Enter, not '$text'")
+}
+
+priv fn control_moves(words: [str], targeted: bool) -> std.json.Value fails { projects.Invalid } {
+    if words.len() < 1 || words.len() > 64 { fail invalid("play needs 1 to 64 keys, for example ./rend live fractara --server play T B A") }
+    let items = std.buf.new<std.json.Value>()
+    for word in words {
+        let i = word.find(":") ?? word.len()
+        if i < word.len() {
+            let seat = word[..i]
+            if seat != "native" && seat != "web" { fail invalid("A key can start with native: or web: only, not '$word'") }
+            let move_key = "$seat:${control_key(word[i + 1..].clone())?}"
+            if targeted { fail invalid("--target cannot be combined with $move_key, which already names its player") }
+            items.push(string_value(move_key))
+        } else { items.push(string_value(control_key(word)?)) }
+    }
+    .List { items }
+}
+
+priv fn control_case(mut body: std.json.ObjectBuilder, op: str, rest: [str], options: Map<str, str>) fails { projects.Invalid } {
+    if rest.len() != 1 { fail invalid("$op needs one file from ./rend live fractara --server save or verify") }
+    let path = rest[0]
+    body.push("file", string_value(path))
+    if op == "fork" || (op == "replay" && !path.ends_with(".rendcase") && !options.contains("runs")) {
+        if !path.ends_with(".png") && !path.ends_with(".png.json") { fail invalid("$op needs a .png or .png.json file saved by verify") }
+        return
+    }
+    if !path.ends_with(".rendcase") { fail invalid("Use one .rendcase file from ./rend live fractara --server save") }
+    if options.get_view("runs") is .Some(n) { body.push("runs", number(control_integer(n, "--runs", 1, 100000)?)) }
+    if op != "retry" { return }
+    let module = options.get("module") ?? ""
+    if module != "" { body.push("retryModule", string_value(module)) }
+    if options.contains("change") {
+        let change = options.get("change") ?? ""
+        let pair = change.split(":")
+        if pair.len() != 2 { fail invalid("Use --change N:KEY, for example --change 5:B") }
+        let at = control_integer(pair[0], "step", 0, 2047)?
+        let key = control_key(pair[1])?
+        let code = if key == "Enter" { 13u64 } else if key == "Esc" { 27 } else { key.byte(0).to_u64() }
+        body.push("change", obj([("step", number(at)), ("key", number(code))]))
+    } else if module == "" { fail invalid("Retry requires --module or --change") }
+}
+
+priv fn control_flags(op: str) -> Vec<str> fails { projects.Invalid } {
+    match op {
+        "status" | "encounter" | "redeliver" => ["target"],
+        "inspect" | "pause" | "resume" | "capture" | "verify" | "step" | "reset" | "help-panel" | "key" => ["target", "tick"],
+        "down" | "up" | "tap" | "cancel" => ["target", "tick", "pointer"],
+        "save" => ["target", "bag"], "play" => ["target", "fresh", "save"],
+        "replay" => ["runs"], "retry" => ["module", "change"],
+        "reload" | "checkpoint" | "branch" | "return" | "worlds" | "fork" | "stop" => [],
+        _ => fail invalid("Unknown command '$op'. Run ./rend live fractara --server --help"),
+    }
+}
+
+fn control(args: [str], duo: bool) -> std.json.Value fails { projects.Invalid } {
+    let words: Vec<str> = []
+    let options = Map.new<str, str>()
+    let names: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--json" { continue }
+        if !arg.starts_with("-") { words.push(arg.clone()); continue }
+        if !arg.starts_with("--") { fail invalid("Unknown option '$arg'") }
+        let split = arg.find("=") ?? arg.len()
+        let name = arg[2..split]
+        let value = ""
+        if name == "fresh" || name == "save" {
+            if split < arg.len() { fail invalid("--$name takes no value") }
+        } else {
+            if split < arg.len() { value = arg[split + 1..].clone() }
+            else {
+                if i == args.len() || args[i].starts_with("-") { fail invalid("--$name needs a value") }
+                value = args[i].clone()
+                i += 1
+            }
+        }
+        names.push(name.clone())
+        options.insert(name.clone(), value)
+    }
+    if words.is_empty() { fail invalid("Choose a command. Run ./rend live fractara ${if duo { "--duo" } else { "--server" }} --help") }
+    let op = words[0]
+    let rest = words.view_of()[1..]
+    let allowed = control_flags(op)?
+    for name in names { if !allowed.contains(name) { fail invalid("$op does not accept --$name") } }
+    let target = options.get("target") ?? "all"
+    if target != "native" && target != "web" && target != "all" { fail invalid("Choose --target from native, web, all. Got '$target'") }
+    let body = std.json.object()
+    body.push("op", string_value(op))
+    body.push("target", string_value(target))
+    if options.get_view("tick") is .Some(n) { body.push("expected", number(control_integer(n, "--tick", 0, 0xfffffffe)?)) }
+    if options.get_view("pointer") is .Some(n) { body.push("pointer", number(control_integer(n, "--pointer", 1, 0xffffffff)?)) }
+    if options.get_view("bag") is .Some(n) { body.push("bag", number(control_integer(n, "--bag", 0, 0xffffffff)?)) }
+    match op {
+        "step" => {
+            if rest.len() > 1 { fail invalid("step takes one count") }
+            body.push("ticks", number(if rest.is_empty() { 1 } else { control_integer(rest[0], "The step count", 1, 8)? }))
+        },
+        "tap" => {
+            if rest.len() != 1 { fail invalid("tap needs a target") }
+            body.push("spirit", number(control_integer(rest[0], "The tap target", 1, 2)?))
+        },
+        "down" | "up" => {
+            if rest.len() != 2 { fail invalid("$op needs X and Y") }
+            body.push("x", number(control_integer(rest[0], "X", 0, 0xffffffff)?))
+            body.push("y", number(control_integer(rest[1], "Y", 0, 0xffffffff)?))
+        },
+        "key" => {
+            if rest.len() != 1 { fail invalid("key needs one key") }
+            body.push("key", string_value(control_key(rest[0])?))
+        },
+        "play" => {
+            body.push("keys", control_moves(rest, options.contains("target"))?)
+            body.push("fresh", .Bool { value: options.contains("fresh") })
+            body.push("save", .Bool { value: options.contains("save") })
+        },
+        "replay" | "retry" | "fork" => control_case(mut body, op, rest, options)?,
+        _ => { if !rest.is_empty() { fail invalid("$op takes no arguments, got '${std.text.join(rest.to_vec(), " ")}'") } },
+    }
+    body.finish()
+}
+
+fn control_timeout(req: std.json.Value) -> u64 {
+    match txt(req, "op") {
+        "play" => 60000 * (2 + field(req, "keys").len()) + (if flag(req, "fresh") { 480000 } else { 240000 }),
+        "reload" => 180000,
+        "checkpoint" | "branch" | "return" | "worlds" => 240000,
+        _ => 30000,
+    }
+}

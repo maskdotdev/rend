@@ -1,0 +1,157 @@
+namespace fixture
+
+priv const THROW: u64 = 1
+priv const ATTACK: u64 = 2
+priv const PICKUP: u64 = 3
+priv const RECONNECT: u64 = 4
+priv const RESET: u64 = 5
+priv const LAST_SAFE_SERIAL: u64 = 9007199254740991
+priv const REQUEST_HISTORY: u64 = 32
+
+/// Only a refusal leaves the view trustworthy.
+priv struct EncounterProblem { code: u64, message: str }
+priv const NO_WORLD: u64 = 1
+priv const CONNECTION: u64 = 2
+priv const UNCONFIRMED: u64 = 3
+priv const MISMATCH: u64 = 4
+priv const INVALID: u64 = 5
+priv const TARGET: u64 = 6
+priv const REFUSED: u64 = 7
+priv const RESISTED: u64 = 8
+priv const SURVIVED: u64 = 9
+
+priv fn request_name(pending: u64) -> str {
+    match pending {
+        0 => "none", THROW => "throw", ATTACK => "attack", PICKUP => "pickup",
+        RECONNECT => "reconnect", RESET => "reset", _ => "unknown",
+    }
+}
+
+priv fn receipt_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn receipt_id(id: str) -> str {
+    if id.len() > 200 { return "" }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !receipt_word(c) && c != '.' && c != ':' && c != '|' && c != '-' { return "" }
+    }
+    id.clone()
+}
+
+/// Remove addresses and generated names before cutting the text to length.
+priv fn encounter_message(error: str, token: str) -> str {
+    let safe = redact(error, [token.clone()])
+    let out = std.bytes.Bytes.new()
+    let (i, space) = (0u64, false)
+    while i < safe.len() && out.len() < 244 {
+        let c = safe.byte(i)
+        if c <= 32 { i += 1; space = true; continue }
+        if space && out.len() > 0 { out.push_byte(' ') }
+        space = false
+        if receipt_word(c) || c == '-' {
+            let start = i
+            while i < safe.len() && (receipt_word(safe.byte(i)) || safe.byte(i) == '-') { i += 1 }
+            if safe[i..].starts_with("://") {
+                while i < safe.len() && safe.byte(i) > 32 { i += 1 }
+                out.push_str("[address]")
+            } else if safe[start..].starts_with("127.0.0.1") || safe[start..].starts_with("localhost") {
+                i = start + 9
+                if i < safe.len() && safe.byte(i) == ':' {
+                    i += 1
+                    while i < safe.len() && safe.byte(i) >= '0' && safe.byte(i) <= '9' { i += 1 }
+                }
+                out.push_str("[address]")
+            } else if i - start >= 32 { out.push_str("[redacted]") }
+            else { out.push_str(safe[start..i]) }
+        } else {
+            let first = i
+            i += 1
+            while !safe.is_char_boundary(i) { i += 1 }
+            out.push_str(safe[first..i])
+        }
+    }
+    let text = out.to_str() ?? "Encounter failed"
+    if text.len() <= 240 { text } else { text[..text.floor_char_boundary(240)].clone() }
+}
+
+priv fn optional_text(s: str) -> std.json.Value { if s == "" { .Null } else { string_value(s) } }
+
+/// Keep each id separately. The selection, outgoing payload and acknowledgement
+/// are three different pieces of evidence, including on a failed request.
+priv struct RequestRecord {
+    serial: u64, pending: u64, selected: str = "", sent: str = "", server: str = "",
+    status: str = "pending", error: str = "", stun_ms: Option<u64> = .None,
+    killed: Option<bool> = .None, quantity: u64 = 0,
+}
+
+priv fn request_json(r: RequestRecord) -> std.json.Value {
+    let row = std.json.object()
+    row.push("serial", number(r.serial))
+    row.push("command", string_value(request_name(r.pending)))
+    row.push("selectedId", optional_text(r.selected))
+    row.push("sentId", optional_text(r.sent))
+    row.push("serverId", optional_text(r.server))
+    row.push("status", string_value(r.status))
+    if r.stun_ms is .Some(ms) { row.push("stunMs", number(ms)) }
+    if r.killed is .Some(killed) { row.push("killed", .Bool { value: killed }) }
+    if r.quantity > 0 { row.push("quantity", number(r.quantity)) }
+    if r.error != "" { row.push("error", string_value(r.error)) }
+    row.finish()
+}
+
+priv fn id_field(pending: u64) -> str { if pending == PICKUP { "world_item_id" } else { "mob_id" } }
+
+priv fn encounter_command(mut r: RequestRecord, v: Snapshot, target: u64, hero: u64, partner_win: u64)
+    -> ProjectedCommand fails { EncounterProblem } {
+    let name = request_name(r.pending)
+    r.selected = resolve_handle(target, v, hero, partner_win)
+    let handle = if r.pending == PICKUP { LOOT_HANDLE } else { MOB_HANDLE }
+    if target != handle || r.selected == "" {
+        fail EncounterProblem { code: TARGET, message: "Handle $target is not a target for $name" }
+    }
+    let call = projection_command(if r.pending == THROW { "bolas" } else { name }, r.selected)
+        ?? fail EncounterProblem { code: INVALID, message: "Unknown request" }
+    r.sent = text_field(call.payload, id_field(r.pending))
+    call
+}
+
+priv fn wrong_receipt(name: str) -> EncounterProblem {
+    EncounterProblem { code: MISMATCH, message: "The $name reply does not match the request" }
+}
+
+priv fn check_receipt(mut r: RequestRecord, ack: std.json.Value, player: str) fails { EncounterProblem } {
+    let name = request_name(r.pending)
+    let status = text_field(ack, "status")
+    if status == "rejected" {
+        let code = field(field(ack, "error"), "code").as_str() ?? "unknown"
+        fail EncounterProblem { code: REFUSED, message: "The server refused $name: $code" }
+    }
+    let result = field(ack, "result")
+    let id = text_field(result, id_field(r.pending))
+    r.server = receipt_id(id)
+    let expected = match r.pending {
+        THROW => "combat.bolas.thrown", ATTACK => "combat.mob.attacked", _ => "inventory.world_item.picked_up",
+    }
+    if status != "accepted" || text_field(result, "result_type") != expected || id != r.sent || id == "" {
+        fail wrong_receipt(name)
+    }
+    if r.pending == THROW {
+        if field(result, "resisted").as_bool() == .Some(true) {
+            fail EncounterProblem { code: RESISTED, message: "The mob resisted the bolas" }
+        }
+        r.stun_ms = .Some(fact_whole(field(result, "immobilize_duration_ms").as_f64() ?? 0.0))
+    } else if r.pending == ATTACK {
+        if text_field(result, "requested_mob_id") != r.sent { fail wrong_receipt(name) }
+        r.killed = .Some(field(result, "killed").as_bool() == .Some(true))
+        if r.killed != .Some(true) { fail EncounterProblem { code: SURVIVED, message: "The mob survived the attack" } }
+    } else {
+        let quantity = uint_field(result, "quantity")
+        if text_field(result, "character_id") != player || text_field(result, "item_id") != "rift_mote" ||
+            quantity == 0 || quantity > LAST_SAFE_SERIAL || field(result, "remaining_quantity").as_u64() != .Some(0) {
+            fail wrong_receipt(name)
+        }
+        r.quantity = quantity
+    }
+}

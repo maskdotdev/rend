@@ -1,0 +1,153 @@
+namespace fixture
+
+// A local HTTP client for two requests only. The dial takes a port and always
+// uses IPv4 loopback. Never follow a redirect and never print header values.
+const GATEWAY_CONFIG_LIMIT: u64 = 4 << 20
+const GATEWAY_DROPPED: str = "gateway refused or dropped the WebSocket. Check its token and allowed origin"
+
+fn gateway_time() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+fn gateway_wait(until: u64) needs { Stop, std.sys.Clock } fails { Fault } {
+    if stopping() { fail Fault { message: "gateway stopped" } }
+    if gateway_time() >= until { fail Fault { message: "gateway timed out" } }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+fn gateway_dial(port: u16, seconds: i64) -> std.os.Fd needs { std.sys.Net } fails { Fault } {
+    let timeout = std.os.Timespec { sec: seconds, nsec: 0 }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(timeout)) ?? fail Fault { message: GATEWAY_DROPPED }
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? fail Fault { message: GATEWAY_DROPPED }
+    move fd
+}
+
+fn gateway_write(fd: std.os.Fd, data: std.bytes.Bytes, until: u64)
+    needs { Stop, std.sys.Net, std.sys.Clock } fails { Fault } {
+    let sent = 0u64
+    while sent < data.len() {
+        let count = try { std.sys.Net.send_from(fd, data, sent)? } catch {
+            std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0u64 } else { fail Fault { message: GATEWAY_DROPPED } }
+        }
+        if count == 0 { gateway_wait(until)? }
+        sent += count
+    }
+}
+
+// A false result leaves any incomplete message in the buffer for the next turn.
+fn gateway_read(fd: std.os.Fd, mut data: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { Fault } {
+    let count = try { std.sys.Net.recv_upto(fd, mut data, 65536)? } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { return false } else { fail Fault { message: GATEWAY_DROPPED } }
+    }
+    if count == 0 { fail Fault { message: "gateway closed the socket" } }
+    true
+}
+
+struct GatewayHead { status: u64, headers: Map<str, str> = Map.new<str, str>() }
+
+fn gateway_head(fd: std.os.Fd, request: str, mut buffer: std.bytes.Bytes, until: u64) -> GatewayHead
+    needs { Stop, std.sys.Net, std.sys.Clock } fails { Fault } {
+    let data = std.bytes.Bytes.new()
+    data.push_str(request)
+    gateway_write(fd, data, until)?
+    loop {
+        let end = std.bytes.find(buffer, 0, buffer.len(), "\r\n\r\n")
+        if end > 65536 { fail Fault { message: GATEWAY_DROPPED } }
+        if end == buffer.len() {
+            if !gateway_read(fd, mut buffer)? { gateway_wait(until)? }
+            continue
+        }
+        let text = std.text.from_utf8_slice(buffer.view_of()[..end]) ?? fail Fault { message: GATEWAY_DROPPED }
+        buffer.consume(end + 4)
+        let lines = text.split("\r\n")
+        let first = lines[0].split(" ")
+        if first.len() < 2 || first[0] != "HTTP/1.1" { fail Fault { message: GATEWAY_DROPPED } }
+        let head = GatewayHead { status: std.num.parse_u64(first[1]) ?? fail Fault { message: GATEWAY_DROPPED } }
+        for i in 1..lines.len() {
+            let at = lines[i].find(":") ?? fail Fault { message: GATEWAY_DROPPED }
+            let name = std.text.ascii_lower_str(lines[i][..at].clone())
+            let value = lines[i][at + 1..].clone().trim()
+            if head.headers.contains(name) && (name == "content-length" || name == "transfer-encoding" ||
+                name == "sec-websocket-accept" || name == "sec-websocket-protocol") { fail Fault { message: GATEWAY_DROPPED } }
+            head.headers.insert(name, value)
+        }
+        return head
+    }
+}
+
+// The Go gateway uses a content length for short responses, chunks for longer ones.
+fn gateway_chunks(fd: std.os.Fd, mut data: std.bytes.Bytes, until: u64) -> std.bytes.Bytes
+    needs { Stop, std.sys.Net, std.sys.Clock } fails { Fault } {
+    let body = std.bytes.Bytes.new()
+    loop {
+        let at = std.bytes.find(data, 0, data.len(), "\r\n")
+        if at == 0 || at > 16 { fail Fault { message: "bad gateway config chunk" } }
+        let size = 0u64
+        if at < data.len() {
+            for i in 0..at {
+                let digit = data.byte(i)
+                let n = if digit >= '0' && digit <= '9' { digit - '0' }
+                    else if digit >= 'a' && digit <= 'f' { digit - 'a' + 10 }
+                    else if digit >= 'A' && digit <= 'F' { digit - 'A' + 10 }
+                    else { fail Fault { message: "bad gateway config chunk" } }
+                size = size * 16 + n.to_u64()
+                if size + body.len() > GATEWAY_CONFIG_LIMIT { fail Fault { message: "gateway config too large" } }
+            }
+            let end = at + 2 + size
+            if end + 2 <= data.len() {
+                if data.byte(end) != 13 || data.byte(end + 1) != 10 { fail Fault { message: "bad gateway config chunk" } }
+                if size == 0 { return body }
+                body.push_bytes(data.view_of()[at + 2..end])
+                data.consume(end + 2)
+                continue
+            }
+        }
+        if !gateway_read(fd, mut data)? { gateway_wait(until)? }
+    }
+}
+
+fn gateway_config(port: u16) -> std.json.Value needs { Stop, std.sys.Net, std.sys.Clock } fails { Fault } {
+    let until = gateway_time() + 5000
+    let fd = gateway_dial(port, 5)?
+    defer std.sys.Net.close_quiet(move fd)
+    let data = std.bytes.Bytes.new()
+    let request = "GET /api/config HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n"
+    let head = gateway_head(fd, request, mut data, until)?
+    if head.status < 200 || head.status >= 300 { fail Fault { message: "gateway config returned HTTP ${head.status}" } }
+    let transfer = std.text.ascii_lower_str(head.headers.lookup("transfer-encoding") ?? "")
+    if transfer == "chunked" && !head.headers.contains("content-length") {
+        data = gateway_chunks(fd, mut data, until)?
+    } else {
+        let length = std.num.parse_u64(head.headers.lookup("content-length") ?? "") ?? fail Fault { message: "bad gateway config length" }
+        if transfer != "" || length > GATEWAY_CONFIG_LIMIT { fail Fault { message: "bad gateway config length" } }
+        while data.len() < length { if !gateway_read(fd, mut data)? { gateway_wait(until)? } }
+        if data.len() != length { fail Fault { message: "bad gateway config length" } }
+    }
+    let document = std.json.Value.parse_bytes(data) ?? fail Fault { message: "invalid gateway config" }
+    field(document, "config")
+}
+
+fn gateway_accept(key: str) -> str {
+    let fingerprint = std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    std.enc.base64_str(fingerprint, .Standard)
+}
+
+fn gateway_upgrade(port: u16, origin: str, token: str, mut buffer: std.bytes.Bytes) -> std.os.Fd
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let until = gateway_time() + 10000
+    let fd = gateway_dial(port, 10)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let key = std.enc.base64_str(std.sys.Random.bytes(16) ?? fail Fault { message: "no WebSocket key" }, .Standard)
+    let access = std.enc.base64_str(token, .UrlNoPad)
+    let request = "GET /socket/websocket?vsn=2.0.0 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${origin}\r\n"
+    request.push("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\n")
+    request.push("Sec-WebSocket-Protocol: fractara.v1, fractara.token.${access}\r\n\r\n")
+    let head = gateway_head(fd, request, mut buffer, until)?
+    let connection = std.text.ascii_lower_str(head.headers.lookup("connection") ?? "")
+    let upgrade = false
+    for word in connection.split(",") { if word.trim() == "upgrade" { upgrade = true } }
+    if head.status != 101 || !upgrade || std.text.ascii_lower_str(head.headers.lookup("upgrade") ?? "") != "websocket" ||
+        head.headers.lookup("sec-websocket-accept") != .Some(gateway_accept(key)) ||
+        head.headers.lookup("sec-websocket-protocol") != .Some("fractara.v1") ||
+        head.headers.contains("sec-websocket-extensions") { fail Fault { message: GATEWAY_DROPPED } }
+    move fd
+}

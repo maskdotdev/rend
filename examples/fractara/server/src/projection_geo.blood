@@ -1,0 +1,49 @@
+namespace fixture
+
+// AOI v3 positions are east then north, in centimetres from this epoch's fixed origin.
+fn aoi_i32(n: i64, name: str) -> f64 fails { Fault } {
+    if n < -2147483648 || n > 2147483647 { fail Fault { message: "$name must fit in int32" } }
+    n.to_f64()
+}
+
+fn aoi_place(origin: Geo, row: std.json.Value, index: u64) -> Geo fails { Fault } {
+    let x = aoi_int(aoi_cell(row, index)) ?? return Geo {}
+    let y = aoi_int(aoi_cell(row, index + 1)) ?? return Geo {}
+    let east = aoi_i32(x, "lngCm")? / 100.0
+    let north = aoi_i32(y, "latCm")? / 100.0
+    let lat = origin.lat
+    let lng = origin.lng
+    let pi = 3.141592653589793f64
+    let a = lat * pi / 180.0
+    if lat.abs() <= 85.053 || lat.abs() > 90.0 {
+        let lon = lng + east / 111000.0 / a.cos()
+        return Geo { lat: lat + north / 111000.0, lng: if lon >= -180.0 && lon < 180.0 { lon } else { aoi_fold(lon) }, known: true }
+    }
+    // Polar offsets follow the great circle in the tangent frame. At a pole, east points to 90° longitude.
+    let distance = aoi_hypot(east, north)
+    if distance == 0.0 { return Geo { lat, lng: if lat.abs() >= 90.0 { 0.0 } else { aoi_fold(lng) }, known: true } }
+    let b = lng * pi / 180.0
+    let turn = distance / 6371000.0
+    let u = east / distance
+    let v = north / distance
+    let pole = lat.abs() >= 90.0 - 1e-9
+    let dx = if pole { if lat > 0.0 { -v } else { v } } else { -b.sin() * u - a.sin() * b.cos() * v }
+    let dy = if pole { u } else { b.cos() * u - a.sin() * b.sin() * v }
+    let dz = if pole { 0.0 } else { a.cos() * v }
+    let px = a.cos() * b.cos() * turn.cos() + dx * turn.sin()
+    let py = a.cos() * b.sin() * turn.cos() + dy * turn.sin()
+    let pz = a.sin() * turn.cos() + dz * turn.sin()
+    let latitude = pz.atan2(aoi_hypot(px, py)) * 180.0 / pi
+    if latitude.abs() >= 90.0 - 1e-12 {
+        return Geo { lat: if latitude < 0.0 { -90.0 } else { 90.0 }, lng: 0.0, known: true }
+    }
+    Geo { lat: latitude, lng: aoi_fold(py.atan2(px) * 180.0 / pi), known: true }
+}
+
+priv fn aoi_fold(lng: f64) -> f64 { lng + 540.0 - ((lng + 540.0) / 360.0).floor() * 360.0 - 180.0 }
+priv fn aoi_hypot(a: f64, b: f64) -> f64 {
+    let p = std.f64.max(a.abs(), b.abs())
+    if p == 0.0 { return 0.0 }
+    let q = std.f64.min(a.abs(), b.abs()) / p
+    p * (1.0 + q * q).sqrt()
+}

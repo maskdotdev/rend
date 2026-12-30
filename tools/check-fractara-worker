@@ -1,0 +1,34 @@
+#!/bin/sh
+# Keep the worker's PostgreSQL dependency and grants outside the game workspace.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case "$#:${1:-}" in
+    0:) set -- --skip-tag postgres ;;
+    1:--postgres)
+        bin=${FRACTARA_PLAYTEST_POSTGRES_BIN:-"$PWD/.rend/deps/pg16/bin"}
+        if ! FRACTARA_PLAYTEST_POSTGRES_BIN=$(CDPATH='' cd -- "$bin" && pwd -P); then
+            echo 'Set FRACTARA_PLAYTEST_POSTGRES_BIN to the PostgreSQL 16 bin directory.' >&2
+            exit 1
+        fi
+        export FRACTARA_PLAYTEST_POSTGRES_BIN
+        set -- --tag postgres ;;
+    *) echo 'Usage: ./tools/check-fractara-worker [--postgres]' >&2; exit 2 ;;
+esac
+blood=$(./rend blood-path)
+compiler=$(./rend tools native)
+BLOOD_CC=$(command -v "$compiler")
+case $BLOOD_CC in /*) ;; *) BLOOD_CC=$PWD/$BLOOD_CC ;; esac
+export BLOOD_CC BLOOD_NO_VERDICT_CACHE=1
+mkdir -p .rend
+out=$(mktemp -d "$PWD/.rend/check-fractara-worker.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+src=examples/fractara/server
+cp "$src/package.blood" "$src/package.lock" "$out/"
+mkdir "$out/src"
+cp "$src"/src/*.blood "$out/src/"
+cd "$out"
+"$blood" pkg fetch --frozen
+"$blood" test . --db .blood --frozen --engine native --guard --format=compact "$@"

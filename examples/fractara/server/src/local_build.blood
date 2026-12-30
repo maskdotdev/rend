@@ -1,0 +1,184 @@
+// Everything a fixture child can inherit is named here. The two Go builds
+// alone may use the developer's Go caches. No command inherits a database URL.
+namespace fixture
+
+fn local_environment(go: bool) -> Vec<str> needs { std.sys.Env } {
+    let names: Vec<str> = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "SHELL", "SYSTEMROOT"]
+    if go { for name in ["GOPATH", "GOCACHE", "GOMODCACHE"] { names.push(name.clone()) } }
+    let vars: Vec<str> = []
+    for name in names {
+        let value = std.os.env(name) ?? ""
+        if value != "" { vars.push("$name=$value") }
+    }
+    vars
+}
+
+fn redact(text: str, secrets: Vec<str>) -> str {
+    let safe = text.clone()
+    for key in secrets { if key != "" { safe = safe.replace(key, "[redacted]") } }
+    safe
+}
+
+fn local_tail(text: str, secrets: Vec<str>) -> str {
+    let safe = redact(text, secrets)
+    if safe.len() <= 4096 { return safe }
+    std.text.from_utf8_lossy(std.bytes.of_str(safe)[safe.len() - 4096..])
+}
+
+fn local_command(program: str, args: Vec<str>, dir: str, extra: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, dir)
+    let env = local_environment(program == "go")
+    for entry in extra { env.push(entry.clone()) }
+    cmd.env = .Some(env)
+    cmd
+}
+
+fn local_exec(cmd: std.sys.Command, input: str, secrets: Vec<str>, interrupt: bool) -> str needs { FixtureIo } fails { Fault } {
+    let program = cmd.program.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: if input == "" { .Null } else { .Pipe }, stdout: .Capture,
+        stderr: .Capture, own_group: true, reset_sigpipe: true
+    }
+    if interrupt && stopping() { fail Fault { message: "The world pool is closed" } }
+    let child = std.sys.spawn_io(cmd, options) ?? fail Fault { message: "Cannot start $program" }
+    if input != "" {
+        if (try { std.sys.IoChild.write_all(mut child, input)? }) is .Err(_) {
+            std.sys.IoChild.abort(move child)
+            fail Fault { message: "Cannot send local fixture input to $program" }
+        }
+        std.sys.IoChild.close_stdin(mut child)
+    }
+    if interrupt {
+        loop {
+            match try { std.sys.IoChild.wait_within(mut child, 25_000_000)? } {
+                .Ok(.Some(_)) => break,
+                .Ok(.None) => {},
+                .Err(_) => { std.sys.IoChild.abort(move child); fail Fault { message: "Cannot wait for $program" } }
+            }
+            if stopping() {
+                std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), std.os.SIGINT) ?? ()
+                let _ = std.sys.IoChild.wait_within(mut child, 5_000_000_000) ?? .None
+                std.sys.IoChild.abort(move child)
+                fail Fault { message: "The world pool is closed" }
+            }
+        }
+    }
+    let out = std.sys.IoChild.close(move child) ?? fail Fault { message: "Cannot finish $program" }
+    if out.status != (.Code { code: 0 }) {
+        fail Fault { message: "$program failed (${out.status}): ${local_tail(out.stderr.trim(), secrets)}" }
+    }
+    out.stdout.trim().clone()
+}
+
+// Only one reviewed source revision is eligible for the deferred layout build.
+// The checkout never changes, even for that revision.
+priv const LAYOUT_SOURCE: str = "0245a973a94c0185bcd6e019ba6aa5783fe3546ef3dfd955a17aa93a440f7c48"
+
+fn preview_flags(server: str, bin: str, stock: bool) -> Vec<str> needs { std.sys.Fs } fails { Fault } {
+    let source = "$server/internal/world/dungeons/layout/precompute.go"
+    if stock || !(std.sys.Fs.exists(source) ?? false) { return [] }
+    let go = std.sys.Fs.read_text(source) ?? fail Fault { message: "Cannot read $source" }
+    if std.enc.hex_32(std.crypto.sha256(go)) != LAYOUT_SOURCE { return [] }
+    let deferred = go.replace("import (", "import (\n\t\"sync\"")
+        .replace("var processRegistry = mustPrecompute()", "var processRegistry = sync.OnceValue(mustPrecompute)")
+        .replace("return processRegistry }", "return processRegistry() }")
+    let file = "$bin/precompute.go"
+    let overlay = "$bin/overlay.json"
+    let replace = std.json.object()
+    replace.push(source, string_value(file))
+    let plan = std.json.object()
+    plan.push("Replace", (move replace).finish())
+    std.sys.write_text(file, deferred) ?? fail Fault { message: "Cannot write $file" }
+    std.sys.write_text(overlay, (move plan).finish().encode()) ?? fail Fault { message: "Cannot write $overlay" }
+    ["-overlay", overlay]
+}
+
+priv fn pin_file(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.link_os(std.path.OsPath.from_bytes(from), std.path.OsPath.from_bytes(to))?
+        true
+    } catch { _ => false }
+}
+
+// Go may rewrite a binary in place. Build on a private copy and publish only
+// by rename. Pin before comparing, so a concurrent rename cannot swap files.
+struct GoBuild { child: std.sys.IoChild, output: str, saved: str, reuse: bool }
+
+fn build_local(server: str, output: str, saved: str, args: Vec<str>) -> GoBuild needs { FixtureIo } fails { Fault } {
+    let pinned = "$output.saved"
+    std.sys.Fs.remove_tree(output) ?? fail Fault { message: "Cannot replace $output" }
+    let reuse = pin_file(saved, pinned)
+    if reuse {
+        let info = std.sys.Fs.stat(pinned) ?? fail Fault { message: "Cannot inspect $saved" }
+        // Never copy a link or a group/world-writable file into the private
+        // build. Also require ownership by this user before reusing the inode.
+        let owned = try { local_exec(local_command("/bin/sh", ["-c", r#"test -O "$1""#, "owner", pinned.clone()], server, []), "", [], false)? }
+        if info.kind != .File || (info.mode & 0x12) != 0 || owned.is_err() {
+            std.sys.Fs.remove(pinned) ?? fail Fault { message: "Cannot release $pinned" }
+            reuse = false
+        }
+    }
+    if reuse {
+        let _ = std.sys.Fs.copy_file(pinned, output) ?? fail Fault { message: "Cannot copy $saved" }
+    }
+    let build: Vec<str> = ["build", "-o", output.clone()]
+    for arg in args { build.push(arg.clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(local_command("go", build, server, []), options) ?? fail Fault { message: "Cannot start go build" }
+    GoBuild { child: move child, output: output.clone(), saved: saved.clone(), reuse }
+}
+
+fn cancel_builds(move pending: Vec<GoBuild>) needs { std.sys.Process } {
+    for i in 0..pending.len() {
+        std.sys.Process.kill(std.sys.IoChild.pid(pending[i].child).to_u64(), std.os.SIGINT) ?? ()
+    }
+    pending.drain_with { move job =>
+        let GoBuild { child, .. } = move job
+        let _ = std.sys.IoChild.wait_within(mut child, 5_000_000_000) ?? .None
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+// Both builds run while the private cluster starts. A failed build stops
+// its sibling, even when that one has not finished linking.
+fn finish_builds(mut pending: Vec<GoBuild>, server: str) needs { FixtureIo } fails { Fault } {
+    while !pending.is_empty() {
+        if stopping() { fail Fault { message: "The world pool is closed" } }
+        for i in 0..pending.len() {
+            let status = std.sys.IoChild.wait_within(mut pending[i].child, 10_000_000) ??
+                fail Fault { message: "Cannot wait for go build" }
+            if status.is_none() { continue }
+            let job = pending.swap_remove(i) ?? fail Fault { message: "Missing fixture build" }
+            publish_build(move job, server)?
+            break
+        }
+    }
+}
+
+priv fn publish_build(move job: GoBuild, server: str) needs { FixtureIo } fails { Fault } {
+    let GoBuild { child, output, saved, reuse } = move job
+    let out = std.sys.IoChild.close(move child) ?? fail Fault { message: "Cannot finish go build" }
+    if out.status != (.Code { code: 0 }) {
+        fail Fault { message: "go build failed (${out.status}): ${local_tail(out.stderr.trim(), [])}" }
+    }
+    let pinned = "$output.saved"
+    defer { if reuse { std.sys.Fs.remove(pinned) ?? () } }
+    if reuse {
+        let old = std.sys.Fs.stat(pinned) ?? fail Fault { message: "Cannot inspect $pinned" }
+        let made = std.sys.Fs.stat(output) ?? fail Fault { message: "Cannot inspect $output" }
+        if old.mode == made.mode && old.len == made.len {
+            let equal = try { local_exec(local_command("/usr/bin/cmp", ["-s", pinned.clone(), output.clone()], server, []), "", [], false)? }
+            if equal is .Ok(_) {
+                std.sys.Fs.rename(pinned, output) ?? fail Fault { message: "Cannot reuse $saved" }
+                return
+            }
+        }
+    }
+    let next = "$output.next"
+    if !pin_file(output, next) {
+        let _ = std.sys.Fs.copy_file(output, next) ?? fail Fault { message: "Cannot keep $output" }
+    }
+    std.sys.Fs.rename(next, saved) ?? fail Fault { message: "Cannot publish $saved" }
+}

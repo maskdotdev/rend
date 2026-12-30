@@ -1,0 +1,132 @@
+namespace brush
+
+// Work in the same straight RGBA words as the game image readers. Source
+// colors use the familiar 0xRRGGBB notation, but red goes in the low byte.
+pub fn rgba(color: u32, alpha: u32) -> u32 {
+    (alpha << 24) | ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255)
+}
+
+pub fn rgb(color: u32) -> u32 { rgba(color, 255) }
+
+pub fn sheet(w: u64, h: u64) -> projects.Texture {
+    projects.Texture { width: w, height: h, pixels: Vec.filled(w*h, 0u32) }
+}
+
+/// Source over. Keep the full product of the two alphas until division.
+pub fn over(bottom: u32, top: u32) -> u32 {
+    let a = top >> 24
+    if a == 0 { return bottom }
+    if a == 255 || bottom >> 24 == 0 { return top }
+    let b = (bottom >> 24) * (255-a)
+    let total = 255*a + b
+    let pixel = ((total+127)/255) << 24
+    for shift in [0u32, 8, 16] {
+        let v = ((top >> shift) & 255)*255*a + ((bottom >> shift) & 255)*b
+        pixel |= ((v+total/2)/total) << shift
+    }
+    pixel
+}
+
+pub fn blend(mut dst: projects.Texture, x: i64, y: i64, p: u32) {
+    if x < 0 || y < 0 || x.to_u64() >= dst.width || y.to_u64() >= dst.height { return }
+    let at = y.to_u64()*dst.width+x.to_u64()
+    dst.pixels[at] = over(dst.pixels[at], p)
+}
+
+/// Source atop, across the whole silhouette.
+pub fn tint(mut dst: projects.Texture, p: u32) {
+    let a = p >> 24
+    for i in 0..dst.pixels.len() {
+        let old = dst.pixels[i]
+        if old >> 24 == 0 { continue }
+        let out = old & 0xff000000
+        for shift in [0u32, 8, 16] {
+            let v = ((p >> shift) & 255)*a + ((old >> shift) & 255)*(255-a)
+            out |= ((v+127)/255) << shift
+        }
+        dst.pixels[i] = out
+    }
+}
+
+priv fn clipped(pos: i64, extent: u64) -> u64 {
+    std.num.min(std.num.max(0i64, pos).to_u64(), extent)
+}
+
+pub fn draw(mut dst: projects.Texture, src: projects.Texture, x: i64, y: i64) {
+    let x0 = clipped(x, dst.width)
+    let x1 = clipped(x+src.width.to_i64(), dst.width)
+    for j in clipped(y, dst.height)..clipped(y+src.height.to_i64(), dst.height) {
+        let row = (j.to_i64()-y).to_u64()*src.width
+        for i in x0..x1 {
+            let at = j*dst.width+i
+            dst.pixels[at] = over(dst.pixels[at], src.pixels[row+(i.to_i64()-x).to_u64()])
+        }
+    }
+}
+
+pub struct Paint {
+    color: u32 = 0,
+    x: f64 = 0.0, y: f64 = 0.0, dx: f64 = 0.0, dy: f64 = 0.0,
+    distance: bool = false,
+    stops: Vec<(f64,u32)>
+}
+
+pub fn solid(p: u32) -> Paint { Paint { color: p, stops: [] } }
+
+pub fn linear(x0: f64, y0: f64, x1: f64, y1: f64, stops: [(f64,u32)]) -> Paint {
+    let dx = x1-x0
+    let dy = y1-y0
+    let length = dx*dx+dy*dy
+    if length == 0.0 { return solid(0) }
+    Paint { x: x0, y: y0, dx: dx/length, dy: dy/length, stops: stops.to_vec() }
+}
+
+pub fn oval(x: f64, y: f64, rx: f64, ry: f64, stops: [(f64,u32)]) -> Paint {
+    if rx <= 0.0 || ry <= 0.0 { return solid(0) }
+    Paint { x, y, dx: 1.0/rx, dy: 1.0/ry, distance: true, stops: stops.to_vec() }
+}
+
+pub fn radial(x: f64, y: f64, r: f64, stops: [(f64,u32)]) -> Paint { oval(x,y,r,r,stops) }
+
+/// Stops come in ascending order. Interpolate the straight sRGB components
+/// before compositing, so a colored, transparent stop retains its hue.
+pub fn sample(paint: Paint, x: f64, y: f64) -> u32 {
+    if paint.stops.is_empty() { return paint.color }
+    let u = (x-paint.x)*paint.dx
+    let v = (y-paint.y)*paint.dy
+    let t = if paint.distance { std.f64.sqrt(u*u+v*v) } else { u+v }
+    let (left, a) = paint.stops[0]
+    if t < left { return a }
+    for i in 1..paint.stops.len() {
+        let (right, b) = paint.stops[i]
+        if t < right {
+            let s = (t-left)/(right-left)
+            let p = 0u32
+            for shift in [0u32, 8, 16, 24] {
+                let from = ((a >> shift) & 255).to_f64()
+                let to = ((b >> shift) & 255).to_f64()
+                p |= (from+s*(to-from)+0.5).to_u32() << shift
+            }
+            return p
+        }
+        left = right
+        a = b
+    }
+    a
+}
+
+pub fn fill(mut dst: projects.Texture, x: i64, y: i64, w: u64, h: u64, paint: Paint) {
+    let x0 = clipped(x, dst.width)
+    let x1 = clipped(x+w.to_i64(), dst.width)
+    for j in clipped(y, dst.height)..clipped(y+h.to_i64(), dst.height) {
+        for i in x0..x1 {
+            let at = j*dst.width+i
+            let p = sample(paint, i.to_f64()+0.5, j.to_f64()+0.5)
+            dst.pixels[at] = over(dst.pixels[at], p)
+        }
+    }
+}
+
+pub fn rect(mut dst: projects.Texture, x: i64, y: i64, w: u64, h: u64, p: u32) {
+    fill(mut dst, x, y, w, h, solid(p))
+}

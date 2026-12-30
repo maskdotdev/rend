@@ -1,0 +1,160 @@
+// A file belongs to a revision only when its name and contents were stable for the whole build.
+namespace encounter_host
+
+priv const FORGE_TREES: [str; 2] = ["engine/src", "examples/fractara/src"]
+priv const FORGE_ASSETS: [str; 5] = [
+    "examples/fractara/shaders/stage.vert", "examples/fractara/shaders/stage.frag",
+    ".rend/fractara/assets/lake.png", ".rend/fractara/assets/atlas.png", "examples/fractara/assets/material.json"
+]
+priv const FORGE_WORKSPACE: str = "Workspace { members: [\"engine\", \"examples/fractara\"] }\n"
+
+priv struct ForgeInput { path: str, size: u64, stamp: str }
+priv struct ForgeSource { path: str, bytes: Vec<u8> }
+
+priv fn forge_sources(root: str, tree: str, recursive: bool) -> Vec<str> needs { std.sys.Fs } fails { projects.Invalid } {
+    let paths: Vec<str> = []
+    let entries = std.sys.Fs.list("$root/$tree") ?? fail invalid("Cannot list $tree")
+    for entry in entries {
+        let name = entry.name
+        let path = "$tree/$name"
+        if entry.kind is .Dir && recursive { paths.append_cloned(forge_sources(root, path, true)?); continue }
+        if name.starts_with(".") || name.ends_with("_tests.blood") { continue }
+        if name.ends_with(".blood") || name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".m") { paths.push(path) }
+    }
+    paths.sort()
+    paths
+}
+
+priv fn forge_snapshot(root: str, desktop: bool) -> Vec<ForgeInput> needs { std.sys.Fs } fails { projects.Invalid } {
+    let paths: Vec<str> = []
+    if desktop { paths = forge_sources(root, "platform/desktop", false)? }
+    else {
+        for asset in FORGE_ASSETS { paths.push(asset.clone()) }
+        paths.append_cloned(["workspace.blood", "package.lock", "engine/package.blood", "examples/fractara/package.blood"])
+        for tree in FORGE_TREES { paths.append_cloned(forge_sources(root, tree, true)?) }
+    }
+    let files: Vec<ForgeInput> = []
+    for path in paths {
+        let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$root/$path")) ?? fail invalid("Cannot stat $path")
+        if !(info.kind is .File) { fail invalid("$path is not a file") }
+        let stamp = "$path:${info.dev}:${info.inode}:${info.len}:${info.changed.ns}"
+        files.push(ForgeInput { path: path.clone(), size: info.len, stamp })
+    }
+    files
+}
+
+/// Poll only metadata. An editor may temporarily remove a file, including during a failed build.
+fn forge_stamp(root: str) -> str needs { std.sys.Fs } {
+    let files = try { forge_snapshot(root, false)? } catch { projects.Invalid { message } => return "missing: $message" }
+    std.text.join([file.stamp.clone() for file in files], "\0")
+}
+
+priv fn forge_changed(root: str, desktop: bool, before: [ForgeInput]) -> bool needs { std.sys.Fs } {
+    let after = forge_snapshot(root, desktop) ?? return true
+    if before.len() != after.len() { return true }
+    for i in 0..before.len() { if before[i].stamp != after[i].stamp { return true } }
+    false
+}
+
+priv fn forge_read(root: str, input: ForgeInput, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    if input.size == 0 || input.size > limit { fail invalid("${input.path} is ${input.size} bytes, expected 1 to $limit") }
+    std.sys.Fs.read("$root/${input.path}") ?? fail invalid("Cannot read ${input.path}")
+}
+
+priv fn forge_load(root: str, inputs: [ForgeInput], mut hash: std.crypto.Sha256) -> Vec<ForgeSource> needs { std.sys.Fs } fails { projects.Invalid } {
+    let sources: Vec<ForgeSource> = []
+    for input in inputs {
+        let bytes = forge_read(root, input, 4 << 20)?
+        forge_part(mut hash, input.path)
+        forge_part(mut hash, bytes)
+        sources.push(ForgeSource { path: input.path.clone(), bytes })
+    }
+    sources
+}
+
+priv fn forge_dir(path: str) needs { std.sys.Fs } fails { projects.Invalid } {
+    std.sys.Fs.make_dir_all(path) ?? fail invalid("Cannot create $path")
+}
+
+priv fn forge_stage(objects: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { projects.Invalid } {
+    forge_dir(std.path.parent(objects) ?? ".")?
+    try { std.sys.Fs.create_dir_mode(objects, 0x1c0)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => {
+            let info = std.sys.Fs.lstat(objects) ?? fail invalid("Cannot stat $objects")
+            if !(info.kind is .Dir) { fail invalid("$objects is not a folder") }
+        },
+        std.sys.IoError { .. } => fail invalid("Cannot create $objects"),
+    }
+    let stage = "$objects/.stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir_mode(stage, 0x1c0) ?? fail invalid("Cannot create $stage")
+    stage
+}
+
+priv fn forge_exists(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) ?? return false
+    info.kind is .File
+}
+
+/// Only publish complete files. Even a second writer cannot replace a loaded library.
+priv fn forge_publish(stage: str, objects: str, files: [str]) needs { std.sys.Fs } fails { projects.Invalid } {
+    for name in files {
+        let path = "$objects/$name"
+        try { std.sys.Fs.link_os(std.path.OsPath.from_str("$stage/$name"), std.path.OsPath.from_str(path))? } catch {
+            std.sys.IoError { .. } => if !forge_exists(path) { fail invalid("Cannot publish $path") }
+        }
+    }
+}
+
+/// Preserve the compiler's cache and the mtimes of unchanged files. A deleted rule must disappear too.
+priv fn forge_sync(cwd: str, sources: [ForgeSource]) needs { std.sys.Fs } fails { projects.Invalid } {
+    let wanted = Set.new<str>()
+    for source in sources { wanted.insert(source.path.clone()) }
+    for tree in FORGE_TREES {
+        forge_dir("$cwd/$tree")?
+        for name in forge_sources(cwd, tree, true)? {
+            if !wanted.contains(name) { std.sys.Fs.remove("$cwd/$name") ?? fail invalid("Cannot remove $cwd/$name") }
+        }
+    }
+    for source in sources {
+        let path = "$cwd/${source.path}"
+        if source.path == "workspace.blood" {
+            if (std.sys.Fs.read_text(path) ?? "") != FORGE_WORKSPACE {
+                std.sys.write_text(path, FORGE_WORKSPACE) ?? fail invalid("Cannot write $path")
+            }
+        } else if (std.sys.Fs.read(path) ?? []) != source.bytes {
+            forge_dir(std.path.parent(path) ?? cwd)?
+            std.sys.Fs.write(path, source.bytes) ?? fail invalid("Cannot write $path")
+        }
+    }
+}
+
+/// Only the immutable objects created here are eligible. Ignore links, folders, screenshots and other files.
+fn forge_prune(objects: str, manifests: [std.json.Value]) needs { std.sys.Fs, std.sys.Stdio } {
+    let used = Set.new<str>()
+    for manifest in manifests {
+        for key in ["game", "vert", "frag", "lake", "atlas"] {
+            if (manifest.get(key) ?? .Null).as_str() is .Some(name) { used.insert(name.clone()) }
+        }
+    }
+    let entries = std.sys.Fs.list(objects) ?? return
+    for kind in ["png", "vert", "frag", "dylib", "so", "wasm"] {
+        let limit = if kind == "png" { 12u64 } else { 32u64 }
+        let files: Vec<(i64, str)> = []
+        for entry in entries {
+            let name = entry.name
+            if name.len() != 17 + kind.len() || !name.ends_with(".$kind") || !forge_hash(name[..16]) { continue }
+            let info = std.sys.Fs.lstat("$objects/$name") ?? continue
+            if info.kind is .File { files.push((info.modified.ns, name.clone())) }
+        }
+        if files.len() <= limit { continue }
+        files.sort_by({ (a: (i64, str), b: (i64, str)) -> Ordering => b.0.cmp(a.0) })
+        for i in limit..files.len() {
+            let name = files[i].1
+            if used.contains(name[..16]) { continue }
+            try { std.sys.Fs.remove("$objects/$name")? } catch {
+                std.sys.IoError { kind: .NotFound, .. } => continue,
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove old preview file $objects/$name"),
+            }
+        }
+    }
+}

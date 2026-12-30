@@ -1,0 +1,156 @@
+// Reserve serials before a presentation, so a branch can detect a world that
+// advanced while both clients were held. A fresh hunt alone clears a stalled lane.
+namespace encounter_host
+
+fn Host.notice(mut h: Host, i: u64, notice: std.json.Value, world: str) {
+    h.seats[i].receipt += 1
+    let tag = num(notice, "tag")
+    let call = put(put(put(put(idle(), "op", number(8)), "x", number(h.seats[i].receipt * 256 + tag)),
+        "y", number(num(notice, "value"))), "pointer", number(num(notice, "aux")))
+    h.facts.push(Fact { key: h.seats[i].key.clone(), world: world.clone(), lane: h.seats[i].lane, tag, expires: num(notice, "expiresAtMs"), call })
+}
+
+fn Host.problem(mut h: Host, i: u64, reason: str) {
+    h.seats[i].error = reason.clone()
+    h.notice(i, obj([("tag", number(11)), ("value", number(1))]), "")
+}
+
+fn Host.failure(mut h: Host, message: str) needs { std.sys.Stdio } {
+    if h.failed != "" { return }
+    h.failed = message.clone()
+    std.sys.Stdio.eprintln("Fractara fixture: $message")
+    for i in 0..h.seats.len() { if !h.seats[i].closed { h.problem(i, message) } }
+}
+
+fn Host.receive(mut h: Host, reply: std.json.Value) needs { std.sys.Stdio } {
+    if txt(reply, "fatal") != "" { h.failure(txt(reply, "fatal")); return }
+    if flag(reply, "ready") { h.starting = false; return }
+    let id = num(reply, "id")
+    if id != 0 && id == h.next { h.result = reply.clone() }
+    let i = h.index(txt(reply, "key")) ?? return
+    if txt(reply, "error") != "" {
+        if id == 0 { h.problem(i, txt(reply, "error")) } else { h.seats[i].error = txt(reply, "error") }
+    }
+    if field(reply, "notice").is_object() { h.notice(i, field(reply, "notice"), txt(reply, "world")) }
+}
+
+/// Only the owner of the current call can consume its reply. Commands and
+/// new tabs wait their turn, even while a load or a checkpoint is pending.
+fn Host.pump(mut h: Host, wait_us: u64) needs { HostIo } fails { projects.Invalid } {
+    for event in h.door.poll(wait_us)? {
+        match event.kind {
+            "ack" => h.frame(event.key, event.body)?,
+            "close" => {
+                h.leave(event.key)
+                h.events = [q.clone() for q in h.events if q.kind != "join" || q.key != event.key]
+            },
+            "api" if txt(event.body, "op") == "stop" => {
+                if h.stop == 0 { h.stop = event.id }
+                else { h.door.reply(event.id, host_error("Preview is stopping.")) }
+            },
+            "api" if txt(event.body, "op") == "status" => {
+                let status = h.status()
+                h.door.reply(event.id, status)
+            },
+            _ => h.events.push(event.clone())
+        }
+    }
+    if h.stop != 0 { fail invalid("Preview is stopping.") }
+    if !h.desktop.is_empty() && !h.desktop[0].ended {
+        while h.desktop[0].hear()? is .Some(msg) {
+            if txt(msg, "type") == "ready" { h.opened = true }
+            else {
+                let key = h.window.clone()
+                h.frame(key, msg)?
+            }
+        }
+        if h.desktop[0].ended {
+            let key = h.window.clone()
+            h.leave(key)
+            h.opened = false
+        }
+    }
+    if h.failed == "" {
+        loop {
+            let incoming = try h.driver.hear()
+            match incoming {
+                .Ok(.Some(reply)) => h.receive(reply),
+                .Ok(.None) => break,
+                .Err(projects.Invalid { message }) => { h.failure(message); break },
+            }
+        }
+        if h.driver.ended { h.failure("The local fixture stopped. Check the preview log.") }
+    }
+}
+
+fn Host.ask(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let world = txt(req, "op") == "world"
+    if !world && (h.starting || h.failed != "") { return .Null }
+    if h.failed != "" { fail invalid(h.failed) }
+    h.next += 1
+    h.result = .Null
+    h.driver.post(put(req, "id", number(h.next)).encode())?
+    let until = std.sys.Clock.now() + if world { 180000000000u64 } else { 3000000000u64 }
+    while h.result.is_null() {
+        if h.failed != "" || std.sys.Clock.now() >= until {
+            if world { fail invalid(if h.failed == "" { "Local fixture timed out." } else { h.failed.clone() }) }
+            return .Null
+        }
+        h.pump(1000)?
+    }
+    if world && txt(h.result, "error") != "" { fail invalid(txt(h.result, "error")) }
+    field(h.result, "result")
+}
+
+// Both presentations of one reset complete before this group is sent. A
+// simultaneous reset gets one replacement world, independent of network speed.
+fn Host.flush_resets(mut h: Host) fails { projects.Invalid } {
+    let resets = std.mem.replace(mut h.resets, [])
+    let seen = Set.new<str>()
+    for turn in resets {
+        if !seen.insert(turn.world.clone()) { continue }
+        let requests: Vec<std.json.Value> = []
+        for other in resets {
+            if other.world != turn.world { continue }
+            let i = h.index(other.key) ?? continue
+            if h.seats[i].world == other.world {
+                requests.push(obj([("key", string_value(other.key)), ("serial", number(other.serial))]))
+            }
+        }
+        if !requests.is_empty() {
+            h.driver.post(obj([("op", string_value("reset")), ("world", string_value(turn.world)), ("requests", host_list(requests))]).encode())?
+        }
+    }
+}
+
+fn Host.advance(mut h: Host, wait_us: u64) needs { HostIo } fails { projects.Invalid } {
+    h.pump(if h.facts.is_empty() && h.resets.is_empty() && h.events.is_empty() { wait_us } else { 0 })?
+    if !h.resets.is_empty() { h.flush_resets()? }
+    let facts = std.mem.replace(mut h.facts, [])
+    for item in facts {
+        let i = h.index(item.key) ?? continue
+        if h.seats[i].lane != item.lane || (h.seats[i].stalled && item.tag != 1) { continue }
+        let call = item.call.clone()
+        if item.tag == 8 && item.expires > 0 {
+            let now = (std.sys.Clock.wall().ns / 1000000).to_u64()
+            let left = item.expires.saturating_sub(now)
+            call = put(call, "pointer", number((left * 60 + 999) / 1000))
+        }
+        let result = try h.present(item.key, "call", call)
+        if result is .Err(projects.Invalid { message }) {
+            if !h.seats[i].closed {
+                h.seats[i].error = message.clone()
+                h.seats[i].stalled = true
+                std.sys.Stdio.eprintln("${h.seats[i].name} could not apply a gateway update. $message")
+            }
+            continue
+        }
+        if item.tag == 1 {
+            if item.world != "" { h.seats[i].world = item.world.clone() }
+            h.seats[i].pickup = .Null
+            h.seats[i].stalled = false
+            h.seats[i].error = ""
+        }
+        if item.tag == 10 && num(call, "y") > 0 { h.seats[i].pickup = call.clone() }
+    }
+}

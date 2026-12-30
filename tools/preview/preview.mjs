@@ -14,9 +14,9 @@ const SAVE_DELAY = 16
 // A manifest is ready only once the connected hosts have actually drawn it.
 // Calls, file changes and joining clients all use the same queue. HTTP fetches
 // and acknowledgements run independently so they can finish a pending request.
-export function preview({ root, dir, targets, paused, url, game = 'wispwake', duo = false }) {
+export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) {
   const profile = gameProfile(game)
-  let driver, opening, closing
+  let closing
   const native = targets.includes('native')
   const windows = targets.includes('windows')
   const phones = targets.filter(name => name === 'ios' || name === 'android')
@@ -31,7 +31,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
-    ok: true, url, targets, game, ...(duo && { duo }), paused, reloadSeq, revision: active?.revision,
+    ok: true, url, targets, game, paused, reloadSeq, revision: active?.revision,
     clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, timing, error,
   })
 
@@ -125,7 +125,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     }
     // A host that never confirmed the active revision may still need an older one.
     const settled = connected().every(t => !uncertain.has(t) && t.latest?.revision === active.revision)
-    if (settled && !closed) prune([active, submitted, ...(driver?.neededBuilds?.() ?? [])])
+    if (settled && !closed) prune([active, submitted])
     reloadSeq++
     return status()
   }
@@ -169,7 +169,6 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     }
     if (closed) { app.close(); return }
     clients.set(app.key, app)
-    driver?.attach(app)
     // Reopening a closed window must not rebuild the game or reset other clients.
     if (active) {
       try { await app.request('load', active) }
@@ -178,32 +177,19 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     return status()
   }
 
-  // Clients and watchers close at once. The result settles after the driver has
-  // cleaned up, even if it was still being prepared.
   async function shutdown() {
     closed = true
-    const cleanup = driver?.close() ?? opening?.then(late => late.close(), () => {})
     clearTimeout(debounce)
     for (const w of watchers) w.close()
     for (const t of connected()) {
       if (t.name.startsWith('web')) t.send({ type: 'stop' })
       t.close()
     }
-    await cleanup
   }
 
   return {
     status,
     start: () => enqueue(async () => {
-      if (duo && (game !== 'fractara' || !native || !targets.includes('web') || targets.length !== 2)) {
-        throw new Error('A two-player hunt needs Fractara on native and web.')
-      }
-      if (game === 'fractara') {
-        if (phones.length || windows) throw new Error('Fractara currently runs on native and web.')
-        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue, load: loadAndNotify, duo }))
-        driver = await opening
-        if (closed) return
-      }
       if (windows) await windowsCommand(root) // Fail before slower builds and device setup.
       if (phones.length) {
         const { prepareDevices } = await import('./devices.mjs')
@@ -235,19 +221,9 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
       response.once('close', () => clients.delete(tab.key))
       enqueue(async () => {
         if (tab.closed) return
-        // Reopening the duo link transfers the one web seat to that tab.
-        if (duo) {
-          const prior = connected().find(t => t.name === 'web')
-          if (prior) {
-            prior.send({ type: 'stop' })
-            prior.close()
-            clients.delete(prior.key)
-          }
-        }
         const names = new Set(connected().map(t => t.name))
         for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
-        driver?.attach(tab)
         await loadAndNotify(tab, { ...active, paused })
       }).catch(e => { if (!tab.closed) notice(tab.name + ' — ' + detail(e)) })
     },
@@ -262,26 +238,10 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     request(body) {
       if (body.op === 'status') return status()
       if (body.op === 'reload') return enqueue(reload)
-      if (['worlds', 'checkpoint', 'branch', 'return'].includes(body.op)) {
-        if (!driver?.world) throw new Error('Start ./rend dev --duo --restart first.')
-        return enqueue(() => driver.world(body.op, active))
-      }
       if (body.op === 'reopen') return enqueue(() => openApp(body.target))
       if (!['all', 'native', 'web', 'ios', 'android', 'windows'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {
-        if (body.op === 'encounter' || body.op === 'redeliver') {
-          if (!driver) throw new Error('Start ./rend dev --game fractara --restart first.')
-          return driver.inspect(body.target, body.op === 'redeliver')
-        }
         const hosts = connected()
-        if (body.op === 'save') {
-          if (!driver) throw new Error('Start ./rend dev --game fractara --restart first.')
-          const result = await drive({ op: 'capture', target: body.target }, hosts, dir, active)
-          if (!result.ok) return result
-          const cases = await driver.save({ frames: result.frames, manifest: active, dir,
-            bag: body.bag, fromReset: body.fromReset })
-          return { ok: true, cases }
-        }
         if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {
           paused = true
           return { ok: true, frames: [] }

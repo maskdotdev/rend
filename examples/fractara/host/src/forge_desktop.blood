@@ -1,0 +1,78 @@
+// Build the SDL player separately from the rules. Its executable can survive any number of reloads.
+namespace encounter_host
+
+/// pkg-config protects a space inside an argument with a backslash. Never invoke a shell for these flags.
+priv fn forge_flags(text: str) -> Vec<str> {
+    let flags: Vec<str> = []
+    let flag = ""
+    let escaped = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !escaped && c == '\\' { escaped = true; continue }
+        if !escaped && (c == ' ' || c >= 9 && c <= 13) {
+            if !flag.is_empty() { flags.push(flag); flag = "" }
+        } else if text.is_char_boundary(i + 1) {
+            flag.push(text[text.floor_char_boundary(i)..i + 1])
+        }
+        escaped = false
+    }
+    if !flag.is_empty() { flags.push(flag) }
+    flags
+}
+
+priv fn forge_package(root: str, pkg: str) -> (str, Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    let version = forge_run("pkg-config", ["--modversion", pkg.clone()], root)?
+    let flags = forge_flags(forge_run("pkg-config", ["--cflags", "--libs", pkg.clone()], root)?)
+    (version, flags)
+}
+
+priv fn forge_sdl(root: str, objects: str, stage: str, inputs: [ForgeInput]) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    let compiler = forge_run("cc", ["--version"], root)?
+    let (sdl, libraries) = forge_package(root, "sdl3")?
+    // SDL can save screenshots itself when the faster libpng is absent.
+    let (png, extra) = forge_package(root, "libpng16") ?? ("", [])
+    let options: Vec<str> = ["-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DGL_SILENCE_DEPRECATION"]
+    if !png.is_empty() { options.push("-DREND_LIBPNG"); libraries.append_cloned(extra) }
+    let os = std.os.env("REND_OS") ?? ""
+    match os {
+        "darwin" => libraries.append_cloned(["-framework", "OpenGL"]),
+        "linux" => libraries.append_cloned(["-lGL", "-ldl"]),
+        _ => fail invalid("The desktop preview does not support $os"),
+    }
+    let hash = std.crypto.Sha256.new()
+    for part in [forge_target(), compiler, sdl, png] { forge_part(mut hash, part) }
+    for part in options { forge_part(mut hash, part) }
+    for part in libraries { forge_part(mut hash, part) }
+    let sources = forge_load(root, inputs, mut hash)?
+    let name = "desktop-${forge_digest(mut hash)}"
+    if forge_exists("$objects/$name") { return name }
+    // The compiler sees the same files that went into the digest, even during a save.
+    forge_dir("$stage/platform/desktop")?
+    let count = 0u64
+    for source in sources {
+        let path = "$stage/${source.path}"
+        std.sys.Fs.write(path, source.bytes) ?? fail invalid("Cannot stage ${source.path}")
+        if source.path.ends_with(".c") { options.push(path); count += 1 }
+    }
+    if count == 0 { fail invalid("platform/desktop has no C sources") }
+    options.push("-o")
+    options.push("$stage/$name")
+    options.append_cloned(libraries)
+    let _ = forge_run("cc", options, root)?
+    name
+}
+
+fn forge_desktop(root: str, objects: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    loop {
+        let before = forge_snapshot(root, true)?
+        let stage = forge_stage(objects)?
+        defer std.sys.Fs.remove_tree(stage) ?? ()
+        let built = try forge_sdl(root, objects, stage, before)
+        if forge_changed(root, true, before) { continue }
+        let name = built?
+        if !forge_exists("$objects/$name") { forge_publish(stage, objects, [name.clone()])? }
+        return "$objects/$name"
+    }
+}

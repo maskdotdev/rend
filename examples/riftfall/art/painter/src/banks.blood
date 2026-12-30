@@ -1,0 +1,114 @@
+namespace riftfall_painter
+
+// The host supplies length-prefixed sections. Layout and every offset
+// into a player's scratch frame belong here, before zlib compression.
+priv fn section(src: [u8], mut at: u64) -> [u8] fails { Invalid } {
+    if at+4 > src.len() { fail Invalid {} }
+    let first = at+4
+    let end = first+word(src,at)
+    if end > src.len() { fail Invalid {} }
+    at = end
+    src[first..end]
+}
+priv fn atlas(src: [u8]) fails { Invalid } {
+    if src.len() < 256 || word(src,0) != 0x31544652 || word(src,4)*4 != src.len() || word(src,8) != 6 { fail Invalid {} }
+}
+
+pub fn quad_bank(sound: [u8], pictures: [u8]) -> Vec<u8> fails { Invalid } {
+    atlas(sound)?
+    let sheet = cast(pictures)?
+    let size = word(sheet,0)
+    let height = word(sheet,4)
+    let buffer = std.bytes.Bytes.new()
+    buffer.push_u32_le((sound.len()+size).to_u32())
+    buffer.push_u32_le(height.to_u32())
+    buffer.push_bytes(sound[0..256])
+    buffer.push_bytes(sheet.view_of()[8..8+size])
+    buffer.push_bytes(sound[256..])
+    buffer.push_bytes(sheet.view_of()[8+size..])
+    let out = std.bytes.Bytes.into_vec(move buffer)
+    out.put_u32_le(12,((sound.len()+size)/4).to_u32())
+    out.put_u32_le(8+64,(word(sound,64)+size/4).to_u32())
+    out.put_u32_le(8+76,64+4*575)
+    out.put_u32_le(8+80,0x32714652)
+    out.put_u32_le(8+84,(size/16).to_u32())
+    out.put_u32_le(8+88,1024)
+    out.put_u32_le(8+92,height.to_u32())
+    for i in 0..12 {
+        let offset = 96+8*i
+        out.put_u32_le(8+offset,(word(sound,offset)+size/4).to_u32())
+    }
+    out
+}
+
+// A single guardian is visible at a time. Reserve two bytes per texel,
+// retaining each row header and the original compressed sprite stream.
+priv fn guardian_storage(bank: [u8]) -> Vec<u8> fails { Invalid } {
+    atlas(bank)?
+    if bank.len() < 416 { fail Invalid {} }
+    let first = word(bank,64)
+    let words = word(bank,68)
+    let end = first+word(bank,72)
+    if first != 104 || (first+words)*4 > bank.len() || end*4 > bank.len() { fail Invalid {} }
+    let storage = Vec.filled<u8>(160,0)
+    let cursor = 40u64
+    for i in 0..10 {
+        let at = 256+16*i
+        let next = if i < 9 { word(bank,at+16) } else { end }
+        let w = word(bank,at+4)
+        let h = word(bank,at+8)
+        let start = word(bank,at)
+        if w == 0 || w > 134 || h == 0 || h > 120 || start < first || start+h > next || next > end { fail Invalid {} }
+        let count = next-start-h
+        if count > w*h { fail Invalid {} }
+        storage.put_u32_le(16*i,cursor.to_u32())
+        storage.put_u32_le(16*i+4,w.to_u32())
+        storage.put_u32_le(16*i+8,h.to_u32())
+        storage.put_u32_le(16*i+12,count.to_u32())
+        cursor += h+(count+1)/2
+    }
+    if cursor < 40+words { fail Invalid {} }
+    for b in bank[first*4..(first+words)*4] { storage.push(b) }
+    while storage.len() < cursor*4 { storage.push(0) }
+    storage
+}
+
+pub fn generate(src: [u8]) -> Vec<u8> fails { Invalid } {
+    if src.len() < 4 { fail Invalid {} }
+    let at = 4u64
+    let base = section(src,mut at)?
+    if word(src,0) == 1 {
+        let pictures = section(src,mut at)?
+        if at != src.len() { fail Invalid {} }
+        return quad_bank(base,pictures)?
+    }
+    if word(src,0) != 0 { fail Invalid {} }
+    let guardians = section(src,mut at)?
+    pixel_bank(base, guardians, src[at..])?
+}
+
+/// The cover atlas, guardian bank, and eleven length-prefixed chamber plates.
+pub fn pixel_bank(base: [u8], guardians: [u8], plates: [u8]) -> Vec<u8> fails { Invalid } {
+    atlas(base)?
+    let at = 0u64
+    let storage = guardian_storage(guardians)?
+    let buffer = std.bytes.Bytes.new()
+    buffer.push_u32_le(storage.len().to_u32())
+    buffer.push_bytes(base)
+    buffer.push_bytes(storage)
+    let index = std.bytes.Bytes.new()
+    for _ in 0..11 {
+        let plate = section(plates,mut at)?
+        if plate.len() < 512 || plate.len()%4 != 0 { fail Invalid {} }
+        index.push_u32_le(((buffer.len()-4)/4).to_u32())
+        buffer.push_bytes(plate)
+    }
+    index.push_u32_le(((buffer.len()-4)/4).to_u32())
+    buffer.push_bytes(index.view_of())
+    if at != plates.len() || buffer.len()-4 > 6291456 { fail Invalid {} }
+    let out = std.bytes.Bytes.into_vec(move buffer)
+    out.put_u32_le(8,((out.len()-4)/4).to_u32())
+    out.put_u32_le(4+76,(base.len()/4).to_u32())
+    out.put_u32_le(4+80,word(guardians,68).to_u32())
+    out
+}

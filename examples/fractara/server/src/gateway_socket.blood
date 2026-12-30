@@ -1,0 +1,124 @@
+namespace fixture
+
+// The worker owns one of these per connected seat. Only the socket here moves
+// the descriptor into and out of std.os.Fd. Closing a seat twice is harmless.
+struct GatewaySocket {
+    raw: i32 = -1,
+    incoming: std.bytes.Bytes = std.bytes.Bytes.new(),
+    parts: std.bytes.Bytes = std.bytes.Bytes.new(),
+    fragmented: bool = false
+}
+
+const GATEWAY_MESSAGE_LIMIT: u64 = 16 << 20
+const GATEWAY_MALFORMED: str = "gateway sent a malformed frame"
+
+fn GatewaySocket.drop_socket(mut s: GatewaySocket) needs { std.sys.Net } {
+    if s.raw >= 0 { std.sys.Net.close_quiet(std.os.from_raw(std.mem.replace(mut s.raw, -1))) }
+}
+
+fn GatewaySocket.read_more(mut s: GatewaySocket) -> bool needs { std.sys.Net } fails { Fault } {
+    if s.raw < 0 { fail Fault { message: "gateway connection is closed" } }
+    let fd = std.os.from_raw(std.mem.replace(mut s.raw, -1))
+    defer { s.raw = std.os.into_raw(move fd) }
+    gateway_read(fd, mut s.incoming)?
+}
+
+// The client always masks frames. The server never does.
+fn gateway_mask(op: u8, data: [u8], key: [u8]) -> std.bytes.Bytes requires key.len == 4 {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 14)
+    out.push_byte(128 | op)
+    if data.len() < 126 { out.push_byte(128 | data.len().to_u8()) }
+    else if data.len() < 65536 { out.push_byte(254); out.push_u16_be(data.len().to_u16()) }
+    else { out.push_byte(255); out.push_u64_be(data.len()) }
+    out.push_bytes(key)
+    for i in 0..data.len() { out.push_byte(data[i] ^ key[i % 4]) }
+    out
+}
+
+fn GatewaySocket.write(mut s: GatewaySocket, op: u8, data: [u8], until: u64)
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if s.raw < 0 { fail Fault { message: "gateway connection is closed" } }
+    let key = std.sys.Random.bytes(4) ?? fail Fault { message: "no WebSocket mask" }
+    let out = gateway_mask(op, data, key)
+    let fd = std.os.from_raw(std.mem.replace(mut s.raw, -1))
+    defer { s.raw = std.os.into_raw(move fd) }
+    gateway_write(fd, out, until)?
+}
+
+struct GatewayFrame { op: u8, data: std.bytes.Bytes, last: bool }
+
+fn gateway_frame(mut buffer: std.bytes.Bytes) -> Option<GatewayFrame> fails { Fault } {
+    let bytes = buffer.view_of()
+    if bytes.len() < 2 { return .None }
+    let op = bytes[0] & 15
+    let last = (bytes[0] & 128) != 0
+    if (bytes[0] & 112) != 0 || bytes[1] >= 128 || (op != 0 && op != 1 && op != 8 && op != 9 && op != 10) {
+        fail Fault { message: GATEWAY_MALFORMED }
+    }
+    let n = bytes[1].to_u64()
+    if op >= 8 && (!last || n > 125) { fail Fault { message: GATEWAY_MALFORMED } }
+    let start = 2u64
+    if n == 126 {
+        if bytes.len() < 4 { return .None }
+        n = std.bytes.load_u16_be(bytes, 2).to_u64()
+        start = 4
+        if n < 126 { fail Fault { message: GATEWAY_MALFORMED } }
+    } else if n == 127 {
+        if bytes.len() < 10 { return .None }
+        n = std.bytes.load_u64_be(bytes, 2)
+        start = 10
+        if n < 65536 { fail Fault { message: GATEWAY_MALFORMED } }
+    }
+    if n > GATEWAY_MESSAGE_LIMIT || (op == 8 && n == 1) { fail Fault { message: GATEWAY_MALFORMED } }
+    if bytes.len() < start + n { return .None }
+    let data = std.bytes.Bytes.with_capacity(n)
+    data.push_bytes(bytes[start..start + n])
+    buffer.consume(start + n)
+    .Some(GatewayFrame { op, data, last })
+}
+
+fn gateway_ending(data: [u8]) -> str {
+    if data.len() < 2 { return "gateway closed the socket" }
+    let code = std.bytes.load_u16_be(data, 0)
+    let reason = std.text.from_utf8_slice(data[2..]) ?? return GATEWAY_MALFORMED
+    if reason == "" { "gateway closed the socket (${code})" } else { "gateway closed the socket (${code}, ${reason})" }
+}
+
+// A ping or a pong can arrive even between parts of the same text message.
+fn GatewaySocket.message(mut s: GatewaySocket) -> Option<std.bytes.Bytes>
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    loop {
+        let .Some(frame) = gateway_frame(mut s.incoming)? else {
+            if !s.read_more()? { return .None }
+            continue
+        }
+        if frame.op == 8 {
+            s.write(8, frame.data, gateway_time() + 2000) ?? ()
+            fail Fault { message: gateway_ending(frame.data) }
+        }
+        if frame.op == 9 { s.write(10, frame.data, gateway_time() + 2000)?; continue }
+        if frame.op == 10 { continue }
+        if (frame.op == 0) != s.fragmented || s.parts.len() + frame.data.len() > GATEWAY_MESSAGE_LIMIT {
+            fail Fault { message: GATEWAY_MALFORMED }
+        }
+        if !s.fragmented && frame.last { return .Some(frame.data) }
+        s.parts.push_bytes(frame.data)
+        s.fragmented = !frame.last
+        if frame.last { return .Some(std.mem.replace(mut s.parts, std.bytes.Bytes.new())) }
+    }
+}
+
+fn GatewaySocket.finish(mut s: GatewaySocket) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    if s.raw < 0 { return }
+    defer s.drop_socket()
+    let until = gateway_time() + 2000
+    let reason = std.bytes.Bytes.new()
+    reason.push_u16_be(1000)
+    reason.push_str("client finished")
+    s.write(8, reason, until) ?? return
+    while gateway_time() < until && !stopping() {
+        if (gateway_frame(mut s.incoming) ?? return) is .Some(frame) {
+            if frame.op == 8 { return }
+        } else if !(s.read_more() ?? return) { gateway_wait(until) ?? return }
+    }
+}

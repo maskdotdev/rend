@@ -1,0 +1,108 @@
+namespace siege_recipe
+
+// Repository fixtures from tests/siege/pack.mjs. The checksums cover every byte of the original
+// uncompressed stream. Different zlib encoders need not choose the same block boundaries.
+priv fn field_fixture(sheet: [u32], edition: u32) -> Vec<u8>
+    needs { std.test.Asserts } fails { projects.Invalid, std.compress.deflate.Error } {
+    let packed = pack_field(sheet, edition > 5, edition == 7)?
+    let bytes = std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 2 << 20 })?
+    assert std.bytes.load_u32_le(packed, 0).to_u64() * 4 == bytes.len()
+    assert std.bytes.load_u32_le(bytes, 4) == std.bytes.load_u32_le(packed, 0)
+    assert std.bytes.load_u32_le(bytes, 0) == 0x30444c46 + (edition << 24)
+    bytes
+}
+
+test "terrain keeps sixteen exact colors and rejects incomplete or translucent tiles" {
+    let source = Vec.filled<u32>(512, 0xff020901)
+    for i in 0..source.len() { if i % 32 >= 16 { source[i] = 0xff111111 + (i % 16).to_u32() } }
+    let tiles = encode_terrain(source, 32, 16)?
+    assert tiles.len() == 96
+    for i in 0..source.len() {
+        let base = if i % 32 < 16 { 0u64 } else { 48u64 }
+        let word = tiles[base + 16 + 2 * (i / 32) + (i % 16) / 8]
+        let slot = (word >> (4 * (i % 8).to_u32())) & 15
+        assert tiles[base + slot.to_u64()] == source[i]
+    }
+    assert try { let _ = encode_terrain(source, 8, 64)?; false } catch { projects.Invalid { message } => message.contains("tiles") }
+    source[0] = 0
+    assert try { let _ = encode_terrain(source, 32, 16)?; false } catch { projects.Invalid { message } => message.contains("opaque") }
+}
+
+test "noisy terrain fits even colors while an adjacent flat tile retains its ink" {
+    let pixels = Vec.filled<u32>(512, 0xff030507)
+    for i in 0..pixels.len() {
+        if i % 32 < 16 { pixels[i] = 0xff000000 | (i % 16 * 12 + 2 * (i / 32) + 1).to_u32() * 0x010101 }
+    }
+    let tiles = encode_terrain(pixels, 32, 16)?
+    for i in 0..16u64 { assert (tiles[i] & 0x010101) == 0 }
+    assert tiles[48] == 0xff030507
+    let bytes = std.bytes.Bytes.new()
+    for c in tiles.view_of() { bytes.push_u32_le(c) }
+    assert std.hash.crc32(bytes.view_of()) == 3024008420
+}
+
+test "FLD5 stores clipped sprites, long solid rows and two-token colors" {
+    let pixels = Vec.filled<u32>(1536 * 1888, 0)
+    for i in 0..1536 * 864u64 { pixels[i] = 0xff000000 }
+    for i in 0..32u64 { pixels[864 * 1536 + i] = 0x55221412 }
+    for (x, y) in [(31u64, 895u64), (0, 896), (959, 991), (383, 1023), (400, 992), (1535, 1887)] {
+        pixels[y * 1536 + x] = 0x70464b01
+    }
+    for i in 0..8192u64 { pixels[1328 * 1536 + i] = 0xff000000 + (i / 2).to_u32() }
+    let field = field_fixture(pixels, 5)?
+    assert std.hash.crc32(field) == 1373961812
+    assert try { let _ = pack_field(pixels[1..], false, false)?; false } catch {
+        projects.Invalid { message } => message.contains("complete")
+    }
+}
+
+test "FLD6 and FLD7 round up close-up spans and reject a cropped miniature" {
+    let sheet = Vec.filled<u32>(1536 * 1888, 0)
+    for i in 0..1536 * 864u64 { sheet[i] = 0xff331504 }
+    for (y, left, width) in [(0u64, 0u64, 32u64), (1, 31, 1), (2, 7, 5), (4, 6, 4)] {
+        for x in left..left + width { sheet[(864 + y) * 1536 + x] = 0xff123456 }
+    }
+    let field = field_fixture(sheet, 6)?
+    assert std.hash.crc32(field) == 2832958605
+    let base = std.bytes.load_u32_le(field, 8) + std.bytes.load_u32_le(field, 12) + 1536 * 864 / 8
+    let spans = [1024u32, 156, 263, 0, 134]
+    for i in 0..5u64 { assert std.bytes.load_u32_le(field, (base.to_u64() + i) * 4) == spans[i] }
+    let compact = field_fixture(sheet, 7)?
+    assert compact.len() == field.len()
+    assert std.hash.crc32(compact) == 362632144
+    sheet[900 * 1536 + 10] = 0xff334455
+    assert try { let _ = pack_field(sheet, true, true)?; false } catch {
+        projects.Invalid { message } => message.contains("Miniature")
+    }
+}
+
+test "irregular indices fall back before an in-place decode could overtake the stream" {
+    let tiles = Vec.filled<u32>(96 * 54 * 48, 0)
+    let noise = 777u32
+    for i in 0..tiles.len() {
+        noise ^= noise << 13
+        noise ^= noise >> 17
+        noise ^= noise << 5
+        tiles[i] = noise
+    }
+    assert compact_indices(tiles)?.is_empty()
+}
+
+test "FLD7 predicts across gradients and sharp edges within each tile" {
+    // Alternate smooth diagonals with one rough tile in every four. This exercises the predictor,
+    // context distributions and partially consumed 16-bit words against the original encoder.
+    let tiles = Vec.filled<u32>(96 * 54 * 48, 0)
+    for t in 0..96 * 54u64 {
+        for y in 0..16u64 {
+            for x in 0..16u64 {
+                let edge = if t % 4 == 0 { x * y } else { 0u64 }
+                let level = ((x + y + t) ^ edge) & 15
+                tiles[t * 48 + 16 + 2 * y + x / 8] |= level.to_u32() << (4 * (x % 8).to_u32())
+            }
+        }
+    }
+    let coded = compact_indices(tiles)?
+    let bytes = std.bytes.Bytes.new()
+    for half in coded.view_of() { bytes.push_u16_le(half) }
+    assert std.hash.crc32(bytes.view_of()) == 439523710
+}

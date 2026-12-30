@@ -1,0 +1,82 @@
+// The worker is a separate root package. It alone grants PostgreSQL access
+// to the pinned database client. Compiling the game never requires that grant.
+namespace encounter_host
+
+fn host_dir(path: str) needs { std.sys.Fs } fails { projects.Invalid } {
+    try { std.sys.Fs.create_dir_mode(path, 448)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => {
+            let info = std.sys.Fs.lstat(path) ?? fail invalid("Cannot inspect $path.")
+            if !(info.kind is .Dir) { fail invalid("$path must be a directory without links.") }
+        },
+        std.sys.IoError { .. } => fail invalid("Cannot create $path.")
+    }
+}
+
+priv fn host_worker(root: str, work: str) -> str needs { HostIo } fails { projects.Invalid } {
+    let compiler = std.sys.Env.var("REND_BLOOD") ?? fail invalid("Start the preview with ./rend to select Blood.")
+    let dir = "$root/examples/fractara/server"
+    let files: Vec<str> = ["package.blood", "package.lock"]
+    files.append_cloned(forge_sources(dir, "src", true)?)
+    let hash = std.crypto.Sha256.new()
+    let version = forge_run(compiler, ["--version"], root)?
+    forge_part(mut hash, version)
+    forge_part(mut hash, forge_target())
+    let sources: Vec<ForgeSource> = []
+    for path in files {
+        let file = "$dir/$path"
+        if (std.sys.Fs.resolve(file) ?? "") != file { fail invalid("Expected a local fixture file without links at $file.") }
+        let bytes = std.sys.Fs.read(file) ?? fail invalid("Cannot read $file.")
+        forge_part(mut hash, path)
+        forge_part(mut hash, bytes)
+        sources.push(ForgeSource { path: path.clone(), bytes })
+    }
+    let key = std.enc.hex_32(hash.finish())
+    let program = "$work/fixture-$key"
+    if forge_exists(program) { return program }
+    let private = "$work/.build-${host_secret(12)?}"
+    host_dir(private)?
+    defer std.sys.Fs.remove_tree(private) ?? ()
+    for src in sources {
+        let file = "$private/${src.path}"
+        forge_dir(std.path.parent(file) ?? private)?
+        std.sys.Fs.write(file, src.bytes) ?? fail invalid("Cannot stage ${src.path}.")
+    }
+    let _ = forge_run(compiler, ["pkg", "fetch", "--frozen"], private)?
+    let _ = forge_run(compiler, ["build", "fixture.main", "--db", ".blood", "--release", "-o", "$private/worker"], private)?
+    std.sys.Fs.rename("$private/worker", program) ?? fail invalid("Cannot publish the local fixture.")
+    program
+}
+
+/// Only the local tools, local source checkout and a private cache are in
+/// scope. Do not inherit any live credentials, SQL settings or account data.
+fn start_fixture(root: str, duo: bool) -> HostPipe needs { HostIo } fails { projects.Invalid } {
+    let work = "$root/.rend/fractara"
+    host_dir(work)?
+    let cache = "$work/cache"
+    host_dir(cache)?
+    let from = std.sys.Env.var("FRACTARA_ROOT") ?? ""
+    let location = if from.is_empty() { "${std.sys.Env.var("HOME") ?? ""}/code/games/fractara" } else { from.clone() }
+    let source = std.sys.Fs.resolve(location) ?? fail invalid("Set FRACTARA_ROOT to a prepared local Fractara checkout.")
+    let bin = std.sys.Env.var("FRACTARA_PLAYTEST_POSTGRES_BIN") ?? "$root/.rend/deps/pg16/bin"
+    if !forge_exists("$source/server/go.mod") { fail invalid("Set FRACTARA_ROOT to a prepared local Fractara checkout. Missing $source/server/go.mod.") }
+    let postgres = std.sys.Fs.resolve(bin) ?? fail invalid("Set FRACTARA_PLAYTEST_POSTGRES_BIN to the PostgreSQL 16 bin directory.")
+    for name in ["postgres", "initdb", "pg_ctl"] {
+        if !(std.sys.Fs.exists("$postgres/$name") ?? false) { fail invalid("Missing $postgres/$name. Set FRACTARA_PLAYTEST_POSTGRES_BIN.") }
+    }
+    // Reuse the standalone recipe. Both presenters get precisely the files
+    // which also go through the normal session build.
+    let assets = forge_run("$root/rend", ["art", "fractara"], root)?.trim()
+    host_dir("$work/assets")?
+    for name in ["lake.png", "atlas.png"] {
+        let bytes = std.sys.Fs.read("$assets/$name") ?? fail invalid("The recipe did not make $name.")
+        std.sys.Fs.write_atomic("$work/assets/$name", bytes) ?? fail invalid("Cannot publish $name.")
+    }
+    let exe = host_worker(root, work)?
+    let env: Vec<str> = []
+    for name in ["PATH", "HOME", "TMPDIR", "USER", "LANG", "GOPATH", "GOCACHE", "GOMODCACHE", "REND_FRACTARA_STOCK"] {
+        if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") }
+    }
+    let args = [source.clone(), postgres.clone(), cache.clone()].to_vec()
+    if duo { args.push("duo") }
+    host_pipe(exe, args, root, "the local Fractara fixture", env)?
+}

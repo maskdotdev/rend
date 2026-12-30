@@ -1,0 +1,154 @@
+// A portable rend-live-case carries its module. Only the path of the case
+// determines the neighbouring image. Checksums detect damage, not forgery.
+namespace encounter_host
+
+priv const CASE_MODULE: u64 = 8388608
+priv const CASE_IMAGE: u64 = 67108864
+priv const CASE_SIZE: u64 = 16777216
+priv const CASE_SUFFIX: str = ".rendcase"
+
+priv fn case_absolute(file: str) -> str needs { std.sys.Fs } fails { projects.Invalid } {
+    if std.path.is_abs(file) { return std.path.normalize(file) }
+    let cwd = std.sys.Fs.resolve(".") ?? fail invalid("Cannot resolve the current folder")
+    std.path.normalize("$cwd/$file")
+}
+
+// ReadNonBlock, fstat and the bounded read all use the same descriptor.
+priv fn case_read(file: str, limit: u64, optional: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    let name = std.path.file_name(file) ?? file
+    let content = try { std.sys.Fs.read_regular_bounded(file, limit)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } if optional => return []
+        std.sys.IoError { .. } => {
+            let info = std.sys.Fs.stat(file) ?? fail invalid("Cannot read $file")
+            if info.kind is .File {
+                let len = info.len
+                if len > limit { fail invalid("$name is $len bytes, expected 1 to $limit") }
+                fail invalid("Cannot read $file")
+            }
+            fail invalid("$name is not a file")
+        }
+    }
+    if content.len() == 0 { fail invalid("$name is 0 bytes, expected 1 to $limit") }
+    content.view_of().to_vec()
+}
+
+priv fn case_document(path: str, limit: u64) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid } {
+    std.json.Value.parse_bytes(case_read(path, limit)?) ?? fail invalid("the recording is not valid JSON")
+}
+
+priv fn case_sha(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
+
+priv fn case_asset(bytes: [u8]) -> std.json.Value { obj([("sha256", string_value(case_sha(bytes)))]) }
+
+priv fn case_module(bytes: [u8]) -> std.json.Value {
+    obj([("sha256", string_value(case_sha(bytes))), ("base64", string_value(std.enc.base64_str(bytes, .Standard)))])
+}
+
+priv fn case_decode(module: std.json.Value) -> Vec<u8> fails { projects.Invalid } {
+    let text = field(module, "base64").as_str() ?? fail invalid("the case has no module")
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail invalid("the module is not base64")
+    if bytes.len() == 0 || bytes.len() > CASE_MODULE { fail invalid("the module is ${bytes.len()} bytes, expected 1 to $CASE_MODULE") }
+    if case_sha(bytes) != txt(module, "sha256") { fail invalid("the module does not match its checksum") }
+    bytes
+}
+
+priv fn case_manifest(manifest: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    let names: Vec<str> = []
+    let out = std.json.object()
+    out.push("revision", field(manifest, "revision"))
+    for key in ["game", "vert", "frag", "lake", "atlas"] {
+        let name = txt(manifest, key)
+        if !forge_hash(name) { fail invalid("the manifest has a bad $key name") }
+        out.push(key, string_value(name))
+        names.push(name)
+    }
+    let material = field(manifest, "material")
+    let .List { items } = material else { fail invalid("the manifest has a bad material") }
+    for i in 0..items.len() { if items.get(i).as_f64().is_none() { fail invalid("the manifest has a bad material") } }
+    if forge_revision(names, material) != txt(manifest, "revision") { fail invalid("the manifest does not match its revision") }
+    out.push("material", material)
+    (move out).finish()
+}
+
+// Publish the complete file with a link, never replacing an earlier recording.
+priv fn case_publish(file: str, value: std.json.Value, limit: u64) needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    let text = "${value.encode()}\n"
+    if text.len() > limit { fail invalid("the case is over $limit bytes") }
+    let nonce = std.enc.hex_str(std.sys.Random.bytes(6) ?? fail invalid("Cannot generate a temporary name"))
+    let draft = "$file.$nonce.tmp"
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, 0x180)?
+        defer { let _ = std.sys.Fs.remove(draft) ?? () }
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(draft), std.path.OsPath.from_str(file))?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail invalid("EEXIST: file already exists, '$file'")
+        std.sys.IoError { .. } => fail invalid("Cannot write $file")
+    }
+}
+
+priv fn case_write(dir: str, manifest: std.json.Value, image: str, tape: std.json.Value, report: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    let revision = case_manifest(manifest)?
+    let pixels = case_read(image, CASE_IMAGE)?
+    let wasm = case_read("$dir/${txt(revision, "game")}.wasm", CASE_MODULE)?
+    let assets = std.json.object()
+    for (key, extension) in [("vert", "vert"), ("frag", "frag"), ("lake", "png"), ("atlas", "png")] {
+        let name = txt(revision, key)
+        let bytes = case_read("$dir/$name.$extension", CASE_IMAGE)?
+        if forge_asset(bytes) != name { fail invalid("the $key asset does not match its name") }
+        assets.push(key, case_asset(bytes))
+    }
+    if report.encode().len() > 262144 { fail invalid("the report is over 262144 bytes") }
+    let body = obj([("format", string_value("rend-live-case")), ("version", number(1)),
+        ("manifest", revision), ("assets", (move assets).finish()), ("image", case_asset(pixels)),
+        ("module", case_module(wasm)), ("tape", tape.clone()), ("report", report.clone())])
+    let file = "${case_absolute(image)?}$CASE_SUFFIX"
+    case_publish(file, put(body, "checksum", string_value(case_sha(body.encode()))), CASE_SIZE)?
+    file
+}
+
+priv fn case_without(v: std.json.Value, omitted: str) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != omitted { out.push(keys.get(i), values.get(i)) } }
+    }
+    (move out).finish()
+}
+
+fn replay_case(path: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+    replay_case_options(path, .Null)?
+}
+
+fn replay_case_options(path: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+    let file = case_absolute(path)?
+    let module = txt(options, "retryModule")
+    let run = if module == "" { options.clone() } else { put(options, "retryModule", string_value(case_absolute(module)?)) }
+    try { case_replay(file, run)? } catch {
+        projects.Invalid { message } => fail invalid("Could not replay $file: $message")
+    }
+}
+
+priv fn case_replay(file: str, options: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { projects.Invalid } {
+    if !file.ends_with(CASE_SUFFIX) { fail invalid("expected a .rendcase file") }
+    let v = case_document(file, CASE_SIZE)?
+    if txt(v, "format") != "rend-live-case" || num(v, "version") != 1 { fail invalid("the file is not a rend-live-case version 1") }
+    if case_sha(case_without(v, "checksum").encode()) != txt(v, "checksum") { fail invalid("the case does not match its checksum") }
+    let bytes = case_decode(field(v, "module"))?
+    let manifest = case_manifest(field(v, "manifest"))?
+    let (initial, steps, expect) = case_read_tape(field(v, "tape"))?
+    let run = case_options(options, steps.len())?
+    let pixels = case_read(file[..file.len() - CASE_SUFFIX.len()], CASE_IMAGE, true)?
+    if !pixels.is_empty() && case_sha(pixels) != txt(field(v, "image"), "sha256") {
+        fail invalid("the image next to the case does not match its checksum. Move it away to replay only the inputs")
+    }
+    let recorded = case_sha(bytes)
+    let module = if run.module == "" { move bytes } else { case_read(run.module, CASE_MODULE)? }
+    let details = obj([("file", string_value(file)), ("revision", field(manifest, "revision")),
+        ("image", string_value(if pixels.is_empty() { "missing" } else { "verified" })),
+        ("recordedModule", string_value(recorded)), ("ranModule", string_value(case_sha(module))),
+        ("requests", case_requests(initial, steps))])
+    let result = case_run(move module, initial, steps, expect, run)?
+    put(result, "case", details)
+}

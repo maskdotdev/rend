@@ -63,6 +63,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
     }
     if op == "test" { return test_workspace(root, cwd, args[3..])? }
+    if op == "art" { return art_command(root, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
@@ -243,6 +244,9 @@ priv fn run(args: [str]) -> u8
             return result.1
         }
         if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
+        if args.len() >= 3 && core_among(["dev", "live"], args[2]) && (core_among(args[3..], "--server") || core_among(args[3..], "--duo")) {
+            return server_command(args[0], args[1], args[2], args[3..])?
+        }
         if args.len() >= 3 && args[2] == "dev" { dev_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "live" {
             std.sys.Stdio.write_out("${live_line(args[0], args[1], args[3..])?}\n")?

@@ -1,0 +1,78 @@
+namespace fractara_recipe
+
+priv fn image(mut inputs: Vec<str>, path: str) -> projects.Texture needs { std.sys.Fs } fails { projects.Invalid } {
+    inputs.push(path.clone())
+    brush.load(path)?
+}
+
+/// The item atlases are grids of square cells. Check both dimensions before taking a slice.
+priv fn cell(sheet: projects.Texture, cols: u64, rows: u64, col: u64, row: u64) -> projects.Texture fails { projects.Invalid } {
+    let side = sheet.width / cols
+    if side * cols != sheet.width || side * rows != sheet.height {
+        fail projects.Invalid { message: "Fractara item sheet layout changed" }
+    }
+    brush.crop(sheet, col * side, row * side, side, side)
+}
+
+/// Paint all layers at the rig's registration size. Trimming them separately would move the sword and face.
+priv fn layer(mut dst: projects.Texture, src: projects.Texture) {
+    if src.width == 256 && src.height == 256 { brush.draw(mut dst, src, 0, 0) }
+    else { brush.draw(mut dst, brush.resized(src, 0, 0, src.width, src.height, 256, 256), 0, 0) }
+}
+
+priv fn character(mut atlas: projects.Texture, mut inputs: Vec<str>, art: str, body: projects.Texture,
+    weapon: projects.Texture, briar: bool) needs { std.sys.Fs } fails { projects.Invalid } {
+    let id = if briar { "female-body-4" } else { "male-body-2" }
+    let rig = "$art/character-rig/otherglass-v1"
+    let back = image(mut inputs, "$rig/hair-back/$id.png")?
+    let face = image(mut inputs, "$rig/faces/$id.png")?
+    let front = image(mut inputs, "$rig/hair-front/$id.png")?
+    let hero = brush.sheet(256, 256)
+    layer(mut hero, back)
+    let head = hero.clone()
+    layer(mut hero, body)
+    layer(mut hero, face)
+    layer(mut head, face)
+    layer(mut hero, front)
+    layer(mut head, front)
+    layer(mut hero, weapon)
+    // The second character occupies two gaps in the solo atlas.
+    if briar {
+        brush.fit(mut atlas, hero, 928, 112, 96, 144, 2, 12)?
+        brush.fit(mut atlas, head, 200, 166, 80, 80, 3, 12)?
+    } else {
+        brush.fit(mut atlas, hero, 0, 0, 160, 192, 3, 12)?
+        brush.fit(mut atlas, head, 816, 0, 96, 96, 3, 12)?
+    }
+}
+
+priv fn sprites(mut atlas: projects.Texture, mut inputs: Vec<str>, checkout: str) needs { std.sys.Fs } fails { projects.Invalid } {
+    let art = "$checkout/assets/runtime-source"
+    let public = "$checkout/packages/client/public/sprites"
+    let body = image(mut inputs, "$art/character-rig/modular-v1/body.png")?
+    let weapon = image(mut inputs, "$art/equipment-layers/weapons/iron-sword-starter-v2.png")?
+    character(mut atlas, mut inputs, art, body, weapon, false)?
+    character(mut atlas, mut inputs, art, body, weapon, true)?
+
+    let mob = image(mut inputs, "$art/mob-atlases/source/approved/mobs/phase_skitterer.png")?
+    brush.fit(mut atlas, mob, 160, 0, 160, 160, 13, 12)?
+    let motes = image(mut inputs, "$art/item-atlases/items/fracture-point/fracture-point-items-v1.webp")?
+    brush.fit(mut atlas, cell(motes, 4, 2, 1, 1)?, 320, 0, 112, 112, 3, 12)?
+    let bolas = image(mut inputs, "$art/item-atlases/crafting/crafting-items-atlas-v3.webp")?
+    brush.fit(mut atlas, cell(bolas, 4, 4, 3, 0)?, 432, 0, 112, 112, 3, 12)?
+    let sword = image(mut inputs, "$art/items/starter-weapons/iron-sword-v1.png")?
+    brush.fit(mut atlas, sword, 544, 0, 112, 112, 3, 12)?
+    for slot in [
+        ("items/common/gold-pile-v1", 656u64, 0u64, 80u64, 80u64),
+        ("items/common/pouch-v1", 736, 0, 80, 80),
+        ("items/approved/lightning-core-v1", 912, 0, 80, 80),
+        ("environment/biome-trees/mediterranean-olive-v1", 320, 112, 160, 144),
+        ("environment/healing-spruce-v2", 480, 112, 160, 144),
+        ("environment/vegetation/sunsage", 640, 112, 96, 96),
+        ("environment/calibration/field-rock-v1", 736, 112, 96, 96),
+        ("items/common/sunsage-leaves-v1", 832, 112, 96, 96),
+    ] {
+        let sprite = image(mut inputs, "$public/${slot.0}.png")?
+        brush.fit(mut atlas, sprite, slot.1, slot.2, slot.3, slot.4, 3, 12)?
+    }
+}

@@ -9,8 +9,8 @@ priv fn serve_policy(project: std.json.Value) -> str {
     if draw_truthy(field(project, "pictures")) { "$SERVE_POLICY; worker-src blob:" } else { SERVE_POLICY.clone() }
 }
 
-priv fn serve_headers(policy: str) -> Vec<(str, str)> {
-    [("Cache-Control", "no-store"), ("Content-Security-Policy", policy.clone()), ("Cross-Origin-Resource-Policy", "same-origin"),
+pub fn serve_headers(policy: str, cache: str = "no-store") -> Vec<(str, str)> {
+    [("Cache-Control", cache.clone()), ("Content-Security-Policy", policy.clone()), ("Cross-Origin-Resource-Policy", "same-origin"),
         ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")]
 }
 

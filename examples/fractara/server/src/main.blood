@@ -1,0 +1,161 @@
+// A private pipe to Rend. Keep reading even while the Go build or a gateway
+// reply is outstanding. Losing the caller must also stop the local cluster.
+namespace fixture
+
+priv fn worker_stopped(stop: std.sync.Atomic<bool>) -> bool { stop.load(.Acquire) }
+
+priv layer Caller(stop: view std.sync.Atomic<bool>): Stop {
+    fn requested() -> bool { worker_stopped(stop) }
+}
+
+/// Only the first start assigns a queue. A duplicate carrying another name
+/// still reaches the same seat, which can report "Already connected".
+priv fn worker_native_key(mut lanes: Map<str, bool>, req: std.json.Value) -> bool {
+    let key = text_field(req, "key")
+    let op = text_field(req, "op")
+    if op == "start" && !lanes.contains(key) {
+        lanes.insert(key.clone(), text_field(req, "name") == "native")
+    }
+    if op == "close" { return lanes.take_or_default(key) }
+    lanes.get(key) ?? false
+}
+
+priv fn listen_input(signal_fd: i32, input: std.sync.Channel<std.json.Value>, stop: std.sync.Atomic<bool>, ready: std.sync.Atomic<bool>,
+    progress: std.sync.Mutex<PendingInspection>, second: std.sync.Channel<std.json.Value>, duo: bool)
+    needs { std.sys.Poll, std.sys.Stdio } fails { Fault, std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register(mut poll, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut poll, signal_fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let lanes: Map<str, bool> = Map.new()
+    let bytes = std.bytes.Bytes.with_capacity(8192)
+    while !stop.load(.Acquire) {
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(50_000_000))?
+        for event in events {
+            if event.token.raw == 1 || event.error { return }
+            let start = bytes.len()
+            if std.sys.Stdio.read_in_max(mut bytes, 65536)? == 0 { return }
+            let from = 0u64
+            let data = bytes.view_of()
+            for i in start..data.len() {
+                if i - from > 8 * 1024 * 1024 { fail Fault { message: "Fixture request too long" } }
+                if data[i] != 10 { continue }
+                let req = std.json.Value.parse_bytes(data[from..i]) ?? fail Fault { message: "Malformed fixture request" }
+                if !req.is_object() { fail Fault { message: "Expected a fixture request" } }
+                from = i + 1
+                if text_field(req, "op") == "inspect" {
+                    if !ready.load(.Acquire) {
+                        if !send_reply(worker_answer(req, .Null)) { return }
+                        continue
+                    }
+                    if inspect_during_turn(progress, req) is .Some(sent) {
+                        if !sent { return }
+                        continue
+                    }
+                }
+                let own = !duo && worker_native_key(mut lanes, req)
+                let sent = if own { second.try_send(move req) } else { input.try_send(move req) }
+                if sent is .Err(_) { fail Fault { message: "Too many fixture requests" } }
+            }
+            if from > 0 {
+                let left = std.bytes.Bytes.with_capacity(8192)
+                left.push_bytes(data[from..])
+                bytes = move left
+            }
+        }
+    }
+}
+
+priv fn watch_input(signal_fd: i32, input: std.sync.Channel<std.json.Value>, stop: std.sync.Atomic<bool>, ready: std.sync.Atomic<bool>,
+    progress: std.sync.Mutex<PendingInspection>, second: std.sync.Channel<std.json.Value>, duo: bool)
+    -> u8 needs { std.sys.Poll, std.sys.Stdio } {
+    defer stop.store(true, .Release)
+    try { listen_input(signal_fd, input, stop, ready, progress, second, duo)?; 0 } catch {
+        Fault { message } => { std.sys.Stdio.eprintln("Fractara driver failed: $message"); 1 },
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot watch the fixture input"); 1 },
+    }
+}
+
+priv fn fixture_run(args: [str], input: std.sync.Channel<std.json.Value>, ready: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>,
+    second: std.sync.Channel<std.json.Value>, progress: std.sync.Mutex<PendingInspection>)
+    needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    let duo = args.len() == 4
+    let root = args[0]
+    let channel = std.sync.Channel.new<str>(1)
+    defer std.sync.Channel.release(move channel)
+    let done = std.sync.Atomic.new(false)
+    scope {
+        let geodata = fork { geodata_serve(root, channel, done) }
+        defer std.tasks.Task.join_ok(move geodata)
+        defer done.store(true, .Release)
+        let geo = geodata_env(channel)?
+        if stopping() { return }
+        let pool = start_pool(root, args[1], args[2], duo, geo)?
+        defer pool.close()?
+        if stopping() { return }
+        if duo {
+            let room = start_duo(mut pool)?
+            defer room.close()?
+            worker_shared_loop(mut pool, mut room, input, ready, stop)?
+        } else {
+            if !worker_ready(ready) { return }
+            let copy = pool.clone()
+            let env = std.sys.Env.snapshot()
+            scope {
+                let task = fork { worker_native(copy, second, progress, stop, env) }
+                let web = try worker_solo(mut pool, input)
+                stop.store(true, .Release)
+                let native = std.tasks.Task.join_ok(move task)
+                if web is .Err(Fault { message }) { fail Fault { message: message.clone() } }
+                if native != "" { fail Fault { message: native } }
+            }
+        }
+    }
+}
+
+priv fn fixture_launch(args: [str], signal_fd: i32, stop: std.sync.Atomic<bool>, progress: std.sync.Mutex<PendingInspection>)
+    -> u8 needs { FixtureIo, std.tasks.Tasks } {
+    let ready = std.sync.Atomic.new(false)
+    let duo = args.len() == 4
+    let input = std.sync.Channel.new<std.json.Value>(1024)
+    let second = std.sync.Channel.new<std.json.Value>(1024)
+    defer std.sync.Channel.release(move second)
+    defer std.sync.Channel.release(move input)
+    scope {
+        let reader = fork { watch_input(signal_fd, input, stop, ready, progress, second, duo) }
+        let status = 0u8
+        try { fixture_run(args, input, ready, stop, second, progress)? } catch {
+            Fault { message } => {
+                if ready.load(.Acquire) {
+                    std.sys.Stdio.eprintln("Fractara driver failed: ${worker_message(message)}")
+                    status = 1
+                } else if !stopping() {
+                    let _ = send_reply(worker_fatal(message))
+                    status = 1
+                }
+            }
+        }
+        stop.store(true, .Release)
+        std.num.max(status, std.tasks.Task.join_ok(move reader))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 || args.len() > 4 || (args.len() == 4 && args[3] != "duo") {
+            std.sys.Stdio.eprintln("Expected the Fractara checkout, PostgreSQL bin, cache and optionally duo")
+            return 2
+        }
+        // Install before starting any tasks. Leave the watcher in place until
+        // every child has stopped, including during a second Ctrl-C.
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup]) ?? return 1
+        defer std.sys.Signals.close(move signals) ?? ()
+        let signal_fd = (std.sys.Signals.poll_fd(signals) ?? return 1).raw_fd()
+        let stop = std.sync.Atomic.new(false)
+        let progress = std.sync.Mutex.new(PendingInspection {})
+        defer { let _ = std.sync.Mutex.into_inner(move progress) }
+        provide { std.tasks.PoolTasks, Caller(stop), Observed(progress, 0, stop) } { fixture_launch(args, signal_fd, stop, progress) }
+    }
+}

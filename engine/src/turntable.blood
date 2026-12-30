@@ -4,7 +4,7 @@ namespace rend
 // it is seen from and draw it. Between two paintings the nearer one stretches to the size the thing
 // really has there, so a slow turn grows and shrinks smoothly instead of jumping.
 //
-// examples/driftline/art.mjs renders and packs such a set and writes the table.
+// The Driftline recipe packs such a set of Bloodshot renders and writes the table.
 
 /// One painting. `at` is the angle in tenths of a degree, 0 to 1800, with the front turned right.
 /// `x` to `h` is its place in the atlas. The rest are its edges in tenths of a stage pixel, measured

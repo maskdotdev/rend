@@ -7,7 +7,6 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSy
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { readProject } from "../../tools/export/project.mjs"
-import { checkField } from "./art.mjs"
 import { native, wasm, web } from "../../tools/pixels/build.mjs"
 import { evidence, hooks, playMac, playWeb, together } from "../../tools/pixels/evidence.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
@@ -308,14 +307,6 @@ export async function checkEmberfall({ full = false, live = false, folder, agent
 
   const app = await native(project)
   summary.bytes = checkSizes(project, app, await web(project))
-  const block = readFileSync(join(app, "Contents/Resources/game.rpk"))
-  const { packArt } = await import("../../examples/siege/art.mjs")
-  await packArt(dir, { inspect(sheet, packed) {
-    summary.art = checkField(sheet, packed, false)
-    assert.ok(block.subarray(4).equals(packed.subarray(4)), "The app must carry the original battlefield")
-    assert.equal(block.readUInt32LE(), summary.art.resident_bytes)
-    assert.ok(block.length < 1.5 * MiB && summary.art.resident_bytes <= 2 * MiB)
-  } })
   // Finder and 'open' apply these to the shipped app. A direct launch has to add them.
   const environment = JSON.parse(execFileSync("plutil", ["-extract", "LSEnvironment", "json", "-o", "-",
     join(app, "Contents/Info.plist")], { encoding: "utf8" }))

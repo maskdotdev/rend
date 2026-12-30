@@ -8,6 +8,23 @@ priv struct Mark {
 }
 priv struct Book { marks: Vec<Mark>, data: Vec<u8>, rise: u64, line: u64 }
 priv fn thousand(n: u64, d: u64) -> u64 { (1000*n+d/2)/d }
+
+// One subset from glyph_batch. Keep the font's native advance here so a
+// recipe drawing at pixel size can round just once, after fitting the cell.
+priv fn read_marks(data: [u8], codes: [u64], mut at: u64, mut marks: Vec<Mark>) {
+    let base = marks.len()
+    at += 12
+    for i in 0..codes.len() {
+        let w = word(data,at+4)
+        let h = word(data,at+8)
+        marks.push(Mark { code:codes[i], step:word(data,at), w, h,
+            x:word(data,at+12), y:word(data,at+16), alpha:at+20, n:codes.len(), index:i })
+        at += 20+w*h
+    }
+    for i in base..marks.len() { marks[i].pairs = at }
+    at += codes.len()*codes.len()
+}
+
 priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book needs { std.sys.Fs } fails { projects.Invalid } {
     let missing: Vec<u64> = []
     for code in 32..127 { missing.push(code) }
@@ -22,7 +39,7 @@ priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book ne
     let sets: Vec<Vec<u64>> = []
     for script in ["latin","latin-ext","greek","greek-ext","cyrillic","cyrillic-ext","vietnamese"] {
         if missing.is_empty() { break }
-        let file = "$root/tools/art/node_modules/@fontsource/$family/files/$family-$script-$weight-normal.woff2"
+        let file = font_file(root,family,script,weight)
         if !exists(file) { continue }
         let face = read_face(file)?
         let map = coverage(face)?
@@ -53,17 +70,9 @@ priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book ne
     let at = 0u64
     for codes in sets.view_of() {
         let units = word(data,at)
-        at += 12
         let base = marks.len()
-        for i in 0..codes.len() {
-            let w = word(data,at+4)
-            let h = word(data,at+8)
-            marks.push(Mark { code:codes[i], step:thousand(word(data,at),units), w, h,
-                x:word(data,at+12), y:word(data,at+16), alpha:at+20, n:codes.len(), index:i })
-            at += 20+w*h
-        }
-        for i in base..marks.len() { marks[i].pairs = at }
-        at += codes.len()*codes.len()
+        read_marks(data,codes,mut at,mut marks)
+        for i in base..marks.len() { marks[i].step = thousand(marks[i].step,units) }
     }
     marks.sort_by_key(|m| m.code)
     Book { marks:move marks, data:move data, rise, line }

@@ -1,0 +1,97 @@
+// Version 1 keeps only a checkpoint and the actions that led to the next one.
+// Read into fixed-size words before opening any guest code.
+namespace encounter_host
+
+priv fn case_list(v: std.json.Value, what: str, limit: u64) fails { projects.Invalid } {
+    if v is .List { .. } && v.len() > 0 && v.len() <= limit { return }
+    fail invalid("$what must be a list of 1 to $limit")
+}
+
+priv fn case_uint(v: std.json.Value, what: str, high: u64 = 0xffffffff, low: u64 = 0) -> u32 fails { projects.Invalid } {
+    if v.as_u64() is .Some(n) && n >= low && n <= high { return n.to_u32() }
+    fail invalid("$what must be a whole number from $low to $high")
+}
+
+priv fn case_frame(v: std.json.Value, what: str) -> CaseFrame fails { projects.Invalid } {
+    let state = field(v, "state")
+    case_list(state, "$what.state", 32)?
+    if state.len() != 32 { fail invalid("$what.state must have 32 words") }
+    let h = [0u32; 40]
+    for i in 0..32u64 { h[i] = case_uint(state.at(i) ?? .Null, "$what.state[$i]")? }
+    if h[0] != 3 { fail invalid("$what has state schema ${h[0]}, expected 3") }
+    let paused = field(v, "paused").as_bool() ?? fail invalid("$what.paused must be a boolean")
+    let hash = case_uint(field(v, "hash"), "$what.hash")?
+    h[32] = case_uint(field(v, "draws"), "$what.draws")?
+    h[33] = case_uint(field(v, "activated"), "$what.activated")?
+    h[34] = case_uint(field(v, "command"), "$what.command")?
+    CaseFrame { header: h, paused, hash }
+}
+
+priv fn case_input(n: std.json.Value, i: u64, what: str) -> u32 fails { projects.Invalid } {
+    let limit = match i { 0 => 8u64, 1 => 10, 5 => 1, _ => 0xffffffff }
+    case_uint(n, "$what ${CASE_FIELDS[i]}", limit)?
+}
+
+priv fn case_calls(v: std.json.Value, what: str) -> Vec<[u32; 6]> fails { projects.Invalid } {
+    case_list(v, what, 16)?
+    let calls: Vec<[u32; 6]> = []
+    for i in 0..v.len() {
+        let call = v.at(i) ?? .Null
+        case_list(call, "$what[$i]", 6)?
+        if call.len() != 6 { fail invalid("$what[$i] must have 6 words") }
+        let words = [0u32; 6]
+        for j in 0..6u64 { words[j] = case_input(call.at(j) ?? .Null, j, "$what[$i]")? }
+        calls.push(words)
+    }
+    calls
+}
+
+priv fn case_expect(v: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    let .Object { .. } = v else { fail invalid("expect must be an object") }
+    let out = std.json.object()
+    for key in ["bag", "ground"] {
+        if v.get_view(key) is .Some(n) { out.push(key, number(case_uint(n, "expect.$key")?.to_u64())) }
+    }
+    (move out).finish()
+}
+
+priv fn case_read_tape(v: std.json.Value) -> (CaseFrame, Vec<CaseStep>, std.json.Value) fails { projects.Invalid } {
+    let initial = case_frame(field(v, "initial"), "initial")?
+    let list = field(v, "steps")
+    case_list(list, "steps", CASE_STEPS)?
+    let ticks = 0u64
+    let steps: Vec<CaseStep> = []
+    for i in 0..list.len() {
+        let step = list.at(i) ?? .Null
+        let idle = case_uint(field(step, "idle"), "steps[$i].idle", CASE_IDLE)?.to_u64()
+        let calls = case_calls(field(step, "calls"), "steps[$i].calls")?
+        let after = case_frame(field(step, "after"), "steps[$i].after")?
+        let entry = CaseStep { idle, calls, after }
+        ticks += case_duration(entry)
+        steps.push(entry)
+    }
+    if ticks > CASE_TICKS { fail invalid("the tape has $ticks ticks, the limit is $CASE_TICKS") }
+    (initial, steps, case_expect(field(v, "expect"))?)
+}
+
+priv fn case_words(words: [u32]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for n in words { items.push(number(n.to_u64())) }
+    .List { items }
+}
+
+priv fn case_checkpoint(frame: CaseFrame) -> std.json.Value {
+    obj([("state", case_words(frame.header[..32])), ("paused", .Bool { value: frame.paused }),
+        ("hash", number(frame.hash.to_u64())), ("draws", number(frame.header[32].to_u64())),
+        ("command", number(frame.header[34].to_u64())), ("activated", number(frame.header[33].to_u64()))])
+}
+
+priv fn case_tape(initial: CaseFrame, steps: [CaseStep], expect: std.json.Value) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for step in steps {
+        let calls = std.buf.new<std.json.Value>()
+        for call in step.calls { calls.push(case_words(call)) }
+        items.push(obj([("idle", number(step.idle)), ("calls", .List { items: calls }), ("after", case_checkpoint(step.after))]))
+    }
+    obj([("initial", case_checkpoint(initial)), ("steps", .List { items }), ("expect", expect.clone())])
+}

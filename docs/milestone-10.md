@@ -78,15 +78,30 @@ Two small [recordings](../tests/riftfall/cases/README.md) make this easy to try.
 
 ## Build and share
 
-The launcher installs the pinned Blood compiler. Headless play needs a native C compiler and no Node.js. A web page needs Clang and `wasm-ld`. Preparing the artwork still starts [one recipe](../examples/riftfall/art.mjs) in Node.js. The regular Riftfall artwork build reads the bundled font strikes and uses no Canvas package. The optional independent Canvas comparisons use the [locked artwork packages](../tools/art/package.json). The native player needs Apple silicon, macOS 15 or newer, and Xcode command line tools. Riftfall's [asset list](../examples/riftfall/assets/pack.json) calls its [atlas builder](../examples/riftfall/art.mjs). The [Blood art package](../examples/riftfall/art/src/main.blood) trims cells, draws the costumes, carpets, lights and embers, lays out the cast and builds both renderers’ tables. Its executable is cached separately from the player. The shared [Blood fitter](../tools/export/projects/src/packet_fit.blood) trims source silhouettes, centers each pose and mirrors right-facing creatures. The host selects source files, stages the recipe and compresses the final banks. The [classic recipe](../examples/riftfall/assets/classic.json) lists the original paintings, sprites, fonts and sounds. The game also supplies a [Mac icon](../examples/riftfall/assets/icon.icns).
+The launcher installs the pinned Blood compiler. Headless play needs a native C compiler. A web page needs Clang and `wasm-ld`. The native player needs Apple silicon, macOS 15 or newer, and Xcode command line tools. Headless play and ordinary artwork builds need no Node.js or Canvas package.
+
+### Refresh the artwork
+
+Riftfall's [asset list](../examples/riftfall/assets/pack.json) selects a [Blood recipe](../examples/riftfall/recipe/src/main.blood). Builds run it automatically when the inputs change. To refresh the art separately and inspect what a renderer will use, run either command from the repository root.
+
+```sh
+./rend art riftfall --renderer quads
+./rend art riftfall --renderer pixels
+```
+
+Each command prints a private folder under `.rend/art/riftfall/`. Both contain `riftfall.rpk` and an `inputs.json` listing the files read. Quads also produces `cast.png` and uses the WebP backgrounds listed in [the project](../examples/riftfall/export.json). Pixels packs the cast and chamber plates into its bank. Omitting `--renderer` chooses Quads. The next build with the same renderer and inputs can reuse the result. Leave these files in the printed folder.
+
+The [classic recipe](../examples/riftfall/assets/classic.json) lists the original paintings, sprites, fonts and sounds. The [fitter](../tools/export/projects/src/packet_fit.blood) trims silhouettes, centers each pose and mirrors right-facing creatures. The [painter](../examples/riftfall/art/painter/src) draws costumes, carpets, lights and embers, lays out the cast and builds the renderer's tables. The recipe uses bundled font strikes and compiles separately from the player. The game also supplies a [Mac icon](../examples/riftfall/assets/icon.icns).
 
 For the Fractara roster, set `FRACTARA_ROOT` to a local Fractara checkout with the runtime art, client and marketing images. The builder also looks under `~/code/games/fractara`. With no checkout it uses Riftfall's own enemy art for the same roles. Set `FRACTARA_ROOT=""` to test that fallback explicitly. Both share the same rules and recordings. Private creature sources stay outside this repository and generated atlases go into `.rend/`.
 
-The six new arena paintings and the landmark sheet were generated for Riftfall. The original five halls also supply the four shared dungeon settings. [The plate recipe](../tools/riftfall/plates.mjs) rebuilds the checked-in murals and landmark sheet from the private paintings and the five decoded original frames. Supply the decoded title as `plate-0.png` alongside the halls to rebuild the twelve independent WebP backgrounds for quads. Ordinary builds use the prepared assets. In the pixels build, one table at the end of the atlas indexes eleven independent 480 × 270 Rend plates. On a scene change the renderer decodes one into the start of its existing wall buffer, expands it backwards and draws the chamber's static lighting, inlay and props once.
+The six new arena paintings and the landmark sheet were generated for Riftfall. The original five halls also supply the four shared dungeon settings. Ordinary builds use the prepared assets. Rebuilding the source murals from the private paintings and the five decoded original frames is a separate step. The [plate tool](../tools/riftfall/plates.mjs) and independent Canvas comparisons use Node.js and the [locked artwork packages](../tools/art/package.json). Supply the decoded title as `plate-0.png` alongside the halls to rebuild all twelve WebP backgrounds. In the Pixels build, one table at the end of the atlas indexes eleven independent 480 × 270 Rend plates. On a scene change the renderer decodes one into the start of its existing wall buffer, expands it backwards and draws the chamber's static lighting, inlay and props once.
 
 In the pixels build the ten guardians use Rend’s tile codec and [compact sprite rows](../examples/riftfall/src/portraits.blood). The player keeps two color samples per word and expands the visible guardian for the same clipping, attack lighting and hit effects as other foes. The compact format preserves all four bits of each color and alpha channel. The replay journal still holds three seconds of inputs.
 
 The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/export/projects/src/packet_recipe.blood) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
+
+### Export a player
 
 ```sh
 ./rend export riftfall --targets macos,web

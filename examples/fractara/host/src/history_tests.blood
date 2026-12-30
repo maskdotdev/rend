@@ -1,0 +1,117 @@
+namespace encounter_host
+
+priv fn history_shown(tick: u32, revision: str = "one") -> std.json.Value {
+    let frame = CaseFrame { hash: tick }
+    frame.header[0] = 3
+    frame.header[1] = tick
+    frame.header[32] = 1
+    put(case_checkpoint(frame), "revision", string_value(revision))
+}
+
+test "history: keep touches, clock gaps and the pause actually used, even through a copied trail" {
+    let h = History {}
+    h.accept(history_shown(77), .Null, .Null)
+    h.accept(history_shown(93), .Null, std.json.Value.parse("[[0,1,20,71,2,0]]")?)
+    let paused = put(history_shown(95), "paused", .Bool { value: true })
+    h.accept(paused, put(put(idle(), "ticks", number(2)), "paused", number(1)), .Null)
+    assert h.steps.len() == 2 && h.steps[0].idle == 16 && h.steps[1].idle == 0
+    assert h.steps[0].calls[0] == [0u32, 1, 20, 71, 2, 0]
+    let branch = h.clone()
+    branch.accept(paused, put(idle(), "op", number(3)), .Null)
+    assert branch.steps[2].calls[0] == [0u32, 3, 0, 0, 0, 1]
+    assert h.steps.len() == 2 && h.generation != branch.generation
+    for _ in 0..20u64 { h.accept(paused, idle(), .Null) }
+    assert h.steps.len() == 2
+    for _ in 0..2u64 { h.accept(paused, put(idle(), "op", number(8)), .Null) }
+    assert h.steps.len() == 4
+}
+
+test "history: suspended time, malformed calls, reload and retention start at known checkpoints" {
+    let h = History {}
+    h.accept(history_shown(1), .Null, .Null)
+    h.accept(history_shown(7), .Null, std.json.Value.parse("[[2,6,0,0,0,0],[4,0,0,0,0,0],[2,7,0,0,0,0],[1,0,0,0,0,0]]")?)
+    assert h.steps[0].idle == 3 && h.ticks == 12
+    for bad in ["null", "[]", "[[]]", "[[9,0,0,0,0,1]]", "[[0,10,65,0,0,2]]", "[[0,0,0,-1,0,0]]", "[[0,11,0,0,0,0]]"] {
+        h.accept(history_shown(1), .Null, std.json.Value.parse(bad)?)
+        assert h.boundary == "unknown input" && h.steps.is_empty()
+    }
+    h.accept(history_shown(8000), idle(), .Null)
+    assert h.boundary == "clock gap" && h.initial.header[1] == 8000
+    h.accept(history_shown(0, "two"), idle(), .Null)
+    assert h.boundary == "reload" && h.steps.is_empty()
+    for i in 1..12u32 { h.accept(history_shown(i * 7200, "two"), idle(), .Null) }
+    assert h.boundary == "retention limit" && h.ticks == 72000 && h.initial.header[1] == 7200
+}
+
+test "history: save a fresh hunt with the right storage totals and leave the original intact" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let game = "0123456789abcdef"
+        let hash = forge_asset("asset")
+        let material = std.json.Value.parse("[1,1,1,0]")?
+        let revision = forge_revision([game.clone(), hash.clone(), hash.clone(), hash.clone(), hash.clone()], material)
+        let manifest = obj([("revision", string_value(revision)), ("game", string_value(game)),
+            ("vert", string_value(hash)), ("frag", string_value(hash)), ("atlas", string_value(hash)),
+            ("lake", string_value(hash)), ("material", material)])
+        for extension in ["vert", "frag", "png"] { std.sys.write_text("/$hash.$extension", "asset")? }
+        std.sys.write_text("/$game.wasm", "module")?
+        std.sys.write_text("/proof.png", "frame")?
+        let h = History {}
+        h.accept(history_shown(1, revision), .Null, .Null)
+        h.accept(history_shown(2, revision), idle(), .Null)
+        let reset = case_frame(history_shown(3), "reset")?
+        reset.header[8] = 5
+        reset.header[21] = 11
+        h.accept(put(case_checkpoint(reset), "revision", string_value(revision)), put(idle(), "op", number(4)), .Null)
+        let final = reset
+        final.header[8] = 0
+        final.header[11] = 1
+        let frame = put(put(put(case_checkpoint(final), "revision", string_value(revision)), "name", string_value("web")), "file", string_value("/proof.png"))
+        h.accept(frame, put(idle(), "op", number(8)), .Null)
+        let report = std.json.Value.parse(r#"{"stored":{"bag":0,"ground":12},"requests":[{"serial":9},{"serial":11}]}"#)?
+        let from_reset = obj([("web", number(11))])
+        assert (try h.save(put(frame, "hash", number(77)), manifest, "/", report, .Null, from_reset)).is_err()
+        let saved = h.save(frame, manifest, "/", report, number(19), from_reset)?
+        assert num(saved, "steps") == 2 && txt(saved, "boundary") == "reset"
+        assert num(field(saved, "expect"), "bag") == 19 && num(field(saved, "expect"), "ground") == 12
+        assert h.steps.len() == 3 && h.initial.header[1] == 1
+        let body = case_document("/proof.png.rendcase", CASE_SIZE)?
+        assert txt(body, "checksum") == case_sha(case_without(body, "checksum").encode())
+        assert field(field(body, "report"), "requests").encode() == "[{\"serial\":11}]"
+        let (initial, steps, _) = case_read_tape(field(body, "tape"))?
+        assert initial.header[1] == 2 && steps[0].calls[0][1] == 4
+        assert (try h.save(frame, manifest, "/", report, .Null, .Null)).is_err()
+        assert body == case_document("/proof.png.rendcase", CASE_SIZE)?
+    } }
+}
+
+test "cases: refuse an ambiguous request and withhold all remaining server inputs" {
+    let before = CaseFrame {}
+    let after = before
+    after.header[21] = 1
+    let step = CaseStep { idle: 0, after, calls: [[0u32, 10, 66, 0, 0, 0], [0u32, 8, 1, 0, 0, 0]] }
+    assert case_open(before, step, 1).is_none()
+    let p = CasePlay { frame: before, mode: "retry", deadline: 0 }
+    let result = case_stop(p, [step.clone(), step.clone()], 0, 1, after, "ambiguous request")
+    assert !flag(result, "ok") && flag(result, "needsServer")
+    assert num(result, "withheld") == 2 && num(result, "steps") == 0
+    assert !flag(case_done(p, 1, obj([])), "passed")
+    assert !flag(case_done(p, 1, obj([("ground", number(1))])), "passed")
+    assert flag(case_done(p, 1, obj([("bag", number(0))])), "passed")
+}
+
+test "fork: a batch starts with its own guard and accepts only player actions" {
+    let request = std.json.Value.parse(r#"{"op":"batch","actions":[{"op":"step"},{"op":"key","key":"B"},{"op":"rewind"}],"expected":8,"draw":"last"}"#)?
+    let (plan, last) = fork_plan(request)?
+    assert last && plan.len() == 4
+    assert plan[0].expected == 8 && plan[0].words[1] == 0
+    assert plan[1].words == [1u32, 0, 0, 0, 0, 1]
+    assert plan[2].words == [0u32, 10, 66, 0, 0, 2]
+    assert plan[3].rewind
+    for text in [r#"{"op":"batch","actions":[]}"#, r#"{"op":"batch","actions":[{"op":"batch"}]}"#,
+        r#"{"op":"batch","actions":[{"op":"step"},{"op":"fact","x":2,"y":24}]}"#,
+        r#"{"op":"key","key":"B","ticks":1}"#, r#"{"op":"step","expected":4294967295}"#,
+        r#"{"op":"inspect","state":[]}"#, r#"{"op":"redeliver"}"#] {
+        let invalid_request = std.json.Value.parse(text)?
+        assert (try fork_plan(invalid_request)).is_err()
+    }
+}

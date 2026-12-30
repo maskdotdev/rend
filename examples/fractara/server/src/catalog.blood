@@ -1,0 +1,100 @@
+namespace fixture
+
+// Read only the generated literals in the local checkout. Nothing from the checkout runs in the worker.
+// The names, add columns and mask groups all come from the same file as the hash checked on every view.
+struct Catalog {
+    hash: str = "", kinds: std.json.Value = .Null, species: std.json.Value = .Null,
+    states: std.json.Value = .Null, reasons: std.json.Value = .Null, stun_code: str = "=stun",
+    layouts: Vec<RowLayout> = []
+}
+struct RowLayout { kind: str, add: Vec<str> = [], changes: Vec<ColumnChange> = [], bits: i64 = 0 }
+struct ColumnChange { bit: i64, name: str, columns: Vec<str> }
+
+fn load_catalog(root: str) -> Catalog needs { std.sys.Fs } fails { Fault } {
+    let path = "$root/packages/shared/src/aoi-v3/catalog.gen.ts"
+    let bytes = std.sys.Fs.read(path) ?? fail Fault { message: "Cannot read the generated AOI catalog at $path" }
+    catalog_from_source(std.text.from_utf8_lossy(bytes))?
+}
+
+// The generator prints one member per line, with bare numeric keys and trailing commas.
+// Quote just those keys. Remove a trailing comma only before a closing brace or bracket.
+priv fn catalog_literal(source: str, name: str) -> std.json.Value fails { Fault } {
+    let head = "export const $name = "
+    let bad = Fault { message: "Cannot read $name from the generated AOI catalog" }
+    let start = (source.find(head) ?? fail bad) + head.len()
+    let end = source.find_from(" as const;", start) ?? fail bad
+    let lines: Vec<str> = []
+    for line in source[start..end].clone().split("\n") {
+        let part = line.trim()
+        if part.is_empty() { continue }
+        if (part.starts_with("}") || part.starts_with("]")) && !lines.is_empty() {
+            let last = lines.len() - 1
+            if lines[last].ends_with(",") { lines[last] = lines[last][..lines[last].len() - 1].clone() }
+        }
+        if part.byte(0) >= 48 && part.byte(0) <= 57 {
+            let colon = part.find(":") ?? fail bad
+            lines.push("\"${part[..colon]}\"${part[colon..]}")
+        } else { lines.push(part.clone()) }
+    }
+    let text = std.text.join(lines, "")
+    std.json.Value.parse(text) ?? fail bad
+}
+
+fn catalog_from_source(source: str) -> Catalog fails { Fault } {
+    let hash = catalog_literal(source, "CATALOG_HASH")?.as_str() ?? ""
+    let kinds = catalog_literal(source, "ENTITY_KIND_CODE_TO_NAME")?
+    let species = catalog_literal(source, "MOB_SPECIES_CODE_TO_NAME")?
+    let states = catalog_literal(source, "COMBAT_STATE_CODE_TO_NAME")?
+    let reasons = catalog_literal(source, "REMOVAL_REASON_CODE_TO_NAME")?
+    let add = catalog_literal(source, "ADD_COLUMNS_BY_ENTITY_KIND")?
+    let masks = catalog_literal(source, "FIELD_MASKS_BY_ENTITY_KIND")?
+    let groups = catalog_literal(source, "DELTA_COLUMNS_BY_ENTITY_KIND")?
+    let bad = Fault { message: "Invalid AOI catalog tables" }
+    if hash == "" || !kinds.is_object() || !states.is_object() || !species.is_object() || !reasons.is_object() ||
+        !masks.is_object() || !groups.is_object() { fail bad }
+    let stun_code = "=stun"
+    if source.contains("export const EFFECT_KIND_CODE_TO_NAME = ") {
+        let effects = catalog_literal(source, "EFFECT_KIND_CODE_TO_NAME")?
+        if effects is .Object { keys, .. } {
+            for i in 0..keys.len() { if text_field(effects, keys[i]) == "stun" { stun_code = keys[i].clone(); break } }
+        } else { fail bad }
+    }
+    Catalog { hash, kinds, species, states, reasons, stun_code, layouts: catalog_layouts(add, masks, groups)? }
+}
+
+fn catalog_layouts(add: std.json.Value, masks: std.json.Value, groups: std.json.Value) -> Vec<RowLayout> fails { Fault } {
+    let bad = Fault { message: "Invalid columns or field masks in the AOI catalog" }
+    let layouts: Vec<RowLayout> = []
+    let .Object { keys, .. } = add else { fail bad }
+    for i in 0..keys.len() {
+        let kind = keys[i].clone()
+        let layout = RowLayout { kind: kind.clone() }
+        let columns = field(add, kind)
+        if !columns.is_array() { fail bad }
+        for k in 0..columns.len() {
+            let name = text_field(columns.at(k) ?? .Null, "name")
+            if name == "" { fail bad }
+            layout.add.push(name)
+        }
+        let bits = field(masks, kind)
+        let grouped = field(groups, kind)
+        if bits is .Object { keys: fields, .. } {
+            for k in 0..fields.len() {
+                let name = fields[k].clone()
+                let bit = field(bits, name).as_i64() ?? fail bad
+                if bit <= 0 || (bit & (bit - 1)) != 0 || (layout.bits & bit) != 0 { fail bad }
+                layout.bits = layout.bits | bit
+                let names = field(grouped, name)
+                let changed: Vec<str> = []
+                if names is .Null { changed.push(name.clone()) }
+                else if names.is_array() {
+                    for j in 0..names.len() { changed.push((names.at(j) ?? .Null).as_str() ?? fail bad) }
+                } else { fail bad }
+                layout.changes.push(ColumnChange { bit, name, columns: changed })
+            }
+        }
+        layout.changes.sort_by({ (a: ColumnChange, b: ColumnChange) -> Ordering => a.bit.cmp(b.bit) })
+        layouts.push(layout)
+    }
+    layouts
+}

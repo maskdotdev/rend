@@ -1,0 +1,214 @@
+namespace fixture
+
+// One projection belongs to one join. Unknown non-negative quantities use -1, unknown names use "",
+// and Geo.known distinguishes a missing position from either coordinate being zero.
+@derive(Copy)
+struct Geo { lat: f64 = 0.0, lng: f64 = 0.0, known: bool = false }
+struct CharacterView {
+    character_id: str = "", position: Geo = Geo {}, health: f64 = -1.0, max_health: f64 = -1.0,
+    combat_state: str = "", gold: f64 = -1.0, level: f64 = -1.0
+}
+struct MobView {
+    mob_id: str = "", species: str = "", position: Geo = Geo {}, health: f64 = -1.0, max_health: f64 = -1.0,
+    combat_state: str = "", level: f64 = -1.0, in_view: bool = false, removal_reason: str = ""
+}
+struct Mote {
+    world_item_id: str = "", dropped_by_character_id: str = "", quantity: f64 = -1.0,
+    position: Geo = Geo {}, expires_at_ms: i64 = 0
+}
+struct InventoryView { bolas: i64 = -1, rift_motes: i64 = -1, synced: bool = false, revision: i64 = -1, error: str = "" }
+struct Stun { effect_id: str = "", source_id: str = "", started_at_ms: i64 = 0, expires_at_ms: i64 = 0 }
+struct Kill { mob_id: str = "", attacker_id: str = "", event_id: str = "" }
+struct ViewStatus {
+    synced: bool = false, catalog_matched: bool = false, catalog_hash: str = "", resync_reason: str = "",
+    epoch: i64 = -1, revision: i64 = -1, undecoded: Vec<str> = []
+}
+struct Snapshot {
+    character: CharacterView = CharacterView {}, mob: MobView = MobView {}, inventory: InventoryView = InventoryView {},
+    stun: Stun = Stun {}, kill: Kill = Kill {}, view: ViewStatus = ViewStatus {}, rift_motes: Vec<Mote> = []
+}
+struct ProjectedCommand { name: str, payload: std.json.Value }
+fn projection_command(action: str, id: str) -> ProjectedCommand fails { Fault } {
+    if id == "" { fail Fault { message: "$action needs a target id" } }
+    let name = match action {
+        "bolas" => "combat.throw_bolas", "attack" => "combat.attack_mob", "pickup" => "inventory.pickup_world_item",
+        _ => fail Fault { message: "Unknown action $action" },
+    }
+    let payload = std.json.object()
+    payload.push(if action == "pickup" { "world_item_id" } else { "mob_id" }, string_value(id))
+    ProjectedCommand { name, payload: payload.finish() }
+}
+
+struct Projection {
+    catalog: Catalog = Catalog {}, character_id: str = "", mob_id: str = "",
+    runtime_seen: bool = false, sheet: Map<str, std.json.Value> = Map.new<str, std.json.Value>(),
+    position: Geo = Geo {}, move_seq: i64 = -1,
+
+    items: Vec<HeldItem> = [], items_revision: i64 = -1, refused: i64 = 0, inventory_error: str = "",
+    early_items: Vec<std.json.Value> = [],
+
+    target: AoiEntity = AoiEntity {}, present: bool = false, removal_reason: str = "",
+    stuns: Vec<SeenStun> = [], effects: Option<str> = .None, killed: bool = false,
+    kill: Kill = Kill {}, combat_events: Vec<str> = [],
+
+    rows: Vec<AoiEntity> = [], view: ViewStatus = ViewStatus {}, origin: Geo = Geo {}, base: i64 = -1,
+    replacements: AoiPages = AoiPages {}, deltas: AoiPages = AoiPages {}, early_aoi: Vec<EarlyFrame> = []
+}
+
+fn projection(character_id: str, mob_id: str, catalog: Catalog) -> Projection {
+    Projection { character_id: character_id.clone(), mob_id: mob_id.clone(), catalog: catalog.clone() }
+}
+
+fn Projection.receive(mut p: Projection, topic: str, event: str, payload: std.json.Value) fails { Fault } {
+    if event == "phx_close" || event == "phx_error" {
+        if topic.starts_with("character:") { p.inventory_error = "channel_down" }
+        if topic.starts_with("overworld:") { p.drop_view() }
+        return
+    }
+    let key = match event { "snapshot" => "snapshot_type", "state_update" => "update_type", _ => return }
+    let body = field(payload, "payload")
+    if !body.is_object() { return }
+    let kind = text_field(payload, key)
+    match kind {
+        "character.runtime" => {
+            p.merge_sheet(body, !p.runtime_seen)
+            p.move_to(field(body, "world"), !p.runtime_seen)
+            p.runtime_seen = true
+        },
+        "character.position.updated" => p.move_to(field(body, "world"), false),
+        "character.combat_state.updated" | "character.progression.updated" => p.merge_sheet(body, false),
+        "character.inventory" | "character.inventory.updated" => p.replace_items(body),
+        "character.inventory.delta" => p.inventory_delta(body),
+        "combat.event" => p.combat_event(body),
+        "combat.effect.updated" | "combat.effect.removed" => p.on_effect(body, kind == "combat.effect.removed"),
+        "overworld.state.v3" => p.replacement(body)?,
+        "aoi.delta" | "aoi.motion" => p.on_aoi(kind, body)?,
+        "aoi.resync_required" => if p.view.catalog_matched {
+            let reason = text_field(body, "reason")
+            p.view.resync_reason = if reason == "" { "server" } else { reason }
+        },
+        _ => {},
+    }
+}
+
+fn Projection.snapshot(mut p: Projection) -> Snapshot {
+    let character = CharacterView {
+        character_id: p.character_id.clone(), position: p.position,
+        health: (p.sheet.get("current") ?? .Null).as_f64() ?? -1.0, max_health: (p.sheet.get("max") ?? .Null).as_f64() ?? -1.0,
+        combat_state: (p.sheet.get("combat_state") ?? .Null).as_str() ?? "",
+        gold: (p.sheet.get("gold") ?? .Null).as_f64() ?? -1.0, level: (p.sheet.get("level") ?? .Null).as_f64() ?? -1.0,
+    }
+    let target = p.target
+    let mob = MobView {
+        mob_id: target.id.clone(), in_view: p.present, removal_reason: p.removal_reason.clone(), position: target.position,
+        species: aoi_name(mut p.view, "species", p.catalog.species, target.value("species")),
+        combat_state: aoi_name(mut p.view, "combat_state", p.catalog.states, target.value("combat_state")),
+        level: target.value("level").as_f64() ?? -1.0, health: target.value("hp_abs").as_f64() ?? -1.0,
+        max_health: target.value("max_hp_abs").as_f64() ?? -1.0
+    }
+    let rift_motes: Vec<Mote> = []
+    for row in p.rows.view_of() {
+        if row.kind == "world_item" && row.value("item_id").as_str() == .Some("rift_mote") {
+            rift_motes.push(Mote {
+                world_item_id: row.id.clone(), dropped_by_character_id: row.value("dropped_by_character_id").as_str() ?? "",
+                quantity: row.value("quantity").as_f64() ?? -1.0, position: row.position,
+                expires_at_ms: p.tick_time(aoi_int(row.value("expires_at")) ?? 0)
+            })
+        }
+    }
+    let inventory = InventoryView {
+        bolas: p.held("bolas"), rift_motes: p.held("rift_mote"), revision: p.items_revision,
+        error: p.inventory_error.clone(), synced: p.items_revision >= 0 && p.inventory_error == ""
+    }
+    let view = p.view.clone()
+    view.synced = view.catalog_matched && view.resync_reason == ""
+    view.undecoded.sort()
+    let stun = Stun {}
+    for seen in p.stuns.view_of() {
+        if !seen.ended && seen.stun.expires_at_ms > stun.expires_at_ms { stun = seen.stun.clone() }
+    }
+    Snapshot { character, mob, inventory, stun, kill: p.kill.clone(), view, rift_motes }
+}
+
+// Updates can beat the first unrevisioned snapshot. Let that first one fill only the missing fields.
+fn Projection.merge_sheet(mut p: Projection, body: std.json.Value, beneath: bool) {
+    for (part, key) in [("health", "current"), ("health", "max"), ("health", "combat_state"), ("progression", "level"), ("economy", "gold")] {
+        if beneath && p.sheet.contains(key) { continue }
+        let value = field(body, part).get(key) ?? continue
+        p.sheet.insert(key.clone(), value)
+    }
+}
+
+fn Projection.move_to(mut p: Projection, world: std.json.Value, beneath: bool) {
+    let lat = field(world, "lat").as_f64() ?? return
+    let lng = field(world, "lng").as_f64() ?? return
+    let seq = aoi_int(field(world, "last_move_seq")) ?? return
+    if seq <= p.move_seq { return }
+    p.move_seq = seq
+    if !beneath || !p.position.known { p.position = Geo { lat, lng, known: true } }
+}
+
+struct HeldItem { instance: str, item: str, quantity: i64 }
+
+fn merge_items(mut into: Vec<HeldItem>, items: std.json.Value) {
+    let .List { items: rows } = items else { return }
+    for i in 0..rows.len() {
+        let instance = text_field(rows[i], "instance_id")
+        let item = text_field(rows[i], "item_id")
+        let quantity = aoi_int(field(rows[i], "quantity")) ?? continue
+        if instance == "" || item == "" { continue }
+        let n = into.len()
+        let at = n
+        for j in 0..n { if into[j].instance == instance { at = j; break } }
+        let entry = HeldItem { instance, item, quantity }
+        if at == n { into.push(entry) } else { into[at] = entry }
+    }
+}
+
+fn Projection.replace_items(mut p: Projection, body: std.json.Value) {
+    let revision = aoi_int(field(body, "revision")) ?? 0
+    let items = field(body, "items")
+    if !items.is_array() || revision < 0 || revision < p.items_revision { return }
+    p.items.clear()
+    merge_items(mut p.items, items)
+    p.items_revision = revision
+    if revision >= p.refused { p.inventory_error = "" }
+    let early = std.mem.take(mut p.early_items)
+    for frame in early.view_of() { p.inventory_delta(frame) }
+}
+
+fn Projection.refuse_items(mut p: Projection, revision: i64, reason: str) {
+    if revision > p.refused { p.refused = revision }
+    if p.inventory_error == "" { p.inventory_error = reason.clone() }
+}
+
+fn Projection.inventory_delta(mut p: Projection, body: std.json.Value) {
+    if p.items_revision < 0 {
+        if p.early_items.len() == 16 { let _ = p.early_items.remove(0) ?? return }
+        p.early_items.push(body.clone())
+        return
+    }
+    let revision = aoi_int(field(body, "revision")) ?? return
+    if revision <= p.items_revision { return }
+    if aoi_int(field(body, "base_revision")) != .Some(p.items_revision) { p.refuse_items(revision, "base_revision"); return }
+    // The server's item count vouches for the whole list, including items the game never displays.
+    let next = p.items.clone()
+    let removed = field(body, "removed_item_ids")
+    if removed is .List { items } {
+        for i in 0..items.len() {
+            let id = items[i].as_str() ?? items[i].encode()
+            for j in 0..next.len() { if next[j].instance == id { let _ = next.remove(j) ?? break; break } }
+        }
+    }
+    merge_items(mut next, field(body, "items"))
+    if aoi_int(field(body, "item_count")) != .Some(next.len().to_i64()) { p.refuse_items(revision, "item_count"); return }
+    p.items = next
+    p.items_revision = revision
+}
+
+fn Projection.held(p: Projection, item: str) -> i64 {
+    if p.items_revision < 0 { return -1 }
+    let total = 0i64
+    for entry in p.items.view_of() { if entry.item == item { total += entry.quantity } }
+    total
+}

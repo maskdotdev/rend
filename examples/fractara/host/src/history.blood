@@ -1,0 +1,130 @@
+// One trail per seat. A call includes the pause bit actually used, even when
+// the agent asked to keep the previous one. A gap starts a new trail.
+namespace encounter_host
+
+priv const CASE_STEPS: u64 = 2048
+priv const CASE_IDLE: u64 = 7200
+priv const CASE_TICKS: u64 = 72000
+priv const CASE_ANY: u32 = 0xffffffff
+priv const CASE_FIELDS: [str; 6] = ["ticks", "op", "x", "y", "pointer", "paused"]
+
+// The first 32 header words are the checkpoint. 32..35 name the draw count,
+// activation and command. Width and height are checked when proving a frame.
+@derive(Copy) struct CaseFrame { header: [u32; 40] = [0u32; 40], paused: bool = false, hash: u32 = 0 }
+struct CaseStep { idle: u64, calls: Vec<[u32; 6]>, after: CaseFrame }
+
+struct History {
+    generation: u64 = 0, revision: str = "", initial: CaseFrame = CaseFrame {},
+    steps: Vec<CaseStep> = [], ticks: u64 = 0, boundary: str = "",
+}
+
+fn same_checkpoint(a: std.json.Value, b: std.json.Value) -> bool {
+    for key in ["state", "paused", "hash", "draws", "command", "activated"] {
+        if field(a, key) != field(b, key) { return false }
+    }
+    true
+}
+
+fn case_duration(step: CaseStep) -> u64 {
+    let ticks = step.idle
+    for call in step.calls { ticks += call[0].to_u64() }
+    ticks
+}
+
+priv fn History.start(mut h: History, frame: CaseFrame, revision: str, boundary: str) {
+    h = History { generation: h.generation + 1, revision: revision.clone(), initial: frame, boundary: boundary.clone() }
+}
+
+priv fn history_calls(call: std.json.Value, inputs: std.json.Value, paused: bool) -> Vec<[u32; 6]> fails { projects.Invalid } {
+    if call.is_null() { return case_calls(inputs, "inputs")? }
+    let words = [0u32; 6]
+    for i in 0..6u64 {
+        let n = field(call, CASE_FIELDS[i])
+        if i == 5 && n.as_u64() == .Some(2) { words[i] = if paused { 1u32 } else { 0 } }
+        else { words[i] = case_input(n, i, "call")? }
+    }
+    [words]
+}
+
+fn History.accept(mut h: History, frame: std.json.Value, call: std.json.Value, inputs: std.json.Value) {
+    let after = case_frame(frame, "frame") catch {
+        projects.Invalid { .. } => { h = History { generation: h.generation + 1 }; return }
+    }
+    let revision = txt(frame, "revision")
+    if h.boundary == "" { return h.start(after, revision, "join") }
+    if h.revision != revision { return h.start(after, revision, "reload") }
+    let before = if h.steps.is_empty() { h.initial } else { h.steps[h.steps.len() - 1].after }
+    let calls = history_calls(call, inputs, before.paused) catch {
+        projects.Invalid { .. } => return h.start(after, revision, "unknown input")
+    }
+    // Polling clients may see a stationary game hundreds of times.
+    if !h.steps.is_empty() && !call.is_null() && calls[0][1] == 0 && calls[0][0] == 0 &&
+        before.header == after.header && before.paused == after.paused && before.hash == after.hash { return }
+
+    // Ticks elapse before each operation. Suspend and resume may share a frame.
+    let elapsed = before.header[1].to_u64()
+    let suspended = before.header[10] != 0
+    for input in calls {
+        if !suspended { elapsed += input[0].to_u64() }
+        if input[1] == 6 || input[1] == 7 { suspended = input[1] == 6 }
+    }
+    let end = after.header[1].to_u64()
+    if end < elapsed || end - elapsed > CASE_IDLE { return h.start(after, revision, "clock gap") }
+    let step = CaseStep { idle: end - elapsed, calls, after }
+    h.generation += 1
+    h.ticks += case_duration(step)
+    h.steps.push(step)
+    while h.steps.len() > CASE_STEPS || h.ticks > CASE_TICKS {
+        let dropped = h.steps.remove(0) ?? break
+        h.initial = dropped.after
+        h.ticks -= case_duration(dropped)
+        h.boundary = "retention limit"
+    }
+}
+
+priv fn history_reset(steps: [CaseStep], serial: u64, name: str) -> u64 fails { projects.Invalid } {
+    for i in 0..steps.len() {
+        let state = steps[i].after.header
+        if state[21].to_u64() == serial && state[8] == 5 {
+            for call in steps[i].calls { if call[1] == 4 { return i } }
+        }
+    }
+    fail invalid("$name lost the start of this hunt. Run again with --fresh.")
+}
+
+fn History.save(mut h: History, frame: std.json.Value, manifest: std.json.Value, dir: str, report: std.json.Value,
+    bag: std.json.Value, from_reset: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    if h.steps.is_empty() || h.revision != txt(frame, "revision") || h.revision != txt(manifest, "revision") ||
+        !same_checkpoint(case_checkpoint(h.steps[h.steps.len() - 1].after), frame) {
+        fail invalid("Game changed while saving the case. Pause and save again.")
+    }
+    let name = txt(frame, "name")
+    let image = txt(frame, "file")
+    let boundary = h.boundary.clone()
+    let start = 0u64
+    let saved = report.clone()
+    if !from_reset.is_null() {
+        let serial = field(from_reset, name).as_u64() ?? fail invalid("$name lost the start of this hunt. Run again with --fresh.")
+        start = history_reset(h.steps, serial, name)?
+        boundary = "reset"
+        if field(report, "requests") is .List { items } {
+            let kept = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { if num(items.get(i), "serial") >= serial { kept.push(items.get(i).clone()) } }
+            saved = put(saved, "requests", .List { items: kept })
+        }
+    }
+    let stored = field(report, "stored")
+    let state = h.steps[h.steps.len() - 1].after.header
+    let expect = std.json.object()
+    let settled = !stored.is_null() && state[8] == 0 && state[11] == 1
+    if !bag.is_null() { expect.push("bag", bag) }
+    else if settled { expect.push("bag", field(stored, "bag")) }
+    if settled { expect.push("ground", field(stored, "ground")) }
+    let checks = case_expect(expect.finish())?
+    let initial = if start == 0 { h.initial } else { h.steps[start - 1].after }
+    let tape = case_tape(initial, h.steps[start..], checks)
+    let file = case_write(dir, manifest, image, tape, put(saved, "boundary", string_value(boundary)))?
+    obj([("name", string_value(name)), ("file", string_value(file)), ("image", string_value(image)),
+        ("boundary", string_value(boundary)), ("steps", number(h.steps.len() - start)),
+        ("bag", number(state[2].to_u64())), ("ground", number(state[3].to_u64())), ("expect", checks)])
+}

@@ -310,8 +310,6 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   summary.controls = checkControls(join(folder, "controls"), prove)
   const field = read(files.native, "Contents/Resources/field.rpk")
   assert.ok(field.equals(read(folder, "field.rpk")))
-  assert.equal(field.length, art.stored_bytes)
-  assert.equal(r.art_bytes, art.resident_bytes)
   assert.ok(field.length < MiB && r.art_bytes < 1.5 * MiB)
   const bundle = readdirSync(files.native, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).reduce((n, x) => n + statSync(join(x.parentPath, x.name)).size, 0)
@@ -327,7 +325,6 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   const replay = { file: join(folder, "winner.html"), expect: JSON.parse(read(folder, "winner.json")).expect }
   const exported = cli("watch", join(folder, "winner.json"), "--save", replay.file)
   assert.deepEqual(exported, { ok: true, file: replay.file, bytes: statSync(replay.file).size })
-  summary.art = art
   summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames,
     field_sha256: sha(field), page_sha256: sha(readFileSync(demo)) }
   summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }

@@ -1,0 +1,39 @@
+// Only the local driver sees a connection or a database. Its caller exchanges
+// one JSON object per line, with a short opaque key for each attached player.
+namespace fixture
+
+struct Fault { message: str }
+struct Delivery { player: str = "", world: str = "", notice: std.json.Value }
+
+service Stop {
+    fn requested() -> bool
+}
+
+bundle FixtureIo = { Stop, InFlight, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random }
+
+fn stopping() -> bool needs { Stop } { Stop.requested() }
+fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+fn text_field(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+fn uint_field(v: std.json.Value, key: str) -> u64 { field(v, key).as_u64() ?? 0 }
+fn string_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+/// Only the active player's turn has a recipient. A warm spare and a
+/// checkpoint restore never publish pending requests to the live client.
+service InFlight default Unobserved {
+    fn begin(key: str, world: str, partner: bool)
+    fn show(report: std.json.Value)
+    fn notice(notice: std.json.Value) -> bool
+    fn send(reply: std.json.Value) -> bool
+    fn finish()
+}
+
+layer Unobserved: InFlight {
+    fn begin(key: str, world: str, partner: bool) {}
+    fn show(report: std.json.Value) {}
+    fn notice(notice: std.json.Value) -> bool { false }
+    fn send(reply: std.json.Value) -> bool { false }
+    fn finish() {}
+}

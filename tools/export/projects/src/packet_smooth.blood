@@ -58,7 +58,7 @@ priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture f
 
 // A sample carries sheet coordinates, not cell-local ones. The four taps
 // can cross cell boundaries, but never read beyond the sheet.
-priv struct FilterTap { at: [u64; 4], weight: [f32; 4] }
+pub struct FilterTap { pub at: [u64; 4], pub weight: [f32; 4] }
 
 priv fn filter_tap(origin: u64, side: u64, size: u64, extent: u64, x: u64) -> FilterTap {
     // Invert the forward translation as well as the scale. Simplifying
@@ -68,7 +68,7 @@ priv fn filter_tap(origin: u64, side: u64, size: u64, extent: u64, x: u64) -> Fi
     let center = std.f32.fma(x.to_f32()+0.5, scale, (origin.to_f32()*forward)*scale)
     filter_sample(center,extent)
 }
-priv fn filter_sample(center: f32, extent: u64) -> FilterTap {
+pub fn filter_sample(center: f32, extent: u64) -> FilterTap {
     let phase = center+0.5
     let t = phase-phase.floor()
     let at = [0u64; 4]
@@ -103,7 +103,7 @@ priv fn filter_premul(p: u32, c: u64, webp: bool) -> u32 {
 priv fn filter_pixel(image: Texture, x: FilterTap, y: FilterTap, webp: bool) -> u32 {
     filter_cover(image,x,y,webp,1.0)
 }
-priv fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, webp: bool, coverage: f32) -> u32 {
+pub fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, webp: bool, coverage: f32) -> u32 {
     let acc = [0.0f32; 4]
     for j in 0..4 {
         for i in 0..4 {

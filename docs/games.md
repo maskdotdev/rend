@@ -191,7 +191,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-Blood launches the players and collects measurements without Node.js. Games that use `art.mjs` still need Node to prepare uncached artwork. Choose installed Chrome or Edge for `--window`. For headless runs, `--on` also accepts `chromium`, `firefox` and `webkit` with the same browser discovery as `./rend devices`. For WebKit use the browser from `npx playwright install webkit`. The Mac window requires Apple silicon and the Quads renderer.
+Blood launches the players and collects measurements without Node.js. Choose installed Chrome or Edge for `--window`. For headless runs, `--on` also accepts `chromium`, `firefox` and `webkit` with the same browser discovery as `./rend devices`. For WebKit use the browser from `npx playwright install webkit`. The Mac window requires Apple silicon and the Quads renderer.
 
 The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds (`--seconds` up to 1800) measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
 
@@ -350,9 +350,9 @@ A preview can run on `macos`, `web` or `both`. Each window has its own clock, in
 
 ## Debug multiplayer
 
-Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project can declare `"server": { "seats": ["native", "web"] }` and implement `start(game, args)` and `control(game, args)` in `server/preview.mjs`. `dev GAME --server` starts the adapter. `live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat adapter. This contract is independent of the renderer. The adapter owns the connection, credentials, private replies and any real checkpoint or restore operation.
+Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project in this checkout can declare `"server": { "seats": ["native", "web"] }` and supply a Blood package in `host/`. The [launcher](../tools/export/projects/src/server_command.blood) builds that package's `main` and passes it the Rend root, the resolved project as JSON, the operation (`dev` or `live`) and the remaining arguments. `./rend dev GAME --server` starts the host. `./rend live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat host. The host owns the connection, credentials, private replies and any server checkpoint or restore operation.
 
-For [Fractara's local fixture](milestone-4.md), start the server in a checkout with the [required tools and data](milestone-3.md#start-a-hunt).
+[Fractara's host](../examples/fractara/host/src) runs its [art recipe](../examples/fractara/recipe/src) and starts a [multiplayer worker](../examples/fractara/server/src). All three run in Blood without Node.js or Bun. The worker builds the local Go gateway and creates disposable PostgreSQL worlds. With the [required tools and data](milestone-3.md#start-a-hunt), try [two outcomes of one hunt](milestone-4.md).
 
 ```sh
 ./rend dev fractara --duo
@@ -365,9 +365,9 @@ For [Fractara's local fixture](milestone-4.md), start the server in a checkout w
 ./rend live fractara --duo return
 ```
 
-These commands check the game and two-seat mode before acting on the disposable world. Keep the game and `--duo` on every command. The adapter uses Node.js, while `./rend live COMMAND` always controls Wispwake. Verify both private inventories, the actual drop and the original receipts after returning. For solo play use `./rend dev fractara --server` and `./rend live fractara --server COMMAND`. Stop the adapter in either mode with `./rend dev --server --stop`.
+These commands check the game and two-seat mode before acting on the disposable world. Keep the game and `--duo` on every command. An unnamed `./rend live COMMAND` controls Wispwake. Verify both private inventories, the actual drop and the original receipts after returning. For solo play use `./rend dev fractara --server` and `./rend live fractara --server COMMAND`. Stop the host in either mode with `./rend dev --server --stop`.
 
-The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Older `.rendcase` files keep their [original replay tools](preview-protocol.md).
+The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Use [the host's offline replay commands](milestone-3.md#replay-a-failure) for older `.rendcase` files.
 
 ## Add a game or another presenter
 

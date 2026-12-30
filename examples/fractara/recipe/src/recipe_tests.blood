@@ -1,0 +1,40 @@
+namespace fractara_recipe
+
+test "item cells keep their whole grid, including the last row and column" {
+    let items = brush.sheet(8, 4)
+    for i in 0..items.pixels.len() { items.pixels[i] = i.to_u32() }
+    let motes = cell(items, 4, 2, 1, 1)?
+    assert motes.width == 2 && motes.height == 2 && motes.pixels == [18, 19, 26, 27]
+    assert cell(items, 4, 2, 3, 1)?.pixels == [22, 23, 30, 31]
+    for wrong in [brush.sheet(9, 4), brush.sheet(8, 5)] {
+        let refused = try { let _ = cell(wrong, 4, 2, 1, 1)?; false } catch { projects.Invalid { .. } => true }
+        assert refused
+    }
+}
+
+test "the encounter can lay out its two grids without a Fractara checkout" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let atlas = brush.sheet(1024, 512)
+        let inputs: Vec<str> = []
+        let text = metrics(mut atlas, mut inputs, root)?
+        assert text == std.sys.Fs.read_text("$root/examples/fractara/src/metrics.blood")?
+        assert inputs.len() == 2
+        for start in [256u64, 382] {
+            for i in 0..96u64 {
+                let x = i % 32 * 32
+                let y = start + i / 32 * 42
+                let ink = 0u64
+                for j in 0..42u64 {
+                    for k in 0..32u64 {
+                        let alpha = atlas.pixels[(y + j) * 1024 + x + k] >> 24
+                        if j == 0 || j == 41 { assert alpha == 0 }
+                        ink += alpha.to_u64()
+                    }
+                }
+                // Space and the unused cell at the very end are the only blanks.
+                assert (ink == 0) == (i == 0 || i == 95)
+            }
+        }
+    }
+}

@@ -1,0 +1,118 @@
+// Inspection always asks for a current frame. A database total describes that
+// moment only if the presentation still agrees when the answer arrives.
+namespace encounter_host
+
+fn Host.status(h: Host) -> std.json.Value {
+    let frames = [seat.latest.clone() for seat in h.seats if !seat.closed && !seat.latest.is_null()]
+    let targets: Vec<std.json.Value> = []
+    if h.native { targets.push(string_value("native")) }
+    if h.web { targets.push(string_value("web")) }
+    obj([("ok", host_bool(true)), ("url", string_value(h.door.url)), ("targets", host_list(targets)),
+        ("game", string_value("fractara")), ("duo", host_bool(h.duo)), ("paused", host_bool(h.paused)),
+        ("reloadSeq", number(h.generation)), ("revision", field(h.manifest, "revision")), ("clients", host_list(frames)),
+        ("buildMs", number(h.build_ms)), ("presentMs", number(h.present_ms)),
+        ("error", if h.error == "" { .Null } else { string_value(h.error) })])
+}
+
+fn Host.inspect(mut h: Host, key: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let report = h.ask(obj([("op", string_value("inspect")), ("key", string_value(key))]))?
+    let i = h.index(key)?
+    let frame = h.seats[i].latest.clone()
+    let ids = field(report, "ids")
+    let selected = word(frame, 7)
+    let who: std.json.Value = if selected != 0 && selected == word(frame, 23) { field(ids, "hero") }
+        else if selected == 1 { field(ids, "hero") } else if selected == 2 { field(ids, "mob") }
+        else if selected == 3 { field(ids, "loot") } else { .Null }
+    let error = if h.failed != "" { string_value(h.failed) } else if h.seats[i].error != "" { string_value(h.seats[i].error) } else { field(report, "error") }
+    let out = std.json.object()
+    if report is .Object { keys, values } {
+        for j in 0..keys.len() {
+            let attr = keys.get(j)
+            match attr {
+                "name" | "status" | "phase" | "panel" | "selected" | "pending" | "bag" | "ground" | "tick" | "hp" | "stun" | "bolas" | "tall" | "error" => {},
+                _ => out.push(attr, values.get(j))
+            }
+        }
+    }
+    out.push("name", string_value(h.seats[i].name))
+    out.push("selected", who)
+    out.push("tall", host_bool(word(frame, 31) != 0))
+    out.push("error", error)
+    for (attr, at) in [("status", 11u64), ("phase", 28), ("panel", 6), ("pending", 8), ("bag", 2),
+        ("ground", 3), ("tick", 1), ("hp", 14), ("stun", 16), ("bolas", 19)] { out.push(attr, number(word(frame, at))) }
+    out.finish()
+}
+
+fn Host.perform(mut h: Host, key: str, op: str, call: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let frame = h.present(key, "call", call)?
+    if op == "tap" { return h.present(key, "call", put(put(call, "op", number(2)), "expected", number(0xffffffff)))? }
+    if op != "verify" { return frame }
+    let step = put(put(put(put(idle(), "paused", number(1)), "ticks", number(1)), "capture", number(1)), "expected", number(word(frame, 1)))
+    let after = h.present(key, "call", step)?
+    if txt(after, "revision") != txt(h.manifest, "revision") { fail invalid("Target has a different revision. Reload first.") }
+    put(after, "proof", verify_frame(h.objects, h.manifest, frame, step, after)?)
+}
+
+fn Host.drive(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let op = txt(req, "op")
+    match op {
+        "status" => return h.status(),
+        "worlds" | "checkpoint" | "branch" | "return" => return h.worlds(req)?,
+        "play" => return h.play(req)?,
+        "reload" => { h.reload()?; return h.status() },
+        "reopen" => {
+            if !h.native || txt(req, "target") != "native" { fail invalid("This preview was started without that window.") }
+            if !h.opened { h.open_native()? }
+            return h.status()
+        },
+        _ => {}
+    }
+    let target = txt(req, "target")
+    if target != "native" && target != "web" && target != "all" { fail invalid("Unknown target.") }
+    let keys = [s.key.clone() for s in h.seats if !s.closed && !s.latest.is_null() && (target == "all" || s.name.starts_with(target))]
+    if keys.is_empty() {
+        if target == "all" && op == "pause" && req.get_view("expected").is_none() {
+            h.paused = true
+            return obj([("ok", host_bool(true)), ("frames", host_list([]))])
+        }
+        fail invalid("No matching client. Check ./rend live fractara --server status.")
+    }
+    let answers: Vec<std.json.Value> = []
+    if op == "encounter" || op == "redeliver" {
+        if op == "redeliver" {
+            for key in keys { if h.seats[h.index(key)?].pickup.is_null() { fail invalid("Pick up the Rift Motes first.") } }
+        }
+        for key in keys {
+            let call = if op == "encounter" { idle() } else { h.seats[h.index(key)?].pickup.clone() }
+            let _ = h.present(key, "call", call)?
+        }
+        for key in keys { answers.push(h.inspect(key)?) }
+        return obj([("ok", host_bool(true)), ("encounters", host_list(answers))])
+    }
+    let call = host_call(if op == "save" { put(req, "op", string_value("capture")) } else { req.clone() })?
+    let errors: Vec<str> = []
+    let paused = true
+    for key in keys {
+        let name = h.seats[h.index(key)?].name.clone()
+        match try h.perform(key, op, call) {
+            .Ok(frame) => {
+                paused = paused && flag(frame, "paused")
+                answers.push(frame.clone())
+            },
+            .Err(projects.Invalid { message }) => errors.push("$name — $message"),
+        }
+    }
+    h.flush_resets()?
+    if !errors.is_empty() { return put(host_error(std.text.join(errors, "\n")), "frames", host_list(answers)) }
+    if op == "save" {
+        let cases: Vec<std.json.Value> = []
+        for j in 0..keys.len() {
+            let report = h.inspect(keys[j])?
+            let i = h.index(keys[j])?
+            cases.push(h.seats[i].history.save(answers[j], h.manifest, h.objects, report, field(req, "bag"), field(req, "fromReset"))?)
+        }
+        return obj([("ok", host_bool(true)), ("cases", host_list(cases))])
+    }
+    if target == "all" { h.paused = paused }
+    obj([("ok", host_bool(true)), ("frames", host_list(answers))])
+}

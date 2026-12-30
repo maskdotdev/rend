@@ -1,0 +1,47 @@
+namespace encounter_host
+
+test "worlds: return only public fields, including the totals of both seats" {
+    let raw = std.json.Value.parse(r#"{
+        "active":"original","standby":"ready","token":"private","originalUnchanged":true,
+        "original":{"id":"one","phase":"ready","digest":"abc","owner":"private","token":"private",
+            "seats":{"native":{"bag":2,"hero":"private"},"web":{"bolas":3,"ground":"private"}}},
+        "branch":null,"checkpoint":{"id":"image","atMs":10,"rows":9,"tables":7}
+    }"#)?
+    let worlds = hunt_worlds(raw)?
+    let original = field(worlds, "original")
+    assert !worlds.encode().contains("private")
+    assert field(original, "owner").is_null()
+    assert txt(original, "digest") == "abc"
+    assert num(field(field(original, "seats"), "native"), "bag") == 2
+    assert num(field(field(original, "seats"), "web"), "bolas") == 3
+    assert txt(worlds, "standby") == "ready"
+    assert num(field(worlds, "checkpoint"), "atMs") == 10
+    assert (try hunt_worlds(put(raw, "active", string_value("branch")))).is_err()
+    assert (try hunt_worlds(put(raw, "original", obj([])))).is_err()
+}
+
+test "worlds: a server must prove the checkpoint, its prefix and the unchanged original" {
+    let raw = std.json.Value.parse(r#"{"original":{"id":"one"},"checkpoint":{"id":"image"},"branch":{"id":"two"},
+        "active":"branch","matched":true,"prefixMatched":true,"originalUnchanged":true}"#)?
+    let saved = Hunt { id: "image", world: "one" }
+    hunt_proposal("branch", raw, "one", saved)?
+    for key in ["matched", "prefixMatched", "originalUnchanged"] {
+        assert (try hunt_proposal("branch", put(raw, key, std.json.Value.Bool { value: false }), "one", saved)).is_err()
+    }
+    assert (try hunt_proposal("branch", put(raw, "checkpoint", field(raw, "original")), "one", saved)).is_err()
+    assert (try hunt_proposal("branch", raw, "two", saved)).is_err()
+    assert (try hunt_proposal("return", raw, "two", saved)).is_err()
+    hunt_proposal("return", put(raw, "active", string_value("original")), "two", saved)?
+}
+
+test "worlds: reload can redraw, restore must reproduce every word and the original picture" {
+    let frame = std.json.Value.parse(r#"{"revision":"old","hash":5,"draws":8,"paused":true,"state":[3,0,8]}"#)?
+    for key in ["revision", "hash", "draws"] {
+        let changed = put(frame, key, if key == "revision" { string_value("new") } else { number(1) })
+        assert hunt_same_moment(frame, changed)
+        assert !hunt_same_frame(frame, changed)
+    }
+    assert !hunt_same_moment(frame, put(frame, "paused", std.json.Value.Bool { value: false }))
+    assert !hunt_same_moment(frame, put(frame, "state", std.json.Value.parse("[3,0,9]")?))
+    assert !hunt_same_moment(frame, put(frame, "state", std.json.Value.parse("[3,0]")?))
+}

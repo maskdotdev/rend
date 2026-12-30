@@ -1,0 +1,2 @@
+Package { name: "fonts_cli", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "fonts_cli.main",
+    deps: [Dep { name: "fonts", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

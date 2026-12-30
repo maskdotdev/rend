@@ -1,0 +1,79 @@
+namespace driftline_recipe
+
+// Match tools/art/bloodshot/driftline_cars.blood in meters and stage pixels.
+// Keep the first 48 degrees of the player's slide sharp on a dense screen.
+// The rest pass by in a spin. Rivals are usually farther from the camera.
+priv struct Look {
+    name: str, step: u64, length: f64, width: f64, density: f64,
+    lamp: [f64; 3], pipe: [f64; 3], tire: [f64; 3]
+}
+priv fn look(folder: u64) -> Look {
+    if folder == 3 {
+        return Look { name: "TRUCK", step: 4, length: 2.9, width: 1.35, density: 0.85,
+            lamp: [1.1, 0.64, 2.94], pipe: [1.1, 0.4, 2.8], tire: [1.1, 0.0, 2.05] }
+    }
+    let car = Look { name: "PLAYER", step: 3, length: 2.1, width: 1.0, density: 1.65,
+        lamp: [0.57, 0.665, 2.08], pipe: [0.63, 0.265, 2.12], tire: [0.945, 0.0, 1.27] }
+    if folder != 0 {
+        car.name = if folder == 1 { "LIGHT" } else { "DARK" }
+        car.step = 4
+        car.density = 1.4
+        if folder == 1 { car.lamp = [0.58, 0.665, 2.06] }
+    }
+    car
+}
+
+priv const GROUND: f64 = 240.0
+priv fn project(car: Look, degrees: u64, x: f64, y: f64, z: f64) -> (f64, f64) {
+    let angle = degrees.to_f64() * 3.141592653589793 / 180.0
+    let c = std.f64.cos(angle)
+    let s = std.f64.sin(angle)
+    let depth = 15.73 + car.length - (z * c + x * s)
+    (1337.0 * (x * c - z * s) / depth, 1337.0 * (2.824 - y) / depth - GROUND)
+}
+
+priv fn tenths(n: f64) -> i64 { std.f64.floor(n * 10.0 + 0.5).to_i64() }
+
+priv fn marks(car: Look, degrees: u64) -> str {
+    let lamp = car.lamp
+    if degrees > 90 { lamp = [0.6, 0.405, -2.13] }
+    let coordinates: Vec<str> = []
+    for point in [lamp, car.pipe, car.tire] {
+        for sign in [-1.0f64, 1.0] {
+            let (x, y) = project(car, degrees, point[0] * sign, point[1], point[2])
+            coordinates.push("${tenths(x)}, ${tenths(y)}")
+        }
+    }
+    "    [${std.text.join(coordinates, ", ")}],"
+}
+
+priv fn vehicles(frames: [Frame]) -> str {
+    let lines: Vec<str> = [
+        "// Written by examples/driftline/recipe. Every angle of every vehicle in the atlas, nose to the right.",
+        "//",
+        "// The marks are the left and right lamp, exhaust pipe and rear tire as x and y, in tenths of a",
+        "// stage pixel from the vehicle's middle on the road. Past a right angle the lamps are on the nose.",
+        "namespace driftline",
+    ]
+    for folder in 0..4 {
+        let car = look(folder)
+        let turns: Vec<str> = []
+        let parts: Vec<str> = []
+        for frame in frames {
+            if frame.folder != folder { continue }
+            let b = frame.box
+            let angle = frame.degrees * 10
+            let r = frame.rect
+            turns.push("    rend.Turn { at: $angle, x: ${r.x}, y: ${r.y}, w: ${r.w}, h: ${r.h}, left: ${b[0]}, top: ${b[1]}, right: ${b[2]}, bottom: ${b[3]} },")
+            parts.push(marks(car, frame.degrees))
+        }
+        lines.push("")
+        lines.push("const ${car.name}_TURNS: [rend.Turn; ${turns.len()}] = [")
+        lines.append_cloned(turns)
+        lines.push("]")
+        lines.push("const ${car.name}_MARKS: [[i32; 12]; ${parts.len()}] = [")
+        lines.append_cloned(parts)
+        lines.push("]")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}

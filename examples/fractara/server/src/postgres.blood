@@ -1,0 +1,172 @@
+// A connection belongs to one operation. Neither a credential nor a host
+// comes from a player's request or from the developer's database settings.
+namespace fixture
+
+struct Database {
+    bin: str = ""
+    port: u16 = 0
+    password: str = ""
+    name: str = ""
+}
+
+fn sql_literal(text: str) -> str { "'${text.replace("'", "''")}'" }
+
+fn sql_fault(e: pg.Error) -> Fault {
+    match e {
+        .Server(detail) => Fault { message: "Local PostgreSQL (${detail.code}): ${detail.message}" },
+        _ => Fault { message: "Cannot use local PostgreSQL: $e" }
+    }
+}
+
+fn open_database(db: Database) -> pg.Conn needs { FixtureIo } fails { Fault } {
+    if db.port == 0 || db.password == "" || db.name == "" { fail Fault { message: "No local fixture database" } }
+    let config = pg.Config {
+        host: "127.0.0.1", port: db.port, user: "postgres", password: db.password.clone(), database: db.name.clone(),
+        sslmode: .Disable, connect_timeout_ms: 5_000, options: "-c statement_timeout=120000"
+    }
+    try {
+        provide { std.sys.Dns.Live, std.sys.TlsRoots.Live } { pg.connect(config)? }
+    } catch { e => fail sql_fault(e) }
+}
+
+fn sql(db: Database, query: str) -> str needs { FixtureIo } fails { Fault } {
+    let lines: Vec<str> = []
+    let conn = open_database(db)?
+    try {
+        defer pg.Conn.close(move conn)
+        // A transaction may return a row before its final COMMIT. Read all
+        // results, so a later error always invalidates what came before.
+        for result in pg.Conn.simple_query(mut conn, query)? {
+            for row in result.rows {
+                let cells: Vec<str> = []
+                for cell in row {
+                    match cell {
+                        .None => cells.push(""),
+                        .Some(bytes) => cells.push(std.text.from_utf8_lossy(bytes))
+                    }
+                }
+                lines.push(std.text.join(cells, "|"))
+            }
+        }
+    } catch { e => fail sql_fault(e) }
+    std.text.join(lines, "\n").trim()
+}
+
+fn database_name() -> str needs { std.sys.Random } fails { Fault } {
+    "fractara_playtest_${random_hex(8)?}_browser_proof"
+}
+
+fn random_hex(count: u64) -> str needs { std.sys.Random } fails { Fault } {
+    std.enc.hex_str(std.sys.Random.bytes(count) ?? fail Fault { message: "Cannot generate fixture randomness" })
+}
+
+fn private_folder(parent: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+    let dir = "$parent/$prefix${random_hex(8)?}"
+    std.sys.Fs.create_dir_mode(dir, 0x1c0) ?? fail Fault { message: "Cannot create $dir" }
+    dir
+}
+
+fn Database.admin(db: Database) -> Database { Database { name: "postgres", ..db.clone() } }
+
+fn Database.url(db: Database, user: str, password: str) -> str {
+    "postgres://$user:$password@127.0.0.1:${db.port}/${db.name}?sslmode=disable"
+}
+
+fn Database.seal(db: Database) needs { FixtureIo } fails { Fault } {
+    let _ = sql(db.admin(), "ALTER DATABASE ${db.name} WITH ALLOW_CONNECTIONS false")?
+}
+
+fn Database.drop_copy(db: Database) needs { FixtureIo } fails { Fault } {
+    let _ = sql(db.admin(), "DROP DATABASE IF EXISTS ${db.name} WITH (FORCE)")?
+}
+
+fn Database.provision(db: Database, password: str) needs { FixtureIo } fails { Fault } {
+    // The real migrations must have created the restricted runtime role.
+    // Never give the gateway an owner login, even if a migration was skipped.
+    let ok = sql(db, r#"SELECT 1 FROM pg_roles WHERE rolname = 'fractara_gateway'
+        AND rolcanlogin AND rolinherit AND NOT rolsuper AND NOT rolbypassrls
+        AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication"#)?
+    if ok != "1" { fail Fault { message: "fractara_gateway is missing or has unsafe capabilities" } }
+    let _ = sql(db, "ALTER ROLE fractara_gateway PASSWORD ${sql_literal(password)}") ??
+        fail Fault { message: "Cannot provision the local gateway login" }
+}
+
+// CREATE DATABASE copies the files, but grants and per-database settings
+// live in the cluster's catalogs. Carry both across inside one transaction.
+priv const COPY_SETTINGS: str = r#"
+DO $copy$
+DECLARE r record;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_database WHERE datname = '@from' AND datacl IS NOT NULL) THEN
+        REVOKE ALL ON DATABASE @to FROM PUBLIC;
+        FOR r IN SELECT a.* FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = '@from' LOOP
+            EXECUTE format('GRANT %s ON DATABASE %I TO %s%s', r.privilege_type, '@to',
+                CASE WHEN r.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(r.grantee)) END,
+                CASE WHEN r.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+        END LOOP;
+    END IF;
+    FOR r IN SELECT s.setrole, split_part(entry, '=', 1) AS key, substr(entry, strpos(entry, '=') + 1) AS value
+        FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) entry
+        WHERE d.datname = '@from' LOOP
+        PERFORM set_config(r.key, r.value, true);
+        EXECUTE format('%s SET %I FROM CURRENT', CASE WHEN r.setrole = 0 THEN format('ALTER DATABASE %I', '@to')
+            ELSE format('ALTER ROLE %I IN DATABASE %I', pg_get_userbyid(r.setrole), '@to') END, r.key);
+    END LOOP;
+END
+$copy$;
+"#
+
+fn Database.duplicate(db: Database, source: str) needs { FixtureIo } fails { Fault } {
+    let admin = db.admin()
+    let _ = sql(admin, "CREATE DATABASE ${db.name} TEMPLATE $source STRATEGY FILE_COPY")?
+    let _ = sql(admin, COPY_SETTINGS.replace("@from", source).replace("@to", db.name))?
+}
+
+struct Cluster {
+    bin: str = ""
+    dir: str = ""
+}
+
+fn Cluster.shutdown(c: Cluster) needs { FixtureIo } fails { Fault } {
+    if c.dir == "" { return }
+    let data = "${c.dir}/data"
+    for mode in ["fast", "immediate"] {
+        if !(std.sys.Fs.exists("$data/postmaster.pid") ?? true) { break }
+        let cmd = local_command("${c.bin}/pg_ctl", ["-D", data.clone(), "-w", "-m", mode.clone(), "stop"], c.dir, ["LC_ALL=C"])
+        let _ = local_exec(cmd, "", [], false) ?? ""
+    }
+    if std.sys.Fs.exists("$data/postmaster.pid") ?? true {
+        fail Fault { message: "Could not stop the private PostgreSQL cluster at $data" }
+    }
+    std.sys.Fs.remove_tree(c.dir) ?? fail Fault { message: "Cannot remove ${c.dir}" }
+}
+
+fn Cluster.start(c: Cluster, registry: u64, password: str) -> u16 needs { FixtureIo } fails { Fault } {
+    let init = "${c.bin}/initdb"
+    let data = "${c.dir}/data"
+    let file = "${c.dir}/password"
+    let log = "${c.dir}/server.log"
+    let env: Vec<str> = ["LC_ALL=C"]
+    let version = local_exec(local_command(init, ["--version"], c.dir, env), "", [], true)?
+    if !version.contains("PostgreSQL) 16.") { fail Fault { message: "Fractara test worlds require PostgreSQL 16" } }
+    std.sys.write_text(file, "$password\n") ?? fail Fault { message: "Cannot write the local cluster password" }
+    let args: Vec<str> = ["-D", data.clone(), "--no-sync", "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
+        "--pwfile", file.clone(), "-U", "postgres"]
+    let _ = local_exec(local_command(init, args, c.dir, env), "", [password.clone()], false)?
+    std.sys.Fs.remove(file) ?? fail Fault { message: "Cannot remove the local cluster password" }
+    for attempt in 0..3 {
+        if stopping() { fail Fault { message: "The world pool is closed" } }
+        let port = free_port(registry)?
+        let flags = "-h 127.0.0.1 -k '' -p $port -F -c max_connections=300"
+        let ctl = local_command("${c.bin}/pg_ctl", ["-D", data.clone(), "-l", log.clone(), "-w", "-o", flags, "start"], c.dir, env)
+        std.sys.Fs.remove(log) ?? ()
+        try {
+            let _ = local_exec(ctl, "", [password.clone()], false)?
+            return port
+        } catch { Fault { message } => {
+            let extra = local_tail(std.sys.Fs.read_text(log) ?? "", [password.clone()])
+            if attempt == 2 || !extra.lower().contains("address already in use") { fail Fault { message: "$message\n$extra" } }
+        } }
+    }
+    fail Fault { message: "No free PostgreSQL port" }
+}

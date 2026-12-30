@@ -1,0 +1,324 @@
+namespace fixture
+
+// One live pair, at most one fork and one reusable image. A prepared switch
+// holds both sets of facts until both clients have accepted their own frames.
+struct Duo {
+    original: Pair = Pair {}, branch: Pair = Pair {}, saved: DuoSave = DuoSave {},
+    parked: std.json.Value = .Null, prefix_matched: bool = false, on_branch: bool = false, staged: str = "",
+    spare: Standby = Standby {}, notices: Vec<Delivery> = [],
+    cleanup_error: str = "", closed: bool = false
+}
+
+fn start_duo(mut pool: Pool) -> Duo needs { FixtureIo } fails { Fault } {
+    Duo { original: Pair { world: pool.open_shared()? } }
+}
+
+priv fn duo_same_notice(a: Delivery, b: Delivery) -> bool {
+    a.player == b.player && uint_field(a.notice, "tag") == uint_field(b.notice, "tag")
+}
+
+// Values are absolute. Keep the most recent value of each tag per player
+// while parked, and let newer facts overtake them on the way back.
+fn Pair.route(mut p: Pair, mut out: Vec<Delivery>, active: bool) {
+    if active {
+        let held = std.mem.replace(mut p.held, [])
+        for old in move held {
+            let stale = false
+            for n in p.notices { if duo_same_notice(old, n) { stale = true; break } }
+            if !stale { out.push(move old) }
+        }
+    }
+    let pending = std.mem.replace(mut p.notices, [])
+    for n in move pending {
+        if active { out.push(move n); continue }
+        let at = p.held.len()
+        for i in 0..p.held.len() { if duo_same_notice(n, p.held[i]) { at = i; break } }
+        if at == p.held.len() { p.held.push(move n) } else { p.held[at] = move n }
+    }
+}
+
+fn Duo.route(mut d: Duo) {
+    d.original.route(mut d.notices, !d.on_branch && d.staged == "")
+    d.branch.route(mut d.notices, d.on_branch && d.staged == "")
+}
+
+fn Duo.pump(mut d: Duo, mut pool: Pool) needs { FixtureIo } fails { Fault } {
+    if d.closed { return }
+    defer d.route()
+    d.original.pump()?
+    if d.branch.world.id != "" { d.branch.pump()? }
+    if d.on_branch { d.spare.pump(d.branch) } else { d.spare.pump(d.original) }
+}
+
+fn Duo.forget(mut d: Duo) needs { FixtureIo } {
+    let old = std.mem.replace(mut d.saved, DuoSave {})
+    if old.image.id == "" { return }
+    try { old.image.close()? } catch { Fault { message } => { if d.cleanup_error == "" { d.cleanup_error = message } } }
+}
+
+fn Duo.retire(mut d: Duo, move old: Pair) needs { FixtureIo } {
+    try { old.close()? } catch { Fault { message } => { if d.cleanup_error == "" { d.cleanup_error = message } } }
+}
+
+fn Duo.discard_branch(mut d: Duo) needs { FixtureIo } {
+    let old = std.mem.replace(mut d.branch, Pair {})
+    d.parked = .Null
+    d.prefix_matched = false
+    d.retire(move old)
+}
+
+fn Duo.abort(mut d: Duo) needs { FixtureIo } {
+    if d.staged == "branch" { d.discard_branch() }
+    d.staged = ""
+}
+
+fn Duo.close(mut d: Duo) needs { FixtureIo } fails { Fault } {
+    if d.closed { return }
+    d.closed = true
+    defer d.spare.close()?
+    d.discard_branch()
+    d.forget()
+    let old = std.mem.replace(mut d.original, Pair {})
+    d.retire(move old)
+    if d.cleanup_error != "" { fail Fault { message: d.cleanup_error.clone() } }
+}
+
+// A staged branch is visible only in the reply to the preparing controller.
+// On return the report still attests to the original's unchanged receipts.
+fn Duo.describe(d: Duo, include_branch: bool, returning: bool) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    let original = d.original.world.proof()?
+    let out = std.json.object()
+    out.push("active", string_value(if include_branch && !returning { "branch" } else { "original" }))
+    out.push("original", duo_world(d.original.world.id, original))
+    out.push("checkpoint", duo_image(d.saved.image))
+    if include_branch {
+        let branch = d.branch.world.proof()?
+        out.push("originalUnchanged", .Bool { value: same_progress(original, d.parked) })
+        out.push("prefixMatched", .Bool { value: d.prefix_matched })
+        if !returning {
+            out.push("branch", duo_world(d.branch.world.id, branch))
+            out.push("matched", .Bool { value: same_progress(d.saved.image.proof, branch) })
+        }
+    }
+    if !include_branch || returning { out.push("branch", .Null) }
+    let standby = if d.on_branch { d.spare.status(d.branch) } else { d.spare.status(d.original) }
+    out.push("standby", string_value(standby))
+    out.finish()
+}
+
+fn Duo.capture(mut d: Duo, mut pool: Pool, views: std.json.Value) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if d.on_branch { fail Fault { message: "Return to the original world before saving another checkpoint." } }
+    let proof = d.original.world.proof()?
+    let before = d.original.moment(views, proof)?
+    let image = d.original.world.checkpoint(mut pool)?
+    {
+        errdefer { image.close() ?? () }
+        let after = d.original.moment(views, image.proof)?
+        if before != after {
+            fail Fault { message: "The hunt changed while saving (${duo_changes(before, after)}). Let both players settle, then retry." }
+        }
+    }
+    d.forget()
+    d.saved = DuoSave { image, moment: before }
+    d.describe(false, false)?
+}
+
+priv fn duo_unchanged(report: std.json.Value, reason: str) fails { Fault } {
+    if field(report, "originalUnchanged").as_bool() != .Some(true) { fail Fault { message: reason.clone() } }
+}
+
+fn Duo.prepare_branch(mut d: Duo, mut pool: Pool, views: std.json.Value) -> std.json.Value needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    if d.on_branch { fail Fault { message: "Return to the original before starting another branch." } }
+    if d.saved.image.id == "" { fail Fault { message: "Save a checkpoint in this hunt first." } }
+    let parked = d.original.world.proof()?
+    let _ = d.original.moment(views, parked)?
+    let until = duo_deadline(d.saved.image.proof, now_ms())?
+    d.branch = Pair { world: d.fork_world(pool)? }
+    errdefer d.discard_branch()
+    d.parked = parked
+    d.branch.restore(pool.catalog, d.saved.moment.prefix, until)?
+    d.branch.pump()?
+    let restored = DuoMoment { prefix: d.branch.prefix()?, seen: d.branch.observations()? }
+    d.prefix_matched = restored == d.saved.moment
+    let report = d.describe(true, false)?
+    duo_unchanged(report, "The original changed while branching.")?
+    d.saved.verify(restored.prefix, field(report, "branch"), now_ms())?
+    if !d.prefix_matched {
+        fail Fault { message: "The new gateway views did not match the checkpoint. The original is still live." }
+    }
+    d.staged = "branch"
+    report
+}
+
+fn Duo.prepare_return(mut d: Duo, views: std.json.Value) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if !d.on_branch { fail Fault { message: "The original world is already live." } }
+    let proof = d.branch.world.proof()?
+    let _ = d.branch.moment(views, proof)?
+    d.original.pump()?
+    let _ = d.original.prefix()?
+    let report = d.describe(true, true)?
+    duo_unchanged(report, "The original world's records changed while parked.")?
+    d.staged = "return"
+    report
+}
+
+fn Duo.commit(mut d: Duo) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if d.staged == "" { fail Fault { message: "There is no prepared world switch." } }
+    let back = d.staged == "return"
+    let report = d.describe(true, back)?
+    duo_unchanged(report, "The original world changed before activation.")?
+    if back {
+        d.original.pump()?
+        let _ = d.original.prefix()?
+        d.on_branch = false
+        d.discard_branch()
+    } else {
+        d.branch.pump()?
+        d.saved.verify(d.branch.prefix()?, field(report, "branch"), now_ms())?
+        d.on_branch = true
+    }
+    d.staged = ""
+    report
+}
+
+fn Duo.control(mut d: Duo, mut pool: Pool, action: str, views: std.json.Value) -> std.json.Value needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    if action == "worlds" { return d.describe(d.on_branch, false)? }
+    if action == "abort" { d.abort(); return d.describe(d.on_branch, false)? }
+    if action == "commit" { return d.commit()? }
+    if d.staged != "" { fail Fault { message: "A world switch is already in progress." } }
+    if views.is_null() { fail Fault { message: "Missing client views." } }
+    if action == "checkpoint" { return d.capture(mut pool, views)? }
+    if action == "branch" { return d.prepare_branch(mut pool, views)? }
+    if action == "return" { return d.prepare_return(views)? }
+    fail Fault { message: "Unknown world command." }
+}
+
+// A reset changes worlds once, even when both players asked in the same
+// turn. Only those who asked get a reset entry in their new history.
+priv fn duo_reset_prefix(serial: u64, requested: bool) -> std.json.Value {
+    let history = std.buf.new<std.json.Value>()
+    if requested {
+        let entry = std.json.object()
+        entry.push("serial", number(serial))
+        entry.push("command", string_value("reset"))
+        for id in ["selectedId", "sentId", "serverId"] { entry.push(id.clone(), .Null) }
+        entry.push("status", string_value("accepted"))
+        history.push(entry.finish())
+    }
+    let out = std.json.object()
+    out.push("connections", number(1))
+    out.push("lastSerial", number(serial))
+    out.push("requests", .List { items: history })
+    out.finish()
+}
+
+priv fn duo_new_serial(p: Pair, i: u64, serial: u64) -> bool {
+    p.seats[i].attached && serial > p.seats[i].serial && serial <= LAST_SAFE_SERIAL
+}
+
+fn Duo.reset(mut d: Duo, mut pool: Pool, batch: std.json.Value) needs { FixtureIo } fails { Fault } {
+    let requested: Vec<u64> = [0, 0]
+    for i in 0..2u64 {
+        let serial = uint_field(batch, pair_name(i))
+        if d.on_branch {
+            if duo_new_serial(d.branch, i, serial) {
+                d.branch.act(i, RESET, 0, serial, "Use ./rend live return before resetting the hunt.")?
+            }
+        } else if duo_new_serial(d.original, i, serial) { requested[i] = serial }
+    }
+    if requested[0] == 0 && requested[1] == 0 { return }
+    let next = d.spare.take(d.original, mut pool)?
+    let old = std.mem.replace(mut d.original, move next)
+    defer d.retire(move old)
+    d.forget()
+    for i in 0..2u64 {
+        if !old.seats[i].attached { continue }
+        let serial = if requested[i] > 0 { requested[i] } else { old.seats[i].serial }
+        let prefix = duo_reset_prefix(serial, requested[i] > 0)
+        if d.original.seats[i].attached {
+            d.original.seats[i].game.adopt(prefix)?
+            d.original.seats[i].serial = serial
+            d.original.publish(i)?
+        } else {
+            d.original.join(i, pool.catalog, prefix)?
+        }
+    }
+}
+
+fn Pair.turn(mut p: Pair, i: u64, op: str, req: std.json.Value, catalog: Catalog) needs { FixtureIo } fails { Fault } {
+    let serial = uint_field(req, "serial")
+    if op == "start" {
+        let prefix = if serial == 0 { std.json.Value.Null } else { duo_reset_prefix(serial, false) }
+        p.join(i, catalog, prefix)?
+    } else if op == "close" { p.leave(i)? }
+    else if op == "act" && duo_new_serial(p, i, serial) {
+        p.act(i, uint_field(req, "pending"), uint_field(req, "target"), serial, "")?
+    }
+}
+
+fn Duo.turn(mut d: Duo, mut pool: Pool, player: str, req: std.json.Value, batch: std.json.Value)
+    -> std.json.Value needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    if d.closed { fail Fault { message: "The hunt is closed." } }
+    let op = text_field(req, "op")
+    // The worker sends a control reply before delivering resumed notices.
+    defer d.route()
+    if op == "world" { return d.control(mut pool, text_field(req, "action"), field(req, "views"))? }
+    let i = if player == "native" { 0u64 } else { 1u64 }
+    if op != "reset" && player != pair_name(i) { return .Null }
+    if op == "inspect" {
+        if d.on_branch { return d.branch.inspect(i)? }
+        return d.original.inspect(i)?
+    }
+    if op == "act" || op == "reset" {
+        let world = text_field(req, "world")
+        if world != "" && world != (if d.on_branch { d.branch.world.id } else { d.original.world.id }) { return .Null }
+        if d.staged != "" { fail Fault { message: "A world switch is already in progress." } }
+    }
+    // A replacement browser must never inherit the old one's vote.
+    if op == "close" && d.staged != "" { d.abort() }
+    if op == "reset" { d.reset(mut pool, batch)? }
+    else if d.on_branch { d.branch.turn(i, op, req, pool.catalog)? }
+    else { d.original.turn(i, op, req, pool.catalog)? }
+    let pending = uint_field(req, "pending")
+    if op == "start" || op == "reset" {
+        let both = if d.on_branch { d.branch.seats[0].attached && d.branch.seats[1].attached }
+            else { d.original.seats[0].attached && d.original.seats[1].attached }
+        if both { d.spare.wanted = true }
+    } else if op == "act" && (pending == THROW || pending == PICKUP) { d.spare.wanted = true }
+    .Null
+}
+
+// Starting the stock gateway can take longer than a heartbeat interval.
+// Keep both original sockets alive while the private fork is being opened.
+// No command from either seat is allowed to pass this turn in the queue.
+priv fn duo_fork_task(source: Pool, image: Checkpoint, stop: std.sync.Atomic<bool>, env: std.sys.EnvMap)
+    -> Result<SharedWorld, Fault> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    provide { std.sys.Env.Fixed(env.clone()), Unobserved, Caller(stop) } {
+        let pool = source.clone()
+        try image.fork(mut pool)
+    }
+}
+
+fn Duo.fork_world(mut d: Duo, pool: Pool) -> SharedWorld needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    let env = std.sys.Env.snapshot()
+    let stop = std.sync.Atomic.new(false)
+    let reason = ""
+    let next = SharedWorld {}
+    let image = d.saved.image.clone()
+    scope {
+        let task = fork { duo_fork_task(pool, image, stop, env) }
+        while !std.tasks.Task.is_finished(task) {
+            if stopping() { reason = "The hunt is closed." }
+            try { d.original.pump()? } catch { Fault { message } => reason = message }
+            if reason != "" { stop.store(true, .Release); break }
+            d.spare.pump(d.original)
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        match std.tasks.Task.join_ok(move task) {
+            .Ok(world) => next = move world,
+            .Err(error) => fail error
+        }
+    }
+    if reason != "" { next.close()?; fail Fault { message: reason } }
+    next
+}

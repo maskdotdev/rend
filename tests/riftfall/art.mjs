@@ -19,7 +19,7 @@ const assets = join(root, project.home, "assets")
 const recordings = JSON.parse(readFileSync(join(assets, "classic.json"))).sounds.map(name => join(assets, name))
 async function built(classic) {
   const dir = mkdtempSync(join(root, ".rend/riftfall-art-"))
-  try { return await buildAtlas(dir, "", classic) }
+  try { return await buildAtlas(dir, classic) }
   finally { rmSync(dir, { recursive: true, force: true }) }
 }
 const wav = readFileSync(recordings[0])
@@ -45,7 +45,7 @@ test("the quads sheet fits each frame, keeps clear pixels and reuses the cue ban
   const dir = mkdtempSync(join(root, ".rend/riftfall-atlas-"))
   try {
     const cpu = inflateSync((await built(false)).bytes.subarray(4))
-    const { bytes, inputs } = await buildAtlas(dir, "", false, true)
+    const { bytes, inputs } = await buildAtlas(dir, false, true)
     const gpu = inflateSync(bytes.subarray(4)), word = i => gpu.readUInt32LE(i * 4)
     // The pre-port generator with the repository's own fallback roster.
     // Compare straight RGBA independently of the PNG compressor.

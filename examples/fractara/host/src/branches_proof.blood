@@ -1,0 +1,118 @@
+// The local fixture knows private character and database identifiers. Only these
+// fields of a proof may leave the host, and a screen contributes no state words.
+namespace encounter_host
+
+priv const HUNT_PLAYERS: [str; 2] = ["native", "web"]
+
+priv fn hunt_proof(raw: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    if raw.is_null() { return .Null }
+    if txt(raw, "id") == "" { fail invalid("The server described a world without an id.") }
+    let out = std.json.object()
+    for k in ["id", "phase", "digest"] {
+        let v = field(raw, k)
+        if v is .Str { .. } { out.push(k, v) }
+    }
+    for k in ["kills", "receipts", "stunUntil", "hp", "rows", "tables", "atMs"] {
+        let v = field(raw, k)
+        if v is .Number { .. } { out.push(k, v) }
+    }
+    if raw.get_view("owner").is_some() {
+        let owner = txt(raw, "owner")
+        out.push("owner", if owner == "native" || owner == "web" { string_value(owner) } else { .Null })
+    }
+    let seats = field(raw, "seats")
+    if !seats.is_null() {
+        let pair = std.json.object()
+        for name in HUNT_PLAYERS {
+            let seat = field(seats, name)
+            let totals = std.json.object()
+            for k in ["bag", "ground", "kills", "bolas"] {
+                let v = field(seat, k)
+                if v is .Number { .. } { totals.push(k, v) }
+            }
+            pair.push(name, (move totals).finish())
+        }
+        out.push("seats", (move pair).finish())
+    }
+    (move out).finish()
+}
+
+priv fn hunt_worlds(raw: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    let active = txt(raw, "active")
+    let out = std.json.object()
+    out.push("active", string_value(active))
+    for k in ["original", "branch", "checkpoint"] { out.push(k, hunt_proof(field(raw, k))?) }
+    if (active != "original" && active != "branch") || field(raw, "original").is_null() || field(raw, active).is_null() {
+        fail invalid("The server sent an invalid description of its worlds.")
+    }
+    for k in ["matched", "prefixMatched", "originalUnchanged"] {
+        let v = field(raw, k)
+        if v is .Bool { .. } { out.push(k, v) }
+    }
+    let standby = txt(raw, "standby")
+    if standby == "idle" || standby == "starting" || standby == "ready" { out.push("standby", string_value(standby)) }
+    (move out).finish()
+}
+
+priv fn hunt_id(worlds: std.json.Value) -> str { txt(field(worlds, txt(worlds, "active")), "id") }
+
+priv fn hunt_views(saved: Hunt) -> std.json.Value {
+    let pair = std.json.object()
+    for s in saved.seats {
+        pair.push(s.name, obj([
+            ("world", string_value(saved.world)), ("serial", number(word(s.frame, 21))),
+            ("bag", number(word(s.frame, 2))), ("ground", number(word(s.frame, 3))),
+            ("bolas", number(word(s.frame, 19))), ("phase", number(word(s.frame, 28))), ("hero", number(word(s.frame, 23)))
+        ]))
+    }
+    (move pair).finish()
+}
+
+priv fn hunt_receipt(frame: std.json.Value) -> std.json.Value {
+    obj([("revision", field(frame, "revision")), ("tick", number(word(frame, 1))),
+         ("draws", field(frame, "draws")), ("hash", field(frame, "hash"))])
+}
+
+priv fn hunt_evidence(h: Host, shown: [std.json.Value], previous: [std.json.Value]) -> std.json.Value {
+    let pair = std.json.object()
+    for i in 0..HUNT_PLAYERS.len() {
+        let name = HUNT_PLAYERS[i]
+        let proof: std.json.Value = .Null
+        for seat in h.seats {
+            if seat.closed || seat.name != name { continue }
+            let frame = if shown.len() > i { shown[i] } else { seat.latest }
+            if frame.is_null() { continue }
+            let before = if previous.len() > i { field(previous[i], "hash") } else { std.json.Value.Null }
+            let checkpoint = if h.branches.checkpoint.seats.len() > i { field(h.branches.checkpoint.seats[i].frame, "hash") } else { std.json.Value.Null }
+            proof = obj([
+                ("world", if seat.world == "" { std.json.Value.Null } else { string_value(seat.world) }),
+                ("revision", field(frame, "revision")), ("tick", number(word(frame, 1))), ("paused", field(frame, "paused")),
+                ("draws", field(frame, "draws")), ("hash", field(frame, "hash")),
+                ("previousHash", before), ("checkpointHash", checkpoint)
+            ])
+            break
+        }
+        pair.push(name, proof)
+    }
+    (move pair).finish()
+}
+
+priv fn hunt_result(h: Host, worlds: std.json.Value, shown: [std.json.Value], before: [std.json.Value], detour: Hunt) -> std.json.Value {
+    let out = std.json.object()
+    out.push("ok", .Bool { value: true })
+    out.push("worlds", worlds)
+    out.push("seats", hunt_evidence(h, shown, before))
+    let revision = txt(h.manifest, "revision")
+    let checkpoint = h.branches.checkpoint
+    if !field(worlds, "checkpoint").is_null() && (checkpoint.seats.is_empty() || txt(checkpoint.seats[0].frame, "revision") != revision) {
+        out.push("checkpointNeedsUpdate", .Bool { value: true })
+    }
+    if !detour.build.is_null() {
+        let restored = std.json.object()
+        for seat in detour.seats { restored.push(seat.name, hunt_receipt(seat.frame)) }
+        out.push("restored", (move restored).finish())
+        let original = txt(detour.build, "revision")
+        out.push("note", string_value("Restored the exact original frames in build $original, then hot reloaded build $revision."))
+    }
+    (move out).finish()
+}

@@ -1,0 +1,68 @@
+// Inspections do not queue behind the gateway. Only the public ledger is
+// copied to the reader, with no credentials and no access to the socket.
+namespace fixture
+
+priv struct PendingSeat {
+    key: str = "", world: str = "", partner: bool = false, report: std.json.Value = .Null
+}
+
+priv struct PendingInspection { seats: Vec<PendingSeat> = [PendingSeat {}, PendingSeat {}] }
+
+priv fn lost_caller(stop: std.sync.Atomic<bool>) { stop.store(true, .Release) }
+
+/// Each independent solo queue owns a slot. The pair uses a single slot
+/// because only one of its players can have a turn at any time.
+priv layer Observed(m: view std.sync.Mutex<PendingInspection>, slot: u64, stop: view std.sync.Atomic<bool>): InFlight needs { std.sys.Stdio } {
+    fn begin(key: str, world: str, partner: bool) {
+        m.with { mut p => p.seats[slot] = PendingSeat { key: key.clone(), world: world.clone(), partner } }
+    }
+    fn show(report: std.json.Value) {
+        m.with { mut p =>
+            if p.seats[slot].key == "" { return }
+            if p.seats[slot].world == "" { p.seats[slot].report = report.clone(); return }
+            let out = std.json.object()
+            if report is .Object { keys, values } {
+                for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) }
+            }
+            out.push("world", string_value(p.seats[slot].world))
+            out.push("partner", .Bool { value: p.seats[slot].partner })
+            p.seats[slot].report = out.finish()
+        }
+    }
+    fn notice(notice: std.json.Value) -> bool { progress_notice(m, slot, stop, notice) }
+    fn send(reply: std.json.Value) -> bool { progress_send(m, stop, reply) }
+    fn finish() { m.with { mut p => p.seats[slot] = PendingSeat {} } }
+}
+
+/// Hold the lock through a write, so a turn cannot finish and start writing
+/// its own facts halfway through an inspection.
+priv fn inspect_during_turn(m: std.sync.Mutex<PendingInspection>, req: std.json.Value) -> Option<bool> needs { std.sys.Stdio } {
+    m.with { mut p =>
+        let key = text_field(req, "key")
+        for seat in p.seats {
+            if seat.key != "" && seat.key == key && !seat.report.is_null() { return .Some(send_reply(worker_answer(req, seat.report))) }
+        }
+        .None
+    }
+}
+
+priv fn progress_notice(m: std.sync.Mutex<PendingInspection>, slot: u64, stop: std.sync.Atomic<bool>, notice: std.json.Value)
+    -> bool needs { std.sys.Stdio } {
+    m.with { mut p =>
+        let seat = p.seats[slot]
+        // A pair learns about presence from these notices and routes them
+        // itself. A solo player sees CONNECTING before a long build.
+        if seat.key == "" || seat.world != "" { return false }
+        if !send_reply(worker_notice(seat.key, notice)) { lost_caller(stop) }
+        true
+    }
+}
+
+priv fn progress_send(m: std.sync.Mutex<PendingInspection>, stop: std.sync.Atomic<bool>, reply: std.json.Value)
+    -> bool needs { std.sys.Stdio } {
+    m.with { mut _p =>
+        let sent = send_reply(reply)
+        if !sent { lost_caller(stop) }
+        sent
+    }
+}

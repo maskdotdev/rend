@@ -13,8 +13,8 @@
 //
 // A game with its own art format lists "prepared" instead of these four:
 //
-//   from       a folder under examples/ whose art.mjs exports packArt(out, options). It writes files to that folder
-//              and returns every path it read. options.renderer names the presenter being built.
+//   from       a folder under examples/ with a Blood recipe or a recipe.json naming its shared package.
+//              The recipe writes its products and inputs.json to a private build directory.
 //   art        the .rpk file it writes. A length in bytes or words, then one zlib stream, which the game receives
 //              unchanged.
 //   icon       an optional .icns file it writes, used when export.json has "icon"
@@ -44,7 +44,10 @@ priv struct RecipeParts {
 /// The checked recipe of the game in `folder`, an absolute path. A sheet without a count has 0, and one without a
 /// diamond has a radius of 0. A game without an assets folder has an empty recipe.
 priv fn recipe_parts(folder: str, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
-    let source = media_recipe(folder)?
+    recipe_checked(media_recipe(folder)?, game)?
+}
+
+priv fn recipe_checked(source: MediaRecipe, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
     let path = source.path.clone()
     let assets = source.assets.clone()
     for side in ["width", "height"] { let _ = recipe_number(field(game, side), "project.$side", 1, 4096)? }

@@ -1,0 +1,147 @@
+namespace encounter_host
+
+priv fn door_test(mut d: Door, request: projects.ServeRequest) -> u64 needs { std.sys.Fs, std.sys.Random } {
+    let events: Vec<DoorEvent> = []
+    let q = request.clone()
+    if q.host == "" { q.host = d.url[7..].clone() }
+    let reply = door_route(mut d, q, mut events, 0) ?? return 0
+    assert events.is_empty()
+    reply.status
+}
+
+test "door: only this preview's bearer controls it and the session file remains private" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let d = door_open("/r", "/objects", "control", 0, true)?
+        defer door_shut(move d)
+        let q = projects.ServeRequest { path: "/api", method: "POST", kind: "application/json" }
+        q.body.push_str("{}")
+        assert door_test(mut d, q) == 401
+        q.authorization = .Some("Bearer control")
+        q.host = "localhost"
+        assert door_test(mut d, q) == 403
+        q.host = ""
+        q.origin = .Some("null")
+        assert door_test(mut d, q) == 403
+        q.origin = .Some(d.url.clone())
+        q.kind = "text/plain"
+        assert door_test(mut d, q) == 400
+        q.kind = "application/json; charset=UTF-8"
+        assert door_test(mut d, q) == 0
+        q.body.push_str(std.text.repeat(" ", 4094))
+        assert door_test(mut d, q) == 0
+        q.body.push_byte(' ')
+        assert door_test(mut d, q) == 400
+        std.sys.Fs.make_dir_all("/r/platform/web")?
+        std.sys.Fs.make_dir_all("/objects")?
+        std.sys.Fs.write("/r/platform/web/index.html", std.bytes.of_str("home"))?
+        std.sys.Fs.write("/objects/0123456789abcdef.wasm", std.bytes.of_str("game"))?
+        std.sys.Fs.write("/r/platform/web/session.json", std.bytes.of_str("private"))?
+        std.sys.Fs.write("/objects/0123456789abcdef.json", std.bytes.of_str("private"))?
+        assert (door_file(d, "/") ?? projects.ServeReply {}).kind == "text/html; charset=utf-8"
+        let art = door_file(d, "/art/0123456789abcdef.wasm") ?? projects.ServeReply {}
+        assert art.kind == "application/wasm" && art.body.to_str()? == "game" && art.headers[0].1.contains("immutable")
+        for path in ["/session.json", "/art/0123456789abcdef.json", "/art/../session.json", "/art/0123456789abcdef.wasm/", "/app.mjs/.."] {
+            assert door_test(mut d, projects.ServeRequest { method: "GET", path: path.clone() }) == 404
+        }
+        d.web = false
+        for path in ["/", "/events", "/art/0123456789abcdef.wasm"] {
+            assert door_test(mut d, projects.ServeRequest { method: "GET", path: path.clone() }) == 404
+        }
+    } }
+}
+
+priv fn door_wire(d: Door) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(projects.serve_port(d.server)?), .None)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    fd
+}
+
+priv fn door_read(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut bytes, 4096) ?? 0) > 0 {}
+    bytes.to_str() ?? "?"
+}
+
+priv fn door_collect(mut d: Door) -> Vec<DoorEvent>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    let events: Vec<DoorEvent> = []
+    for _ in 0..8 { for event in d.poll(1000)? { events.push(event.clone()) } }
+    events
+}
+
+test "door: the page receives a key and load, sends a receipt and loses the key on disconnect" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let d = door_open("/r", "/objects", "control", 0, true)?
+        defer door_shut(move d)
+        let a = door_wire(d)?
+        defer std.sys.Net.close_quiet(move a)
+        let b = door_wire(d)?
+        defer std.sys.Net.close_quiet(move b)
+        let host = "Host: ${d.url[7..]}\r\nOrigin: ${d.url}\r\n"
+        std.sys.Net.send(a, std.bytes.of_str("GET /events HTTP/1.1\r\n${host}\r\n"))?
+        let joined = door_collect(mut d)?
+        assert joined.len() == 1 && joined[0].kind == "join"
+        let key = joined[0].key.clone()
+        assert door_hex(key, 32) && door_read(a).contains("data: {\"type\":\"hello\",\"key\":\"$key\"}\n\n")
+        let load = std.json.Value.parse(r#"{"type":"load","id":1,"game":"a","lake":"b","atlas":"c","vert":"d","frag":"e","paused":true}"#)?
+        d.send(key, load)
+        std.sys.Clock.Test.advance(std.time.seconds(12))
+        assert door_collect(mut d)?.is_empty()
+        let got = door_read(a)
+        for part in ["/art/a.wasm", "/art/b.png", "/art/c.png", "/art/d.vert", "/art/e.frag", "\"paused\":true", ": keepalive\n\n"] { assert got.contains(part) }
+        let ack = "POST /ack/$key HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: 8\r\n\r\n{\"id\":1}"
+        std.sys.Net.send(b, std.bytes.of_str(ack))?
+        let heard = door_collect(mut d)?
+        assert heard.len() == 1 && heard[0].kind == "ack" && heard[0].key == key && num(heard[0].body, "id") == 1
+        assert door_read(b).ends_with("{\"ok\":true}")
+        std.sys.Net.shutdown_write(a)?
+        let gone = door_collect(mut d)?
+        assert gone.len() == 1 && gone[0].kind == "close" && gone[0].key == key
+        std.sys.Net.send(b, std.bytes.of_str(ack))?
+        assert door_collect(mut d)?.is_empty() && door_read(b).starts_with("HTTP/1.1 404")
+    } }
+}
+
+priv fn door_ending(move d: Door, b: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { projects.Invalid, std.sys.IoError } {
+    defer door_shut(move d)
+    let ask = "POST /api HTTP/1.1\r\nHost: ${d.url[7..]}\r\nAuthorization: Bearer control\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"op\":\"stop\"}"
+    std.sys.Net.send(b, std.bytes.of_str(ask))?
+    let heard = door_collect(mut d)?
+    assert heard.len() == 1 && heard[0].kind == "api" && txt(heard[0].body, "op") == "stop"
+    assert door_read(b) == ""
+    d.reply(heard[0].id, obj([("ok", .Bool { value: true })]))
+}
+
+priv fn door_control() -> (Door, std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { projects.Invalid, std.sys.IoError } {
+    let d = door_open("/r", "/objects", "control", 0, false)?
+    errdefer door_shut(move d)
+    let b = door_wire(d)?
+    (move d, move b)
+}
+
+test "door: even the final control request hears its answer" {
+    provide { std.sys.Host } {
+        let (d, b) = door_control()?
+        defer std.sys.Net.close_quiet(move b)
+        door_ending(move d, b)?
+        assert door_read(b).ends_with("{\"ok\":true}")
+    }
+}
+
+test "door: the length limit is checked before the upload and the control client gets JSON" {
+    provide { std.sys.Host } {
+        let d = door_open("/r", "/objects", "control", 0, true)?
+        defer door_shut(move d)
+        for (path, size) in [("/api", 4097u64), ("/ack/0123456789abcdef0123456789abcdef", DOOR_CAPTURE + 1)] {
+            let b = door_wire(d)?
+            defer std.sys.Net.close_quiet(move b)
+            let headers = "Host: ${d.url[7..]}\r\nAuthorization: Bearer control\r\nContent-Type: application/json\r\nExpect: 100-continue\r\n"
+            std.sys.Net.send(b, std.bytes.of_str("POST $path HTTP/1.1\r\n${headers}Content-Length: ${size}\r\n\r\n"))?
+            assert door_collect(mut d)?.is_empty()
+            let answer = door_read(b)
+            assert answer.starts_with("HTTP/1.1 400 Bad Request") && answer.ends_with("{\"ok\":false,\"error\":\"Request too large.\"}")
+        }
+    }
+}

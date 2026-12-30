@@ -1,0 +1,260 @@
+// The worker may prepare an unseen world while another one is playing.
+// A pool shares just its resource list, never a connection or an open query.
+// The list is held only for short edits. All I/O happens outside it.
+namespace fixture
+
+struct Pool {
+    registry: u64 = 0
+    catalog: Catalog = Catalog {}
+    server: str = ""
+    postgres: str = ""
+    bin: str = ""
+    geo: Vec<str> = []
+    duo: bool = false
+    current: Seed = Seed {}
+}
+
+struct Seed {
+    db: Database = Database {}
+    runtime: str = ""
+    until: u64 = 0
+    tokens: Vec<str> = []
+    characters: std.json.Value = .Null
+    mob: std.json.Value = .Null
+}
+
+struct Lease {
+    registry: u64 = 0
+    db: Database = Database {}
+    parent: str = ""
+    gateway: u64 = 0
+}
+
+priv struct Template {
+    cluster: Cluster
+    port: u16
+    retired: bool = false
+}
+
+priv struct Registry {
+    ports: Vec<u16> = []
+    templates: Vec<Template> = []
+    leases: Vec<Lease> = []
+    closing: Vec<u16> = []
+    refreshing: bool = false
+    current: Seed = Seed {}
+}
+
+priv fn registry_claim(key: u64) -> Registry needs { std.sys.Clock } fails { Fault } {
+    loop {
+        match std.hot.try_box_claim<Registry>(key) {
+            .Claimed(r) => return r,
+            .Invalid => fail Fault { message: "The world pool is closed" },
+            .Busy => std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+}
+
+priv fn registry_put(key: u64, move r: Registry) {
+    assert std.hot.try_box_put(key, move r).is_none()
+}
+
+priv fn take_port(key: u64, port: u16) -> bool needs { std.sys.Clock } fails { Fault } {
+    let r = registry_claim(key)?
+    defer registry_put(key, move r)
+    for p in r.ports { if p == port { return false } }
+    r.ports.push(port)
+    true
+}
+
+fn free_port(key: u64) -> u16 needs { FixtureIo } fails { Fault } {
+    loop {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) ??
+            fail Fault { message: "Cannot reserve a private port" }
+        defer std.sys.Net.close_quiet(move door)
+        let port = std.sys.Net.local_port(door) ?? fail Fault { message: "Cannot read the private port" }
+        if take_port(key, port)? { return port }
+    }
+}
+
+fn Lease.check(lease: Lease) needs { std.sys.Clock } fails { Fault } {
+    let key = lease.registry
+    let r = registry_claim(key)?
+    defer registry_put(key, move r)
+    for one in r.leases { if one.db.name == lease.db.name { return } }
+    fail Fault { message: "The fixture world is closed" }
+}
+
+// Pin first. A refresh cannot release the template in the middle of a clone.
+fn reserve_copy(key: u64, seed: Seed, parent: str) -> Lease needs { FixtureIo } fails { Fault } {
+    if stopping() { fail Fault { message: "The world pool is closed" } }
+    let lease = Lease { registry: key, db: Database { name: database_name()?, ..seed.db.clone() }, parent: parent.clone() }
+    let r = registry_claim(key)?
+    defer registry_put(key, move r)
+    if parent == "" {
+        let found = false
+        for t in r.templates { if t.port == seed.db.port && !t.retired { found = true } }
+        if !found { fail Fault { message: "The fixture template was retired" } }
+    } else {
+        let found = false
+        for held in r.leases { if held.db.name == parent { found = true } }
+        if !found { fail Fault { message: "The parent world is closed" } }
+    }
+    r.leases.push(lease.clone())
+    lease
+}
+
+fn Lease.attach(lease: Lease, handle: u64) needs { std.sys.Clock } fails { Fault } {
+    let key = lease.registry
+    let r = registry_claim(key)?
+    defer registry_put(key, move r)
+    for i in 0..r.leases.len() {
+        if r.leases[i].db.name == lease.db.name { r.leases[i].gateway = handle; return }
+    }
+    fail Fault { message: "The fixture world is closed" }
+}
+
+fn Registry.unused(mut r: Registry, port: u16) -> Cluster {
+    if r.closing.contains(port) { return Cluster {} }
+    for one in r.leases { if one.db.port == port { return Cluster {} } }
+    for i in 0..r.templates.len() {
+        if r.templates[i].port == port && r.templates[i].retired {
+            let t = r.templates.swap_remove(i) ?? return Cluster {}
+            return t.cluster
+        }
+    }
+    Cluster {}
+}
+
+fn Registry.release(mut r: Registry, name: str) -> Vec<Lease> {
+    let result: Vec<Lease> = []
+    let names: Vec<str> = [name.clone()]
+    // Children are always registered after their parents.
+    let keep: Vec<Lease> = []
+    for held in r.leases {
+        if held.db.name == name || names.contains(held.parent) {
+            names.push(held.db.name.clone())
+            result.push(held.clone())
+        } else { keep.push(held.clone()) }
+    }
+    r.leases = move keep
+    result
+}
+
+fn Lease.close(lease: Lease) needs { FixtureIo } fails { Fault } {
+    let key = lease.registry
+    if key == 0 { return }
+    let r = registry_claim(key) ?? return
+    let freed = r.release(lease.db.name)
+    if freed.is_empty() { registry_put(key, move r); return }
+    r.closing.push(lease.db.port)
+    registry_put(key, move r)
+    let errors: Vec<str> = []
+    while !freed.is_empty() {
+        let one = freed.pop() ?? break
+        stop_gateway(one.gateway)
+        try { one.db.drop_copy()? } catch { Fault { message } => errors.push(message) }
+    }
+    let settled = registry_claim(key)?
+    for i in 0..settled.closing.len() {
+        if settled.closing[i] == lease.db.port { let _ = settled.closing.swap_remove(i) ?? 0; break }
+    }
+    let unused = settled.unused(lease.db.port)
+    registry_put(key, move settled)
+    try { unused.shutdown()? } catch { Fault { message } => errors.push(message) }
+    if !errors.is_empty() { fail Fault { message: std.text.join(errors, "; ") } }
+}
+
+fn Pool.close(mut pool: Pool) needs { FixtureIo } fails { Fault } {
+    let key = pool.registry
+    pool.registry = 0
+    let r = std.hot.try_box_into_inner<Registry>(key) ?? return
+    while !r.leases.is_empty() { let one = r.leases.pop() ?? break; stop_gateway(one.gateway) }
+    let errors: Vec<str> = []
+    for t in r.templates {
+        try { t.cluster.shutdown()? } catch { Fault { message } => errors.push(message) }
+    }
+    if pool.bin != "" {
+        try { std.sys.Fs.remove_tree(pool.bin)? } catch { _ => errors.push("Cannot remove ${pool.bin}") }
+    }
+    if !errors.is_empty() { fail Fault { message: std.text.join(errors, "; ") } }
+}
+
+priv fn Pool.replace_seed(mut pool: Pool, mut builds: Vec<GoBuild>) needs { FixtureIo } fails { Fault } {
+    let cluster = Cluster { bin: pool.postgres.clone(), dir: private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-fractara-pg-")? }
+    let registered = false
+    errdefer { if !registered { cluster.shutdown() ?? () } }
+    let seed = prepare_seed(pool, cluster, mut builds)?
+    let key = pool.registry
+    let r = registry_claim(key)?
+    let previous = r.current.db.port
+    r.current = seed.clone()
+    r.refreshing = false
+    for i in 0..r.templates.len() {
+        if r.templates[i].port == previous { r.templates[i].retired = true }
+    }
+    r.templates.push(Template { cluster: cluster.clone(), port: seed.db.port })
+    let unused = r.unused(previous)
+    registry_put(key, move r)
+    registered = true
+    pool.current = move seed
+    unused.shutdown()?
+}
+
+fn Pool.fresh(mut pool: Pool) needs { FixtureIo } fails { Fault } {
+    if pool.registry == 0 || stopping() { fail Fault { message: "The world pool is closed" } }
+    let key = pool.registry
+    // Each solo lane has a copy of Pool. Only one builds the next seed.
+    loop {
+        let r = registry_claim(key)?
+        if now_ms() < r.current.until {
+            pool.current = r.current.clone()
+            registry_put(key, move r)
+            return
+        }
+        let waiting = r.refreshing
+        r.refreshing = true
+        registry_put(key, move r)
+        if !waiting { break }
+        if stopping() { fail Fault { message: "The world pool is closed" } }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+    let builds: Vec<GoBuild> = []
+    defer cancel_builds(move builds)
+    try { pool.replace_seed(mut builds)? } catch { Fault { message } => {
+        let r = registry_claim(key)?
+        r.refreshing = false
+        registry_put(key, move r)
+        fail Fault { message }
+    } }
+}
+
+fn start_pool(root: str, postgres_bin: str, cache: str, duo: bool, geo: Vec<str>) -> Pool needs { FixtureIo } fails { Fault } {
+    let home = std.sys.Fs.resolve(root) ?? fail Fault { message: "Cannot find the Fractara checkout" }
+    let postgres = std.sys.Fs.resolve(postgres_bin) ?? fail Fault { message: "Cannot find PostgreSQL 16" }
+    let kept = std.sys.Fs.resolve(cache) ?? fail Fault { message: "Cannot locate the fixture cache" }
+    let catalog = load_catalog(home)?
+    std.sys.Fs.make_dir_all(kept) ?? fail Fault { message: "Cannot make $kept" }
+    let key = match std.hot.try_box_new_shared(Registry {}) {
+        .Ok(raw) => raw, .Err(_) => fail Fault { message: "Cannot allocate a world pool" }
+    }
+    let pool = Pool { registry: key, server: "$home/server", postgres, duo, geo: geo.clone(), catalog }
+    errdefer pool.close() ?? ()
+    pool.bin = private_folder(kept, "fractara-bin-")?
+    let flags = preview_flags(pool.server, pool.bin, (std.os.env("REND_FRACTARA_STOCK") ?? "") == "1")?
+    let variant = if flags.is_empty() { "-stock" } else { "" }
+    let saved = "$kept/fractara-builds/${std.enc.hex_32(std.crypto.sha256(home))}$variant"
+    std.sys.Fs.make_dir_all(saved) ?? fail Fault { message: "Cannot make $saved" }
+    let builds: Vec<GoBuild> = []
+    defer cancel_builds(move builds)
+    for name in ["browserjourneyseed", "gateway"] {
+        let args = flags.clone()
+        if name == "gateway" { args.push("./cmd/server") } else {
+            args.push("-tags=devfixture")
+            args.push("./tools/cmd/browserjourneyseed")
+        }
+        builds.push_linear(build_local(pool.server, "${pool.bin}/$name", "$saved/$name", args)?)
+    }
+    pool.replace_seed(mut builds)?
+    pool
+}

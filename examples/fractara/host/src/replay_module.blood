@@ -1,0 +1,192 @@
+// Exercise an edited build before it replaces the one on screen. Handles
+// 11, 12 and 13 below are fictitious. No server is involved in this check.
+namespace encounter_host
+
+priv const ENCOUNTER_WORDS: [str; 32] = [
+    "schema", "tick", "bag", "ground", "held", "pointer", "panel", "selected", "pending", "target", "suspended",
+    "status", "mob", "loot", "hp", "max_hp", "stun", "life", "max_life", "bolas", "gold", "serial", "receipt", "hero",
+    "level", "enemy_level", "feedback", "age", "phase", "error_code", "distance", "tall",
+]
+
+priv struct Rehearsal {
+    game: projects.Cartridge, frame: CaseFrame = CaseFrame {}, trace: Vec<([u32; 40], u32)> = [],
+    taps: u64 = 0, receipt: u32 = 0, tall: bool = false,
+}
+
+priv fn Rehearsal.send(mut p: Rehearsal, what: str, call: [u32; 6], expected: u32 = CASE_ANY) -> CaseFrame fails { projects.Invalid } {
+    let input = case_buffer(p.frame, call, expected)
+    let (h, hash) = p.game.play(input, false)?
+    if h[0] != 3 { fail invalid("restart required: the module uses state schema ${h[0]}, expected 3") }
+    let (stepped, _) = p.game.play(input, true)?
+    for i in 0..40u64 {
+        if i != 32 && stepped[i] != h[i] { fail invalid("$what: rend_step word $i is ${stepped[i]}, but rend_frame returned ${h[i]}") }
+    }
+    if h[35] != 0 { fail invalid("$what asked for a pause") }
+    if h[34] != h[8] { fail invalid("$what did not report its pending request as the command") }
+    let (w, height) = if p.tall { (390u32, 844u32) } else { (960u32, 540u32) }
+    if h[36] != w || h[37] != height { fail invalid("$what stage is ${h[36]} x ${h[37]}, expected $w x $height") }
+    p.trace.push((input, hash))
+    CaseFrame { header: h, paused: call[5] == 1, hash }
+}
+
+priv fn Rehearsal.act(mut p: Rehearsal, what: str, call: [u32; 6], wanted: [(u64, u32)], expected: u32 = CASE_ANY) fails { projects.Invalid } {
+    p.frame = p.send(what, call, expected)?
+    for (i, value) in wanted {
+        if p.frame.header[i] != value { fail invalid("$what: ${ENCOUNTER_WORDS[i]} is ${p.frame.header[i]}, expected $value") }
+    }
+    for pause in [0u32, 1] {
+        let redraw = p.send(what, [0u32, 0, 0, 0, 0, pause])?
+        if redraw.header[33] != 0 { fail invalid("$what: a redraw acted") }
+    }
+}
+
+priv fn Rehearsal.fact(mut p: Rehearsal, tag: u32, value: u32, aux: u32, wanted: [(u64, u32)]) fails { projects.Invalid } {
+    p.receipt += 1
+    p.act("fact $tag", [0u32, 8, p.receipt * 256 + tag, value, aux, 0], wanted)?
+}
+
+priv fn Rehearsal.join(mut p: Rehearsal, connecting: bool) fails { projects.Invalid } {
+    p.fact(2, 11, 5, [])?
+    p.fact(3, 90, 100, [])?
+    p.fact(4, 3, 40, [])?
+    if connecting { p.fact(10, 24, 0, [])? }
+    else { p.fact(5, 12, 4, [])?; p.fact(6, 60, 60, [])? }
+    p.fact(7, 6, 0, [(11, 1), (8, 0), (9, 0), (30, 6), (23, 11), (24, 5), (17, 90), (18, 100), (19, 3), (20, 40)])?
+}
+
+priv fn Rehearsal.press(mut p: Rehearsal, xy: (u32, u32), control: u32) fails { projects.Invalid } {
+    let tick = p.frame.header[1]
+    p.act("pressing $control", [0u32, 1, xy.0, xy.1, 7, 0], [(4, control), (5, 7), (6, 0), (8, 0)], tick)?
+}
+
+priv fn Rehearsal.tap(mut p: Rehearsal, xy: (u32, u32), control: u32, panel: u32, selected: u32) fails { projects.Invalid } {
+    p.press(xy, control)?
+    let tick = p.frame.header[1].wrapping_add(1)
+    p.act("holding $control", [1u32, 0, 0, 0, 0, 1], [(1, tick), (4, control), (5, 7)])?
+    p.act("releasing $control", [0u32, 2, xy.0, xy.1, 7, 0], [(4, 0), (5, 0), (6, panel), (7, selected)], tick)?
+    if p.frame.header[33] != control { fail invalid("releasing $control activated ${p.frame.header[33]}") }
+    p.taps += 1
+}
+
+priv fn Rehearsal.ask(mut p: Rehearsal, what: str, key: u32, pending: u32, target: u32) fails { projects.Invalid } {
+    let s = p.frame.header
+    let op = if key == 0 { 4u32 } else { 10 }
+    p.act(what, [0u32, op, key, 0, 0, 0], [(8, pending), (9, target), (21, s[21].wrapping_add(1)), (2, s[2]), (3, s[3]), (14, s[14]), (28, s[28])])?
+}
+
+priv fn Rehearsal.resize(mut p: Rehearsal, tall: bool) fails { projects.Invalid } {
+    let kept = p.frame.header
+    kept[31] = if tall { 1u32 } else { 0 }
+    kept[4] = 0
+    kept[5] = 0
+    p.tall = tall
+    let (w, h) = if tall { (390u32, 844u32) } else { (960u32, 540u32) }
+    p.act("resizing", [0u32, 9, w, h, 0, 0], [])?
+    for i in 0..32u64 { if p.frame.header[i] != kept[i] { fail invalid("resize changed ${ENCOUNTER_WORDS[i]}") } }
+}
+
+priv fn Rehearsal.refuse(mut p: Rehearsal, online: CaseFrame, foe: (u32, u32)) fails { projects.Invalid } {
+    let valid = case_buffer(online, [0u32; 6])
+    for stepping in [false, true] {
+        for op in [1u32, 2, 8, 9, 10] {
+            let call = match op {
+                8 => [0u32, 8, CASE_ANY, 0, 0, 0],
+                9 => [0u32, 9, 960, 540, 0, 0],
+                10 => [0u32, 10, 27, 0, 0, 0],
+                _ => [0u32, op, foe.0, foe.1, 7, 0],
+            }
+            let stale = if online.header[1] > 0 { online.header[1] - 1 } else { 1u32 }
+            let input = case_buffer(if op == 2 { p.frame } else { online }, call, stale)
+            if (try p.game.play(input, stepping)).is_ok() || p.game.status() != 5 { fail invalid("stale operation $op was not refused") }
+        }
+        for (i, value) in [(0u64, 3u32), (1, 9), (2, 11), (7, 2), (18, 2), (39, 2), (8, 1), (8, 2), (8, 4)] {
+            let input = valid
+            input[i] = value
+            if (try p.game.play(input, stepping)).is_ok() || p.game.status() < 2 { fail invalid("bad input word $i was not refused") }
+            if i == 8 && p.game.status() != 3 { fail invalid("state schema $value must say restart required") }
+        }
+    }
+}
+
+priv fn Rehearsal.stage(mut p: Rehearsal, tall: bool) fails { projects.Invalid } {
+    let foe = if tall { (247u32, 355u32) } else { (495u32, 242u32) }
+    let overlap = if tall { (188u32, 355u32) } else { (423u32, 242u32) }
+    let items = if tall { (324u32, 802u32) } else { (894u32, 498u32) }
+    let idle = [(4u64, 0u32), (5, 0), (6, 0), (7, 0), (8, 0)]
+    p.frame = CaseFrame {}
+    p.receipt = 0
+    p.tall = false
+    p.act("new game", [0u32; 6], [(4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (10, 0), (11, 0), (2, 0), (22, 0), (31, 0)])?
+    if tall { p.resize(true)? }
+    let tick = p.frame.header[1].wrapping_add(1)
+    p.act("a paused step while connecting", [1u32, 0, 0, 0, 0, 1], [(1, tick), (11, 0)])?
+    p.act("throwing while connecting", [0u32, 10, 66, 0, 0, 0], [(8, 0)])?
+    p.fact(1, 0, 0, [(31, if tall { 1u32 } else { 0 })])?
+    p.join(false)?
+    p.act("the map", [0u32; 6], [(4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (12, 12), (25, 4), (14, 60), (15, 60), (2, 0)])?
+    let online = p.frame
+    for op in [3u32, 6, 2] {
+        p.press(foe, 2)?
+        let x = if op == 2 { CASE_ANY } else { 0u32 }
+        p.act("ending a press", [0u32, op, x, x, if op == 6 { 0u32 } else { 7 }, 0], idle)?
+        if op == 6 {
+            let now = p.frame.header[1]
+            p.act("time while suspended", [8u32, 0, 0, 0, 0, 0], [(10, 1), (1, now)])?
+            p.act("a key while suspended", [0u32, 10, 84, 0, 0, 0], idle)?
+            p.act("resume", [0u32, 7, 0, 0, 0, 0], [(10, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0)])?
+        }
+        p.act("release after cancellation", [0u32, 2, foe.0, foe.1, 7, 0], idle)?
+    }
+    p.press(foe, 2)?
+    p.refuse(online, foe)?
+    p.resize(!tall)?
+    p.resize(tall)?
+    p.act("release after resizing", [0u32, 2, foe.0, foe.1, 7, 0], idle)?
+    p.tap(items, 5, 4, 0)?
+    p.act("items key", [0u32, 10, 73, 0, 0, 0], [(6, 0)])?
+    p.tap(overlap, 3, 1, 0)?
+    p.act("choosing the foe", [0u32, 10, 50, 0, 0, 0], [(6, 2), (7, 12)])?
+    p.act("escape", [0u32, 10, 27, 0, 0, 0], [(6, 0), (7, 0)])?
+    p.tap(foe, 2, 2, 12)?
+    p.act("attacking before a stun", [0u32, 10, 65, 0, 0, 0], [(8, 0)])?
+    p.ask("throwing", 66, 1, 12)?
+    let serial = p.frame.header[21]
+    p.act("throwing twice", [0u32, 10, 66, 0, 0, 0], [(8, 1), (9, 12), (21, serial)])?
+    p.fact(12, 7, 0, [(8, 0), (9, 0), (29, 7)])?
+    p.act("the target key", [0u32, 10, 84, 0, 0, 0], [(6, 2), (7, 12)])?
+    p.ask("throwing again", 66, 1, 12)?
+    p.fact(8, 12, 120, [(8, 0), (28, 1), (16, 120), (26, 1), (6, 2), (7, 12)])?
+    p.act("time while stunned", [8u32, 0, 0, 0, 0, 0], [(16, 112)])?
+    p.ask("attacking", 65, 2, 12)?
+    p.fact(9, 13, 24, [(4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (28, 2), (14, 0), (16, 0), (13, 13), (3, 24), (2, 0)])?
+    p.tap(foe, 4, 3, 13)?
+    p.ask("picking up", 80, 3, 13)?
+    p.fact(10, 24, 0, [(8, 0), (28, 3), (2, 24), (3, 0), (6, 4), (26, 3)])?
+    let collected = p.frame.header
+    for input in [[0u32, 8, p.receipt * 256 + 10, 24, 0, 0], [0u32, 8, (p.receipt - 1) * 256 + 9, 13, 24, 0]] {
+        p.act("repeated receipt", input, [])?
+        for i in 0..32u64 { if p.frame.header[i] != collected[i] { fail invalid("repeated receipt changed ${ENCOUNTER_WORDS[i]}") } }
+    }
+    p.fact(11, 7, 0, [(11, 2), (29, 7)])?
+    p.ask("reconnecting", 67, 4, 0)?
+    p.fact(13, 0, 0, [(11, 0), (6, 0), (7, 0)])?
+    p.join(true)?
+    p.act("reopening items", [0u32, 10, 73, 0, 0, 0], [(6, 4), (2, 24)])?
+    p.ask("resetting", 0, 5, 0)?
+    p.fact(1, 0, 0, [(2, 0), (31, if tall { 1u32 } else { 0 })])?
+}
+
+fn verify_module(path: str) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid } {
+    let bytes = case_read(path, CASE_MODULE)?
+    let p = Rehearsal { game: projects.cartridge_open(bytes.clone())? }
+    p.stage(false)?
+    p.stage(true)?
+    // The checkpoint contains all state. A fresh instance must draw the
+    // same pictures even when it sees the inputs in the opposite order.
+    let game = projects.cartridge_open(move bytes)?
+    for i in 0..p.trace.len() {
+        let (input, hash) = p.trace[p.trace.len() - i - 1]
+        if game.play(input, false)?.1 != hash { fail invalid("a fresh instance drew the same input differently") }
+    }
+    obj([("ok", .Bool { value: true }), ("frames", number(p.trace.len())), ("taps", number(p.taps))])
+}

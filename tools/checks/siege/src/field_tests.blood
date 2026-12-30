@@ -1,0 +1,32 @@
+namespace siege_check
+
+test "the independent field reader restores mixed spans, repeat controls and every terrain index" {
+    let pixels = Vec.filled(1536*1888, 0u32)
+    for i in 0..1536*864u64 {
+        let shade = (i%1536/16+i/1536/16)%96
+        let index = (i%16+(i/1536)%16)%16
+        pixels[i] = 0xff000000 | (shade*256+index).to_u32()
+    }
+    for i in 0..6 { pixels[1536*992+400+i] = 0xff555500+i.to_u32() }
+    for i in 0..32 {
+        pixels[1536*(864+i)+i] = 0xff185d79
+        pixels[1536*(896+i)+959-i] = 0x10040404
+    }
+    for i in 0..1536 { pixels[1536*1816+i] = 0xff115500+(i/5).to_u32() }
+    let packed = siege_recipe.pack_field(pixels, false, false)?
+    let words = raw(packed, 0x35444c46)?
+    assert unpack(words)? == pixels
+    assert try { let _ = raw(packed, 0x37444c46)?; false } catch { projects.Invalid { .. } => true }
+    let offset = words[2].to_u64()+words[3].to_u64()+1536*864/8
+    words[offset] = 33*32
+    assert try { let _ = unpack(words)?; false } catch { projects.Invalid { .. } => true }
+}
+
+test "the terrain score catches one damaged eight-pixel square" {
+    let good = Vec.filled(1536*864, 0xff808080u32)
+    let altered = good.clone()
+    altered[0] = 0xff818181
+    let _ = fidelity(good, altered)?
+    for y in 0..8 { for x in 0..8 { altered[y*1536+x] = 0xffffffff } }
+    assert try { let _ = fidelity(good, altered)?; false } catch { projects.Invalid { .. } => true }
+}

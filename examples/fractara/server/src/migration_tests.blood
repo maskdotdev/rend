@@ -1,0 +1,178 @@
+// Regression cases for the private driver. No game checkout, running
+// gateway or database is needed to exercise the refusal paths here.
+namespace fixture
+
+priv fn migration_seat(id: str, name: str) -> SeedSeat {
+    SeedSeat { id: id.clone(), username: name.clone(), level: 20, zone_id: "sf", cell_id: "cell",
+        lat: 37.5, lng: -122.5, synthetic: true, ready: true, bolas: 3, motes: 3, boosts: 0 }
+}
+
+priv fn migration_refusal(rows: [SeedSeat], prepared: bool) -> str {
+    let host = std.json.Value.parse(r#"{"id":"host","zone_id":"sf","cell_id":"cell","lat":37.5,"lng":-122.5}"#) ?? .Null
+    try { seed_check_seats(rows, host, "peer", prepared)?; "" } catch { Fault { message } => message }
+}
+
+test "seed: refuse another account, a moved host or a partially played hunt before any updates" {
+    let a = migration_seat("host", "Rowan")
+    let b = migration_seat("peer", "Briar")
+    b.lat = 37.51
+    assert migration_refusal([b.clone(), a.clone()], false) == ""
+    assert migration_refusal([a.clone()], false).contains("other characters")
+    assert migration_refusal([a.clone(), b.clone(), b.clone()], false).contains("other characters")
+    assert migration_refusal([a.clone(), a.clone()], false).contains("other characters")
+    assert migration_refusal([SeedSeat { lng: -122.51, ..a.clone() }, b.clone()], false).contains("manifest")
+    for (wrong, why) in [
+        (SeedSeat { id: "unknown", ..b.clone() }, "other characters"),
+        (SeedSeat { synthetic: false, ..b.clone() }, "seeded account"),
+        (SeedSeat { username: "Rowan", ..b.clone() }, "seeded account"),
+        (SeedSeat { ready: false, ..b.clone() }, "already played"),
+        (SeedSeat { level: 19, ..b.clone() }, "not ready"),
+        (SeedSeat { bolas: 2, ..b.clone() }, "Bolas"),
+        (SeedSeat { motes: 0, ..b.clone() }, "already prepared"),
+        (SeedSeat { boosts: 1, ..b.clone() }, "already prepared"),
+        (SeedSeat { zone_id: "la", ..b.clone() }, "different zones")
+    ] {
+        assert migration_refusal([wrong.clone(), a.clone()], false).contains(why)
+    }
+}
+
+test "seed: a write that did not move, clear or boost both players cannot count as prepared" {
+    let a = SeedSeat { motes: 0, boosts: 1, ..migration_seat("host", "Rowan") }
+    let b = SeedSeat { motes: 0, boosts: 1, ..migration_seat("peer", "Briar") }
+    assert migration_refusal([a.clone(), b.clone()], true) == ""
+    assert migration_refusal([a.clone(), b.clone()], false).contains("already prepared")
+    for wrong in [SeedSeat { motes: 3, ..b.clone() }, SeedSeat { boosts: 0, ..b.clone() },
+        SeedSeat { boosts: 2, ..b.clone() }, SeedSeat { cell_id: "elsewhere", ..b.clone() },
+        SeedSeat { lat: 37.51, ..b.clone() }, SeedSeat { lng: -122.51, ..b.clone() }] {
+        assert migration_refusal([wrong.clone(), a.clone()], true).contains("did not take effect")
+    }
+    assert migration_refusal([b, SeedSeat { motes: 3, ..a }], true).contains("did not take effect")
+}
+
+test "seed: full health belongs to a fresh living mob in range with a usable spawn snapshot" {
+    let target = SeedTarget { alive: true, health: 1, meters: 30.0, construction_id: "life",
+        max_health: .Some("236"), kills: 0, drops: 0 }
+    assert seed_full_health(target)? == 236
+    for wrong in [SeedTarget { alive: false, ..target.clone() }, SeedTarget { drops: 1, ..target.clone() },
+        SeedTarget { kills: 1, ..target.clone() }, SeedTarget { meters: 30.01, ..target.clone() },
+        SeedTarget { health: 2, ..target.clone() }, SeedTarget { max_health: .None, ..target.clone() }] {
+        assert (try seed_full_health(wrong)).is_err()
+    }
+    for text in ["", "null", "lots", "236.5", "-236", "0", "1", "9007199254740992"] {
+        assert (try seed_full_health(SeedTarget { max_health: .Some(text.clone()), ..target.clone() })).is_err()
+    }
+}
+
+test "snapshot: only two distinct generated databases in the same private cluster, with an idle destination" {
+    let a = SnapshotPlace { db: "fractara_playtest_0123456789abcdef_browser_proof", address: .Some("127.0.0.1"),
+        data: "/tmp/rend-fractara-pg-0123456789abcdef/data", busy: true }
+    let b = SnapshotPlace { db: "fractara_playtest_fedcba9876543210_browser_proof", busy: false, ..a.clone() }
+    snapshot_check_place(a, a.db)?
+    snapshot_check_place(b, b.db)?
+    snapshot_check_pair(a, b)?
+    assert (try snapshot_check_place(a, b.db)).is_err()
+    for wrong in [SnapshotPlace { address: .None, ..a.clone() }, SnapshotPlace { address: .Some("10.0.0.5"), ..a.clone() },
+        SnapshotPlace { data: "/usr/local/var/postgres", ..a.clone() }, SnapshotPlace { db: "fractara", ..a.clone() },
+        SnapshotPlace { db: "${a.db}_2", ..a.clone() }] {
+        assert (try snapshot_check_place(wrong, wrong.db)).is_err()
+    }
+    assert (try snapshot_check_pair(a, SnapshotPlace { db: a.db.clone(), ..b.clone() })).is_err()
+    assert (try snapshot_check_pair(a, SnapshotPlace { busy: true, ..b.clone() })).is_err()
+    assert (try snapshot_check_pair(a, SnapshotPlace { data: "/tmp/rend-fractara-pg-1111111111111111/data", ..b })).is_err()
+}
+
+test "snapshot: quoted columns and sequences cannot shift the files of neighbouring tables" {
+    let t = SnapshotRelation { oid: "1", kind: "r", name: r#"game."t;%s ""1""#, columns: r#""a;b", "%I""#,
+        types: "23:-1,25:-1", unsupported: false }
+    let sequence = SnapshotRelation { oid: "2", kind: "S", name: "game.counter", ..t.clone() }
+    let u = SnapshotRelation { oid: "3", name: "game.empty", columns: "", types: "", ..t.clone() }
+    let image = SnapshotData { at_ms: 10, layout: [t.clone(), sequence, u] }
+    let commands = snapshot_plan(mut image, "/private/dir")?
+    assert commands.len() == 2 && image.tables.len() == 2
+    assert commands[0] == r#"COPY game."t;%s ""1" ("a;b", "%I") TO '/private/dir/0.copy' (FORMAT binary)"#
+    assert commands[1] == "COPY game.empty TO '/private/dir/1.copy' (FORMAT binary)"
+    let unsafe_image = SnapshotData { at_ms: 10, layout: [SnapshotRelation { unsupported: true, ..t }] }
+    assert (try snapshot_plan(mut unsafe_image, "/private/dir")).is_err()
+}
+
+test "snapshot: no deletes until the entire destination catalog matches, including types and column order" {
+    let t = SnapshotRelation { oid: "1", kind: "r", name: "game.actor", columns: "id, name",
+        types: "23:-1,25:-1", unsupported: false }
+    let image = SnapshotData { at_ms: 10, layout: [t.clone()] }
+    let _ = snapshot_plan(mut image, "/private/dir")?
+    let deletes = snapshot_deletes(image, [t.clone()])?
+    assert deletes.len() == 1 && deletes[0] == "DELETE FROM ONLY game.actor"
+    assert (try snapshot_deletes(image, [])).is_err()
+    assert (try snapshot_deletes(image, [t.clone(), t.clone()])).is_err()
+    for wrong in [SnapshotRelation { oid: "2", ..t.clone() }, SnapshotRelation { name: "game.other", ..t.clone() },
+        SnapshotRelation { columns: "name, id", ..t.clone() }, SnapshotRelation { types: "20:-1,25:-1", ..t.clone() },
+        SnapshotRelation { kind: "S", ..t.clone() }, SnapshotRelation { unsupported: true, ..t.clone() }] {
+        assert (try snapshot_deletes(image, [wrong.clone()])).is_err()
+    }
+}
+
+test "snapshot: matching totals cannot hide two incorrect per-table row counts" {
+    let tables: Vec<SnapshotTable> = [SnapshotTable { name: "table$i", columns: "", file: "file$i", rows: i + 1 } for i in 0..129u64]
+    let counts: Vec<u64> = [i + 1 for i in 0..129u64]
+    snapshot_loaded(tables, counts)?
+    assert (try snapshot_loaded(tables, counts[..128])).is_err()
+    for mismatch in [100u64, 102] {
+        counts[100] = mismatch
+        counts[101] = 203 - mismatch
+        let reason = try { snapshot_loaded(tables, counts)?; "" } catch { Fault { message } => message }
+        assert reason == "Loaded $mismatch of 101 rows into table100"
+    }
+}
+
+// Put the interleaving between pin and publication under the test's control.
+// Changing a cache entry must not change a build that already pinned it.
+priv layer MigrationRunning: Stop { fn requested() -> bool { false } }
+
+priv fn migration_build(dir: str, name: str, content: str) -> GoBuild needs { FixtureIo } fails { Fault } {
+    let output = "$dir/$name"
+    let saved = "$dir/saved"
+    let reuse = pin_file(saved, "$output.saved")
+    std.sys.write_text(output, content) ?? fail Fault { message: "Cannot prepare a local build" }
+    let cmd = local_command("/bin/sh", ["-c", "exit 0"], dir, [])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) ??
+        fail Fault { message: "Cannot start the test build" }
+    GoBuild { child: move child, output, saved, reuse }
+}
+
+test "build: a competing cache publication cannot swap a pinned executable" {
+    provide { std.sys.Host, MigrationRunning, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-publish-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        publish_build(migration_build(dir, "running", "old")?, dir)?
+        let old = std.sys.Fs.stat("$dir/running")?.inode
+        let job = migration_build(dir, "ours", "old")?
+        // The other pool replaces the cache while this build is running.
+        let other = try { publish_build(migration_build(dir, "other", "new")?, dir)? }
+        publish_build(move job, dir)?
+        assert other.is_ok()
+        assert std.sys.Fs.stat("$dir/ours")?.inode == old
+        assert std.sys.Fs.stat("$dir/saved")?.inode != old
+        assert std.sys.Fs.read_text("$dir/ours")? == "old"
+        assert std.sys.Fs.read_text("$dir/saved")? == "new"
+        assert !std.sys.Fs.exists("$dir/ours.saved")? && !std.sys.Fs.exists("$dir/other.next")?
+    }
+}
+
+test "build: a changed permission or the last byte of a large file rules out reuse" {
+    provide { std.sys.Host, MigrationRunning, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-publish-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let text = "x"
+        for _ in 0..21 { text = "$text$text" }
+        publish_build(migration_build(dir, "first", "${text}a")?, dir)?
+        publish_build(migration_build(dir, "second", "${text}b")?, dir)?
+        assert std.sys.Fs.read_text("$dir/first")? == "${text}a"
+        assert std.sys.Fs.read_text("$dir/saved")? == "${text}b"
+        let second = std.sys.Fs.stat("$dir/second")?
+        let _ = local_exec(local_command("/bin/chmod", ["700", "$dir/saved"], dir, []), "", [], false)?
+        publish_build(migration_build(dir, "third", "${text}b")?, dir)?
+        let fresh = std.sys.Fs.stat("$dir/third")?
+        assert fresh.inode != second.inode && fresh.mode == second.mode
+        assert std.sys.Fs.stat("$dir/saved")?.inode == fresh.inode
+    }
+}

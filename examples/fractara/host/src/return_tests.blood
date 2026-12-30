@@ -1,0 +1,123 @@
+namespace encounter_host
+
+test "return: prune protects both manifests until the original is no longer parked" {
+    provide { std.sys.Stdio.Capture } { provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/objects")?
+        let original = std.json.Value.parse(r#"{"revision":"1111111111111111","game":"aaaaaaaaaaaaaaaa","atlas":"bbbbbbbbbbbbbbbb"}"#)?
+        let active = std.json.Value.parse(r#"{"revision":"2222222222222222","game":"cccccccccccccccc","atlas":"dddddddddddddddd"}"#)?
+        let branches = Branches { parked: Hunt { build: original.clone() }, checkpoint: Hunt { build: original.clone() } }
+        for name in ["aaaaaaaaaaaaaaaa.wasm", "bbbbbbbbbbbbbbbb.png", "cccccccccccccccc.wasm", "dddddddddddddddd.png"] {
+            std.sys.write_text("/objects/$name", name)?
+            std.sys.Fs.set_times("/objects/$name", .Omit, .Now)?
+        }
+        // Enough newer files to evict every asset that is not pinned.
+        for i in 10..50 {
+            for ext in ["wasm", "png"] {
+                let path = "/objects/00000000000000$i.$ext"
+                std.sys.write_text(path, "other")?
+                std.sys.Fs.set_times(path, .Omit, .Now)?
+            }
+        }
+        hunt_prune("/objects", active, branches)
+        assert !std.sys.Fs.exists("/objects/0000000000000010.wasm")?
+        for name in ["aaaaaaaaaaaaaaaa.wasm", "bbbbbbbbbbbbbbbb.png", "cccccccccccccccc.wasm", "dddddddddddddddd.png"] {
+            assert std.sys.Fs.read_text("/objects/$name")? == name
+        }
+        // A checkpoint alone can no longer return to an earlier build.
+        branches.parked = Hunt {}
+        hunt_prune("/objects", active, branches)
+        assert !std.sys.Fs.exists("/objects/aaaaaaaaaaaaaaaa.wasm")? && !std.sys.Fs.exists("/objects/bbbbbbbbbbbbbbbb.png")?
+        assert std.sys.Fs.exists("/objects/cccccccccccccccc.wasm")? && std.sys.Fs.exists("/objects/dddddddddddddddd.png")?
+    } }
+}
+
+priv fn return_host() -> Host needs { HostIo } fails { projects.Invalid } {
+    let door = door_open("/r", "/objects", "control", 0, true)?
+    errdefer door_shut(move door)
+    let driver = pipe_standin("cat >/dev/null")?
+    Host { root: "/r", objects: "/objects", door: move door, driver: move driver, duo: true, native: true, web: true, paused: true }
+}
+
+priv fn return_close(move h: Host) needs { HostIo } { assert host_close(move h) }
+
+test "return: capture keeps the whole parked build and a separate copy of each seat" {
+    provide { std.sys.Host } {
+        let h = return_host()?
+        defer return_close(move h)
+        let original = std.json.Value.parse(r#"{"revision":"aaaaaaaaaaaaaaaa","game":"1111111111111111",
+            "atlas":"2222222222222222","lake":"3333333333333333","vert":"4444444444444444","frag":"5555555555555555",
+            "material":[1,1.25,0,0]}"#)?
+        h.manifest = original.clone()
+        let frames: Vec<std.json.Value> = []
+        for i in 0..2u64 {
+            let name = HUNT_PLAYERS[i]
+            let state = [0u64; 32]
+            state[0] = 3
+            state[11] = 1
+            state[23] = 4 + i
+            let frame = obj([("revision", field(original, "revision")), ("state", host_list([number(n) for n in state]))])
+            h.seats.push(Seat { name: name.clone(), key: name.clone(), latest: frame.clone(), world: "one", history: History { generation: 7 + i } })
+            frames.push(frame)
+        }
+        h.branches.parked = hunt_capture(h, hunt_pair(h)?, frames)?
+        h.manifest = put(h.manifest, "revision", string_value("bbbbbbbbbbbbbbbb"))
+        h.seats[0].history.generation += 1
+        let saved = hunt_target(h, "return", Hunt { build: h.manifest.clone() })?
+        assert saved.build == original
+        assert saved.seats[0].history.generation == 7 && saved.seats[1].history.generation == 8
+    }
+}
+
+// Queue one acknowledgement on its own connection. Host.present reads it only
+// after the matching load has been submitted to the event stream.
+priv fn return_ack(d: Door, key: str, reply: std.json.Value) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = door_wire(d)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    let host = "Host: ${d.url[7..]}\r\nOrigin: ${d.url}\r\n"
+    let text = reply.encode()
+    std.sys.Net.send(fd, std.bytes.of_str("POST /ack/$key HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n$text"))?
+    fd
+}
+
+test "return: a failed edit stays visible after loading the original and retrying the edited build" {
+    provide { std.sys.Host } { provide { std.sys.Stdio.Capture } {
+        let h = return_host()?
+        defer return_close(move h)
+        let stream = door_wire(h.door)?
+        defer std.sys.Net.close_quiet(move stream)
+        let host = "Host: ${h.door.url[7..]}\r\nOrigin: ${h.door.url}\r\n"
+        std.sys.Net.send(stream, std.bytes.of_str("GET /events HTTP/1.1\r\n${host}\r\n"))?
+        let joined = door_collect(mut h.door)?
+        assert joined.len() == 1 && joined[0].kind == "join"
+        let key = joined[0].key.clone()
+        h.seats.push(Seat { name: "web", key: key.clone(), restoring: true })
+        h.warning("syntax error")
+        assert door_collect(mut h.door)?.is_empty()
+        let notice = "data: {\"type\":\"notice\",\"error\":\"syntax error\"}\n\n"
+        assert door_read(stream).contains(notice)
+
+        let frame = std.json.Value.parse(r#"{"type":"frame","paused":true,"draws":1,"activated":0,"command":0,"hash":4}"#)?
+        frame = put(frame, "state", host_list([number(0) for _ in 0..32]))
+        for i in 1..=3u64 {
+            let revision = if i == 1 { "aaaaaaaaaaaaaaaa" } else { "bbbbbbbbbbbbbbbb" }
+            let build = obj([("revision", string_value(revision)), ("game", string_value(revision)), ("atlas", string_value("0123456789abcdef"))])
+            let reply = if i == 2 { obj([("type", string_value("rejected")), ("error", string_value("restart required"))]) }
+                else { put(frame, "revision", string_value(revision)) }
+            let ack = return_ack(h.door, key, put(reply, "id", number(i)))?
+            defer std.sys.Net.close_quiet(move ack)
+            let result = try hunt_carry(mut h, key, build, frame, "Could not reload.")
+            assert door_collect(mut h.door)?.is_empty()
+            let sent = door_read(stream)
+            assert sent.contains("/art/$revision.wasm") && sent.contains("/art/0123456789abcdef.png")
+            if i == 2 {
+                assert result is .Err(projects.Invalid { message }) && message.contains("restart required")
+                assert !sent.contains(notice)
+            } else {
+                assert result.is_ok()
+                assert (sent.find(notice) ?? 0) > (sent.find("\"type\":\"load\"") ?? sent.len())
+                assert txt(h.seats[0].latest, "revision") == revision
+            }
+            assert h.error == "syntax error" && h.seats[0].waiting == 0
+        }
+    } }
+}

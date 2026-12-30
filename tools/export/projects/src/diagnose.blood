@@ -196,8 +196,7 @@ priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Di
     let first = diagnose_first(message)
     let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { explain_shell(asked) }} --policy NAME --save NEW_FILE" }
         else if diagnose_at(message, DIAGNOSE_DRAWN, 0) is .Some(at) { message[at + DIAGNOSE_DRAWN.len()..].clone() }
-        // The starter needs neither of these two, so its check would say nothing about them.
-        else if message.contains("needs Node.js") || message.contains("without Node.js. Install ") { "Install Node.js, then run the same command again" }
+        // The starter does not use CMake, so its check cannot diagnose a missing installation.
         else if message.contains("install CMake ") { "Install CMake, then run the same command again" }
         else if message.contains("Run: ") || message.contains("Install ") { "Install the missing tool, then check with ./rend tools starter" }
         else if message.starts_with("There is no game at ") { "./rend games" }

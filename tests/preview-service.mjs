@@ -11,7 +11,6 @@ import { test } from 'node:test'
 import { PassThrough, Writable } from 'node:stream'
 
 const tools = new URL('../tools/preview/', import.meta.url).href
-const fractara = new URL('../examples/fractara/', import.meta.url).href
 const fakes = globalThis.previewFakes = {}
 const fake = (...names) => 'data:text/javascript,' + encodeURIComponent(
   names.map(name => `export const ${name} = (...args) => previewFakes.${name}(...args)`).join('\n'))
@@ -21,14 +20,13 @@ const replaced = {
   'node:fs': fake('watch', 'mkdirSync', 'readFileSync', 'renameSync', 'rmSync', 'unlinkSync', 'writeFileSync'),
   'node:fs/promises': fake('access', 'mkdir', 'readFile', 'rename', 'stat', 'writeFile'),
   'node:http': fake('createServer'),
-  './art.mjs': fake('pack'),
   './build.mjs': fake('createBuilder', 'buildDesktop'),
   './preview.mjs': fake('preview'), // Only serve.mjs imports it by this name.
   './replay.mjs': fake('replay'),
 }
 registerHooks({
   resolve(specifier, context, next) {
-    const ours = [tools, fractara].some(path => context.parentURL?.startsWith(path))
+    const ours = [tools].some(path => context.parentURL?.startsWith(path))
     if (ours && Object.hasOwn(replaced, specifier)) {
       return { url: replaced[specifier], format: 'module', shortCircuit: true }
     }
@@ -672,84 +670,6 @@ test('closing stops hosts, watchers and queued work', async t => {
   assert.equal(s.web.received.at(-1).type, 'stop')
   assert.ok(s.watchers.length && s.watchers.every(w => w.closed))
   assert.equal(s.builds, 1)
-})
-
-// Stands in for the fixture's process. It ends only when a test says so.
-function fixtureProcess() {
-  const child = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough() })
-  child.stdin = new Writable({ write(chunk, _, done) { done() } })
-  child.finish = (code, signal = null) => {
-    child.emit('exit', code, signal)
-    child.emit('close', code, signal)
-  }
-  return child
-}
-
-function fractaraService(t) {
-  const s = service(t, { game: 'fractara' })
-  s.fixture = fixtureProcess()
-  Object.assign(fakes, { access: async () => {}, pack: async () => {}, spawn: () => s.fixture })
-  return s
-}
-
-test('closing waits for a slow fixture but releases clients at once', async t => {
-  const s = fractaraService(t)
-  await s.app.start()
-  const web = s.join()
-  await settle()
-  const done = t.mock.fn()
-  const closing = s.app.close()
-  closing.then(done)
-  assert.equal(s.app.close(), closing, 'a second stop started another cleanup')
-  assert.equal(web.received.at(-1).type, 'stop')
-  assert.ok(s.watchers.length && s.watchers.every(w => w.closed))
-  await settle()
-  assert.equal(s.fixture.stdin.writableEnded, true)
-  assert.equal(done.mock.callCount(), 0)
-  s.fixture.finish(0)
-  await closing
-})
-
-test('closing reports a fixture that failed during or before cleanup', async t => {
-  await t.test('during', async t => {
-    const s = fractaraService(t)
-    await s.app.start()
-    const closed = assert.rejects(s.app.close(), /stopped with status 1/)
-    s.fixture.finish(1)
-    await closed
-  })
-  await t.test('before', async t => {
-    const s = fractaraService(t)
-    await s.app.start()
-    s.fixture.finish(null, 'SIGKILL')
-    await settle()
-    await assert.rejects(s.app.close(), /stopped with SIGKILL/)
-  })
-})
-
-test('a fixture that could not be spawned has nothing to clean up', async t => {
-  const s = fractaraService(t)
-  s.fixture.pid = undefined
-  await s.app.start()
-  s.fixture.emit('error', new Error('spawn bun ENOENT'))
-  await s.app.close()
-})
-
-test('closing during preparation stops the fixture that follows', async t => {
-  const s = fractaraService(t)
-  const art = deferred(), done = t.mock.fn()
-  fakes.pack = () => art.promise
-  const starting = s.app.start()
-  await settle()
-  const closing = s.app.close()
-  closing.then(done)
-  art.resolve()
-  await starting
-  await settle()
-  assert.equal(s.fixture.stdin.writableEnded, true)
-  assert.deepEqual([done.mock.callCount(), s.builds], [0, 0])
-  s.fixture.finish(0)
-  await closing
 })
 
 // Runs serve.mjs against an in-memory disk, HTTP server and preview.
