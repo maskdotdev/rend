@@ -78,6 +78,9 @@ test "repeats: only squares of one size with four plain channels are taken" {
     assert quilt_told([wide]) == sides
     assert quilt_told([quilt_png(64), quilt_png(128)]) == "Pictures that repeat need the same size"
     assert quilt_told([quilt_png(64, 2)]) == "Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha"
+    // Every part before the last one is whole, so no checksum says that something is missing.
+    let whole = quilt_png(64)
+    for cut in [12u64, 11, 1] { assert quilt_told([quilt_png(64), whole[..whole.len() - cut].to_vec()]) == "A picture that repeats is cut short. Save it again." }
 }
 
 test "repeats: a game names them with a shader that reads them" {
@@ -128,14 +131,20 @@ test "repeats: a damaged file ends the build and never reaches a page" {
         let project = resolve_game(root, Found { name: "quilt", home: "tests/games/quilt" }, .None, false, true)?.project.clone()
         let dir = "$root/.rend/qa/quilt-damaged-${std.sys.Process.pid()}"
         build_make(dir)?
-        let bytes = player_bytes("$root/tests/games/quilt/grain.png")?
-        bytes[bytes.len() / 2] ^= 255
-        packet_publish("$dir/grain.png", bytes)?
+        let whole = player_bytes("$root/tests/games/quilt/grain.png")?
+        let bent = whole.clone()
+        bent[bent.len() / 2] ^= 255
         let pictures: Vec<std.json.Value> = [string_value("@${path_relative(root, "$dir/grain.png")}")]
         let broken = pond_with(project, "presentation", pond_with(field(project, "presentation"), "repeats", media_list(pictures)))
-        let said = pond_said(try { let _ = art_build(root, broken)? })
+        let said: Vec<str> = []
+        for bytes in [bent, whole[..whole.len() - 12].to_vec(), whole] {
+            packet_publish("$dir/grain.png", bytes)?
+            said.push(pond_said(try { let _ = art_build(root, broken)? }))
+        }
         build_clear(dir)?
-        assert said.contains("grain.png")
+        assert said[0].ends_with("grain.png is damaged")
+        assert said[1] == "A picture that repeats is cut short. Save it again."
+        assert said[2] == ""
     }
 }
 
@@ -266,6 +275,19 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: Chrome)
     std.sys.Stdio.eprintln("quilt in a page: at most $far levels apart")
     // A card mixes texels in steps of its own, so it gets one level more than the painter.
     if far > 2.0 { fail Invalid { message: "The page shows other numbers than the files" } }
+    // The page let go of the opened pictures, so every new card needs them from their files.
+    if dir == "" { for card in 1..3u64 {
+        c.lose(tab)?
+        let tries = 0u64
+        loop {
+            // It draws again without letting time pass for the game.
+            let _ = c.ask(tab, "advance(1, 0)")?
+            if c.look(tab)? == shown[3] { break }
+            tries += 1
+            if tries > 100 { fail Invalid { message: "Card $card shows another picture than the first one" } }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+    } }
     // The page of a test counts in the pixels of the game, so only Metal draws larger here.
     for zoom in 1..(if dir == "" { 2u64 } else { 3 }) {
         let painted = p.paint(lists.clone(), pond_view([480, 320], zoom))?

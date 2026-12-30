@@ -668,7 +668,7 @@ vec4 grain = repeated(0, uv * 4.0, 0.0); // the first picture, four times across
 
 `level` chooses a smaller copy, as `textureLod` does: 0 is the picture itself, 1 is half as large, and so on down to one texel. Pass the logarithm of how many texels fall on one pixel of the screen, or 0 where the picture is never shrunk. With a level that is too low distant noise flickers and a phone reads more memory.
 
-Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A page opens them as image elements, because an `ImageBitmap` of WebKit on Linux loses colors under a small alpha. A site with a `Content-Security-Policy` has to allow `img-src blob:` for them. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
+Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A page keeps only their files beside that. WebKit opens them as image elements, because its `ImageBitmap` on Linux loses colors under a small alpha, so a site with a `Content-Security-Policy` has to allow `img-src blob:` for them. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
 
 ## Numbers for one picture
 
