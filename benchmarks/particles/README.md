@@ -116,6 +116,37 @@ All 12 pairs using the recorded delays improved on both submission and completio
 
 At 30 and 60 Hz, the sustained and clustered delays produced the same submission counts within all 16 pairs. Missed GPU intervals were 164 → 164 and 273 → 271 respectively. Across these 96 launches all 51,824 per-tick state checks agreed. Run `node tests/pixels/metal.mjs pacing masks cpu` for the policy and image checks. The offscreen test can reproduce bad decisions about the number of surfaces. **Physical 120 Hz pacing after the change remains unverified.**
 
+### Full resolution after the surface change
+
+We ran the three builds on the same Mac at 3024 × 1701 without forcing any delay. Each scene and rate ran in all six launch orders for 12 measured seconds after one second of warm-up. The table gives `cfeb2272` → `ea19f09a` → `1835e24f`. Each rate includes 18 launches per build. Times are medians of the individual launches, from the scheduled callback to GPU completion.
+
+| Clock or scene | Slots per build | Pictures ready on time | Missed GPU intervals | GPU ready |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 6,480 | 6,480 → 6,480 → 6,480 | 0 → 0 → 0 | 8.83 → 8.16 → 8.19 ms |
+| 60 Hz | 12,960 | 12,960 → 12,960 → 12,960 | 0 → 1 → 0 | 8.69 → 8.03 → 7.97 ms |
+| 120 Hz | 25,920 | 19,458 → 23,381 → 23,648 | 13 → 9 → 15 | 7.75 → 7.13 → 7.09 ms |
+| Four walls at 120 Hz | 8,640 | 7,629 → 7,712 → 7,661 | 2 → 4 → 5 | 7.44 → 7.24 → 7.35 ms |
+| Six walls at 120 Hz | 8,640 | 7,505 → 7,961 → 8,196 | 11 → 1 → 4 | 6.81 → 6.95 → 6.92 ms |
+| Eight walls at 120 Hz | 8,640 | 4,324 → 7,708 → 7,791 | 0 → 4 → 6 | 8.63 → 7.18 → 7.09 ms |
+
+All 126,306 per-tick checks agreed. The player kept two surfaces in every launch. At 120 Hz the revised build finished 4,190 more pictures on time than the original, including 3,467 with eight walls. Compared with the displayed build it finished 267 more on time. Leaving out any one group of three launches changes that second difference to between −139 and +688. The revised build still had four to eight more missed intervals between completions after dropping any one group.
+
+The 15 missed intervals came from 14 gaps. One skipped callback and two callbacks without submissions account for four intervals. Three more first crossed the 12.5 ms threshold at callback arrival, seven at submission and one at GPU completion. In four of those seven, `rend_draw` took 3.40 to 5.88 ms. We checked the same slots in the five other runs of each scene. All 20 had matching world hashes, ticks, interpolation and quad counts, and each draw took under 0.85 ms. These samples show where the gap appeared in the timing. They cannot identify what interrupted the work.
+
+### Repeating the same 120 Hz schedule
+
+We took all 18 callback schedules from the original player at 120 Hz. Each later player ran each schedule twice, giving 72 launches. With A for `ea19f09a` and B for `1835e24f`, each scene used ABBA three times and BAAB three times. The timer targeted the recorded arrivals. Its 95th percentile absolute error was 0.085 → 0.092 ms, taking the median across launches. All 56,160 ticks matched. Both builds stayed at two surfaces.
+
+| Scene | On time out of 17,280 | Missed GPU intervals | Callback to GPU finish |
+| --- | ---: | ---: | ---: |
+| Four walls | 14,469 → 15,325 | 6 → 3 | 7.38 → 7.28 ms |
+| Six walls | 15,136 → 15,720 | 8 → 15 | 7.02 → 6.75 ms |
+| Eight walls | 14,812 → 13,445 | 5 → 7 | 7.31 → 7.45 ms |
+
+Overall, 44,417 → 44,490 pictures finished on time out of 51,840. The difference was +73. Omitting one schedule at a time gave −540 to +1,340. The corresponding ranges were +335 to +1,179 with four walls, −29 to +852 with six and −1,885 to −100 with eight. **The eight-wall result went backwards in this test.** Six walls had more missed intervals in five of six groups and tied once.
+
+The median absolute change in callback-to-completion time was 0.471 ms between repeats of the same build and 0.470 ms between adjacent runs of different builds. These medians describe 36 pairs of each kind using each launch's median time. One six-wall run reported two completions out of submission order. Gaps use presentation-independent GPU timestamps sorted by completion time. Each deadline check still uses the corresponding submission.
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
