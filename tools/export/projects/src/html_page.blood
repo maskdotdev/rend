@@ -340,7 +340,10 @@ priv fn html_start(root: str, dir: str, plan: HtmlPlan, program: [u8], strips: s
     values.insert("START", html_export(HTML_OPENING, path_read("$root/$HTML_OPENING")?, "startDecoder")?)
     let decoder = string_value(path_relative(dir, "$root/platform/web/pictures.mjs")).encode()
     let packed = html_pack(player_bytes(strips)?)
-    values.insert("DECODER", html_bundle(root, dir, "import { adaptiveDecoder } from $decoder\nadaptiveDecoder(\"$packed\")", html_flags(plan))?)
+    let early = html_bundle(root, dir, "import { adaptiveDecoder } from $decoder\nadaptiveDecoder(\"$packed\")", html_flags(plan))?
+    // It starts as a classic worker, which cannot read a word of a script that has import.meta anywhere.
+    if early.contains("import.meta") { fail Invalid { message: "platform/web/pictures.mjs reads a name of import.meta that html_flags does not settle" } }
+    values.insert("DECODER", early)
     html_fill(file, text, values)?
 }
 
