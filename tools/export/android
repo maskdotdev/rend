@@ -126,9 +126,13 @@ cmake --build "$REND_BUILD" --parallel "$REND_JOBS" >&2
 
 mkdir -p "$stage/apk/lib/$abi" "$stage/assets" "$stage/classes"
 library=$(sed -n 's/^set(REND_COMPILED "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
-for lib in main ${library:+game}; do
-    built=$REND_BUILD/libraries/lib$lib.so
-    [ "$lib" != game ] || built=$library/libgame.so
+painter=$(sed -n 's/^set(REND_PAINTER "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+for lib in main ${library:+game} ${painter:+painter}; do
+    case $lib in
+        main) built=$REND_BUILD/libraries/libmain.so ;;
+        game) built=$library/libgame.so ;;
+        painter) built=$painter/libpainter.so ;;
+    esac
     [ -f "$built" ] || die "the native build did not produce lib$lib.so"
     "$llvm/llvm-readelf" -lW "$built" |
         awk '$1 == "LOAD" { n++; if ($NF !~ /^0x(4|10)000$/) bad = 1 } END { exit (bad || !n) }' ||

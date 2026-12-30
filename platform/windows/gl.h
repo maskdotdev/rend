@@ -9,10 +9,12 @@
 typedef void (APIENTRY *ActiveTextureProc)(GLenum);
 #define glActiveTexture active_texture
 #define glBlendColor blend_color
-#ifdef REND_BLOCKS
 #define glCompressedTexImage2D compressed_tex_image
 #define glCompressedTexSubImage2D compressed_tex_sub_image
-#endif
+#define glCompressedTexImage3D compressed_tex_image_3d
+#define glCompressedTexSubImage3D compressed_tex_sub_image_3d
+#define glTexImage3D tex_image_3d
+#define glTexSubImage3D tex_sub_image_3d
 
 #ifndef GL_FUNCTIONS
 #define GL_FUNCTIONS(X) \

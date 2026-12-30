@@ -131,8 +131,8 @@ A page opens a picture when the game first shows it, and keeps it until another 
 
 *Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces. Only a page has
 [tiles](#pieces-from-the-tiles-of-a-server) yet. The Mac player cannot exchange such a game while it runs, so `./rend dev` opens it in
-the browser. The portable player has pieces on macOS, Linux and iOS, where the computer that exports can compile for the target. An
-export for Windows or Android refuses them.*
+the browser. The portable player has pieces on macOS, Linux, iOS, Android and Windows with an x64 processor, where the computer that
+exports can compile for the target. The packages for Windows and Android were built and opened so far, but not played.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.

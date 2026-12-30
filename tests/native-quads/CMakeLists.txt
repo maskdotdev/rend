@@ -60,8 +60,10 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
         $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
     target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}" rend_wamr SDL3::SDL3-static
-        $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>)
+        $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>>)
     if(UNIX AND NOT APPLE)
         target_link_libraries(pieces PRIVATE pthread dl m)
+    elseif(WIN32)
+        target_link_options(pieces PRIVATE -static)
     endif()
 endif()

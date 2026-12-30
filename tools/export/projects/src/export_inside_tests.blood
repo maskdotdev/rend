@@ -158,6 +158,25 @@ test "inside: a player of painted pieces has their files" {
     assert inside_told(files, "linux-x64", INSIDE_GAME).contains("unexpected 'game/pieces.bin'")
 }
 
+test "inside: a player of painted pieces for Windows or Android has their painter beside it" {
+    let good = std.bytes.Bytes.new()
+    for word in [2u32, 0, 5, 16, 3, 0, 0, 0] { good.push_u32_le(word) }
+    good.push_bytes([1; 19])
+    let good = (move good).into_vec()
+    let cases: Vec<(str, str, str, Vec<u8>, Vec<u8>)> = [
+        ("windows-x64", "game", "painter.dll", inside_windows_head([0x64, 0x86], [2, 0x20]), inside_windows_head([0x64, 0xaa], [2, 0x20])),
+        ("android-arm64", "assets/game", "lib/arm64-v8a/libpainter.so", inside_elf_head(3, 183, 0), inside_elf_head(3, 62, 0))]
+    for (target, game, name, right, wrong) in cases {
+        let files = inside_good(target)
+        files.push(inside_made("$game/pieces.bin", good))
+        assert inside_told(files, target, INSIDE_PAINTED).contains("the player is incomplete, there is no '$name'")
+        files.push(inside_made(name, right))
+        assert inside_told(files, target, INSIDE_PAINTED) == ""
+        files[files.len() - 1].bytes = wrong.clone()
+        assert inside_told(files, target, INSIDE_PAINTED).contains("'$name' is built for")
+    }
+}
+
 test "inside: a package for one device is none for another" {
     for target in INSIDE_TARGETS {
         // Its own check passes and every other one names a reason.
@@ -214,7 +233,7 @@ test "inside: every byte of a package belongs to one part" {
 
 test "inside: a file belongs to the part that measure.py names" {
     let cases: Vec<(str, str)> = [("game/game.wasm", "game rules"), ("Moth.app/Contents/Resources/game/p1.rpi", "art"), ("assets/game/Notices.txt", "notices"),
-        ("gamer/x", "player"), ("lib/arm64-v8a/libgame.so", "game machine code"), ("lib/arm64-v8a/libSDL3.so", "SDL"), ("lib/arm64-v8a/libstream.so", "picture decoder"),
+        ("gamer/x", "player"), ("lib/arm64-v8a/libgame.so", "game machine code"), ("lib/arm64-v8a/libpainter.so", "game machine code"), ("lib/arm64-v8a/libSDL3.so", "SDL"), ("lib/arm64-v8a/libstream.so", "picture decoder"),
         ("stream.dll", "picture decoder"), ("mystream.dll", "player"), ("classes2.dex", "Java"), ("META-INF/A.RSA", "signatures"),
         ("Moth.app/Contents/_CodeSignature/CodeResources", "signatures"), ("res/a.xml", "icon"), ("Moth.app/Contents/Resources/icon.icns", "icon"),
         ("Moth.app/Assets.car", "icon"), ("resources.arsc", "metadata"), ("Moth.app/Info.plist", "metadata"), ("Moth.exe", "player")]

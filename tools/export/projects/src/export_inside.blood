@@ -78,6 +78,9 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     }
     export_need(!module.is_empty(), "missing game files: game.wasm")?
     inside_player(outside, target, explain_text(project, "title"), compiled, stream)?
+    // The painter is machine code beside an interpreted game too. Elsewhere it is part of the executable.
+    if player_pieces(project) && target.name == "windows" { inside_windows(outside, "painter.dll", target.arch, true)? }
+    if player_pieces(project) && target.name == "android" { inside_elf(outside, "lib/arm64-v8a/libpainter.so", target.arch, true)? }
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
@@ -135,7 +138,7 @@ priv fn inside_part(name: str) -> str {
     let file = player_base(name)
     if file == "Notices.txt" { return "notices" }
     if name.starts_with("game/") || name.contains("/game/") { return if file == "game.wasm" { "game rules" } else { "art" } }
-    if file == "libgame.so" { return "game machine code" }
+    if file == "libgame.so" || file == "libpainter.so" { return "game machine code" }
     if file == "libSDL3.so" { return "SDL" }
     if core_among(["stream.so", "stream.dll", "stream.dylib", "libstream.so", "libstream.dll", "libstream.dylib"], file) { return "picture decoder" }
     if file.ends_with(".dex") { return "Java" }

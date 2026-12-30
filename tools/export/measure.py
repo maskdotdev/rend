@@ -323,7 +323,7 @@ def part_of(name):
         return "notices"
     if inside:
         return "game rules" if file == "game.wasm" else "art"
-    if file == "libgame.so":
+    if file in ("libgame.so", "libpainter.so"):
         return "game machine code"
     if file == "libSDL3.so":
         return "SDL"
