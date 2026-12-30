@@ -259,3 +259,58 @@ At 960 × 540 the four-wall test held either the GPU queue or the next surface f
 The main thread can now handle input while it waits for a surface at 30 and 60 Hz too. The wait column measures time inside resource checks. At 120 Hz with the GPU held, 730 more frames finished on time but the gaps cost another 50 intervals. The same test with a delayed surface recovered 74 intervals.
 
 After a burst of delays, the reference stayed at a limit of three surfaces. The new player ended at two in four of four trials each at 30 and 60 Hz, and ten of twelve at 120 Hz. After two bursts it ended at two in eight of twelve 120 Hz trials. Across both 120 Hz series, misses rose from 781 to 789 with one burst and from 1,064 to 1,129 with two. With continuous pressure it kept three in every trial and misses fell from 8,674 to 8,657. These are limits on available surfaces. Actual memory use depends on the driver.
+
+### What reached the Mac display
+
+We ran the signed players full-screen on the same M5 Pro on mains power at 3024 × 1701 and 120 Hz. Each launch warmed up for three seconds, then measured 4.8 seconds. Each build ran first in half the pairs for every scene. The table compares `7bc9ff97` and `577f0e70`. It predates the changes to surface recovery below.
+
+| Scene | Pairs | Presented per second | Missed at 120 Hz | Missed at 60 Hz | Mean GPU time | Callback to presentation | Submission to presentation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Four walls | 8 | 119.69 → 119.03 | 12 → 37 | 4 → 2 | 5.850 → 5.456 ms | 25.63 → 27.43 ms | 25.21 → 26.89 ms |
+| Six walls | 4 | 118.74 → 119.06 | 24 → 18 | 7 → 1 | 5.226 → 5.712 ms | 25.66 → 25.33 ms | 25.18 → 24.68 ms |
+| Eight walls | 4 | 86.38 → 119.53 | 641 → 9 | 20 → 2 | 11.050 → 5.652 ms | 35.00 → 25.47 ms | 34.25 → 24.97 ms |
+| Combined | 16 | 111.14 → 119.16 | 677 → 64 | 31 → 5 | 6.693 → 5.569 ms | 27.45 → 26.41 ms | 26.95 → 25.86 ms |
+
+Metal confirmed 8,498 of 8,549 submissions before and 9,116 of 9,166 after. It reported no dropped frames. The other callbacks were still pending at exit. Gaps stop at an unconfirmed picture. The longest confirmed gap fell from 83.33 to 25.00 ms. The 60 Hz column counts intervals at that threshold on the 120 Hz display. The GPU column averages the command buffers with completion times. The last two columns average confirmed presentations. Measuring a physical button press through to light from the screen needs a different test.
+
+Eight walls accounted for most of the improvement. Every eight-wall pair gained. The six-wall scene took more GPU time per completed command on screen despite using less in the throughput test. Four walls missed more refreshes in six of eight pairs. Removing any single pair still leaves at least 13 additional missed intervals. Two runs accounted for 1,036 of the 1,053 four-wall presentations that took at least 30 ms from callback. A separate run lost every second refresh 12 times in a row as it waited for surfaces. All 32 launches stayed visible and matched the corresponding recorded world.
+
+### Returning to three surfaces
+
+When the player tries two surfaces and the compositor still needs three, waiting for the usual growth threshold can cost 12 missed submissions. In `8694e42b`, two consecutive late requests during the first two seconds after a reduction can restore the third surface. A single slow request counts once however long it takes. Further reductions back off. The initial growth rule stays the same.
+
+We compared `577f0e70` with `8694e42b` offscreen at 960 × 540. The layer returned the next surface 1.9 refresh periods after the offer while limited to two, with no added delay at three. Each rate had four pairs of 12 seconds. The median recovery took **24 → 4 scheduled refresh intervals** and **12 → 2 empty slots** at 30, 60 and 120 Hz. Each launch tried a reduction at 30 and 60 Hz. At 120 Hz three earlier launches and two updated ones tried it. The others stayed at three. When a separate control held surfaces even with three available, 120 Hz misses rose from 2,866 to 2,890. The layer limit alone cannot resolve a sustained stall.
+
+The original display receipts only saved the final surface limit. The [Mac pacing report](../../docs/games.md#measure-how-smoothly-it-runs) now records the limit by submission. An offscreen test changed it at submissions 20 and 40 and checked both transitions. The recorder stays outside shipping builds.
+
+### Offscreen comparison after the recovery fix
+
+We replayed the same three scenes at 3024 × 1701 on the M5 Pro. Each group of three launches ran in all six orders, with one second of warm-up and 12 seconds of measurement per launch. Every checked step matched the reference across the 162 launches. The entries in each cell read from `7bc9ff97` to `577f0e70` to `8694e42b`.
+
+| Clock | Scheduled per build | Finished on time | Missed GPU intervals | Median GPU ready time |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 6,480 | 6,477 → 6,480 → 6,479 | 1 → 0 → 1 | 7.90 → 7.14 → 7.29 ms |
+| 60 Hz | 12,960 | 12,957 → 12,939 → 12,955 | 3 → 20 → 7 | 8.44 → 6.80 → 6.90 ms |
+| 120 Hz | 25,920 | 19,112 → 25,447 → 25,026 | 627 → 48 → 70 | 6.69 → 5.88 → 5.67 ms |
+
+Most of the 120 Hz gain came from eight walls, with 596 → 35 → 28 missed intervals. Four walls missed 8 → 5 → 27. Six walls missed 23 → 8 → 15 but finished 8,358 → 8,538 → 8,084 frames on time. A frame can finish late and still arrive close to its neighbor. The table gives the median across launch medians from scheduled callback to GPU completion. Median host CPU use at 120 Hz was 71% → 49% → 50%. None of these launches needed a third surface, so the two optimized players never exercised the new recovery rule in this series.
+
+We also tried counting a surface returned asynchronously within the acquisition budget toward reducing the limit. At 960 × 540 with prompt callbacks, five of six 120 Hz trials tried two surfaces and four stayed there. In a control that needed three throughout, the same strategy tried to shrink eight times and lost two submissions each time. It remains an experiment.
+
+### What the second display test found
+
+The second full-screen series compared `7bc9ff97` and `8694e42b` with the same recorder from `bda5f25e` on both sides. Each scene had the same number of matched launches in both series. The load changed between series, so compare each result with its own baseline.
+
+| Scene | Pairs | Presented per second | Missed at 120 Hz | Mean GPU time | Callback to presentation | Submission to presentation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Four walls | 8 | 120.00 → 119.42 | 0 → 22 | 4.947 → 4.633 ms | 29.47 → 29.39 ms | 29.10 → 29.07 ms |
+| Six walls | 4 | 116.75 → 109.00 | 62 → 210 | 4.411 → 3.685 ms | 28.21 → 23.93 ms | 27.81 → 23.66 ms |
+| Eight walls | 4 | 120.00 → 119.32 | 0 → 13 | 7.395 → 4.468 ms | 29.55 → 29.47 ms | 29.28 → 29.09 ms |
+| Combined | 16 | 119.19 → 116.79 | 62 → 245 | 5.432 → 4.370 ms | 29.18 → 28.13 ms | 28.83 → 27.81 ms |
+
+Mean callback latency fell in 12 pairs. **Every pair missed more refreshes.** Neither player missed a 60 Hz interval and the longest confirmed gap was 16.67 ms on both sides. These are still 120 Hz runs. All 32 stayed visible and reached their recorded world. Metal confirmed 9,112 of 9,173 submissions before and 8,927 of 8,993 after. There were 61 pending on each side and zero versus five confirmed drops.
+
+There were two distinct problems.
+
+- The player tried reducing the surface limit 13 times and restored three every time. All five drops occurred on the first submission after a reduction. The preceding frame took 28.73 to 29.61 ms to present, even though the drawing buffers looked ready. In `29ada7be` the player checks one presentation when 16 ready submissions remain before a high-refresh reduction. If the answer arrives in time and shows at least three periods of delay, the quiet period starts over. The main thread never waits for this answer. Looking back 16 submissions in these recordings gives 12 usable frames. Each took 28.71 to 29.67 ms, above the 25 ms threshold, with more than 103 ms left before the change. The other frame fell in warm-up. These timestamps cannot establish when Metal would have delivered the callback.
+- Two of the four six-wall launches stayed at two surfaces throughout. A cluster of three delays every 24 submissions can erase its own pressure before the next cluster. In `b7cfe25e` an initial late request above 80 Hz counts twice as much. A request spanning several callbacks still counts once. The pressure weights at 30 and 60 Hz and during recovery are unchanged.
