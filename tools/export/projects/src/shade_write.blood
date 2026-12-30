@@ -277,10 +277,6 @@ priv fn shade_use(mut w: ShadeWriter, base: ShadeBase, name: str, args: [ShadeCe
 
 /// New variables, with these values or 0.
 priv fn shade_locals(mut w: ShadeWriter, stem: str, of: ShadeType, from: [ShadeCell]) -> Vec<ShadeCell> {
-    if of.count > SHADE_SHORT {
-        let name = shade_array(mut w, stem, of, from)
-        return shade_places(name, of)
-    }
     let name = shade_fresh(mut w, "${stem}_")
     let out: Vec<ShadeCell> = []
     for i in 0..shade_size(of) {
@@ -702,10 +698,19 @@ priv fn shade_set(mut w: ShadeWriter, r: ShadeReader, to: u64, move from: Vec<Sh
     let var = r.exprs[base].var
     let target = w.cells.lookup(var) ?? []
     // In p.xy = p.yx the first store must not reach the second.
+    let array = shade_array_of(w, r, base)
+    let copy = ""
     for i in 0..from.len() {
-        let own = false
-        for cell in target { own = own || cell.text == from[i].text }
-        if own { from[i] = shade_keep(mut w, from[i].base, from[i].text.clone()) }
+        let own = SHADE_NONE
+        for k in 0..target.len() { if target[k].text == from[i].text { own = k } }
+        if own == SHADE_NONE { continue }
+        if array == "" {
+            from[i] = shade_keep(mut w, from[i].base, from[i].text.clone())
+            continue
+        }
+        // One copy of a long array serves all of them.
+        if copy == "" { copy = shade_keep(mut w, from[i].base, array.clone()).text }
+        from[i] = ShadeCell { text: "$copy[$own]", base: from[i].base }
     }
     let parts: Vec<Option<ShadeCell>> = [.Some(one.clone()) for one in from]
     shade_set_part(mut w, r, to, parts)

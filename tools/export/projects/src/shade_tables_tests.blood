@@ -33,6 +33,8 @@ float material(int which,int i,vec2 uv){
     if(which==10) return MIXED[i]+MIXED[2]*float[9](1.,2.,4.,8.,16.,32.,uv.x,128.,256.)[i/7];
     if(which==11){ bool seen[10]; seen[uint(i)]=true; seen[uint(i+4)%12u]=uv.y>2.; int sum=0; for(int k=0;k<10;k++) if(seen[k]) sum+=1<<k; return float(sum); }
     if(which==12){ float a[9]; a[i&7]=uv.y; float b[9]=a; a[0]+=8.; b[8]=b[i&7]; a=b; int sum=0; for(int t=0;t<3;t++){ int c[16]; c[t*5]=i; c[i]+=t+1; if((i&3)==t) break; sum=sum*4+c[t*5]+c[i]; } return a[i]+a[8]*16.+float(sum)*32.; }
+    if(which==13){ vec2 q[16]; for(int k=0;k<16;k++) q[k]=vec2(float(k),uv.x); q=vec2[16](q[1],q[2],q[3],q[4],q[5],q[6],q[7],q[8],q[9],q[10],q[11],q[12],q[13],q[14],q[15],q[0]); q=q; q=q; q=q; q[0].xy=q[0].yx; q[i&15].xy=q[0].xy; return q[i].x+q[i].y*64.+q[0].x*4096.; }
+    // Only which==9 is left.
     vec3 v[20]; v[4]=vec3(uv,1.); v[i][i%3]=7.; v[i-1].zy=vec2(2.,3.); return dot(v[4],vec3(1.,2.,4.))+dot(v[i],vec3(1.,10.,100.));
 }
 void main(){
@@ -112,6 +114,13 @@ fn want(kind: u32, i: i32, x: f32, y: f32) -> f32 {
         }
         return b[end(i, 8).to_u64()] + b[8] * 16.0 + sum.to_f32() * 32.0
     }
+    if kind == 13 {
+        // The turn by one place puts 1 in the first, and then its two parts change places.
+        let k = end(i, 15)
+        let first = [x, 1.0f32]
+        let here = if k == 0 || k == (i & 15) { first } else { [((k + 1) % 16).to_f32(), x] }
+        return here[0] + here[1] * 64.0 + x * 4096.0
+    }
     let v = [[0.0f32; 3]; 20]
     v[4] = [x, y, 1.0]
     if i >= 0 && i < 20 { v[i.to_u64()][i.to_u64() % 3] = 7.0 }
@@ -126,7 +135,7 @@ fn want(kind: u32, i: i32, x: f32, y: f32) -> f32 {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let wrong = 0u64
-        for kind in 0u32..13 {
+        for kind in 0u32..14 {
             let s = scene(70, 4, [plain_packet(kind, 0, 0, 70, 4, 0xffffffff)])
             let f = draw(s)
             for y in 0u32..4 { for x in 0u32..70 {
@@ -174,4 +183,15 @@ test "a vertex shader keeps its tables apart from those of the pixels" {
 const float WIDE[9]=float[9](${shade_numbers_text(9, ".")});
 void main(){ gl_Position=vec4(WIDE[int(aRect.x)]/uStage,0.,1.); }")])?
     assert made.contains("const vertex_table0: [u32; 9]") && !made.contains("shade_table")
+}
+
+test "what is known of a long array stays known, and a copy of one costs one line" {
+    // A known power is multiplied out, also when another number of the list has to be worked out first.
+    let mixed = "const float A[9]=float[9](2.,sqrt(9.),3.,4.,5.,6.,7.,8.,9.);\nvoid main(){ oColor=vec4(pow(vLocal.x,A[0])+A[int(vLocal.y*9.)]); }"
+    assert !shade_told(mixed).contains("= shade_pow(") && shade_told(mixed.replace("A[0]", "A[1]")).contains("= shade_pow(")
+    // A local list that nothing changes needs no memory of its own.
+    let still = "void main(){ float a[9]=float[9](${shade_numbers_text(9, ".")}); oColor=vec4(a[int(vLocal.x*9.)]); }"
+    assert shade_told(still).contains("const shade_table0: [u32; 9]")
+    let moved = "void main(){ vec4 a[64]; a[0]=vec4(1.); oColor=a[int(vLocal.x*64.)]; }"
+    assert shade_lets(moved.replace("oColor", "a=a; a=a; oColor")) == shade_lets(moved) + 2
 }
