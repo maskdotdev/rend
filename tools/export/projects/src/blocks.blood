@@ -172,10 +172,10 @@ priv fn channels(p: [u32;16]) -> Channels {
 }
 
 // The first of the colors that are farthest from q, alpha included, and
-// the square of the way.
+// the square of the way. Only pixels with a bit in `on` count.
 @inline(always)
 @overflow(wrap)
-priv fn farthest(c: Channels, q: u32) -> (u64, i32) {
+priv fn farthest(c: Channels, q: u32, on: u32 = 0xffff) -> (u64, i32) {
     let qr = gpu_r(q).to_i32()
     let qg = gpu_g(q).to_i32()
     let qb = gpu_b(q).to_i32()
@@ -187,7 +187,7 @@ priv fn farthest(c: Channels, q: u32) -> (u64, i32) {
         let g = c.g[i]-qg
         let b = c.b[i]-qb
         let a = c.a[i]-qa
-        best = std.num.max(best,((r*r+g*g+b*b+a*a)<<4)|(15-i.to_i32()))
+        best = std.num.max(best,(((r*r+g*g+b*b+a*a)<<4)|(15-i.to_i32()))&-(on>>i.to_u32()&1).to_i32())
     }
     ((15-(best&15)).to_u64(),best>>4)
 }
@@ -256,10 +256,11 @@ priv const ASTC_WAYS: [u32;32] = [
 
 priv struct Halves { way: u64, a: [u32;2], b: [u32;2], k: [i32;16], missed: i32 }
 
-// The squares of all that a line from a to b misses, k steps along it.
+// The squares of all that a line from a to b misses, k steps along it, for
+// the pixels with a bit in `on`.
 @inline(always)
 @overflow(wrap)
-priv fn off_line(c: Channels, a: u32, b: u32, k: [i32;16], steps: i32) -> i32 {
+priv fn off_line(c: Channels, a: u32, b: u32, k: [i32;16], steps: i32, on: u32 = 0xffff) -> i32 {
     let sum = 0i32
     let ar = gpu_r(a).to_i32()*steps
     let ag = gpu_g(a).to_i32()*steps
@@ -274,22 +275,26 @@ priv fn off_line(c: Channels, a: u32, b: u32, k: [i32;16], steps: i32) -> i32 {
         let y = c.g[i]*steps-ag-k[i]*g
         let w = c.b[i]*steps-ab-k[i]*z
         let v = c.a[i]*steps-aa-k[i]*alpha
-        sum += x*x+y*y+w*w+v*v
+        sum += (x*x+y*y+w*w+v*v)&-(on>>i.to_u32()&1).to_i32()
     }
     sum/(steps*steps)
 }
 
-// What the best line through these colors would miss: all of their spread
+// What the best line through some colors would miss: all of their spread
 // but that along the main direction, which two steps of a power iteration
-// find well enough. The sums are those of the colors and their products.
+// find well enough. The sums are those of red, green and blue, of their
+// squares, of red by green, red by blue and green by blue, and how many.
 @inline(always)
-priv fn off_best(n: f32, m: [f32;9]) -> f32 {
-    let rr = m[3]-m[0]*m[0]/n
-    let gg = m[4]-m[1]*m[1]/n
-    let bb = m[5]-m[2]*m[2]/n
-    let rg = m[6]-m[0]*m[1]/n
-    let rb = m[7]-m[0]*m[2]/n
-    let gb = m[8]-m[1]*m[2]/n
+@overflow(wrap)
+priv fn off_best(m: [i32;12]) -> f32 {
+    // All of these are too large by their number, and so exact.
+    let n = m[9]
+    let rr = (n*m[3]-m[0]*m[0]).to_f32()
+    let gg = (n*m[4]-m[1]*m[1]).to_f32()
+    let bb = (n*m[5]-m[2]*m[2]).to_f32()
+    let rg = (n*m[6]-m[0]*m[1]).to_f32()
+    let rb = (n*m[7]-m[0]*m[2]).to_f32()
+    let gb = (n*m[8]-m[1]*m[2]).to_f32()
     let x = rr
     let y = rg
     let z = rb
@@ -299,68 +304,74 @@ priv fn off_best(n: f32, m: [f32;9]) -> f32 {
     let w = rb*x+gb*y+bb*z
     let long = u*u+v*v+w*w
     if long <= 0.0 { return 0.0 }
-    rr+gg+bb-(u*(rr*u+rg*v+rb*w)+v*(rg*u+gg*v+gb*w)+w*(rb*u+gb*v+bb*w))/long
+    ((rr+gg+bb)*long-(u*(rr*u+rg*v+rb*w)+v*(rg*u+gg*v+gb*w)+w*(rb*u+gb*v+bb*w)))/(long*n.to_f32())
 }
+
+// Less than three of 255 for each channel, which nobody sees.
+priv const UNSEEN: i32 = 384
 
 // The better way to cut an opaque block, if it misses less than one line does.
 @overflow(wrap)
 priv fn halves(p: [u32;16], c: Channels, missed: i32, ways: [u32;32], steps: i32) -> Option<Halves> {
-    // Less than three of 255 for each channel, which nobody sees.
-    if missed <= 384 { return .None }
     let all = 0xffffffffu32
     for q in p { all &= q }
     if all>>24 != 255 { return .None }
-    // Counted from the middle, so that small sums stay exact.
-    let each: [[f32;16];9] = [[0.0;16];9]
-    let total: [f32;9] = [0.0;9]
+    // Colors count from the middle, which keeps their sums small.
+    let each: [[i32;12];16] = [[0;12];16]
+    let total: [i32;12] = [0;12]
     for i in 0..16 {
-        let r = (c.r[i]-128).to_f32()
-        let g = (c.g[i]-128).to_f32()
-        let b = (c.b[i]-128).to_f32()
-        for (n,v) in [(0u64,r),(1,g),(2,b),(3,r*r),(4,g*g),(5,b*b),(6,r*g),(7,r*b),(8,g*b)] { each[n][i] = v; total[n] += v }
+        let r = c.r[i]-128
+        let g = c.g[i]-128
+        let b = c.b[i]-128
+        each[i] = [r,g,b,r*r,g*g,b*b,r*g,r*b,g*b,1,0,0]
+        for n in 0..12 { total[n] += each[i][n] }
+    }
+    // These lie on one line, and only its steps are too long for them.
+    if off_best(total) <= UNSEEN.to_f32() { return .None }
+    // The sums of every choice among the four pixels of a row.
+    let rows: [[[i32;12];16];4] = [[[0;12];16];4]
+    for row in 0..4u64 {
+        for i in 0..4u64 {
+            let bit = 1u64<<i.to_u32()
+            for k in 0..bit { for n in 0..12 { rows[row][bit+k][n] = rows[row][k][n]+each[row*4+i][n] } }
+        }
     }
     let way = 0u64
     let least = 1.0e30f32
     for w in 0..32u64 {
-        let on: [f32;16] = [0.0;16]
-        let count = 0.0f32
-        for i in 0..16 { on[i] = (ways[w]>>i.to_u32()&1).to_f32() }
-        for i in 0..16 { count += on[i] }
-        let second: [f32;9] = [0.0;9]
-        let first: [f32;9] = [0.0;9]
-        for n in 0..9 {
-            let sum = 0.0f32
-            for i in 0..16 { sum += each[n][i]*on[i] }
-            second[n] = sum
-            first[n] = total[n]-sum
-        }
-        let off = off_best(count,second)+off_best(16.0-count,first)
+        let on = ways[w].to_u64()
+        let second: [i32;12] = [0;12]
+        for n in 0..12 { second[n] = rows[0][on&15][n]+rows[1][on>>4&15][n]+rows[2][on>>8&15][n]+rows[3][on>>12&15][n] }
+        let off = off_best(second)
+        if off >= least { continue }
+        let first: [i32;12] = [0;12]
+        for n in 0..12 { first[n] = total[n]-second[n] }
+        off += off_best(first)
         if off < least { least = off; way = w }
+        if off <= 32.0 { break }
     }
     let made = Halves { way, a: [0;2], b: [0;2], k: [0;16], missed: 0 }
     for side in 0..2u64 {
-        let mine = p
-        // A color of this half stands in for those of the other.
+        let on = if side == 1 { ways[way]&0xffff } else { ~ways[way]&0xffff }
         let some = 0u32
-        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() == side { some = p[i] } }
-        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() != side { mine[i] = some } }
-        let a = mine[farthest(channels(mine),some).0]
-        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() != side { mine[i] = a } }
-        let d = channels(mine)
-        let end = farthest(d,a)
-        let b = mine[end.0]
+        for i in 0..16 { if on>>i.to_u32()&1 == 1 { some = p[i] } }
+        let from = farthest(c,some,on)
+        let a = if from.1 == 0 { some } else { p[from.0] }
+        let end = farthest(c,a,on)
+        let b = if end.1 == 0 { a } else { p[end.0] }
         let k: [i32;16] = [0;16]
         if end.1 != 0 {
             let step = steps.to_f32()/end.1.to_f32()
-            let far = along(d,a,b)
+            let far = along(c,a,b)
             for i in 0..16 { k[i] = std.num.clamp((far[i].to_f32()*step+0.5).to_i32(),0,steps) }
         }
-        made.missed += off_line(d,a,b,k,steps)
+        made.missed += off_line(c,a,b,k,steps,on)
         made.a[side] = a
         made.b[side] = b
-        for i in 0..16 { if (ways[way]>>i.to_u32()&1).to_u64() == side { made.k[i] = k[i] } }
+        for i in 0..16 { made.k[i] |= k[i]&-(on>>i.to_u32()&1).to_i32() }
     }
-    if made.missed < missed { .Some(made) } else { .None }
+    // The ends of a half are a little coarser than those of one line.
+    if made.missed+64 < missed { .Some(made) } else { .None }
 }
 
 // BC7 mode 1: six bits a channel with one more that a half shares, and eight
@@ -416,8 +427,8 @@ priv fn halves_astc(m: Halves) -> [u32;4] {
             a |= ((m.a[side]>>8*c&255)*63+127)/255<<8*c
             b |= ((m.b[side]>>8*c&255)*63+127)/255<<8*c
         }
-        // Reversed sums would signal blue contraction.
-        if gpu_dot(a,1,1,1) > gpu_dot(b,1,1,1) {
+        // Reversed sums would signal blue contraction. They count in eight bits.
+        if gpu_dot(a<<2|a>>4&0x30303,1,1,1) > gpu_dot(b<<2|b>>4&0x30303,1,1,1) {
             let swap = a
             a = b
             b = swap
@@ -440,23 +451,42 @@ priv fn halves_astc(m: Halves) -> [u32;4] {
     [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
 }
 
-// A block of a painted picture as ASTC, with one line or with two.
+// A block of a painted picture as ASTC. An opaque one needs no alpha at its
+// ends, which leaves room for eight steps between them instead of four, or
+// for two lines.
 @overflow(wrap)
 priv fn painted_astc(p: [u32;16]) -> [u32;4] {
-    let words = gpu_astc(p,255)
-    let rg = words[0]>>17|words[1]<<15
-    let ba = words[1]>>17|words[2]<<15
-    let a = rg&255|(rg>>16&255)<<8|(ba&255)<<16|(ba>>16&255)<<24
-    let b = rg>>8&255|(rg>>24)<<8|(ba>>8&255)<<16|(ba>>24)<<24
-    let r = gpu_r(a).to_i32()-gpu_r(b).to_i32()
-    let g = gpu_g(a).to_i32()-gpu_g(b).to_i32()
-    let z = gpu_b(a).to_i32()-gpu_b(b).to_i32()
-    // None lies farther from the line than its ends from each other.
-    if r*r+g*g+z*z <= 24 { return words }
-    let k: [i32;16] = [0;16]
-    for i in 0..16 { k[i] = [0i32,2,1,3][(words[3]>>(30-2*i.to_u32())&3).to_u64()] }
+    let all = 0xffffffffu32
+    for q in p { all &= q }
+    if all>>24 != 255 { return gpu_astc(p,255) }
     let c = channels(p)
-    match halves(p,c,off_line(c,a,b,k,3),ASTC_WAYS,2) { .Some(m) => halves_astc(m), .None => words }
+    let a = p[farthest(c,p[0]).0]
+    let end = farthest(c,a)
+    let b = p[end.0]
+    let k: [i32;16] = [0;16]
+    if end.1 != 0 {
+        let step = 7.0f32/end.1.to_f32()
+        let d = along(c,a,b)
+        for i in 0..16 { k[i] = std.num.clamp((d[i].to_f32()*step+0.5).to_i32(),0,7) }
+        // None lies farther from the line than from its first end.
+        if end.1 > 24 {
+            let missed = off_line(c,a,b,k,7)
+            if missed > UNSEEN { match halves(p,c,missed,ASTC_WAYS,2) { .Some(m) => { return halves_astc(m) }, .None => {} } }
+        }
+    }
+    // Reversed sums would signal blue contraction.
+    if gpu_dot(a,1,1,1) > gpu_dot(b,1,1,1) {
+        let swap = a
+        a = b
+        b = swap
+        for i in 0..16 { k[i] = 7-k[i] }
+    }
+    let one = 0x10053u64
+    for n in 0..3u32 { one |= ((a>>8*n&255)|(b>>8*n&255)<<8).to_u64()<<(17+16*n) }
+    let two = (b>>16&255).to_u64()>>7
+    // Each step begins with its lowest bit, from the top of the block down.
+    for i in 0..16u64 { two |= ((k[i]&1)<<2|k[i]&2|k[i]>>2).to_u64()<<(61-3*i) }
+    [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
 }
 
 // BC7 mode 6: seven bits a channel with one more that all four share, and
@@ -474,7 +504,10 @@ priv fn gpu_bc7(p: [u32;16]) -> [u32;4] {
         // A color can lie before a or behind b.
         for i in 0..16 { k[i] = std.num.clamp((d[i].to_f32()*step+0.5).to_i32(),0,15) }
         // None lies farther from the line than from its first end.
-        if end.1 > 24 { match halves(p,c,off_line(c,a,b,k,15),BC7_WAYS,7) { .Some(m) => { return halves_bc7(m) }, .None => {} } }
+        if end.1 > 24 {
+            let missed = off_line(c,a,b,k,15)
+            if missed > UNSEEN { match halves(p,c,missed,BC7_WAYS,7) { .Some(m) => { return halves_bc7(m) }, .None => {} } }
+        }
     }
     // The first index has no top bit, so it lies in the first half.
     if k[0] > 7 {

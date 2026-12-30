@@ -110,8 +110,27 @@ priv fn read_two(p: [u32], block: u64, i: u64) -> [u32;4] {
     out
 }
 
+/// ASTC with one partition of red, green and blue in eight bits, and weights of three bits.
+priv fn read_three(p: [u32], block: u64, i: u64) -> [u32;4] {
+    let n = 3*i.to_u32()
+    let k = [0u32,9,18,27,37,46,55,64][(bits_at(p,block,127-n,1)|bits_at(p,block,126-n,1)<<1|bits_at(p,block,125-n,1)<<2).to_u64()]
+    let out = [255u32;4]
+    let sums = [0u32;2]
+    for c in 0..3u32 {
+        let a = bits_at(p,block,17+16*c,8)
+        let b = bits_at(p,block,25+16*c,8)
+        sums[0] += a
+        sums[1] += b
+        out[c.to_u64()] = ((a*(64-k)+b*k)*257+32)>>14
+    }
+    // Otherwise blue would be contracted.
+    assert sums[0] <= sums[1]
+    out
+}
+
 priv fn read_astc(p: [u32], block: u64, i: u64) -> [u32;4] {
     if bits_at(p,block,0,11) == 0x51 { return read_two(p,block,i) }
+    if bits_at(p,block,0,17) == 0x10053 { return read_three(p,block,i) }
     assert bits_at(p,block,0,17) == 0x18042
     let low = bits_at(p,block,127-2*i.to_u32(),1)
     let high = bits_at(p,block,126-2*i.to_u32(),1)
@@ -245,6 +264,43 @@ test "a road with a dark rim keeps the water beside it" {
     // With one line for each block both were 53 at worst and more than 3 on average.
     assert bc7.0 <= 10 && bc7.1 < 0.7
     assert astc.0 <= 22 && astc.1 < 1.0
+}
+
+test "soft edges of two colors keep their steps" {
+    // Dark letters on a bright ground, whose edges have every color between.
+    let picture: Vec<u32> = []
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let ink = std.num.clamp(2.5-((x.to_f64()*0.7+y.to_f64()*1.3)%8.0-4.0).abs(),0.0,1.0)
+            let v = (255.0-225.0*ink+0.5).to_u32()
+            picture.push(0xff000000|v<<16|v<<8|v)
+        }
+    }
+    let bc7 = missed(picture,64,4)
+    let astc = missed(picture,64,3)
+    // With four steps in ASTC it was 42 at worst.
+    assert bc7.0 <= 10 && bc7.1 < 2.0
+    assert astc.0 <= 18 && astc.1 < 4.0
+}
+
+test "two ends of almost the same brightness never turn blue into another color" (seed: u64) {
+    // Half of each block has two such colors, the other half one far away. The reader asserts how the ends are ordered.
+    let dice = seed*7919+1
+    let picture: Vec<u32> = Vec.filled(4096,0xff000000u32)
+    for block in 0..256u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Less red and about as much more blue.
+        let less = 24+(dice>>33)%24
+        let near = [0x505050+(dice>>40)%8*0x10101,0x505050+(dice>>40)%8*0x10101-less+(less-4+(dice>>50)%9)*0x10000]
+        for i in 0..16u64 {
+            let color = if i%4 < 2 { near[i/4%2] } else { 0xf0e020u64 }
+            picture[(block/16*4+i/4)*64+block%16*4+i%4] = 0xff000000|color.to_u32()
+        }
+    }
+    assert missed(picture,64,3).0 <= 4
+    let p = picture.clone()
+    let _ = painted_blocks(mut p,64,64,3)
+    for block in 0..256u64 { assert p[4*block]&0x7ff == 0x51 }
 }
 
 test "an alpha of its own stays exact where it matters" {
