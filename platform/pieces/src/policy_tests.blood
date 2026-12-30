@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0, packed: 0,
         busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -249,10 +249,93 @@ test "pieces: a slow upload halves what a frame gets and quiet frames bring it b
     s[0].spent = 1
     s[0].budget(100, 40000, 16)
     assert s[0].units == 8
+    // But not twice for the same upload.
+    s[0].budget(0, 40000, 16)
+    assert s[0].units == 8
+    s[0].spent = 1
+    s[0].budget(100, 16667, 16)
     s[0].budget(0, 40000, 16)
     assert s[0].units == 4
     s[0].budget(0, 40000, 16)
     assert s[0].units == 4
+    // Late frames of a long evening do not hold a device back for the rest of it.
+    for _ in 0..20 { s[0].spent = 1; s[0].budget(9000, 16667, 16) }
+    assert s[0].units == 1
+    for _ in 0..11 * 64 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].units == 16
+}
+
+test "pieces: the last cell is not for a draft that only shows soon" {
+    let all = states(3, 1)
+    let list = shows([(1, 0, 100), (2, 0, 200)])
+    assert all[0].settle(mut list, 0)
+    // The larger one gets its draft, the other one is finished.
+    for _ in 0..2 {
+        let .Some(n) = all[0].next() else { assert false; return }
+        let shrink = if n.place == 2 { 3u32 } else { 0 }
+        let ticket = all[0].start(n, shrink)
+        let y = 0u32
+        while y < 512 >> shrink { let rows = std.num.min(band(512 >> shrink), (512 >> shrink) - y); assert all[0].painted(ticket, rows, false); y += rows }
+        all[0].free(n.worker)
+        for _ in 0..40 { all[0].budget(0, 0, 16); while all[0].upload() is .Some(u) { } }
+    }
+    let next = shows([(1, 0, 100)])
+    assert all[0].settle(mut next, 16)
+    all[0].expect(1, 2, 0, SIDE, 100)
+    assert all[0].next() is .None
+    let back = shows([(1, 0, 100), (2, 0, 200)])
+    assert all[0].settle(mut back, 32) && all[0].next().is_some()
+}
+
+test "pieces: what a hole gets of a frame besides never goes to others" {
+    let all = states(8, 2)
+    let first = shows([(1, 0, 100), (2, 0, 200)])
+    assert all[0].settle(mut first, 0)
+    let tickets: Vec<u32> = []
+    for _ in 0..2 { let .Some(n) = all[0].next() else { assert false; return }; tickets.push(all[0].start(n, 0)) }
+    // The larger one leaves the picture and is only expected. Its rows are there first.
+    let next = shows([(1, 0, 100)])
+    assert all[0].settle(mut next, 16)
+    all[0].expect(1, 2, 0, SIDE, 100)
+    for _ in 0..4 { assert all[0].painted(tickets[0], 128, false) }
+    let sent = [0u32; 2]
+    all[0].budget(0, 0, 16)
+    while all[0].upload() is .Some(u) { sent[if u.ticket == tickets[1] { 0u64 } else { 1 }] += u.rows }
+    assert sent == [0, 128] // 256 KiB, as in any frame
+    // Now the hole gets its four times as much. It needs less, and the others get no more than usual.
+    assert all[0].painted(tickets[1], 64, false)
+    sent = [0; 2]
+    all[0].budget(0, 0, 16)
+    while all[0].upload() is .Some(u) { sent[if u.ticket == tickets[1] { 0u64 } else { 1 }] += u.rows }
+    assert sent == [64, 64]
+    // Nor do they get its time.
+    assert all[0].painted(tickets[1], 64, false)
+    all[0].budget(0, 0, 16)
+    assert all[0].upload(0).is_some() && all[0].upload(2000) is .None
+}
+
+test "pieces: what is only made better takes neither the last painter nor the last cell from what waits" {
+    for (painters, cells) in [(2u32, 8u32), (1, 8), (2, 3)] {
+        let all = states(cells, painters)
+        let list = shows([(1, 0, 100), (2, 0, 200)])
+        assert all[0].settle(mut list, 0)
+        let _ = work(mut all[0], 0)
+        // Both are finished and have a tile more by now. A third one is in view and waits for its own.
+        all[0].tiled = 1
+        let next = if cells == 3 { shows([(1, 0, 100), (2, 1, 200)]) } else { shows([(1, 0, 100), (2, 0, 200), (3, 0, 300)]) }
+        assert all[0].settle(mut next, 16)
+        let ready = 0u32
+        for i in 0..ENTRIES { let e = all[0].entries[i]; if e.stage == FINAL && all[0].wanted(e) { all[0].entries[i].lacks = 1; all[0].entries[i].ready = 4; ready += 1 } }
+        assert ready == if cells == 3 { 1 } else { 2 }
+        if cells == 3 { assert all[0].next() is .None; continue }
+        let .Some(n) = all[0].next() else { assert false; return }
+        assert n.place == 2
+        let _ = all[0].start(n, 0)
+        assert all[0].next() is .None
+        // The tile came.
+        for i in 0..ENTRIES { if all[0].entries[i].place == 3 { all[0].entries[i].ready = 4 } }
+        assert all[0].next().is_some() == (painters == 2)
+    }
 }
 
 test "pieces: a display that stays late because of the uploads never becomes the usual one" {
@@ -292,3 +375,45 @@ priv fn states_open(cells: u32, painters: u32) -> bool {
 
 @overflow(wrap)
 priv fn after(now: u32, ms: u32) -> u32 { now + ms }
+
+test "pieces: a card that keeps blocks gets as many bytes in a frame, which are more rows" {
+    // Bytes of a pixel of both textures, times two.
+    for (packed, color, beside) in [(0u32, 8u32, 2u32), (PACKED_COLOR, 2, 2), (PACKED_BESIDE, 8, 1), (PACKED_COLOR | PACKED_BESIDE, 2, 1)] {
+        let all = states(4, 1)
+        assert all[0].open(4, 1, 0, packed)
+        let list = shows([(1, 0, 100)])
+        assert all[0].settle(mut list, 0)
+        let .Some(n) = all[0].next() else { assert false; return }
+        let ticket = all[0].start(n, 0)
+        for _ in 0..4 { assert all[0].painted(ticket, 128, true) }
+        // No frame gets more than two units here.
+        let bytes = 0u32
+        let frames = 0u32
+        let last = false
+        while !last && frames < 12 {
+            all[0].budget(0, 0, 2)
+            frames += 1
+            let now = 0u32
+            while all[0].upload() is .Some(u) {
+                assert u.width == 512 && u.rows % 8 == 0 && u.y / band(512) == (u.y + u.rows - 1) / band(512)
+                now += u.rows * 512 * (if u.beside { beside } else { color }) / 2
+                last = u.last
+            }
+            assert now <= 2 * UNIT
+            bytes += now
+        }
+        assert last && bytes == 512 * 512 * (color + beside) / 2 && frames == (bytes + 2 * UNIT - 1) / (2 * UNIT)
+    }
+}
+
+test "pieces: another card can have more places, and drafts of any width have room for whole blocks" {
+    let all = states(3, 1)
+    all[0].lost(200, PACKED_COLOR)
+    assert all[0].cells == 200 && all[0].packed == PACKED_COLOR
+    all[0].lost(1000)
+    assert all[0].cells.to_u64() == CELLS && all[0].packed == 0
+    for width in 1..2049u32 {
+        let rows = band(width)
+        assert rows % 8 == 0 && (rows * (width + 3 & ~3) <= BAND)
+    }
+}

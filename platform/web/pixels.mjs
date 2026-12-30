@@ -1208,7 +1208,7 @@ async function start() {
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
     @VARIANTS@ && { game, at:allocate(160), worker:decoder.worker, mips });
   if (@PIECES@) {
-    pieces = createPieces(project.pieces, ask, () => { dirty = true; });
+    pieces = createPieces(project.pieces, ask, () => { dirty = true; }, graphics);
     showPieces(pieces);
     deskAt = allocate(game.rend_desk_size() / 4);
   }

@@ -45,7 +45,7 @@ pub struct Tiles {
     held: u64, limit: u64, // bytes, with what is on its way
     oldest: u32, newest: u32, // slots that no piece names, and 1. The oldest one goes to the next new tile
     asked: u32, brought: u32, // nothing is left to ask for or to fetch until something changes
-    news: u32, // a tile got a slot, which some piece may have wished for
+    news: u32, blinds: u32, // whether a tile got a slot, and how many pieces wish for one that has none
     pauses: u32, // something failed and is tried again later
     most: [u32; 16], // bytes that a tile of each source may have
     usual: [u32; 16], // and that one is expected to have
@@ -143,7 +143,12 @@ pub fn Tiles.take(mut t: Tiles, mut s: State, entry: u64, order: rend.Order) -> 
     n.ends[4] = count.to_u32()
     t.leave(entry)
     t.needs[entry] = n
-    if s.entries[entry].stage == FINAL { t.wish(entry) }
+    t.blinds += n.blind
+    if s.entries[entry].stage == FINAL {
+        t.wish(entry)
+        // Nobody fetches what it was made of only to make it better.
+        for i in n.from(3)..n.ends[3].to_u64() { if n.slots[i] == NOWHERE { t.leave(entry); s.entries[entry].lacks = 0; break } }
+    }
     s.entries[entry].known = 1
     s.stale = 1
     true
@@ -152,6 +157,8 @@ pub fn Tiles.take(mut t: Tiles, mut s: State, entry: u64, order: rend.Order) -> 
 /// Finds the slots of optional tiles that had none when the game named them.
 fn Tiles.notice(mut t: Tiles) {
     t.news = 0
+    if t.blinds == 0 { return }
+    t.blinds = 0
     for i in 0..ENTRIES {
         if t.needs[i].live == 0 || t.needs[i].blind == 0 { continue }
         let from = t.needs[i].ends[3].to_u64()
@@ -163,6 +170,7 @@ fn Tiles.notice(mut t: Tiles) {
             t.name(at, true)
             t.needs[i].slots[k] = at.to_u16()
         }
+        t.blinds += t.needs[i].blind
     }
 }
 
@@ -173,14 +181,17 @@ fn Tiles.leave(mut t: Tiles, entry: u64) {
     let needed = if t.needs[entry].live == WISHING { 0 } else { t.needs[entry].ends[3].to_u64() }
     for i in 0..t.needs[entry].ends[4].to_u64() { t.unname(t.needs[entry].slots[i].to_u64(), i >= needed) }
     t.needs[entry].live = 0
+    t.blinds -= t.needs[entry].blind
+    t.needs[entry].blind = 0
 }
 
-/// The piece is finished, so what it needed is only of use to paint it better.
+/// The piece is finished, so what it needed is only of use to paint it better, and what its drafts needed of none.
 fn Tiles.wish(mut t: Tiles, entry: u64) {
     if t.needs[entry].live == WISHING { return }
     for i in 0..t.needs[entry].ends[3].to_u64() {
         let slot = t.needs[entry].slots[i].to_u64()
         if slot == NOWHERE.to_u64() { continue }
+        if i < t.needs[entry].from(3) { t.unname(slot, false); t.needs[entry].slots[i] = NOWHERE; continue }
         t.slots[slot].refs -= 1
         t.slots[slot].wishes += 1
     }
@@ -197,6 +208,10 @@ fn Tiles.loosen(mut t: Tiles, mut s: State) -> bool {
         if n.live == WISHING { t.leave(i); s.entries[i].known = 0; s.entries[i].lacks = 0; s.entries[i].ready = 0; continue }
         for k in n.ends[3].to_u64()..n.ends[4].to_u64() { t.unname(n.slots[k].to_u64(), true) }
         t.needs[i].ends[4] = n.ends[3]
+        t.blinds -= n.blind
+        t.needs[i].blind = 0
+        // One that is painted right now lacks nothing any more that could still come.
+        if s.entries[i].job != 0 { s.jobs[s.entries[i].job.to_u64() - 1].lacks = 0 }
     }
     any
 }
@@ -312,11 +327,10 @@ const WHOLE: u64 = 2 // everything in view
 const AHEAD: u64 = 3 // a draft of what shows soon
 const LATE: u64 = 4
 
-/// After any change: which stage of each piece could be painted now, and how much each tile is missing.
-pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
-    if s.stale == 0 { return }
-    s.stale = 0
-    t.brought = 0
+/// After any change: lets go of what pieces named that nobody wants any more, so its slots are free for new ones. Returns whether a
+/// finished piece wishes for something.
+pub fn Tiles.prune(mut t: Tiles, mut s: State) -> bool {
+    if s.stale == 0 { return false }
     let wishing = false
     for i in 0..ENTRIES {
         if t.needs[i].live == 0 { continue }
@@ -330,6 +344,15 @@ pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
         t.wish(i)
         wishing = true
     }
+    wishing
+}
+
+/// After any change: which stage of each piece could be painted now, and how much each tile is missing.
+pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
+    if s.stale == 0 { return }
+    let wishing = t.prune(mut s)
+    s.stale = 0
+    t.brought = 0
     if t.news != 0 { t.notice() }
     for i in 0..SLOTS { t.slots[i].rank = NONE }
     for i in 0..ENTRIES {
@@ -448,8 +471,9 @@ pub fn Tiles.fetch(mut t: Tiles, mut s: State, now: u32) -> Option<Fetch> {
             t.brought = 1
             return .None
         }
+        // What no piece names changes nothing for any.
+        if t.slots[worst].refs != 0 || t.slots[worst].wishes != 0 { s.stale = 1 }
         if !t.vacate(worst) { return .None }
-        s.stale = 1
     }
     t.tickets += 1
     if t.tickets == 0 { t.tickets = 1 }
@@ -494,14 +518,14 @@ pub fn Tiles.arrived(mut t: Tiles, mut s: State, ticket: u32, size: u32, how: u3
         if how == CAME && size <= t.most[source] {
             // Room for the largest one there may be would push out others for nothing.
             let usual = t.usual[source]
-            t.usual[source] = if size > usual { size } else { usual - (usual - size) / 8 }
+            t.usual[source] = if size > usual { usual + (size - usual + 1) / 2 } else { usual - (usual - size) / 8 }
             t.held += size.to_u64()
             t.slots[i].size = size
             t.slots[i].state = THERE
             t.slots[i].fails = 0
-            // It may be larger than expected.
+            // It may be larger than expected. One that nobody waits for any more can go itself.
             while t.held > t.limit {
-                let worst = t.worst(o.rank, true, s.frame)
+                let worst = t.worst(std.num.min(o.rank, NONE - 1), true, s.frame)
                 if worst == SLOTS || !t.vacate(worst) { break }
             }
         } else {
