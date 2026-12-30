@@ -1113,10 +1113,12 @@ function attach() {
   if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
   listen(canvas, "contextrestored", @MESSAGES@ ? restoredPicture : () => { dirty = true; });
 
-  // Windows and most browsers on a Mac report one release for two held Shift keys, so there it lets go of both. Linux reports each side
-  // but calls Shift released with the first. Any other event tells whether a release got lost.
-  if (@SHIFT@) listen(window, "keydown keyup pointerdown pointermove", ({ code, shiftKey }) => {
-    if (!shiftKey && !(otherShift[code] && navigator.platform.startsWith("Linux"))) for (const side in otherShift) down.delete(side);
+  // Windows and most browsers on a Mac report one release for two held Shift keys, so there it lets go of both. Linux
+  // reports each side, but Chrome there calls Shift released with the first. Any other event tells whether a release got
+  // lost, except for a finger, which never knows of the keyboard.
+  if (@SHIFT@) listen(window, "keydown keyup pointerdown pointermove", ({ type, code, shiftKey, pointerType }) => {
+    if (shiftKey || pointerType === "touch" || type === "keyup" && otherShift[code] && navigator.platform.startsWith("Linux")) return;
+    for (const side in otherShift) down.delete(side);
   });
   if (@SAVER@) {
     const save = document.getElementById("save");
@@ -1275,7 +1277,8 @@ async function start() {
     if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
-  if (@TYPED@) hints = createHints(project);
+  if (@TYPED@) hints = createHints(@SHIFT@ ? { ...project, // Shift takes over no replay, so the words never name it
+    bindings: Object.fromEntries(Object.entries(bindings).filter(([code]) => !otherShift[code])) } : project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);

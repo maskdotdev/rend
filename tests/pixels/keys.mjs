@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { library, root, web } from "../../tools/pixels/build.mjs"
-import { header } from "../../tools/pixels/host.mjs"
+import { appHeader } from "../../tools/export/resolver.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { tapeCodec, tapeHeader } from "../../tools/pixels/tape.mjs"
 
@@ -93,7 +93,7 @@ async function playWeb(project, page, demo, events) {
 async function buildMac(project, name) {
   const dir = join(home, name), lib = await library(project), exe = join(dir, "keys")
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, "project.h"), header(project))
+  writeFileSync(join(dir, "project.h"), await appHeader(project))
   writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
     "-I", dir, "-I", lib, "tests/pixels/keys.m", join(lib, "game.a"),

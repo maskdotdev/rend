@@ -19,6 +19,7 @@ priv fn keys(root: str, browser: bool, portable: bool)
     let controls = r#"{ "primary": 8 }"#
     let plain = b.with(place, [])?
     let shift = b.with(place, [("keys", "15"), ("bindings", KEYS_SHIFT.clone()), ("controls", controls.clone())])?
+    let led = b.with(place, [("keys", "15"), ("bindings", r#"{ "ShiftLeft": 8, "Space": 8 }"#), ("controls", controls.clone())])?
     let bound = b.with(place, [("keys", "15"), ("bindings", KEYS_BOUND.clone()), ("controls", controls.clone())])?
     keys_script(b, place)?
     say("Settings and a script with a chord passed.")
@@ -26,17 +27,23 @@ priv fn keys(root: str, browser: bool, portable: bool)
         let pier = b.fixture("pier")?
         let (lost, loss) = keys_loss(b, pier)?
         let _ = all {
-            keys_page(b, plain, shift, bound, "chromium")?,
-            keys_page(b, plain, shift, bound, "webkit")?,
+            keys_page(b, plain, shift, led, bound, "chromium")?,
+            keys_page(b, plain, shift, led, bound, "webkit")?,
             keys_rematch(b, lost, loss)?
         }
         say("Both sides, chords, repeats, lost releases, focus, text, paste, saving and replay passed in Chromium and WebKit, a rematch in Chromium.")
     }
     if portable {
         let relay = b.fixture("relay")?
-        keys_portable(b, b.with(relay, [])?)?
-        keys_portable(b, b.with(relay, [("keys", "15"), ("bindings", KEYS_BOUND.clone()), ("controls", controls.clone())])?)?
-        say("The same keys passed in the SDL player, with and without V.")
+        // The masks end with a press of Space, which the save dialog lets go of.
+        keys_portable(b, b.with(relay, [])?, [8, 0, 8])?
+        let variants: Vec<(str, Vec<u32>)> = [(KEYS_BOUND.clone(), [8, 0, 1, 3, 2, 10, 0, 1, 0, 1, 0, 3, 0, 1, 4, 0, 8]),
+            (KEYS_SHIFT.clone(), [8, 0, 1, 1, 1, 9, 0, 1, 0, 1, 0, 1, 0, 1, 8]),
+            (r#"{ "KeyV": 4, "Space": 8 }"#, [8, 0, 0, 4, 0, 8])]
+        for (bindings, masks) in variants {
+            keys_portable(b, b.with(relay, [("keys", "15"), ("bindings", bindings.clone()), ("controls", controls.clone())])?, masks)?
+        }
+        say("The same keys passed in the SDL player: none bound, all, both Shifts on one bit without V, and V alone.")
     }
 }
 
@@ -72,16 +79,20 @@ priv fn Browser.acts_as(mut c: Browser, platform: str) needs { std.sys.Clock } f
     let _ = c.look("(Object.defineProperty(navigator,'platform',{configurable:true,value:'$platform'}),0)")?
 }
 
+/// Moves a finger, a pen or a mouse over the edge of the page while the event says that no Shift is down.
+priv fn Browser.points(mut c: Browser, kind: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(document.body.dispatchEvent(new PointerEvent('pointermove',{pointerType:'$kind',bubbles:true})),0)")?
+}
+
 /// Sends the same event as a keyboard that repeats a held key.
 priv fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
     let _ = c.look("(document.body.dispatchEvent(new KeyboardEvent('keydown',{code:'$code',shiftKey:true,repeat:true,bubbles:true})),0)")?
 }
 
-priv fn keys_page(b: Bench, plain: std.json.Value, shift: std.json.Value, bound: std.json.Value, browser: str)
+priv fn keys_page(b: Bench, plain: std.json.Value, shift: std.json.Value, led: std.json.Value, bound: std.json.Value, browser: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
     let c = stage_open(b, browser, 720, 450)?
     defer browser_close(move c)
-    c.touch = true
 
     // Without the bindings Shift is nobody's and V saves.
     c.guest(b.page(plain, "")?)?
@@ -99,6 +110,15 @@ priv fn keys_page(b: Bench, plain: std.json.Value, shift: std.json.Value, bound:
     keys_sides(mut c, 1)?
     let _ = tape_read(shift, c.saved()?)?
 
+    // Shift takes over nothing, so the words over a replay name another key even if it comes first.
+    c.guest(b.page(led, "")?)?
+    c.press("Space")?
+    let _ = c.advance(3)?
+    c.guest(b.page(led, with_tape(c.saved()?))?)?
+    let _ = c.advance(1)?
+    c.reads("#note", "Replay. Press Space to take over")?
+
+    c.touch = true // for the text fields
     c.guest(b.page(bound, "")?)?
     keys_sides(mut c, 2)?
     keys_focus(mut c)?
@@ -137,6 +157,24 @@ priv fn keys_sides(mut c: Browser, right: u32) needs { std.sys.Clock } fails { W
     let _ = c.advance(1)?
     c.mouse("move", 300, 400, false)?
     same(c.advance(1)?[1], 0, "The mouse after a lost release")?
+    // A finger never knows of the keyboard, so it says nothing about Shift. A pen and a mouse do.
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.points("touch")?
+    same(c.advance(1)?[1], 1, "Shift under a finger")?
+    c.points("pen")?
+    same(c.advance(1)?[1], 0, "A pen after a lost release")?
+    // On Linux the release of the right side cannot tell whether the left one is still down. The next key can.
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.down(KEYS_RIGHT)?
+    let _ = c.advance(1)?
+    c.up("ShiftRight")?
+    same(c.advance(1)?[1], 1, "The left Shift, held or lost")?
+    c.down("Space")?
+    same(c.advance(1)?[1], 8, "The key that tells it was lost")?
+    c.up("Space")?
+    let _ = c.advance(1)?
     // Windows says nothing when the first of two goes up, and WebKit on a Mac calls it another press.
     for platform in ["Win32", "MacIntel"] {
         c.acts_as(platform)?
@@ -273,7 +311,7 @@ priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8]) needs { std.sys
 }
 
 /// tests/games/keys.c presses the keys in the real SDL player and writes the recording that it saved.
-priv fn keys_portable(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+priv fn keys_portable(b: Bench, game: std.json.Value, want: [u32]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
     let (dir, library) = b.player_parts(game)?
     b.hosted(dir, library, "native", "tests/games/keys.c", [])?
     let played = ran("/bin/sh", ["-c", "cd \"$1\"; exec ./native >saved", "sh", dir.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy", "XDG_DATA_HOME=$dir", "HOME=$dir"])?
@@ -282,6 +320,6 @@ priv fn keys_portable(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sy
     let world = b.machine(game)?
     world.replay(tape)?
     let masks: Vec<u32> = [one.keys for one in tape.ticks]
-    let want: Vec<u32> = if has(names_in(at(game, "bindings")?), "KeyV") { [8, 0, 1, 3, 2, 10, 0, 1, 0, 1, 5, 0] } else { [1, 0] }
-    same(masks, want, "The masks that the SDL player recorded")?
+    let first = masks[0]
+    same([if one == first { 8 } else { one } for one in masks], want.to_vec(), "The masks that the SDL player recorded")?
 }

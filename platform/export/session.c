@@ -715,7 +715,7 @@ static bool takeover(Player *p) {
 }
 
 #ifdef SESSION_SAVER
-// V belongs to the game, so the usual shortcut saves. The title says so, and a paste or another shortcut is no press.
+// V belongs to the game, so the usual shortcut saves, and the title says so.
 #ifdef SDL_PLATFORM_APPLE
 #define SESSION_WINDOW SESSION_DISPLAY " · ⌘S saves a replay"
 enum { SHORTCUT = SDL_KMOD_GUI };
@@ -723,13 +723,36 @@ enum { SHORTCUT = SDL_KMOD_GUI };
 #define SESSION_WINDOW SESSION_DISPLAY " · Ctrl+S saves a replay"
 enum { SHORTCUT = SDL_KMOD_CTRL };
 #endif
-static bool shortcut(Player *p, const SDL_KeyboardEvent *key) {
-    if (!key->down || !(key->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return false;
-    if (key->key == SDLK_S && (key->mod & SHORTCUT) && !p->until_end) recording(p);
-    return true;
-}
 #else
 #define SESSION_WINDOW SESSION_DISPLAY
+#endif
+
+#ifdef SESSION_SHIFT
+// A release can get lost, also in a dialog. Every key and the mouse know which Shift is still down.
+static void check_shift(Player *p, SDL_Keymod mod) {
+    if (!(mod & SDL_KMOD_LSHIFT)) p->down[SDL_SCANCODE_LSHIFT] = false;
+    if (!(mod & SDL_KMOD_RSHIFT)) p->down[SDL_SCANCODE_RSHIFT] = false;
+}
+#endif
+
+#if defined(SESSION_SHIFT) || defined(SESSION_SAVER)
+// Whether a key saves or belongs to a shortcut. As in a page, a paste or another shortcut is no press.
+static bool shortcut(Player *p, const SDL_KeyboardEvent *key) {
+    const SDL_Keymod held = key->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI);
+    if (!key->down) return false;
+#ifdef SESSION_SAVER
+    // Another key on top makes it another shortcut.
+    const bool save = key->key == SDLK_S && (held & SHORTCUT) && !((held | (key->mod & SDL_KMOD_SHIFT)) & ~SHORTCUT);
+#else
+    const bool save = key->scancode == SDL_SCANCODE_V && !held;
+#endif
+    if (save && !p->until_end) {
+        recording(p);
+        leave(p); // The dialog had the keyboard.
+        return true;
+    }
+    return held != 0;
+}
 #endif
 
 static void pointer(Player *p, int x, int y, bool press) {
@@ -1126,6 +1149,9 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_KEY_UP:
         case SDL_EVENT_KEY_DOWN: {
             SDL_Scancode code = event->key.scancode;
+#ifdef SESSION_SHIFT
+            check_shift(p, event->key.mod);
+#endif
             if (event->key.repeat || (unsigned)code >= SDL_SCANCODE_COUNT) break;
 #ifdef SESSION_SHIFT
             const SDL_Scancode other = code == SDL_SCANCODE_LSHIFT ? SDL_SCANCODE_RSHIFT :
@@ -1137,7 +1163,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 #else
             enum { kept = 0 };
 #endif
-#ifdef SESSION_SAVER
+#if defined(SESSION_SHIFT) || defined(SESSION_SAVER)
             if (shortcut(p, &event->key)) break;
 #else
             if (event->key.down && code == SDL_SCANCODE_V && !p->until_end) recording(p);
@@ -1171,6 +1197,9 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             bool move = event->type == SDL_EVENT_MOUSE_MOTION;
             bool press = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+#ifdef SESSION_SHIFT
+            check_shift(p, SDL_GetModState());
+#endif
             if (p->source != PLAYER && (!press || takeover(p))) break;
             int x = 0, y = 0;
             bool inside = locate(p, move ? event->motion.x : event->button.x,

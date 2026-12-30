@@ -34,9 +34,11 @@ static void replace_dialogs(void) {
         }));
 }
 
+static unsigned long flags_held; // what the next key or click carries
+
 static void key(unsigned short code, char action) {
     NSEvent *event = [NSEvent keyEventWithType:action == '-' ? NSEventTypeKeyUp : NSEventTypeKeyDown
-        location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@""
+        location:NSZeroPoint modifierFlags:flags_held timestamp:0 windowNumber:0 context:nil characters:@""
         charactersIgnoringModifiers:@"" isARepeat:action == '*' keyCode:code];
     if (action == '-') [stage keyUp:event];
     else [stage keyDown:event];
@@ -44,12 +46,13 @@ static void key(unsigned short code, char action) {
 
 // Shift has no key events, only flags.
 static void flags_changed(unsigned short code, unsigned long all) {
+    flags_held = all;
     [stage flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:all timestamp:0
         windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code]];
 }
 
 static void mouse(NSEventType type, int x, int y) {
-    NSEvent *event = [NSEvent mouseEventWithType:type location:NSMakePoint(x + 0.5, HEIGHT - y - 0.5) modifierFlags:0
+    NSEvent *event = [NSEvent mouseEventWithType:type location:NSMakePoint(x + 0.5, HEIGHT - y - 0.5) modifierFlags:flags_held
         timestamp:0 windowNumber:0 context:nil eventNumber:0 clickCount:1 pressure:1];
     if (type == NSEventTypeLeftMouseDown) [stage mouseDown:event];
     else if (type == NSEventTypeLeftMouseUp) [stage mouseUp:event];
@@ -68,6 +71,10 @@ int main(int argc, char **argv) {
         [stage fit];
         demo = atoi(argv[1]);
         reset_game();
+#ifdef REND_SAVER
+        [NSApplication sharedApplication];
+        open_menus();
+#endif
         unsigned toggles = 0;
         printf("{\"ticks\":[");
         for (int i = 2, ticks = 0; i < argc; i++) {
@@ -85,6 +92,13 @@ int main(int argc, char **argv) {
             else if (sscanf(argv[i], "^%d,%d", &a, &b) == 2) mouse(NSEventTypeLeftMouseUp, a, b);
             else if (!strcmp(argv[i], "~")) [host windowDidResignKey:[NSNotification notificationWithName:@"" object:nil]];
             else if (!strcmp(argv[i], "&")) fought -= 1;
+#ifdef REND_SAVER
+            else if (!strcmp(argv[i], "%")) { // The menu, which has to have an item for it.
+                NSMenuItem *save = [[NSApp.mainMenu itemWithTitle:@"File"].submenu itemWithTitle:@"Save Replay…"];
+                if (![save.keyEquivalent isEqualToString:@"s"] || save.action != @selector(saveReplay:)) return 2;
+                ((void (*)(id, SEL, id))[PixelWindow instanceMethodForSelector:save.action])(window, save.action, save);
+            }
+#endif
             else if (sscanf(argv[i], "%d=%lx", &a, &all) == 2) flags_changed((unsigned short)a, all);
             else if (sscanf(argv[i], "%d%c", &a, &action) == 2) key((unsigned short)a, action);
             else return 2;

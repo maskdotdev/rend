@@ -262,9 +262,9 @@ Bind `ShiftLeft`, `ShiftRight` or `KeyV` like any other key. The binding is the 
 Give both sides one bit for "either Shift", or a bit each to tell them apart. There are no chords to declare. `tick` and `step` get every held key in one mask, so `keys & 2 != 0 && keys & 4 != 0` is Shift and V. The recording has the same mask, and scripts name the keys as in `--keys ShiftLeft+KeyV`.
 
 - **A held Shift stays held.** On a shared bit, pressing or releasing one side while the other is down changes nothing. Key repeats are ignored.
-- **It never sticks.** Losing the focus, entering a [text field](worlds.md#let-someone-type) or taking over a replay lets go of it. It counts again after a new press. If a browser loses the release, the next key or mouse movement lets go of it.
-- **It leaves a replay running**, since it may begin a shortcut of the system. Any other bound key still takes over.
-- **List another key first for `primary`.** The words over a waiting page name the first key with that bit, and `ShiftLeft` reads badly there.
+- **It never sticks.** Losing the focus, entering a [text field](worlds.md#let-someone-type) or taking over a replay lets go of it. It counts again after a new press. If a release gets lost, the next key or mouse movement lets go of it. A finger on the screen leaves it alone.
+- **It leaves a replay running**, since it may begin a shortcut of the system. Any other bound key still takes over. The words over a page never name Shift, so give `primary` another key too.
+- **It stays out of shortcuts.** While Ctrl, Alt or the system key is down, no new key reaches a game that binds Shift or V, in any player. A key that was down before stays down, except behind Command on the Mac.
 - **On the Mac a click with Shift plays.** Without the binding it moves the window. The bars and the [window buttons](#window-buttons) still do.
 
 A game that binds V gets another way to save. V itself then only plays, and the paste shortcut of the platform is never a press.
@@ -273,20 +273,21 @@ A game that binds V gets another way to save. V itself then only plays, and the 
 | --- | --- |
 | Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. Keep that corner free of anything a player has to press. |
 | Mac app | **File → Save Replay…** or **Command-S** |
-| SDL on Windows and Linux | **Ctrl+S**, which the window title names. While Ctrl, Alt or the system key is down, no new key reaches such a game. |
+| SDL on Windows and Linux | **Ctrl+S**, which the window title names. The message about the saved file lets go of every key. |
 | SDL on the Mac | **Command-S**, also in the title |
 
 What the platforms do not allow:
 
 - On Windows, and in Safari and Chrome on the Mac, a page hears only the last of two Shift keys go up. With a bit for each side, the first one stays down until then.
+- In Chrome on Linux the release of one Shift does not say whether the other is still down. If the release of the other got lost, it stays down until the next key or mouse movement.
 - On Windows with Num Lock on, Shift with a key of the number pad releases Shift for that key. Do not build chords from these.
 - Five quick presses of Shift offer Sticky Keys on Windows. Prefer holding to tapping.
 - Firefox opens its own menu on a right-click with Shift, and browsers may turn the wheel sideways while Shift is down.
-- A browser keeps its own shortcuts, so a page never plays a key pressed while Ctrl, Alt or Command is down. These keys cannot be bound.
+- Ctrl, Alt and Command cannot be bound.
 - A game that binds **Tab** takes it from the button. The button then needs a mouse or a finger.
 - Android and iOS show no way to save in the SDL player. V needed a keyboard there too.
 
-`./tools/checks/run keys --browser --portable` checks all of this except the Mac app. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
+`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
 
 ### Write the rules
 

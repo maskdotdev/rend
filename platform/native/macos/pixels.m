@@ -541,7 +541,14 @@ static void save_replay(void) {
     if (![snapshot writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) [NSApp presentError:error];
 }
 
+#ifdef REND_SHIFT
+static bool shift_down[2]; // The keys themselves, also while a shortcut keeps them from the game.
+#endif
+
 static void lose_focus(void) {
+#ifdef REND_SHIFT
+    memset(shift_down, 0, sizeof shift_down); // Another window hears them go up.
+#endif
     release_inputs(!demo && !watching && (flags & CANCEL));
     // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
     if (!demo && !watching && !REND_BLUR) rend_rest(out, OUTPUTS);
@@ -1089,17 +1096,23 @@ static void restored(void) {
 
 // Input
 
+#if defined REND_SHIFT || defined REND_SAVER
+#define SHORTCUT_KEYS (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)
+#endif
 #ifdef REND_SHIFT
 enum { SHIFT_PLAYS = 1 };
 // AppKit has no key events for Shift, only flags with a bit for each side, from IOLLEvent.h. A keyboard without those
-// bits still says which key changed. A press needs its own event, so a key held since before a shortcut stays released.
+// bits still says which key changed, so that one went the other way. A press needs its own event, so a key held since
+// before a shortcut stays released. As in a page, a Shift in a shortcut is no press.
 static void shift_keys(unsigned short changed, NSEventModifierFlags all) {
     static const struct { unsigned short code; NSEventModifierFlags bit; } sides[] = {{kVK_Shift, 2}, {kVK_RightShift, 4}};
     for (unsigned i = 0; i < 2; i++) {
         const unsigned short code = sides[i].code;
-        const bool down = (all & NSEventModifierFlagShift) && ((all & 6) ? (all & sides[i].bit) != 0 : (code == changed || key_held[code]));
-        if (!down) key_held[code] = 0;
-        else if (code == changed && !key_held[code] && !demo && !watching) {
+        if (!(all & NSEventModifierFlagShift)) shift_down[i] = false;
+        else if (all & 6) shift_down[i] = (all & sides[i].bit) != 0;
+        else if (code == changed) shift_down[i] = !shift_down[i];
+        if (!shift_down[i]) key_held[code] = 0;
+        else if (code == changed && !key_held[code] && !(all & SHORTCUT_KEYS) && !demo && !watching) {
 #ifdef REND_TYPED_PRACTICE
             if (at_loss) continue;
 #endif
@@ -1256,6 +1269,9 @@ enum { SHIFT_PLAYS = 0 };
 #ifdef REND_TYPED_PRACTICE
     if (at_loss) return;
 #endif
+#ifdef SHORTCUT_KEYS
+    if (event.modifierFlags & SHORTCUT_KEYS) return;
+#endif
     key_held[code] = mask;
     pace[TAPS] |= mask;
 }
@@ -1265,7 +1281,7 @@ enum { SHIFT_PLAYS = 0 };
 - (void)flagsChanged:(NSEvent *)event { // AppKit drops key-ups while Command is down.
     if (event.modifierFlags & NSEventModifierFlagCommand) release_inputs(false);
 #ifdef REND_SHIFT
-    else shift_keys(event.keyCode, event.modifierFlags);
+    shift_keys(event.keyCode, event.modifierFlags);
 #endif
 }
 @end
