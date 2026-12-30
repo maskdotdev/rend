@@ -153,6 +153,23 @@ test "a build stages the game, its packages and what the target needs" {
     }
 }
 
+test "only the page of a game in a room gets a line to it" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let page = player_files(player_sample(root, "tests/games/orchard", "web", "")?)?
+        for home in ROOM_PAGE { assert page.files.contains("$home/package.blood") && (page.files.lookup("workspace.blood") ?? "").contains("\"$home\"") }
+        assert page.files.contains("platform/net/page/src/line.blood") && !page.files.contains("packages/rooms/page/src/page_tests.blood")
+        assert (page.files.lookup("${page.at}/package.blood") ?? "").contains("symbols: [\"rend_*\", \"transport_*\"]")
+        assert player_told(player_sample(root, "tests/games/orchard", "web", "")?) == "staged"
+        // A replay, a search or another player reads what the room said from the recording. No other game has anything of it.
+        for (name, target, developer) in [("tests/games/orchard", "native", ""), ("tests/games/orchard", "portable", ""), ("tests/games/orchard", "web", "press"), ("foxfire", "web", "")] {
+            let other = player_files(player_sample(root, name, target, developer)?)?
+            for home in ROOM_PAGE { assert !other.files.contains("$home/package.blood") }
+            assert (other.files.lookup("${other.at}/package.blood") ?? "").contains("symbols: [\"rend_*\"]")
+        }
+    }
+}
+
 test "a build says what it cannot stage" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

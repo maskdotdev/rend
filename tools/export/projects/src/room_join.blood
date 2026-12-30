@@ -4,6 +4,10 @@ namespace projects
 /// The longest message to such a window, as NEWS_WORDS in packages/rooms/src/player.blood. There is one in every step.
 priv const ROOM_NEWS: u64 = 1040
 priv const ROOM_WAITS: u64 = 2
+/// Where a page asks for a ticket, relative to itself.
+priv const ROOM_DOOR: str = "room"
+/// What a page needs besides, to have a line to its room.
+priv const ROOM_PAGE: [str; 2] = ["platform/net/page", "packages/rooms/page"]
 
 /// What a build needs to know about the room: its folder and the package in it.
 priv fn room_joined(root: str, home: str, asked: std.json.Value, config: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
@@ -51,4 +55,16 @@ priv fn room_staged(root: str, project: std.json.Value, mut files: Map<str, str>
         if files.contains(path) { fail Invalid { message: "$own/src/$file.blood has a name that Rend needs. It writes that file from room.json" } }
         files.insert(path, text.clone())
     }
+}
+
+/// Adds the packages with which a page reaches its room, and returns their folders.
+priv fn room_page_files(root: str, names: [str], mut files: Map<str, str>) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let out: Vec<str> = []
+    for name in ["web_line", "room_page"] { if core_among(names, name) { fail Invalid { message: "The package name $name belongs to the page of a game in a room" } } }
+    for home in ROOM_PAGE {
+        files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
+        for path in path_sources(root, home, root, false)? { files.insert(path.clone(), path_read(path_join(root, path))?) }
+        out.push(home.clone())
+    }
+    out
 }

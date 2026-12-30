@@ -1,0 +1,326 @@
+namespace room_page
+
+// A page without a browser. The street stands for everything between the page and the room: it does what the page orders,
+// as platform/web/transport.mjs would, and every message takes a while. The room behind it is a real one.
+
+@derive(Copy)
+priv struct Yard { ticks: u32 = 0, xs: [i32; 4] = [0i32; 4], there: [bool; 4] = [false; 4] }
+@derive(Copy, Eq)
+priv struct Stands { seat: u32 = 0, x: i32 = 0 }
+@derive(Copy, Eq)
+priv struct Knock { hard: u32 = 0 }
+
+impl rooms.Record for Stands {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.seat); out.push(rooms.above(r.x.to_i64(), -1000)) }
+    fn get(w: [u32]) -> Self { Stands { seat: w[0], x: w[1].to_i32() - 1000 } }
+}
+impl rooms.Record for Knock { fn kind() -> u8 { 2 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.hard) } fn get(w: [u32]) -> Self { Knock { hard: w[0] } } }
+impl rooms.Moves for Stands { fn steer(s: Self, hold: rooms.Hold) -> Self { Stands { x: std.num.clamp(s.x + hold.x.to_i32() / 25, -1000, 1000), ..s } } }
+
+impl rooms.Room for Yard {
+    fn open(seed: u64) -> Self { Yard {} }
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        for i in 0..4u64 {
+            z.there[i] = seats[i].taken
+            z.xs[i] = Stands.steer(Stands { x: z.xs[i] }, seats[i].hold).x
+        }
+        for l in mail { if l.read<Knock>() is .Some(_) { z.ticks += 1 } }
+    }
+    fn view(z: Self, seat: u64, mut out: rooms.View) { for i in 0..4u64 { if z.there[i] { out.show(Stands { seat: i.to_u32(), x: z.xs[i] }) } } }
+}
+
+priv fn yard_plan() -> rooms.Plan {
+    let seat = rooms.Field { name: "seat", least: 0, most: 3 }
+    let shapes: Vec<rooms.Shape> = [
+        rooms.Shape { name: "Stands", way: .Newest, keys: 1, fields: [seat, rooms.Field { name: "x", least: -1000, most: 1000 }] },
+        rooms.Shape { name: "Knock", way: .Ask, fields: [rooms.Field { name: "hard", least: 0, most: 9 }] }
+    ]
+    rooms.Plan { seats: 4, shapes }
+}
+
+priv const YARD_SLOTS: [rooms.Slots; 1] = [rooms.Slots { way: .Newest, keys: 1, fields: 2, slots: 4, smooth: 2 }]
+priv const YARD_SPANS: [u32; 2] = [3, 2000]
+
+/// What a game keeps of the yard.
+@derive(Copy)
+priv struct Plot { inside: rooms.Inside, past: [u32; 156] = [0u32; 156], kept: [u32; 2] = [0u32; 2], once: [u32; 2] = [0u32; 2], now: [u32; 12] = [0u32; 12] }
+
+priv const MS: u64 = 1_000_000
+priv const DAY: u64 = 3600_000 * MS // the page's clock began long before the room's
+priv const THEIRS: u32 = 1 << 30
+
+priv struct Event { at: u64, up: bool, kind: u8, line: u32, stream: u32 = 0, code: u32 = 0, bytes: Vec<u8> = [] }
+/// One line as the server has it.
+priv struct Wire { whole: bool, open: bool = false, ins: Vec<(u32, u8, net.Cutter)> = [], outs: Vec<u8> = [] }
+
+priv struct Street {
+    page: Page, w: Plot, host: rooms.Host<Yard>, now: u64 = 0, due: u64 = 0, delay: u64 = 40, events: Vec<Event> = [], wires: Vec<Wire> = [],
+    doors: u64 = 0, shut: bool = false, // the door does not answer
+    udp: bool = true, says: bool = true, // whether UDP gets through, and if not, whether the browser says so at once
+    session: bool = true, holds: u64 = 0, // bytes that the browser holds back for so many milliseconds
+    hidden: bool = false, whole: u64 = 0, loose: u64 = 0, orders: Vec<u8> = [], waiting: u64 = 0, most: u64 = 0, longest: u64 = 0, shown: u64 = 0
+}
+
+priv fn street() -> Street { Street { page: Page.new(yard_plan(), "room"), w: Plot { inside: rooms.Inside.new() }, host: rooms.Host.new<Yard>(yard_plan(), 7) } }
+
+priv fn Street.tells(mut s: Street, move e: Event) { s.events.push(move e) }
+
+/// Does what the page ordered.
+priv fn Street.obeys(mut s: Street) {
+    while true {
+        let order = s.page.order()
+        if order.len() == 0 { return }
+        let all = order.view_of()
+        let (kind, line, stream, code) = (all[0], std.bytes.load_u32_le(all, 1), std.bytes.load_u32_le(all, 5), std.bytes.load_u32_le(all, 9))
+        let bytes = all[13..].to_vec()
+        s.orders.push(kind)
+        let there = s.now + s.delay * MS
+        if kind == NEWS {
+            let words: Vec<u32> = []
+            for i in 0..bytes.len() / 4 { words.push(std.bytes.load_u32_le(bytes, i * 4)) }
+            s.w.inside.receive(YARD_SLOTS, YARD_SPANS, mut s.w.past, mut s.w.kept, mut s.w.once, rooms.NEWS, words)
+        } else if kind == DOOR {
+            assert std.text.from_utf8_lossy(bytes) == "room"
+            s.doors += 1
+            // What a page of an error says is not an invitation, even if it looks like one.
+            if s.shut { s.tells(Event { at: there, up: false, kind: web_line.HEARD, line: 0, code: 503, bytes: std.bytes.of_str("ticket ${"5e".repeat(16)}\nsocket wss://yard\n").view_of().to_vec() }); continue }
+            for n in 0..40u64 { if s.host.thirsty() { let raw = [n.to_u8() + 1; 16]; raw[3] = s.doors.to_u8(); raw[4] = s.host.tick.to_u8(); if rooms.Secret.of(raw) is .Some(x) { s.host.drink(x) } } }
+            let ticket = s.host.ticket(5, s.now) ?? { assert false; return }
+            let raw = std.bytes.Bytes.new()
+            ticket.write(mut raw)
+            let words = "ticket ${std.text.to_hex(raw.view_of().to_vec())}\nsocket wss://yard\n${if s.session { "session https://yard\nhash ${std.text.to_hex([7u8; 32].to_vec())}\n" } else { "" }}"
+            s.tells(Event { at: there, up: false, kind: web_line.HEARD, line: 0, code: 200, bytes: std.bytes.of_str(words).view_of().to_vec() })
+        } else if kind == web_line.SOCKET || kind == web_line.SESSION {
+            let whole = kind == web_line.SOCKET
+            assert line == s.wires.len().to_u32() + 1 && std.text.from_utf8_lossy(bytes[32 * code.to_u64()..]) == if whole { "wss://yard" } else { "https://yard" }
+            assert whole || (code == 1 && bytes[31] == 7)
+            s.wires.push(Wire { whole })
+            if whole || s.udp { s.tells(Event { at: there + s.delay * MS, up: true, kind: web_line.OPENED, line }) }
+            else if s.says { s.tells(Event { at: there, up: false, kind: web_line.FAILED, line }) }
+        } else if kind == web_line.CLOSE {
+            s.tells(Event { at: there, up: true, kind: web_line.CLOSED, line })
+            s.tells(Event { at: s.now + MS, up: false, kind: web_line.CLOSED, line, stream: 1 })
+        } else {
+            // What waits in a browser waits for a slow line.
+            if kind == web_line.LOOSE || (kind == web_line.SEND && s.wires[line.to_u64() - 1].whole) {
+                s.waiting += 1
+                s.most = std.num.max(s.most, s.waiting)
+                s.tells(Event { at: s.now + (s.holds + 1) * MS, up: false, kind: web_line.SENT, line, code: bytes.len().to_u32() })
+            }
+            s.tells(Event { at: there + s.holds * MS, up: true, kind, line, stream, code, bytes })
+        }
+    }
+}
+
+priv fn Street.lands(mut s: Street, move e: Event) {
+    if !e.up {
+        if e.kind == web_line.SENT { s.waiting -= 1 }
+        s.page.event(e.kind, e.line, e.stream, e.code, s.now + DAY, e.bytes)
+        s.obeys()
+        return
+    }
+    let n = e.line.to_u64() - 1
+    let id = n + 1
+    if e.kind == web_line.OPENED {
+        s.wires[n].open = s.host.opened(id, 9, s.wires[n].whole, s.now)
+        s.tells(Event { at: s.now + s.delay * MS, up: false, kind: web_line.OPENED, line: e.line, code: 1200 })
+        return
+    }
+    if !s.wires[n].open { return }
+    if e.kind == web_line.CLOSED { s.wires[n].open = false; s.host.closed(id); return }
+    if e.kind == web_line.LOOSE { s.loose += 1; s.host.heard(id, net.LOOSE, e.bytes, s.now); return }
+    if e.kind == web_line.STREAM { return }
+    if s.wires[n].whole { s.whole += 1; s.host.heard(id, e.bytes[0], e.bytes[1..], s.now); return }
+    let at = 0u64
+    while at < s.wires[n].ins.len() && s.wires[n].ins[at].0 != e.stream { at += 1 }
+    let from = 0u64
+    if at == s.wires[n].ins.len() { s.wires[n].ins.push((e.stream, e.bytes[0], net.Cutter.new())); from = 1 }
+    s.wires[n].ins[at].2.put(e.bytes[from..])
+    let channel = s.wires[n].ins[at].1
+    while s.wires[n].ins[at].2.next() is .Some(m) { s.host.heard(id, channel, m.view_of(), s.now) }
+}
+
+priv fn yard_words(z: Yard) -> Vec<u32> { [z.ticks] }
+
+/// Plays on. The stick is held to one side, then to the other.
+priv fn Street.run(mut s: Street, ms: u64) {
+    for _ in 0..ms {
+        s.now += MS
+        let left: Vec<Event> = []
+        for e in move std.mem.replace(mut s.events, []) { if e.at <= s.now { s.lands(move e) } else { left.push(move e) } }
+        for e in move std.mem.replace(mut s.events, []) { left.push(move e) }
+        s.events = move left
+        if s.now >= s.due {
+            s.due += 16_666_667
+            s.host.turn(s.now, s.due, yard_words)
+            for p in std.mem.replace(mut s.host.out, []) {
+                let n = p.to - 1
+                if !s.wires[n].open { continue }
+                let at = s.now + s.delay * MS
+                if s.wires[n].whole {
+                    let bytes: Vec<u8> = [p.channel]
+                    for b in p.bytes.view_of() { bytes.push(b) }
+                    s.tells(Event { at, up: false, kind: web_line.HEARD, line: p.to.to_u32(), bytes })
+                } else if p.channel == net.LOOSE { s.tells(Event { at, up: false, kind: web_line.MOVED, line: p.to.to_u32(), bytes: p.bytes.view_of().to_vec() }) }
+                else {
+                    let bytes = std.bytes.Bytes.new()
+                    if !s.wires[n].outs.contains(p.channel) { s.wires[n].outs.push(p.channel); bytes.push_byte(p.channel) }
+                    net.frame(p.bytes.view_of(), mut bytes)
+                    // A stream comes in pieces of any length.
+                    for from in 0..bytes.len() { if from % 7 == 0 { s.tells(Event { at, up: false, kind: web_line.HEARD, line: p.to.to_u32(), stream: THEIRS + p.channel.to_u32(), bytes: bytes.view_of()[from..std.num.min(from + 7, bytes.len())].to_vec() }) } }
+                }
+            }
+            for id in std.mem.replace(mut s.host.ended, []) { if s.wires[id - 1].open { s.wires[id - 1].open = false; s.host.closed(id); s.tells(Event { at: s.now + s.delay * MS + 1, up: false, kind: web_line.CLOSED, line: id.to_u32() }) } }
+            if !s.hidden { s.steps() }
+        }
+        if s.now / MS % 250 == 0 { s.page.event(REST, 0, 0, 0, s.now + DAY, []); s.obeys() }
+    }
+}
+
+priv fn Street.steps(mut s: Street) {
+    s.page.event(STEP, 0, 0, 0, s.now + DAY, [])
+    s.obeys()
+    s.w.inside.step<Stands>(YARD_SLOTS, YARD_SPANS, 0, 100, s.w.past, rooms.Hold { x: if s.now / MS % 4000 < 2000 { 100 } else { -100 } }, mut s.w.now)
+    if s.now / (16 * MS) % 60 == 0 { let _ = s.w.inside.ask(Knock { hard: 1 }) }
+    let words = [0u32; 100]
+    let count = s.w.inside.send(mut words).to_u64()
+    if count == 0 { return }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..count { bytes.push_u32_le(words[i]) }
+    s.page.event(SAID, 0, 0, 0, s.now + DAY, bytes.view_of())
+    s.obeys()
+}
+
+priv fn Street.taken(s: Street) -> bool { s.host.seat(s.wires.len()) is .Some(_) }
+
+test "a page goes in over WebTransport: a stream for each channel, and the movement in datagrams" {
+    let s = street()
+    s.run(500)
+    assert s.orders == [] && s.w.inside.state == rooms.OUT
+    s.w.inside.join()
+    s.run(4000)
+    assert s.w.inside.state == rooms.PLAYING && s.doors == 1 && s.wires.len() == 1 && !s.wires[0].whole && s.taken()
+    assert s.page.guest.wrong == 0 && s.w.now[0] == 1 && s.loose > 150 && s.host.room.ticks > 1
+    // The own body moves at once, and exactly as in the room.
+    let x = (s.w.inside.mine<Stands>() ?? Stands {}).x
+    s.run(200)
+    assert (s.w.inside.mine<Stands>() ?? Stands {}).x != x
+    // Every tick has its own by the time it is played.
+    let late = s.host.late(0)
+    s.run(3000)
+    assert s.host.late(0) == late
+}
+
+test "a page without WebTransport uses the WebSocket at once" {
+    let s = street()
+    s.session = false
+    s.w.inside.join()
+    s.run(2500)
+    assert s.w.inside.state == rooms.PLAYING && s.wires.len() == 1 && s.wires[0].whole && s.whole > 60 && s.loose == 0
+}
+
+test "where UDP does not get through, the page is in the room over the WebSocket within five seconds" {
+    for says in [true, false] {
+        let s = street()
+        s.udp = false
+        s.says = says
+        s.w.inside.join()
+        s.run(5000)
+        assert s.taken() && s.wires[s.wires.len() - 1].whole && s.wires.len() == 3 && s.page.guest.playing()
+        s.run(1500)
+        assert s.w.inside.state == rooms.PLAYING
+        // Whoever goes in again may have moved to a better network.
+        s.w.inside.leave()
+        s.run(2000)
+        s.udp = true
+        s.w.inside.join()
+        s.run(3000)
+        assert s.w.inside.state == rooms.PLAYING && !s.wires[s.wires.len() - 1].whole
+    }
+}
+
+test "a door that does not answer is asked again, and not sixty times a second" {
+    let s = street()
+    s.shut = true
+    s.w.inside.join()
+    s.run(6000)
+    assert s.w.inside.state == rooms.CONNECTING && s.doors >= 2 && s.doors <= 6 && s.wires.len() == 0
+    s.run(10_000)
+    assert s.w.inside.state == rooms.GONE
+    s.shut = false
+    s.run(12_000)
+    assert s.w.inside.state == rooms.PLAYING
+}
+
+test "in a page only the newest movement waits behind a slow line" {
+    for session in [true, false] {
+        let s = street()
+        s.session = session
+        s.w.inside.join()
+        s.run(3000)
+        s.holds = 300
+        s.most = 0
+        s.waiting = 0
+        s.run(3000)
+        // On the WebSocket a wish or a confirmation may go behind it.
+        assert s.most <= if session { 1 } else { 4 }
+    }
+}
+
+test "a page behind another one stays for a minute, and is back within a second" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    s.hidden = true
+    s.run(30_000)
+    assert s.taken() && s.wires.len() == 1
+    s.hidden = false
+    s.run(1000)
+    assert s.w.inside.state == rooms.PLAYING
+    s.hidden = true
+    s.run(70_000)
+    assert !s.wires[0].open && s.wires.len() == 1
+    s.hidden = false
+    s.run(4000)
+    assert s.w.inside.state == rooms.PLAYING && s.wires.len() > 1
+}
+
+test "a goodbye arrives before the line ends, and the seat is free at once" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    s.w.inside.leave()
+    s.run(200)
+    assert s.host.count.left == 1 && !s.taken() && s.w.inside.state == rooms.OUT
+    s.run(2000)
+    assert !s.wires[0].open && s.wires.len() == 1 && s.page.line.is_dead()
+    s.w.inside.join()
+    s.run(3000)
+    assert s.w.inside.state == rooms.PLAYING && s.doors == 2
+}
+
+test "a stream that breaks off ends the line, and the same session goes on over another one" {
+    for kind in [web_line.BROKEN, web_line.ENDED, web_line.REFUSED, web_line.CLOSED, web_line.HEARD] {
+        let s = street()
+        s.w.inside.join()
+        s.run(4000)
+        // A message that says that it is longer than any may be is as good as a broken stream.
+        s.tells(Event { at: s.now, up: false, kind, line: 1, stream: THEIRS + 77, bytes: if kind == web_line.HEARD { [1, 255, 255, 255, 255, 255] } else { [] } })
+        s.run(1000)
+        assert s.wires.len() == 2 && s.doors == 1 && s.taken() && s.w.inside.state == rooms.PLAYING
+    }
+}
+
+test "what an earlier line still brings changes nothing" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    s.tells(Event { at: s.now, up: false, kind: web_line.CLOSED, line: 1 })
+    s.run(1000)
+    assert s.wires.len() == 2
+    s.tells(Event { at: s.now, up: false, kind: web_line.CLOSED, line: 1 })
+    s.tells(Event { at: s.now, up: false, kind: web_line.HEARD, line: 1, stream: THEIRS + 1, bytes: [1, 255, 255, 255, 255] })
+    s.run(1000)
+    assert s.wires.len() == 2 && s.w.inside.state == rooms.PLAYING
+}

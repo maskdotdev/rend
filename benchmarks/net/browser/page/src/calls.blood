@@ -18,14 +18,14 @@ pub fn Calls.add(mut c: Calls, text: str) {
 
 pub fn Calls.is_empty(c: Calls) -> bool { c.calls.is_empty() }
 
-pub fn Calls.event(mut c: Calls, mut port: Port, kind: u8, line: u32, bytes: [u8]) {
+pub fn Calls.event(mut c: Calls, mut port: web_line.Port, kind: u8, line: u32, bytes: [u8]) {
     let at = line.to_u64() - 1
     if at >= c.calls.len() || c.calls[at].end != "" { return }
-    if kind == OPENED { c.calls[at].end = "opened"; port.close(line, ENOUGH_CODE, "enough") }
-    if kind == CLOSED || kind == FAILED { c.calls[at].end = "refused, ${std.text.from_utf8_lossy(bytes)}" }
+    if kind == web_line.OPENED { c.calls[at].end = "opened"; port.close(line, ENOUGH_CODE, "enough") }
+    if kind == web_line.CLOSED || kind == web_line.FAILED { c.calls[at].end = "refused, ${std.text.from_utf8_lossy(bytes)}" }
 }
 
-pub fn Calls.turn(mut c: Calls, mut port: Port, now: u64) {
+pub fn Calls.turn(mut c: Calls, mut port: web_line.Port, now: u64) {
     if c.began == 0 {
         c.began = now
         for i in 0..c.calls.len() { port.open(i.to_u32() + 1, false, c.calls[i].url, c.calls[i].hashes.view_of()) }

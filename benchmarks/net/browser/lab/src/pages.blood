@@ -26,7 +26,7 @@ const PAGE: [str; 47] = [
     "const words = new Uint8Array(await (await fetch('/words')).arrayBuffer()), offset = await clock();",
     "const at = program.blood_alloc(65536, 16) >>> 0;",
     "new Uint8Array(program.memory.buffer, at, words.length).set(words);",
-    "const state = program.page_open(at, words.length, offset), carry = transport(program, state);",
+    "const state = program.page_open(at, words.length, offset), { turn: carry } = transport(program, state);",
     "async function traffic() {",
     "  const counts = (await (await fetch('/traffic')).text()).split(' ').map(Number);",
     "  program.page_note(state, ...counts, performance.now());",

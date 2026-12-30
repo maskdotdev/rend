@@ -114,6 +114,7 @@ priv fn html_imports(plan: HtmlPlan) -> Vec<HtmlImport> {
         (draw_truthy(messages), "{ createMessages }", "messages.mjs"),
         (draw_truthy(field(messages, "adapter")), "{ connect as connectMessages }", "/${explain_text(messages, "adapter")}"),
         (draw_truthy(field(messages, "connection")), "{ withConnection }", "connection.mjs"),
+        (draw_truthy(field(project, "room")), "{ joinRoom }", "transport.mjs"),
     ]
     [HtmlImport { names: row.1.clone(), file: if row.2.starts_with("/") { row.2[1..].clone() } else { "platform/web/${row.2}" } } for row in rows if row.0]
 }

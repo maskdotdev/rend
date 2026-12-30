@@ -50,7 +50,7 @@ fn Game.tell(mut g: Game, text: str, now: u64) {
 
 fn Game.is_socket(g: Game) -> bool { g.tape.player.way == net_bench.WEBSOCKET }
 
-fn Game.hang_up(mut g: Game, mut port: Port) {
+fn Game.hang_up(mut g: Game, mut port: web_line.Port) {
     if g.line > 0 { port.close(g.line, if g.is_socket() { 1000 } else { 0 }, "") }
     g.open = false
     g.outs.clear()
@@ -59,7 +59,7 @@ fn Game.hang_up(mut g: Game, mut port: Port) {
     g.waits = 0
 }
 
-fn Game.dial(mut g: Game, mut port: Port, now: u64) {
+fn Game.dial(mut g: Game, mut port: web_line.Port, now: u64) {
     g.hang_up(mut port)
     g.line += 1
     g.dialed = now
@@ -69,36 +69,36 @@ fn Game.dial(mut g: Game, mut port: Port, now: u64) {
     port.open(g.line, socket, if socket { g.urls[1] } else { g.urls[0] }, g.hashes.view_of())
 }
 
-pub fn Game.event(mut g: Game, mut port: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
+pub fn Game.event(mut g: Game, mut port: web_line.Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
     if g.over { return } // what still waited for a line that has ended breaks off now, and that is no news
-    if kind == CLOSED || kind == FAILED {
+    if kind == web_line.CLOSED || kind == web_line.FAILED {
         let words = std.text.from_utf8_lossy(bytes)
-        g.tell(if kind == FAILED { "of line ${line}, an error: ${words}" } else if stream == 1 { "line ${line} closed in order, ${code} ${words}" } else { "line ${line} broke, ${code} ${words}" }, now)
+        g.tell(if kind == web_line.FAILED { "of line ${line}, an error: ${words}" } else if stream == 1 { "line ${line} closed in order, ${code} ${words}" } else { "line ${line} broke, ${code} ${words}" }, now)
     }
     if line != g.line { return } // an old one has nothing to say any more
-    if kind == MOVED || kind == HEARD {
+    if kind == web_line.MOVED || kind == web_line.HEARD {
         g.came += 1
         if g.heard > 0 { g.silence = std.num.max(g.silence, now - g.heard) }
         g.heard = now
     }
-    if kind == OPENED {
+    if kind == web_line.OPENED {
         g.open = true
         g.tell("open, datagrams up to ${code}", now)
         if !g.leaving { g.tape.opened(net_bench.WHOLE, now) }
-    } else if kind == CLOSED {
+    } else if kind == web_line.CLOSED {
         g.open = false
         if g.leaving { g.over = true } else if !g.tape.player.anew { g.tape.lost(now) }
-    } else if kind == SENT {
+    } else if kind == web_line.SENT {
         // Of streams the browser keeps as much as it wants, because everything on them has to arrive.
         if stream == 0 { g.waits = g.waits.saturating_sub(code.to_u64()) }
     } else if g.leaving {
         return
-    } else if kind == MOVED {
+    } else if kind == web_line.MOVED {
         g.tape.heard(net_bench.WHOLE, net.LOOSE, bytes, now)
-    } else if kind == HEARD {
+    } else if kind == web_line.HEARD {
         if g.is_socket() { if bytes.len() > 0 { g.tape.heard(net_bench.WHOLE, bytes[0], bytes[1..], now) } }
         else { g.streamed(stream, bytes, now) }
-    } else if kind == ENDED || kind == BROKEN || kind == REFUSED {
+    } else if kind == web_line.ENDED || kind == web_line.BROKEN || kind == web_line.REFUSED {
         // The room ends none of its streams while the session lives. Without one of them the rest is worth nothing.
         g.tell("a stream ended, ${kind} ${code}", now)
         if !g.tape.player.anew { g.tape.lost(now) }
@@ -120,7 +120,7 @@ fn Game.streamed(mut g: Game, stream: u32, bytes: [u8], now: u64) {
 }
 
 /// Hands on what the player has said since the last time.
-fn Game.speak(mut g: Game, mut port: Port, now: u64) {
+fn Game.speak(mut g: Game, mut port: web_line.Port, now: u64) {
     if !g.open { return }
     let socket = g.is_socket()
     for parcel in move std.mem.replace(mut g.tape.player.out, []) {
@@ -133,32 +133,32 @@ fn Game.speak(mut g: Game, mut port: Port, now: u64) {
         if at == g.outs.len() {
             let stream = at.to_u32() + 1
             g.outs.push(Out { channel: parcel.channel, stream })
-            port.order(STREAM, g.line, stream, 0, [])
+            port.order(web_line.STREAM, g.line, stream, 0, [])
             bytes.push_byte(parcel.channel)
         }
         net.frame(parcel.bytes.view_of(), mut bytes)
-        port.order(SEND, g.line, g.outs[at].stream, 0, bytes.view_of())
+        port.order(web_line.SEND, g.line, g.outs[at].stream, 0, bytes.view_of())
     }
     if g.waits > 0 { return }
     if std.Option.take(mut g.loose) is .Some(bytes) {
         if socket { g.message(mut port, net.LOOSE, bytes.view_of()) }
         else {
             g.waits += bytes.len()
-            port.order(LOOSE, g.line, 0, 0, bytes.view_of())
+            port.order(web_line.LOOSE, g.line, 0, 0, bytes.view_of())
         }
     }
 }
 
-fn Game.message(mut g: Game, mut port: Port, channel: u8, bytes: [u8]) {
+fn Game.message(mut g: Game, mut port: web_line.Port, channel: u8, bytes: [u8]) {
     let whole = std.bytes.Bytes.new()
     whole.push_byte(channel)
     whole.push_bytes(bytes)
     g.waits += whole.len()
-    port.order(SEND, g.line, 0, 0, whole.view_of())
+    port.order(web_line.SEND, g.line, 0, 0, whole.view_of())
 }
 
 /// Every picture that is due. Returns whether the play has just begun or ended, so that somebody counts the traffic.
-pub fn Game.turn(mut g: Game, mut port: Port, now: u64) -> bool {
+pub fn Game.turn(mut g: Game, mut port: web_line.Port, now: u64) -> bool {
     let changed = false
     if g.drawn > 0 && now > g.drawn + AWAY_NS {
         g.tell("no picture for ${(now - g.drawn) / 1_000_000} ms, and meanwhile ${g.came} pieces came, at most ${std.num.max(g.silence, now - g.heard) / 1_000_000} ms apart", now)
@@ -206,12 +206,12 @@ pub fn Game.hides(mut g: Game) -> bool {
     true
 }
 
-fn Game.farewell(mut g: Game, mut port: Port) {
+fn Game.farewell(mut g: Game, mut port: web_line.Port) {
     if g.is_socket() { g.message(mut port, FAREWELL, [1]); return }
     let stream = g.outs.len().to_u32() + 1
     let bytes = std.bytes.Bytes.new()
     bytes.push_byte(FAREWELL)
     net.frame([1], mut bytes)
-    port.order(STREAM, g.line, stream, 0, [])
-    port.order(SEND, g.line, stream, 0, bytes.view_of())
+    port.order(web_line.STREAM, g.line, stream, 0, [])
+    port.order(web_line.SEND, g.line, stream, 0, bytes.view_of())
 }

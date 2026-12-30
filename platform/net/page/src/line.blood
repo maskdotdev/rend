@@ -1,0 +1,110 @@
+namespace web_line
+
+// The one line of a page to its server, as platform/net/src/line.blood is the one of a program. Over WebTransport every
+// channel has a stream of its own in each direction, which its first byte names, and what may get lost goes in datagrams.
+// Over a WebSocket the first byte of each message is the channel.
+
+struct Out { channel: u8, stream: u32 }
+struct In { stream: u32, channel: Option<u8> = .None, cutter: net.Cutter }
+
+pub struct Message { pub channel: u8, pub bytes: std.bytes.Bytes }
+
+pub struct Line {
+    priv number: u32 = 0, // the page counts lines from 1. What an earlier one still brings is nobody's any more
+    priv whole: bool = false,
+    priv open: bool = false,
+    priv dead: bool = true,
+    priv outs: Vec<Out> = [],
+    priv ins: Vec<In> = [],
+    priv heard: Vec<Message> = [],
+    priv loose: Option<std.bytes.Bytes> = .None, // the newest movement, while an older one is still in the browser
+    priv waits: u64 = 0 // bytes that the browser has not sent yet
+}
+
+pub fn Line.new() -> Line { Line {} }
+
+pub fn Line.hang_up(mut l: Line, mut port: Port) {
+    if !l.dead { port.close(l.number, if l.whole { 1000 } else { 0 }, "") }
+    l = Line { number: l.number }
+}
+
+/// Hangs up and calls anew, over WebTransport or as a `whole` over a WebSocket. `hashes` are the SHA-256 of certificates
+/// that no authority has signed, 32 bytes each. If nobody answers, the line never opens.
+pub fn Line.dial(mut l: Line, mut port: Port, whole: bool, url: [u8], hashes: [u8]) {
+    l.hang_up(mut port)
+    l.number += 1
+    l.whole = whole
+    l.dead = false
+    port.open(l.number, whole, url, hashes)
+}
+
+pub fn Line.is_open(l: Line) -> bool { l.open && !l.dead }
+
+/// Whether it is certain that nothing will come any more. A line can be gone for a long time before this is true.
+pub fn Line.is_dead(l: Line) -> bool { l.dead }
+
+/// Something that the page told about a line, maybe about an earlier one.
+pub fn Line.event(mut l: Line, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8]) {
+    if line != l.number || l.dead { return }
+    if kind == OPENED { l.open = true }
+    else if kind == MOVED { l.heard.push(Message { channel: net.LOOSE, bytes: std.bytes.Bytes.from_vec(bytes.to_vec()) }) }
+    else if kind == HEARD {
+        if !l.whole { l.streamed(stream, bytes) }
+        else if bytes.len() > 0 { l.heard.push(Message { channel: bytes[0], bytes: std.bytes.Bytes.from_vec(bytes[1..].to_vec()) }) }
+    }
+    // Of streams the browser keeps as much as it wants, because everything on them has to arrive.
+    else if kind == SENT { if stream == 0 { l.waits = l.waits.saturating_sub(code.to_u64()) } }
+    // The server ends no stream while the line lives. Without one of them the rest is worth nothing. An error before the
+    // line is open is all that some browsers ever say.
+    else if kind == CLOSED || kind == ENDED || kind == BROKEN || kind == REFUSED || (kind == FAILED && !l.open) { l.dead = true }
+}
+
+fn Line.streamed(mut l: Line, stream: u32, bytes: [u8]) {
+    if bytes.len() == 0 { return }
+    let at = 0u64
+    while at < l.ins.len() && l.ins[at].stream != stream { at += 1 }
+    if at == l.ins.len() { l.ins.push(In { stream, cutter: net.Cutter.new() }) }
+    let from = 0u64
+    if l.ins[at].channel is .None { l.ins[at].channel = .Some(bytes[0]); from = 1 }
+    let channel = l.ins[at].channel ?? return
+    l.ins[at].cutter.put(bytes[from..])
+    while l.ins[at].cutter.next() is .Some(message) { l.heard.push(Message { channel, bytes: move message }) }
+    if l.ins[at].cutter.is_broken() { l.dead = true }
+}
+
+pub fn Line.hear(mut l: Line) -> Vec<Message> { std.mem.replace(mut l.heard, []) }
+
+pub fn Line.say(mut l: Line, mut port: Port, channel: u8, move bytes: std.bytes.Bytes) {
+    if !l.is_open() { return }
+    // Only the newest movement waits. Behind a slow line an old one would only be in its way.
+    if channel == net.LOOSE { l.loose = .Some(move bytes); return }
+    if l.whole { l.message(mut port, channel, bytes.view_of()); return }
+    let at = 0u64
+    while at < l.outs.len() && l.outs[at].channel != channel { at += 1 }
+    let out = std.bytes.Bytes.new()
+    if at == l.outs.len() {
+        let stream = at.to_u32() + 1
+        l.outs.push(Out { channel, stream })
+        port.order(STREAM, l.number, stream, 0, [])
+        out.push_byte(channel)
+    }
+    net.frame(bytes.view_of(), mut out)
+    port.order(SEND, l.number, l.outs[at].stream, 0, out.view_of())
+}
+
+/// Sends the newest movement once the browser has taken the one before it.
+pub fn Line.flush(mut l: Line, mut port: Port) {
+    if l.waits > 0 || !l.is_open() { return }
+    let bytes = std.Option.take(mut l.loose) ?? return
+    if l.whole { l.message(mut port, net.LOOSE, bytes.view_of()); return }
+    l.waits += bytes.len()
+    port.order(LOOSE, l.number, 0, 0, bytes.view_of())
+}
+
+fn Line.message(mut l: Line, mut port: Port, channel: u8, bytes: [u8]) {
+    let whole = std.bytes.Bytes.new()
+    whole.push_byte(channel)
+    whole.push_bytes(bytes)
+    l.waits += whole.len()
+    port.order(SEND, l.number, 0, 0, whole.view_of())
+}

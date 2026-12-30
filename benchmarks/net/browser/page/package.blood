@@ -2,6 +2,6 @@ Package {
     name: "net_page"
     caps: [.Fs, .Stdio, .Env, .Process, .Clock] // only so that it may hand them to the bench, whose rules it plays
     entry: "net_page.open"
-    deps: [Dep { name: "net" }, Dep { name: "net_bench", caps: [.Fs, .Stdio, .Env, .Process, .Clock] }]
+    deps: [Dep { name: "net" }, Dep { name: "web_line" }, Dep { name: "net_bench", caps: [.Fs, .Stdio, .Env, .Process, .Clock] }]
     ffi: Ffi { symbols: ["page_*", "transport_*"] }
 }

@@ -78,7 +78,7 @@ fn Hall.asked(mut h: Hall, conn: u64, stream: quic.StreamId, headers: [h3.Header
     for (name, value) in h.server.peer_settings_sent(conn) { asked = "${asked} ${hex(name)}=${value}" }
     h.server.send_headers(conn, stream, [h3.Header.new(":status", "200"), h3.Header.new(DRAFT, "draft02")], false) catch { _ => return }
     h.visits.push(Visit { id: h.next, conn, session: stream, path, asked })
-    h.news.push(News { kind: net_page.OPENED, visit: h.next })
+    h.news.push(News { kind: web_line.OPENED, visit: h.next })
     h.next += h.step
 }
 
@@ -87,7 +87,7 @@ fn Hall.over(mut h: Hall, at: u64, in_order: bool, code: u32, reason: str) {
     if h.visits[at].over { return }
     h.visits[at].over = true
     h.visits[at].end = if in_order { "closed in order, ${code} ${reason}" } else { "broke, ${reason}" }
-    h.news.push(News { kind: net_page.CLOSED, visit: h.visits[at].id, code: if in_order { 1 } else { 0 }, bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(h.visits[at].end)) })
+    h.news.push(News { kind: web_line.CLOSED, visit: h.visits[at].id, code: if in_order { 1 } else { 0 }, bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(h.visits[at].end)) })
 }
 
 /// What stands on the stream of the session itself.
@@ -110,11 +110,11 @@ fn Hall.capsule(mut h: Hall, at: u64, bytes: [u8], ends: bool) needs { quic.Nati
 fn Hall.tell(mut h: Hall, kind: u8, conn: u64, session: quic.StreamId, stream: quic.StreamId, code: u32, move bytes: std.bytes.Bytes) {
     let at = h.find(conn, session) ?? return
     if h.visits[at].over { return }
-    if !h.visits[at].seen.contains(stream) && kind != net_page.REFUSED {
+    if !h.visits[at].seen.contains(stream) && kind != web_line.REFUSED {
         h.visits[at].seen.push(stream)
-        h.news.push(News { kind: net_page.ARRIVED, visit: h.visits[at].id, stream: .Some(stream), code: if stream.is_bidirectional() { 1 } else { 0 } })
+        h.news.push(News { kind: web_line.ARRIVED, visit: h.visits[at].id, stream: .Some(stream), code: if stream.is_bidirectional() { 1 } else { 0 } })
     }
-    if kind == net_page.HEARD && bytes.len() == 0 { return }
+    if kind == web_line.HEARD && bytes.len() == 0 { return }
     h.news.push(News { kind, visit: h.visits[at].id, stream: .Some(stream), code, bytes })
 }
 
@@ -128,14 +128,14 @@ fn Hall.hear(mut h: Hall, ms: u64) -> Vec<News> needs { quic.Native, std.sys.Net
             .Finished { conn_id, stream_id } => { if h.find(conn_id, stream_id) is .Some(at) { h.capsule(at, [], true) } },
             .StreamReset { conn_id, stream_id, error_code } => { if h.find(conn_id, stream_id) is .Some(at) { h.over(at, false, 0, "its stream was reset, ${error_code}") } },
             .Datagram { conn_id, stream_id, data } => {
-                if h.find(conn_id, stream_id) is .Some(at) { if !h.visits[at].over { h.news.push(News { kind: net_page.MOVED, visit: h.visits[at].id, bytes: move data }) } }
+                if h.find(conn_id, stream_id) is .Some(at) { if !h.visits[at].over { h.news.push(News { kind: web_line.MOVED, visit: h.visits[at].id, bytes: move data }) } }
             },
             .WebTransportData { conn_id, stream_id, session_id, data, fin } => {
-                h.tell(net_page.HEARD, conn_id, session_id, stream_id, 0, move data)
-                if fin { h.tell(net_page.ENDED, conn_id, session_id, stream_id, 0, std.bytes.Bytes.new()) }
+                h.tell(web_line.HEARD, conn_id, session_id, stream_id, 0, move data)
+                if fin { h.tell(web_line.ENDED, conn_id, session_id, stream_id, 0, std.bytes.Bytes.new()) }
             },
-            .WebTransportReset { conn_id, stream_id, session_id, code } => h.tell(net_page.BROKEN, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
-            .WebTransportStopped { conn_id, stream_id, session_id, code } => h.tell(net_page.REFUSED, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
+            .WebTransportReset { conn_id, stream_id, session_id, code } => h.tell(web_line.BROKEN, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
+            .WebTransportStopped { conn_id, stream_id, session_id, code } => h.tell(web_line.REFUSED, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
             .PeerClosed { conn_id, is_application, code } => {
                 for i in 0..h.visits.len() { if h.visits[i].conn == conn_id { h.over(i, false, 0, "${if is_application { "the browser" } else { "QUIC" }} ended the connection, ${code}") } }
             },

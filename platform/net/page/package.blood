@@ -1,0 +1,5 @@
+Package {
+    name: "web_line"
+    caps: []
+    deps: [Dep { name: "net" }]
+}

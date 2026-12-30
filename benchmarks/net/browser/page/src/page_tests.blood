@@ -6,7 +6,7 @@ const MS: u64 = 1_000_000
 
 struct Told { kind: u8, line: u32, stream: u32, code: u32, bytes: std.bytes.Bytes }
 
-fn told(mut p: Port) -> Vec<Told> {
+fn told(mut p: web_line.Port) -> Vec<Told> {
     let all: Vec<Told> = []
     while true {
         let order = p.next()
@@ -25,28 +25,28 @@ fn game(steps: u32, hide: u64) -> Game {
 }
 
 test "a long order arrives in pieces and in order" {
-    let p = Port {}
+    let p = web_line.Port.new()
     let long = piece(3, 0, 150_000)
-    p.order(SEND, 1, 2, 0, long.view_of())
-    p.order(FINISH, 1, 2, 0, [])
+    p.order(web_line.SEND, 1, 2, 0, long.view_of())
+    p.order(web_line.FINISH, 1, 2, 0, [])
     let all = told(mut p)
     assert all.len() == 4
     let whole = std.bytes.Bytes.new()
-    for t in all[..3] { assert t.kind == SEND && t.stream == 2 && t.bytes.len() <= 65_000; whole.push_bytes(t.bytes.view_of()) }
+    for t in all[..3] { assert t.kind == web_line.SEND && t.stream == 2 && t.bytes.len() <= 65_000; whole.push_bytes(t.bytes.view_of()) }
     assert std.bytes.eq(whole.view_of(), long.view_of())
-    assert all[3].kind == FINISH && all[3].bytes.len() == 0
+    assert all[3].kind == web_line.FINISH && all[3].bytes.len() == 0
     assert told(mut p).is_empty()
 }
 
 test "the hashes of certificates come before the address" {
-    let p = Port {}
+    let p = web_line.Port.new()
     let hashes: Vec<u8> = Vec.filled(64, 7u8)
     p.open(1, false, "https://room/play", hashes.view_of())
     p.open(2, true, "ws://room/play", hashes.view_of())
     let all = told(mut p)
-    assert all[0].kind == SESSION && all[0].code == 2 && std.text.from_utf8_lossy(all[0].bytes.view_of()[64..]) == "https://room/play"
+    assert all[0].kind == web_line.SESSION && all[0].code == 2 && std.text.from_utf8_lossy(all[0].bytes.view_of()[64..]) == "https://room/play"
     // A WebSocket has no use for them.
-    assert all[1].kind == SOCKET && all[1].code == 0 && std.text.from_utf8_lossy(all[1].bytes.view_of()) == "ws://room/play"
+    assert all[1].kind == web_line.SOCKET && all[1].code == 0 && std.text.from_utf8_lossy(all[1].bytes.view_of()) == "ws://room/play"
 }
 
 test "a missing, a strange and a second fact are all wrong" {
@@ -73,31 +73,31 @@ test "a datagram may get lost, but not come twice or damaged" {
 
 test "a page whose UDP gets no answer goes on over a WebSocket and stays there" {
     let g = game(420, 0)
-    let p = Port {}
+    let p = web_line.Port.new()
     let lines: Vec<(u8, u64)> = []
     for ms in 0u64..9_000 {
         let _ = g.turn(mut p, ms * MS)
-        for t in told(mut p) { if t.kind == SESSION || t.kind == SOCKET { lines.push((t.kind, ms)) } }
+        for t in told(mut p) { if t.kind == web_line.SESSION || t.kind == web_line.SOCKET { lines.push((t.kind, ms)) } }
         if g.over { break }
     }
-    assert lines.len() >= 3 && lines[0].0 == SESSION
+    assert lines.len() >= 3 && lines[0].0 == web_line.SESSION
     let first = lines.len()
-    for i in 0..lines.len() { if lines[i].0 == SOCKET && first == lines.len() { first = i } }
+    for i in 0..lines.len() { if lines[i].0 == web_line.SOCKET && first == lines.len() { first = i } }
     assert first < lines.len() && lines[first].1 >= 4_000 && lines[first].1 < 4_400
-    for l in lines[first..] { assert l.0 == SOCKET }
+    for l in lines[first..] { assert l.0 == web_line.SOCKET }
     assert g.story.contains("gives UDP up")
 }
 
 test "a browser that refuses at once is not asked in every picture" {
     let g = game(60, 0)
-    let p = Port {}
+    let p = web_line.Port.new()
     let tries = 0u32
     for ms in 0u64..3_000 {
         let _ = g.turn(mut p, ms * MS)
         for t in told(mut p) {
-            if t.kind != SESSION { continue }
+            if t.kind != web_line.SESSION { continue }
             tries += 1
-            g.event(mut p, CLOSED, t.line, 0, 0, std.bytes.of_str("refused").view_of(), ms * MS)
+            g.event(mut p, web_line.CLOSED, t.line, 0, 0, std.bytes.of_str("refused").view_of(), ms * MS)
         }
     }
     assert tries >= 3 && tries <= 12
@@ -105,33 +105,33 @@ test "a browser that refuses at once is not asked in every picture" {
 
 test "a page says its last word on a stream of its own and waits until the server ends the session" {
     let g = game(60, 0)
-    let p = Port {}
+    let p = web_line.Port.new()
     let farewell: Option<u32> = .None
     let ms = 0u64
     while ms < 9_000 && farewell is .None {
         let _ = g.turn(mut p, ms * MS)
         for t in told(mut p) {
-            if t.kind == SESSION { g.event(mut p, OPENED, t.line, 0, 1200, [], ms * MS) }
-            if t.kind == SEND && t.bytes.view_of()[0] == FAREWELL && ms > 1_900 { farewell = .Some(t.line) }
+            if t.kind == web_line.SESSION { g.event(mut p, web_line.OPENED, t.line, 0, 1200, [], ms * MS) }
+            if t.kind == web_line.SEND && t.bytes.view_of()[0] == FAREWELL && ms > 1_900 { farewell = .Some(t.line) }
         }
         ms += 1
     }
     let line = farewell ?? { assert false; return }
     let _ = g.turn(mut p, ms * MS)
     assert !g.over && told(mut p).is_empty()
-    g.event(mut p, CLOSED, line, 1, ENOUGH_CODE, std.bytes.of_str("enough").view_of(), (ms + 5) * MS)
+    g.event(mut p, web_line.CLOSED, line, 1, ENOUGH_CODE, std.bytes.of_str("enough").view_of(), (ms + 5) * MS)
     assert g.over && g.story.contains("closed in order, 7 enough")
 }
 
 test "a page that hears nothing after its last word hangs up by itself" {
     let g = game(60, 0)
-    let p = Port {}
+    let p = web_line.Port.new()
     let hung = 0u64
     for ms in 0u64..12_000 {
         let _ = g.turn(mut p, ms * MS)
         for t in told(mut p) {
-            if t.kind == SESSION || t.kind == SOCKET { g.event(mut p, OPENED, t.line, 0, 1200, [], ms * MS) }
-            if t.kind == CLOSE && std.text.from_utf8_lossy(t.bytes.view_of()) == "enough" { hung = ms }
+            if t.kind == web_line.SESSION || t.kind == web_line.SOCKET { g.event(mut p, web_line.OPENED, t.line, 0, 1200, [], ms * MS) }
+            if t.kind == web_line.CLOSE && std.text.from_utf8_lossy(t.bytes.view_of()) == "enough" { hung = ms }
         }
         if g.over { break }
     }
@@ -140,7 +140,7 @@ test "a page that hears nothing after its last word hangs up by itself" {
 
 test "a page that was hidden plays the pictures it missed and says how long nobody looked" {
     let g = game(600, 100)
-    let p = Port {}
+    let p = web_line.Port.new()
     let hides = 0u32
     for ms in 0u64..2_000 { let _ = g.turn(mut p, ms * MS); let _ = told(mut p); if g.hides() { hides += 1 } }
     assert hides == 1
@@ -154,13 +154,13 @@ test "each certificate has its own end, and a silent server is one too" {
     c.add("${"ab".repeat(32)},https://near/play")
     c.add(",https://far/play")
     c.add("without an address")
-    let p = Port {}
+    let p = web_line.Port.new()
     c.turn(mut p, 1)
     let all = told(mut p)
     assert all.len() == 2 && all[0].code == 1 && all[1].code == 0
-    c.event(mut p, OPENED, 1, [])
-    assert told(mut p)[0].kind == CLOSE
-    c.event(mut p, CLOSED, 1, std.bytes.of_str("enough").view_of())
+    c.event(mut p, web_line.OPENED, 1, [])
+    assert told(mut p)[0].kind == web_line.CLOSE
+    c.event(mut p, web_line.CLOSED, 1, std.bytes.of_str("enough").view_of())
     c.turn(mut p, 9_000 * MS)
     assert !c.over
     c.turn(mut p, 11_000 * MS)
@@ -177,10 +177,10 @@ test "a page reaches all of this through a handle" {
     let first = 0u8
     for ms in 0u64..300 {
         assert turn(state, ms.to_f64()) & 2 == 0
-        while order(state, mut into) > 0 { if first == 0 && into[0] == SESSION { first = into[0]; assert std.bytes.load_u32_le(into, 9) == 1 } }
+        while order(state, mut into) > 0 { if first == 0 && into[0] == web_line.SESSION { first = into[0]; assert std.bytes.load_u32_le(into, 9) == 1 } }
     }
-    assert first == SESSION
-    event(state, OPENED.to_u32(), 1, 0, 1200, 301.0, [])
+    assert first == web_line.SESSION
+    event(state, web_line.OPENED.to_u32(), 1, 0, 1200, 301.0, [])
     assert order(state, mut into) > 0
     assert result(state, 0, 0, mut into) == 256 // the tape has begun
     assert result(state, 1, 0, mut into) > 0

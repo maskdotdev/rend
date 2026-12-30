@@ -43,40 +43,40 @@ fn Peer.begin(mut p: Peer, mut h: Hall) needs { quic.Native } {
 }
 
 fn Peer.take(mut p: Peer, mut h: Hall, n: News) needs { quic.Native, std.sys.Clock } {
-    if n.kind == net_page.OPENED {
+    if n.kind == web_line.OPENED {
         let at = h.at(n.visit) ?? return
         if h.visits[at].path == "/a" { p.a = n.visit; p.begin(mut h) } else if h.visits[at].path == "/b" { p.b = n.visit }
         return
     }
-    if n.kind == net_page.CLOSED || n.kind == net_page.BROKEN || n.kind == net_page.REFUSED {
+    if n.kind == web_line.CLOSED || n.kind == web_line.BROKEN || n.kind == web_line.REFUSED {
         let stream = if n.stream is .Some(s) { "${s.raw()}" } else { "-" }
         p.story = "${p.story}${(std.sys.Clock.now() - p.began) / 1_000_000} ms, visit ${n.visit}: event ${n.kind} of stream ${stream}, ${n.code} ${std.text.from_utf8_lossy(n.bytes.view_of())}\n"
     }
-    if n.kind == net_page.CLOSED {
+    if n.kind == web_line.CLOSED {
         p.fact(if n.visit == p.a { "a" } else if n.visit == p.b { "b" } else { "i" }, std.text.from_utf8_lossy(n.bytes.view_of()))
         return
     }
     if n.visit == p.b {
-        if n.kind == net_page.HEARD && n.bytes.byte(0) == net_page.QUIT { p.fact("b", "asked to end"); h.leave(p.b, 9, "go home") }
+        if n.kind == web_line.HEARD && n.bytes.byte(0) == net_page.QUIT { p.fact("b", "asked to end"); h.leave(p.b, 9, "go home") }
         return
     }
     if n.visit != p.a { return }
-    if n.kind == net_page.MOVED {
+    if n.kind == web_line.MOVED {
         p.moves.take(n.bytes.view_of())
         if h.at(p.a) is .Some(at) { h.server.send_datagram(h.visits[at].conn, h.visits[at].session, n.bytes.view_of()) catch { _ => () } }
         return
     }
     let stream = n.stream ?? return
-    if n.kind == net_page.REFUSED { p.fact("a", "stopped ${n.code}"); if n.stream == p.halted { p.halted = .None }; return }
-    if n.kind == net_page.ARRIVED { p.rows.push(Row { stream, check: net_page.check_of(0), both: n.code == 1 }); return }
+    if n.kind == web_line.REFUSED { p.fact("a", "stopped ${n.code}"); if n.stream == p.halted { p.halted = .None }; return }
+    if n.kind == web_line.ARRIVED { p.rows.push(Row { stream, check: net_page.check_of(0), both: n.code == 1 }); return }
     let at = p.row(stream) ?? { p.fact("a", "event ${n.kind} of an unknown stream"); return }
-    if n.kind == net_page.BROKEN {
+    if n.kind == web_line.BROKEN {
         // The answer of the page to a stop is a reset as well.
         if p.rows[at].tag == net_page.LEAVE { p.fact("a", "reset ${n.code}"); p.whole += 1 }
         else if p.rows[at].tag != net_page.ENOUGH { p.fact("a", "stream ${p.rows[at].check.key} broke, ${n.code}") }
         return
     }
-    if n.kind == net_page.ENDED {
+    if n.kind == web_line.ENDED {
         let key = p.rows[at].check.key
         if p.rows[at].tag == net_page.ECHO { h.say(p.a, stream, [], true) }
         if p.rows[at].tag == net_page.TALK { return }

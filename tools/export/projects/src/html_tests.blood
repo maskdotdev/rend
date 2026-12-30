@@ -186,6 +186,11 @@ test "only what a game asks for enters its page" {
             r#"{"playtest":true,"online":true}"#)?
         assert html_needed(packets) == "packet-presenter.mjs playtest.mjs event-sound.mjs sound.json files.mjs messages.mjs net.mjs connection.mjs"
         assert html_imports(packets)[3].names == "SOUNDS"
+        let joins = html_planned(r#"{"typed":true,"presentation":{"quads":64},"room":{"home":"a","name":"b"},"messages":{"longest":1040,"waits":2}}"#, "{}")?
+        assert html_needed(joins).ends_with("messages.mjs transport.mjs")
+        for (plan, wanted) in [(joins, "joinRoom(() => game, () => look())"), (live, "null")] {
+            assert html_values(plan, HtmlParts { code: [], images: [], sounds: [], shown: true, heard: false }, "{}", 0).lookup("ADAPTER") == .Some(wanted.clone())
+        }
         for (settings, wanted) in [("\"files\":[]", "{ createPictures }"), ("\"files\":[],\"bake\":\"smaller\"", "{ createBaked as createPictures }"),
             ("\"files\":[],\"bake\":true,\"mipFirst\":true", "{ createProgressive as createPictures }"),
             ("\"files\":[],\"bake\":true,\"mipFirst\":true,\"residencyMiB\":64", "{ createAdaptive as createPictures, primePictures }"),

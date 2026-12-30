@@ -121,7 +121,7 @@ fn stage() needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stuck } {
     let _ = ask("git", ["apply", "--no-index", "--directory=${STAGE}/h3", "${HERE}/webtransport.patch"])?
     rename()?
     for (from, to) in [
-        ("packages/net", "net"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
+        ("packages/net", "net"), ("platform/net/page", "line"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
         ("${HERE}/page/package.blood", "page/"), ("${HERE}/page/src", "page/src"), ("benchmarks/net/lab/src", "lab/src"),
         ("${HERE}/lab/package.blood", "lab/"), ("${HERE}/lab/src", "lab/"), // its main.blood takes the place of the other lab's
         ("${HERE}/lab/workspace.blood", ""), ("${HERE}/lab/package.lock", ""), ("platform/web/transport.mjs", "")

@@ -1,6 +1,7 @@
-namespace net_page
+namespace web_line
 
-// What platform/web/transport.mjs can be told to do and what it tells. Here the orders wait until it fetches them.
+// What platform/web/transport.mjs can be told to do and what it tells. Here the orders wait until it fetches them. An order
+// and an event have the same parts: a kind, a line, a stream, a code and some bytes.
 
 pub const SOCKET: u8 = 1 // opens a WebSocket. The bytes are its address
 pub const SESSION: u8 = 2 // opens WebTransport. The code counts the hashes of certificates before the address
@@ -26,6 +27,8 @@ pub const FAILED: u8 = 10 // an error in words
 const LONGEST: u64 = 65_000 // of one order, below what the page has room for
 
 pub struct Port { priv orders: Vec<std.bytes.Bytes> = [], priv at: u64 = 0 }
+
+pub fn Port.new() -> Port { Port {} }
 
 pub fn Port.order(mut p: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8]) {
     let from = 0u64
@@ -54,10 +57,10 @@ pub fn Port.next(mut p: Port) -> std.bytes.Bytes {
     std.mem.replace(mut p.orders[p.at - 1], std.bytes.Bytes.new())
 }
 
-pub fn Port.open(mut p: Port, line: u32, socket: bool, url: str, hashes: [u8]) {
+pub fn Port.open(mut p: Port, line: u32, socket: bool, url: [u8], hashes: [u8]) {
     let where = std.bytes.Bytes.new()
     if !socket { where.push_bytes(hashes) }
-    where.push_str(url)
+    where.push_bytes(url)
     p.order(if socket { SOCKET } else { SESSION }, line, 0, if socket { 0 } else { (hashes.len() / 32).to_u32() }, where.view_of())
 }
 

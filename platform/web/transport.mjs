@@ -1,10 +1,10 @@
 // Carries bytes between a WebAssembly module and a server, over WebTransport or a WebSocket. It decides nothing. The module gives
 // orders: which line to open, what to send, when to stop. It hears of everything that happens to a line, errors too, and what
-// that means is its business. Lines and streams are numbers. benchmarks/net/browser/page/src/port.blood is the other side of this.
-//
+// that means is its business. Lines and streams are numbers. platform/net/page/src/port.blood is the other side of this.
 // Orders and events have the same parts: a kind, a line, a stream, a code and some bytes.
-const SOCKET = 1, SESSION = 2, STREAM = 3, SEND = 4, FINISH = 5, RESET = 6, STOP = 7, LOOSE = 8, CLOSE = 9;
+const SOCKET = 1, SESSION = 2, STREAM = 3, SEND = 4, FINISH = 5, RESET = 6, STOP = 7, LOOSE = 8, CLOSE = 9, DOOR = 10, NEWS = 11;
 const OPENED = 1, ARRIVED = 2, HEARD = 3, ENDED = 4, BROKEN = 5, REFUSED = 6, MOVED = 7, SENT = 8, CLOSED = 9, FAILED = 10;
+const STEP = 11, SAID = 12, REST = 13; // these and the last two orders are for a game in a room, packages/rooms/page/src/page.blood
 const HEAD = 13, MOST = 1 << 16; // the parts before the bytes of an order, and the longest order
 const NOTHING = new Uint8Array();
 const written = text => new TextEncoder().encode(text), read = bytes => new TextDecoder().decode(bytes);
@@ -18,9 +18,9 @@ function fault(streamErrorCode) {
   return new WebTransportError({ message: "", streamErrorCode });
 }
 
-/** `program` has what the module exports and `state` is its handle. Returns a function that carries out the orders which wait.
- *  Call it after everything else that the page asks of the module, and once in every picture. */
-export function transport(program, state) {
+/** `program` has what the module exports and `state` is its handle. Returns `tell` for events and `turn`, which carries out the
+ *  orders that wait. Call it after everything else that the page asks of the module, and once in every picture. */
+export function transport(program, state, look, news) {
   const lines = new Map(), at = program.blood_alloc(MOST, 16) >>> 0;
   let busy = false;
 
@@ -41,7 +41,7 @@ export function transport(program, state) {
         const order = new Uint8Array(program.memory.buffer, at, size).slice(), head = new DataView(order.buffer);
         obey(order[0], head.getUint32(1, true), head.getUint32(5, true), head.getUint32(9, true), order.subarray(HEAD));
       }
-    } finally { busy = false; }
+    } finally { busy = false; look?.(); }
   }
 
   function obey(kind, n, stream, code, bytes) {
@@ -49,6 +49,8 @@ export function transport(program, state) {
     try {
       if (kind === SOCKET) lines.set(n, socket(n, read(bytes)));
       else if (kind === SESSION) lines.set(n, session(n, read(bytes.subarray(32 * code)), bytes.slice(0, 32 * code)));
+      else if (kind === NEWS) news(bytes);
+      else if (kind === DOOR) fetch(read(bytes), { method: "POST" }).then(async answer => tell(HEARD, 0, 0, answer.status, new Uint8Array(await answer.arrayBuffer()))).catch(failed);
       else if (lines.has(n)) lines.get(n)[kind](stream, code, bytes)?.catch(failed);
       else failed("This line is closed");
     } catch (error) { failed(error); }
@@ -135,5 +137,13 @@ export function transport(program, state) {
     };
   }
 
-  return () => { for (const line of lines.values()) line.look?.(); carry(); };
+  return { tell, turn() { for (const line of lines.values()) line.look?.(); carry(); } };
 }
+
+/** What a game in a room has as its adapter. `play` returns its module, and `look` is called when that may have more memory. */
+export const joinRoom = (play, look) => ({ deliver, onSend, onTick }) => {
+  const program = play(), { tell, turn } = transport(program, program.rend_room(), look, bytes => deliver(16, new Uint32Array(bytes.slice().buffer)));
+  onTick(() => { turn(); tell(STEP, 0); });
+  onSend((words, n) => tell(SAID, 0, 0, 0, new Uint8Array(words.buffer, 0, 4 * n)));
+  setInterval(tell, 250, REST, 0); // also while nobody looks
+};

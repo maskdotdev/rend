@@ -68,14 +68,14 @@ fn Stage.hear(mut s: Stage, ms: u64, fault: u8) needs { quic.Native, std.sys.Net
     let heard: Vec<Heard> = []
     let over: Vec<u64> = []
     for n in move s.hall.hear(ms)? {
-        if n.kind == net_page.OPENED {
+        if n.kind == web_line.OPENED {
             s.guests.push(Seated { id: n.visit })
             if !s.done { s.tape.opened(n.visit, std.sys.Clock.now()) }
-        } else if n.kind == net_page.MOVED { heard.push(Heard { id: n.visit, channel: net.LOOSE, bytes: move n.bytes })
-        } else if n.kind == net_page.HEARD {
+        } else if n.kind == web_line.MOVED { heard.push(Heard { id: n.visit, channel: net.LOOSE, bytes: move n.bytes })
+        } else if n.kind == web_line.HEARD {
             let stream = n.stream ?? continue
             for i in 0..s.guests.len() { if s.guests[i].id == n.visit { if !s.guests[i].threads.hear(n.visit, stream, n.bytes.view_of(), mut heard) { over.push(n.visit) } } }
-        } else if n.kind == net_page.CLOSED || n.kind == net_page.BROKEN || n.kind == net_page.REFUSED { if !over.contains(n.visit) { over.push(n.visit) } }
+        } else if n.kind == web_line.CLOSED || n.kind == web_line.BROKEN || n.kind == web_line.REFUSED { if !over.contains(n.visit) { over.push(n.visit) } }
     }
     s.take(heard, over, fault)
     while wire_accept(s.door, s.next * 2 + 1)? is .Some(w) {

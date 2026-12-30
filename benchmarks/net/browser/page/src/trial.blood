@@ -53,21 +53,21 @@ fn Trial.has(t: Trial, fact: str) -> bool {
     false
 }
 
-fn Trial.begin(mut t: Trial, mut port: Port, now: u64) {
+fn Trial.begin(mut t: Trial, mut port: web_line.Port, now: u64) {
     t.began = now
     for line in 1u32..10 { port.open(line, line >= F && line <= H, t.urls[line.to_u64() - 1], if line == E { t.other.view_of() } else { t.hashes.view_of() }) }
 }
 
-fn Trial.send(mut t: Trial, mut port: Port, line: u32, stream: u32, bytes: [u8]) {
+fn Trial.send(mut t: Trial, mut port: web_line.Port, line: u32, stream: u32, bytes: [u8]) {
     if !is_broken_off(line, stream) { t.owed[line.to_u64()] += bytes.len() }
-    port.order(SEND, line, stream, 0, bytes)
+    port.order(web_line.SEND, line, stream, 0, bytes)
 }
 
 /// Nobody can say how much of these two the browser will send.
 fn is_broken_off(line: u32, stream: u32) -> bool { line == A && (stream == 7 || stream == 8) || line == B }
 
-fn Trial.open(mut t: Trial, mut port: Port, line: u32, stream: u32, tag: u8, both: bool, size: u64, ends: bool) {
-    port.order(STREAM, line, stream, if both { 1 } else { 0 }, [])
+fn Trial.open(mut t: Trial, mut port: web_line.Port, line: u32, stream: u32, tag: u8, both: bool, size: u64, ends: bool) {
+    port.order(web_line.STREAM, line, stream, if both { 1 } else { 0 }, [])
     let key = stream.to_u8()
     t.send(mut port, line, stream, [tag, key])
     let at = 0u64
@@ -76,10 +76,10 @@ fn Trial.open(mut t: Trial, mut port: Port, line: u32, stream: u32, tag: u8, bot
         t.send(mut port, line, stream, piece(key, at, n).view_of())
         at += n
     }
-    if ends { port.order(FINISH, line, stream, 0, []) }
+    if ends { port.order(web_line.FINISH, line, stream, 0, []) }
 }
 
-fn Trial.opened(mut t: Trial, mut port: Port, line: u32, code: u32) {
+fn Trial.opened(mut t: Trial, mut port: web_line.Port, line: u32, code: u32) {
     if line == A {
         t.fact(line, if code >= 1000 { "opened" } else { "opened for datagrams of ${code}" })
         for stream in 1u32..5 { t.open(mut port, A, stream, DATA, false, WHOLE, true) }
@@ -108,52 +108,52 @@ fn message(i: u32) -> std.bytes.Bytes {
     out
 }
 
-pub fn Trial.event(mut t: Trial, mut port: Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
+pub fn Trial.event(mut t: Trial, mut port: web_line.Port, kind: u8, line: u32, stream: u32, code: u32, bytes: [u8], now: u64) {
     if line == 0 || line > I { t.facts.push("? an event of line ${line}"); return }
-    let words = if kind == BROKEN || kind == REFUSED || kind == CLOSED || kind == FAILED { std.text.from_utf8_lossy(bytes) } else { "" }
-    if words != "" || kind == CLOSED { t.story = "${t.story}${(now - t.began) / 1_000_000} ms, ${NAMES[line.to_u64()]}: event ${kind} of stream ${stream}, ${code} ${words}\n" }
-    if kind == OPENED { t.opened(mut port, line, code) }
-    else if kind == CLOSED {
+    let words = if kind == web_line.BROKEN || kind == web_line.REFUSED || kind == web_line.CLOSED || kind == web_line.FAILED { std.text.from_utf8_lossy(bytes) } else { "" }
+    if words != "" || kind == web_line.CLOSED { t.story = "${t.story}${(now - t.began) / 1_000_000} ms, ${NAMES[line.to_u64()]}: event ${kind} of stream ${stream}, ${code} ${words}\n" }
+    if kind == web_line.OPENED { t.opened(mut port, line, code) }
+    else if kind == web_line.CLOSED {
         if t.closed[line.to_u64()] { t.fact(line, "closed twice") }
         t.closed[line.to_u64()] = true
         t.fact(line, if stream == 1 { "closed in order, ${code} ${words}" } else { "broke" })
-    } else if kind == FAILED {
+    } else if kind == web_line.FAILED {
         // One of them is enough, and browsers differ in how many they give.
         if !t.words[line.to_u64()] && !t.has("${NAMES[line.to_u64()]} opened") && words.len() > 0 { t.words[line.to_u64()] = true; t.fact(line, "an error in words") }
-    } else if kind == SENT {
+    } else if kind == web_line.SENT {
         // A browser that says more than it was given is as wrong as one that says less.
         if line == A && stream == 0 { t.waits = t.waits.saturating_sub(code.to_u64()) }
         else if !is_broken_off(line, stream) {
             if t.owed[line.to_u64()] < code.to_u64() { t.fact(line, "sent more than it had") } else { t.owed[line.to_u64()] -= code.to_u64() }
         }
-    } else if line == F && kind == HEARD {
+    } else if line == F && kind == web_line.HEARD {
         if !std.bytes.eq(bytes, message(t.echoed).view_of()) { t.damaged = true }
         t.echoed += 1
-    } else if line == B { if (kind == BROKEN || kind == REFUSED) && stream == 2 && !t.has("b its stream ended too") { t.fact(B, "its stream ended too") } }
+    } else if line == B { if (kind == web_line.BROKEN || kind == web_line.REFUSED) && stream == 2 && !t.has("b its stream ended too") { t.fact(B, "its stream ended too") } }
     else if line == A { t.streamed(mut port, kind, stream, code, bytes) }
 }
 
-fn Trial.streamed(mut t: Trial, mut port: Port, kind: u8, stream: u32, code: u32, bytes: [u8]) {
-    if kind == MOVED { t.moves.take(bytes); return }
+fn Trial.streamed(mut t: Trial, mut port: web_line.Port, kind: u8, stream: u32, code: u32, bytes: [u8]) {
+    if kind == web_line.MOVED { t.moves.take(bytes); return }
     // Not every browser passes on the code of a refusal, so it is only in the story. What breaks off because the session has ended says nothing about the stream itself.
     if t.leaving || t.closed[A.to_u64()] { return }
-    if kind == REFUSED { if stream != 7 { t.fact(A, "refused") }; return }
-    if kind == ARRIVED { t.flows.push(Flow { stream, check: Check { key: 0 } }); return }
+    if kind == web_line.REFUSED { if stream != 7 { t.fact(A, "refused") }; return }
+    if kind == web_line.ARRIVED { t.flows.push(Flow { stream, check: Check { key: 0 } }); return }
     let at = 0u64
     while at < t.flows.len() && t.flows[at].stream != stream { at += 1 }
     if at == t.flows.len() { t.fact(A, "event ${kind} of an unknown stream"); return }
-    if kind == BROKEN { if !t.flows[at].stopped { t.broken = true; t.fact(A, "broken ${code}") }; return }
-    if kind == ENDED {
+    if kind == web_line.BROKEN { if !t.flows[at].stopped { t.broken = true; t.fact(A, "broken ${code}") }; return }
+    if kind == web_line.ENDED {
         if t.flows[at].stopped { return }
         let (tag, said) = (t.flows[at].tag, t.flows[at].check.said(if t.flows[at].stream < 9 || t.flows[at].tag == ECHO { HALF } else { WHOLE }))
         t.fact(A, if stream < 9 { "echo ${said}" } else { "server stream ${said}" })
-        if tag == ECHO { port.order(FINISH, A, stream, 0, []) }
+        if tag == ECHO { port.order(web_line.FINISH, A, stream, 0, []) }
         return
     }
-    if kind != HEARD { return }
+    if kind != web_line.HEARD { return }
     if stream == 9 {
         for b in bytes {
-            if b == LEAVE { port.order(RESET, A, 7, 77, []) }
+            if b == LEAVE { port.order(web_line.RESET, A, 7, 77, []) }
             if b == ENOUGH { t.all = true; t.story = "${t.story}the server has all after ${t.turns} pictures and ${t.moved} datagrams\n"; t.fact(A, "the server has all") }
         }
         return
@@ -167,14 +167,14 @@ fn Trial.streamed(mut t: Trial, mut port: Port, kind: u8, stream: u32, code: u32
         from += 1
         if t.flows[at].check.key == 0 { continue }
         if t.flows[at].tag == BREAK { t.send(mut port, A, 9, [BREAK]) }
-        if t.flows[at].tag == HALT { t.flows[at].stopped = true; port.order(STOP, A, stream, 99, []) }
+        if t.flows[at].tag == HALT { t.flows[at].stopped = true; port.order(web_line.STOP, A, stream, 99, []) }
         break
     }
     t.flows[at].check.take(bytes[from..])
     if t.flows[at].tag == ECHO && from < bytes.len() { t.send(mut port, A, stream, bytes[from..]) }
 }
 
-pub fn Trial.turn(mut t: Trial, mut port: Port, now: u64) {
+pub fn Trial.turn(mut t: Trial, mut port: web_line.Port, now: u64) {
     if t.began == 0 { t.begin(mut port, now); return }
     t.turns += 1
     let late = now > t.began + t.patience
@@ -193,7 +193,7 @@ pub fn Trial.turn(mut t: Trial, mut port: Port, now: u64) {
             if t.moved < (if t.all { MOVES } else { MOVES / 2 }) && t.waits < 3_000 {
                 let one = move_of(t.moved)
                 t.waits += one.len()
-                port.order(LOOSE, A, 0, 0, one.view_of())
+                port.order(web_line.LOOSE, A, 0, 0, one.view_of())
                 t.moved += 1
             }
         }

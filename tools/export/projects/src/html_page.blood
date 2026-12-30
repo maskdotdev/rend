@@ -263,7 +263,8 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
     let save = field(project, "save")
     let bounded = draw_truthy(field(save, "words"))
     let frame = if has(project, "frameWords") { typed_whole(project, "frameWords") } else { typed_whole(project, "width") * typed_whole(project, "height") }
-    let adapter = if draw_truthy(field(messages, "connection")) { "withConnection(connectMessages)" }
+    let adapter = if draw_truthy(field(project, "room")) { "joinRoom(() => game, () => look())" }
+        else if draw_truthy(field(messages, "connection")) { "withConnection(connectMessages)" }
         else if draw_truthy(field(messages, "adapter")) { "connectMessages" } else { "null" }
     let out = Map.new<str, str>()
     for (name, on) in [("PACKETS", plan.shown), ("VARIANTS", plan.adaptive), ("QUADS", plan.quads),

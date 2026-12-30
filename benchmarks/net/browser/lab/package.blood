@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "net" }
+        Dep { name: "web_line" }
         Dep { name: "net_bench", caps: [.Fs, .Stdio, .Env, .Process, .Clock] }
         Dep { name: "net_page", caps: [.Fs, .Stdio, .Env, .Process, .Clock], allow_ffi: true }
         Dep { name: "quic", source: .Blood, caps: [.Clock, .Fs, .Net], allow_ffi: true }

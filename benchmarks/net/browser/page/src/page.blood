@@ -3,7 +3,7 @@ namespace net_page
 // What a page can ask of the module. The page has a loop, a clock and platform/web/transport.mjs, and everything else is here.
 
 /// What a page does: it plays a game, tries out what a transport has to do, or calls servers. It has one of the three.
-struct Page { port: Port = Port {}, games: Vec<Game> = [], trials: Vec<Trial> = [], calls: Calls = Calls {}, offset: f64 }
+struct Page { port: web_line.Port = web_line.Port.new(), games: Vec<Game> = [], trials: Vec<Trial> = [], calls: Calls = Calls {}, offset: f64 }
 
 /// The time of the page on the clock that the whole lab shares.
 fn Page.now(p: Page, ms: f64) -> u64 { (ms * 1_000_000.0 + p.offset).to_u64() }

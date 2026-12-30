@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 94] = [
+priv const ROOM_GUARDS: [Guard; 103] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -57,7 +57,7 @@ priv const ROOM_GUARDS: [Guard; 94] = [
     Guard { name: "whoever is too far behind begins anew", file: "rooms/host", from: "            h.places[seat].fresh = true\n        }\n", to: "        }\n", finds: "whoever is too far behind" },
     Guard { name: "a room that began anew has another clock", file: "rooms/guest", from: "    g.base = .None\n", to: "", finds: "a room that began anew" },
     Guard { name: "nothing is asked twice in a room that began anew", file: "rooms/guest", from: "    g.lost += g.session.lanes[0].waiting()\n    g.session = net.Session.new(LANES)\n", to: "    g.lost += g.session.lanes[0].waiting()\n    g.session.lanes[0].restart()\n", finds: "a room that began anew" },
-    Guard { name: "without UDP there is another way", file: "rooms/guest", from: "            if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
+    Guard { name: "without UDP there is another way", file: "rooms/guest", from: "    if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
 
     // A room that is late, and a line that is slow.
     Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
@@ -93,7 +93,7 @@ priv const ROOM_GUARDS: [Guard; 94] = [
     Guard { name: "a world reads no message past its end", file: "rooms/window", from: "        if end > words.len() { return }\n", to: "", finds: "no message can break a world" },
     Guard { name: "an older picture changes nothing", file: "rooms/window", from: "body[0] <= past[before] || ", to: "", finds: "a world believes only what" },
     Guard { name: "a picture is whole or not there", file: "rooms/window", from: "    let next = place * stride\n", to: "    let next = place * stride\n    i.place = place.to_u32()\n", finds: "a world believes only what" },
-    Guard { name: "more than a world has places for waits a step", file: "rooms/player", from: " || (once > 0 && once + first.once > AT_ONCE)", to: "", finds: "a window that is away for a moment" },
+    Guard { name: "more than a world has places for waits a step", file: "rooms/player", from: " || (once > 0 && once + one.once > AT_ONCE)", to: "", finds: "a window that is away for a moment" },
     Guard { name: "a world that asks is told everything", file: "rooms/player", from: "    if words[0] & NEEDS != 0 { p.anew = true }\n", to: "", finds: "whoever leaves gives the seat back" },
     Guard { name: "a room that began anew is told anew", file: "rooms/player", from: "p.begun = g.begun; p.anew = true;", to: "p.begun = g.begun;", finds: "a window learns that" },
     Guard { name: "a hidden window says that it is there", file: "rooms/player", from: "    if g.pace.steers(now, SPARE) is .Some(tick) { if tick > g.holds.last { g.holds.say(tick, Hold {}) } }\n    g.says(now)\n", to: "", finds: "a hidden window stays in the room" },
@@ -101,6 +101,17 @@ priv const ROOM_GUARDS: [Guard; 94] = [
     Guard { name: "whoever comes back begins at the newest picture", file: "rooms/player", from: "    if p.queue.len() > BEHIND { p.anew = true }\n", to: "", finds: "a hidden window stays in the room" },
     Guard { name: "the room hangs up after a goodbye", file: "rooms/player", from: "(g.anew || now > p.parts + PARTS_NS)", to: "true", finds: "whoever leaves gives the seat back" },
     Guard { name: "a goodbye frees the seat", file: "rooms/host", from: "    if channel == net.CONTROL && bytes.len() == 1 && bytes[0] == LEAVES { h.freed(i, seat, now); return }\n", to: "", finds: "whoever leaves gives the seat back" },
+
+    // A page, and its one line.
+    Guard { name: "a line that nobody answers counts as failed", file: "rooms/guest", from: "    if !g.anew && g.welcomed == 0 { g.fails() }\n", to: "", finds: "where UDP does not get through" },
+    Guard { name: "a new ticket tries the better way again", file: "rooms/guest", from: "    if g.failed > 0 { g.failed = 0; g.plain = false }\n", to: "", finds: "where UDP does not get through" },
+    Guard { name: "an earlier line has no say", file: "web_line/line", from: "line != l.number || ", to: "", finds: "what an earlier line still brings" },
+    Guard { name: "only the newest movement waits in a page", file: "web_line/line", from: "if l.waits > 0 || ", to: "if ", finds: "in a page only the newest" },
+    Guard { name: "a stream that ends takes its line along", file: "web_line/line", from: "kind == ENDED || ", to: "", finds: "a stream that breaks off" },
+    Guard { name: "a page keeps no message without an end", file: "web_line/line", from: "    if l.ins[at].cutter.is_broken() { l.dead = true }\n", to: "", finds: "a stream that breaks off" },
+    Guard { name: "an invitation without UDP asks for none", file: "room_page/page", from: "    p.guest.always_plain = p.session.len() == 0\n", to: "", finds: "a page without WebTransport" },
+    Guard { name: "a door that fails invites nobody", file: "room_page/page", from: "kind == web_line.HEARD && code == 200", to: "kind == web_line.HEARD", finds: "a door that does not answer" },
+    Guard { name: "a page that nobody looks at speaks", file: "room_page/page", from: "    p.player.idle(mut p.guest, now)\n", to: "", finds: "a page behind another one" },
 
     // The rules of the test game.
     Guard { name: "nobody is faster on the diagonal", file: "orchard/orchard", from: "let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)", to: "let long = 127", finds: "nobody walks faster" },
@@ -124,7 +135,7 @@ priv const ROOM_GUARDS: [Guard; 94] = [
 priv const ROOM_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// The folders of both workspaces, by the first word of a guard's file.
-priv const ROOM_PLACES: [(str, str); 4] = [("rooms", "packages/rooms"), ("net", "packages/net"), ("orchard", "room"), ("sockets", "sockets")]
+priv const ROOM_PLACES: [(str, str); 6] = [("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets")]
 
 priv fn room_place(name: str) -> str { for (first, folder) in ROOM_PLACES { if first == name { return folder.clone() } }; name.clone() }
 
@@ -136,13 +147,13 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     rooms_staged(root, sound)?
     // Where each test stands. A guard whose test has another name now would prove nothing.
     let tests: Vec<(str, str)> = []
-    for folder in ["packages/rooms", "packages/net", "room", "sockets"] {
+    for folder in ["packages/rooms", "packages/net", "packages/page", "room", "sockets"] {
         let at = if folder == "sockets" { "$sound/lines/$folder/src" } else { "$sound/room/$folder/src" }
         for (_, bytes) in everything(at)? {
             for line in (std.text.from_utf8(bytes) ?? continue).split("\n") { if line.starts_with("test \"") { tests.push((folder.clone(), line.clone())) } }
         }
     }
-    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "room"), ("lines", "sockets")]
+    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "packages/page"), ("room", "room"), ("lines", "sockets")]
     let passed = std.tasks.par_map_dynamic(parts, 1, { part => try { ran(blood, ["test", part.1.clone(), "--format=compact"], "$sound/${part.0}", ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])? } })
     for i in 0..passed.len() {
         match passed[i] {
@@ -186,6 +197,9 @@ priv fn rooms_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process 
             if file.ends_with("_tests.blood") { write("$place/room/packages/$name/src/${std.path.file_name(file) ?? file}", std.text.from_utf8(bytes) ?? "")? }
         }
     }
+    copied("$root/packages/rooms/page", "$place/room/packages/page")?
+    copied("$root/platform/net/page", "$place/room/packages/line")?
+    edited("$place/room/workspace.blood", "members: [", "members: [\"packages/page\",\"packages/line\",")?
     copied("$place/room/packages/net", "$place/lines/net")?
     for (file, bytes) in everything("$root/platform/net/src")? {
         let name = std.path.file_name(file) ?? file

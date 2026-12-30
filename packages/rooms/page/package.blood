@@ -1,0 +1,5 @@
+Package {
+    name: "room_page"
+    caps: []
+    deps: [Dep { name: "net" }, Dep { name: "rooms" }, Dep { name: "web_line" }]
+}
