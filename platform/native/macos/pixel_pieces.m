@@ -6,14 +6,23 @@
 #include "project.h"
 #include "game.h" // Generated from its Blood exports.
 #include "../../pieces/native/painters.h"
+#ifdef REND_PIECES_TILES
+#include "../../pieces/native/tiles.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { DROP = 1, UPLOAD, PAINT, JOBS = 2 * PAINTERS, SIDE = REND_PIECES_SIDE };
+enum { DROP = 1, UPLOAD, PAINT, FETCH, FORGET, JOBS = 2 * PAINTERS, SIDE = REND_PIECES_SIDE };
 
 static const void *world;
+#ifdef REND_PIECES_TILES
+static pieces_TiledDesk *desk;
+#define TOP desk->desk
+#else
 static pieces_Desk *desk;
+#define TOP (*desk)
+#endif
 static id<MTLTexture> stacks[2]; // The colors and what lies beside them.
 static NSData *files;
 // A sheet has the memory of one stage. The job, its painter and a copy that the card still makes keep it, and it goes with the last.
@@ -52,11 +61,22 @@ static bool paint(const uint32_t *act) {
     id<MTLBuffer> sheet = i < JOBS ? [quads_card() newBufferWithLength:colors + soft options:MTLResourceStorageModeShared] : nil;
     if (!sheet) return false;
     uint8_t *to = sheet.contents;
-    const PainterJob job = {
+    PainterJob job = {
         .ticket = act[0], .stage = act[2], .width = width, .height = height, .band = act[6], .pack = {pack[0], pack[1]},
-        .order = (const uint32_t *)&desk->order, .words = act[3], .color = to, .soft = soft ? to + colors : NULL,
+        .order = (const uint32_t *)&TOP.order, .words = act[3], .color = to, .soft = soft ? to + colors : NULL,
     };
-    if (!painters_paint(act[1], &job)) return false;
+#ifdef REND_PIECES_TILES
+    PainterTile tiles[PAINTER_TILES];
+    if (!tiles_lend(act[1], desk->list, act[7], tiles)) return false;
+    job.tiles = tiles;
+    job.tiled = act[7];
+#endif
+    if (!painters_paint(act[1], &job)) {
+#ifdef REND_PIECES_TILES
+        tiles_return(act[1]);
+#endif
+        return false;
+    }
     jobs[i].ticket = act[0];
     jobs[i].soft = colors;
     jobs[i].sheet = painting[act[1]] = sheet;
@@ -84,7 +104,7 @@ static bool work(double began, char *error) {
     for (;;) {
         const uint32_t busy = began ? (uint32_t)((CACurrentMediaTime() - began) * 1e6) : UINT32_MAX;
         const uint32_t what = rend_desk_next(world, 1, desk, 1, milliseconds(), busy);
-        const uint32_t *act = desk->act;
+        const uint32_t *act = TOP.act;
         if (what == DROP) {
             finish(act[0]);
             painters_stop(act[0]);
@@ -105,6 +125,12 @@ static bool work(double began, char *error) {
             shown = true;
         } else if (what == PAINT) {
             if (!paint(act)) rend_desk_ended(desk, 1, act[1], act[0], 1, milliseconds());
+#ifdef REND_PIECES_TILES
+        } else if (what == FETCH) {
+            if (!tiles_fetch(act[0], act[1], act[2], act[3], act[4])) rend_desk_arrived(desk, 1, act[0], 0, 1, milliseconds());
+        } else if (what == FORGET) {
+            tiles_forget(act[0]);
+#endif
         } else break;
     }
     if (!copies) return false;
@@ -120,6 +146,10 @@ static void hear(void) {
     PainterNews news;
     for (unsigned i = 0; i < REND_PIECES_PAINTERS; i++) {
         if (!painters_heard(i, &news)) continue;
+#ifdef REND_PIECES_TILES
+        if (news.asked) rend_desk_misses(desk, 1, news.ticket, news.misses);
+        if (news.ended) tiles_return(i);
+#endif
         if (news.failed) {
             static const char *said; // It tries again for as long as the piece is in view.
             if (said != news.failed) NSLog(@"%s: %s", REND_NAME, said = news.failed);
@@ -129,6 +159,13 @@ static void hear(void) {
         painting[i] = nil;
         rend_desk_ended(desk, 1, i, news.ticket, news.failed != NULL, milliseconds());
     }
+#ifdef REND_PIECES_TILES
+    TileNews tile;
+    while (tiles_heard(&tile)) {
+        if (tile.said) NSLog(@"%s: %s", REND_NAME, tile.said);
+        rend_desk_arrived(desk, 1, tile.ticket, tile.size, tile.how, milliseconds());
+    }
+#endif
 }
 
 static void wake(void) {
@@ -176,6 +213,10 @@ bool pieces_open(const void *of, char error[512]) {
     if (!desk || !rend_desk_open(desk, 1, cells, MIN(MAX(cells / 4, 1), REND_PIECES_PAINTERS), packed))
         return refuse(error, "Give pieces.memoryMiB room for at least two pieces");
     if (!painters_open(REND_PIECES_PAINTERS, files.bytes, files.length, wake)) return refuse(error, "pieces.bin is missing or damaged");
+#ifdef REND_PIECES_TILES
+    static const TileSource sources[] = {REND_PIECES_SOURCES};
+    if (!tiles_open(sources, sizeof sources / sizeof *sources, wake)) return refuse(error, "Cannot fetch the tiles of this game");
+#endif
     return quads_stacks(stacks[0], stacks[1], error);
 }
 
@@ -212,6 +253,9 @@ void pieces_told(uint32_t counts[3]) {
 
 void pieces_close(void) {
     painters_close();
+#ifdef REND_PIECES_TILES
+    tiles_close();
+#endif
     free(desk);
     desk = NULL;
 }

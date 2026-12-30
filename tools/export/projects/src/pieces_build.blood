@@ -80,6 +80,24 @@ priv fn pieces_tiles(p: std.json.Value, config: str) -> Vec<std.json.Value> fail
     tiles
 }
 
+priv fn pieces_tiled(project: std.json.Value) -> bool { !core_empty(field(field(project, "pieces"), "tiles")) }
+
+/// Why a player that is no page cannot fetch the tiles of this game, or nothing. No page stands around it, so an address has to
+/// be whole, and phones refuse one that anybody on the way could change.
+priv fn pieces_abroad(project: std.json.Value, who: str) -> str {
+    let tiles = field(field(project, "pieces"), "tiles")
+    for i in 0..tiles.len() {
+        let address = explain_text(explain_item(tiles, i), "address")
+        let own = address.starts_with("http://127.0.0.1:") || address.starts_with("http://127.0.0.1/") || address.starts_with("http://localhost:") || address.starts_with("http://localhost/")
+        let plain = true
+        for i in 0..address.len() { let b = address.byte(i); if b <= ' ' || b > '~' { plain = false } }
+        if !plain || !own && !address.starts_with("https://") {
+            return "$who needs an address in pieces.tiles that begins with https:// and has only ASCII letters, and not '$address'. Give the whole address, or use --target web."
+        }
+    }
+    ""
+}
+
 /// The desk's exports. One that brings tiles has more to keep, which a game without them does not carry.
 priv fn pieces_desk(project: std.json.Value) -> str {
     let tiles = field(field(project, "pieces"), "tiles")
@@ -233,9 +251,9 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let blocks = draw_truthy(field(field(project, "pieces"), "blocks"))
-    let tiles = !core_empty(field(field(project, "pieces"), "tiles"))
+    let tiles = pieces_tiled(project)
     files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" },
-        if target == "web" { "" } else { PIECES_GATHER.replace("@NAME@", name) }], ""))
+        if target == "web" { "" } else { PIECES_GATHER.replace("@NAME@", name) }, if tiles && target != "web" { PIECES_UNPACK.clone() } else { "" }], ""))
     if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
     members.push(PIECES_HOME.clone())
     members.push("painting")
@@ -321,6 +339,18 @@ pub fn rend_gather(box: u64, orders: [rend.Order], stage: u32, places: [u32], by
 
 @export("rend_painter_drop")
 pub fn rend_painter_drop(box: u64) { let _ = std.hot.try_box_drop<Vec<@NAME@.Painter>>(box) }
+"#
+
+/// What a server packed without saying so. It answers with the length, 0xfffffffe for more than `out` holds and 0xffffffff for
+/// damage.
+priv const PIECES_UNPACK: str = r#"
+@export("rend_unpack")
+pub fn rend_unpack(packed: [u8], mut out: [u8]) -> u32 {
+    let plain: Vec<u8> = []
+    let _ = std.compress.gzip.decompress_into(packed, out.len(), mut plain) catch { std.compress.gzip.Error.OutputTooLarge => return 0xfffffffe, _ => return 0xffffffff }
+    let _ = std.slice.copy_from(mut out, plain)
+    plain.len().to_u32()
+}
 "#
 
 /// Only tiles can be missing.

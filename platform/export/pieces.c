@@ -1,6 +1,9 @@
 #include "pieces.h"
 #include "cartridge.h"
 #include "../pieces/native/painters.h"
+#ifdef REND_PIECES_TILES
+#include "../pieces/native/tiles.h"
+#endif
 #include <SDL3/SDL.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +15,7 @@
 #define MAPPED 1 // Pages that no painter reads never leave the disk.
 #endif
 
-enum { DROP = 1, UPLOAD, PAINT, ACT = 8, JOBS = 2 * PAINTERS, SIDE = SESSION_PIECES_SIDE, ROUND = 3000000, STILL = 20000000 }; // Nanoseconds.
+enum { DROP = 1, UPLOAD, PAINT, FETCH, FORGET, ACT = 8, JOBS = 2 * PAINTERS, SIDE = SESSION_PIECES_SIDE, ROUND = 3000000, STILL = 20000000 }; // Nanoseconds.
 
 // The memory of one stage. The job and its painter hold it, and it goes with the last. `soft` is where the second values begin.
 typedef struct { size_t soft; unsigned held; _Alignas(16) uint8_t bytes[]; } Sheet;
@@ -26,6 +29,7 @@ struct Pieces {
     uint32_t cells, pack[2], spent; // Microseconds.
     uint64_t last;
     bool begun, steady, painters;
+    uint32_t list; // where the desk keeps the tickets of the tiles for a job, in words
     struct { uint32_t ticket; Sheet *sheet; } jobs[JOBS];
     Sheet *painting[PAINTERS];
     const char *said; // It tries again for as long as the piece is in view.
@@ -70,11 +74,20 @@ static bool paint(Pieces *p, const uint32_t *act) {
     Sheet *sheet = malloc(sizeof *sheet + colors + soft);
     if (!sheet) return false;
     *sheet = (Sheet){.soft = colors, .held = 2};
-    const PainterJob job = {
+    PainterJob job = {
         .ticket = act[0], .stage = act[2], .width = width, .height = height, .band = act[6], .pack = {p->pack[0], p->pack[1]},
         .order = vm_view(p->game, p->desk) + ACT, .words = act[3], .color = sheet->bytes, .soft = soft ? sheet->bytes + colors : NULL,
     };
+#ifdef REND_PIECES_TILES
+    PainterTile tiles[PAINTER_TILES];
+    const bool laid = tiles_lend(act[1], vm_view(p->game, p->desk) + p->list, act[7], tiles);
+    job.tiles = tiles;
+    job.tiled = act[7];
+    if (!laid || !painters_paint(act[1], &job)) {
+        if (laid) tiles_return(act[1]);
+#else
     if (!painters_paint(act[1], &job)) {
+#endif
         free(sheet);
         return false;
     }
@@ -115,18 +128,28 @@ static bool work(Pieces *p, uint64_t began, char *error) {
             shown = true;
         } else if (what == PAINT) {
             if (!paint(p, act)) ASK(VM_DESK_ENDED, DESK, act[1], act[0], 1, milliseconds());
+#ifdef REND_PIECES_TILES
+        } else if (what == FETCH) {
+            if (!tiles_fetch(act[0], act[1], act[2], act[3], act[4])) ASK(VM_DESK_ARRIVED, DESK, act[0], 0, 1, milliseconds());
+        } else if (what == FORGET) {
+            tiles_forget(act[0]);
+#endif
         } else break;
     }
     return shown;
 }
 
-// Whether a painter is free again.
+// Whether a painter is free again, or gets what it waited for.
 static bool hear(Pieces *p, char *error) {
     bool ended = false;
     painters_listen();
     PainterNews news;
     for (unsigned i = 0; i < SESSION_PIECES_PAINTERS; i++) {
         if (!painters_heard(i, &news)) continue;
+#ifdef REND_PIECES_TILES
+        if (news.asked) ASK(VM_DESK_MISSES, DESK, news.ticket, news.misses);
+        if (news.ended) tiles_return(i);
+#endif
         if (news.failed) {
             if (p->said != news.failed) SDL_Log("%s: %s", SESSION_NAME, p->said = news.failed);
             finish(p, news.ticket);
@@ -137,6 +160,14 @@ static bool hear(Pieces *p, char *error) {
         ASK(VM_DESK_ENDED, DESK, i, news.ticket, news.failed != NULL, milliseconds());
         ended = true;
     }
+#ifdef REND_PIECES_TILES
+    TileNews tile;
+    while (tiles_heard(&tile)) {
+        if (tile.said) SDL_Log("%s: %s", SESSION_NAME, tile.said);
+        ASK(VM_DESK_ARRIVED, DESK, tile.ticket, tile.size, tile.how, milliseconds());
+        ended = true;
+    }
+#endif
     return ended;
 }
 
@@ -170,8 +201,14 @@ Pieces *pieces_open(Game *game, Slice world, const char *folder, char *error) {
     uint32_t size[1] = {0};
     if (vm_call(game, VM_DESK_SIZE, size, 0, error) && vm_slice(game, "desk", (size[0] + 3) / 4, &p->desk, error)) {
         p->painters = read_files(p, folder) && painters_open(SESSION_PIECES_PAINTERS, p->files, p->size, nothing);
-        if (p->painters) return p;
-        refuse(error, "pieces.bin is missing or damaged");
+        if (!p->painters) refuse(error, "pieces.bin is missing or damaged");
+#ifdef REND_PIECES_TILES
+        static const TileSource sources[] = {SESSION_PIECES_SOURCES};
+        uint32_t list[1];
+        if (vm_call(game, VM_DESK_LIST, list, 0, error)) p->list = list[0] / 4;
+        if (p->painters && !tiles_open(sources, sizeof sources / sizeof *sources, nothing)) refuse(error, "Cannot fetch the tiles of this game");
+#endif
+        if (!*error) return p;
     }
     pieces_close(p);
     return NULL;
@@ -239,6 +276,9 @@ void pieces_told(Pieces *p, uint32_t counts[3], char *error) {
 void pieces_close(Pieces *p) {
     if (!p) return;
     if (p->painters) painters_close();
+#ifdef REND_PIECES_TILES
+    tiles_close();
+#endif
     for (unsigned i = 0; i < JOBS; i++) leave(p->jobs[i].sheet);
     for (unsigned i = 0; i < PAINTERS; i++) leave(p->painting[i]);
 #ifdef MAPPED

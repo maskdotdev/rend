@@ -129,10 +129,11 @@ A player opens a picture when the game first shows it, and keeps it until anothe
 
 ## Paint parts of the picture
 
-*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces. Only a page has
-[tiles](#pieces-from-the-tiles-of-a-server) yet. The Mac player cannot exchange such a game while it runs, so `./rend dev` opens it in
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces, also those from
+[tiles](#pieces-from-the-tiles-of-a-server). The Mac player cannot exchange such a game while it runs, so `./rend dev` opens it in
 the browser. The portable player has pieces on macOS, Linux, iOS, Android and Windows with an x64 processor, where the computer that
-exports can compile for the target. The packages for Windows and Android were built and opened so far, but not played.*
+exports can compile for the target. An Android package with tiles was played in an emulator with Android 9 so far.
+The packages for Windows were built and opened, but not played.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
@@ -242,18 +243,23 @@ fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
 together. A painter gets a job once every tile of that stage is there, and finds them in `given.tiles`, in the order in which the game
 named them. Each one has its `key` and its `bytes`.
 
+Players other than a page have no place where an address could begin, so for them each one starts with `https://`. Only this
+computer itself, as `http://127.0.0.1` or `http://localhost`, may do without. They fetch with what their system has for it, which is
+libcurl on Linux. An Android package asks for the permission to use the network only if its game has tiles.
+
 | What the server says | What happens |
 | --- | --- |
 | 200 | The painter gets the bytes. Packed ones are unpacked first, also when the server did not say that they are. |
 | 204 or 404 | Nothing is there, which is an answer too. The painter gets the tile with no bytes and paints what belongs there. |
 | Anything else, or no answer in 30 seconds | The tile is asked for again after 250 ms, then after twice as long each time up to 8 seconds. What was shown stays. |
-| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console says so. |
+| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console or the log says so. |
 
 Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
 nobody needs any more is only given up when another waits. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
 were not needed for longest leave first. It counts a tile on its way as large as the ones before it were, so for a moment there can be
-more. A single piece whose tiles need more gets them all the same. A server on another host has to
-allow requests from the page. Tiles never reach the world or a recording.
+more. A single piece whose tiles need more gets them all the same. A browser also keeps tiles between two visits as the server
+allows, and other players fetch them anew after each start. A server on another host has to allow requests from a page. Tiles
+never reach the world or a recording.
 
 Some tiles only make a piece better, such as those beside it when a line should go on across the edge. Name them after `final`.
 

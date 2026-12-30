@@ -3,7 +3,8 @@
 // pieces FOLDER EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. FOLDER ends in a slash and has the files of an export.
 // EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the milliseconds between two ticks. UNTIL says when to
 // take the picture: "now", "draft" with something in every place, "rest", "idle", which is "rest" and before each tick the painters
-// end all that they have to do, however busy this computer is, or "lost", which is "rest" after the card lost everything. The words
+// end all that they have to do, however busy this computer is, "lost", which is "rest" after the card lost everything, or a number,
+// which waits until so many are unfinished. The words
 // of the world and the list go beside the picture. Each step prints how many pieces and pictures were empty, unfinished and on the
 // card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks the card has for the
 // colors of pieces and for pictures, or 0.
@@ -125,6 +126,15 @@ static void refresh(void) {
     check(glGetError() == GL_NO_ERROR, "OpenGL reports an error");
 }
 
+// Whether no painter has anything left to do. A finished piece may still get a better version.
+static bool still(void) {
+#ifdef REND_PIECES
+    return pieces_idle(pieces);
+#else
+    return true;
+#endif
+}
+
 static void tell(uint32_t told[3]) {
     memset(told, 0, 12);
     uint32_t part[3];
@@ -211,7 +221,7 @@ int main(int argc, char **argv) {
             most = SDL_max(most, bare());
             tell(told);
             // Something that came between two pictures shows in the next.
-            if (*until == 'n' || (!first && !told[*until == 'd' ? 0 : 1] && (*until != 'd' || told[1]))) break;
+            if (*until == 'n' || (SDL_isdigit(*until) && told[1] == (uint32_t)atoi(until) && still()) || (!first && !SDL_isdigit(*until) && !told[*until == 'd' ? 0 : 1] && (*until == 'd' ? told[1] != 0 : still()))) break;
             if (SDL_GetTicks() > end) {
                 SDL_snprintf(error, sizeof error, "%u stayed empty and %u unfinished", told[0], told[1]);
                 stop(error);
@@ -230,6 +240,7 @@ int main(int argc, char **argv) {
         named = quads_library_pack();
 #endif
         printf("%u %u %u %u %u %u %u\n", told[0], told[1], told[2], worst, most, pack[0], named);
+        fflush(stdout); // A test may wait for the end of a step.
     }
 #ifdef REND_PIECES
     pieces_close(pieces);

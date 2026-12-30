@@ -42,6 +42,14 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
         target_sources(pieces PRIVATE "${platform}/export/pieces.c" "${platform}/pieces/native/painters.c")
         target_include_directories(pieces PRIVATE "${REND_PAINTER}")
         target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}")
+        if(REND_PIECES_TILES)
+            if(APPLE)
+                enable_language(OBJC)
+            endif()
+            include("${platform}/pieces/native/fetch.cmake")
+            target_sources(pieces PRIVATE ${REND_FETCH_SOURCES})
+            target_link_libraries(pieces PRIVATE ${REND_FETCH_LIBRARIES})
+        endif()
     endif()
     if(REND_LIBRARY)
         target_sources(pieces PRIVATE "${platform}/export/named.c" "${platform}/pieces/native/library.c")
@@ -68,7 +76,8 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
     target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
         $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_PIECES}>:REND_PIECES_WATCHED=1>
         $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
-        $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
+        $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_PIECES_TILES}>:REND_PIECES_TILES=1>
+        $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
     target_link_libraries(pieces PRIVATE rend_wamr SDL3::SDL3-static
         $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>>)

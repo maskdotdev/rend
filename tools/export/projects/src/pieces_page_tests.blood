@@ -289,7 +289,7 @@ test "painted: WebKit: blocks take less of the card, look the same and give way 
 // ---- Tiles of a server ----
 
 /// What the test's own server does. The page asks while the test waits for it, so the server only works between two questions.
-priv struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool, low: bool }
+struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool, low: bool }
 
 /// The color of a stone of the finished wall. The coarse tiles have the one in the middle of what they stand for.
 priv fn stone_color(source: str, column: u64, row: u64) -> [u8; 3] {
@@ -319,6 +319,8 @@ priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
     if z == 6 && x == 46 && y == 0 {
         return ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(std.compress.gzip.compress_level(Vec.filled(1 << 20, 7u8), 6)) }
     }
+    // One has moved.
+    if z == 6 && x == 3 && y == 0 && words[1] == "stones" { return ServeReply { status: 302, headers: [cors[0].clone(), ("Location", path.replace("/stones/", "/moved/"))] } }
     // One of them needs a second try.
     if z == 6 && x == 2 && y == 0 && tries == 0 { return ServeReply { status: 503, headers: move cors } }
     let raw: Vec<u8> = []
@@ -330,7 +332,7 @@ priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
     ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(move body) }
 }
 
-priv fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let now = std.sys.Clock.now()
     let new = try { serve_turn(mut s, .Some(0))? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server stopped" } }
     for q in new { w.waiting.push((q.clone(), now + w.late)) }

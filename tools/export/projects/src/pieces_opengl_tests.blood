@@ -56,3 +56,9 @@ test "painted: the portable player moves the water of a package on painted groun
 
 @tag("opengl") @timeout(ms: 600000)
 test "painted: the portable player keeps the shore where it was when its distances are in blocks" { provide { std.sys.Host } { assert pieces_mac_said("compiled", "shore") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "painted: the portable player shows the tiles of a silent, slow and wrong server like a page" { provide { std.sys.Host } { assert pieces_mac_said("compiled", "stones") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "painted: the portable player does so with an interpreted game" { provide { std.sys.Host } { assert pieces_mac_said("interpreted", "stones") == "" } }

@@ -59,6 +59,10 @@ if(REND_SESSION)
         endif()
         if(REND_PIECES)
             list(APPEND sources pieces.c ../pieces/native/painters.c)
+            if(REND_PIECES_TILES)
+                include(../pieces/native/fetch.cmake)
+                list(APPEND sources ${REND_FETCH_SOURCES})
+            endif()
         endif()
         if(REND_LIBRARY)
             list(APPEND sources named.c ../pieces/native/library.c)
@@ -123,6 +127,7 @@ if(REND_SESSION)
         $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_FACTS}>:REND_FACTS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1>
+        $<$<BOOL:${REND_PIECES_TILES}>:REND_PIECES_TILES=1>
         $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
         $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
@@ -147,6 +152,9 @@ endif()
 if(REND_PAINTER) # A second library of Blood, whose names begin with painter.
     target_include_directories(${app} PRIVATE "${REND_PAINTER}")
     target_link_libraries(${app} PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}")
+endif()
+if(REND_PIECES_TILES)
+    target_link_libraries(${app} PRIVATE ${REND_FETCH_LIBRARIES})
 endif()
 if(REND_OPENER) # A third one, whose names begin with opener.
     target_include_directories(${app} PRIVATE "${REND_OPENER}")

@@ -21,7 +21,6 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
         else if draw_truthy(field(given, "typing")) { "The Mac player has no text fields yet. Use --target web." }
         else if draw_truthy(field(given, "pictures")) { "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web." }
         else if draw_truthy(field(field(given, "messages"), "queue")) { "The native Mac player cannot run games with messages yet. Use the web or portable player." }
-        else if player_pieces(given) && !core_empty(field(field(given, "pieces"), "tiles")) { "The Mac player cannot load tiles for painted pieces yet. Use --target web." }
         else if player_pieces(given) && (preview || updates) { "The Mac player cannot exchange a game with painted pieces while it runs yet. Use --target web." }
         else if library_of(given) && (preview || updates) { "The Mac player cannot exchange a game with a library while it runs yet. Use --target web." }
         else if !silicon { "${explain_text(given, "title")} for Mac requires macOS 15 on Apple silicon. Build the web player here." }
@@ -30,6 +29,7 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
         else if version < 1 || version > 99999999 { "version must be from 1 to 99999999" }
         else if practice && (preview || updates) { "Practice needs a standalone recording" }
         else { "" }
+    if why == "" { why = pieces_abroad(given, "The Mac player") }
     if why != "" { fail Invalid { message: why } }
     AppAsk { practice, qa, header, version, preview, updates }
 }
@@ -71,6 +71,9 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     if painter != "" {
         for file in ["$painter/painter.a", "$painter/painter.h", "$root/$PIECES_HOME/native/painters.c", "$root/$PIECES_HOME/native/painters.h"] { inputs.push(file.clone()) }
         for file in pieces_files(root, project) { inputs.push(file.clone()) }
+        if pieces_tiled(project) {
+            for name in ["tiles.c", "tiles.h", "fetch.h", "fetch_apple.m"] { inputs.push("$root/$PIECES_HOME/native/$name") }
+        }
     }
     if opener != "" {
         for file in ["$opener/opener.a", "$opener/opener.h", "$root/$PIECES_HOME/native/library.c", "$root/$PIECES_HOME/native/library.h"] { inputs.push(file.clone()) }
@@ -180,6 +183,9 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
         if painter != "" {
             for flag in ["-DREND_PIECES", "-I", painter.clone(), "$mac/pixel_pieces.m", "$root/$PIECES_HOME/native/painters.c", "$painter/painter.a"] { out.push(flag.clone()) }
             if draw_truthy(field(field(project, "pieces"), "blocks")) { out.push("-DREND_PIECES_BLOCKS") }
+            if pieces_tiled(project) {
+                for flag in ["-DREND_PIECES_TILES", "$root/$PIECES_HOME/native/tiles.c", "$root/$PIECES_HOME/native/fetch_apple.m"] { out.push(flag.clone()) }
+            }
         }
         if opener != "" {
             for flag in ["-DREND_LIBRARY", "-I", opener.clone(), "$mac/pixel_named.m", "$root/$PIECES_HOME/native/library.c", "$opener/opener.a"] { out.push(flag.clone()) }

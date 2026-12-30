@@ -71,6 +71,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #ifdef REND_PIECES
         [VM_DESK_OPEN] = 5, [VM_DESK_SETTLE] = 7, [VM_DESK_BUDGET] = 5, [VM_DESK_NEXT] = 6, [VM_DESK_PAINTED] = 5,
         [VM_DESK_ENDED] = 6, [VM_DESK_LOST] = 4, [VM_DESK_EMPTY] = 2, [VM_DESK_UNFINISHED] = 2, [VM_DESK_USED] = 2,
+#ifdef REND_PIECES_TILES
+        [VM_DESK_ARRIVED] = 6, [VM_DESK_MISSES] = 4,
+#endif
 #endif
 #ifdef REND_LIBRARY
         [VM_LIBRARY_OPEN] = 6, [VM_LIBRARY_SIDE] = 3, [VM_LIBRARY_SETTLE] = 9, [VM_LIBRARY_BUDGET] = 5, [VM_LIBRARY_NEXT] = 4,
@@ -106,7 +109,11 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_FACTS: result = rend_facts(S(0), S(2)); break;
 #endif
 #ifdef REND_PIECES
+#ifdef REND_PIECES_TILES
+#define D(i) (pieces_TiledDesk *)vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
+#else
 #define D(i) (pieces_Desk *)vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
+#endif
     case VM_DESK_SIZE: result = rend_desk_size(); break;
     case VM_DESK_OPEN: result = rend_desk_open(D(0), c[2], c[3], c[4]); break;
     case VM_DESK_SETTLE: result = rend_desk_settle(S(0), D(2), S(4), c[6]); break;
@@ -118,6 +125,11 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_DESK_EMPTY: result = rend_desk_empty(D(0)); break;
     case VM_DESK_UNFINISHED: result = rend_desk_unfinished(D(0)); break;
     case VM_DESK_USED: result = rend_desk_used(D(0)); break;
+#ifdef REND_PIECES_TILES
+    case VM_DESK_LIST: result = rend_desk_list(); break;
+    case VM_DESK_ARRIVED: rend_desk_arrived(D(0), c[2], c[3], c[4], c[5]); break;
+    case VM_DESK_MISSES: rend_desk_misses(D(0), c[2], c[3]); break;
+#endif
 #undef D
 #endif
 #ifdef REND_LIBRARY

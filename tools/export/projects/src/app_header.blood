@@ -30,7 +30,10 @@ priv fn app_pieces(project: std.json.Value, prefix: str) -> str {
     let p = field(project, "pieces")
     let text = "#define ${prefix}_PIECES_BESIDE ${app_flag(draw_truthy(field(p, "beside")))}\n"
     for row in [("SIDE", "side"), ("MEMORY", "memoryMiB"), ("PAINTERS", "painters")] { text = "$text#define ${prefix}_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
-    text
+    if !pieces_tiled(project) { return text }
+    let tiles = field(p, "tiles")
+    let rows = ["{${app_quoted(explain_text(explain_item(tiles, i), "address"))}, ${app_number(explain_item(tiles, i), "mostKiB", 0)}u << 10}" for i in 0..tiles.len()]
+    "$text#define ${prefix}_PIECES_SOURCES ${std.text.join(rows, ", ")}\n"
 }
 
 /// The same for a library.

@@ -134,7 +134,7 @@ priv fn portable_pieces(root: str, project: std.json.Value, target: ExportTarget
     if code == "" { fail Invalid { message: "This computer cannot compile the painter of a game for ${target.name} ${target.arch}. Use --target web." } }
     let painter = kernel_built(root, kernel_pieces(root, project, code)?)?
     let blocks = portable_on(draw_truthy(field(field(project, "pieces"), "blocks")))
-    "set(REND_PIECES ON)\nset(REND_PIECES_BLOCKS $blocks)\nset(REND_PAINTER \"${path_folder(painter)}\")\nset(REND_PAINTER_FILE ${player_base(painter)})\n"
+    "set(REND_PIECES ON)\nset(REND_PIECES_BLOCKS $blocks)\n${if pieces_tiled(project) { "set(REND_PIECES_TILES ON)\n" } else { "" }}set(REND_PAINTER \"${path_folder(painter)}\")\nset(REND_PAINTER_FILE ${player_base(painter)})\n"
 }
 
 /// And what one with a library is.

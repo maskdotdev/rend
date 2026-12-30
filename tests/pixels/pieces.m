@@ -1,7 +1,8 @@
 // Plays a game with painted pieces, a library or both through the Mac player's own renderer and threads, without a window: pieces ART
 // EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the
 // milliseconds between two ticks. UNTIL says when to take the picture: "now", "draft" with something in every place, "rest" or
-// "idle", which is "rest", and before each tick the painters end all that they have to do, however busy this computer is.
+// "idle", which is "rest", and before each tick the painters end all that they have to do, however busy this computer is, or a number,
+// which waits until so many are unfinished.
 // The words of the world and the list go beside it, and each step prints how many pieces and pictures were empty, unfinished and on the
 // card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks they are in, or 0.
 #import <Foundation/Foundation.h>
@@ -60,6 +61,15 @@ static bool begin(char *error) {
     if (!named_open(run, error)) return false;
 #endif
     return true;
+}
+
+// Whether no painter has anything left to do. A finished piece may still get a better version.
+static bool still(void) {
+#ifdef REND_PIECES
+    return pieces_idle();
+#else
+    return true;
+#endif
 }
 
 static void tell(uint32_t told[3]) {
@@ -128,7 +138,8 @@ int main(int argc, char **argv) {
                 most = MAX(most, bare());
                 tell(told);
                 // Something that came between two pictures shows in the next.
-                if (!strcmp(until, "now") || (!first && !told[*until != 'd'] && (*until != 'd' || told[1]))) break;
+                const bool number = *until >= '0' && *until <= '9';
+                if (!strcmp(until, "now") || (number && told[1] == (uint32_t)atoi(until) && still()) || (!first && !number && !told[*until != 'd'] && (*until == 'd' ? told[1] != 0 : still()))) break;
                 if (CACurrentMediaTime() > end) {
                     snprintf(error, sizeof error, "%u stayed empty and %u unfinished", told[0], told[1]);
                     good = false;
@@ -145,6 +156,7 @@ int main(int argc, char **argv) {
             if (quads_card().supportsBCTextureCompression) named = 4;
 #endif
             if (good) printf("%u %u %u %u %u %u %u\n", told[0], told[1], told[2], worst, most, pack, named);
+            fflush(stdout); // A test may wait for the end of a step.
         }
         if (!good) fprintf(stderr, "pieces: %s\n", error);
 #ifdef REND_PIECES

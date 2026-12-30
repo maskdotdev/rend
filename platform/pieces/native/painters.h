@@ -5,19 +5,24 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { PAINTERS = 4 };
+enum { PAINTERS = 4, PAINTER_TILES = 64 };
 
-// A piece at one stage. `order` is copied. The rows go to `color` and `soft`, which stay with the painter until it says that it
+typedef struct { const uint8_t *bytes; uint32_t size; } PainterTile;
+
+// A piece at one stage. `order` and the list of tiles are copied, and what is in the tiles stays until the painter ended. The rows go to `color` and `soft`, which stay with the painter until it says that it
 // ended. They hold the whole stage, and the bytes of a row follow from `pack`, the encoder's numbers for blocks or 0 for pixels.
 typedef struct {
     uint32_t ticket, stage, width, height, band, pack[2];
     const uint32_t *order;
     uint32_t words;
     uint8_t *color, *soft; // `soft` may be NULL if the game has nothing beside its colors
+    const PainterTile *tiles;
+    uint32_t tiled; // how many
 } PainterJob;
 
-// What happened since the last question. A painter that ended takes the next job.
-typedef struct { uint32_t ticket, rows; bool soft, ended; const char *failed; } PainterNews;
+// What happened since the last question. A painter that ended takes the next job. `asked` says that `misses` has which optional
+// tiles could still change the finished piece.
+typedef struct { uint32_t ticket, rows; bool soft, ended; const char *failed; bool asked; uint32_t misses; } PainterNews;
 
 // `files` is what pieces_packed in tools/export/projects/src/pieces_build.blood wrote, and stays until the painters are closed. A painter that ended calls
 // `wake`, unless another did since `painters_listen`.

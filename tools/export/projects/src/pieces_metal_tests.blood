@@ -65,12 +65,17 @@ priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, 
     if said.len() != steps.len() { fail Invalid { message: "The player told of ${said.len()} steps and not of ${steps.len()}" } }
     let out: Vec<PieceTold> = []
     for i in 0..steps.len() {
-        let n = [word.parse_u64() ?? 1_000_000 for word in said[i].split(" ")]
-        let picture = player_bytes("$dir/$i")?
-        if kind == "metal" { for p in 0..picture.len() / 4 { let blue = picture[4 * p]; picture[4 * p] = picture[4 * p + 2]; picture[4 * p + 2] = blue } }
-        out.push(PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6] })
+        out.push(pieces_mac_told(dir, kind, i, said[i])?)
     }
     out
+}
+
+/// What the program printed and wrote for step `i`.
+priv fn pieces_mac_told(dir: str, kind: str, i: u64, said: str) -> PieceTold needs { std.sys.Fs } fails { Invalid } {
+    let n = [word.parse_u64() ?? 1_000_000 for word in said.split(" ")]
+    let picture = player_bytes("$dir/$i")?
+    if kind == "metal" { for p in 0..picture.len() / 4 { let blue = picture[4 * p]; picture[4 * p] = picture[4 * p + 2]; picture[4 * p + 2] = blue } }
+    PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6] }
 }
 
 fn PieceMac.agrees(m: PieceMac, told: PieceTold, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
@@ -144,15 +149,122 @@ priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) 
     if pond_apart(told[0].picture, told[2].picture, 480).off < 2000 { fail Invalid { message: "The boat did not move" } }
 }
 
-priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+/// What the server of the wall does while a step runs.
+@derive(Copy, Eq)
+enum StoneMood { Silent, Drafts, Upper, Slow, Awake }
+
+priv struct StoneStep { mood: StoneMood, keys: u32 = 0, ticks: u64 = 0, pause: u64 = 0, until: str = "rest" }
+
+/// Plays the steps while this test is the server, and also returns how often the tile that is too large was fetched until each end.
+priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve, steps: [StoneStep]) -> (Vec<PieceTold>, Vec<u64>, bool)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let command = std.sys.command("/usr/bin/env")
+    for word in ["MTL_DEBUG_LAYER=1", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, "141820"] { std.sys.arg(mut command, word) }
+    for i in 0..steps.len() { for word in ["${steps[i].keys}", "${steps[i].ticks}", "${steps[i].pause}", steps[i].until.clone(), "$dir/$i"] { std.sys.arg(mut command, word) } }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) ?? fail Invalid { message: "The player did not start" }
+    errdefer std.sys.IoChild.abort(move child)
+    let got = std.bytes.Bytes.new()
+    let floods: Vec<u64> = []
+    let mood: Option<StoneMood> = .None
+    let end = std.sys.Clock.now() + 90 * SERVE_SECOND
+    loop {
+        let done = 0u64
+        for b in got.view_of() { if b == '\n' { done += 1 } }
+        while floods.len() < done { floods.push(w.asked.get("/stones/night/6/46/0") ?? 0) }
+        if done == steps.len() { break }
+        if mood != .Some(steps[done].mood) {
+            mood = .Some(steps[done].mood)
+            w.coarse = steps[done].mood == .Drafts
+            w.low = steps[done].mood == .Upper
+            w.late = match steps[done].mood { .Silent => 1000 * SERVE_SECOND, .Slow => 200_000_000, _ => 0 }
+            // What waited for a silent server comes now.
+            for i in 0..w.waiting.len() { w.waiting[i].1 = std.num.min(w.waiting[i].1, std.sys.Clock.now() + w.late) }
+        }
+        w.turn(mut s)?
+        if std.sys.Clock.now() > end { fail Invalid { message: "The player never ended step $done" } }
+        let more = try { child.read_stdout_within(mut got, 2_000_000)? } catch { std.sys.IoError { kind: .TimedOut, .. } => continue, std.sys.IoError { .. } => 0 }
+        if more == 0 { fail Invalid { message: "The player ended by itself in step $done" } }
+    }
+    let lines = std.text.from_utf8_lossy(got.view_of()).trim().split("\n")
+    let out: Vec<PieceTold> = []
+    for i in 0..steps.len() {
+        out.push(pieces_mac_told(dir, kind, i, lines[i])?)
+    }
+    let ended = child.close_exit() ?? .Unknown
+    (out, floods, ended == .Code(0))
+}
+
+/// The wall with the tiles of a server that is silent, slow and wrong, compared with arithmetic that knows nothing else of the game.
+priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
+    let g = pieces_game(root, [], "http://127.0.0.1:$port")?
+    pieces_made(root, dir, kind, g.project)?
+    let w = Stones { late: 0, waiting: [], asked: Map.new<str, u64>(), bytes: 0, coarse: false, low: false }
+    let steps: Vec<StoneStep> = [
+        StoneStep { mood: .Silent, ticks: 5, pause: 20, until: "now" },
+        StoneStep { mood: .Drafts, until: "draft" },
+        StoneStep { mood: .Upper, until: "3" }, // The upper row has all but what it can do without.
+        StoneStep { mood: .Awake },
+        StoneStep { mood: .Awake, keys: 4, ticks: 40 }, StoneStep { mood: .Awake, keys: 8, ticks: 40 },
+        StoneStep { mood: .Slow, keys: 1, ticks: 150, pause: 12, until: "now" }, // 6: a walk
+        StoneStep { mood: .Slow, keys: 33, ticks: 150, pause: 12 },
+        StoneStep { mood: .Awake, keys: 16, ticks: 1, until: "now" }, // 8: the night
+        StoneStep { mood: .Awake },
+        StoneStep { mood: .Silent, keys: 33, ticks: 100, pause: 4, until: "now" }, // 10: What it asks for here is of no use when it comes.
+        StoneStep { mood: .Awake, keys: 34, ticks: 100, pause: 4 },
+        StoneStep { mood: .Awake, keys: 33, ticks: 61, until: "2" }, // 12: to the tile that is too large
+        StoneStep { mood: .Awake, ticks: 60, pause: 17, until: "now" }, StoneStep { mood: .Awake, ticks: 60, pause: 17, until: "now" },
+    ]
+    if kind != "metal" { steps.push(StoneStep { mood: .Awake, keys: 34, ticks: 61 }); steps.push(StoneStep { mood: .Awake, until: "lost" }) }
+    let (told, floods, well) = pieces_mac_stones_play(dir, kind, mut w, mut s, steps)?
+    if !well { fail Invalid { message: "The player failed after its last step" } }
+    let ticks = 0u64
+    let at: Vec<(u64, u64, str)> = []
+    for i in 0..told.len() {
+        let one = told[i]
+        let world = one.world
+        ticks += steps[i].ticks
+        let word = [world[4 * n].to_u64() | world[4 * n + 1].to_u64() << 8 | world[4 * n + 2].to_u64() << 16 for n in 0..6u64]
+        at.push((word[1], word[2], if word[5] == 0 { "day" } else { "night" }))
+        std.sys.Stdio.eprintln("step $i at ${at[i].0}, ${at[i].1}: ${one.empty} empty, ${one.unfinished} unfinished, ${one.used} on the card, ${one.worst} empty at worst, ${floods[i]} floods")
+        if word[0] != ticks { fail Invalid { message: "Tiles changed the run: ${word[0]} ticks and not $ticks at step $i" } }
+        if steps[i].until != "rest" && steps[i].until != "lost" { continue }
+        let by = pond_apart(stone_wall(at[i].2, at[i].0, at[i].1), one.picture, PIECES_WIDE[0])
+        if by.off != 0 { fail Invalid { message: "The $kind player at step $i: ${by.off} pixels of the wall are wrong" } }
+    }
+    if told[0].empty != 6 { fail Invalid { message: "${told[0].empty} pieces were empty without a server" } }
+    if pond_apart(told[1].picture, told[3].picture, PIECES_WIDE[0]).off < 2000 { fail Invalid { message: "The draft looks like the finished wall" } }
+    let wall = stone_wall("day", 0, 0)
+    let seam = 240 * 4 * PIECES_WIDE[0]
+    let upper = 256 * 4 * PIECES_WIDE[0]
+    if told[2].picture[..seam] != wall[..seam] || told[2].picture[seam..upper] == wall[seam..upper] { fail Invalid { message: "The upper row is not finished without the tiles below it" } }
+    if told[6].worst != 0 { fail Invalid { message: "A walk showed ${told[6].worst} empty pieces" } }
+    if at[7].0 != 8400 || at[10].0 != 13400 { fail Invalid { message: "The runs ended at ${at[7].0} and ${at[10].0}" } }
+    if told[8].empty != 0 { fail Invalid { message: "The night left a hole" } }
+    if told[10].empty == 0 { fail Invalid { message: "Pieces came from a server that said nothing" } }
+    if told[14].unfinished != 2 || told[14].empty != 0 || floods[13] == 0 || floods[14] != floods[13] {
+        fail Invalid { message: "A tile that is too large was fetched ${floods[13]} times, then ${floods[14]} times, and left ${told[14].unfinished} unfinished" }
+    }
+    if (w.asked.get("/stones/day/6/2/0") ?? 0) != 2 || (w.asked.get("/moved/day/6/3/0") ?? 0) != 1 { fail Invalid { message: "Not every tile of the start came as it should" } }
+}
+
+priv fn pieces_mac_served(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server did not start" } }
+    let done = try { pieces_mac_stones(root, dir, kind, mut s)? }
+    serve_shut(move s)
+    done?
+}
+
+priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail Invalid { message: "No folder" } }
     let dir = "$root/.rend/qa/pieces-$kind-$what-${std.sys.Process.pid()}"
-    let done = try { if what == "walk" { pieces_mac_walk(root, dir, kind)? } else if what == "fail" { pieces_mac_fail(root, dir, kind)? } else if what == "lagoon" { pieces_mac_lagoon(root, dir, kind)? } else if what == "shore" { pieces_mac_lagoon(root, dir, kind, true)? } else { pieces_mac_blocks(root, dir, kind)? } }
+    let done = try { if what == "walk" { pieces_mac_walk(root, dir, kind)? } else if what == "fail" { pieces_mac_fail(root, dir, kind)? } else if what == "lagoon" { pieces_mac_lagoon(root, dir, kind)? } else if what == "stones" { pieces_mac_served(root, dir, kind)? } else if what == "shore" { pieces_mac_lagoon(root, dir, kind, true)? } else { pieces_mac_blocks(root, dir, kind)? } }
     build_clear(dir)?
     done?
 }
 
-priv fn pieces_mac_said(kind: str, what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn pieces_mac_said(kind: str, what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     try { pieces_mac_in(kind, what)?; "" } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
@@ -167,3 +279,6 @@ test "painted: the Mac player takes blocks where its card has them" { provide { 
 
 @tag("metal") @timeout(ms: 180000)
 test "painted: the Mac player moves the water of a package on painted ground" { provide { std.sys.Host } { assert pieces_mac_said("metal", "lagoon") == "" } }
+
+@tag("metal") @timeout(ms: 180000)
+test "painted: the Mac player shows the tiles of a silent, slow and wrong server like a page" { provide { std.sys.Host } { assert pieces_mac_said("metal", "stones") == "" } }

@@ -53,7 +53,8 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         fail Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
     if has(job.project, "pieces") && job.target != "web" {
-        if !core_empty(field(field(job.project, "pieces"), "tiles")) { fail Invalid { message: "Only a page can load tiles for painted pieces so far, not a player for ${job.target}" } }
+        let why = pieces_abroad(job.project, "A player for ${job.target}")
+        if why != "" { fail Invalid { message: why } }
     }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
