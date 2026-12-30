@@ -1,0 +1,89 @@
+namespace room_live
+
+// What runs outside the container: the players there, and whoever starts them.
+
+const ASKED: u64 = 300 // how often the clock is asked. The quickest answer counts
+const CLOCK_MS: f64 = 3.0 // that the two clocks may drift apart during a match. Beyond that no age is certain
+
+/// How far the clock of the container is ahead of this one, and how long the quickest answer took.
+fn bell_asked(j: Job) -> (i64, u64) needs { std.sys.Net, std.sys.Clock } fails { Stuck } {
+    let fd = std.sys.dial_udp(std.sys.SocketAddr.localhost(j.bell().to_u16())) catch { e => fail Stuck { why: "The clock of the lab cannot be asked: ${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail Stuck { why: "${e}" } }
+    let (ahead, best) = (0i64, std.u64.MAX)
+    let into = std.bytes.Bytes.new()
+    for i in 0..ASKED {
+        let word = std.bytes.Bytes.new()
+        word.push_u64_le(i)
+        let asked = std.sys.Clock.now()
+        let _ = std.sys.Net.send(fd, word.view_of()) catch { _ => () }
+        while std.sys.Clock.now() < asked + 20_000_000 {
+            into.clear()
+            let got = std.sys.Net.recv_upto(fd, mut into, 64) catch { _ => 0 }
+            let now = std.sys.Clock.now()
+            if got != 16 || std.bytes.load_u64_le(into.view_of(), 0) != i { continue }
+            if now - asked < best {
+                best = now - asked
+                ahead = std.bytes.load_u64_le(into.view_of(), 8).to_i64() - (asked + best / 2).to_i64()
+            }
+            break
+        }
+    }
+    if best == std.u64.MAX { fail Stuck { why: "The clock of the lab did not answer" } }
+    (ahead, best)
+}
+
+/// Nobody asks for the time any more.
+fn bell_over(j: Job) needs { std.sys.Net } {
+    let fd = std.sys.dial_udp(std.sys.SocketAddr.localhost(j.bell().to_u16())) catch { _ => return }
+    for _ in 0..3 { std.sys.Net.send(fd, std.bytes.of_str("over").view_of()) ?? () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Starts every player outside, waits for them and leaves their notes where the judge finds them.
+fn play_outside(asked: Job) needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Stuck } {
+    let paper = "${asked.dir}/job"
+    let began = std.sys.Clock.now()
+    while !is_there(paper) {
+        if std.sys.Clock.now() > began + SECOND * 60 { fail Stuck { why: "The lab did not begin" } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+    let j = Job { dir: asked.dir.clone(), outside: true, ..job_of(text(paper))? }
+    let (ahead, quick) = bell_asked(j)?
+    let cmds: Vec<std.sys.Command> = []
+    for who in 0..j.mac { cmds.push(myself("player", Job { who, skew: ahead, ..j.clone() }, "")?) }
+    let width = cmds.len()
+    let broken = ""
+    let who = 0u64
+    for out in std.sys.run_batch(cmds, width) catch { e => fail Stuck { why: "${e}" } } {
+        if !(out.status is .Code { code: 0 }) { broken = "${broken}Player ${who} outside stopped. ${out.stderr}" }
+        who += 1
+    }
+    if broken != "" { fail Stuck { why: broken } }
+    let (then, slow) = bell_asked(j)?
+    bell_over(j)
+    save("${j.dir}/clock", std.bytes.of_str("${(then - ahead).abs()} ${std.num.max(quick, slow)}").view_of())?
+}
+
+fn in_ms(ns: str) -> f64 { (std.num.parse_u64(ns) ?? 0).to_f64() / 1_000_000.0 }
+
+/// Waits until the players outside are done, and says how far the clocks came apart and how exactly that is known, both
+/// in milliseconds.
+fn outside_done(j: Job) -> (f64, f64) needs { std.sys.Clock, std.sys.Fs } fails { Stuck } {
+    let until = std.sys.Clock.now() + SECOND * 30
+    while !is_there("${j.yard}/clock") {
+        if std.sys.Clock.now() > until { fail Stuck { why: "The players outside did not come to an end" } }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    let words = split(text("${j.yard}/clock"))
+    if words.len() != 2 { fail Stuck { why: "Nobody knows what time it was outside" } }
+    let (apart, sure) = (in_ms(words[0]), in_ms(words[1]) / 2.0)
+    if apart > CLOCK_MS { fail Stuck { why: "The clocks of the Mac and of the lab came ${apart} ms apart, so this match says nothing about ages" } }
+    (apart, sure)
+}
+
+/// Stops this program for a while, as a computer does that sleeps. The rest of the world goes on.
+fn nap(seconds: u64) needs { std.sys.Process } {
+    let me = std.sys.Process.pid()
+    let _ = tool("sh", ["-c", "(sleep ${seconds}; kill -CONT ${me}) >/dev/null 2>&1 & kill -STOP ${me}"]) catch { _ => "" }
+}

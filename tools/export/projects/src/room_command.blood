@@ -15,7 +15,8 @@ priv fn room_help() -> str {
   ./rend room GAME [--players N] [--delay MS] [--uneven MS] [--loss PERCENT] [--cuts SECONDS]
                    [--seconds N] [--piece SECONDS] [--seed N] [--save FILE] [--json]
   ./rend room GAME --sockets [--kill SECOND] [...]
-  ./rend room GAME --lab [--kill SECOND] [--no-udp N] [--disk KIB] [...]
+  ./rend room GAME --lab [--mac N] [--kill SECOND] [--no-udp N] [--deaf N] [--since SECOND] [--moves SECONDS]
+                   [--nap SECOND] [--disk KIB] [...]
   ./rend room GAME --test
   ./rend replay GAME FILE
   ./rend inspect GAME FILE [--at N | --when 'CONDITION' | --track NAMES | --against FILE] [--fields NAMES] [--json]
@@ -45,7 +46,12 @@ players' pictures and the recording holds for every network. How long a tick tak
                   Needs Docker, and some minutes the first time
 
   --kill SECOND   the server dies then at a bad moment and is started again. The seed says at which of four moments
+  --mac N         so many players run on this Mac, over the QUIC of its own system, and the others in the container (--lab)
   --no-udp N      so many players are in a network that lets no UDP through (--lab)
+  --deaf N        so many hear nothing over UDP, though the server hears them (--lab)
+  --since SECOND  both are so only from then on
+  --moves SECONDS so often every player on the Mac gets another address (--mac)
+  --nap SECOND    the computer of the first player falls asleep then, for 15 seconds (--lab)
   --disk KIB      the recording goes to a disk with so much room (--lab)"#
 }
 
@@ -198,7 +204,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         if name == "test" { o.tests = true; continue }
         if name == "sockets" { o.sockets = true; continue }
         if name == "lab" { o.lab = true; continue }
-        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
+        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk", "mac", "deaf", "since", "moves", "nap"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
         let value = ""
         if end != word.len() { value = word[end + 1..].clone() }
         else {
@@ -217,7 +223,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
             o.numbers.insert(name, (share * 100.0).round().to_u64())
             continue
         }
-        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
+        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "deaf" => (0u64, 16u64), "mac" => (0u64, 16u64), "since" => (1u64, 3600u64), "moves" => (3u64, 3600u64), "nap" => (5u64, 3600u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
         let n = play_whole(value, name, least, most)?
         o.numbers.insert(name, n)
     }
@@ -225,7 +231,9 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
     if o.sockets && o.lab { fail Invalid { message: "Choose --sockets or --lab" } }
     let given = o.numbers
     if given.contains("kill") && !o.sockets && !o.lab { fail Invalid { message: "--kill needs a server that is a process of its own. Add --sockets or --lab" } }
-    for name in ["no-udp", "disk"] { if given.contains(name) && !o.lab { fail Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
+    for name in ["no-udp", "disk", "mac", "deaf", "since", "nap"] { if given.contains(name) && !o.lab { fail Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
+    if given.contains("moves") && (given.lookup("mac") ?? 0) == 0 { fail Invalid { message: "--moves needs --mac N, because only players on the Mac have a computer that can move" } }
+    if given.contains("since") && !given.contains("no-udp") && !given.contains("deaf") { fail Invalid { message: "--since says from when on --no-udp or --deaf is so. Add one of them" } }
     if o.sockets { for name in ["delay", "uneven", "loss", "cuts"] { if given.contains(name) { fail Invalid { message: "--$name needs --lab. Only Linux can delay and lose packets below the sockets" } } } }
     o
 }
@@ -239,6 +247,10 @@ priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let seats = g.settings.seats
     let players = o.numbers.lookup("players") ?? seats
     if players > seats { fail Invalid { message: "${g.settings.title} has $seats seats" } }
+    if (o.numbers.lookup("mac") ?? 0) > 0 {
+        if std.sys.Env.var("REND_OS") != .Some("darwin") { fail Invalid { message: "--mac needs a Mac, whose own QUIC its players speak" } }
+        if (o.numbers.lookup("mac") ?? 0) > players { fail Invalid { message: "--mac says how many of the $players players run on this Mac" } }
+    }
     if o.sockets || o.lab {
         let report = room_live(root, g, o, players)?
         let good = field(report, "holds").as_bool() ?? false

@@ -77,9 +77,10 @@ Everything that a seat may see where things are has to fit into one packet of 1,
 | `./rend room GAME` | The whole match in one program, faster than a clock, with a network made of numbers. The same seed is the same match again |
 | `./rend room GAME --sockets` | A server and players as processes of their own on this computer, over a WebSocket |
 | `./rend room GAME --lab` | The same in a container that reaches no network, over QUIC. Linux itself delays and loses the packets there. Needs Docker |
+| `./rend room GAME --lab --mac N` | The same, but N of the players run on this Mac and call over the QUIC of its own system |
 | `./rend room GAME --test` | The tests in the folder `room` |
 
-`--delay`, `--uneven`, `--loss` and `--cuts` make the line worse, and `--kill SECOND` ends the server without a word and starts it again. `./rend room --help` has them all. The command fails if a limit was missed, and `--json` has every number.
+`--delay`, `--uneven`, `--loss` and `--cuts` make the line worse, and `--kill SECOND` ends the server without a word and starts it again. In the lab `--no-udp N` puts so many players into a network without UDP, `--deaf N` lets them send and hear nothing, `--nap SECOND` puts a player's computer to sleep for 15 seconds, and `--moves SECONDS` changes the address of every player on the Mac. `./rend room --help` has them all. The command fails if a limit was missed, and `--json` has every number.
 
 After a match the command plays the recording again, asks `view` what each seat was allowed to see in every tick and compares that with what every player held then. It also opens every byte that was sent and looks for records that this seat must not have.
 
@@ -165,12 +166,13 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 
 ## How it is kept
 
-`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as on a Mac.
+`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as a server on a Mac does. Players on a Mac have `platform/net/apple`, which calls over Apple's Network framework, so an app carries no library for it.
 
 ```sh
 ./rend blood test packages/rooms packages/net
 ./tools/checks/run rooms            # takes out each safeguard and has a test notice
 ./tools/checks/run rooms --live     # the same with a server that dies
 ./tools/checks/run rooms --lab      # the same with a full disk and a flood of QUIC, in Docker
+./tools/checks/run rooms --mac      # the same with the calls of a Mac, whose server is in Docker
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

@@ -3,6 +3,7 @@ namespace room_live
 // One player without a window. The bot of the game holds the keys, and everything else is what a player with a window does.
 
 const FRAME: u64 = SECOND / 60
+const NAP: u64 = 15 // seconds. The server waits for ten of them and then gives the line up, but not the seat
 
 linear struct Player<B: rooms.Bot + std.Storable> {
     guest: rooms.Guest<B>,
@@ -43,18 +44,29 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
     let wants = true
     let (_, gone) = traffic("way")
     let who = 1000 + job.who.to_u32()
+    let called = 0u64
+    let alone = if job.since > 0 { job.zero + job.since * SECOND } else { 0u64 } // since when UDP does not get through, or the first call
+    let sleeps = job.nap > 0 && job.who == 0
+    let (woke, before) = (0u64, 0u32) // when, and which picture was the last one before that
     // They stop looking a moment before the server closes.
     let end = job.end().saturating_sub(SECOND / 4)
     let first = due
     while true {
-        let now = std.sys.Clock.now()
+        let now = job.now()
         if now >= end { break }
+        if sleeps && now >= job.zero + job.nap * SECOND {
+            sleeps = false
+            before = p.guest.seen.tick
+            nap(NAP)
+            now = job.now()
+            woke = now
+        }
         if p.guest.refused is .Some(why) { if wants_ticket(why) { wants = true } }
         if wants && now >= first {
             // Only the server knows where it listens. In a second life it is the same place.
-            let port = std.num.parse_u64(text("${job.dir}/desk").trim()) ?? 0
+            let port = job.port("desk", PORT + 1)
             if port > 0 {
-                if p.errand.run(job.server(port.to_u16())?, key, who, now) is .Some((life, ticket)) {
+                if p.errand.run(job.server(port)?, key, who, now) is .Some((life, ticket)) {
                     p.guest.admit(ticket)
                     p.life = life
                     p.sheet.tickets += 1
@@ -63,20 +75,27 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
             }
         }
         if p.life > 0 && !wants && p.guest.calls(now) {
-            let port = std.num.parse_u64(text("${job.dir}/port").trim()) ?? 0
-            p.line.dial(job.server(port.to_u16())?, p.guest.plain, "room.test", certificate, now)
+            p.line.dial(job.server(job.port("port", PORT))?, p.guest.plain, "room.test", certificate, now)
             p.guest.dialed(now)
+            if alone == 0 { alone = now }
+            if !p.guest.plain { p.sheet.calls.push(0xffff_ffff); called = now }
             p.greeted = false
         }
         let heard = p.line.hear(now)
         // Read after the sockets. Before them, a pause of this program would make a message older than the moment it was sent.
-        now = std.sys.Clock.now()
-        if p.line.is_open() && !p.greeted { p.greeted = true; p.guest.opened() }
+        now = job.now()
+        if p.line.is_open() && !p.greeted {
+            p.greeted = true
+            p.guest.opened()
+            if p.guest.plain { if p.sheet.whole == 0 && now > alone { p.sheet.whole = ((now - alone) / 1000).to_u32() | 1 } } else { let last = p.sheet.calls.len() - 1; p.sheet.calls[last] = std.num.min((now - called) / 1000, 0xffff_fffe).to_u32() }
+        }
         for m in heard {
             let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
             p.guest.heard(m.channel, m.bytes.view_of(), now)
             if p.guest.begun != begun { p.turns(wholes); p.room = p.life }
         }
+        // The first ones may still be from before the sleep.
+        if woke > 0 && p.sheet.back == 0 && p.guest.seen.tick > before + p.guest.plan.within(NAP * 900) { p.sheet.back = ((now - woke) / 1000).to_u32() | 1 }
         if p.guest.dials > 0 && p.line.is_dead() && !p.guest.anew { p.guest.dropped() }
         if now >= due {
             if p.guest.dials > 0 { p.guest.frame(now); p.sheet.late.push(std.num.min((now - due) / 1000, 0xffff_ffff).to_u32()) }

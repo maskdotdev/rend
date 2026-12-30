@@ -12,3 +12,5 @@ RUN mkdir /ngtcp2 && cd /ngtcp2 \
     && make -s -j8 install >/dev/null && ldconfig && rm -rf /ngtcp2
 COPY bootstrap /rend/tools/bootstrap
 RUN /rend/tools/bootstrap && ln -s /rend/.rend/toolchain/blood /usr/local/bin/blood
+# For players outside the container, whose way leads through its addresses.
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends iptables >/dev/null && rm -rf /var/lib/apt/lists/*
