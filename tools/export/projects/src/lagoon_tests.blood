@@ -188,6 +188,39 @@ priv fn Lagoon.wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> 
     l.flat.paint([lagoon_flat(list)], pond_view([480, 320]))?[0].clone()
 }
 
+// A recording uses the painter that the browser comparison replaces with a single atlas.
+// Keep one painter across both places and all detail choices as replay does for a sheet.
+priv fn lagoon_replayed(l: Lagoon) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let reel = l.game.reel([])?
+    let pieces: Vec<Vec<u8>> = []
+    let flat: Vec<Vec<u8>> = []
+    for ticks in [40u64, 151] {
+        for _ in 0..ticks { l.game.tick(mut reel, 1)? }
+        for tier in 0..3u64 {
+            let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
+            assert module_word(list, 0, 39) != 0
+            flat.push(lagoon_flat(list))
+            pieces.push(move list)
+        }
+    }
+    let shown = l.game.paint(move pieces, pond_view([480, 320]))?
+    let wanted = l.flat.paint(move flat, pond_view([480, 320]))?
+    assert shown.len() == 6 && wanted.len() == 6
+    for i in 0..shown.len() { assert shown[i] == wanted[i] }
+}
+
+@timeout(ms: 180000)
+test "lagoon: replay samples painted pieces beside repeating pictures exactly like an atlas" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let dir = "$root/.rend/qa/lagoon-replay-${std.sys.Process.pid()}"
+        build_make(dir)?
+        let done = try { lagoon_replayed(lagoon_build(root, dir, true)?)? }
+        build_clear(dir)?
+        done?
+    }
+}
+
 /// Until the painters have finished what shows and what shows soon, without letting time pass for the game.
 priv fn lagoon_rest(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     c.until(tab, "advance(1, 0); (p => String(p.unfinished === 0 && p.painting === 0 && p.empty === 0 && p.used >= 4))(rendPieces())", "true")?
