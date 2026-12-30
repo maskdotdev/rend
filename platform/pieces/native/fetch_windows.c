@@ -4,6 +4,7 @@
 #include <winhttp.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 enum { READS = 32768 }; // bytes at once
 
@@ -17,6 +18,7 @@ typedef struct Fetch {
     int status; // what tile_end will hear
     int said; // by the server
     size_t refusal; // Bytes of it.
+    uint64_t left; // Bytes of the body, UINT64_MAX when the server did not say how many.
     ULONGLONG started;
     char bytes[READS];
 } Fetch;
@@ -54,13 +56,27 @@ static int status_of(HINTERNET request) {
     return (int)status;
 }
 
+// How long the body is. What WinHTTP unpacks has another length than the server says.
+static uint64_t length_of(HINTERNET request) {
+    wchar_t said[32], *end;
+    DWORD size = sizeof said;
+    if (WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX, NULL, &size, WINHTTP_NO_HEADER_INDEX) ||
+        GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND) return UINT64_MAX;
+    size = sizeof said;
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, said, &size, WINHTTP_NO_HEADER_INDEX)) return UINT64_MAX;
+    const uint64_t length = wcstoull(said, &end, 10);
+    return end == said ? UINT64_MAX : length;
+}
+
 // What WinHTTP told, with 0 for the beginning, and the step after it. A request that is closed meanwhile takes none. The next step can be
 // done before the call returns, which is told inside of it and goes on here, so that a large tile needs no deeper stack than a small one.
 static void go(Fetch *fetch, DWORD what, DWORD size) {
     for (;;) {
         if (what == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR || GetTickCount64() - fetch->started > 1000 * FETCH_SECONDS) return shut(fetch, 0);
         if (what == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
-            if (!size) return shut(fetch, fetch->said);
+            // A connection that broke ends like a whole answer.
+            if (!size) return shut(fetch, !fetch->left || fetch->left == UINT64_MAX ? fetch->said : 0);
+            if (fetch->left != UINT64_MAX) fetch->left -= size < fetch->left ? size : fetch->left;
             if (fetch->said != 200) {
                 if ((fetch->refusal += size) > FETCH_REFUSAL) return shut(fetch, fetch->said);
             } else if (!tile_add(fetch->tile, fetch->bytes, size)) return shut(fetch, 0);
@@ -70,7 +86,10 @@ static void go(Fetch *fetch, DWORD what, DWORD size) {
         BOOL goes = request != NULL;
         fetch->within = GetCurrentThreadId();
         fetch->what = 0;
-        if (request && what == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) goes = (fetch->said = status_of(request)) != 0;
+        if (request && what == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) {
+            goes = (fetch->said = status_of(request)) != 0;
+            fetch->left = length_of(request);
+        }
         if (!goes) {}
         else if (!what) goes = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, (DWORD_PTR)fetch);
         else if (what == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE) goes = WinHttpReceiveResponse(request, NULL);

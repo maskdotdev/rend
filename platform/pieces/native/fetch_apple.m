@@ -1,4 +1,5 @@
 // Apple's own loading brings the tiles. It unpacks what a server said is packed and refuses plain HTTP to other computers.
+// It takes an answer of HTTP/1.1 in chunks for whole when the connection broke before the last one, and says so to nobody.
 #import <Foundation/Foundation.h>
 #include "fetch.h"
 
