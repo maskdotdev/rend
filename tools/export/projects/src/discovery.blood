@@ -18,11 +18,7 @@ pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } 
         std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder)
     }
     let home = path_relative(root, real)
-    let fields = path_record(root, path_join(home, "package.blood"), "Package")?
-    let name = match path_field(fields, "name") {
-        .Some(.Word { text }) => text.clone(),
-        _ => "",
-    }
+    let name = path_own_name(root, home)?
     if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
     // Builds, recordings and previews are kept by name.
     let known = path_named(root, name)?
@@ -30,6 +26,14 @@ pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } 
         fail Invalid { message: "$file has the name of ${known.home}. Rename one" }
     }
     Found { name, home }
+}
+
+/// The name in a folder's package.blood, or "". It can stand anywhere in the record, and what a comment says is no name.
+priv fn path_own_name(root: str, home: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    match path_field(path_record(root, path_join(home, "package.blood"), "Package")?, "name") {
+        .Some(.Word { text }) => text.clone(),
+        _ => "",
+    }
 }
 
 /// What to type for this game in a command.

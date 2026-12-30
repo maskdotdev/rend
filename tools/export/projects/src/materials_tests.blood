@@ -33,6 +33,9 @@ test "materials: a package that a game names brings its shader, numbers and sett
         // Another renderer knows nothing of them.
         let stage = std.json.Value.parse(r#"{"renderer":"stage"}"#)?
         assert !presentations(stage, "g.json", Location { root: "/repo", home: "examples/loom" }, "stage")?.selected.encode().contains("rug")
+        // The name can stand behind a comment with another one.
+        path_put("/repo/examples/loom/package.blood", "// name: \"old\"\nPackage { caps: [], deps: [Dep { name: \"rug\", source: .Path { path: \"rug\" } }], name: \"loom\" }")?
+        assert material_shown(r#"{"quads":16}"#)?.contains("rug.frag")
         // A package without a rend.json changes nothing.
         let plain = std.json.Value.parse(r#"{"renderer":"quads","presentation":{"quads":16}}"#)?
         assert presentations(plain, "g.json", Location { root: "/repo", home: "examples/moth" }, "quads")?.selected.encode() == r#"{"frameWords":168,"frameSpan":1,"presentation":{"quads":16}}"#
