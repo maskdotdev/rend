@@ -208,7 +208,11 @@ test "a room that began anew is another room, and what the shop did stays done" 
     for g in m.guests { assert g.refused == .Some(.Unknown) }
     m.admit(0)
     m.admit(1)
-    m.run(6000, pond_words)
+    m.run(3000, pond_words)
+    // The new room counts its ticks from the start. Whoever still counts like the old one holds keys for a time long to come.
+    let was = m.host.room.ducks
+    m.run(3000, pond_words)
+    for i in 0..2u64 { assert m.host.room.ducks[i].x != was[i].x || m.host.room.ducks[i].y != was[i].y }
     for g in m.guests { assert g.playing() && g.wrong == 0 }
     assert m.shop.slices > baked && m.host.count.joined == 2
 }

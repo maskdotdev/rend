@@ -29,7 +29,7 @@ pub struct Guest<B: Bot> {
     priv pace: net.Clock,
     priv next_pace: net.Clock,
     priv paced: u64 = 0,
-    priv base: Option<u32> = .None, // the room's tick in the player's own tick 0
+    priv base: Option<u32> = .None, // the room's tick in the player's own tick 0. It wraps
     priv beats: u64 = 0, // ticks of the player's own
     priv next: u64 = 0, // when the next of them is due
     priv drift: u32 = 0,
@@ -136,7 +136,14 @@ fn Guest.begins<B: Bot>(mut g: Guest<B>) {
     g.waiting.clear()
     g.applied = 0
     let shapes = std.mem.replace(mut g.seen.shapes, [])
-    g.seen = Seen { shapes: move shapes, steers: g.seen.steers }
+    g.seen = Seen { shapes: move shapes }
+    // Another room has another clock and counts its ticks from the start. What was held was held in the old one.
+    g.holds = Holds {}
+    g.pace = net.Clock.new(g.plan.tick_ns())
+    g.next_pace = net.Clock.new(g.plan.tick_ns())
+    g.paced = 0
+    g.base = .None
+    g.drift = 0
 }
 
 fn Guest.turned<B: Bot>(mut g: Guest<B>, why: Why) {
@@ -238,7 +245,8 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
 fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
     let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
     if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
-        if wants is .Some(tick) { if tick.to_u64() > g.beats { g.base = .Some(tick - g.beats.to_u32()) } }
+        // A player may have been waiting for longer than the room exists, so this can be below zero.
+        if wants is .Some(tick) { g.base = .Some(tick.wrapping_sub(g.beats.to_u32())) }
     }
     if g.base is .Some(base) { g.acts(base, wants, now) }
     g.beats += 1
@@ -249,7 +257,7 @@ fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
 }
 
 fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) {
-    let tick = base + g.beats.to_u32()
+    let tick = base.wrapping_add(g.beats.to_u32())
     // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
     if wants is .Some(want) {
         if want > tick + 1 || want + 1 < tick { g.drift += 1 } else { g.drift = 0 }
@@ -258,9 +266,9 @@ fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) 
             if want > tick {
                 let same = g.holds.at(tick - 1) ?? Hold {}
                 for t in tick..want { g.holds.say(t, same) }
-                g.base = .Some(want - g.beats.to_u32())
+                g.base = .Some(want.wrapping_sub(g.beats.to_u32()))
                 tick = want
-            } else if g.beats.to_u32() < want { g.base = .Some(want - g.beats.to_u32()) }
+            } else { g.base = .Some(want.wrapping_sub(g.beats.to_u32())) }
         }
     }
     g.seen.steers = tick
