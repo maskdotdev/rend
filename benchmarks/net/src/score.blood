@@ -48,12 +48,14 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
     for seat in 0..players.len() {
         let latest = 0u32
         let pictures = 0u32
+        let early = 0u32 // pictures of something that had not happened yet. Then a clock was wrong
         let (p, _, notes) = replay_player(players[seat].view_of(), { p, now =>
             if p.step() is .Some(_) {
                 // Pictures come at the same distance as ticks, but at a moment of their own.
                 pictures += 1
                 while latest + 1 < truth.ticks() && truth.times[latest.to_u64() + 1] <= now { latest += 1 }
-                s.ages.push(((now - truth.times[p.held.to_u64()]) / 1000).to_u32())
+                if now < truth.times[p.held.to_u64()] { early += 1 }
+                s.ages.push((now.saturating_sub(truth.times[p.held.to_u64()]) / 1000).to_u32())
                 for place in 0..PLACES {
                     if place == seat { continue }
                     let seen = p.poses[place]
@@ -66,6 +68,7 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
                 if p.tick < truth.ticks() { s.own.push(apart(p.own, truth.at(p.tick, seat)).to_u32()) }
             }
         })?
+        if early > 0 { s.wrongs.push("player ${seat + 1} saw ${early} pictures before they were true") }
         let answered = 0u32
         for shot in p.fired {
             if shot.verdict != 0 { answered += 1 }

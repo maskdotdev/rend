@@ -35,9 +35,9 @@ fn Host.dismiss(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys
     for id in std.mem.replace(mut h.tape.room.ended, []) { h.end(id, now) }
 }
 
-fn Host.hear_wires(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Broken } {
+fn Host.hear_wires(mut h: Host) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Broken } {
     while wire_accept(h.door, h.next * 2 + 1)? is .Some(w) {
-        h.tape.opened(w.id, now)
+        h.tape.opened(w.id, std.sys.Clock.now())
         h.wires.push_linear(move w)
         h.next += 1
     }
@@ -47,19 +47,20 @@ fn Host.hear_wires(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.
         h.wires[i].hear(mut heard)
         if h.wires[i].dead { over.push(h.wires[i].id) }
     }
+    let now = std.sys.Clock.now() // not before the sockets were read, as in the player
     for m in heard { h.tape.heard(m.id, m.channel, m.bytes.view_of(), now) }
     for id in over { h.end(id, now) }
     h.dismiss(now)
 }
 
-fn Host.hear_callers(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+fn Host.hear_callers(mut h: Host) needs { quic.Native, std.sys.Net, std.sys.Clock } {
     let heard: Vec<Heard> = []
     let streams: Vec<(u64, quic.StreamId)> = []
     let moved: Vec<u64> = []
     let over: Vec<u64> = []
     while h.server.next_event() is .Some(event) {
         match event {
-            .PeerConnected { conn_id, .. } => { h.callers.push(Caller { conn: conn_id }); h.tape.opened(conn_id * 2, now) },
+            .PeerConnected { conn_id, .. } => { h.callers.push(Caller { conn: conn_id }); h.tape.opened(conn_id * 2, std.sys.Clock.now()) },
             .StreamReadable { conn_id, stream_id, .. } => { if !streams.contains((conn_id, stream_id)) { streams.push((conn_id, stream_id)) } },
             .DatagramReceived { conn_id } => { if !moved.contains(conn_id) { moved.push(conn_id) } },
             .PeerClosed { conn_id, .. } => over.push(conn_id),
@@ -81,6 +82,7 @@ fn Host.hear_callers(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, st
             heard.push(Heard { id: conn * 2, channel: net.LOOSE, bytes: one })
         }
     }
+    let now = std.sys.Clock.now()
     for m in heard { h.tape.heard(m.id, m.channel, m.bytes.view_of(), now) }
     for conn in over { h.end(conn * 2, now) }
     h.dismiss(now)
@@ -141,9 +143,9 @@ fn play_host(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.C
         let left = due.saturating_sub(std.sys.Clock.now())
         // It wakes up at least every millisecond, so that both kinds of connection wait equally long for it.
         h.server.drive_once(if left > 1_200_000 { 1 } else { 0 }) catch { e => fail Broken { why: "${e}" } }
+        h.hear_wires()?
+        h.hear_callers()
         let now = std.sys.Clock.now()
-        h.hear_wires(now)?
-        h.hear_callers(now)
         if now >= due {
             h.tape.turn(now)
             let tick = h.tape.room.tick

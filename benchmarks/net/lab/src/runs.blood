@@ -85,14 +85,16 @@ fn score_of(job: Job) -> net_bench.Score needs { std.sys.Fs } fails { Broken } {
 
 /// Every condition, way and seed that was asked for. The ways of one condition play at the same time, each time in
 /// another order, so that a busy moment of the computer never meets only one of them.
-fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+///
+/// Returns how many runs could not be judged. Their tapes stay.
+fn measure(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
     papers()?
     folder(OUT)?
     let quick = word(words, "quick", 0)? == 1
     let seeds = word(words, "seeds", if quick { 2 } else { 5 })?
     let first = word(words, "first", 1)?
     let steps = word(words, "steps", if quick { 1200 } else { 3600 })?.to_u32()
-    let width = word(words, "width", 16)?
+    let width = word(words, "width", 24)?
     let lines: Vec<net_bench.Line> = []
     if quick { for round in [50u32, 150] { lines.push(net_bench.Line { round, loss: 20 }) } }
     else { for round in [50u32, 150] { for (loss, bursts) in [(0u32, net_bench.EVEN), (20, net_bench.EVEN), (50, net_bench.EVEN), (20, net_bench.BY_PACKET), (50, net_bench.BY_PACKET), (20, net_bench.BY_CLOCK), (50, net_bench.BY_CLOCK)] { lines.push(net_bench.Line { round, loss, bursts }) } } }
@@ -121,9 +123,18 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     let scores: Vec<net_bench.Score> = []
     let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced unseen tardy_us most_packets dropped wrongs\n"
     let wrongs = 0u64
+    let broken = 0u64
     let (kind, tardy) = ("", 0u32)
     for job in jobs {
-        let s = score_of(job)?
+        let s = score_of(job) catch {
+            Broken { why } => {
+                say(why)
+                broken += 1
+                folder("${OUT}/broken-${job.number}")?
+                for name in ["room", "player1", "player2"] { save("${OUT}/broken-${job.number}/${name}", read("${job.dir()}/${name}")?.view_of())? }
+                continue
+            }
+        }
         let (most, dropped) = (0u64, 0u64)
         for line in std.text.from_utf8_lossy(read("${job.dir()}/queues")?.view_of()).split("\n") {
             let w = split(line)
@@ -157,7 +168,9 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     }
     save("${OUT}/runs.txt", std.bytes.of_str(table).view_of())?
     save("${OUT}/table.md", std.bytes.of_str(text).view_of())?
+    if broken > 0 { text = "${text}\n${broken} runs could not be judged and are missing above. Their tapes are in broken-NUMBER.\n" }
     std.sys.Stdio.write_out(text) catch { _ => () }
+    broken
 }
 
 fn troubles(words: [str]) -> Vec<Job> fails { Broken } {

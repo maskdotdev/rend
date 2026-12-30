@@ -63,13 +63,16 @@ fn Guest.give_up(mut g: Guest) needs { quic.Native, std.sys.Net, std.sys.Poll } 
     }
 }
 
-fn Guest.hear(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
+/// Takes in what has come. The clock is read after the sockets. Before them, a pause of this program in between would make a
+/// message older than the moment it was sent.
+fn Guest.hear(mut g: Guest) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } {
     let both = g.tape.player.way == net_bench.BOTH
     let heard: Vec<Heard> = []
     let line = if both { net_bench.LINE } else { net_bench.WHOLE }
     let over = false
     for i in 0..g.wires.len() {
         g.wires[i].hear(mut heard)
+        let now = std.sys.Clock.now()
         if g.wires[i].opened && !g.told {
             g.told = true
             if g.kind == "" { g.kind = g.wires[i].congestion() }
@@ -81,12 +84,13 @@ fn Guest.hear(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.os.L
     heard.clear()
     let part = if both { net_bench.AIR } else { net_bench.WHOLE }
     for i in 0..g.links.len() {
-        g.links[i].hear(now, mut heard)
+        g.links[i].hear(std.sys.Clock.now(), mut heard)
+        let now = std.sys.Clock.now()
         if g.links[i].opened && !g.linked { g.linked = true; g.tape.opened(part, now) }
         for h in heard { g.tape.heard(part, h.channel, h.bytes.view_of(), now) }
         over = over || g.links[i].dead
     }
-    if over && !g.tape.player.anew { g.tape.lost(now) }
+    if over && !g.tape.player.anew { g.tape.lost(std.sys.Clock.now()) }
 }
 
 fn Guest.speak(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
@@ -135,7 +139,8 @@ fn play_guest(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.
         let due = first + frame * net_bench.TICK_NS
         let now = std.sys.Clock.now()
         if g.tape.player.anew && now >= first && now >= g.dialed + 250_000_000 { g.dial(now)? }
-        g.hear(now)
+        g.hear()
+        now = std.sys.Clock.now()
         if now >= due {
             g.tape.frame(now)
             frame += 1
