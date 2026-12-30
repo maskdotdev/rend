@@ -627,14 +627,21 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
         (slot.upload?.early && (slot.upload.width !== data.width || slot.upload.height !== data.height ||
           slot.upload.format !== data.format))))) {
       data.port?.postMessage(false)
+      const resume = data.error && refinement(slot)
       cancel(slot)
-      failed(slot, data.error || "Invalid picture dimensions or mip format.")
+      failed(slot, data.error || "Invalid picture dimensions or mip format.", resume)
     } else if (!data.cancelled) {
       slot.upload ||= { queue: [] }
       if (data.port) slot.upload.port = data.port
       slot.upload.detail = true
       if (!policy && slot.upload.early && !data.baked) data.levels.length = 3
-      slot.upload.queue.push({ level: slot.base || 0, ...data, row: 0 })
+      const job = slot.upload
+      if (data.reverse && data.more && data.level - job.base >= job.lod) {
+        // The retry starts at the coarsest level. Do not write a level in
+        // view, or reduce its detail. Return its worker credit exactly once.
+        const buffer = data.levels[data.level].buffer
+        job.port.postMessage(buffer, [buffer])
+      } else job.queue.push({ level: slot.base || 0, ...data, row: 0 })
     }
     decode()
   }
@@ -666,7 +673,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     slot.ticket++
     slot.controller?.abort()
     clearTimeout(slot.timeout)
-    clearTimeout(slot.retry)
+    clearTimeout(slot.retry?.timer)
     slot.upload?.port?.postMessage(false)
     slot.upload?.port?.close()
     if (slot.upload?.page && slot.upload.page !== slot.page) gl.deleteTexture(slot.upload.page)
@@ -741,22 +748,34 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     else { cancel(slot); failed(slot, "Texture upload refused") }
   }
 
-  function failed(slot, error) {
+  // A failed detail request can leave a valid preview on screen. Keep
+  // its texture and complete levels, never the worker's buffers or credits.
+  function refinement(slot) {
+    const job = slot.upload
+    if (!policy || !job?.early || !job.page || job.page !== slot.page || !job.lod) return
+    const { page, base, compressed, format, width, height, lod } = job
+    return { page, base, compressed, format, width, height, lod, early:true, queue:[] }
+  }
+
+  function failed(slot, error, resume = refinement(slot)) {
     clearTimeout(slot.timeout)
     slot.controller = null
     if (!warned.has(slot.file)) {
       warned.add(slot.file)
       console.warn("Cannot load picture " + slot.file + ". Retrying.", error)
     }
-    slot.retry = setTimeout(() => request(slot), Math.min(30000, 250 * 2 ** slot.failures++))
+    const timer = setTimeout(() => request(slot, resume), Math.min(30000, 250 * 2 ** slot.failures++))
+    slot.retry = { timer, resume }
   }
 
-  async function request(slot) {
+  async function request(slot, resume) {
     cancel(slot)
     const { ticket, file } = slot
     try {
       let bytes
-      if (mips && project.pictures.previews[file-1]) {
+      if (resume && resume.page === slot.page && resume.base === slot.base && resume.format === +(format === 1)) {
+        slot.upload = resume
+      } else if (mips && project.pictures.previews[file-1]) {
         const task = mips.demand(file, format, slot.failures)
         slot.controller = task.controller
         const data = await task.result
@@ -798,7 +817,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
   }
 
   function retry() {
-    for (const slot of slots) if (slot.retry || slot.controller) request(slot)
+    for (const slot of slots) if (slot.retry || slot.controller) request(slot, slot.retry?.resume || refinement(slot))
   }
   listen(window, "online pageshow", retry)
   listen(document, "visibilitychange", () => { if (!document.hidden) retry() })

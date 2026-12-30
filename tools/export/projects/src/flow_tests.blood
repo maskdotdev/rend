@@ -157,6 +157,30 @@ priv fn flow_faults(mut c: Chrome, file: str, name: str, budget: u64) needs { st
     p.end(mut c, .Refused)?
     p.expect("block format refused", p.meter.met("upload") == 1 && p.meter.plan[4] == 0, "the plan still counts on blocks")?
 
+    if budget == 4 {
+        // Stop 9 shows pages 1 and 2. At 10, page 2 moves across and page 1
+        // stays spare. Lose one detail reply after the preview of 3 appears.
+        let retry = flow_visit(mut c, file, name, budget)?
+        retry.press(mut c, "KeyX", 1, 50)?
+        retry.press(mut c, "Space", 9, 90)?
+        retry.rest(mut c, "before the retry")?
+        let what = "retry a visible preview"
+        retry.begin(mut c, what)?
+        let made = retry.meter.made
+        let _ = c.ask(retry.tab, "flow.fault.reply = 1, flow.fault.late = [0, 120]")?
+        retry.press(mut c, "Space", 1, 300)?
+        let _ = c.ask(retry.tab, "flow.fault.late = null, dispatchEvent(new Event(\"pageshow\"))")?
+        retry.end(mut c, .Moves)?
+        retry.expect(what, retry.meter.met("reply") == 1, "no failed reply")?
+        retry.expect(what, retry.meter.made == made + 1, "another texture replaced the preview")?
+        // Stop 15 asks for the same pair after both have been evicted.
+        // Every pixel must match the picture that survived the retry.
+        retry.begin(mut c, "return without a fault")?
+        retry.press(mut c, "Space", 5, 250)?
+        retry.end(mut c, .Moves)?
+        flow_say("$name, retry and return", retry.rows)
+    }
+
     // The same way without any block format from the start.
     let plain = flow_visit(mut c, file, "$name without blocks", budget, "&plain")?
     plain.press(mut c, "KeyX", 1, 50)?
