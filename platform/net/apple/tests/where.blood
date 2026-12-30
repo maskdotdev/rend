@@ -1,0 +1,10 @@
+namespace sockets
+
+// Where the servers of these tests are. ./tools/checks/run rooms --mac starts them in a container and writes this file anew.
+
+const PORT: u16 = 0
+const LOSSY: u16 = 0 // the first packet that ever comes this way gets lost
+const SLOW: u16 = 0 // every answer takes 0.8 seconds
+const ALONE: u16 = 0 // only one test calls here
+const LEAVING: u16 = 0 // and one here
+const SHOWN: str = "" // the certificate that they show, as PEM

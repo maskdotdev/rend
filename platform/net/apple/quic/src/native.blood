@@ -1,0 +1,28 @@
+namespace quic
+
+// The calls into link.m, which hands them on to Apple's Network framework. Every rule about what is said and when is in
+// `sockets`. The names stand for one connection each.
+
+/// A connection, from `open` to `close`.
+@repr(transparent)
+pub struct Call { priv raw: u64 }
+
+pub shareable extern service Native {
+    /// Begins to call. `host` is an address or a name. The certificate has to be made for `name` and trusted by the system,
+    /// or, with a pin of 32 bytes, to have exactly this SHA-256. `.None` if that makes no sense.
+    fn open(host: std.ffi.CStr, port: u16, name: std.ffi.CStr, protocol: std.ffi.CStr, pin: [u8]) -> Option<Call> = "rend_quic_open";
+    /// Hangs up. The number means nothing any more, but what `wakes` gave is still open.
+    fn close(c: Call) = "rend_quic_close";
+    /// The end of a pipe that is readable whenever something has happened. From now on it is the caller's.
+    fn wakes(c: Call) -> i32 = "rend_quic_wakes";
+    /// 0 while it calls, 1 while it is open, 2 once it is over.
+    fn state(c: Call) -> u32 = "rend_quic_state";
+    /// Takes one piece of what came, or returns -1. `from` is the number of the stream, or all ones for a datagram.
+    fn take(c: Call, mut out: [u8], mut from: u64) -> i64 = "rend_quic_take";
+    /// Puts bytes on the stream of this channel, whose first byte names it.
+    fn say(c: Call, channel: u8, bytes: [u8]) = "rend_quic_say";
+    /// Sends a datagram. False if the one before has not left yet, and then nothing happens.
+    fn loose(c: Call, bytes: [u8]) -> bool = "rend_quic_loose";
+    /// The SHA-256 of a certificate, as Apple counts it.
+    fn hash(bytes: [u8], mut out: [u8]) = "rend_quic_hash";
+}

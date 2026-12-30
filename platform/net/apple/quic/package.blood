@@ -1,0 +1,9 @@
+// Takes the place of Blood's package `quic` on Apple's systems. Theirs is a part of the system: it encrypts, it gets its
+// security updates with it, and a program that uses it carries no library.
+Package {
+    name: "quic"
+    ffi: Ffi {
+        symbols: ["rend_quic_*"]
+        macos: Link { c_sources: ["link.m"], c_flags: ["-std=gnu11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror"], frameworks: ["Foundation", "Network", "Security"] }
+    }
+}

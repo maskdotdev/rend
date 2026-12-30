@@ -1,0 +1,29 @@
+namespace echo
+
+/// echo PORT: says every message back on the channel that it came on. Whoever says "how many" hears how many lines are
+/// open, and whoever says "bye" has the server hang up on everybody.
+pub fn main() -> u8 {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        try { serve(std.num.parse_u64(std.os.args()[0]) ?? 4433)?; 0 } catch { sockets.Trouble { why } => { std.sys.Stdio.eprintln(why); 1 }, std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path $kind"); 1 } }
+    }
+}
+
+fn serve(port: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { sockets.Trouble, std.sys.IoError } {
+    let papers = sockets.Papers { certificate: std.bytes.Bytes.from_vec(std.sys.Fs.read("/papers/cert.pem")?), key: std.bytes.Bytes.from_vec(std.sys.Fs.read("/papers/key.pem")?) }
+    let l = sockets.Lines.open(std.sys.SocketAddr.unspecified(port.to_u16()), papers, 256)?
+    defer l.close()
+    let open: Vec<u64> = []
+    while true {
+        l.rest(5_000_000)?
+        let news = l.hear()
+        for c in news.opened { open.push(c.id) }
+        for id in news.over { l.end(id); open.retain { one => one != id } }
+        l.begin()
+        for m in news.heard {
+            let said = std.text.from_utf8_lossy(m.bytes.view_of())
+            if said == "bye" { for id in open { l.end(id) }; open.clear(); break }
+            let _ = l.say(m.id, m.channel, if said == "how many" { std.bytes.Bytes.from_vec(std.bytes.of_str("${open.len()}")) } else { m.bytes.clone() })
+        }
+        l.flush()?
+    }
+}
