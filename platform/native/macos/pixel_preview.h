@@ -77,7 +77,9 @@ static bool preview_settle(const PreviewGame *g, const uint32_t *run, uint32_t *
 #endif
     (void)run;
     (void)list;
-    return !wrong || preview_refuse(g, wrong);
+    if (!wrong || !strchr(wrong, ' ')) return !wrong || preview_refuse(g, wrong);
+    snprintf(preview_error, sizeof preview_error, "%s", wrong); // It is no name of a call.
+    return false;
 }
 
 // Runs the revision on a copy of the live session. On success the copy's wall is ready to show

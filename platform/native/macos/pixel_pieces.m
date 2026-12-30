@@ -33,6 +33,8 @@
 #define rend_desk_used game.desk_used
 #define rend_desk_arrived game.desk_arrived
 #define rend_desk_misses game.desk_misses
+#define game_last_trap_code game.code
+#define game_last_trap_msg game.trap
 #endif
 
 enum { DROP = 1, UPLOAD, PAINT, FETCH, FORGET, JOBS = 2 * PAINTERS, SIDE = REND_PIECES_SIDE };
@@ -54,6 +56,9 @@ static id<MTLBuffer> painting[PAINTERS];
 static uint32_t pack[2], cells, packed;
 static double last, spent; // Seconds.
 static atomic_bool spoiled;
+#ifdef REND_TRIAL
+static const char *failed; // By a painter. The trial of a release takes that for the release's fault.
+#endif
 
 static uint32_t milliseconds(void) { return (uint32_t)(uint64_t)(CACurrentMediaTime() * 1000); }
 
@@ -155,6 +160,8 @@ static bool work(double began, char *error) {
 #endif
         } else break;
     }
+    // The last call has no other answer for a trap than nothing to do.
+    if (game_last_trap_code() && !*error) snprintf(error, 512, "rend_desk_next: %s", game_last_trap_msg() ?: "a trap");
     if (!copies) return false;
     const double sent = CACurrentMediaTime();
     [to endEncoding];
@@ -175,6 +182,9 @@ static void hear(void) {
         if (news.failed) {
             static const char *said; // It tries again for as long as the piece is in view.
             if (said != news.failed) NSLog(@"%s: %s", REND_NAME, said = news.failed);
+#ifdef REND_TRIAL
+            failed = news.failed;
+#endif
             finish(news.ticket);
         } else if (news.rows) rend_desk_painted(desk, 1, news.ticket, news.rows, news.soft);
         if (!news.ended) continue;
@@ -209,10 +219,7 @@ static id<MTLTexture> stack(MTLPixelFormat format, NSUInteger cells) {
     return [quads_card() newTextureWithDescriptor:form];
 }
 
-bool pieces_open(const void *of, char error[512]) {
-    world = of;
-    NSString *path = [NSBundle.mainBundle pathForResource:@"pieces" ofType:@"bin"];
-    files = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+static bool make_stacks(void) {
 #ifdef REND_PIECES_BLOCKS
     if (quads_card().supportsBCTextureCompression) {
         pack[0] = 4; // BC7
@@ -228,8 +235,16 @@ bool pieces_open(const void *of, char error[512]) {
         if (stacks[0] && (stacks[1] || !REND_PIECES_BESIDE)) break;
         stacks[0] = stacks[1] = nil;
     }
-    if (cells < 2) return refuse(error, "The graphics card has no memory for two pieces");
     packed = (pack[0] ? 1 : 0) | (pack[1] ? 2 : 0);
+    return cells > 1;
+}
+
+bool pieces_open(const void *of, char error[512]) {
+    world = of;
+    NSString *path = [NSBundle.mainBundle pathForResource:@"pieces" ofType:@"bin"];
+    files = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+    // A game that takes over has the same settings and gets the same memory.
+    if (!stacks[0] && !make_stacks()) return refuse(error, "The graphics card has no memory for two pieces");
     desk = calloc(1, sizeof *desk);
     // Each painter has up to two pieces that wait for the card. Together they take half as much as those on it.
     if (!desk || !rend_desk_open(desk, 1, cells, MIN(MAX(cells / 4, 1), REND_PIECES_PAINTERS), packed))
@@ -244,13 +259,17 @@ bool pieces_open(const void *of, char error[512]) {
 
 bool pieces_settle(uint32_t *list, uint32_t words, char error[512]) {
     if (!rend_desk_settle(world, 1, desk, 1, list, words, milliseconds())) return refuse(error, "The game drew no valid picture, or a piece that is larger than pieces.side");
+    *error = 0;
     work(0, error);
-    return true;
+    return !*error;
 }
 
 bool pieces_fill(double now, char error[512]) {
     *error = 0;
     hear();
+#ifdef REND_TRIAL
+    if (failed && getenv("REND_TRIAL_FILE") && !getenv("REND_TRIAL_KEEP")) return refuse(error, failed);
+#endif
     if (atomic_exchange(&spoiled, false)) { // Nobody knows which rows arrived.
         for (unsigned i = 0; i < JOBS; i++) {
             if (!jobs[i].ticket) continue;
@@ -288,23 +307,26 @@ const char *pieces_try(void *library, const void *copy, uint32_t *list, uint32_t
     // The desk of another engine has another size, and only a restart can follow it.
     if (!game_find(library, &g) || g.desk_size() != sizeof *desk) return "desk_size";
     __typeof__(desk) trial = calloc(1, sizeof *desk);
-    const char *wrong = !trial || !g.desk_open(trial, 1, cells, 1, packed) ? "desk_open" : !g.desk_settle(copy, 1, trial, 1, list, words, 0) ? "desk_settle" : NULL;
+    // As much room as there can be, so that all that is in view or comes soon has its turn.
+    const char *wrong = !trial || !g.desk_open(trial, 1, 256, 1, packed) ? "desk_open" : !g.desk_settle(copy, 1, trial, 1, list, words, 0) ? "desk_settle" : NULL;
     const uint32_t *act = (const uint32_t *)trial;
     // Every job is done at once, until there is none in two pictures.
-    for (uint32_t now = 1, still = 0; !wrong && still < 2 && now < 4096; now++) {
+    for (uint32_t now = 1, still = 0; !wrong && still < 2 && now < 1 << 16; now++) {
         const uint32_t what = g.desk_next(copy, 1, trial, 1, now, 0);
         still = what ? 0 : still + 1;
-        if (!what && g.trap() && *g.trap()) wrong = "desk_next"; // It has no other answer for that.
+        if (!what && g.code()) wrong = "desk_next"; // It has no other answer for that.
         else if (!what) g.desk_budget(trial, 1, 0, 16000, 16);
         if (what == PAINT) {
             const uint32_t ticket = act[0], painter = act[1];
-            g.desk_painted(trial, 1, ticket, act[5], 1);
+            g.desk_painted(trial, 1, ticket, act[5], 0);
             g.desk_ended(trial, 1, painter, ticket, 0, now);
         }
 #ifdef REND_PIECES_TILES
         if (what == FETCH) g.desk_arrived(trial, 1, act[0], 1, 0, now);
 #endif
     }
+    if (!wrong && g.desk_unfinished(trial, 1) && g.desk_used(trial, 1) < 256)
+        wrong = "a piece in view has an order that asks for too much, see rend.Order in engine/src/pieces.blood";
     free(trial);
     if (!wrong) tried = g;
     return wrong;
@@ -317,6 +339,8 @@ bool pieces_exchange(char error[512]) {
         jobs[i].sheet = nil;
     }
     for (unsigned i = 0; i < PAINTERS; i++) painting[i] = nil;
+    last = spent = 0;
+    atomic_store(&spoiled, false);
     game = tried;
     return pieces_open(world, error);
 }

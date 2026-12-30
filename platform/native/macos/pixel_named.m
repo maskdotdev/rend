@@ -132,7 +132,8 @@ bool named_open(const void *of, char error[512]) {
     if (rend_library_size() != sizeof *state || !(state = calloc(1, sizeof *state))) return refuse(error, "no memory for the library");
     layers = rend_library_open(state, 1, table, words, REND_LIBRARY_MEMORY * 1024, pack != 0);
     if (layers < 2) return refuse(error, "Give library.memoryMiB room for at least two layers");
-    while (layers > 1 && !(stack = made(layers))) layers = layers == 3 ? 2 : layers / 2;
+    if (stack) layers = (uint32_t)stack.arrayLength; // A game that takes over has the same settings and gets the same memory.
+    while (layers > 1 && !stack && !(stack = made(layers))) layers = layers == 3 ? 2 : layers / 2;
     if (!stack) return refuse(error, "The graphics card has no memory for the pictures of the library");
     rend_library_lost(state, 1, layers);
     library_card(pack);
@@ -197,6 +198,7 @@ const char *named_try(void *library, const void *copy, uint32_t *list, uint32_t 
 
 bool named_exchange(char error[512]) {
     named_close(); // It waits for the thread, so nothing of the old game comes later.
+    atomic_store(&spoiled, false);
     game = tried;
     return named_open(world, error);
 }

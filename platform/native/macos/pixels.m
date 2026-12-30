@@ -1034,6 +1034,11 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 // Runs after a refresh, so no tick or draw is halfway through.
 static void reload(void) {
     if (closed) return;
+#ifdef REND_QUADS
+    const bool drawn = packets; // Since the last game took over.
+#else
+    const bool drawn = true;
+#endif
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
     const PreviewSession session = {
         .run = run, .history = history, .previous = previous, .output = out, .wall = wall,
@@ -1052,11 +1057,14 @@ static void reload(void) {
         if (!named_exchange(error)) die(@(error));
 #endif
         pixel_audio_start(art, art_words);
+#ifdef REND_QUADS
+        packets = NULL; // The list on screen names places that the new game has not filled.
+#endif
         recording.failed = true; // It would mix two sets of rules.
         dirty = true;
         buttons_shown = 0;
         last = 0; // Loading does not count as play.
-    } else if (preview_asked()) {
+    } else if (drawn && preview_asked()) {
         static uint32_t pixels[PIXELS];
         if (read_front(pixels)) preview_answer(&session, pixels);
     }
