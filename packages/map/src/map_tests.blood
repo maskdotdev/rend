@@ -689,6 +689,22 @@ test "colors mix as they should" {
     } } }
 }
 
+test "a tile accepts unknown fields but never field zero or an oversized key" {
+    let t = tile()
+    t.read([])?
+    t.read([32, 1, 42, 0, 0xf8, 0xff, 0xff, 0xff, 0x0f, 1])?
+    assert t.features() == 0
+    let refused: u32 = 0
+    t.read([0u8; 64]) catch { Damaged { .. } => refused += 1 }
+    t.read([2, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([26, 2, 0, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([26, 4, 18, 2, 0, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([0x80, 0x80, 0x80, 0x80, 0x10, 0]) catch { Damaged { .. } => refused += 1 }
+    assert refused == 5
+    t.read(town().view_of())?
+    assert t.features() > 0
+}
+
 test "a damaged tile is refused or painted, but never stops the painter" (seed: u64) {
     let bytes = town().into_vec()
     let t = tile()

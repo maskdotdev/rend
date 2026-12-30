@@ -258,6 +258,8 @@ fn text(bytes: [u8], mut at: u64, end: u64) -> Text fails { Damaged } {
 }
 
 fn skip(bytes: [u8], mut at: u64, end: u64, field: u64) fails { Damaged } {
+    // A protobuf key has a nonzero 29-bit field number. Keep skipping unknown fields with legal keys.
+    if field < 8 || field > 0xffffffff { fail Damaged { at } }
     let kind = field & 7
     if kind == 0 {
         let _ = next(bytes, mut at, end)?
