@@ -137,6 +137,39 @@ test "path: a member's name is never that of a comment or a dependency" {
     }
 }
 
+test "path: every string that a manifest can have leaves the name behind it alone" {
+    // The pinned compiler accepts each of these as a version.
+    for version in ["\"1\\\\0\"", "\"1\\\"0\"", "\"1\\\\}}\"", "\"1\n0\"", "\"a//b\"", "\"\"", "(\"1\")", "r\"1\\\"", "r#\"1\"0\"#", "r#\"\"\"#", "r##\"1\"#0\"##",
+        "\"\"\"\n  a \"b\" }\n  \"\"\"", "\"\"\"\n  a \\\"\"\" b\n  \"\"\"", "r#\"\"\"\n  a \"\"\" b\n  \"\"\"#"] {
+        assert path_first_name("Package { version: $version, deps: [Dep { name: \"rend\" }], name: \"kit\" }") == .Some("kit")
+    }
+    for name in ["r\"kit\"", "r#\"kit\"#", "(\"kit\")", "((\"kit\"))"] { assert path_first_name("Package { caps: [], name: $name }") == .Some("kit") }
+    assert path_first_name("(Package { name: \"kit\", caps: [] })") == .Some("kit")
+    // A game's manifest says exactly what the compiler reads, so a string with escapes is refused and never guessed.
+    assert path_parse_message("Package { name: r#\"game\"#, caps: [], version: r\"1\\\" }") == "fine"
+    assert path_parse_message("Package { name: \"game\", caps: [], version: \"1\\\\0\" }") == "p is not a valid Package near '\"1\\\\0\"'"
+}
+
+test "path: a broken member has no name and hides no other" {
+    let broken = ["Package { x: } Dep { name: \"rend\" }, name: \"kit\" }", "Package { x: }} Dep { name: \"rend\" }, name: \"kit\" }",
+        "Package { x: ] Dep { name: \"rend\" }, name: \"kit\" }", "Dep { name: \"rend\" } Package { name: \"kit\" }", "Package { caps: [] } name: \"rend\"", "Package { name: rend }"]
+    for text in broken {
+        assert path_first_name(text) is .None
+        provide { std.sys.MemFs } {
+            path_fixture()?
+            path_put("/repo/libs/broken/package.blood", text)?
+            path_put("/repo/workspace.blood", "Workspace { members: [\"libs/broken\", \"engine\", \"examples/kit\"] }")?
+            assert path_discover_message() == "ant moth"
+        }
+    }
+}
+
+test "path: a name is a string" {
+    assert path_parse_message("Package { name: game, caps: [] }") == "p is not a valid Package near 'game'"
+    assert path_parse_message("Package { name: .game, caps: [] }") == "p is not a valid Package near '.game'"
+    assert path_dep_message("Dep { name: a }") == "p is not a valid Package near 'a'"
+}
+
 test "path: discovery lists games and accepts their libraries" {
     provide { std.sys.MemFs } {
         path_fixture()?

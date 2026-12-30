@@ -12,9 +12,9 @@ priv struct MaterialPackage { name: str, config: str, file: str, count: u64, nee
 priv fn material_packages(root: str, home: str) -> Vec<MaterialPackage> needs { std.sys.Fs } fails { Invalid } {
     let out: Vec<MaterialPackage> = []
     let manifest = path_resolve(root, path_join(home, "package.blood"))
-    if !path_exists(manifest) { return out }
+    let _ = std.sys.Fs.lstat(manifest) ?? return out
     let space = PathSpace { root: root.clone() }
-    let graph = path_walk(mut space, path_main(root, home)?, home)?
+    let graph = path_walk(mut space, path_main(root, home, home)?, home)?
     let names: Vec<str> = [package.name.clone() for package in graph[1..]]
     names.sort()
     for name in names { for package in graph[1..] {

@@ -13,7 +13,7 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks", "covers"], config)?
     let painter = field(p, "painter").as_str() ?? ""
     let folder = source_path(home, painter)
-    if painter == "" || painter.starts_with("@") || !path_exists(path_join(root, "$folder/package.blood")) {
+    if painter == "" || painter.starts_with("@") || path_outside(path_relative(home, folder)) || !path_exists(path_join(root, "$folder/package.blood")) {
         fail Invalid { message: "$config needs pieces.painter to name a folder of the game with a package.blood" }
     }
     let beside = draw_switch(p, "beside", config, "pieces.beside")?
@@ -222,7 +222,7 @@ pub fn rend_desk_used(d: [pieces.Desk]) -> u32 { d[0].state.used() }
 /// The painter is a program of its own, which can use packages that the game does not.
 priv fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.sys.Fs } fails { Invalid } {
     let home = explain_text(field(project, "pieces"), "painter")
-    Found { name: path_first_name(path_read(path_resolve(root, "$home/package.blood"))?) ?? "", home: home.clone() }
+    Found { name: path_main(root, home, explain_text(project, "home"))?.name.clone(), home: home.clone() }
 }
 
 /// The module that a player's workers paint with.

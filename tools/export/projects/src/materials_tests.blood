@@ -55,11 +55,19 @@ test "materials: a game's name can stand behind its packages and a comment with 
         assert material_shown("{}")? == "examples/loom/package.blood depends on itself"
         path_put(file, "Package { deps: [Dep { name: \"rend\" }], caps: [.Fs], name: \"loom\" }")?
         assert material_shown("{}")? == "examples/loom/package.blood must set caps: []. Games get no capabilities"
+        for name in ["", "Loom"] {
+            path_put(file, "Package { name: \"$name\", caps: [] }")?
+            assert material_shown("{}")? == "examples/loom/package.blood needs a lowercase name"
+        }
+        path_put(file, "Package { name: loom, caps: [] }")?
+        assert material_shown("{}")? == "examples/loom/package.blood is not a valid Package near 'loom'"
         // A manifest that a link brings in from elsewhere is none of the game's.
         path_put("/elsewhere/package.blood", "Package { name: \"loom\", caps: [] }")?
         std.sys.Fs.remove(file)?
         std.sys.Fs.symlink("/elsewhere/package.blood", file)?
         assert material_shown("{}")? == "examples/loom/package.blood must be in this repository or the game's folder, without links"
+        std.sys.Fs.remove("/elsewhere/package.blood")?
+        assert material_shown("{}")? == "There is no examples/loom/package.blood"
     }
 }
 
