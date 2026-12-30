@@ -184,6 +184,9 @@ test "inspect: 64 KiB of every type for two minutes neither flood the output nor
         let (run, file) = (played(mut w, "MOT1", 1, [], 0, false)?, "${m.home}/one")
         assert run.keys.len() == 7200 && run.worlds[0].len() > 16000
         write(file, run.bytes)?
+        // On a clean checkout the first command compiles the project tool.
+        // Finish that build before timing the eight recording queries.
+        let _ = told(root, ["projects-path"])?
         let began = std.sys.Clock.now()
         let found = ask(m, file, ["--at", "100"])?
         let world = at(found, "at.world")

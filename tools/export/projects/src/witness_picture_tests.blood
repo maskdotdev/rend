@@ -62,10 +62,12 @@ test "witness: a full sprite buffer is compared only up to the last command" {
 test "witness: independent stops match the whole world and reject wrong hashes, worlds, pictures and times" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let project = launch_game(root, "emberfall")?
+        // A raw pixel frame and a complete world, without the private artwork of a game.
+        let fixture = "tests/fixtures/counter"
+        let project = resolve_game(root, find_game(root, root, fixture)?, .None, false, true)?.project.clone()
         let format = tape_format(project)
         let sample = FlowTape {}
-        let game = witness(root, "emberfall")?
+        let game = witness(root, fixture)?
         game.open(7, 0)?
         game.step(8)?
         let first = runs_hash(game.seat)
@@ -88,6 +90,12 @@ test "witness: independent stops match the whole world and reject wrong hashes, 
         assert (try witness_check(mut w, tape, 2, 256, world, [], [], "page", false)) is .Err(_)
         let frame = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, 256)?
         assert witness_check(mut w, tape, 2, 256, world, frame, [], "page", false)? == 0.0
+        let other = world.clone()
+        other[other.len() - 1] ^= 1
+        assert (try witness_check(mut w, tape, 2, 256, other, frame, [], "page", false)) is .Err(_)
+        let changed = frame.clone()
+        changed[changed.len() - 4] ^= 1
+        assert (try witness_check(mut w, tape, 2, 256, world, changed, [], "page", false)) is .Err(_)
         assert (try witness_check(mut w, tape, 1, 256, world, frame, [], "page", false)) is .Err(_)
         tape.final_hash ^= 1
         assert (try witness_check(mut w, tape, 2, 256, world, frame, [], "page", false)) is .Err(_)

@@ -17,12 +17,25 @@ float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x))
     }
 }
 
+priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
+    let checked = 0u64
+    for entry in path_list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind is .Dir {
+            checked += check_shader_noise(path)?
+        } else {
+            assert entry.kind is .File
+            assert noise_lines(path_read(path)?).is_empty()
+            checked += 1
+        }
+    }
+    checked
+}
+
 test "the shaders of Rend have no noise from a sine" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let files = path_list("$root/engine/shaders")?
-        assert files.len() > 8
-        for file in files { assert noise_lines(path_read("$root/engine/shaders/${file.name}")?).is_empty() }
+        assert check_shader_noise("$root/engine/shaders")? > 8
     }
 }
 

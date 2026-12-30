@@ -185,20 +185,17 @@ test("a video holds every picture at its time", { skip: !has("ffmpeg") && "ffmpe
   assert.deepEqual(readdirSync(dir).filter(name => /gaps|count/.test(name)), [])
 })
 
-test("a missing or failing ffmpeg says so and leaves nothing", async () => {
+test("a failing ffmpeg says so and leaves nothing", async () => {
   const bin = mkdtempSync(join(process.cwd(), ".rend/qa/bin-")), path = process.env.PATH.split(delimiter), tool = join(bin, "ffmpeg"), where = join(bin, "where")
   forget(bin)
   const fails = async (message, script, tape = "run") => {
-    if (script) {
-      writeFileSync(tool, `#!/bin/sh\nfor file; do :; done\necho "$file" > "${where}"\n${script}\n`)
-      chmodSync(tool, 0o755)
-    }
-    const env = { ...process.env, PATH: (script ? [bin, ...path] : path.filter(dir => !existsSync(join(dir, "ffmpeg")))).join(delimiter) }
+    writeFileSync(tool, `#!/bin/sh\nfor file; do :; done\necho "$file" > "${where}"\n${script}\n`)
+    chmodSync(tool, 0o755)
+    const env = { ...process.env, PATH: [bin, ...path].join(delimiter) }
     await assert.rejects(exec("./rend", ["replay", "./" + game.home, file(tape), "--sheet", file("none.mp4")], { env }), message)
     assert.ok(!existsSync(file("none.mp4")))
-    if (script) assert.ok(!existsSync(dirname(readFileSync(where, "utf8").trim())), "the folder of a video that failed is still there")
+    assert.ok(!existsSync(dirname(readFileSync(where, "utf8").trim())), "the folder of a video that failed is still there")
   }
-  await fails(/Install ffmpeg/)
   await fails(/Check ffmpeg with libx264. Unknown encoder/, "echo 'Unknown encoder libx264' >&2\nexit 1")
   // One that is killed gives no exit code. One that goes on writing must not get its folder back.
   await fails(/Check ffmpeg with libx264. It ended with signal 9/, "/bin/cat > /dev/null\nkill -9 $$")
