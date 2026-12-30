@@ -104,7 +104,7 @@ let damaged = painter.paint_beside(ground, bytes, piece, sea, rules, pictures, f
 
 **Do not wait for them.** Most lie in view and come anyway. Paint with those that are there, and paint a piece again when one more of its list arrives. Load tiles for this alone last, or not at all. A draft needs none. Keep the packed bytes and unpack them for the call.
 
-Pieces fit when all tiles on their lists are given and a whole tile is painted at least as wide as the reach, up to 512 pixels. Only the eight tiles around one are used. Tiles need a border of at least 16 of 4,096 units, since water that ends right on the end of a tile has a shore there.
+Pieces fit when all tiles on their lists are given and a whole tile is painted at least as wide as the reach, up to 512 pixels. Only the eight tiles around one are used. Tiles need a border of at least 32 of 4,096 units. With less, two waters that touch at the end of a tile can show a shore there, and water that ends right on it always does.
 
 ### Load what a view needs
 
@@ -153,14 +153,14 @@ The package does not draw names. Letters stay sharp only if the game draws them 
 
 The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` and how often to paint. The dash stands for a file with [pictures](../benchmarks/map/src/bench.blood). It prints the median times for reading and painting in microseconds, the fastest and the slowest picture and a hash of the pixels. Use the fastest on a busy computer. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
 
-`.rend/map-bench coast 1024 1 0 0 100 200 25 beside` paints a made up coast, with the tiles beside it or without the last word on its own. As a module it is `map_coast`. With a reach of 256 pixels, in the upper left corner of tiles with 64 islands each (fastest of 60 runs on an i7-13700K, December 30, 2026):
+`.rend/map-bench coast 1024 1 0 0 100 200 25 beside` paints a made up coast, with the tiles beside it or without the last word on its own. As a module it is `map_coast`. With a reach of 256 pixels, in the upper left corner of tiles with 64 islands each (fastest of 60 runs, 9 in V8, on an i7-13700K, December 30, 2026):
 
 | 1,024 pixels, levels below the tile | Tiles beside it | Native, alone | Native, with them | WebAssembly in V8, alone | With them |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | 3 of 7 KB | 10.6 ms | 11.7 ms | 18.5 ms | 20.1 ms |
-| 2 | 3 of 7 KB | 4.7 ms | 4.9 ms | 8.4 ms | 8.8 ms |
-| 3 | 3 of 7 KB | 2.8 ms | 2.9 ms | 4.9 ms | 5.3 ms |
-| 3, in the middle | none | 2.7 ms | 2.7 ms | 4.8 ms | 4.9 ms |
+| 1 | 3 of 7 KB | 10.2 ms | 11.7 ms | 15.6 ms | 17.6 ms |
+| 2 | 3 of 7 KB | 4.6 ms | 4.8 ms | 8.4 ms | 8.7 ms |
+| 3 | 3 of 7 KB | 2.8 ms | 2.8 ms | 5.4 ms | 5.7 ms |
+| 3, in the middle | none | 2.6 ms | 2.6 ms | 5.1 ms | 5.0 ms |
 
 The times in V8 include making the coast and reading the tile.
 

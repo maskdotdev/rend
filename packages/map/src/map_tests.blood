@@ -1360,3 +1360,75 @@ test "a second picture with tiles beside it allocates nothing, and one without t
     let _ = p.paint_beside(t, bytes.view_of(), Piece {}, 255, rules, [], [], all, mut out)
     assert std.perf.heap_allocs() == before
 }
+
+test "waters that touch give the same shores to a piece as to the whole, also far from where they touch" {
+    // A river splits a slanted coast in the west, and the piece in the east still has to see the same coast.
+    let s = sketch("water")
+    draw(mut s, 3, [[100, 200, 4000, 1800, 4000, 4160, 0 - 64, 4160, 0 - 64, 200]], "")
+    draw(mut s, 3, [[200, 240, 500, 363, 600, 160, 300, 40]], "")
+    let bytes = one(s)
+    let open = Around { bytes: [], places: [] }
+    for i in 0..9i32 { if i != 4 {
+        open.bytes.push(std.bytes.Bytes.new())
+        open.places.push((i % 3 - 1, i / 3 - 1))
+    } }
+    let whole = show_beside(bytes, 1024, Piece {}, deep(20), list(open))?.0
+    for px in 0..2u32 {
+        let some = show_beside(bytes, 512, Piece { deeper: 1, x: px }, deep(20), list(open))?.0
+        for y in 0..512u32 { for x in 0..512u32 { assert some[(y * 512 + x).to_u64()] == whole[(y * 1024 + px * 512 + x).to_u64()] } }
+    }
+    // An empty tile in the east changes nothing within this one, close up and along an edge of many tiles.
+    let near = sketch("water")
+    draw(mut near, 3, [[0, 0, 4096, 2049, 4096, 4160, 0 - 64, 4160, 0 - 64, 0]], "")
+    draw(mut near, 3, [[200, 100, 501, 251, 550, 100, 250, 0]], "")
+    let long = sketch("water")
+    draw(mut long, 3, [[0 - 20020, 2000, 19980, 2000, 19980, 4160, 0 - 20020, 4160]], "")
+    draw(mut long, 3, [[2900, 1900, 3028, 1900, 3028, 2000, 2900, 2000]], "")
+    draw(mut long, 3, [[3100, 1900, 4160, 1900, 4160, 2000, 3100, 2000]], "")
+    let empty = [Beside { bytes: [], east: 1, south: 0 }]
+    let a = one(near)
+    let b = one(long)
+    assert show_beside(a, 1024, Piece { deeper: 6, x: 63, y: 31 }, deep(20), empty)?.0 == show(a, 1024, Piece { deeper: 6, x: 63, y: 31 }, deep(20), [])?
+    assert show_beside(b, 512, Piece { deeper: 2, x: 3, y: 1 }, deep(4), empty)?.0 == show(b, 512, Piece { deeper: 2, x: 3, y: 1 }, deep(4), [])?
+}
+
+test "a narrow border is enough where two waters touch at the end of a tile" {
+    for turned in [false, true] {
+        for border in [32i64, 64] {
+            let far = 4096 + border
+            let tiles: Vec<std.bytes.Bytes> = []
+            for down in [0i64, 4096] {
+                let river: Vec<i64> = [200, 0 - border, 3800, 0 - border, 3800, 4103 - down, 200, 4104 - down]
+                let sea: Vec<i64> = [0 - border, 4104 - down, 200, 4104 - down, 3800, 4103 - down, far, 4103 - down, far, far, 0 - border, far]
+                let s = sketch("water")
+                for ring in [river, sea] {
+                    let n = ring.len() / 2
+                    let r: Vec<i64> = []
+                    for i in 0..n {
+                        let k = if turned { n - 1 - i } else { i }
+                        r.push(ring[2 * k])
+                        r.push(ring[2 * k + 1])
+                    }
+                    draw(mut s, 3, [r], "")
+                }
+                tiles.push(one(s))
+            }
+            let north = show_beside(tiles[0], 128, Piece {}, deep(10), [Beside { bytes: tiles[1].view_of(), east: 0, south: 1 }])?.0
+            let south = show_beside(tiles[1], 128, Piece {}, deep(10), [Beside { bytes: tiles[0].view_of(), east: 0, south: 0 - 1 }])?.0
+            for x in 30..98u64 { assert north[127 * 128 + x] >> 24 == 0 && south[x] >> 24 == 0 }
+        }
+    }
+}
+
+test "what a tile knows of one two tiles on does not count against that one" {
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    let open = one(s)
+    // The tile in the northwest has an old island in the one in the northeast.
+    let old = sketch("water")
+    draw(mut old, 3, [[8200, 3900, 8400, 3900, 8400, 4080, 8200, 4080]], "")
+    let west = one(old)
+    let out = show_beside(open, 64, Piece {}, deep(10), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 - 1 }, Beside { bytes: [], east: 1, south: 0 - 1 }])?.0
+    assert out[63] >> 24 == 0
+    assert show_beside(open, 64, Piece {}, deep(10), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 - 1 }])?.0[63] >> 24 > 150
+}

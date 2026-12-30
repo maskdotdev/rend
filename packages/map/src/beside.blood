@@ -29,7 +29,7 @@ struct Frame { to: Scale, pen: Pen }
 
 /// A stretch that `rule` and those after it follow. `cell` is the tile it lies in, and `own` the one that it was read from.
 @derive(Copy)
-struct Bank { stretch: Stretch, rule: u32, own: u32, cell: u32 }
+struct Bank { stretch: Stretch, span: Span, rule: u32, own: u32, cell: u32 }
 
 struct Coast { tile: Tile = Tile {}, banks: Vec<Bank> = [], used: u32 = 0 } // a bit for each tile whose shores are in `banks`
 
@@ -42,17 +42,17 @@ fn Sight.scale(v: Sight, layer: Layer) -> Scale {
     to
 }
 
-/// With room for what the seams look at beside an edge.
 fn Sight.frame(v: Sight, layer: Layer) -> Frame {
+    // An edge is split where it touches another, and rounded there to a unit.
     let to = v.scale(layer)
-    Frame { to, pen: Pen { half: 0.0, round: false, far: v.side, deep: v.side, reach: v.reach + 256 + 4 * to.by * std.num.max(to.extent / EVEN, 1) / to.extent } }
+    Frame { to, pen: Pen { half: 0.0, round: false, far: v.side, deep: v.side, reach: v.reach + 256 + 2 * to.by / to.extent } }
 }
 
 /// The tiles beside this one that `paint_beside` would use for a piece, the nearest first. It is empty without water near
 /// enough to the end of the tile. `level` is that of the tile and `side` that of the picture.
 pub fn Tile.neighbors(t: Tile, bytes: [u8], piece: Piece, level: u32, side: u32, rules: [Rule], mut out: Vec<Neighbor>) {
     out.clear()
-    assert level <= DEEPEST
+    assert level <= DEEPEST && piece.fits(side.to_u64())
     let near = t.near(bytes, piece, side.to_i64() * 256, rules)
     let last = (1i64 << level.to_i64()) - 1
     for i in [1u32, 3, 5, 7, 0, 2, 6, 8] {
@@ -129,7 +129,7 @@ fn Painter.look_around(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ru
         return damaged
     }
     let sight = Sight { piece, side, east: 0, south: 0, reach: reach.to_i64() }
-    p.seams.find(tile, bytes, rules, .Some(sight))
+    p.seams.find(tile, bytes, rules)
     gather_banks(tile, bytes, rules, p.shore.glows.view_of(), p.seams, sight, mut p.coast.banks)
     p.coast.used |= 1 << MIDDLE
     // Only now is it known which tiles speak for themselves.
@@ -175,15 +175,16 @@ fn part_by_tile(a: Point, b: Point, to: Scale, pen: Pen, sight: Sight, rule: u32
     let from = to.spot(a)
     let end = to.spot(b)
     if from == end || pen.misses(from, end) { return }
-    let low = 0 - to.extent / EVEN
-    let high = to.extent - low
     let own = cell(sight.east, sight.south)
-    let bank = Bank { stretch: stretched(from, end, pen.reach), rule, own, cell: own }
-    if side_of(a.x, low, high) == 0 && side_of(b.x, low, high) == 0 && side_of(a.y, low, high) == 0 && side_of(b.y, low, high) == 0 { return out.push(bank) }
-    let cuts = [1.0f64; 5]
+    let bank = Bank { stretch: stretched(from, end, pen.reach), span: WHOLE, rule, own, cell: own }
+    // The square of the tile with a little around it, and the ends of those further on.
+    let e = to.extent
+    let borders = [0 - 2 * e, 0 - e, 0 - e / EVEN, e + e / EVEN, 2 * e, 3 * e]
+    if tiles_on(a.x.to_f64(), borders) == 0 && tiles_on(b.x.to_f64(), borders) == 0 && tiles_on(a.y.to_f64(), borders) == 0 && tiles_on(b.y.to_f64(), borders) == 0 { return out.push(bank) }
+    let cuts = [1.0f64; 13]
     let count = 0u64
     for (p, q) in [(a.x, b.x), (a.y, b.y)] {
-        for border in [low, high] {
+        for border in borders {
             if p == q { continue }
             let t = (border - p.to_i64()).to_f64() / (q - p).to_f64()
             if t <= 0.0 || t >= 1.0 { continue }
@@ -197,30 +198,40 @@ fn part_by_tile(a: Point, b: Point, to: Scale, pen: Pen, sight: Sight, rule: u32
         }
     }
     let t = 0.0f64
+    let begun = from
+    // The ends of a part are only for leaving out what is too far away, with a pixel to spare for their rounding.
+    let wide = Pen { reach: pen.reach + 256, ..pen }
     for i in 0..count + 1 {
         let next = if i == count { 1.0 } else { cuts[i] }
-        let middle = (t + next) / 2.0
-        let x = a.x.to_f64() + (b.x - a.x).to_f64() * middle
-        let y = a.y.to_f64() + (b.y - a.y).to_f64() * middle
-        bank.stretch.from = t.to_f32()
-        bank.stretch.to = next.to_f32()
-        bank.cell = cell(sight.east + beyond(x, low, high), sight.south + beyond(y, low, high))
-        if next > t { out.push(bank) }
+        let stop = from.go(Way { x: (end.x - from.x).to_f64() * next, y: (end.y - from.y).to_f64() * next })
+        if next > t && !wide.misses(begun, stop) {
+            let middle = (t + next) / 2.0
+            bank.stretch.bound(begun, stop, wide.reach)
+            bank.span = Span { from: t.to_f32(), to: next.to_f32() }
+            bank.cell = cell(sight.east + tiles_on(a.x.to_f64() + (b.x - a.x).to_f64() * middle, borders), sight.south + tiles_on(a.y.to_f64() + (b.y - a.y).to_f64() * middle, borders))
+            out.push(bank)
+        }
         t = next
+        begun = stop
     }
 }
 
-fn side_of(v: i32, low: i64, high: i64) -> i64 { if v.to_i64() < low { 0 - 1 } else if v.to_i64() > high { 1 } else { 0 } }
-fn beyond(v: f64, low: i64, high: i64) -> i64 { if v < low.to_f64() { 0 - 1 } else if v > high.to_f64() { 1 } else { 0 } }
+/// How many tiles on a place lies, up to 3 either way.
+fn tiles_on(v: f64, borders: [i64; 6]) -> i64 {
+    let n = 0i64 - 3
+    for i in 0..6u64 { if v > borders[i].to_f64() || i < 3 && v == borders[i].to_f64() { n += 1 } }
+    n
+}
 
 /// Gives the stretches of one glow that can be felt in a band.
-fn Coast.show(c: Coast, rule: u64, y: u64, deep: u64, mut out: Vec<Stretch>) {
+fn Coast.show(c: Coast, rule: u64, y: u64, deep: u64, mut out: Shore) {
     for b in c.banks {
         let t = b.stretch
         if b.rule.to_u64() != rule || t.bottom < y.to_i32() || t.top >= (y + deep).to_i32() { continue }
         t.y -= y.to_i32() * 256
         t.top -= y.to_i32()
         t.bottom -= y.to_i32()
-        out.push(t)
+        out.stretches.push(t)
+        out.spans.push(b.span)
     }
 }
