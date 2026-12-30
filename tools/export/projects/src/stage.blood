@@ -69,6 +69,7 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
     if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
+    library_stage(root, project, mut files)?
     if field(plan, "adapter").as_bool() ?? false {
         let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
@@ -198,6 +199,7 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
     if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
     let painted = !core_empty(field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
+    if !library_of(project) { stage_without(mut files, "library"); stage_without(mut files, "art") }
     let values = !core_empty(field(presentation, "values"))
     if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }
     let list = "engine/src/canvas.blood"

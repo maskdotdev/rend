@@ -37,6 +37,7 @@ const MAX_ATLAS: u64 = 8192
 const MAX_PIECES: u64 = 128
 const MAX_EFFECT: u32 = 1000
 const PAINTED: u64 = 14 // the page of the painted pieces
+const NAMED: u64 = 15 // and that of the library
 const NOTHING: Level = Level { at: 0, width: 0, height: 0 }
 
 const ONE: u32 = 65280 // 255 * 256
@@ -120,22 +121,27 @@ struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u
 @derive(Copy)
 pub struct Piece { pub width: u64, pub height: u64, pub color: [u32], pub beside: [u32] = [] }
 
-/// `pieces` has one for each row that the list names.
+/// A picture of the library under its number, as premultiplied RGBA8 rows with the smaller copies behind them like an atlas. The
+/// sides are those of its file, and the rows have been filled up to multiples of 8.
+@derive(Copy)
+pub struct Named { pub id: u32, pub width: u64, pub height: u64, pub texels: [u32] }
+
+/// `pieces` has one for each row that the list names, and `named` every picture of the library in it, by their numbers.
 pub fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
-    first_row: u32, mut light: [u32], mut dst: [u32], pieces: [Piece] = []) -> bool {
-    picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst, pieces)
+    first_row: u32, mut light: [u32], mut dst: [u32], pieces: [Piece] = [], named: [Named] = []) -> bool {
+    picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst, pieces, named)
 }
 
 /// Draws only the pixels where a marked column and a marked row meet. `mask` has a word for each column and then one for
 /// each row, and `dst` the whole picture.
 pub fn spots(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
-    mask: [u32], mut light: [u32], mut dst: [u32], pieces: [Piece] = []) -> bool {
+    mask: [u32], mut light: [u32], mut dst: [u32], pieces: [Piece] = [], named: [Named] = []) -> bool {
     if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return false }
-    picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst, pieces)
+    picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst, pieces, named)
 }
 
 fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
-    first_row: u32, mask: [u32], mut light: [u32], mut dst: [u32], pieces: [Piece]) -> bool {
+    first_row: u32, mask: [u32], mut light: [u32], mut dst: [u32], pieces: [Piece], named: [Named]) -> bool {
     let wide = width.to_u64()
     let high = height.to_u64()
     if wide == 0 || wide > MAX_SIDE || high == 0 || high > MAX_SIDE || dst.len() == 0 || dst.len() % wide != 0 { return false }
@@ -166,7 +172,7 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
     // What repeats follows the pages.
     let words = if side == 0 { 0 } else { (4 * side * side - 1) / 3 }
     if side != 0 && (side > 1024 || side.popcount() != 1 || at == atlas.len() || (atlas.len() - at) % words != 0) { return false }
-    if side == 0 && at != atlas.len() || !valid(list, art[..pages], pieces) { return false }
+    if side == 0 && at != atlas.len() || !valid(list, art[..pages], pieces, named) { return false }
 
     let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
         first, rows, light: false, clock: list[CLOCK], repeats: atlas[at..], side }
@@ -191,17 +197,17 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
     let count = list[COUNT].to_u64()
     let boxes = list[HEADER_WORDS + QUAD_WORDS * (count + list[LIGHTS].to_u64())..]
     let lit = if dark == 0 { 0 } else { list[LIT].to_u64() }
-    for i in 0..lit { paint(quad(list, i), boxes, art, pieces, view, mask, mut dst) }
+    for i in 0..lit { paint(quad(list, i), boxes, art, pieces, named, view, mask, mut dst) }
     if dark != 0 {
         for i in 0..dim.width * dim.rows { light[i] = shade(dark) }
-        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), boxes, art, pieces, dim, [], mut light[..dim.width * dim.rows]) }
+        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), boxes, art, pieces, named, dim, [], mut light[..dim.width * dim.rows]) }
         darken(light, dim, view, mask, mut dst)
     }
-    for i in lit..count { paint(quad(list, i), boxes, art, pieces, view, mask, mut dst) }
+    for i in lit..count { paint(quad(list, i), boxes, art, pieces, named, view, mask, mut dst) }
     true
 }
 
-fn valid(list: [u32], art: [Art], pieces: [Piece]) -> bool {
+fn valid(list: [u32], art: [Art], pieces: [Piece], named: [Named]) -> bool {
     if list.len() < HEADER_WORDS || list[0] != SCHEMA { return false }
     let quads = list[COUNT].to_u64() + list[LIGHTS].to_u64()
     let end = HEADER_WORDS + quads * QUAD_WORDS
@@ -216,22 +222,33 @@ fn valid(list: [u32], art: [Art], pieces: [Piece]) -> bool {
     }
     // The rows of the pieces begin at the next whole quad behind the boxes.
     let rows = end + 4 * (boxes + boxes % 2)
-    let named = list[PIECES].to_u64()
-    if named != 0 && (named > MAX_PIECES || pieces.len() != named || list.len() < rows + 4 * named) { return false }
-    for i in 0..named {
+    let painted = list[PIECES].to_u64()
+    if painted != 0 && (painted > MAX_PIECES || pieces.len() != painted || list.len() < rows + 4 * painted) { return false }
+    for i in 0..painted {
         let p = pieces[i]
         let size = p.width * p.height
         if p.width == 0 || p.width > MAX_SIDE || p.height == 0 || p.height > MAX_SIDE || list[rows + 4 * i + 3].to_u64() != p.width | p.height << 16 ||
             p.color.len() != 0 && p.color.len() != size || p.beside.len() != 0 && p.beside.len() != p.color.len() { return false }
     }
+    for i in 1..named.len() { if named[i - 1].id >= named[i].id { return false } }
     for i in 0..quads {
         let q = quad(list, i)
         if q.clip > list[BOXES] || q.clip != 0 && q.clip.to_u64() <= VALUES || (q.clip != 0 || q.kind >= MATERIAL) && i >= list[COUNT].to_u64() { return false }
         if q.page == PAINTED {
-            if q.row() >= named || q.kind != SPRITE && q.kind < MATERIAL || q.flags & FINE == 0 { return false }
+            if q.row() >= painted || q.kind != SPRITE && q.kind < MATERIAL || q.flags & FINE == 0 { return false }
             // It always shows the whole piece.
             let p = pieces[q.row()]
             if q.across != p.width || q.down != p.height || !q.whole().known(piece_art(p)) { return false }
+            continue
+        }
+        if q.page == NAMED {
+            let at = find(named, q.id())
+            if at == named.len() { return false }
+            let one = named[at]
+            // It always shows the whole picture.
+            if q.kind != SPRITE || q.across != one.width || q.down != one.height ||
+                eights(one.width) * eights(one.height) / 64 * 85 != one.texels.len() { return false }
+            if !q.whole().known(named_art(one.texels, eights(one.width), eights(one.height))) { return false }
             continue
         }
         if q.page >= art.len() || !q.known(art[q.page]) { return false }
@@ -261,6 +278,29 @@ fn quad(list: [u32], i: u64) -> Quad {
 /// The number of its painted piece.
 @inline
 fn Quad.row(q: Quad) -> u64 { q.left | q.top << 16 }
+
+/// The number of its picture in the library.
+@inline
+fn Quad.id(q: Quad) -> u32 { (q.left | q.top << 16).to_u32() }
+
+/// Where a picture is among these, which are in the order of their numbers, or how many there are.
+fn find(named: [Named], id: u32) -> u64 {
+    let from = 0u64
+    let to = named.len()
+    while from < to {
+        let mid = (from + to) / 2
+        if named[mid].id < id { from = mid + 1 } else { to = mid }
+    }
+    if from < named.len() && named[from].id == id { from } else { named.len() }
+}
+
+/// A side of such a picture with what was added to it.
+fn eights(side: u64) -> u64 { (side + 7) / 8 * 8 }
+
+/// A picture of the library as a page of its own.
+fn named_art(texels: [u32], width: u64, height: u64) -> Art {
+    Art { atlas: texels, width, height, levels: levels(width, height), back: texels[..0], back_width: 0, back_height: 0, beside: texels[..0] }
+}
 
 /// The same with the source where it lies in the piece.
 @inline
@@ -474,7 +514,12 @@ struct Brush {
     soft: i64, middle: i64
 }
 
-fn paint(q: Quad, boxes: [u32], pages: [Art], pieces: [Piece], view: View, mask: [u32], mut dst: [u32]) {
+fn paint(q: Quad, boxes: [u32], pages: [Art], pieces: [Piece], named: [Named], view: View, mask: [u32], mut dst: [u32]) {
+    if q.page == NAMED {
+        let one = named[find(named, q.id())]
+        paint_with(q.whole(), boxes, named_art(one.texels, eights(one.width), eights(one.height)), pages, view, mask, mut dst)
+        return
+    }
     if q.page != PAINTED { paint_with(q, boxes, pages[q.page], pages, view, mask, mut dst); return }
     let piece = pieces[q.row()]
     if piece.color.len() != 0 { paint_with(q.whole(), boxes, piece_art(piece), pages, view, mask, mut dst) }

@@ -1,0 +1,10 @@
+{
+  "id": "games.test.album", "title": "Album", "display": "Album", "description": "Leaf through the stamps to the last page. Hold Space to see a cover.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "keys": 7, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "Space": 4 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Leaf" },
+  "policies": ["steady", "curious"], "metrics": { "turned": "max", "ticks": "max" },
+  "tape": { "magic": ["ALB1"], "extension": "album" },
+  "presentation": { "quads": 64 },
+  "library": { "folder": "pictures", "memoryMiB": 16 }
+}

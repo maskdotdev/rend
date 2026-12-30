@@ -53,6 +53,7 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         fail Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
     if has(job.project, "pieces") && job.target != "web" { fail Invalid { message: "Only a page can show painted pieces so far, not a player for ${job.target}" } }
+    if library_of(job.project) && job.target != "web" { fail Invalid { message: "Only a page can show the pictures of a library so far, not a player for ${job.target}" } }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(job.root, job.project, plan, false, mut files)?

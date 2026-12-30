@@ -40,6 +40,7 @@ priv fn html_asked(project: std.json.Value, options: std.json.Value) -> HtmlAsk 
 }
 
 priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> HtmlPlan needs { std.sys.Fs } fails { Invalid } {
+    if library_of(project) { fail Invalid { message: "A page cannot show the pictures of a library yet. ./rend replay and ./rend check can" } }
     let presentation = field(project, "presentation")
     let pictures = field(project, "pictures")
     let quads = draw_truthy(field(presentation, "quads"))
