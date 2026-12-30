@@ -140,7 +140,7 @@ pub fn rend_library_open(mut l: [pieces.Library], table: [u32], memory_kib: u32)
 pub fn rend_library_side(l: [pieces.Library], down: u32) -> u32 { l[0].side(down != 0) }
 
 @export("rend_library_settle")
-pub fn rend_library_settle(mut l: [pieces.Library], mut list: [u32], width: u32, height: u32, now: u32) -> u32 { if l[0].settle(mut list, width, height, now) { 1 } else { 0 } }
+pub fn rend_library_settle(r: [World], mut l: [pieces.Library], mut list: [u32], width: u32, height: u32, now: u32) -> u32 { if pieces.show<World>(r, mut l[0], mut list, width, height, now) { 1 } else { 0 } }
 
 @export("rend_library_budget")
 pub fn rend_library_budget(mut l: [pieces.Library], busy: u32, gap: u32, most: u32) { l[0].budget(busy, gap, most) }

@@ -1501,7 +1501,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   const options = { strips: config.strips ?? numbered.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const table = Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
   const now = () => performance.now() >>> 0, jobs = new Map(), warned = new Set()
-  let buffer, at, act, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
+  let buffer, at, act, world, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
 
   function begin() {
     const script = "(" + decodePictures + ")(" + JSON.stringify(options) + "," + padded + "," + colors + ")"
@@ -1631,7 +1631,8 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     size: game => game.rend_library_size() + table.length,
     bind(memory, place) { buffer = memory; at = place; act = new Uint32Array(memory, at, 8) },
     /** Begins anew, also when another build of the game takes over. */
-    open() {
+    open(run) {
+      world = run
       for (const ticket of [...jobs.keys()]) drop(ticket)
       worker?.terminate()
       begin()
@@ -1647,7 +1648,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     },
     /** Puts the places on the card into a finished list, for a screen of that size. */
     settle(list, words, width, height) {
-      if (!ask("rend_library_settle", at, 1, list, words, width, height, now())) throw Error("The game drew no valid picture")
+      if (!ask("rend_library_settle", world, 1, at, 1, list, words, width, height, now())) throw Error("The game drew no valid picture")
       work()
     },
     /** Sends what fits into this frame. */

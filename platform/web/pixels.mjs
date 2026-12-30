@@ -1019,7 +1019,7 @@ function install({ game: next, at, size }, paths) {
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
   if (@PIECES@) pieces.open(runAt, deskAt);
-  if (@LIBRARY@) library.open();
+  if (@LIBRARY@) library.open(runAt);
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
     reader.reset(readerAt, buffer);
@@ -1230,7 +1230,7 @@ async function start() {
   else artAt = allocate(1);
   look();
   if (@PIECES@) pieces.open(runAt, deskAt);
-  if (@LIBRARY@) library.open();
+  if (@LIBRARY@) library.open(runAt);
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };

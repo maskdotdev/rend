@@ -87,7 +87,7 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     let start = c.look(tab)?
     for i in 0..first.len() { if first[i] != ALBUM_GROUND[i % 4] && first[i] != start[i] { fail Invalid { message: "Something wrong shows at first at pixel ${i / 4}" } } }
 
-    // What is there only at the last moment is late here, because nothing is brought ahead yet.
+    // The game says which stamps come next, so none is missing on the way.
     c.hold(tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..200u64 {
@@ -96,8 +96,7 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
     }
     c.release(tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
-    std.sys.Stdio.eprintln("of 200 pictures of a walk $late lacked a stamp")
-    if late > 60 { fail Invalid { message: "$late of 200 pictures of a walk lacked a stamp" } }
+    if late != 0 { fail Invalid { message: "$late of 200 pictures of a walk lacked something" } }
     album_rest(mut c, tab, "the walk")?
     g.agrees(root, mut c, tab, "the walk")?
     let ticks = c.ask(tab, "rendTest.snapshot()[0]")?.as_u64() ?? 0
@@ -219,8 +218,8 @@ priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
         let bytes = news.recv() ?? 0
         let refused = news.recv() ?? 0
         std.sys.Stdio.eprintln("$count pictures with $bytes bytes, and $refused that failed at first")
-        // Eight stamps and a flag at first, then four stamps and no more than the other flags.
-        if count < 13 || count > 16 || refused < 3 { fail Invalid { message: "The page fetched $count pictures" } }
+        // Four flags, eight stamps in view and four that come next, then the four after those.
+        if count != 20 || refused < 3 { fail Invalid { message: "The page fetched $count pictures" } }
     }
 }
 

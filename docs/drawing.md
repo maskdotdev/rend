@@ -116,6 +116,11 @@ A picture is a number to the game, 32 bits made from its name. A world can keep 
 A page opens a picture when the game first shows it, and keeps it until another one needs the room.
 
 - **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **`soon_art`** names pictures that will show soon, so that they are there in time. They come once everything in view is there, the first of them first, and take only room that is free or that nothing has shown lately. A game names up to 64. Like `draw` it reads the world and cannot change it.
+
+  ```blood
+  fn soon_art(w: World, mut coming: rend.Coming) { coming.add(rend.art.ROOMS_HALL, 400) } // likely to show in 400 ms
+  ```
 - **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit.
 - **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
 - **A file that fails** leaves only its own place empty, and the page asks for it again after a while.
