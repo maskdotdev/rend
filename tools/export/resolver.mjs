@@ -28,7 +28,8 @@ export function cachedResolver() {
 
 function run(file, args, input) {
   const { error, status, signal, stdout, stderr } = spawnSync(file, args, { encoding: "utf8", input, maxBuffer: 32 << 20 })
-  if (error) throw error
+  // A program that ends before it has read everything still says with its status how it went.
+  if (error && !(error.code === "EPIPE" && status !== null)) throw error
   if (status !== 0) throw Error(stderr.trimEnd().replace(/^rend: /, "") || `Project resolver failed (${signal ?? status})`)
   return stdout
 }
