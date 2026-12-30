@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0, packed: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, pace: Pace {}, tiled: 0, stale: 0, fixed: 0, packed: 0,
         busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -234,35 +234,35 @@ test "pieces: a slow upload halves what a frame gets and quiet frames bring it b
     while s[0].upload() is .Some(u) { rows += u.rows }
     assert rows == 512
     s[0].budget(9000, 16667, 16)
-    assert s[0].units == 2
-    s[0].spent = 1
+    assert s[0].pace.units == 2
+    s[0].pace.spent = 1
     s[0].budget(9000, 16667, 16)
-    s[0].spent = 1
+    s[0].pace.spent = 1
     s[0].budget(9000, 16667, 16)
-    assert s[0].units == 1
+    assert s[0].pace.units == 1
     // It was too much three times, so the way back takes longer, and a fast device ends above where it began.
-    for _ in 0..31 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
-    assert s[0].units == 1
-    for _ in 0..600 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
-    assert s[0].units == 16
+    for _ in 0..31 { s[0].pace.spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].pace.units == 1
+    for _ in 0..600 { s[0].pace.spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].pace.units == 16
     // One missed frame counts as well, also the one after the next.
-    s[0].spent = 1
+    s[0].pace.spent = 1
     s[0].budget(100, 40000, 16)
-    assert s[0].units == 8
+    assert s[0].pace.units == 8
     // But not twice for the same upload.
     s[0].budget(0, 40000, 16)
-    assert s[0].units == 8
-    s[0].spent = 1
+    assert s[0].pace.units == 8
+    s[0].pace.spent = 1
     s[0].budget(100, 16667, 16)
     s[0].budget(0, 40000, 16)
-    assert s[0].units == 4
+    assert s[0].pace.units == 4
     s[0].budget(0, 40000, 16)
-    assert s[0].units == 4
+    assert s[0].pace.units == 4
     // Late frames of a long evening do not hold a device back for the rest of it.
-    for _ in 0..20 { s[0].spent = 1; s[0].budget(9000, 16667, 16) }
-    assert s[0].units == 1
-    for _ in 0..11 * 64 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
-    assert s[0].units == 16
+    for _ in 0..20 { s[0].pace.spent = 1; s[0].budget(9000, 16667, 16) }
+    assert s[0].pace.units == 1
+    for _ in 0..11 * 64 { s[0].pace.spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].pace.units == 16
 }
 
 test "pieces: the last cell is not for a draft that only shows soon" {
@@ -341,15 +341,15 @@ test "pieces: what is only made better takes neither the last painter nor the la
 test "pieces: a display that stays late because of the uploads never becomes the usual one" {
     let all = states(4, 1)
     all[0].budget(0, 8333, 16)
-    for _ in 0..60 { all[0].spent = 1; all[0].budget(100, 8333, 16) }
-    let before = all[0].units
+    for _ in 0..60 { all[0].pace.spent = 1; all[0].budget(100, 8333, 16) }
+    let before = all[0].pace.units
     assert before == 16
     // Every upload above one unit costs a frame.
     let late = 0u32
     for _ in 0..300 {
-        let slow = all[0].units > 1
+        let slow = all[0].pace.units > 1
         if slow { late += 1 }
-        all[0].spent = 1
+        all[0].pace.spent = 1
         all[0].budget(100, if slow { 16667 } else { 8333 }, 16)
     }
     assert late <= 8

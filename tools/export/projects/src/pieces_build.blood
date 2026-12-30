@@ -117,7 +117,7 @@ priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most
 
 /// Adds the package that decides what is painted and shown when. The game's own package depends on it.
 priv fn player_pieces_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    for file in ["package", "src/policy", "src/session", "src/tiles"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
+    for file in ["package", "src/pace", "src/policy", "src/session", "src/tiles"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
 }
 
 priv fn player_pieces(project: std.json.Value) -> bool { !core_empty(field(project, "pieces")) }

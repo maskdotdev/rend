@@ -26,7 +26,7 @@ priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
     assert t[0].open([most], limit)
     let s = states(cells, 2)
     s[0].tiled = 1
-    s[0].units = 16
+    s[0].pace.units = 16
     Sim { wide: false, misses: 0xffffffff, given: [], s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
 }
 
