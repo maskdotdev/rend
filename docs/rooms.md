@@ -6,9 +6,9 @@ A room is the part of an online game that runs on a server. You write its rules 
 ./rend room tests/games/orchard --delay 150 --loss 5
 ```
 
-So far there are players without a window only. Players in a browser and on the Mac, accounts and a public server are later steps. [Orchard](../tests/games/orchard/room) and [Arena](../tests/games/arena/room) are tests of this package and no games to play.
+Players join from a browser or without a window. The Mac player, accounts and a public server are later steps. [Orchard](../tests/games/orchard/room) and [Arena](../tests/games/arena/room) are tests of this package and no games to play.
 
-A game without a room does not contain any of this. Rend never looks into the folder `room` when it builds one.
+A game without the word `room` in its `export.json` does not contain any of this. Rend does not look into the folder `room` when it builds one.
 
 ## Write a room
 
@@ -69,6 +69,95 @@ impl rooms.Room for Pond {
 **The bot** plays without a window: it looks at what a player sees and says what they hold and ask for. Its `stand` says where the player's own body will be, once the room has played what they hold now. Use the same function as the rules, so that both agree to the last bit.
 
 Everything that a seat may see where things are has to fit into one packet of 1,100 bytes. If it does not, records shown with `out.far` take turns and are up to a second old.
+
+## Join it from a window
+
+A game with a window plays in a room like this. Its `export.json` says where the room is:
+
+```json
+"room": "room"
+```
+
+The folder is relative to the game, so two games can share a room with `"room": "../pond/room"`. The game's `package.blood` names three packages: `rend`, `rooms` and the room itself with `Dep { name: "pond", source: .Path { path: "room" } }`. Two words in `room.json` say what a window has to know: which record is the player's own body, and which of its numbers move.
+
+```json
+"me": "Swimmer",
+"shows": { "Swimmer": { "as": "newest", "key": 1, "smooth": ["x"], "fields": { "seat": [0, 7], "x": [0, 9000] } } }
+```
+
+The room's package says once how a body moves, and its `step` uses the same function:
+
+```blood
+impl rooms.Moves for Swimmer {
+    fn steer(s: Self, hold: rooms.Hold) -> Self { Swimmer { x: s.x + …, ..s } }
+}
+```
+
+From this Rend writes `pond.Window`. It is a part of the game's world, so everything in it is recorded and can be inspected:
+
+```blood
+@derive(Copy) @repr(C)
+pub struct World { pub room: pond.Window = pond.Window.new() }
+
+impl rend.play.Game for World {
+    fn receive(mut w: Self, kind: u32, words: [u32]) { w.room.receive(kind, words) }
+    fn send(w: Self, mut words: [u32]) -> u32 { w.room.send(mut words) }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.room.state != rooms.PLAYING && input.keys & GO != 0 { w.room.join() }
+        w.room.step(rooms.Hold { x: … })
+        if input.keys & HORN != 0 { let _ = w.room.ask(pond.Quack { loud: 1 }) }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        for seat in 0..8u64 {
+            let now = w.room.swimmer(seat) ?? continue
+            let was = before.room.swimmer(seat) ?? now
+            … rend.between(was.x, now.x, blend) …
+        }
+    }
+}
+```
+
+`step` is all there is to it. Call it once in every step with what the player holds. The own body moves at once. If the room had it elsewhere, the difference goes away over the next pictures. Everybody else is where they were a moment ago, always between two places that really were, so nobody jumps when a packet is lost.
+
+| Call | What it gives |
+| --- | --- |
+| `room.state` | what a title screen shows, see below |
+| `room.seat`, `room.tick` | the own seat, and the tick that the player steers now |
+| `room.swimmer(slot)` | one record as this step draws it, or `.None`. There is a function for each record of `shows`, with its name in lowercase. A record that stays and has no key, such as a purse, needs no slot: `room.purse()` |
+| `room.own()` | the own body exactly as the rules will have it in `room.tick`, without smoothing |
+| `room.then_swimmer(slot)` | where the room will see it when it judges what is asked for in this step |
+| `room.ask(…)` | asks for something, after `step`. It arrives once, or the room is gone. False if nobody can be asked now, or if this step asked for too much already |
+| `room.join()`, `room.leave()` | takes a seat, and gives it back at once |
+
+The slot is the number of the key, such as the seat. If a key has more than 64 values, the record needs `"most": 4`, which is how many a player sees at once, 64 at most. Then the slot is one of those four for as long as the record is there. If another record takes a slot over, the slot is empty for one step, so that nothing is drawn on its way from one to the other. What happens once stands in slots from 0 on and only in the step in which it arrived, eight at most unless `most` says otherwise.
+
+| `room.state` | What it means | What helps |
+| --- | --- | --- |
+| `rooms.OUT` | not in a room | `join()` |
+| `rooms.CONNECTING` | on the way in | |
+| `rooms.PLAYING` | in the room | |
+| `rooms.AWAY` | the line is down. The seat stays, and Rend goes on calling. The last picture stays too | |
+| `rooms.FULL` | no seat is free, or the room is too busy | `join()` later |
+| `rooms.OVER` | the match has ended | `join()` for another |
+| `rooms.GONE` | the server has not answered for 15 seconds. Rend goes on calling, less often | |
+| `rooms.TAKEN` | the same player went on in another window | `join()` takes the seat back |
+| `rooms.OLD` | this page and the room are different versions | loading the page again |
+
+**A shot is judged by what the player saw.** `ask` tells the room which picture that was, and the room looks back to it, as far as `back` allows. For somebody 150 ms away that is about 230 ms: the way there and back, two ticks to spare and the moment by which everybody else is behind. With less, whoever plays far away misses what they hit. Decide a hit for the picture with `own()`, `then_…` and the same function as the rules, and it is what the room will say.
+
+**A page in the background** draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
+
+**The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes in pieces of a minute, so its length has no limit but the memory of the page. What players write to each other does not reach a window yet, because it would end up in there.
+
+### Play with friends on this computer
+
+```sh
+./rend dev GAME --players 4 --delay 150 --loss 2
+```
+
+This starts the room and opens four windows. `--delay`, `--uneven` and `--loss` make the line worse for all of them, with the same meaning as for `./rend room`. When the command ends, everything that it started ends too.
 
 ## Try it
 
