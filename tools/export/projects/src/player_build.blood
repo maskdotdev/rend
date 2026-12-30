@@ -247,13 +247,24 @@ priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std
     let stage = player_files(job)?
     let by = player_tools(job.root, job.target)?
     let home = "${job.root}/.rend/pixels"
-    let first = true
-    kept_folder("$home/${job.name}/${job.target}", explain_text(job.project, "title"), || {
-        // Read the files again only for the second question.
-        let now = if first { player_key(job, stage, by)? } else { player_key(job, player_files(job)?, by)? }
-        first = false
-        now
-    }, { dir => player_compile(job, stage, by, dir, home)? })?
+    let parent = "$home/${job.name}/${job.target}"
+    let key = player_key(job, stage, by)?
+    if path_exists("$parent/$key") { return "$parent/$key" }
+    // Concurrent replays can ask for the same new module. Let one compile it and
+    // have the others recheck the cache inside the lock. Warm reads never wait.
+    build_make(parent)?
+    try {
+        std.sys.Fs.with_lock("$home/${job.name}/.${job.target}.lock", .Exclusive, || {
+            let first = true
+            kept_folder(parent, explain_text(job.project, "title"), || {
+                if first { first = false; key.clone() }
+                else { player_key(job, player_files(job)?, by)? }
+            }, { dir => player_compile(job, stage, by, dir, home)? })?
+        })?
+    } catch {
+        std.sys.IoError { kind, path } => fail path_failure(kind, "lock", path),
+        Invalid { message } => fail Invalid { message },
+    }
 }
 
 /// The folder of a finished build whose module is not larger than a player accepts.
