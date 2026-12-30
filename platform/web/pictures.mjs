@@ -1071,7 +1071,11 @@ function bringTiles() {
       if (size > most) { reader.cancel(); return }
       parts.push(value)
     }
-    return new Uint8Array(await new Blob(parts).arrayBuffer())
+    if (parts.length === 1) return parts[0]
+    const all = new Uint8Array(size)
+    size = 0
+    for (const part of parts) { all.set(part, size); size += part.length }
+    return all
   }
 
   async function bring({ ticket, url, most }) {
@@ -1118,9 +1122,9 @@ function bringTiles() {
 // Runs in a worker and paints one piece at a time with the program of the game. A program that stopped or that keeps more than
 // the project allows begins anew. What it needs is loaded once, when the first piece asks for it.
 function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
-  const MIB = 1 << 20, BAND = 65536, MOST = 16, waiting = []
+  const MIB = 1 << 20, BAND = 65536, MOST = 16, waiting = [], colors = [], softs = []
   const pause = new MessageChannel()
-  let compiled, painter, stopped, awake, brought, bring
+  let painter, stopped, awake, brought, bring
   pause.port1.onmessage = () => awake()
 
   async function unpack(file) {
@@ -1140,9 +1144,13 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
     return raw
   }
 
+  // It is made ready while the first tiles are on their way.
+  const compile = async () => WebAssembly.compile(await unpack(0))
+  let compiled = compile()
+  compiled.catch(() => compiled = undefined)
+
   async function begin() {
-    compiled ??= await WebAssembly.compile(await unpack(0))
-    const code = (await WebAssembly.instantiate(compiled, {})).exports
+    const code = (await WebAssembly.instantiate(await (compiled ??= compile()), {})).exports
     code.__wasm_call_ctors()
     const allocate = size => {
       const at = code.blood_alloc(size, 16) >>> 0
@@ -1202,20 +1210,32 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
     throw Error("The painter never has enough files")
   }
 
+  // Lets a word that nobody wants this any more come in.
+  const rest = () => new Promise(done => { awake = done; pause.port2.postMessage(0) })
+
+  // Rows leave in buffers that come back once they are on the card.
+  function send(from, size, room, pool) {
+    const out = pool.pop() ?? new ArrayBuffer(room)
+    new Uint8Array(out).set(new Uint8Array(painter.code.memory.buffer, from, size))
+    return out
+  }
+
   async function paint({ ticket, stage, order, width, height, band, tiled }) {
-    if (painter && painter.code.memory.buffer.byteLength - painter.least > stateMiB * MIB) painter = null
     painter ??= await begin()
+    await rest()
+    if (stopped === ticket) return
     const { code, at, room, box } = painter
     new Uint32Array(code.memory.buffer, at.order, order.length).set(order)
-    const laid = tiled ? await lay(ticket) : [16, 0, 16, 0], count = await gather(stage, laid)
+    const laid = tiled ? await lay(ticket) : [16, 0, 16, 0]
+    if (stopped === ticket) return
+    const count = await gather(stage, laid)
     for (let y = 0; y < height; y += band) {
-      // Lets a word that nobody wants this any more come in.
-      await new Promise(done => { awake = done; pause.port2.postMessage(0) })
+      await rest()
       if (stopped === ticket) return
       const rows = Math.min(band, height - y), pixels = rows * width
       const got = code.rend_paint(box, at.order, 1, stage, y, y + rows, at.table, 3 * count, at.room, room, ...laid, at.color, pixels, at.soft, beside ? pixels : 0)
       if (!got) return "The painter refused a piece"
-      const color = code.memory.buffer.slice(at.color, at.color + 4 * pixels), soft = got === 2 ? code.memory.buffer.slice(at.soft, at.soft + pixels) : null
+      const color = send(at.color, 4 * pixels, 4 * BAND, colors), soft = got === 2 ? send(at.soft, pixels, BAND, softs) : null
       self.postMessage({ ticket, rows, color, soft }, soft ? [color, soft] : [color])
     }
   }
@@ -1224,11 +1244,19 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles }) {
     if (ports.length) { ports[0].onmessage = ({ data }) => { brought = data; bring?.() }; return }
     if (data.stop) { stopped = data.stop; return }
     if (data.file !== undefined) return waiting[data.file](data.text)
+    if (data.colors) {
+      for (const [pool, more] of [[colors, data.colors], [softs, data.softs]]) {
+        pool.push(...more)
+        pool.length = Math.min(pool.length, 8)
+      }
+      return
+    }
     let failed
     try { failed = await paint(data) } catch (error) {
       painter = null
       failed = String(error?.message ?? error)
     }
+    if (painter && painter.code.memory.buffer.byteLength - painter.least > stateMiB * MIB) painter = null
     self.postMessage({ ticket: data.ticket, done: true, failed })
   }
 }
@@ -1251,10 +1279,8 @@ export function createPieces(config, ask, redraw) {
 
   function begin(program, heard) {
     const url = URL.createObjectURL(new Blob(["(" + program + ")(" + JSON.stringify(options) + ")"], { type: "text/javascript" })), worker = new Worker(url)
-    worker.onmessage = ({ data }) => {
-      URL.revokeObjectURL(url)
-      heard(data)
-    }
+    worker.onmessage = ({ data }) => heard(data)
+    worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
     return worker
   }
 
@@ -1303,8 +1329,8 @@ export function createPieces(config, ask, redraw) {
 
   function arrived({ tile, size, how, failed }) {
     if (failed) warn(failed)
+    // Many come at once. The next frame sees to all of them together.
     ask("rend_desk_arrived", desk, 1, tile, size, how, now())
-    work()
   }
 
   // Without `begun` nothing goes to the card. A painter that is done gets its next piece at once, whatever the display does.
@@ -1318,16 +1344,22 @@ export function createPieces(config, ask, redraw) {
         for (const painter of painters) if (painter?.ticket === ticket) painter.worker.postMessage({ stop: ticket })
       } else if (what === UPLOAD) {
         copy(ticket, a, b, c, width, second, last)
+        spent = performance.now() - begun
         if (!done) continue
         jobs.delete(ticket)
+        const softs = job.soft.filter(Boolean)
+        painters[job.painter]?.worker.postMessage({ colors: job.colors, softs }, [...job.colors, ...softs])
         redraw()
       } else if (what === PAINT) {
         const painter = painters[a] ?? launch(a)
         painter.ticket = ticket
-        jobs.set(ticket, { colors: [], soft: [] })
+        jobs.set(ticket, { painter: a, colors: [], soft: [] })
         if (TILES && last) courier.postMessage({ painter: a, ticket, tiles: [...new Uint32Array(buffer, desk + list, last)] })
-        painter.worker.postMessage({ ticket, stage: b, width, height: second, band: done, tiled: last, order: new Uint32Array(buffer, desk + ORDER, c).slice() })
+        const order = new Uint32Array(buffer, desk + ORDER, c).slice()
+        painter.worker.postMessage({ ticket, stage: b, width, height: second, band: done, tiled: last, order }, [order.buffer])
       } else if (TILES && what === FETCH) {
+        // By the time it is here the painters are ready.
+        while (painters.length < config.painters) launch(painters.length)
         const { address, mostKiB } = config.tiles[a - 1], place = address.replace("{z}", b).replace("{x}", c).replace("{y}", width)
         courier.postMessage({ ticket, url: new URL(place, document.baseURI).href, most: mostKiB * 1024 })
       } else if (TILES && what === FORGET) courier.postMessage({ forget: ticket })
@@ -1370,10 +1402,10 @@ export function createPieces(config, ask, redraw) {
     upload(time) {
       if (!colors) return
       const begun = performance.now()
-      ask("rend_desk_budget", desk, 1, spent * 1000 >>> 0, last ? (time - last) * 1000 >>> 0 : 0, 4)
+      ask("rend_desk_budget", desk, 1, spent * 1000 >>> 0, last ? (time - last) * 1000 >>> 0 : 0, 16)
       last = time
+      spent = 0
       work(begun)
-      spent = performance.now() - begun
     },
     sample(each) {
       gl.uniform1i(each.uPieces ?? null, COLORS)

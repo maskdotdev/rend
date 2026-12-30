@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, tiled: 0, stale: 0, fixed: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, earlier: 0, patience: 0, tiled: 0, stale: 0, fixed: 0,
         busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -38,7 +38,7 @@ priv fn work(mut s: State, draft: u32) -> Vec<(u32, u32)> {
     let done: Vec<(u32, u32)> = []
     loop {
         while s.drop() != 0 { }
-        s.budget(0, 0, 4)
+        s.budget(0, 0, 16)
         while s.upload() is .Some(u) { }
         let .Some(n) = s.next() else { break }
         let shrink = if n.draft { draft } else { 0 }
@@ -48,7 +48,7 @@ priv fn work(mut s: State, draft: u32) -> Vec<(u32, u32)> {
         let y = 0u32
         while y < high { let rows = std.num.min(band(512 >> shrink), high - y); assert s.painted(ticket, rows, false); y += rows }
         s.free(n.worker)
-        for _ in 0..40 { s.budget(0, 0, 4); while s.upload() is .Some(u) { } }
+        for _ in 0..40 { s.budget(0, 0, 16); while s.upload() is .Some(u) { } }
     }
     done
 }
@@ -80,7 +80,7 @@ test "pieces: a draft is shown at its own scale until the finished piece replace
     assert all[0].next() is .None
     assert all[0].painted(ticket, 256, true)
     all[0].free(n.worker)
-    all[0].budget(0, 0, 4)
+    all[0].budget(0, 0, 16)
     let steps: Vec<Upload> = []
     while all[0].upload() is .Some(u) { steps.push(u) }
     // Its rows in one go, then the second texture, which only the last step completes.
@@ -90,7 +90,7 @@ test "pieces: a draft is shown at its own scale until the finished piece replace
     let .Some(better) = all[0].next() else { assert false; return }
     let second = all[0].start(better, 0)
     assert !better.draft && all[0].painted(second, 128, false)
-    all[0].budget(0, 0, 4)
+    all[0].budget(0, 0, 16)
     let part = all[0].upload()
     assert part is .Some(u) && u.rows == 128 && !u.last && u.cell != steps[0].cell
     let half = shows([(1, 0, 100)])
@@ -228,23 +228,48 @@ test "pieces: a slow upload halves what a frame gets and quiet frames bring it b
     let ticket = all[0].start(n, 0)
     for _ in 0..4 { assert all[0].painted(ticket, 128, false) }
     // A hole gets four times as much, which is all of it here.
-    all[0].budget(0, 16667, 4)
+    let s = move all
+    s[0].budget(0, 16667, 16)
     let rows = 0u32
-    while all[0].upload() is .Some(u) { rows += u.rows }
+    while s[0].upload() is .Some(u) { rows += u.rows }
     assert rows == 512
-    all[0].budget(9000, 16667, 4)
-    assert all[0].units == 2
-    all[0].spent = 1
-    all[0].budget(9000, 16667, 4)
-    all[0].spent = 1
-    all[0].budget(9000, 16667, 4)
-    assert all[0].units == 1
-    for _ in 0..12 { all[0].spent = 1; all[0].budget(100, 16667, 4) }
-    assert all[0].units == 4
-    // One missed frame counts as well.
-    all[0].spent = 1
-    all[0].budget(100, 40000, 4)
-    assert all[0].units == 2
+    s[0].budget(9000, 16667, 16)
+    assert s[0].units == 2
+    s[0].spent = 1
+    s[0].budget(9000, 16667, 16)
+    s[0].spent = 1
+    s[0].budget(9000, 16667, 16)
+    assert s[0].units == 1
+    // It was too much three times, so the way back takes longer, and a fast device ends above where it began.
+    for _ in 0..31 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].units == 1
+    for _ in 0..600 { s[0].spent = 1; s[0].budget(100, 16667, 16) }
+    assert s[0].units == 16
+    // One missed frame counts as well, also the one after the next.
+    s[0].spent = 1
+    s[0].budget(100, 40000, 16)
+    assert s[0].units == 8
+    s[0].budget(0, 40000, 16)
+    assert s[0].units == 4
+    s[0].budget(0, 40000, 16)
+    assert s[0].units == 4
+}
+
+test "pieces: a display that stays late because of the uploads never becomes the usual one" {
+    let all = states(4, 1)
+    all[0].budget(0, 8333, 16)
+    for _ in 0..60 { all[0].spent = 1; all[0].budget(100, 8333, 16) }
+    let before = all[0].units
+    assert before == 16
+    // Every upload above one unit costs a frame.
+    let late = 0u32
+    for _ in 0..300 {
+        let slow = all[0].units > 1
+        if slow { late += 1 }
+        all[0].spent = 1
+        all[0].budget(100, if slow { 16667 } else { 8333 }, 16)
+    }
+    assert late <= 8
 }
 
 test "pieces: a damaged list is refused" {

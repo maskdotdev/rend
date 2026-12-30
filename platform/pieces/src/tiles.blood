@@ -25,7 +25,8 @@ struct Slot {
     size: u32 = 0, // bytes, or the most it may have while it loads
     used: u32 = 0, refs: u32 = 0,
     next: u32 = 0, // in its chain, and 1
-    fails: u32 = 0, again: u32 = 0
+    fails: u32 = 0, again: u32 = 0,
+    before: u32 = 0, after: u32 = 0 // among those that no piece names, and 1
 }
 
 /// The tiles of one entry of the state, those of the drafts first. While it is live they keep their slots.
@@ -36,8 +37,12 @@ struct Need { live: u32 = 0, drafts: u32 = 0, shrinks: [u32; 4] = [0; 4], ends: 
 @repr(C)
 pub struct Tiles {
     tickets: u32, loading: u32, asks: u32, sources: u32,
-    held: u64, limit: u64, // bytes, with what may still arrive
-    most: [u32; 16], // bytes of one tile of each source
+    held: u64, limit: u64, // bytes, with what is on its way
+    oldest: u32, newest: u32, // slots that no piece names, and 1. The oldest one goes to the next new tile
+    asked: u32, brought: u32, // nothing is left to ask for or to fetch until something changes
+    pauses: u32, // something failed and is tried again later
+    most: [u32; 16], // bytes that a tile of each source may have
+    usual: [u32; 16], // and that one is expected to have
     gone: [u32; 128], leaving: u32, // tickets that a host may forget
     chains: [u32; 256],
     slots: [Slot; 1024],
@@ -47,11 +52,18 @@ pub struct Tiles {
 /// `most` has the largest size of a tile of each source and `limit` that of all together, in KiB.
 pub fn Tiles.open(mut t: Tiles, most: [u32], limit: u32) -> bool {
     if most.len() == 0 || most.len() > SOURCES || limit == 0 { return false }
-    for i in 0..most.len() { t.most[i] = most[i] << 10 }
+    for i in 0..most.len() { t.most[i] = most[i] << 10; t.usual[i] = t.most[i] }
+    for i in 0..SLOTS { t.rest(i, false) }
     t.sources = most.len().to_u32()
     t.limit = limit.to_u64() << 10
     t.asks = ASKS
     true
+}
+
+/// Begins a frame.
+pub fn Tiles.frame(mut t: Tiles) {
+    t.asks = ASKS
+    if t.pauses != 0 { t.pauses = 0; t.asked = 0; t.brought = 0 }
 }
 
 /// How many are on their way, and how many bytes the others take.
@@ -65,16 +77,18 @@ pub fn Tiles.bytes(t: Tiles) -> u32 {
 // ---- What a piece needs ----
 
 /// The most urgent piece whose tiles nobody asked for yet. ENTRIES when there is none or this frame had enough of them.
-pub fn Tiles.unasked(t: Tiles, s: State) -> u64 {
-    if t.asks == 0 { return ENTRIES }
+pub fn Tiles.unasked(mut t: Tiles, s: State) -> u64 {
+    if t.asks == 0 || t.asked != 0 && s.stale == 0 { return ENTRIES }
     let best = ENTRIES
     let least = NONE
     for i in 0..ENTRIES {
         let e = s.entries[i]
-        if e.known != 0 || e.stage == FINAL || e.painter == 0 || e.fails != 0 && early(s.now, e.again) { continue }
+        if e.known != 0 || e.stage == FINAL || e.painter == 0 { continue }
+        if e.fails != 0 && early(s.now, e.again) { t.pauses = 1; continue }
         let now = s.urgency(e)
         if now < least { least = now; best = i }
     }
+    t.asked = if best == ENTRIES { 1 } else { 0 }
     best
 }
 
@@ -89,11 +103,12 @@ pub fn Tiles.take(mut t: Tiles, mut s: State, entry: u64, order: rend.Order) -> 
             for k in order.tiles(stage) {
                 let at = if k.source == 0 || k.source > t.sources { SLOTS } else { t.slot(k, s.frame) }
                 if at == SLOTS {
-                    for i in 0..count { t.slots[n.slots[i].to_u64()].refs -= 1 }
+                    for i in 0..count { t.unname(n.slots[i].to_u64()) }
                     // With every slot in use it is asked again later.
                     if k.source != 0 && k.source <= t.sources { t.asks = 0; return true }
                     return false
                 }
+                if t.slots[at].refs == 0 { t.unrest(at) }
                 t.slots[at].refs += 1
                 n.slots[count] = at.to_u16()
                 count += 1
@@ -112,8 +127,30 @@ fn Need.from(n: Need, stage: u64) -> u64 { if stage == 0 { 0 } else { n.ends[sta
 
 fn Tiles.leave(mut t: Tiles, entry: u64) {
     if t.needs[entry].live == 0 { return }
-    for i in 0..t.needs[entry].ends[3].to_u64() { t.slots[t.needs[entry].slots[i].to_u64()].refs -= 1 }
+    for i in 0..t.needs[entry].ends[3].to_u64() { t.unname(t.needs[entry].slots[i].to_u64()) }
     t.needs[entry].live = 0
+}
+
+fn Tiles.unname(mut t: Tiles, slot: u64) {
+    t.slots[slot].refs -= 1
+    if t.slots[slot].refs == 0 { t.rest(slot, t.slots[slot].state != ABSENT) }
+}
+
+/// Puts a slot that no piece names among the others like it, as the newest or as the next to go.
+fn Tiles.rest(mut t: Tiles, slot: u64, newest: bool) {
+    let mark = slot.to_u32() + 1
+    let before = if newest { t.newest } else { 0 }
+    let after = if newest { 0 } else { t.oldest }
+    t.slots[slot].before = before
+    t.slots[slot].after = after
+    if before == 0 { t.oldest = mark } else { t.slots[before.to_u64() - 1].after = mark }
+    if after == 0 { t.newest = mark } else { t.slots[after.to_u64() - 1].before = mark }
+}
+
+fn Tiles.unrest(mut t: Tiles, slot: u64) {
+    let o = t.slots[slot]
+    if o.before == 0 { t.oldest = o.after } else { t.slots[o.before.to_u64() - 1].after = o.after }
+    if o.after == 0 { t.newest = o.before } else { t.slots[o.after.to_u64() - 1].before = o.before }
 }
 
 @overflow(wrap)
@@ -123,7 +160,6 @@ fn chain(k: rend.TileKey) -> u64 {
 }
 
 /// The slot of a tile, made now if there was none. SLOTS when all are in use.
-@overflow(wrap)
 fn Tiles.slot(mut t: Tiles, key: rend.TileKey, frame: u32) -> u64 {
     let link = chain(key)
     let at = t.chains[link]
@@ -132,16 +168,13 @@ fn Tiles.slot(mut t: Tiles, key: rend.TileKey, frame: u32) -> u64 {
         if t.slots[i].key == key { return i }
         at = t.slots[i].next
     }
-    let best = SLOTS
-    for i in 0..SLOTS {
-        let o = t.slots[i]
-        if o.refs != 0 { continue }
-        if o.key.source == 0 { best = i; break }
-        if best == SLOTS || frame - o.used > frame - t.slots[best].used { best = i }
-    }
-    if best == SLOTS || !t.vacate(best) { return SLOTS }
+    if t.oldest == 0 { return SLOTS }
+    let best = t.oldest.to_u64() - 1
+    if !t.vacate(best) { return SLOTS }
     t.unlink(best)
+    t.unrest(best)
     t.slots[best] = Slot { rank: NONE, key, used: frame, next: t.chains[link] }
+    t.rest(best, true)
     t.chains[link] = best.to_u32() + 1
     best
 }
@@ -171,6 +204,7 @@ fn Tiles.vacate(mut t: Tiles, slot: u64) -> bool {
     t.slots[slot].state = ABSENT
     t.slots[slot].ticket = 0
     t.slots[slot].size = 0
+    if o.refs == 0 { t.unrest(slot); t.rest(slot, false) }
     true
 }
 
@@ -198,6 +232,7 @@ const LATE: u64 = 4
 pub fn Tiles.refresh(mut t: Tiles, mut s: State) {
     if s.stale == 0 { return }
     s.stale = 0
+    t.brought = 0
     for i in 0..ENTRIES {
         if t.needs[i].live == 0 { continue }
         let e = s.entries[i]
@@ -256,29 +291,26 @@ pub struct Fetch { ticket: u32, key: rend.TileKey }
 
 /// The tile to fetch now, if another one may be on its way. It ends one that no piece waits for, and lets go of tiles that are
 /// needed less, but never stops one that a piece still needs.
-@overflow(wrap)
 pub fn Tiles.fetch(mut t: Tiles, mut s: State, now: u32) -> Option<Fetch> {
+    if t.brought != 0 { return .None }
     let best = SLOTS
     let least = NONE
     for i in 0..SLOTS {
         let o = t.slots[i]
-        if o.state == ABSENT && o.rank < least && !(o.fails != 0 && early(now, o.again)) { least = o.rank; best = i }
+        if o.state != ABSENT || o.rank >= least { continue }
+        if o.fails != 0 && early(now, o.again) { t.pauses = 1; continue }
+        least = o.rank
+        best = i
     }
-    if best == SLOTS { return .None }
+    if best == SLOTS { t.brought = 1; return .None }
     let key = t.slots[best].key
-    let most = t.most[key.source.to_u64() - 1]
+    let most = t.usual[key.source.to_u64() - 1]
     // The tiles of a single piece always get in, one after the other, or it would never be painted.
     while t.loading == LOADS || t.loading != 0 && t.held + most.to_u64() > t.limit || t.loading == 0 && t.held != 0 && t.held + most.to_u64() > t.limit {
-        let worst = SLOTS
-        for i in 0..SLOTS {
-            let o = t.slots[i]
-            let may = if o.state == LOADING { o.refs == 0 } else { o.state == THERE && o.size != 0 && t.loading != LOADS && o.rank > least }
-            if !may { continue }
-            let w = if worst == SLOTS { o } else { t.slots[worst] }
-            if worst == SLOTS || o.rank > w.rank || o.rank == w.rank && s.frame - o.used > s.frame - w.used { worst = i }
-        }
+        let worst = t.worst(least, t.loading != LOADS, s.frame)
         if worst == SLOTS {
             if t.loading == 0 { break }
+            t.brought = 1
             return .None
         }
         if !t.vacate(worst) { return .None }
@@ -292,6 +324,21 @@ pub fn Tiles.fetch(mut t: Tiles, mut s: State, now: u32) -> Option<Fetch> {
     t.held += most.to_u64()
     t.loading += 1
     .Some(Fetch { ticket: t.tickets, key })
+}
+
+/// What to let go of for something of this rank: one on its way that nobody waits for, or of those that are `there` the one that is
+/// needed least and longest ago. SLOTS when everything is of more use.
+@overflow(wrap)
+fn Tiles.worst(t: Tiles, rank: u64, there: bool, frame: u32) -> u64 {
+    let worst = SLOTS
+    for i in 0..SLOTS {
+        let o = t.slots[i]
+        let may = if o.state == LOADING { o.refs == 0 } else { there && o.state == THERE && o.size != 0 && o.rank > rank }
+        if !may { continue }
+        let w = if worst == SLOTS { o } else { t.slots[worst] }
+        if worst == SLOTS || o.rank > w.rank || o.rank == w.rank && frame - o.used > frame - w.used { worst = i }
+    }
+    worst
 }
 
 pub const CAME: u32 = 0
@@ -308,11 +355,20 @@ pub fn Tiles.arrived(mut t: Tiles, mut s: State, ticket: u32, size: u32, how: u3
         if o.state != LOADING || o.ticket != ticket { continue }
         t.loading -= 1
         t.held -= o.size.to_u64()
-        if how == CAME && size <= o.size {
+        let source = o.key.source.to_u64() - 1
+        if how == CAME && size <= t.most[source] {
+            // Room for the largest one there may be would push out others for nothing.
+            let usual = t.usual[source]
+            t.usual[source] = if size > usual { size } else { usual - (usual - size) / 8 }
             t.held += size.to_u64()
             t.slots[i].size = size
             t.slots[i].state = THERE
             t.slots[i].fails = 0
+            // It may be larger than expected.
+            while t.held > t.limit {
+                let worst = t.worst(o.rank, true, s.frame)
+                if worst == SLOTS || !t.vacate(worst) { break }
+            }
         } else {
             let fails = std.num.min(o.fails, 5)
             t.slots[i].size = 0

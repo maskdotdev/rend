@@ -159,7 +159,7 @@ not come again.
 itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
 how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
-begins anew before its next job. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+begins anew for its next job, and its memory is free until then. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
 ### Pieces from the tiles of a server
 
@@ -190,7 +190,8 @@ named them. Each one has its `key` and its `bytes`.
 
 Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
 nobody needs any more is only given up when another waits. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
-were not needed for longest leave first. A single piece whose tiles need more gets them all the same. A server on another host has to
+were not needed for longest leave first. It counts a tile on its way as large as the ones before it were, so for a moment there can be
+more. A single piece whose tiles need more gets them all the same. A server on another host has to
 allow requests from the page. Tiles never reach the world or a recording.
 
 `rend.Order.new(piece)` makes an order in a test. `order.tiles(stage)` reads the tiles of a stage, from 0 to 2 for the drafts and 3 for

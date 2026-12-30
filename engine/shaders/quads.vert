@@ -7,6 +7,7 @@ uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
 uniform sampler2D uAtlas;
 // @PAGE@ uniform sampler2D uPage@N@;
+// @PIECES@ uniform highp sampler2DArray uPieces;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
 // @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
@@ -49,6 +50,8 @@ void main() {
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
     // @PAGES@ vPage = aStyle.z >> 20u & 15u;
     vSheet = sheet();
+    // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
+    // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.
