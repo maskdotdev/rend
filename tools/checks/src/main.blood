@@ -32,6 +32,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   preview-play           both clients and each receipt from live play
+  recorder               check that the simulator notices each missing recorder safeguard
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
@@ -89,6 +90,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "squares" if known => squares(root, browser)?,
         "typing" if known => typing(root, browser)?,
         "preview-play" if options.is_empty() => preview_play(root)?,
+        "recorder" if options.is_empty() => recorder_faults(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,

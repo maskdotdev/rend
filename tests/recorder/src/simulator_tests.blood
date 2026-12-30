@@ -1,0 +1,19 @@
+namespace recorder_sim
+
+// The same seeds every time. `./rend blood run recorder_sim.main -- FIRST COUNT STEPS` tries others.
+
+test "simulator: the recorder keeps its promises on storage that lies" {
+    let all = Tally {}
+    for seed in 1..61u64 {
+        let said = ""
+        try { all.add(simulate(seed, 150)?) } catch { Broken { message } => { said = message } }
+        assert said == ""
+    }
+    // Every kind of fault happened, and many of them hit something.
+    assert all.runs == 60 && all.steps >= 60 * 150 && all.segments > 400
+    assert all.torn > 5000 && all.flipped > 1000 && all.lost > 1000 && all.misplaced > 1000 && all.cut > 100 && all.killed > 50 && all.named > 500
+}
+
+test "simulator: a seed repeats its run" {
+    assert simulate(12, 60)? == simulate(12, 60)?
+}

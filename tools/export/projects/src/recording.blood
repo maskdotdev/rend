@@ -27,6 +27,7 @@ priv fn recording_help() -> str {
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend replay GAME FILE --target macos|web|both [--at N] [--frame FILE.png] [--evidence DIR [--browser NAME]]
   ./rend replay GAME FILE --rematch [--at N] [--target macos|web|both]
+  ./rend replay GAME REPORT [--rules current|NAME]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
   ./rend inspect GAME FILE --when 'CONDITION' | --track NAMES | --against FILE_OR_RULES [--json]
@@ -80,6 +81,9 @@ Pictures need no window, browser or graphics card. The game's own shaders are co
   --target NAME   open the recording in the Mac player with macos, a web page with web, or both
   --rematch       practice a verified loss in the player for this computer, or in the --target. Typed games start before
                   input N with --at N, or up to three seconds before the end. [ and ] seek, R retries, Escape cancels
+  REPORT          a file from ./rend playtest --report. It plays under the build that made it, from the oldest moment
+                  that it holds, and says whether the run ends or stops again as it did. Only --rules and --patch go with
+                  it. --rules current shows what an edit changed
   --evidence DIR  play the whole recording in developer builds of the players, compare their worlds and pictures with a
                   headless run, then close them. The Mac window plays in real time and must stay visible. Chromium and
                   WebKit run on a simulated clock. The report and captures go to a new folder in DIR.
@@ -280,6 +284,10 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
     if !q.many.is_empty() { return replays_command(root, cwd, q, q.many, compiler)? }
+    if bug_file(q.file)? is .Some(made) {
+        bug_options(op, q)?
+        return (bug_replay(root, q, compiler, made)?.encode(), 0)
+    }
     recording_file(q.project, q.game, q.file)?
     if op == "inspect" { return (inspect_recording(root, cwd, q, compiler)?, 0) }
     if q.given.contains("sheet") {
