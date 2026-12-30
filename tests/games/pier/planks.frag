@@ -1,6 +1,5 @@
-// Boards with dark gaps, `data` of them side by side. The two numbers after 0 belong to the water.
+// Boards with dark gaps, `data` of them side by side.
 vec4 material(int which, vec2 uv, uint data, vec2 effects) {
-    if (which != 0) return water(which - 1, uv, data, effects);
     float along = fract(uv.x * float(data));
     float board = floor(uv.x * float(data));
     float gap = smoothstep(0.0, 0.06, along) * smoothstep(0.0, 0.06, 1.0 - along);

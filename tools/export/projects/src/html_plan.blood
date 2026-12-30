@@ -63,8 +63,12 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
 /// A shader can say that all quads of one material follow each other. Then a page needs less to sort them.
 priv fn html_arrange(root: str, project: std.json.Value) -> str needs { std.sys.Fs } fails { Invalid } {
     let ordered = false
-    let split = false
-    for file in stage_strings(field(field(project, "presentation"), "fragment")) {
+    let presentation = field(project, "presentation")
+    let brought = 0u64
+    for row in player_items(presentation, "packages") { if explain_text(row, "shader") != "" { brought += 1 } }
+    // Shaders of packages have a program of their own beside the game's.
+    let split = brought > 0 && field(presentation, "fragment").len() > brought
+    for file in stage_strings(field(presentation, "fragment")) {
         for line in path_read("$root/${source_path(explain_text(project, "home"), file)}")?.split("\n") {
             if line == "#define REND_ORDERED 1" { ordered = true }
             if line.starts_with("#define REND_SPLIT ") { split = true }

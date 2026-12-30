@@ -19,7 +19,7 @@ priv enum ShadeMark { Number, Name, Sign, End }
 /// `value` holds the bits of a number of this type.
 priv struct ShadeToken { mark: ShadeMark, text: str, at: ShadeAt, of: ShadeType, value: u32 }
 
-priv struct ShadeScan { files: Vec<str>, tokens: Vec<ShadeToken>, defines: Map<str, str> }
+priv struct ShadeScan { files: Vec<str>, tokens: Vec<ShadeToken>, defines: Map<str, str>, open: Vec<ShadeOpen> = [] }
 
 /// An #ifdef that is still open, and whether its lines count.
 @derive(Copy)
@@ -33,41 +33,41 @@ priv fn shade_type(base: ShadeBase, n: u64) -> ShadeType { ShadeType { base, n, 
 
 priv fn shade_place(files: [str], at: ShadeAt) -> str { "${files[at.file]}:${at.line}" }
 
-/// The tokens of all parts. A #define of one part holds in those after it, and a line counts within its own part.
+/// The tokens of all parts. A #define of one part holds in those after it, an #ifdef can end in a later one, and a line counts
+/// within its own part.
 priv fn shade_scan(parts: [(str, str)]) -> ShadeScan fails { Invalid } {
     let s = ShadeScan { files: [], tokens: [], defines: Map.new<str, str>() }
     for part in parts {
         s.files.push(part.0.clone())
         shade_scan_part(mut s, part.1)?
     }
+    if s.open.len() > 0 { fail Invalid { message: "${shade_place(s.files, s.open[0].at)}: this has no #endif" } }
     s
 }
 
 priv fn shade_scan_part(mut s: ShadeScan, text: str) fails { Invalid } {
     let file = s.files.len() - 1
-    let open: Vec<ShadeOpen> = []
     let line = 0u64
     for raw in shade_uncommented(text).split("\n") {
         line = line + 1
         let at = ShadeAt { file, line }
         let on = true
-        for one in open { on = on && one.on }
+        for one in s.open { on = on && one.on }
         let bare = raw.trim()
         if !bare.starts_with("#") {
             if on { shade_scan_line(mut s, raw, at, [])? }
             continue
         }
-        if !shade_directive(mut s, bare, on, at, mut open) {
+        if !shade_directive(mut s, bare, on, at) {
             fail Invalid {
-                message: "${shade_place(s.files, at)}: Rend cannot draw '$bare' outside a browser. It reads #ifdef, #ifndef, #else, #endif and #define NAME VALUE"
+                message: "${shade_place(s.files, at)}: Rend cannot draw '$bare' outside a browser. It reads #ifdef, #ifndef, #else, #endif, #undef NAME and #define NAME VALUE"
             }
         }
     }
-    if open.len() > 0 { fail Invalid { message: "${shade_place(s.files, open[0].at)}: this has no #endif" } }
 }
 
 /// Follows a line that starts with '#', or returns false if it is not one of the few that Rend reads.
-priv fn shade_directive(mut s: ShadeScan, line: str, on: bool, at: ShadeAt, mut open: Vec<ShadeOpen>) -> bool {
+priv fn shade_directive(mut s: ShadeScan, line: str, on: bool, at: ShadeAt) -> bool {
     let from = 1u64
     while from < line.len() && shade_blank(line.byte(from)) { from = from + 1 }
     let end = shade_word_end(line, from)
@@ -79,12 +79,14 @@ priv fn shade_directive(mut s: ShadeScan, line: str, on: bool, at: ShadeAt, mut 
     let named = start > end && stop > start && !shade_digit(line.byte(start)) && (stop == line.len() || shade_blank(line.byte(stop)))
     let name = if named { line[start..stop].clone() } else { "" }
     if (word == "ifdef" || word == "ifndef") && named {
-        open.push(ShadeOpen { at, on: s.defines.contains(name) == (word == "ifdef") })
-    } else if word == "else" && open.len() > 0 {
-        let last = open.len() - 1
-        open[last] = ShadeOpen { at: open[last].at, on: !open[last].on }
-    } else if word == "endif" && open.len() > 0 {
-        open.truncate(open.len() - 1)
+        s.open.push(ShadeOpen { at, on: s.defines.contains(name) == (word == "ifdef") })
+    } else if word == "else" && s.open.len() > 0 {
+        let last = s.open.len() - 1
+        s.open[last] = ShadeOpen { at: s.open[last].at, on: !s.open[last].on }
+    } else if word == "endif" && s.open.len() > 0 {
+        s.open.truncate(s.open.len() - 1)
+    } else if word == "undef" && named && stop == line.len() {
+        if on { let _ = s.defines.shift_remove(name) }
     } else if word == "define" && named {
         let value = line[stop..].trim().clone()
         // A second meaning would be an error in WebGL too.

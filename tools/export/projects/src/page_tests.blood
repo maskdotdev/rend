@@ -222,7 +222,7 @@ test "page: water keeps its reflections through new sizes, a broken shader and a
         let name = "pier${std.sys.Process.pid()}"
         let home = ".rend/qa/$name"
         build_make("$root/$home/src")?
-        for file in ["atlas.png", "export.json", "own.frag", "package.blood", "planks.frag", "src/pier.blood"] {
+        for file in ["atlas.png", "export.json", "package.blood", "planks.frag", "src/pier.blood"] {
             packet_publish("$root/$home/$file", player_bytes("$root/tests/games/pier/$file")?)?
         }
         build_write("$root/$home/package.blood", path_read("$root/$home/package.blood")?.replace("\"pier\"", "\"$name\""))?

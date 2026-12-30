@@ -146,7 +146,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
-        })?)
+        }, field(p, "packages"))?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }

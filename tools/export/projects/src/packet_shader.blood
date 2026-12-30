@@ -139,9 +139,13 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
 
 /// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
 /// also says which file of the game it means, counted from one.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
+    let parted = false
+    if packages.len() > 0 { for file in files[1..] { parted = parted || std.text.from_utf8_lossy(packet_read(root, file)?).contains("#define REND_SPLIT ") } }
+    let glue = material_glue(packages, files.len(), parted)
     for i in 0..files.len() {
+        if i > 0 { out.push_str(glue[i - 1]) }
         if i > 0 { out.push_str(if numbered { "\n#line 4 $i\n" } else { "\n${PACKET_NEXT}" }) }
         // Only the first file is shared and has marks.
         if i == 0 && pages > 0 {
@@ -164,5 +168,6 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlin
             out.push_bytes(packet_lean(shader))
         } else { out.push_bytes(packet_code(root, files[i], 0, false)?) }
     }
+    out.push_str(glue[files.len() - 1])
     std.bytes.Bytes.into_vec(move out)
 }

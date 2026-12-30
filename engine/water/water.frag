@@ -1,4 +1,4 @@
-// The best tier of the package `water`. engine/water/src/water.blood packs the words and docs/drawing.md has the rules.
+// The best tier of the package `water`. src/water.blood packs the words and docs/drawing.md has the rules.
 //
 // Both materials read the atlas at most once and have no loop.
 
@@ -48,7 +48,3 @@ vec4 water(int which, vec2 uv, uint data, vec2 effects) {
     light = max(light, 0.8 * exp(-0.35 * y));
     return vec4(waterColor(data), 0.4) * (alpha * light);
 }
-
-#ifndef REND_OWN_MATERIAL
-vec4 material(int which, vec2 uv, uint data, vec2 effects) { return water(which, uv, data, effects); }
-#endif
