@@ -18,6 +18,7 @@ pub const SOFT: u32 = 1 << 24 // its cell has a second texture
 const BAND: u32 = 65536 // pixels that are painted and sent at once
 const NONE: u64 = 0xffffffffffffffff
 const UNIT: u32 = 65536 // bytes
+const BEGIN: u32 = 4 // units of a frame at first, from there a device finds its own number
 const CALM: u32 = 1500 // microseconds of a frame for uploads, and as long as something in view is empty
 const URGENT: u32 = 4000
 const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
@@ -55,6 +56,7 @@ struct Job {
 pub struct State {
     cells: u32, painters: u32, frame: u32, now: u32, tickets: u32,
     units: u32, clean: u32, cadence: u32, left: u32, spent: u32, most: u32,
+    earlier: u32, patience: u32, // spent in the frame before, and quiet frames until there is more
     tiled: u32, stale: u32, // whether a piece waits for tiles, and whether anything about the pieces changed
     fixed: u32, // the bits of a version that belong to the place
     busy: [u32; 4], // the ticket that each painter works on
@@ -87,6 +89,8 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bo
     s.left = 0
     s.spent = 0
     s.most = 0
+    s.earlier = 0
+    s.patience = 4
     s.tiled = 0
     s.stale = 1
     s.fixed = if place == 32 { 0xffffffff } else { ~(0xffffffff >> place) }
@@ -425,30 +429,35 @@ pub fn State.refuse(mut s: State, entry: u64, now: u32) {
 // ---- Uploads ----
 
 /// Begins the uploads of one frame. `busy` is how long those of the last one took and `gap` the time between two frames,
-/// both in microseconds. A device that is late gets less, down to one unit, and more again after some quiet frames.
+/// both in microseconds. A device that is late gets less, down to one unit, and more again after some quiet frames, of which it
+/// takes twice as many after each time that it was too much. No frame gets more than `most` units.
 pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
-    if s.units == 0 { s.units = most }
+    if s.units == 0 { s.units = std.num.min(BEGIN, most) }
     let late = false
     // A gap outside of these is a paused page or no display at all.
     if gap >= 4000 && gap <= 100000 {
         if s.cadence == 0 { s.cadence = gap }
         late = gap > s.cadence + s.cadence / 2 + 1500
-        s.cadence = (s.cadence * 7 + gap) / 8
+        // A display is as fast as its quick frames, so late ones hardly count.
+        if gap > s.cadence { s.cadence += (gap - s.cadence) / 60 } else { s.cadence -= (s.cadence - gap) / 10 }
     }
-    if s.spent > 0 {
-        if busy > s.most || late {
-            s.units = std.num.max(1u32, s.units / 2)
-            s.clean = 0
-        } else if busy <= 750 {
+    // A card works behind, so an upload can delay the frame after the next one.
+    if s.spent > 0 && busy > s.most || late && (s.spent > 0 || s.earlier > 0) {
+        s.units = std.num.max(1u32, s.units / 2)
+        s.patience = std.num.min(s.patience * 2, 256)
+        s.clean = 0
+    } else if s.spent > 0 {
+        if busy <= s.most / 2 {
             s.clean += 1
-            if s.clean >= 4 { s.units = std.num.min(most, s.units + std.num.max(1u32, s.units / 4)); s.clean = 0 }
+            if s.clean >= s.patience { s.units = std.num.min(most, s.units + std.num.max(1u32, s.units / 4)); s.clean = 0 }
         }
     }
+    s.earlier = s.spent
     s.spent = 0
     s.left = s.units * UNIT
     s.most = CALM
     // A hole in the picture is worse than a late one.
-    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = s.units * UNIT * 4; s.most = URGENT; break } }
+    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = std.num.min(s.units * 4, most) * UNIT; s.most = URGENT; break } }
 }
 
 /// Rows to copy from a job to its cell. `beside` says that they belong to the second texture. `last` completes the piece,

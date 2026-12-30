@@ -29,14 +29,28 @@ pub fn Shelf.place(mut s: Shelf, wanted: [u32], sizes: [u32], mut room: [u8], mu
     if need > room.len() { return TOO_LARGE }
     s.clock += 1
     for number in wanted { let at = s.find(number); if at < SHELF { s.files[at].used = s.clock } }
+    let more = 0u64
+    let bytes = s.end()
+    for i in 0..wanted.len() {
+        let twice = false
+        for j in 0..i { if wanted[j] == wanted[i] { twice = true } }
+        if !twice && s.find(wanted[i]) == SHELF { more += 1; bytes += sizes[wanted[i].to_u64() - 1].to_u64() }
+    }
+    let count = s.count.to_u64() + more
+    let gone = false
+    while count > SHELF || bytes > room.len() {
+        let old = s.oldest()
+        bytes -= s.files[old].size.to_u64()
+        count -= 1
+        s.files[old].number = 0
+        gone = true
+    }
+    if gone { s.close(mut room) }
     let missing = 0u32
     for i in 0..wanted.len() {
-        let at = s.find(wanted[i])
-        if at == SHELF {
+        if s.find(wanted[i]) == SHELF {
             let size = sizes[wanted[i].to_u64() - 1]
-            while s.count.to_u64() == SHELF || s.end() + size.to_u64() > room.len() { s.remove(s.oldest(), mut room) }
-            at = s.count.to_u64()
-            s.files[at] = Kept { number: wanted[i], at: s.end().to_u32(), size, used: s.clock }
+            s.files[s.count.to_u64()] = Kept { number: wanted[i], at: s.end().to_u32(), size, used: s.clock }
             s.count += 1
             missing |= 1 << i.to_u32()
         }
@@ -54,7 +68,7 @@ pub fn Shelf.place(mut s: Shelf, wanted: [u32], sizes: [u32], mut room: [u8], mu
 /// A file did not arrive.
 pub fn Shelf.forget(mut s: Shelf, number: u32, mut room: [u8]) {
     let at = s.find(number)
-    if at < SHELF { s.remove(at, mut room) }
+    if at < SHELF { s.files[at].number = 0; s.close(mut room) }
 }
 
 fn Shelf.find(s: Shelf, number: u32) -> u64 {
@@ -70,15 +84,24 @@ fn Shelf.end(s: Shelf) -> u64 {
 
 @overflow(wrap)
 fn Shelf.oldest(s: Shelf) -> u64 {
-    let best = 0u64
-    for i in 1..s.count.to_u64() { if s.clock - s.files[i].used > s.clock - s.files[best].used { best = i } }
+    let best = SHELF
+    for i in 0..s.count.to_u64() {
+        if s.files[i].number != 0 && (best == SHELF || s.clock - s.files[i].used > s.clock - s.files[best].used) { best = i }
+    }
     best
 }
 
-/// Closes the gap, so what is left never lies in pieces.
-fn Shelf.remove(mut s: Shelf, at: u64, mut room: [u8]) {
-    let f = s.files[at]
-    for i in (f.at.to_u64() + f.size.to_u64())..s.end() { room[i - f.size.to_u64()] = room[i] }
-    s.count -= 1
-    for i in at..s.count.to_u64() { s.files[i] = Kept { at: s.files[i + 1].at - f.size, ..s.files[i + 1] } }
+/// Closes the gaps of all that lost their number, in one go, so what is left never lies in pieces.
+fn Shelf.close(mut s: Shelf, mut room: [u8]) {
+    let left = 0u64
+    let end = 0u32
+    for i in 0..s.count.to_u64() {
+        let f = s.files[i]
+        if f.number == 0 { continue }
+        if f.at != end { std.slice.copy_within(mut room, end.to_u64(), f.at.to_u64(), f.size.to_u64()) }
+        s.files[left] = Kept { at: end, ..f }
+        left += 1
+        end += f.size
+    }
+    s.count = left.to_u32()
 }

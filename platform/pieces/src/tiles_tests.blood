@@ -14,11 +14,12 @@ priv fn row_order(mut o: rend.Order, place: u32, version: u32) {
 priv struct Sim { s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
 
 priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
-    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, most: [0; 16], gone: [0; 128], leaving: 0,
+    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, pauses: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
         chains: [0; 256], slots: [Slot {}; 1024], needs: [Need {}; 512] }]
     assert t[0].open([most], limit)
     let s = states(cells, 2)
     s[0].tiled = 1
+    s[0].units = 16
     Sim { s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
 }
 
@@ -32,7 +33,7 @@ priv fn row_list(from: u32, count: u32, version: u32) -> Vec<u32> {
 
 /// One frame: what the desk of a game with tiles does, with painters that need no time.
 priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
-    w.t[0].asks = ASKS
+    w.t[0].frame()
     w.s[0].budget(0, 0, 16)
     loop {
         while w.s[0].drop() != 0 { }
@@ -56,6 +57,7 @@ priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
         w.t[0].refresh(mut w.s[0])
         if w.t[0].fetch(mut w.s[0], now) is .Some(f) { w.way.push((f.ticket, f.key, now.to_u64())); w.fetched += 1; continue }
         w.t[0].refresh(mut w.s[0])
+        if w.t[0].leaving != 0 { continue }
         let .Some(n) = w.s[0].next() else { break }
         let list = [0u32; 64]
         let count = w.t[0].list(n.entry, n.ready - 1, mut list)
@@ -83,9 +85,22 @@ priv fn Sim.sound(w: Sim) {
         assert o.refs == refs[i]
         assert (o.state == ABSENT) == (o.ticket == 0)
     }
+    // Those that no piece names are all in one row.
+    let free = 0u64
+    for n in refs { if n == 0 { free += 1 } }
+    let at = w.t[0].oldest
+    let before = 0u32
+    while at != 0 {
+        let o = w.t[0].slots[at.to_u64() - 1]
+        assert o.refs == 0 && o.before == before && free != 0
+        before = at
+        at = o.after
+        free -= 1
+    }
+    assert free == 0 && w.t[0].newest == before
     assert held == w.t[0].held && loading == w.t[0].loading && loading <= LOADS && loading.to_u64() == w.way.len()
-    // A single piece may go beyond the limit, and nothing else.
-    assert held <= w.t[0].limit || loading <= 1
+    // A single piece may go beyond the limit, and tiles that turn out larger than the ones before.
+    assert held <= w.t[0].limit + LOADS.to_u64() * w.t[0].most[0].to_u64()
 }
 
 priv fn Sim.came(mut w: Sim, i: u64, size: u32, how: u32, now: u32) -> rend.TileKey fails { std.NotFound } {
@@ -210,4 +225,47 @@ test "tiles: whatever the camera and the server do, nothing leaks, room stays bo
         // The smallest room is less than one piece needs. That one gets in all the same.
         assert w.t[0].held <= std.num.max(w.t[0].limit, 120_000)
     }
+}
+
+test "tiles: small ones come together and push nothing out, whatever the largest one may have" {
+    // The room is just twice as much as one tile may have, which is 50 times as much as these do.
+    let w = sim(64, 1000, 500)
+    for step in 0..40u32 {
+        let list = row_list(0, 14, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        while w.way.len() != 0 { let _ = w.came(0, 10_000, CAME, step * 16)? }
+    }
+    // One for each group of four and one for each piece and the end. None came twice.
+    assert w.s[0].unfinished() == 0 && w.fetched == 4 + 15
+    let next = row_list(14, 14, 0)
+    assert w.s[0].settle(mut next, 1000)
+    w.frame(1000)?
+    assert w.way.len() == 16 && w.t[0].leaving == 0
+    // Much larger ones push out what nobody needs, and the room is enough again.
+    while w.way.len() != 0 { let _ = w.came(0, 200_000, CAME, 1010)? }
+    w.frame(1016)?
+    for step in 0..100u32 {
+        let list = row_list(14, 2, 0)
+        assert w.s[0].settle(mut list, 2000 + step * 16)
+        w.frame(2000 + step * 16)?
+        while w.way.len() != 0 { let _ = w.came(0, 200_000, CAME, 2000 + step * 16)? }
+    }
+    assert w.s[0].unfinished() == 0 && w.t[0].held <= w.t[0].limit
+}
+
+test "tiles: a still picture looks for nothing and a pause ends all the same" {
+    let w = sim(16, 4096)
+    let list = row_list(0, 1, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    while w.way.len() != 0 { let _ = w.came(0, 0, FAILED, 0)? }
+    w.frame(10)?
+    assert w.t[0].asked != 0 && w.t[0].brought != 0 && w.t[0].pauses != 0
+    w.frame(250)?
+    assert w.way.len() == 3
+    while w.way.len() != 0 { let _ = w.came(0, 10, CAME, 260)? }
+    w.frame(260)?
+    w.frame(270)?
+    assert w.s[0].unfinished() == 0 && w.t[0].asked != 0 && w.t[0].brought != 0 && w.t[0].pauses == 0
 }

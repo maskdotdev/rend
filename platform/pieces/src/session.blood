@@ -82,7 +82,7 @@ pub fn TiledDesk.open(mut d: TiledDesk, cells: u32, painters: u32, place: u32, m
 
 pub fn TiledDesk.budget(mut d: TiledDesk, busy: u32, gap: u32, most: u32) {
     d.desk.state.budget(busy, gap, most)
-    d.tiles.asks = ASKS
+    d.tiles.frame()
 }
 
 /// Like `next`, with FETCH and FORGET besides. Bringing tiles comes before painting, because it takes longer.
@@ -109,6 +109,8 @@ pub fn next_tiled<W: rend.play.Game>(r: [W], mut d: TiledDesk, now: u32, busy: u
     }
     // Making room may have taken a tile from a piece that was ready.
     d.tiles.refresh(mut d.desk.state)
+    let late = d.tiles.forget()
+    if late != 0 { d.desk.act[0] = late; return FORGET }
     let .Some(n) = d.desk.state.next() else { return NOTHING }
     let stage = n.ready - 1
     let p = rend.Piece { painter: n.painter, place: n.place, version: n.version, width: n.size & 0xffff, height: n.size >> 16 }
