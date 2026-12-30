@@ -1,4 +1,5 @@
-// Checks where an installed shell may load a game from: its own blobs, and nowhere else.
+// Checks where the renderer may load a game's files from. A page that brought them along uses its own blobs and nothing
+// else, and the preview uses /art/ and nothing else. Also checks that the preview keeps its game when an update fails.
 // The host, input and renderer code are real. The browser, its WebGL context and the game are small fakes.
 // Usage: node --test tests/ota-web-assets.mjs
 import { strict as assert } from "node:assert";
@@ -184,10 +185,10 @@ test("blobs need an explicit installed flag", async () => {
 });
 
 /// The real host, paused. Errors it logs fail the test unless `errors` takes them.
-function open(t, page, options) {
+function open(t, page) {
   const errors = [];
   t.mock.method(console, "error", (_, error) => errors.push(error.message));
-  const app = start(page.canvas, () => {}, true, options);
+  const app = start(page.canvas, () => {}, true);
   t.after(() => {
     app.destroy();
     assert.deepEqual(errors, []);
@@ -196,43 +197,37 @@ function open(t, page, options) {
   return { app, errors: () => errors.splice(0), step: async () => (await app.call(call)).state[1] };
 }
 
-for (const [mode, [options, kind]] of Object.entries(RULES)) {
-  test(`the ${mode} host updates, and rebuilds a lost context from the active files`, async (t) => {
-    const page = browser();
-    const { app, step } = open(t, page, options);
-    const base = page[kind](), update = page[kind](UPDATE);
-    await app.load(base, 1);
-    assert.equal(await step(), 1);
-    assert.equal((await app.load(update, 2)).revision, UPDATE);
-    for (const url of urls(base, Object.keys(FILES))) page.files.delete(url); // replaced, so revoked
-    page.fetched();
-
-    for (const tick of [2, 3]) {
-      await page.replaceContext();
-      assert.deepEqual(page.fetched(), urls(update, ART)); // the module is still in memory
-      const { draws } = page.gl;
-      assert.equal(await step(), tick);
-      assert.equal(page.gl.draws, draws + 1);
-    }
-  });
-}
-
-test("a refused or failed update leaves the installed game and its blobs in use", async (t) => {
+test("the host updates, and rebuilds a lost context from the active files", async (t) => {
   const page = browser();
-  const { app, step } = open(t, page, INSTALLED);
-  const base = page.blobs();
+  const { app, step } = open(t, page);
+  const base = page.served(), update = page.served(UPDATE);
+  await app.load(base, 1);
+  assert.equal(await step(), 1);
+  assert.equal((await app.load(update, 2)).revision, UPDATE);
+  for (const url of urls(base, Object.keys(FILES))) page.files.delete(url); // replaced, so gone
+  page.fetched();
+
+  for (const tick of [2, 3]) {
+    await page.replaceContext();
+    assert.deepEqual(page.fetched(), urls(update, ART)); // the module is still in memory
+    const { draws } = page.gl;
+    assert.equal(await step(), tick);
+    assert.equal(page.gl.draws, draws + 1);
+  }
+});
+
+test("a refused or failed update leaves the game and its files in use", async (t) => {
+  const page = browser();
+  const { app, step } = open(t, page);
+  const base = page.served();
   await app.load(base, 1);
   page.fetched();
 
-  const update = page.blobs(UPDATE);
-  for (const url of [...RULES.installed[2], undefined]) {
-    await assert.rejects(app.load({ ...update, game: url }, 2), { message: "game must be a same-origin blob URL" }, url);
-  }
-  assert.deepEqual(page.fetched(), []);
-  await assert.rejects(app.load({ ...update, lake: "/art/id" }, 3), { message: "lake must be a same-origin blob URL" });
+  const update = page.served(UPDATE);
+  await assert.rejects(app.load({ ...update, lake: `blob:${ORIGIN}/id` }, 3), { message: "lake must be a same-origin /art/ URL" });
   for (const name of Object.keys(FILES)) {
-    page.blobs(UPDATE);
-    page.files.delete(update[name]);
+    page.served(UPDATE);
+    page.files.delete(new URL(update[name], ORIGIN).href);
     await assert.rejects(app.load(update, 4), { message: "Failed to fetch" }, name);
   }
   assert.equal(app.revision, BASE);
@@ -244,15 +239,15 @@ test("a refused or failed update leaves the installed game and its blobs in use"
   assert.equal(await step(), 2);
 });
 
-test("blobs revoked too early stop a rebuild, and another load recovers the same checkpoint", async (t) => {
+test("missing files stop a rebuild, and another load recovers the same checkpoint", async (t) => {
   const page = browser();
-  const { app, errors, step } = open(t, page, INSTALLED);
-  await app.load(page.blobs(), 1);
+  const { app, errors, step } = open(t, page);
+  await app.load(page.served(), 1);
   assert.equal(await step(), 1);
   page.files.clear();
   await page.replaceContext();
   assert.deepEqual(errors(), ["Failed to fetch"]);
   await assert.rejects(step(), { message: "WebGL context lost" });
-  await app.load(page.blobs(UPDATE), 2);
+  await app.load(page.served(UPDATE), 2);
   assert.equal(await step(), 2);
 });

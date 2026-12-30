@@ -48,7 +48,7 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
   return { left: (bufferWidth - width) >> 1, top: (bufferHeight - height) >> 1, width, height };
 }
 
-// `installed` is for a shell that verified its files. It loads them only from its own blobs.
+// `installed` is for a page that brought its files along. It loads them only from its own blobs.
 // `sprites` is for a game of solids and plain sprites. Its manifest needs no lake or material.
 // `largeAtlas` is for a full game that only the browser plays. Its atlas may have sides up to 2048.
 export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false, session = false } = {}) {
@@ -439,7 +439,7 @@ async function loadAsset(name, url, atlas, maxSide, signal) {
 async function download(name, url, limit, signal) {
   // The server says how long a copy may be reused. The preview's hashed URLs never change, so those
   // also cover a context restore without it. A site keeps its URLs across releases, and an old
-  // shader must not draw a new game. An installed shell keeps the active blobs instead.
+  // shader must not draw a new game. An installed page keeps the active blobs instead.
   const response = await fetch(url, { redirect: "error", signal });
   if (!response.ok) {
     response.body?.cancel().catch(() => {});

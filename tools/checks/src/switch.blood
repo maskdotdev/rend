@@ -104,7 +104,7 @@ priv fn renderers(root: str, live: bool)
     defer bench_close(whole)
     whole.home = root.clone()
     let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle",
-        "platform/web", "platform/updates", "platform/quads"]
+        "platform/web", "platform/quads"]
     if live {
         // Replay and update trials drive the installed browsers directly.
         paths.push("platform/native/macos")
