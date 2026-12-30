@@ -970,6 +970,10 @@ test "a slow approach uses the real speed until the margin" {
     assert arrival(110, 512, 0, 100, 1, 1, true) > AHEAD
     assert arrival(110, 512, 0, 100, 1, 0, true) == AHEAD + 25
     assert arrival(110, 512, 0, 100, 1, 0, false) == 25
+    // Half a screen pixel still takes half a second at one pixel a second.
+    assert arrival(201, 512, 0, 200, 2, 1, true) == 500
+    assert arrival(0, 512, 513, 600, 2, -1, true) == 500
+    assert arrival(2060 * WORLD, 512, -WORLD, 0, WORLD, 3000, true) == 1250
 }
 
 test "the level changes on the closer side of the half step, also near the limit" {

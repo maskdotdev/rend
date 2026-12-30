@@ -137,13 +137,18 @@ impl rend.play.Game for World {
         let v = at.view()
         let level = v.level()
         let wide = map.WORLD >> level.to_i64()
-        let pieces: Vec<map.Wanted> = []
+        let pieces = Vec.with_capacity<map.Wanted>(16)
         v.pieces(level, mut pieces)
+        // Round the view once. Rounding each piece towards zero could overlap a
+        // neighbour by one pixel when the camera lies between two positions.
+        let left = (v.x + v.step / 2) / v.step
+        let top = (v.y + v.step / 2) / v.step
+        let pixels = wide / v.step
         for p in pieces {
             if p.soon != 0 { break } // the rest is out of view
-            let x = ((p.column * wide - v.x) / v.step).to_i32() + WIDTH / 2
-            let y = ((p.y.to_i64() * wide - v.y) / v.step).to_i32() + HEIGHT / 2
-            let side = (wide / v.step).to_i32()
+            let x = (p.column * pixels - left).to_i32() + WIDTH / 2
+            let y = (p.y.to_i64() * pixels - top).to_i32() + HEIGHT / 2
+            let side = pixels.to_i32()
             let tile = map.source(level, p.x, p.y, TILES, 0) ?? map.Piece {}
             c.solid(rend.area(x, y, side, side), if (tile.tile_x + tile.tile_y) % 2 == 0 { 0x31543fff } else { 0x3b6249ff })
             c.solid(rend.area(x, y, side, 1), 0x7fa58a80)

@@ -104,7 +104,8 @@ fn arrival(start: i64, wide: i64, first: i64, end: i64, step: i64, speed: i64, m
     let (gap, towards) = if start >= end { (start - end, speed) } else { (first - (start + wide), -speed) }
     // Use the actual velocity for the path ahead. Only the margin beyond it gets
     // the search speed of a resting view. A small sideways wobble stays cheap.
-    let distance = gap / step * 1000
+    // At most (260 + 3000 * 0.6) pixels, with step <= WORLD, even at level zero.
+    let distance = gap * 1000 / step
     let travel = std.num.max(towards, 0) * AHEAD
     if distance <= travel && towards > 0 { return std.num.max(distance / towards, 1) }
     (if moving { AHEAD } else { 0 }) + std.num.max((distance - travel) / 400, 1)
