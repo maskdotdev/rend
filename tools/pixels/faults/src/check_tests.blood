@@ -187,7 +187,10 @@ test "odds: a description that describes nothing is refused" {
         for odds in [r#""4": "Outside""#, r#""0": "Nothing""#, r#""1": """#] {
             g.change([], profiles("3", odds))?
             let ran = rend(g.root, ["check", g.home.clone(), "--json"])?
-            assert ran.status == 1 && ran.out == "" && ran.err.contains("odds")
+            // The failure is a report too, and never one of a finished check.
+            let told = std.json.Value.parse(ran.out) ?? .Null
+            assert ran.status == 1 && ran.err.contains("odds")
+            assert member(told, "ok").as_bool() == .Some(false) && text(told, "error").contains("odds") && member(told, "checks").len() == 0
         }
     }
 }

@@ -153,6 +153,8 @@ pub fn Game.report(g: Game, files: [str]) -> std.json.Value needs { std.sys.Fs, 
     let ran = rend(g.root, args)?
     if ran.out == "" { fail bad("No report. ${ran.err}") }
     let report = try { std.json.Value.parse(ran.out)? } catch { _ => fail bad("Not a report.\n${ran.out}") }
+    // A command that fails says so in JSON as well.
+    if member(report, "checks").len() == 0 { fail bad("No checks. ${ran.err}") }
     let passed = member(report, "passed").as_bool() ?? false
     if ran.status != (if passed { 0 } else { 1 }) { fail bad("Exit ${ran.status} for passed=$passed. ${ran.err}") }
     let checks = member(report, "checks")
