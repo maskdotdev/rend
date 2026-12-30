@@ -67,7 +67,7 @@ priv fn earlier_build(root: str, name: str, rules: str) -> str needs { std.sys.F
 
 priv fn record_game(root: str, exe: str, options: PlayOptions, steps: Vec<u8>) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    if options.inputs == "" && options.save == "" && options.report == "" { return record_run(root, exe, options, "-", "-", "")? }
+    if options.inputs == "" && options.save == "" && options.report == "" { return record_run(root, exe, options, "-", "-")? }
     // A private sibling on the same volume allows atomic publication with no replacement.
     let wanted = if options.save != "" { options.save.clone() } else { options.report.clone() }
     let parent = if wanted == "" { "${root}/.rend" } else { std.path.parent(wanted) ?? root.clone() }
@@ -119,7 +119,7 @@ priv fn playtest_publish(from: str, to: str) needs { std.sys.Fs } fails { Invali
 }
 
 /// `bug` is where the recorder writes its report, or empty.
-priv fn record_run(root: str, exe: str, options: PlayOptions, script: str, tape: str, bug: str) -> std.json.Value
+priv fn record_run(root: str, exe: str, options: PlayOptions, script: str, tape: str, bug: str = "") -> std.json.Value
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let args: Vec<str> = if bug == "" { [] } else { ["report-run", bug_rules(exe)] }
     for arg in ["${options.seed}", "${options.policy}", "${options.ticks}", script.clone(), tape.clone()] { args.push(arg.clone()) }
