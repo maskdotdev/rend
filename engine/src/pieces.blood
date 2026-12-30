@@ -64,7 +64,8 @@ priv fn Order.add(mut o: Order, tiles: [TileKey], stage: u64) {
 
 priv fn Order.last(o: Order) -> u64 { if o.drafts == 0 { 0 } else { o.ends[o.drafts.to_u64() - 1].to_u64() } }
 
-/// A file of the project's `files`, by its number from 1. The painter gets up to 16 in the order of these calls, as they are.
+/// A file of the project's `files`, by its number from 1. The painter gets up to 16 in the order of these calls, as they are. It
+/// can ask for others itself, see `Painter.more`.
 pub fn Order.file(mut o: Order, number: u32) {
     if o.filed.to_u64() == FILES || number == 0 { o.refused = 1; return }
     o.files[o.filed.to_u64()] = number
@@ -125,7 +126,7 @@ pub fn Ahead.at(a: Ahead, i: u64) -> (Piece, u32) { (a.pieces[i], a.due[i]) }
 @derive(Copy, Eq)
 pub struct Job { piece: Piece, shrink: u32, width: u32, height: u32, from: u32, to: u32 }
 
-/// A tile that arrived, as the painter's `open` left it. None that is missing for good has any bytes.
+/// A tile that arrived. None that is missing for good has any bytes.
 @derive(Copy)
 pub struct Tile { key: TileKey, bytes: [u8] }
 
@@ -137,19 +138,33 @@ pub struct File { number: u32, bytes: [u8] }
 @derive(Copy)
 pub struct Given { data: [u32], tiles: [Tile], files: [File] }
 
+/// Files that a painter still needs, see `Painter.more`.
+pub struct More { priv count: u32, priv numbers: [u32; 16] }
+pub fn More.new() -> More { More { count: 0, numbers: [0; 16] } }
+/// A file of the project's `files`. One that is already there is not brought again.
+pub fn More.file(mut m: More, number: u32) {
+    for i in 0..std.num.min(m.count.to_u64(), FILES) { if m.numbers[i] == number { return } }
+    // One too many fails the job.
+    if m.count.to_u64() < FILES { m.numbers[m.count.to_u64()] = number }
+    if m.count.to_u64() <= FILES { m.count += 1 }
+}
+pub fn More.whole(m: More) -> bool { m.count.to_u64() <= FILES }
+pub fn More.asked(m: More) -> [u32] { m.numbers[..std.num.min(m.count.to_u64(), FILES)] }
+
 /// `Color` filled `out`. `Both` also filled `beside`, one byte for each pixel, which a material reads with `beside`. Without it
 /// every pixel has 255 there.
 @derive(Copy, Eq)
 pub enum Painted { Failed, Color, Both }
 
-/// The program that paints. Its struct stays between jobs, so it can keep decoded files and working space there. It begins as
-/// zeros, each worker has its own and any of them may begin anew at any time. What is kept may save time and never change a
-/// pixel. There is no world, clock, file, network or chance in here.
+/// The program that paints. Its struct stays between jobs, so it can keep decoded files and working space there, also in a `Vec`
+/// or a `Map`. Each worker has its own, and any of them may begin anew at any time. What is kept may save time and never change
+/// a pixel. There is no world, clock, network or chance in here.
 pub trait Painter {
-    /// Writes the end of a tile's address, which follows the project's `tiles`, and returns its length.
-    fn address(p: Self, tile: TileKey, mut out: [u8]) -> u32 { 0 }
-    /// Unpacks a tile that arrived and returns its length, or nothing when it is broken or does not fit.
-    fn open(mut p: Self, tile: TileKey, raw: [u8], mut out: [u8]) -> Option<u32> { .None }
+    /// A painter that has seen nothing yet.
+    fn begin() -> Self
+    /// Asks for files beyond those of the order, before `paint`. It is called again with what it asked for until it asks for
+    /// nothing new, at most four times, so one file can say which others a piece needs. Leave out what you still have decoded.
+    fn more(mut p: Self, job: Job, given: Given, mut more: More) {}
     /// Fills `out` with premultiplied RGBA for the rows of the job, and `beside` when it returns `Both`.
     fn paint(mut p: Self, job: Job, given: Given, mut out: [u32], mut beside: [u8]) -> Painted
 }

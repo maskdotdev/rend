@@ -113,14 +113,13 @@ fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
 fn soon(w: World, mut ahead: rend.Ahead) { ahead.add(next_page(w), 400) } // likely to show in 400 ms
 ```
 
-The painter is a package of its own in the game's folder. Its struct is always called `Painter` and needs `@repr(C)`, like a
-`World`.
+The painter is a package of its own in the game's folder. Its struct is always called `Painter`.
 
 ```blood
-@repr(C)
-pub struct Painter { decoded: u32, wood: [u32; 65_536] }
+pub struct Painter { woods: Map<u32, Vec<u32>> }
 
 impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter { woods: Map.new<u32, Vec<u32>>() } }
     fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
         // Rows job.from up to job.to, premultiplied RGBA with red in the lowest byte.
         .Color
@@ -128,10 +127,25 @@ impl rend.Painter for Painter {
 }
 ```
 
-The struct stays between jobs and begins as zeros, so decoded files and working space belong there. Several painters run side
-by side, each with its own struct, and any of them can begin anew at any time. What it keeps may save time but never change a
+The struct stays between jobs, so decoded files and working space belong there. Several painters run side by side, each with its
+own struct, and any of them can begin anew at any time. What it keeps may save time but never change a
 pixel. The same goes for how many rows a job has. A painter returns `Both` when it also filled `beside`, a second value for
 each pixel that only a material sees.
+
+Sometimes only a file says which others a piece needs. Then the painter asks for them itself, with one more function.
+
+```blood
+    fn more(mut p: Painter, job: rend.Job, given: rend.Given, mut more: rend.More) {
+        if p.index.len() == 0 && given.files.len() == 0 { more.file(1); return }
+        if p.index.len() == 0 { p.read(given.files[0]) }
+        let wood = p.index[given.data[0].to_u64()]
+        if !p.woods.contains(wood) { more.file(wood) }
+    }
+```
+
+It is called before each stage and again with what it asked for, until it asks for nothing new or for the fourth time.
+`given.files` has the files of the order first and then these, up to 16 in all. A file that the painter still has decoded need
+not come again.
 
 ```json
 "pieces": { "painter": "painter", "side": 512, "painters": 2, "memoryMiB": 64, "files": ["art/wood.bin"], "beside": true }
@@ -139,8 +153,9 @@ each pixel that only a material sees.
 
 `painter` is the folder of that package. No piece may be wider or higher than `side`, a multiple of 8 from 64 to 2048 and 512 by
 itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
-how many work at once, 1 to 4 and usually 2. `stateMiB` limits the struct of each, usually to 4, and `filesMiB` the files that
-each keeps, usually to 16. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for files as they came, usually 16, and
+all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
+begins anew before its next job. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
 ## Draw from the world
 

@@ -127,8 +127,10 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     let vertex = std.bytes.Bytes.new()
     if !sprites && !quads && !draw_truthy(field(p, "vertex")) && !usual { vertex.push_str(PACKET_SIZED) }
     let adaptive = quads && draw_truthy(field(field(project,"pictures"),"residencyMiB"))
-    let variants = adaptive && !clips && !draw_truthy(field(p, "vertex")) && !draw_truthy(field(p, "fragment"))
-    let code = packet_code(root, files.vertex, count, clips)?
+    let variants = adaptive && !clips && !has(project, "pieces") && !draw_truthy(field(p, "vertex")) && !draw_truthy(field(p, "fragment"))
+    let pieces = quads && has(project, "pieces")
+    let beside = pieces && draw_truthy(field(field(project, "pieces"), "beside"))
+    let code = packet_code(root, files.vertex, count, clips, pieces, beside)?
     // The vertex shader asks for the size before the pixel reads the atlas. Only skip
     // the empty texture when neither stage has any other use for it.
     if variants && black_atlas {
@@ -146,7 +148,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
-        })?)
+        }, pieces, beside)?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }

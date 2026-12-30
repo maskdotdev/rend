@@ -33,7 +33,7 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     if (memory << 20) / cell < 2 { fail Invalid { message: "$config needs pieces.memoryMiB for at least two pieces of $side by $side" } }
     out.push("memoryMiB", std.json.Value.from_u64(memory))
     out.push("filesMiB", std.json.Value.from_u64(pieces_number(p, "filesMiB", 16, 1, 256, config)?))
-    out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 4, 1, 64, config)?))
+    out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 16, 1, 256, config)?))
     if beside { out.push("beside", .Bool { value: true }) }
     let files = std.buf.new<std.json.Value>()
     let bad = "$config needs pieces.files to list files of the game, numbered from 1"
@@ -70,8 +70,8 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     if !core_among(names, "rend") { fail Invalid { message: "$home/package.blood needs Dep { name: \"rend\" }" } }
     if core_among(names, PIECES_TARGET) || core_among(names, "pieces") { fail Invalid { message: "The package names pieces and painting belong to the engine" } }
     files.insert("$PIECES_HOME/package.blood", path_read("$root/$PIECES_HOME/package.blood")?)
-    files.insert("$PIECES_HOME/src/painting.blood", path_read("$root/$PIECES_HOME/src/painting.blood")?)
-    files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_size\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
+    files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     files.insert("painting/src/painting.blood", pieces_text(name))
     members.push(PIECES_HOME.clone())
     members.push("painting")
@@ -80,7 +80,7 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     player_away(mut stage)
     stage.files.insert("workspace.blood", stage_workspace(stage.members))
     Kernel { home: "${explain_text(project, "name")}/painter", title: "The painter of ${explain_text(project, "title")}", files: stage.files,
-        entry: "painting.rend_painter_size", target: "web", args: [], output: "painter.wasm" }
+        entry: "painting.rend_painter_new", target: "web", args: [], output: "painter.wasm" }
 }
 
 /// The project with its painter in the place of the game, so the same code stages both.
@@ -92,6 +92,39 @@ priv fn pieces_as(project: std.json.Value, name: str, home: str) -> std.json.Val
     out.finish()
 }
 
-priv fn pieces_text(name: str) -> str {
-    "namespace painting\n\n@export(\"rend_painter_size\")\npub fn rend_painter_size() -> u32 { std.mem.size_of<$name.Painter>().to_u32() }\n\n@export(\"rend_order_size\")\npub fn rend_order_size() -> u32 { std.mem.size_of<rend.Order>().to_u32() }\n\n@export(\"rend_paint\")\npub fn rend_paint(mut p: [$name.Painter], orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], mut out: [u32], mut beside: [u8]) -> u32 {\n    pieces.paint<$name.Painter>(mut p[0], orders[0], stage, from, to, table, bytes, mut out, mut beside)\n}\n"
+/// The painter lies in a box that the host only has a number for, inside a list so that taking it out moves next to nothing.
+priv const PIECES_TEXT: str = r#"namespace painting
+
+@export("rend_painter_new")
+pub fn rend_painter_new() -> u64 {
+    let all: Vec<@NAME@.Painter> = [@NAME@.Painter.begin()]
+    match std.hot.try_box_new<Vec<@NAME@.Painter>>(move all) { .Ok { value } => value, .Err { error: _ } => 0 }
 }
+
+@export("rend_order_size")
+pub fn rend_order_size() -> u32 { std.mem.size_of<rend.Order>().to_u32() }
+
+@export("rend_shelf_size")
+pub fn rend_shelf_size() -> u32 { std.mem.size_of<pieces.Shelf>().to_u32() }
+
+@export("rend_shelf_place")
+pub fn rend_shelf_place(mut s: [pieces.Shelf], wanted: [u32], sizes: [u32], mut room: [u8], mut table: [u32]) -> u32 { s[0].place(wanted, sizes, mut room, mut table) }
+
+@export("rend_more")
+pub fn rend_more(box: u64, orders: [rend.Order], stage: u32, table: [u32], bytes: [u8], mut out: [u32]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
+    let got = pieces.more<@NAME@.Painter>(mut all[0], orders[0], stage, table, bytes, mut out)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+
+@export("rend_paint")
+pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], mut out: [u32], mut beside: [u8]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED }
+    let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, mut out, mut beside)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+"#
+
+priv fn pieces_text(name: str) -> str { PIECES_TEXT.replace("@NAME@", name) }

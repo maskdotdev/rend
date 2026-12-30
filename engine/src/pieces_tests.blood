@@ -97,6 +97,8 @@ test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
 struct Stripes { decoded: u32, shade: u32 }
 
 impl Painter for Stripes {
+    fn begin() -> Stripes { Stripes { decoded: 0, shade: 0 } }
+    fn more(mut p: Self, job: Job, given: Given, mut more: More) { for number in given.data { more.file(number) } }
     fn paint(mut p: Self, job: Job, given: Given, mut out: [u32], mut beside: [u8]) -> Painted {
         for f in given.files { if p.decoded != f.number { p.shade = f.bytes[0].to_u32(); p.decoded = f.number } }
         for y in job.from..job.to { for x in 0..job.width {
@@ -106,8 +108,23 @@ impl Painter for Stripes {
     }
 }
 
+test "pieces: a painter asks for a file once and for no more than there is room for" {
+    let p = Stripes.begin()
+    let none: [Tile; 0] = []
+    let no: [File; 0] = []
+    let job = Job { piece: Piece { place: 1, width: 8, height: 8 }, shrink: 0, width: 8, height: 8, from: 0, to: 8 }
+    let more = More.new()
+    p.more(job, Given { data: [4, 2, 4], tiles: none[..], files: no[..] }, mut more)
+    assert more.whole() && more.asked() == [4, 2]
+    let many = [1u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    p.more(job, Given { data: many[2..], tiles: none[..], files: no[..] }, mut more)
+    assert more.whole() && more.asked().len() == 16
+    p.more(job, Given { data: many[..], tiles: none[..], files: no[..] }, mut more)
+    assert !more.whole()
+}
+
 test "pieces: a painter keeps what it decoded and bands do not change a pixel" {
-    let p = Stripes { decoded: 0, shade: 0 }
+    let p = Stripes.begin()
     let file = [7u8]
     let files = [File { number: 3, bytes: file[..] }]
     let data = [16u32]

@@ -18,6 +18,8 @@ pub const SOFT: u32 = 1 << 24 // its cell has a second texture
 const BAND: u32 = 65536 // pixels that are painted and sent at once
 const NONE: u64 = 0xffffffffffffffff
 const UNIT: u32 = 65536 // bytes
+const CALM: u32 = 1500 // microseconds of a frame for uploads, and as long as something in view is empty
+const URGENT: u32 = 4000
 const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
 const LATER: u32 = 500 // an expected piece takes a cell only from one that is due so much later
 
@@ -51,7 +53,7 @@ struct Job {
 @repr(C)
 pub struct State {
     cells: u32, painters: u32, frame: u32, now: u32, tickets: u32,
-    units: u32, clean: u32, cadence: u32, left: u32, spent: u32,
+    units: u32, clean: u32, cadence: u32, left: u32, spent: u32, most: u32,
     busy: [u32; 4], // the ticket that each painter works on
     owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
     jobs: [Job; 8],
@@ -79,6 +81,7 @@ pub fn State.open(mut s: State, cells: u32, painters: u32) -> bool {
     s.cadence = 0
     s.left = 0
     s.spent = 0
+    s.most = 0
     s.busy = [0; 4]
     s.owner = [0; 256]
     s.jobs = [Job {}; 8]
@@ -86,8 +89,9 @@ pub fn State.open(mut s: State, cells: u32, painters: u32) -> bool {
     true
 }
 
-/// The card lost what it had. Everything is painted again, which gives the same pixels.
-pub fn State.lost(mut s: State) {
+/// The card lost what it had. Everything is painted again, which gives the same pixels. It may have room for fewer cells now.
+pub fn State.lost(mut s: State, cells: u32) {
+    s.cells = std.num.min(std.num.max(cells, 2), s.cells)
     s.owner = [0; 256]
     s.jobs = [Job {}; 8]
     for i in 0..ENTRIES {
@@ -210,6 +214,20 @@ pub fn State.expect(mut s: State, painter: u32, place: u32, version: u32, size: 
     if e == ENTRIES { return }
     if s.entries[e].ahead != s.frame || due < s.entries[e].due { s.entries[e].due = due }
     s.entries[e].ahead = s.frame
+}
+
+/// How many pieces of the last picture are not there as they should be.
+pub fn State.missing(s: State) -> u32 {
+    let n = 0u32
+    for e in s.entries { if e.painter != 0 && e.seen == s.frame && e.stage != FINAL { n += 1 } }
+    n
+}
+
+/// How many cells show something or are about to.
+pub fn State.used(s: State) -> u32 {
+    let n = 0u32
+    for owner in s.owner { if owner != 0 { n += 1 } }
+    n
 }
 
 // ---- What to do next ----
@@ -383,7 +401,7 @@ pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
         s.cadence = (s.cadence * 7 + gap) / 8
     }
     if s.spent > 0 {
-        if busy > 1500 || late {
+        if busy > s.most || late {
             s.units = std.num.max(1u32, s.units / 2)
             s.clean = 0
         } else if busy <= 750 {
@@ -393,8 +411,9 @@ pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
     }
     s.spent = 0
     s.left = s.units * UNIT
+    s.most = CALM
     // A hole in the picture is worse than a late one.
-    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = s.units * UNIT * 4; break } }
+    for j in s.jobs { if j.ticket != 0 && s.urgency(s.entries[j.entry.to_u64()]) >> 32 == IN_VIEW_EMPTY { s.left = s.units * UNIT * 4; s.most = URGENT; break } }
 }
 
 /// Rows to copy from a job to its cell. `beside` says that they belong to the second texture. `last` completes the piece,
@@ -402,8 +421,10 @@ pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
 @derive(Copy, Eq)
 pub struct Upload { ticket: u32, y: u32, rows: u32, cell: u32, width: u32, beside: bool, last: bool }
 
-/// The next upload that fits into this frame. There is always room for the first one, so a slow device gets there too.
-pub fn State.upload(mut s: State) -> Option<Upload> {
+/// The next upload that fits into this frame, of which uploads took `busy` microseconds so far. There is always room for the
+/// first one, so a slow device gets there too.
+pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
+    if s.spent != 0 && busy >= s.most { return .None }
     let best = JOBS
     let least = NONE
     for i in 0..JOBS {

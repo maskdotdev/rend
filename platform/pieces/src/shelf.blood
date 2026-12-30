@@ -1,0 +1,84 @@
+namespace pieces
+
+// The files of the project that a painter keeps. A worker has one room for them, whose size the project sets, and gives up the
+// ones that were not needed for the longest time.
+
+const SHELF: u64 = 1024
+pub const TOO_LARGE: u32 = 0xffffffff
+
+@derive(Copy) @repr(C)
+struct Kept { number: u32 = 0, at: u32 = 0, size: u32 = 0, used: u32 = 0 }
+
+/// Begins as zeros. The files lie in the room in the order of this list, without gaps.
+@repr(C)
+pub struct Shelf { count: u32, clock: u32, files: [Kept; 1024] }
+
+/// Finds room for all the files of an order and writes the number, place and length of each into `table`. `sizes` has the length of
+/// every file, the one of number 1 first. Returns a bit for each that the host still has to put there, or TOO_LARGE.
+@overflow(wrap)
+pub fn Shelf.place(mut s: Shelf, wanted: [u32], sizes: [u32], mut room: [u8], mut table: [u32]) -> u32 {
+    if wanted.len() > FILES || table.len() < 3 * wanted.len() { return TOO_LARGE }
+    let need = 0u64
+    for i in 0..wanted.len() {
+        let number = wanted[i].to_u64()
+        if number == 0 || number > sizes.len() { return TOO_LARGE }
+        let twice = false
+        for j in 0..i { if wanted[j] == wanted[i] { twice = true } }
+        if !twice { need += sizes[number - 1].to_u64() }
+    }
+    if need > room.len() { return TOO_LARGE }
+    s.clock += 1
+    for number in wanted { let at = s.find(number); if at < SHELF { s.files[at].used = s.clock } }
+    let missing = 0u32
+    for i in 0..wanted.len() {
+        let at = s.find(wanted[i])
+        if at == SHELF {
+            let size = sizes[wanted[i].to_u64() - 1]
+            while s.count.to_u64() == SHELF || s.end() + size.to_u64() > room.len() { s.remove(s.oldest(), mut room) }
+            at = s.count.to_u64()
+            s.files[at] = Kept { number: wanted[i], at: s.end().to_u32(), size, used: s.clock }
+            s.count += 1
+            missing |= 1 << i.to_u32()
+        }
+    }
+    // Only now does nothing move any more.
+    for i in 0..wanted.len() {
+        let f = s.files[s.find(wanted[i])]
+        table[3 * i] = f.number
+        table[3 * i + 1] = f.at
+        table[3 * i + 2] = f.size
+    }
+    missing
+}
+
+/// A file did not arrive.
+pub fn Shelf.forget(mut s: Shelf, number: u32, mut room: [u8]) {
+    let at = s.find(number)
+    if at < SHELF { s.remove(at, mut room) }
+}
+
+fn Shelf.find(s: Shelf, number: u32) -> u64 {
+    for i in 0..s.count.to_u64() { if s.files[i].number == number { return i } }
+    SHELF
+}
+
+fn Shelf.end(s: Shelf) -> u64 {
+    if s.count == 0 { return 0 }
+    let f = s.files[s.count.to_u64() - 1]
+    f.at.to_u64() + f.size.to_u64()
+}
+
+@overflow(wrap)
+fn Shelf.oldest(s: Shelf) -> u64 {
+    let best = 0u64
+    for i in 1..s.count.to_u64() { if s.clock - s.files[i].used > s.clock - s.files[best].used { best = i } }
+    best
+}
+
+/// Closes the gap, so what is left never lies in pieces.
+fn Shelf.remove(mut s: Shelf, at: u64, mut room: [u8]) {
+    let f = s.files[at]
+    for i in (f.at.to_u64() + f.size.to_u64())..s.end() { room[i - f.size.to_u64()] = room[i] }
+    s.count -= 1
+    for i in at..s.count.to_u64() { s.files[i] = Kept { at: s.files[i + 1].at - f.size, ..s.files[i + 1] } }
+}
