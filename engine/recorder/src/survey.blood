@@ -76,6 +76,8 @@ pub struct Survey {
     reason: Reason = .Killed, detail: u32 = 0,
     /// Usable pieces, which come first in the order of play, and all of them.
     count: u64 = 0, all: u64 = 0,
+    /// Whether the last usable piece is the newest one there was. If not, the end is missing.
+    ends: bool = false,
     /// Segments that were damaged when the report was made.
     lost: u32 = 0,
     /// Words behind the last piece that belong to nothing.
@@ -118,6 +120,7 @@ pub fn survey(mem: [u32], mut found: [Piece]) -> Survey {
     }
     out.shape = s
     out.flaw = .Sizes
+    let newest: u32 = 0
     if s.slots < FEWEST || s.slots > SLOTS || s.world == 0 || s.room < FIXED + s.state() + LINE + s.most { return out }
     if out.packed {
         if c[C_PIECES].to_u64() > s.slots { return out }
@@ -136,9 +139,9 @@ pub fn survey(mem: [u32], mut found: [Piece]) -> Survey {
             next += words
         }
         out.all = c[C_PIECES].to_u64()
+        newest = c[C_NEWEST]
         out.extra = if mem.len() > next + COVER { mem.len() - next - COVER } else { 0 }
     } else {
-        let newest: u32 = 0
         for i in 0..s.slots {
             found[i] = piece(mem, s, out.session, i, COVER + i * s.room, s.room)
             if found[i].log != 0 && found[i].slot == found[i].seq.to_u64() % s.slots { newest = std.num.max(newest, found[i].seq) }
@@ -162,6 +165,7 @@ pub fn survey(mem: [u32], mut found: [Piece]) -> Survey {
         found[i].linked = one.flaw == .None && !one.late && (one.mended || sum == whole(mem, one))
         found[i - 1] = one
     }
+    out.ends = out.count > 0 && found[out.count - 1].seq == newest
     out
 }
 

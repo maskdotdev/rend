@@ -452,7 +452,7 @@ fn Sim.report(mut g: Sim, torn: bool) fails { Broken } {
     g.fault = if torn { "${g.fault}, then closed" } else { "closed" }
     let whole = g.judge(ring, .Some((0, ring.len())))?
     let told = recorder.survey(file, mut g.found)
-    if told.reason != reason || told.detail != 9 || told.note(file)[2] != 3 || !told.packed { fail Broken { message: "a report lost its reason" } }
+    if told.reason != reason || told.detail != 9 || told.note(file)[2] != 3 || !told.packed || told.ends != (told.count != 0) { fail Broken { message: "a report lost its reason" } }
     let packed = g.judge(file, .Some((0, file.len())))?
     if packed.complete != whole.complete || packed.usable != whole.usable || packed.last != whole.last { fail Broken { message: "a report has less than its ring" } }
     g.tally.reports += 1
@@ -463,6 +463,12 @@ fn Sim.report(mut g: Sim, torn: bool) fails { Broken } {
     g.fault = "cut at $size of ${file.len()}"
     let v = g.judge(file.view_of()[..size], .Some((if torn { 0 } else { size }, file.len())))?
     if !v.named && whole.usable != 0 { fail Broken { message: "a report without its end has no flaw" } }
+    let left = recorder.survey(file.view_of()[..size], mut g.found)
+    if left.count != 0 {
+        let p = g.found[left.count - 1]
+        if left.ends && p.flaw == .None && !p.late && v.last != whole.last { fail Broken { message: "a report lost its end and says that it is there" } }
+        if !left.ends && v.usable == whole.usable { fail Broken { message: "a report has its end and says that it is missing" } }
+    }
     g.tally.cut += 1
 }
 
