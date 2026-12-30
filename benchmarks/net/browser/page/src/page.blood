@@ -2,8 +2,8 @@ namespace net_page
 
 // What a page can ask of the module. The page has a loop, a clock and platform/web/transport.mjs, and everything else is here.
 
-/// What a page does: it plays a game, or it tries out what a transport has to do. It has one of the two.
-struct Page { port: Port = Port {}, games: Vec<Game> = [], trials: Vec<Trial> = [], offset: f64 }
+/// What a page does: it plays a game, tries out what a transport has to do, or calls servers. It has one of the three.
+struct Page { port: Port = Port {}, games: Vec<Game> = [], trials: Vec<Trial> = [], calls: Calls = Calls {}, offset: f64 }
 
 /// The time of the page on the clock that the whole lab shares.
 fn Page.now(p: Page, ms: f64) -> u64 { (ms * 1_000_000.0 + p.offset).to_u64() }
@@ -16,6 +16,8 @@ pub fn open(words: [u8], offset: f64) -> u64 {
     let s = net_bench.Setup { way: net_bench.QUIC }
     let (seat, tail) = (0u64, 0u64)
     let trial = 0u64 // seconds that one may take
+    let hide = 0u64
+    let calls = Calls {}
     let urls: Vec<str> = []
     let hashes: Vec<u8> = []
     for line in std.text.lines(std.text.from_utf8_lossy(words)) {
@@ -32,9 +34,13 @@ pub fn open(words: [u8], offset: f64) -> u64 {
         if name == "zero" { s.zero = number(value) }
         if name == "seat" { seat = number(value) }
         if name == "tail" { tail = number(value) }
+        if name == "hide" { hide = number(value) }
+        if name == "call" { calls.add(value) }
     }
     let page = Page { offset }
-    if trial > 0 { page.trials.push(Trial.new(move urls, move hashes, trial)) } else { page.games.push(Game.new(s, seat.to_u8(), tail.to_u32(), move urls, move hashes)) }
+    if !calls.is_empty() { page.calls = move calls }
+    else if trial > 0 { page.trials.push(Trial.new(move urls, move hashes, trial)) }
+    else { page.games.push(Game.new(s, seat.to_u8(), tail.to_u32(), move urls, move hashes, hide)) }
     match move std.hot.try_box_new(move page) {
         .Ok(state) => state
         .Err(_) => 0
@@ -48,6 +54,7 @@ pub fn event(state: u64, kind: u32, line: u32, stream: u32, code: u32, ms: f64, 
         let now = p.now(ms)
         for g in mut p.games { g.event(mut p.port, kind.to_u8(), line, stream, code, bytes, now) }
         for t in mut p.trials { t.event(mut p.port, kind.to_u8(), line, stream, code, bytes, now) }
+        if !p.calls.is_empty() { p.calls.event(mut p.port, kind.to_u8(), line, bytes) }
     })
 }
 
@@ -60,7 +67,8 @@ fn copy(from: [u8], mut into: [u8]) -> u32 {
     size.to_u32()
 }
 
-/// Returns 1 if the page should bring what the network card has counted, and 2 once all is over.
+/// Returns 1 if the page should bring what the network card has counted, 2 once all is over, and 4 if another page should
+/// come in front of it now.
 @export("page_turn")
 pub fn turn(state: u64, ms: f64) -> u32 {
     std.hot.with_box_mut(state, { mut p: Page =>
@@ -69,10 +77,15 @@ pub fn turn(state: u64, ms: f64) -> u32 {
         for g in mut p.games {
             if g.turn(mut p.port, now) { flags += 1 }
             if g.over { flags += 2 }
+            if g.hides() { flags += 4 }
         }
         for t in mut p.trials {
             t.turn(mut p.port, now)
             if t.over { flags += 2 }
+        }
+        if !p.calls.is_empty() {
+            p.calls.turn(mut p.port, now)
+            if p.calls.over { flags += 2 }
         }
         flags
     })
@@ -95,6 +108,7 @@ pub fn result(state: u64, what: u32, from: u32, mut into: [u8]) -> u32 {
         let out = std.bytes.Bytes.new()
         for g in p.games { if what == 0 { out.push_bytes(g.tape.bytes()) } else { out.push_str(g.story) } }
         for t in p.trials { if what == 0 { for f in t.facts { out.push_str("${f}\n") } } else { out.push_str(t.story) } }
+        if what == 0 { out.push_str(p.calls.ends()) }
         out
     })
     copy(all.view_of()[std.num.min(from.to_u64(), all.len())..], mut into)
