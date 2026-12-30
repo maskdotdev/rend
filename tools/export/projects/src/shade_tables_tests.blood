@@ -1,0 +1,177 @@
+namespace projects
+
+// Long arrays in translated shaders: what is written for them, and that every lane reads what plain Blood does.
+
+/// `count` numbers for a list in GLSL. The one at place k is (k * 37 + 11) % 101, divided by `by`.
+priv fn shade_numbers_text(count: u64, by: str) -> str { std.text.join(["${(k * 37 + 11) % 101}$by" for k in 0..count], ",") }
+
+/// A whole number between -3 and 66 for each column. Neighbors differ, so no lane may read for another.
+priv fn shade_tables_text() -> str {
+    let floats = shade_numbers_text(64, "./7.")
+    let wholes = shade_numbers_text(64, "-50")
+    let vectors = std.text.join(["vec3($k.,${(k * 37 + 11) % 101}.,-$k.5)" for k in 0..64], ",")
+    let flags = std.text.join(["${k % 3 == 1 || k > 60}" for k in 0..64], ",")
+    let zeros = std.text.join(["$k" for k in 0..64], ",")
+    "const float LIST[64]=float[64]($floats);
+const int WHOLE[64]=int[64]($wholes);
+const uint LARGE[64]=uint[64](${shade_numbers_text(64, "u+4294967000u")});
+const vec3 PLACES[64]=vec3[64]($vectors);
+const bool FLAGS[64]=bool[64]($flags);
+const float ODD[9]=float[9](-0.,.1,1e-30,3.4e38,-1e-7,16777216.,.33333334,1.,-2.5);
+const float MIXED[12]=float[12](1.,2.,sqrt(9.),4.,5.,6.,sqrt(49.),8.,9.,10.,11.,12.);
+int around(int i){ return WHOLE[i]+WHOLE[i+1]; }
+float material(int which,int i,vec2 uv){
+    if(which==0) return LIST[i]+LIST[i+1]+LIST[i+2]+LIST[i+3]+LIST[i+4];
+    if(which==1) return float(WHOLE[i]*3+around(63-i));
+    if(which==2) return float(LARGE[uint(i)]-4294967000u);
+    if(which==3) return dot(PLACES[i],vec3(1.,2.,4.))+PLACES[i+7].zx.x*.5;
+    if(which==4) return (FLAGS[i]?1.:0.)+(FLAGS[63-i]?2.:0.);
+    if(which==5) return ODD[i];
+    if(which==6){ float own[64]=float[64]($floats); return own[i]-own[i/2]+own[7]; }
+    if(which==7){ float w[64]; for(int k=0;k<w.length();k++) w[k]=float(k)*uv.x; if((i&1)==1) w[i]+=1000.; w[i+1]*=2.; return w[i]+w[i+1]+w[i+2]+w[i+3]+w[i+4]; }
+    if(which==8){ int next[64]=int[64]($zeros); next[3]=40; next[next[3]]=5; next[next[i]]+=100; int sum=0; for(int k=0;k<64;k++) sum+=next[k]*(k+1); return float(sum); }
+    if(which==10) return MIXED[i]+MIXED[2]*float[9](1.,2.,4.,8.,16.,32.,uv.x,128.,256.)[i/7];
+    if(which==11){ bool seen[10]; seen[uint(i)]=true; seen[uint(i+4)%12u]=uv.y>2.; int sum=0; for(int k=0;k<10;k++) if(seen[k]) sum+=1<<k; return float(sum); }
+    if(which==12){ float a[9]; a[i&7]=uv.y; float b[9]=a; a[0]+=8.; b[8]=b[i&7]; a=b; int sum=0; for(int t=0;t<3;t++){ int c[16]; c[t*5]=i; c[i]+=t+1; if((i&3)==t) break; sum=sum*4+c[t*5]+c[i]; } return a[i]+a[8]*16.+float(sum)*32.; }
+    vec3 v[20]; v[4]=vec3(uv,1.); v[i][i%3]=7.; v[i-1].zy=vec2(2.,3.); return dot(v[4],vec3(1.,2.,4.))+dot(v[i],vec3(1.,10.,100.));
+}
+void main(){
+    uint bits=floatBitsToUint(material(vKind,int(gl_FragCoord.x)-3,gl_FragCoord.xy));
+    oColor=vec4(vec3(uvec3(bits>>24u,bits>>16u,bits>>8u)&255u)/255.,1.);
+}
+"
+}
+
+priv const SHADE_TABLES_WANTED: str = r#"
+fn end(i: i32, last: i32) -> i32 { std.num.max(0, std.num.min(i, last)) }
+fn whole(i: i32) -> i32 { (end(i, 63) * 37 + 11) % 101 }
+fn list(i: i32) -> f32 { whole(i).to_f32() / 7.0 }
+fn flag(i: i32) -> bool { end(i, 63) % 3 == 1 || end(i, 63) > 60 }
+
+fn want(kind: u32, i: i32, x: f32, y: f32) -> f32 {
+    if kind == 0 { return list(i) + list(i + 1) + list(i + 2) + list(i + 3) + list(i + 4) }
+    if kind == 1 { return ((whole(i) - 50) * 3 + whole(63 - i) + whole(64 - i) - 100).to_f32() }
+    // A negative index is a large one without its sign.
+    if kind == 2 { return whole(if i < 0 { 63 } else { i }).to_f32() }
+    if kind == 3 {
+        let k = end(i, 63).to_f32()
+        return k + whole(i).to_f32() * 2.0 - (k + 0.5) * 4.0 - (end(i + 7, 63).to_f32() + 0.5) * 0.5
+    }
+    if kind == 4 { return (if flag(i) { 1.0f32 } else { 0.0 }) + (if flag(63 - i) { 2.0f32 } else { 0.0 }) }
+    if kind == 5 { return ([-0.0f32, 0.1, 1e-30, 3.4e38, -1e-7, 16777216.0, 0.33333334, 1.0, -2.5])[end(i, 8).to_u64()] }
+    // GLSL divides toward zero, and what is left of it is the first place either way.
+    if kind == 6 { return list(i) - list(if i < 0 { 0 } else { i / 2 }) + list(7) }
+    if kind == 7 {
+        let w = [0.0f32; 64]
+        for k in 0u64..64 { w[k] = k.to_f32() * x }
+        // Nothing is stored outside the array, but the nearest place is read.
+        if i & 1 == 1 && i >= 0 && i < 64 { w[i.to_u64()] = w[i.to_u64()] + 1000.0 }
+        if i + 1 >= 0 && i + 1 < 64 { w[(i + 1).to_u64()] = w[(i + 1).to_u64()] * 2.0 }
+        let sum = w[end(i, 63).to_u64()]
+        for k in 1i32..5 { sum = sum + w[end(i + k, 63).to_u64()] }
+        return sum
+    }
+    if kind == 8 {
+        let next = [0i32; 64]
+        for k in 0u64..64 { next[k] = k.to_i32() }
+        next[3] = 40
+        next[40] = 5
+        let at = next[end(i, 63).to_u64()].to_u64()
+        next[at] = next[at] + 100
+        let sum = 0i32
+        for k in 0u64..64 { sum = sum + next[k] * (k.to_i32() + 1) }
+        return sum.to_f32()
+    }
+    if kind == 10 {
+        let turn = end(if i < 0 { 0 } else { i / 7 }, 8)
+        return (end(i, 11) + 1).to_f32() + 3.0 * (if turn == 6 { x } else { (1i32 << turn).to_f32() })
+    }
+    if kind == 11 {
+        let seen = 0i32
+        if i >= 0 && i < 10 { seen = 1i32 << i }
+        // Only -3 + 4 and above get here, so no sign is lost.
+        let k = (i + 4) % 12
+        if k < 10 {
+            seen = seen ^ (seen & (1i32 << k))
+            if y > 2.0 { seen = seen | (1i32 << k) }
+        }
+        return seen.to_f32()
+    }
+    if kind == 12 {
+        // b keeps what a was before the 8, and a gets it back.
+        let b = [0.0f32; 9]
+        b[(i & 7).to_u64()] = y
+        b[8] = y
+        let sum = 0i32
+        for t in 0i32..3 {
+            let c = [0i32; 16]
+            c[(t * 5).to_u64()] = i
+            if i >= 0 && i < 16 { c[i.to_u64()] = c[i.to_u64()] + t + 1 }
+            if i & 3 == t { break }
+            sum = sum * 4 + c[(t * 5).to_u64()] + c[end(i, 15).to_u64()]
+        }
+        return b[end(i, 8).to_u64()] + b[8] * 16.0 + sum.to_f32() * 32.0
+    }
+    let v = [[0.0f32; 3]; 20]
+    v[4] = [x, y, 1.0]
+    if i >= 0 && i < 20 { v[i.to_u64()][i.to_u64() % 3] = 7.0 }
+    if i >= 1 && i < 21 {
+        v[(i - 1).to_u64()][2] = 2.0
+        v[(i - 1).to_u64()][1] = 3.0
+    }
+    let last = v[end(i, 19).to_u64()]
+    v[4][0] + v[4][1] * 2.0 + v[4][2] * 4.0 + (last[0] + last[1] * 10.0 + last[2] * 100.0)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let wrong = 0u64
+        for kind in 0u32..13 {
+            let s = scene(70, 4, [plain_packet(kind, 0, 0, 70, 4, 0xffffffff)])
+            let f = draw(s)
+            for y in 0u32..4 { for x in 0u32..70 {
+                let i = x.to_i32() - 3
+                let should = want(kind, i, x.to_f32() + 0.5, 3.5 - y.to_f32())
+                if at(s, f, x, y) != should.to_bits() >> 8u32 {
+                    wrong = wrong + 1
+                    if wrong < 9 { std.sys.Stdio.eprintln("table $kind at $i is ${std.f32.from_bits(at(s, f, x, y) << 8u32)} and not $should") }
+                }
+            } }
+        }
+        if wrong == 0 { 0 } else { 1 }
+    }
+}
+"#
+
+test "long arrays give every lane its own place, and the nearest end outside" {
+    provide { std.sys.Host } { assert shade_run("tables", shade_material(shade_tables_text()), SHADE_TABLES_WANTED) == "ok" }
+}
+
+/// How many variables a shader makes, each of which costs the compiler some depth.
+priv fn shade_lets(text: str) -> u64 { shade_told(text).split("    let ").len() }
+
+priv fn shade_table_read(count: u64, times: u64) -> str {
+    let sum = std.text.join(["LIST[i+$k]" for k in 0..times], "+")
+    "const float LIST[$count]=float[$count](${shade_numbers_text(count, ".")});\nvoid main(){ int i=int(vLocal.x*50.); oColor=vec4($sum); }"
+}
+
+test "reading a long table costs the same few lines at any length" {
+    assert shade_lets(shade_table_read(64, 5)) == shade_lets(shade_table_read(9, 5))
+    assert shade_lets(shade_table_read(64, 40)) < 400
+    // The numbers are there once, however often and wherever they are read.
+    assert shade_told(shade_table_read(64, 5)).split(": [u32; 64] = [").len() == 2
+    let twice = "const float A[9]=float[9](${shade_numbers_text(9, ".")});\nfloat f(int i){ return A[i]; }\nvoid main(){ int i=int(vLocal.x*9.); oColor=vec4(f(i)+A[8-i]); }"
+    assert shade_told(twice).split("[u32; 9]").len() == 2
+}
+
+test "a shader without a long array has no table" {
+    let short = shade_told("const float LIST[8]=float[8](${shade_numbers_text(8, ".")});\nvoid main(){ oColor=vec4(LIST[int(vLocal.x*8.)]); }")
+    assert !short.contains("shade_table") && short.contains(">= shade_i(7)")
+}
+
+test "a vertex shader keeps its tables apart from those of the pixels" {
+    let made = shade_vertex([("test.vert", "uniform vec2 uStage; in uvec4 aRect;
+const float WIDE[9]=float[9](${shade_numbers_text(9, ".")});
+void main(){ gl_Position=vec4(WIDE[int(aRect.x)]/uStage,0.,1.); }")])?
+    assert made.contains("const vertex_table0: [u32; 9]") && !made.contains("shade_table")
+}
