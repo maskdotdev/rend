@@ -1,0 +1,232 @@
+namespace net
+
+fn word(n: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(n)
+    b
+}
+
+/// What is under way over one connection, in its order.
+struct Way { parts: std.VecDeque<std.bytes.Bytes> = std.VecDeque.new<std.bytes.Bytes>() }
+
+test "every message arrives once and in order, however often the connection ends" (seed: u64) {
+    let rng = std.rand.Rng { state: seed }
+    let here = Session.new(2)
+    let there = Session.new(2)
+    let way = Way {}
+    let got: [u32; 2] = [0u32; 2]
+    let sent: [u32; 2] = [0u32; 2]
+    let epoch = 1u32
+    for turn in 0..4000 {
+        let lane = rng.below(2)
+        if turn < 3500 && rng.below(3) == 0 {
+            sent[lane] += 1
+            assert here.lanes[lane].say(word(sent[lane]).view_of()) == .Some(sent[lane])
+        }
+        for i in 0u64..2 {
+            let out = std.bytes.Bytes.new()
+            out.push_byte((i + 1).to_u8())
+            if here.lanes[i].next(mut out) { way.parts.push_back(out) }
+        }
+        if rng.below(2) == 0 || turn >= 3500 {
+            if way.parts.pop_front() is .Some(part) {
+                let channel = part.view_of()[0]
+                if there.take(channel, part.view_of()[1..]) is .Some(at) {
+                    let n = std.bytes.load_u32_le(part.view_of(), 1 + at)
+                    got[channel.to_u64() - 1] += 1
+                    assert n == got[channel.to_u64() - 1]
+                }
+            }
+        }
+        // A copy that a loose message carries along, which may overtake everything.
+        if rng.below(5) == 0 {
+            let copies = std.bytes.Bytes.new()
+            let count = here.lanes[lane].again(4, mut copies)
+            let r = std.bytes.Reader.new(copies.view_of())
+            for _ in 0..count {
+                let number = r.u32_le() ?? 0
+                let size = r.u16_le() ?? 0
+                let body = r.take(size.to_u64()) ?? b""
+                if there.lanes[lane].take(number) {
+                    got[lane] += 1
+                    assert std.bytes.load_u32_le(body, 0) == got[lane]
+                }
+            }
+        }
+        if rng.below(20) == 0 { if there.report() is .Some(report) { assert here.confirmed(report.view_of()) } }
+        if rng.below(150) == 0 {
+            // The connection ends with everything on it.
+            way.parts.clear()
+            epoch += 1
+            assert here.resume(epoch, there.heard().view_of())
+            assert there.resume(epoch, here.heard().view_of())
+        }
+    }
+    assert here.resume(epoch + 1, there.heard().view_of())
+    for i in 0u64..2 {
+        let left = std.bytes.Bytes.new()
+        while here.lanes[i].next(mut left) {
+            assert there.take((i + 1).to_u8(), left.view_of()) == .Some(4)
+            left.clear()
+            got[i] += 1
+        }
+        assert got[i] == sent[i]
+        assert sent[i] > 300
+    }
+}
+
+test "a claim to have heard what was never said changes nothing" {
+    let s = Session.new(2)
+    let _ = s.lanes[0].say(b"one")
+    let _ = s.lanes[1].say(b"two")
+    assert !s.resume(2, [1u32, 2])
+    assert !s.resume(2, [1u32])
+    assert s.epoch == 0
+    assert s.lanes[0].waiting() == 1
+    assert s.resume(2, [1u32, 0])
+    assert s.lanes[0].waiting() == 0
+    assert s.lanes[1].waiting() == 1
+}
+
+test "a lane refuses what is too long and more than it can keep" {
+    let l = Lane {}
+    assert l.say(Vec.filled(LONGEST + 1, 0u8).view_of()) == .None
+    for _ in 0..MOST_KEPT { assert l.say(b"x") is .Some(_) }
+    assert l.say(b"x") == .None
+}
+
+test "a greeting survives the way and nothing shorter is taken for one" {
+    let g = Greeting { kind: HELLO, part: 2, token: 0xfeed_beef_dead_f00d, epoch: 9, tick: 77, heard: [3u32, 0, 5] }
+    let bytes = g.write()
+    let back = Greeting.read(bytes.view_of(), 3) ?? Greeting { kind: 0, token: 0, epoch: 0, heard: [] }
+    assert back.kind == HELLO && back.part == 2 && back.token == g.token && back.epoch == 9 && back.tick == 77
+    assert back.heard == [3u32, 0, 5]
+    for n in 0..bytes.len() { assert Greeting.read(bytes.view_of()[0..n], 3) is .None }
+    assert Greeting.read(bytes.view_of(), 2) is .None
+}
+
+test "a stream may be cut anywhere" (seed: u64) {
+    let rng = std.rand.Rng { state: seed }
+    let stream = std.bytes.Bytes.new()
+    for i in 0u32..200 {
+        let message = word(i)
+        for _ in 0..rng.below(40) { message.push_byte(rng.below(256).to_u8()) }
+        frame(message.view_of(), mut stream)
+    }
+    let c = Cutter {}
+    let at = 0u64
+    let next = 0u32
+    while at < stream.len() {
+        let end = std.num.min(at + 1 + rng.below(90), stream.len())
+        c.put(stream.view_of()[at..end])
+        at = end
+        while c.next() is .Some(message) {
+            assert std.bytes.load_u32_le(message.view_of(), 0) == next
+            next += 1
+        }
+    }
+    assert next == 200
+    assert !c.is_broken()
+    c.put([255u8, 255, 0])
+    assert c.next() is .None
+    assert c.is_broken()
+}
+
+/// Plays `ticks` ticks of a player who holds a different key in each of them, and loses what `lost` says.
+fn walk(ticks: u32, lost: u32 -> bool) -> (Steering, Vec<u8>) {
+    let hand = Steered {}
+    let room = Steering {}
+    let done: Vec<u8> = []
+    for tick in 1..ticks + 1 {
+        hand.say(tick + 2, (tick + 2).to_u8())
+        let out = std.bytes.Bytes.new()
+        hand.write(mut out)
+        if !lost(tick) { assert room.hear(mut std.bytes.Reader.new(out.view_of())) }
+        done.push(room.settle(tick))
+    }
+    (room, done)
+}
+
+test "the next message replaces a lost one" {
+    let (room, done) = walk(100, { t => t % 3 != 0 })
+    for tick in 3u64..101 { assert done[tick - 1] == tick.to_u8() }
+    assert room.late == 2 // the two before the first message
+}
+
+test "a key whose release got lost comes up by itself" {
+    let (_, done) = walk(60, { t => t > 20 })
+    assert done[21] == 22
+    for i in 22u64..22 + HELD.to_u64() { assert done[i] == 22 }
+    for i in 22 + HELD.to_u64()..60 { assert done[i] == 0 }
+}
+
+test "what comes for a settled tick, or for one far ahead, changes nothing" {
+    let hand = Steered {}
+    for tick in 1u32..9 { hand.say(tick, 7) }
+    let out = std.bytes.Bytes.new()
+    hand.write(mut out)
+    let room = Steering {}
+    for tick in 1u32..30 { let _ = room.settle(tick) }
+    assert room.hear(mut std.bytes.Reader.new(out.view_of()))
+    assert room.settle(30) == 0
+    let far = std.bytes.Bytes.new()
+    far.push_u32_le(30 + 128)
+    far.push_byte(1)
+    far.push_byte(9)
+    assert room.hear(mut std.bytes.Reader.new(far.view_of()))
+    assert room.settle(31) == 0
+    for tick in 32u32..200 { assert room.settle(tick) == 0 }
+}
+
+test "steering that makes no sense is refused" {
+    let room = Steering {}
+    assert !room.hear(mut std.bytes.Reader.new(b""))
+    assert !room.hear(mut std.bytes.Reader.new([1u8, 0, 0, 0, 9]))
+    assert !room.hear(mut std.bytes.Reader.new([1u8, 0, 0, 0, 2, 1, 1]))
+    assert !room.hear(mut std.bytes.Reader.new([9u8, 0, 0, 0, 3, 1, 1]))
+}
+
+test "a player foretells only what the room has not settled" {
+    let hand = Steered {}
+    for tick in 10u32..400 { hand.say(tick, tick.to_u8()) }
+    assert hand.at(399) == .Some(143)
+    assert hand.at(272) == .Some(16)
+    assert hand.at(271) == .None
+    assert hand.at(400) == .None
+    hand.say(500, 1)
+    assert hand.at(399) == .None
+    assert hand.at(500) == .Some(1)
+}
+
+test "late movement never lands on whoever has the place now" {
+    let r = Roster.new(4)
+    r.enter(2, 1)
+    assert r.is(2, 1)
+    r.leave(2, 1)
+    assert !r.is(2, 1)
+    r.enter(2, 2)
+    r.leave(2, 1) // late, about the last one
+    assert r.is(2, 2) && !r.is(2, 1)
+    r.enter(9, 1)
+    assert !r.is(9, 1) && !r.is(0, 0)
+}
+
+test "a command reaches the room before its tick, on a long and uneven way" (seed: u64) {
+    let rng = std.rand.Rng { state: seed }
+    let tick_ns = 16_666_667u64
+    let down = 1_000_000 * (5 + rng.below(140))
+    let up = 1_000_000 * (5 + rng.below(140))
+    let ahead = 5_000_000_000u64 // how much further the player's clock is
+    let c = Clock { tick_ns }
+    assert c.steers(0, 0) == .None
+    for tick in 1u32..60 { c.heard(tick, ahead + tick.to_u64() * tick_ns + down + rng.below(30_000_000)) }
+    c.heard(60, ahead + 60 * tick_ns + down)
+    for i in 0u64..20 { c.answered(ahead + i, ahead + i + down + up + rng.below(30_000_000)) }
+    c.answered(ahead, ahead + down + up)
+    let now = ahead + 2_000_000_000 + rng.below(50_000_000)
+    let tick = c.steers(now, 0) ?? 0
+    let arrives = now + up - ahead
+    assert arrives < tick.to_u64() * tick_ns
+    assert arrives + tick_ns >= tick.to_u64() * tick_ns
+    assert c.steers(now, 2) == .Some(tick + 2)
+}

@@ -1,0 +1,22 @@
+namespace net
+
+/// Who is near. A place goes to somebody else when it is free, and then it has a new generation. Movement names both, so
+/// what comes late about the last one never moves the next.
+pub struct Roster { priv there: Vec<u16> } // the generation in each place, or 0
+
+pub fn Roster.new(places: u64) -> Roster { Roster { there: Vec.filled(places, 0u16) } }
+
+pub fn Roster.enter(mut r: Roster, place: u8, generation: u16) {
+    if place.to_u64() < r.there.len() { r.there[place.to_u64()] = generation }
+}
+
+/// Only the one who was there can leave.
+pub fn Roster.leave(mut r: Roster, place: u8, generation: u16) {
+    if r.is(place, generation) { r.there[place.to_u64()] = 0 }
+}
+
+pub fn Roster.is(r: Roster, place: u8, generation: u16) -> bool {
+    generation != 0 && place.to_u64() < r.there.len() && r.there[place.to_u64()] == generation
+}
+
+pub fn Roster.at(r: Roster, place: u8) -> u16 { if place.to_u64() < r.there.len() { r.there[place.to_u64()] } else { 0 } }

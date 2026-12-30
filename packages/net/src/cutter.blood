@@ -1,0 +1,32 @@
+namespace net
+
+/// Finds the messages in a stream of bytes. Each has its length before it.
+pub struct Cutter { priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(), priv at: u64 = 0, priv broken: bool = false }
+
+pub fn Cutter.put(mut c: Cutter, bytes: [u8]) {
+    c.bytes.consume(c.at)
+    c.at = 0
+    c.bytes.push_bytes(bytes)
+}
+
+/// The next whole message, or `.None` until the rest of it is here.
+pub fn Cutter.next(mut c: Cutter) -> Option<std.bytes.Bytes> {
+    let all = c.bytes.len()
+    if c.broken || all - c.at < 2 { return .None }
+    let size = std.bytes.load_u16_le(c.bytes.view_of(), c.at).to_u64()
+    if size > LONGEST + 4 { c.broken = true; return .None }
+    if all - c.at - 2 < size { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(c.bytes.view_of()[c.at + 2..c.at + 2 + size])
+    c.at += 2 + size
+    .Some(out)
+}
+
+/// Whether the stream claimed something longer than any message. Then nothing after it can be trusted.
+pub fn Cutter.is_broken(c: Cutter) -> bool { c.broken }
+
+/// Appends a message with its length in front.
+pub fn frame(message: [u8], mut out: std.bytes.Bytes) {
+    out.push_u16_le(message.len().to_u16())
+    out.push_bytes(message)
+}

@@ -1,0 +1,102 @@
+namespace net
+
+// One player's session. It outlives its connections and does not know what they are made of. The first message on every
+// connection is a greeting with a higher number than the last, so the newest connection has the seat and an older one that
+// comes back to life has nothing to say any more.
+
+pub const CONTROL: u8 = 0 // the channel for greetings and confirmations. The lanes follow
+pub const LOOSE: u8 = 255 // what may get lost, because the next one replaces it
+
+pub const HELLO: u8 = 1
+pub const WELCOME: u8 = 2
+pub const HEARD: u8 = 3
+pub const REFUSED: u8 = 4
+
+pub struct Session {
+    pub lanes: Vec<Lane>,
+    pub epoch: u32 = 0, // how many connections this session has had
+    priv told: Vec<u32> // what the other side knows of what was heard here
+}
+
+/// What a greeting or its answer says: who it is, the number of the connection, and what was heard so far on every lane.
+/// `tick` is the time in the room, and `part` says what this connection carries, if there are two.
+pub struct Greeting { pub kind: u8, pub part: u8 = 0, pub token: u64, pub epoch: u32, pub tick: u32 = 0, pub heard: Vec<u32> }
+
+pub fn Session.new(lanes: u64) -> Session {
+    let s = Session { lanes: [], told: [] }
+    for _ in 0..lanes { s.lanes.push(Lane {}); s.told.push(0) }
+    s
+}
+
+pub fn Session.heard(s: Session) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for lane in s.lanes { all.push(lane.heard()) }
+    all
+}
+
+pub fn Greeting.write(g: Greeting) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(g.kind)
+    out.push_byte(g.part)
+    out.push_u64_le(g.token)
+    out.push_u32_le(g.epoch)
+    out.push_u32_le(g.tick)
+    out.push_byte(g.heard.len().to_u8())
+    for n in g.heard { out.push_u32_le(n) }
+    out
+}
+
+/// `.None` if the bytes are no greeting for a session with this many lanes.
+pub fn Greeting.read(bytes: [u8], lanes: u64) -> Option<Greeting> {
+    let r = std.bytes.Reader.new(bytes)
+    let kind = r.u8() ?? return .None
+    let part = r.u8() ?? return .None
+    let token = r.u64_le() ?? return .None
+    let epoch = r.u32_le() ?? return .None
+    let tick = r.u32_le() ?? return .None
+    let count = r.u8() ?? return .None
+    if (kind != HELLO && kind != WELCOME) || count.to_u64() != lanes || r.remaining() != lanes * 4 { return .None }
+    let heard: Vec<u32> = []
+    for _ in 0..lanes { heard.push(r.u32_le() ?? return .None) }
+    .Some(Greeting { kind, part, token, epoch, tick, heard })
+}
+
+/// Goes on with a session over a new connection, once the other side has said what it heard. False if it claims to have
+/// heard what was never said, and nothing has changed then.
+pub fn Session.resume(mut s: Session, epoch: u32, heard: [u32]) -> bool {
+    if heard.len() != s.lanes.len() { return false }
+    for i in 0..heard.len() { if heard[i] > s.lanes[i].said() { return false } }
+    for i in 0..heard.len() {
+        let _ = s.lanes[i].confirm(heard[i])
+        s.lanes[i].restart()
+    }
+    s.epoch = epoch
+    true
+}
+
+/// Takes in a numbered message from a lane and returns where its content begins, if it has not been here before.
+pub fn Session.take(mut s: Session, channel: u8, bytes: [u8]) -> Option<u64> {
+    if channel == CONTROL || channel.to_u64() > s.lanes.len() || bytes.len() < 4 { return .None }
+    if s.lanes[channel.to_u64() - 1].take(std.bytes.load_u32_le(bytes, 0)) { .Some(4) } else { .None }
+}
+
+/// Says what was heard, if the other side does not know it yet. Send this now and then, so that it can forget those messages.
+pub fn Session.report(mut s: Session) -> Option<std.bytes.Bytes> {
+    let news = false
+    let out = std.bytes.Bytes.new()
+    out.push_byte(HEARD)
+    for i in 0..s.lanes.len() {
+        let heard = s.lanes[i].heard()
+        news = news || heard != s.told[i]
+        s.told[i] = heard
+        out.push_u32_le(heard)
+    }
+    if news { .Some(out) } else { .None }
+}
+
+/// Reads such a report. False if it makes no sense.
+pub fn Session.confirmed(mut s: Session, bytes: [u8]) -> bool {
+    if bytes.len() != 1 + s.lanes.len() * 4 || bytes[0] != HEARD { return false }
+    for i in 0..s.lanes.len() { if !s.lanes[i].confirm(std.bytes.load_u32_le(bytes, 1 + i * 4)) { return false } }
+    true
+}

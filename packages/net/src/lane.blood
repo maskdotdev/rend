@@ -1,0 +1,78 @@
+namespace net
+
+// What has to arrive. A game has a lane for each subject, such as its shots or its purchases, so that one of them never
+// waits for another. Messages on a lane are numbered and kept until the other side has them. They arrive once and in their
+// order, also when the connection below ends and another takes its place.
+
+pub const LONGEST: u64 = 4096 // bytes of a message
+pub const MOST_KEPT: u64 = 4096 // messages that wait for the other side. Whoever is further behind has to begin anew
+
+struct Kept { number: u32, bytes: std.bytes.Bytes }
+
+pub struct Lane {
+    priv kept: std.VecDeque<Kept> = std.VecDeque.new<Kept>(),
+    priv said: u32 = 0,
+    priv given: u32 = 0, // the last one that the present connection got
+    priv heard: u32 = 0
+}
+
+/// Puts a message on its way and returns its number. `.None` if it is too long or too many wait.
+pub fn Lane.say(mut l: Lane, bytes: [u8]) -> Option<u32> {
+    if bytes.len() > LONGEST || l.kept.len() >= MOST_KEPT { return .None }
+    l.said += 1
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(bytes)
+    l.kept.push_back(Kept { number: l.said, bytes: copy })
+    .Some(l.said)
+}
+
+/// Appends the next message that this connection has not carried yet. False if there is none.
+pub fn Lane.next(mut l: Lane, mut out: std.bytes.Bytes) -> bool {
+    if l.given == l.said { return false }
+    let at = l.kept.len() - (l.said - l.given).to_u64()
+    let .Some(kept) = l.kept.get(at) else { return false }
+    out.push_u32_le(kept.number)
+    out.push_bytes(kept.bytes.view_of())
+    l.given = kept.number
+    true
+}
+
+/// Appends up to `most` of the newest messages that the other side has not confirmed, the oldest of them first, each with
+/// its number and length. Whoever sends something small and frequent can carry them along, so that a shot need not wait
+/// until its loss is noticed. Returns how many.
+pub fn Lane.again(l: Lane, most: u64, mut out: std.bytes.Bytes) -> u8 {
+    let count = std.num.min(std.num.min(l.kept.len(), most), 255)
+    for i in l.kept.len() - count..l.kept.len() {
+        if l.kept.get(i) is .Some(kept) {
+            out.push_u32_le(kept.number)
+            out.push_u16_le(kept.bytes.len().to_u16())
+            out.push_bytes(kept.bytes.view_of())
+        }
+    }
+    count.to_u8()
+}
+
+/// True exactly once for each number, and only in their order. A copy that comes late, or on a second way, is refused.
+pub fn Lane.take(mut l: Lane, number: u32) -> bool {
+    if number != l.heard + 1 { return false }
+    l.heard = number
+    true
+}
+
+/// The other side has everything up to `heard`. False if it claims more than was ever said.
+pub fn Lane.confirm(mut l: Lane, heard: u32) -> bool {
+    if heard > l.said { return false }
+    while l.kept.front() is .Some(first) {
+        if first.number > heard { break }
+        let _ = l.kept.pop_front()
+    }
+    l.given = std.num.max(l.given, heard)
+    true
+}
+
+/// A new connection begins. What the other side has not confirmed goes on its way again.
+pub fn Lane.restart(mut l: Lane) { l.given = l.said - l.kept.len().to_u32() }
+
+pub fn Lane.heard(l: Lane) -> u32 { l.heard }
+pub fn Lane.said(l: Lane) -> u32 { l.said }
+pub fn Lane.waiting(l: Lane) -> u64 { l.kept.len() }

@@ -1,0 +1,32 @@
+namespace net
+
+/// Finds out which tick to steer. A command has to reach the room before its tick is settled, however long the way is.
+/// Everything here is in nanoseconds of the player's own clock, which nobody has to set.
+@derive(Copy)
+pub struct Clock {
+    pub tick_ns: u64,
+    priv arrival: Option<u64> = .None, // when tick 0 would have arrived, by the fastest message so far
+    priv round: Option<u64> = .None // the shortest way there and back
+}
+
+/// Something that the room sent when it settled `tick` came in.
+pub fn Clock.heard(mut c: Clock, tick: u32, now: u64) {
+    let since = tick.to_u64() * c.tick_ns
+    if now < since { return }
+    c.arrival = .Some(std.num.min(c.arrival ?? now - since, now - since))
+}
+
+/// An answer came to what was sent at `sent`.
+pub fn Clock.answered(mut c: Clock, sent: u64, now: u64) {
+    if now >= sent { c.round = .Some(std.num.min(c.round ?? now - sent, now - sent)) }
+}
+
+/// The tick for a command that leaves now, `spare` ticks later than the earliest that can still be in time.
+pub fn Clock.steers(c: Clock, now: u64, spare: u32) -> Option<u32> {
+    let arrival = c.arrival ?? return .None
+    let round = c.round ?? return .None
+    if now + round < arrival { return .None }
+    .Some(((now + round - arrival) / c.tick_ns).to_u32() + 1 + spare)
+}
+
+pub fn Clock.round_trip(c: Clock) -> Option<u64> { c.round }

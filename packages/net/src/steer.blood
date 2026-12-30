@@ -1,0 +1,77 @@
+namespace net
+
+// What a player holds down, tick by tick. The player names the tick each of them is for and repeats the last few in every
+// message, so a lost one is replaced by the next. The room settles exactly one for each tick, whatever arrives.
+
+pub const REPEATED: u64 = 8 // how many ticks a message carries
+pub const HELD: u32 = 12 // ticks that a key stays down without news, a fifth of a second
+
+const RING: u32 = 128 // ticks ahead or back that are kept
+
+/// The player's side. It keeps what the room has not settled yet, to foretell where the player will be.
+pub struct Steered { priv keys: [u8; 128] = [0u8; 128], priv first: u32 = 0, priv last: u32 = 0 }
+
+/// Holds `keys` for `tick`. The ticks have to follow each other. After a gap everything before it is forgotten.
+pub fn Steered.say(mut s: Steered, tick: u32, keys: u8) {
+    if s.first == 0 || tick != s.last + 1 { s.first = tick }
+    s.last = tick
+    s.keys[(tick % RING).to_u64()] = keys
+    if s.last - s.first >= RING { s.first = s.last - RING + 1 }
+}
+
+pub fn Steered.at(s: Steered, tick: u32) -> Option<u8> {
+    if s.first == 0 || tick < s.first || tick > s.last { return .None }
+    .Some(s.keys[(tick % RING).to_u64()])
+}
+
+pub fn Steered.last(s: Steered) -> u32 { s.last }
+
+/// Appends the last few: the newest tick, how many, and what was held, the newest first.
+pub fn Steered.write(s: Steered, mut out: std.bytes.Bytes) {
+    let count = if s.first == 0 { 0u64 } else { std.num.min((s.last - s.first + 1).to_u64(), REPEATED) }
+    out.push_u32_le(s.last)
+    out.push_byte(count.to_u8())
+    for back in 0..count { out.push_byte(s.keys[((s.last - back.to_u32()) % RING).to_u64()]) }
+}
+
+/// The room's side.
+pub struct Steering {
+    priv keys: [u8; 128] = [0u8; 128],
+    priv ticks: [u32; 128] = [0u32; 128], // which tick each of them is for
+    priv settled: u32 = 0,
+    priv held: u8 = 0,
+    priv since: u32 = 0, // the tick of the newest that came from the player
+    pub late: u32 = 0 // how many ticks went by without their own
+}
+
+/// Reads what `Steered.write` wrote. What comes for a settled tick is too late and changes nothing. False if the bytes
+/// make no sense.
+pub fn Steering.hear(mut s: Steering, mut r: std.bytes.Reader) -> bool {
+    let newest = r.u32_le() ?? return false
+    let count = (r.u8() ?? return false).to_u32()
+    if count.to_u64() > REPEATED || count > newest { return false }
+    for back in 0..count {
+        let keys = r.u8() ?? return false
+        let tick = newest - back
+        if tick <= s.settled || tick - s.settled >= RING { continue }
+        s.keys[(tick % RING).to_u64()] = keys
+        s.ticks[(tick % RING).to_u64()] = tick
+    }
+    true
+}
+
+/// What the player does in `tick`. Without news the last one holds on for a moment and then the keys are up.
+pub fn Steering.settle(mut s: Steering, tick: u32) -> u8 {
+    let at = (tick % RING).to_u64()
+    s.settled = tick
+    if s.ticks[at] == tick {
+        s.held = s.keys[at]
+        s.since = tick
+    } else {
+        s.late += 1
+        if tick - s.since > HELD { s.held = 0 }
+    }
+    s.held
+}
+
+pub fn Steering.settled(s: Steering) -> u32 { s.settled }
