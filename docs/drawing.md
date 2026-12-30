@@ -86,8 +86,8 @@ existing formats.
 
 ## Paint parts of the picture
 
-*Under construction. The game's side, the painter's module and the list below are there. No player shows a piece yet, so a
-build refuses `pieces`.*
+*Under construction. A page shows pieces. The Mac player, the portable player and the pictures of `./rend replay` do not yet, and
+a build for one of them refuses `pieces`.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
@@ -100,6 +100,10 @@ c.piece(ground, rend.area(x, y, 256, 256))
 The same numbers always mean the same pixels, so a change of what a piece shows needs another `version`. A picture can name
 128 different ones. Until something of a piece is there it draws nothing, and an older version stays until the new one is
 finished. No world learns which of them is there, and no recording holds them.
+
+A place that needs more than 32 bits can go on in the highest bits of `version`. Then say how many with `placeBits`, or the player
+takes two places for two versions of one and shows the wrong one for a while. With `"placeBits": 17` an older version stands in only if its
+17 highest bits are the same. With 32 nothing ever stands in, and each new version begins with its draft.
 
 Two more functions of the game answer the player. Neither can change the world.
 
@@ -156,6 +160,43 @@ itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itse
 how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
 begins anew before its next job. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+
+### Pieces from the tiles of a server
+
+A piece can be made of data that lies on a server, cut into tiles. The game names tiles by numbers, and the settings say where they are.
+
+```json
+"pieces": { "painter": "painter", "tiles": [{ "address": "https://example.com/{z}/{x}/{y}.mvt", "mostKiB": 512 }], "tilesMiB": 32 }
+```
+
+```blood
+fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
+    let (x, y) = (p.place % 64, p.place / 64)
+    o.draft([rend.TileKey { source: 1, z: 4, x: x / 4, y: y / 4 }], 3)
+    o.final([rend.TileKey { source: 1, z: 6, x, y }])
+}
+```
+
+`source` counts the rows of `tiles` from 1. An address without a host begins at the page. All stages of a piece can name 64 tiles
+together. A painter gets a job once every tile of that stage is there, and finds them in `given.tiles`, in the order in which the game
+named them. Each one has its `key` and its `bytes`.
+
+| What the server says | What happens |
+| --- | --- |
+| 200 | The painter gets the bytes. Packed ones are unpacked first, also when the server did not say that they are. |
+| 204 or 404 | Nothing is there, which is an answer too. The painter gets the tile with no bytes and paints what belongs there. |
+| Anything else, or no answer in 30 seconds | The tile is asked for again after 250 ms, then after twice as long each time up to 8 seconds. What was shown stays. |
+| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console says so. |
+
+Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
+nobody needs any more is only given up when another waits. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
+were not needed for longest leave first. A single piece whose tiles need more gets them all the same. A server on another host has to
+allow requests from the page. Tiles never reach the world or a recording.
+
+`rend.Order.new(piece)` makes an order in a test. `order.tiles(stage)` reads the tiles of a stage, from 0 to 2 for the drafts and 3 for
+the finished piece.
+
+[Mosaic](../tests/games/mosaic) is a small game with such pieces.
 
 ## Draw from the world
 

@@ -16,7 +16,14 @@ test "pieces: the settings have limits and usual values" {
         assert pieces_asked(r#""painter":"painter","side":100"#).contains("multiple of 8")
         assert pieces_asked(r#""painter":"painter","side":2048,"memoryMiB":16"#).contains("at least two pieces")
         assert pieces_asked(r#""painter":"painter","files":["missing.bin"]"#).contains("needs pieces.files")
-        assert pieces_asked(r#""painter":"painter","tiles":[]"#).contains("tiles")
+        let tiles = r#""painter":"painter","tiles":[{"address":"tiles/{z}/{x}/{y}.bin"},{"address":"https://a.example/{z}-{y}-{x}","mostKiB":64}]"#
+        assert pieces_asked(tiles).ends_with(r#""tiles":[{"address":"tiles/{z}/{x}/{y}.bin","mostKiB":1024},{"address":"https://a.example/{z}-{y}-{x}","mostKiB":64}],"tilesMiB":32}"#)
+        for wrong in ["", r#"{"address":"tiles/{z}/{x}"}"#, r#"{"address":"tiles/{z}/{x}/{y}/{s}"}"#, r#"{"address":"file:///{z}/{x}/{y}"}"#, r#"{"address":"//a.example/{z}/{x}/{y}"}"#] {
+            assert pieces_asked("\"painter\":\"painter\",\"tiles\":[$wrong]").contains("needs pieces.tiles to list")
+        }
+        assert pieces_asked(r#""painter":"painter","tilesMiB":8"#).contains("needs pieces.tiles for")
+        assert pieces_asked(r#""painter":"painter","placeBits":17"#).contains(r#""placeBits":17,"#)
+        assert pieces_asked(r#""painter":"painter","placeBits":33"#).contains("pieces.placeBits")
         assert !pieces_asked(r#""painter":"painter""#, 12).contains("leave room")
         assert pieces_asked(r#""painter":"painter""#, 13).contains("leave room for 12")
         assert pieces_asked(r#""painter":"painter","beside":true"#, 12).contains("leave room for 11")
@@ -47,7 +54,7 @@ priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench,
     e.given = 0
     let all: Vec<u32> = []
     loop {
-        let more = wasm_call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
+        let more = wasm_call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
         if more == 0 { return move all }
         if more > 16 || all.len() > 16 { fail Invalid { message: "The painter asked for $more files" } }
         for i in 0..more { all.push(std.bytes.load_u32_le(machine.memory, e.asked + 4 * (e.given + i))) }
@@ -64,7 +71,7 @@ priv fn piece_gather(m: WasmModule, mut machine: WasmMachine, mut e: PieceBench,
 priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { Invalid } {
     let size = (to - from) * width
     std.slice.fill(mut machine.memory[e.out..e.out + 4 * size], 9)
-    let got = wasm_call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.out, size, e.beside, size])?
+    let got = wasm_call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
     if got & 0xff != 2 { fail Invalid { message: "The painter answered $got" } }
     let out: Vec<u8> = []
     for b in machine.memory[e.out..e.out + 4 * size] { out.push(b) }

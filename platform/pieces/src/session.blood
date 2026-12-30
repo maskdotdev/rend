@@ -6,7 +6,9 @@ namespace pieces
 pub const NOTHING: u32 = 0
 pub const DROP: u32 = 1 // act: ticket
 pub const UPLOAD: u32 = 2 // act: ticket, first row, rows, cell, width, whether it is the second texture, last, rows of a band
-pub const PAINT: u32 = 3 // act: ticket, painter, stage, words of the order to pass on, width, height, rows of a band
+pub const PAINT: u32 = 3 // act: ticket, painter, stage, words of the order to pass on, width, height, rows of a band, how many tiles
+pub const FETCH: u32 = 4 // act: ticket, source, z, x, y
+pub const FORGET: u32 = 5 // act: ticket of a tile
 /// In place of the time: nothing goes to the card now. A host asks so between two frames, when a painter is done.
 pub const NO_UPLOADS: u32 = 0xffffffff
 
@@ -14,7 +16,7 @@ pub const NO_UPLOADS: u32 = 0xffffffff
 @repr(C)
 pub struct Desk { act: [u32; 8], order: rend.Order, state: State, ahead: rend.Ahead }
 
-pub fn Desk.open(mut d: Desk, cells: u32, painters: u32) -> u32 { if d.state.open(cells, painters) { 1 } else { 0 } }
+pub fn Desk.open(mut d: Desk, cells: u32, painters: u32, place: u32) -> u32 { if d.state.open(cells, painters, place) { 1 } else { 0 } }
 
 /// Puts the places on the card into a finished list and asks the game what will show soon.
 pub fn settle<W: rend.play.Game>(r: [W], mut d: Desk, mut list: [u32], now: u32) -> u32 {
@@ -34,10 +36,7 @@ pub fn next<W: rend.play.Game>(r: [W], mut d: Desk, now: u32, busy: u32) -> u32 
     let gone = d.state.drop()
     if gone != 0 { d.act[0] = gone; return DROP }
     if busy != NO_UPLOADS {
-        if d.state.upload(busy) is .Some(u) {
-            d.act = [u.ticket, u.y, u.rows, u.cell, u.width, if u.beside { 1 } else { 0 }, if u.last { 1 } else { 0 }, band(u.width)]
-            return UPLOAD
-        }
+        if d.upload(busy) { return UPLOAD }
     }
     while d.state.next() is .Some(n) {
         let p = rend.Piece { painter: n.painter, place: n.place, version: n.version, width: n.size & 0xffff, height: n.size >> 16 }
@@ -45,17 +44,76 @@ pub fn next<W: rend.play.Game>(r: [W], mut d: Desk, now: u32, busy: u32) -> u32 
         W.piece(r[0], p, mut d.order)
         if !d.order.whole() { d.state.refuse(n.entry, now); continue }
         // The stages after the last draft are all the finished piece.
-        let stage = if n.draft { 0u32 } else { 3 }
-        let shrink = d.order.shrink(stage)
-        let width = p.width >> shrink
-        d.act = [d.state.start(n, shrink), n.worker, stage, d.order.length(), width, p.height >> shrink, band(width), 0]
-        return PAINT
+        return d.paint(n, if n.draft { 0 } else { 3 }, 0)
     }
     NOTHING
+}
+
+fn Desk.paint(mut d: Desk, n: Next, stage: u32, tiles: u32) -> u32 {
+    let shrink = d.order.shrink(stage)
+    let width = (n.size & 0xffff) >> shrink
+    d.act = [d.state.start(n, shrink), n.worker, stage, d.order.length(), width, (n.size >> 16) >> shrink, band(width), tiles]
+    PAINT
+}
+
+fn Desk.upload(mut d: Desk, busy: u32) -> bool {
+    let .Some(u) = d.state.upload(busy) else { return false }
+    d.act = [u.ticket, u.y, u.rows, u.cell, u.width, if u.beside { 1 } else { 0 }, if u.last { 1 } else { 0 }, band(u.width)]
+    true
 }
 
 /// A painter is done with a job, or could not do it.
 pub fn Desk.ended(mut d: Desk, worker: u32, ticket: u32, failed: bool, now: u32) {
     d.state.free(worker)
     if failed { d.state.failed(ticket, now) }
+}
+
+// ---- With tiles ----
+
+/// The desk of a game whose pieces need tiles. `list` has the tickets of the tiles for the last PAINT.
+@repr(C)
+pub struct TiledDesk { desk: Desk, list: [u32; 64], tiles: Tiles }
+
+pub fn TiledDesk.open(mut d: TiledDesk, cells: u32, painters: u32, place: u32, most: [u32], limit: u32) -> u32 {
+    if d.desk.open(cells, painters, place) == 0 || !d.tiles.open(most, limit) { return 0 }
+    d.desk.state.tiled = 1
+    1
+}
+
+pub fn TiledDesk.budget(mut d: TiledDesk, busy: u32, gap: u32, most: u32) {
+    d.desk.state.budget(busy, gap, most)
+    d.tiles.asks = ASKS
+}
+
+/// Like `next`, with FETCH and FORGET besides. Bringing tiles comes before painting, because it takes longer.
+pub fn next_tiled<W: rend.play.Game>(r: [W], mut d: TiledDesk, now: u32, busy: u32) -> u32 {
+    if r.len() != 1 { return NOTHING }
+    let dropped = d.desk.state.drop()
+    if dropped != 0 { d.desk.act[0] = dropped; return DROP }
+    if busy != NO_UPLOADS && d.desk.upload(busy) { return UPLOAD }
+    let gone = d.tiles.forget()
+    if gone != 0 { d.desk.act[0] = gone; return FORGET }
+    loop {
+        let entry = d.tiles.unasked(d.desk.state)
+        if entry == ENTRIES { break }
+        let e = d.desk.state.entries[entry]
+        let p = rend.Piece { painter: e.painter, place: e.place, version: e.version, width: e.size & 0xffff, height: e.size >> 16 }
+        d.desk.order.begin(p)
+        W.piece(r[0], p, mut d.desk.order)
+        if !d.desk.order.whole() || !d.tiles.take(mut d.desk.state, entry, d.desk.order) { d.desk.state.refuse(entry, now) }
+    }
+    d.tiles.refresh(mut d.desk.state)
+    if d.tiles.fetch(mut d.desk.state, now) is .Some(f) {
+        d.desk.act = [f.ticket, f.key.source, f.key.z, f.key.x, f.key.y, 0, 0, 0]
+        return FETCH
+    }
+    // Making room may have taken a tile from a piece that was ready.
+    d.tiles.refresh(mut d.desk.state)
+    let .Some(n) = d.desk.state.next() else { return NOTHING }
+    let stage = n.ready - 1
+    let p = rend.Piece { painter: n.painter, place: n.place, version: n.version, width: n.size & 0xffff, height: n.size >> 16 }
+    d.desk.order.begin(p)
+    W.piece(r[0], p, mut d.desk.order)
+    let tiles = d.tiles.list(n.entry, stage, mut d.list)
+    d.desk.paint(n, stage, tiles)
 }

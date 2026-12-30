@@ -6,9 +6,11 @@ priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && 
 
 priv struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
 
-/// The museum, with one line of a file changed if `from` names one.
-priv fn pieces_game(root: str, file: str = "", from: str = "", to: str = "") -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let project = resolve_game(root, Found { name: "museum", home: "tests/games/museum" }, .None, false, true)?.project.clone()
+/// The museum, with one line of a file changed if `from` names one, or the mosaic with the tiles of a server.
+priv fn pieces_game(root: str, file: str = "", from: str = "", to: str = "", server: str = "") -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let name = if server == "" { "museum" } else { "mosaic" }
+    let project = resolve_game(root, Found { name, home: "tests/games/$name" }, .None, false, true)?.project.clone()
+    if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if file != "" {
         let path = "tests/games/museum/$file"
         let text = path_read("$root/$path")?
@@ -166,6 +168,244 @@ test "painted: a painter that fails or stops leaves only its own piece empty" {
         let root = std.sys.Fs.resolve(".")?
         let c = chrome_open()?
         let done = try { pieces_fail(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
+
+// ---- Tiles of a server ----
+
+/// What the test's own server does. The page asks while the test waits for it, so the server only works between two questions.
+priv struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool }
+
+/// The color of a stone of the finished wall. The coarse tiles have the one in the middle of what they stand for.
+priv fn stone_color(source: str, column: u64, row: u64) -> [u8; 3] {
+    let wave = [(column * 9 + row * 4) % 512, (column * 3 + row * 11 + 170) % 512, (column * 6 + (512 - row) * 5) % 512]
+    let out = [0u8; 3]
+    for i in 0..3u64 {
+        let w = if wave[i] < 256 { wave[i] } else { 511 - wave[i] }
+        out[i] = (if source == "night" { w / 3 } else { 60 + w * 3 / 4 }).to_u8()
+    }
+    out
+}
+
+/// Nothing hangs there.
+priv fn stone_bare(x: u64, y: u64) -> bool { x == 1 && y == 1 }
+
+priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
+    let words = path.split("/")
+    let cors: Vec<(str, str)> = [("Access-Control-Allow-Origin", "*")]
+    if words.len() != 6 { return ServeReply { status: 400, headers: move cors } }
+    let tries = w.asked.get(path) ?? 0
+    w.asked.insert(path.clone(), tries + 1)
+    let z = words[3].parse_u64() ?? 99
+    let x = words[4].parse_u64() ?? 0
+    let y = words[5].parse_u64() ?? 0
+    if z == 6 && stone_bare(x, y) { return ServeReply { status: 404, headers: move cors } }
+    // One is a flood once it is unpacked.
+    if z == 6 && x == 46 && y == 0 {
+        return ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(std.compress.gzip.compress_level(Vec.filled(1 << 20, 7u8), 6)) }
+    }
+    // One of them needs a second try.
+    if z == 6 && x == 2 && y == 0 && tries == 0 { return ServeReply { status: 503, headers: move cors } }
+    let raw: Vec<u8> = []
+    let step = if z == 4 { 4u64 } else { 1 }
+    for i in 0..64u64 { for b in stone_color(words[2], (x * 8 + i % 8) * step + step / 2, (y * 8 + i / 8) * step + step / 2) { raw.push(b) } }
+    // And some are packed without a word about it.
+    let body = if x % 2 == 1 { std.compress.gzip.compress_level(raw, 6) } else { move raw }
+    w.bytes += body.len()
+    ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(move body) }
+}
+
+priv fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+    let now = std.sys.Clock.now()
+    let new = try { serve_turn(mut s, .Some(0))? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server stopped" } }
+    for q in new { w.waiting.push((q.clone(), now + w.late)) }
+    let rest: Vec<(ServeRequest, u64)> = []
+    for (q, due) in w.waiting {
+        if due > now || w.coarse && !q.path.contains("/4/") { rest.push((q.clone(), due)); continue }
+        serve_answer(mut s, q.link, w.reply(q.path))
+    }
+    w.waiting = move rest
+}
+
+/// The wall as a page should show it, computed from the same colors and nothing else of the game.
+priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for j in 0..PIECES_WIDE[1] {
+        for i in 0..PIECES_WIDE[0] {
+            let x = left + i
+            let y = top + j
+            let column = x / 32
+            let edge = x % 32 == 0 || y % 32 == 0
+            // The right half of the last stone comes from the next tile.
+            let from = if column % 8 == 7 && x % 32 >= 16 { column + 1 } else { column }
+            let color = if edge { [16u8, 20, 24] } else if stone_bare(from / 8, y / 256) { [216u8, 210, 200] } else { stone_color(source, from, y / 32) }
+            for b in color { out.push(b) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+priv fn stone_rest(mut c: Chrome, tab: str, mut w: Stones, mut s: Serve, what: str) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    loop {
+        w.turn(mut s)?
+        let said = c.say(tab, "advance(1, 0); (p => p.unfinished === 0 && p.painting === 0 ? 'still' : JSON.stringify(p))(rendPieces())")?
+        if said == "still" { break }
+        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: $said" } }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
+}
+
+priv fn stone_compare(mut c: Chrome, tab: str, source: str, what: str) needs { std.sys.Process } fails { Invalid } {
+    let x = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
+    let y = c.ask(tab, "rendTest.snapshot()[2]")?.as_u64() ?? 0
+    let by = pond_apart(stone_wall(source, x, y), c.look(tab)?, PIECES_WIDE[0])
+    if by.off != 0 { fail Invalid { message: "$what: ${by.off} pixels of the wall at $x, $y are wrong" } }
+}
+
+priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
+    let g = pieces_game(root, "", "", "", "http://127.0.0.1:$port")?
+    let w = Stones { late: 0, waiting: [], asked: Map.new<str, u64>(), bytes: 0, coarse: true }
+    let tab = c.visit(g.url, PIECES_WIDE, true)?
+
+    // The game goes on while a server says nothing. First come only the tiles for drafts.
+    let _ = c.ask(tab, "advance(5)")?
+    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "The game waited for the server" } }
+    let end = std.sys.Clock.now() + 10 * SERVE_SECOND
+    while c.ask(tab, "advance(1, 0); rendPieces().empty")?.as_u64() != .Some(0) {
+        w.turn(mut s)?
+        if std.sys.Clock.now() > end { fail Invalid { message: "No draft came, ${w.waiting.len()} requests wait and ${w.asked.len()} were answered: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
+    let draft = c.look(tab)?
+    if w.asked.len() != 1 { fail Invalid { message: "${w.asked.len()} answers made the drafts, and all of them share one tile" } }
+    w.coarse = false
+    stone_rest(mut c, tab, mut w, mut s, "the start")?
+    stone_compare(mut c, tab, "day", "The start")?
+    let by = pond_apart(draft, c.look(tab)?, PIECES_WIDE[0])
+    if by.off < 2000 { fail Invalid { message: "The draft looks like the finished wall" } }
+    for path in w.asked.keys() {
+        let tries = w.asked.get(path) ?? 0
+        let most = if path.ends_with("/6/2/0") { 2u64 } else { 1 }
+        if tries != most { fail Invalid { message: "$path was fetched $tries times and not $most" } }
+    }
+
+    // A walk. The server takes its time, like a real one.
+    w.late = 200_000_000
+    let keys: Vec<(u32, u64)> = []
+    for (held, name, run) in [(1u32, "walk", false), (33, "run", true)] {
+        if run { c.hold(tab, "KeyR")? } else { c.hold(tab, "ArrowRight")? }
+        let empty = 0u64
+        let drafts = 0u64
+        let kept = 0u64
+        for _ in 0..150u64 {
+            w.turn(mut s)?
+            let now = c.ask(tab, "advance(1); (p => [p.empty, p.unfinished, p.held])(rendPieces())")?
+            if explain_item(now, 0).as_u64() != .Some(0) { empty += 1 }
+            if explain_item(now, 1).as_u64() != .Some(0) { drafts += 1 }
+            kept = std.num.max(kept, explain_item(now, 2).as_u64() ?? 0)
+            std.sys.Clock.sleep(std.time.millis(12))
+        }
+        let _ = keys.push((held, 150))
+        std.sys.Stdio.eprintln("$name: of 150 pictures $empty had something empty and $drafts something unfinished, ${w.asked.len()} tiles asked for, ${w.bytes} bytes sent, $kept kept")
+        if !run && empty != 0 { fail Invalid { message: "$empty of 150 pictures of a walk had an empty piece" } }
+        if kept > 4 << 20 { fail Invalid { message: "$kept bytes of tiles are more than tilesMiB" } }
+    }
+    pieces_release(mut c, tab, "ArrowRight")?
+    pieces_release(mut c, tab, "KeyR")?
+    let _ = c.ask(tab, "advance(1)")?
+    stone_rest(mut c, tab, mut w, mut s, "the end of the run")?
+    stone_compare(mut c, tab, "day", "The end of the run")?
+
+    // Night comes from the other source, and the day stays until all of a piece is there.
+    c.hold(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    pieces_release(mut c, tab, "Space")?
+    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(0) { fail Invalid { message: "A new version left a hole" } }
+    stone_rest(mut c, tab, mut w, mut s, "the night")?
+    stone_compare(mut c, tab, "night", "The night")?
+    c.lose(tab)?
+    stone_rest(mut c, tab, mut w, mut s, "the graphics card that came back")?
+    stone_compare(mut c, tab, "night", "A new graphics card")?
+
+    // A run begins with its first key, so the world has the number of its ticks.
+    let ticks = c.ask(tab, "rendTest.snapshot()[0]")?.as_u64() ?? 0
+    let x = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
+    let world = pieces_world(mut c, tab)?
+    let sum = 0u64
+    for (_, n) in keys { sum += n }
+    let same = false
+    for before in 0..=2u64 {
+        let all = keys.clone()
+        if ticks < sum + 1 + before { break }
+        all.push((0, ticks - sum - 1 - before))
+        all.push((16, 1))
+        all.push((0, before))
+        if g.world(all)? == world { same = true }
+    }
+    if !same { fail Invalid { message: "Tiles changed the run of $ticks ticks" } }
+
+    // A run of eight pieces and more, while the server says nothing. Each place has the number of one that was shown before.
+    w.late = 1000 * SERVE_SECOND
+    c.hold(tab, "KeyR")?
+    c.hold(tab, "ArrowRight")?
+    for _ in 0..50u64 {
+        w.turn(mut s)?
+        let coming = c.ask(tab, "advance(1); rendPieces().coming")?.as_u64() ?? 99
+        if coming > 16 { fail Invalid { message: "$coming tiles were on their way at once" } }
+    }
+    pieces_release(mut c, tab, "ArrowRight")?
+    let _ = c.ask(tab, "advance(2)")?
+    let now = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
+    if now < x + 2048 { fail Invalid { message: "The run went from $x to $now, which is too short" } }
+    let picture = c.look(tab)?
+    let shown = 0u64
+    for i in 0..picture.len() / 4 { if picture[4 * i] != 20 || picture[4 * i + 1] != 24 || picture[4 * i + 2] != 32 { shown += 1 } }
+    if shown != 0 || c.ask(tab, "rendPieces().empty")?.as_u64() == .Some(0) { fail Invalid { message: "$shown pixels show another part of the wall at $now" } }
+
+    // Back again, so what was asked for is of no use, and the server wakes up.
+    w.late = 0
+    w.waiting = []
+    c.hold(tab, "ArrowLeft")?
+    for _ in 0..50u64 { w.turn(mut s)?; let _ = c.ask(tab, "advance(1)")? }
+    pieces_release(mut c, tab, "ArrowLeft")?
+    let _ = c.ask(tab, "advance(2)")?
+    stone_rest(mut c, tab, mut w, mut s, "the way back")?
+    stone_compare(mut c, tab, "night", "The way back")?
+
+    // Two pieces need the tile that is too large. They stay drafts, and nobody asks for it over and over.
+    c.hold(tab, "ArrowRight")?
+    while (c.ask(tab, "advance(1); rendTest.snapshot()[1]")?.as_u64() ?? 1 << 20) < 45 * 256 - 100 { w.turn(mut s)? }
+    pieces_release(mut c, tab, "ArrowRight")?
+    pieces_release(mut c, tab, "KeyR")?
+    let _ = c.ask(tab, "advance(2)")?
+    let end = std.sys.Clock.now() + 3 * SERVE_SECOND
+    while std.sys.Clock.now() < end && c.ask(tab, "advance(1); (p => p.unfinished * 100 + p.coming)(rendPieces())")?.as_u64() != .Some(200) {
+        w.turn(mut s)?
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    // Two more tries would come within a second.
+    for _ in 0..60u64 { w.turn(mut s)?; let _ = c.ask(tab, "advance(1)")?; std.sys.Clock.sleep(std.time.millis(17)) }
+    let left = c.say(tab, "(p => p.empty + ' empty, ' + p.unfinished + ' unfinished')(rendPieces())")?
+    let tries = w.asked.get("/stones/night/6/46/0") ?? 0
+    if left != "0 empty, 2 unfinished" || tries != 1 { fail Invalid { message: "A tile that is too large was fetched $tries times and left $left" } }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: tiles of a slow server bring drafts first, are tried again and never stop the game" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)?
+        defer serve_shut(move s)
+        let c = chrome_open()?
+        let done = try { pieces_stones(root, mut c, mut s)? }
         let thrown = chrome_close(move c)
         assert pond_said(done) == ""
         assert thrown == ""
