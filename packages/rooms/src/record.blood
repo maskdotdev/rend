@@ -1,0 +1,120 @@
+namespace rooms
+
+// What travels and what is stored is described once, in the `room.json` of a game. From that description comes a struct for
+// each record, and the table of shapes with which a room checks, packs and unpacks them without knowing the game.
+
+/// Who sends a record and how.
+@derive(Copy, Eq)
+pub enum Way {
+    Ask, // a player asks the room for it. Exactly once, in order
+    Order, // the room asks the store
+    Answer, // the store answers
+    Newest, // where things are. The next one replaces it, so a lost one is never sent again
+    Kept, // what stays true until it changes. Only changes travel, and all of them arrive
+    Once // what happens in one tick. Exactly once, in order
+}
+
+pub struct Field { pub name: str, pub least: i64, pub most: i64 }
+
+pub struct Shape {
+    pub name: str,
+    pub way: Way,
+    pub decoration: bool = false, // the first thing that a busy room leaves out
+    pub keys: u64 = 0, // the first so many fields tell two records of this kind apart
+    pub fields: Vec<Field>
+}
+
+/// A record of the game. The generated code writes these, and nobody else has to.
+pub trait Record {
+    fn kind() -> u8 // its place in the table of shapes, from 1
+    fn put(r: Self, mut out: Vec<u32>)
+    fn get(words: [u32]) -> Self
+}
+
+/// A number as it is stored: how far it is above the least. What lies outside of 32 bits becomes the greatest number there
+/// is, which no range contains.
+pub fn above(value: i64, least: i64) -> u32 {
+    let n = value - least
+    if n < 0 || n >= 4_294_967_295 { 4_294_967_295 } else { n.to_u32() }
+}
+
+fn Field.span(f: Field) -> u32 { above(f.most, f.least) }
+
+/// How many bits a number of this field needs.
+fn Field.width(f: Field) -> u64 {
+    let span = f.span().to_u64()
+    let n = 0u64
+    while n < 32 && (span >> n) != 0 { n += 1 }
+    n
+}
+
+/// Whether every number is inside its limits.
+fn Shape.allows(s: Shape, words: [u32]) -> bool {
+    if words.len() != s.fields.len() { return false }
+    for i in 0..words.len() { if words[i] > s.fields[i].span() { return false } }
+    true
+}
+
+fn Shape.pack(s: Shape, words: [u32], count: u64, mut out: Bits) { for i in 0..count { out.put(words[i], s.fields[i].width()) } }
+
+/// `.None` if the bytes end too early or a number is outside its limits.
+fn Shape.unpack(s: Shape, bytes: [u8], mut at: u64, count: u64, mut out: Vec<u32>) -> Option<()> {
+    for i in 0..count {
+        let n = bits(bytes, mut at, s.fields[i].width()) ?? return .None
+        if n > s.fields[i].span() { return .None }
+        out.push(n)
+    }
+    .Some(())
+}
+
+/// The shape with this number, if it goes this way.
+fn shaped(shapes: [Shape], kind: u8, way: Way) -> Option<u64> {
+    let at = kind.to_u64()
+    if at == 0 || at > shapes.len() || shapes[at - 1].way != way { .None } else { .Some(at - 1) }
+}
+
+/// A number that differs as soon as anything in the descriptions does. Two sides with different ones do not talk.
+pub fn stamp(shapes: [Shape], version: u32) -> u32 {
+    let text = std.bytes.Bytes.new()
+    text.push_u32_le(version)
+    for s in shapes {
+        text.push_str("${s.name}/${way_name(s.way)}/${s.decoration}/${s.keys}")
+        for f in s.fields { text.push_str(":${f.name}=${f.least}..${f.most}") }
+    }
+    std.hash.crc32(text.view_of())
+}
+
+pub fn way_name(w: Way) -> str {
+    match w { .Ask => "ask", .Order => "order", .Answer => "answer", .Newest => "newest", .Kept => "kept", .Once => "once" }
+}
+
+/// Numbers next to each other, each with as many bits as it needs.
+struct Bits { out: std.bytes.Bytes = std.bytes.Bytes.new(), hold: u64 = 0, count: u64 = 0 }
+
+fn Bits.put(mut b: Bits, value: u32, width: u64) {
+    b.hold |= value.to_u64() << b.count
+    b.count += width
+    while b.count >= 8 {
+        b.out.push_byte((b.hold & 255).to_u8())
+        b.hold >>= 8
+        b.count -= 8
+    }
+}
+
+/// Fills the last byte.
+fn Bits.end(mut b: Bits) { if b.count > 0 { b.put(0, 8 - b.count) } }
+
+fn Bits.len(b: Bits) -> u64 { b.out.len() + if b.count > 0 { 1 } else { 0 } }
+
+fn bits(bytes: [u8], mut at: u64, width: u64) -> Option<u32> {
+    if at + width > bytes.len() * 8 { return .None }
+    let n = 0u64
+    let got = 0u64
+    while got < width {
+        let take = std.num.min(8 - at % 8, width - got)
+        n |= ((bytes[at / 8].to_u64() >> (at % 8)) & ((1u64 << take) - 1)) << got
+        got += take
+        at += take
+    }
+    .Some(n.to_u32())
+}

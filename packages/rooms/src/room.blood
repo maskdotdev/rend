@@ -1,0 +1,69 @@
+namespace rooms
+
+// The rules of a room, which run on the server alone. The state is one struct of a fixed size with whole numbers in it,
+// like the `World` of a game that is played on one device, so that it can be copied, compared, recorded and played again.
+//
+// `step` is given everything that happened since the last tick. It must not look at a clock, a network or a file.
+// `view` alone decides what a seat learns. Nothing else of the state ever leaves the server.
+
+pub trait Room {
+    /// The state before the first tick.
+    fn open(seed: u64) -> Self
+
+    /// One tick. `seats` has every seat, also the empty ones. `mail` is sorted: first what the store answered, then what
+    /// the players asked for, seat by seat, each in the order in which it was said.
+    fn step(mut z: Self, seats: [Seat], mail: [Letter], mut store: Store)
+
+    /// Everything that this seat may see now. It is asked for every seat after every tick.
+    fn view(z: Self, seat: u64, mut out: View)
+
+    /// Whether what `from` writes to the others reaches `to`. The text itself never comes near the state or a recording.
+    fn hears(z: Self, from: u64, to: u64) -> bool { true }
+
+    /// Whether the match has ended. After that the room takes nobody in and closes.
+    fn over(z: Self) -> bool { false }
+}
+
+/// What a player holds down in one tick: keys, and a stick or the direction in which they aim.
+@derive(Copy, Eq)
+pub struct Hold { pub keys: u16 = 0, pub x: i8 = 0, pub y: i8 = 0 }
+
+@derive(Copy, Eq)
+pub struct Seat {
+    pub taken: bool = false, // it belongs to somebody, also while their line is down
+    pub here: bool = false, // their line is up
+    pub life: u32 = 0, // how many have sat here. Another number is another player
+    pub who: u64 = 0, // whose ticket it was
+    pub hold: Hold = Hold {}
+}
+
+/// The sender of what comes from the store.
+pub const STORE: u64 = 255
+
+/// Something that a player asked for, or an answer from the store. Its numbers are inside the limits of its description.
+@derive(Eq)
+pub struct Letter {
+    pub from: u64, // the seat, or `STORE`
+    pub number: u32, // for an answer: the number that `Store.ask` returned
+    pub back: u32, // how many ticks ago the player saw what they were acting on. Never more than the room allows
+    pub kind: u8,
+    pub words: Vec<u32>
+}
+
+/// The letter as one of the game's records, if it is one of those.
+pub fn Letter.read<T: Record>(l: Letter) -> Option<T> { if l.kind == T.kind() { .Some(T.get(l.words)) } else { .None } }
+
+/// What the room wants from the store: purchases, coins, what somebody owns. The answer comes as a letter some ticks later.
+pub struct Store { priv orders: Vec<Order> = [], priv next: u32 = 1 }
+
+@derive(Eq)
+pub struct Order { pub number: u32, pub kind: u8, pub words: Vec<u32> }
+
+/// Asks for something and returns the number that the answer will have.
+pub fn Store.ask<T: Record>(mut s: Store, r: T) -> u32 {
+    let words: Vec<u32> = []
+    r.put(mut words)
+    s.orders.push(Order { number: s.next, kind: T.kind(), words })
+    s.next += 1
+    s.next - 1
+}

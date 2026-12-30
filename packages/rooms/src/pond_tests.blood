@@ -1,0 +1,157 @@
+namespace rooms
+
+// The smallest room that uses every part of the contract. Ducks swim, quack at each other and buy bread, and a heron is
+// only seen by whoever is close. The records are written by hand here. A game has them written from its `room.json`.
+
+@derive(Copy)
+priv struct Duck { there: bool = false, x: i32 = 0, y: i32 = 0, bread: u32 = 0, order: u32 = 0, quacks: u32 = 0 }
+
+@derive(Copy)
+priv struct Pond { seed: u64 = 0, tick: u32 = 0, heron: i32 = 0, ducks: [Duck; 4] = [Duck {}; 4], lives: [u32; 4] = [0u32; 4], whose: [u32; 4] = [0u32; 4] }
+
+@derive(Copy, Eq)
+priv struct Swims { seat: u32 = 0, x: i32 = 0, y: i32 = 0 }
+@derive(Copy, Eq)
+priv struct Owns { bread: u32 = 0 }
+@derive(Copy, Eq)
+priv struct Quack { seat: u32 = 0 }
+@derive(Copy, Eq)
+priv struct Ripple { x: i32 = 0 }
+@derive(Copy, Eq)
+priv struct Hungry { slices: u32 = 0 }
+@derive(Copy, Eq)
+priv struct Bake { who: u32 = 0, slices: u32 = 0 }
+@derive(Copy, Eq)
+priv struct Baked { slices: u32 = 0 }
+
+priv const POND: u64 = 1000
+
+impl Record for Swims {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.seat); out.push(above(r.x.to_i64(), -1000)); out.push(above(r.y.to_i64(), -1000)) }
+    fn get(w: [u32]) -> Self { Swims { seat: w[0], x: w[1].to_i32() - 1000, y: w[2].to_i32() - 1000 } }
+}
+impl Record for Owns { fn kind() -> u8 { 2 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.bread) } fn get(w: [u32]) -> Self { Owns { bread: w[0] } } }
+impl Record for Quack { fn kind() -> u8 { 3 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.seat) } fn get(w: [u32]) -> Self { Quack { seat: w[0] } } }
+impl Record for Ripple {
+    fn kind() -> u8 { 4 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(above(r.x.to_i64(), -1000)) }
+    fn get(w: [u32]) -> Self { Ripple { x: w[0].to_i32() - 1000 } }
+}
+impl Record for Hungry { fn kind() -> u8 { 5 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.slices) } fn get(w: [u32]) -> Self { Hungry { slices: w[0] } } }
+impl Record for Bake { fn kind() -> u8 { 6 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.who); out.push(r.slices) } fn get(w: [u32]) -> Self { Bake { who: w[0], slices: w[1] } } }
+impl Record for Baked { fn kind() -> u8 { 7 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.slices) } fn get(w: [u32]) -> Self { Baked { slices: w[0] } } }
+
+priv fn pond_shapes() -> Vec<Shape> {
+    let near = Field { name: "x", least: -1000, most: 1000 }
+    let seat = Field { name: "seat", least: 0, most: 3 }
+    let few = Field { name: "slices", least: 1, most: 9 }
+    let slices = Field { name: "slices", least: 0, most: 100 }
+    let who = Field { name: "who", least: 0, most: 1_000_000 }
+    [
+        Shape { name: "Swims", way: .Newest, keys: 1, fields: [seat.clone(), near.clone(), near.clone()] },
+        Shape { name: "Owns", way: .Kept, fields: [slices.clone()] },
+        Shape { name: "Quack", way: .Once, fields: [seat.clone()] },
+        Shape { name: "Ripple", way: .Newest, decoration: true, keys: 1, fields: [near.clone()] },
+        Shape { name: "Hungry", way: .Ask, fields: [slices.clone()] },
+        Shape { name: "Bake", way: .Order, fields: [who, slices.clone()] },
+        Shape { name: "Baked", way: .Answer, fields: [slices.clone()] }
+    ]
+}
+
+impl Room for Pond {
+    fn open(seed: u64) -> Self { Pond { seed } }
+
+    fn step(mut z: Self, seats: [Seat], mail: [Letter], mut store: Store) {
+        z.tick += 1
+        for i in 0..4u64 {
+            let s = seats[i]
+            if s.taken && s.life != z.lives[i] { z.ducks[i] = Duck { there: true, x: 100 * i.to_i32() }; z.whose[i] = s.who.to_u32() }
+            z.lives[i] = s.life
+            z.ducks[i].there = s.taken
+            z.ducks[i].x = std.num.clamp(z.ducks[i].x + s.hold.x.to_i32() / 25, -1000, 1000)
+            z.ducks[i].y = std.num.clamp(z.ducks[i].y + s.hold.y.to_i32() / 25, -1000, 1000)
+            if s.hold.keys & 1 != 0 && z.tick % 30 == 0 { z.ducks[i].quacks = z.tick }
+        }
+        for l in mail {
+            if l.read<Hungry>() is .Some(h) {
+                if z.ducks[l.from].order == 0 { z.ducks[l.from].order = store.ask(Bake { who: z.whose[l.from], slices: h.slices }) }
+            }
+            if l.read<Baked>() is .Some(b) {
+                for i in 0..4u64 { if z.ducks[i].order == l.number { z.ducks[i].order = 0; z.ducks[i].bread = std.num.min(z.ducks[i].bread + b.slices, 100) } }
+            }
+        }
+    }
+
+    fn view(z: Self, seat: u64, mut out: View) {
+        for i in 0..4u64 {
+            let d = z.ducks[i]
+            if !d.there { continue }
+            let row = Swims { seat: i.to_u32(), x: d.x, y: d.y }
+            if (d.x - z.ducks[seat].x).abs() < 500 { out.show(row) } else { out.far(row) }
+            if d.quacks == z.tick && z.tick > 0 { out.show(Quack { seat: i.to_u32() }) }
+        }
+        out.show(Owns { bread: z.ducks[seat].bread })
+        out.show(Ripple { x: (z.tick % 1000).to_i32() })
+    }
+
+    fn hears(z: Self, from: u64, to: u64) -> bool { (z.ducks[from].x - z.ducks[to].x).abs() < 500 }
+}
+
+test "a room is stepped and shows each seat its own" {
+    let shapes = pond_shapes()
+    let z = Pond.open(7)
+    let store = Store {}
+    let seats: Vec<Seat> = [Seat { taken: true, here: true, life: 1, who: 41, hold: Hold { keys: 1, x: 100 } }, Seat { taken: true, here: true, life: 1, who: 42 }, Seat {}, Seat {}]
+    let words: Vec<u32> = []
+    Hungry { slices: 3 }.put(mut words)
+    Pond.step(mut z, seats, [Letter { from: 1, number: 0, back: 0, kind: 5, words }], mut store)
+    assert store.orders == [Order { number: 1, kind: 6, words: [42, 3] }]
+    Pond.step(mut z, seats, [Letter { from: STORE, number: 1, back: 0, kind: 7, words: [3] }], mut store)
+    assert z.ducks[1].bread == 3 && z.ducks[0].x == 8
+    let v = View {}
+    Pond.view(z, 1, mut v)
+    let s = sight(v, shapes, true)
+    assert s.wrong == 0 && s.newest.rows.len() == 3 && s.kept.rows.len() == 1
+    assert Owns.get(s.kept.row(0, 1)) == Owns { bread: 3 }
+    assert sight(v, shapes, false).newest.rows.len() == 2
+}
+
+test "a record outside its limits, or there twice, is never shown" {
+    let shapes = pond_shapes()
+    let v = View {}
+    v.show(Swims { seat: 1, x: 5 })
+    v.show(Swims { seat: 1, x: 6 })
+    v.show(Swims { seat: 2, x: 1001 })
+    v.show(Swims { seat: 4 })
+    v.show(Hungry { slices: 1 })
+    v.show(Swims { seat: 0, x: -1000, y: 1000 })
+    let s = sight(v, shapes, true)
+    assert s.wrong == 4 && s.newest.rows.len() == 2
+    assert Swims.get(s.newest.row(0, 3)) == Swims { seat: 0, x: -1000, y: 1000 }
+    assert Swims.get(s.newest.row(1, 3)) == Swims { seat: 1, x: 5 }
+}
+
+test "numbers of any width come back" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let all: Vec<(u32, u64)> = []
+    let out = Bits {}
+    for _ in 0..200 {
+        let width = rng.next() % 33
+        let value = if width == 0 { 0u32 } else { (rng.next() >> (64 - width)).to_u32() }
+        all.push((value, width))
+        out.put(value, width)
+    }
+    out.end()
+    let at = 0u64
+    for (value, width) in all { assert bits(out.out.view_of(), mut at, width) == .Some(value) }
+    assert bits(out.out.view_of(), mut at, 32) is .None
+}
+
+test "another range, name or version is another stamp" {
+    let shapes = pond_shapes()
+    let before = stamp(shapes, 1)
+    assert stamp(shapes, 2) != before
+    shapes[0].fields[1].most = 1001
+    assert stamp(shapes, 1) != before
+}

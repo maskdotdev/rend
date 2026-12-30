@@ -1,0 +1,5 @@
+Package {
+    name: "rooms"
+    caps: []
+    deps: [Dep { name: "net" }, Dep { name: "brotli", source: .Blood }]
+}

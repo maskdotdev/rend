@@ -1,0 +1,96 @@
+namespace rooms
+
+// What one seat may see in one tick. The room writes it anew every time and never thinks about what the player already has.
+
+/// One record of a view or of a table: its kind, the number of its key, and where its words begin.
+@derive(Copy, Eq)
+struct Row { kind: u8, far: bool, at: u32 }
+
+pub struct View { priv rows: Vec<Row> = [], priv words: Vec<u32> = [] }
+
+/// Shows a record to this seat.
+pub fn View.show<T: Record>(mut v: View, r: T) { v.add<T>(r, false) }
+
+/// Shows something in the distance. While the room or the line is busy, its movement comes less often.
+pub fn View.far<T: Record>(mut v: View, r: T) { v.add<T>(r, true) }
+
+fn View.add<T: Record>(mut v: View, r: T, far: bool) {
+    v.rows.push(Row { kind: T.kind(), far, at: v.words.len().to_u32() })
+    r.put(mut v.words)
+}
+
+/// Records in the order of their kind and key, so that two tables can be compared from the top.
+struct Table { rows: Vec<Row> = [], words: Vec<u32> = [] }
+
+fn Table.row(t: Table, i: u64, fields: u64) -> [u32] { t.words.view_of()[t.rows[i].at.to_u64()..t.rows[i].at.to_u64() + fields] }
+
+fn Table.push(mut t: Table, kind: u8, far: bool, words: [u32]) {
+    t.rows.push(Row { kind, far, at: t.words.len().to_u32() })
+    for w in words { t.words.push(w) }
+}
+
+/// Which of two records of one kind comes first, by the fields that tell them apart.
+fn order(a: [u32], b: [u32], keys: u64) -> i32 {
+    for i in 0..keys { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    0
+}
+
+fn same(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// One number for a whole table. Both sides work it out by themselves and compare.
+fn Table.digest(t: Table, shapes: [Shape], before: u32) -> u32 {
+    let h = before ^ 0x9e3779b9
+    for i in 0..t.rows.len() {
+        h = blend(h, t.rows[i].kind.to_u32())
+        for w in t.row(i, shapes[t.rows[i].kind.to_u64() - 1].fields.len()) { h = blend(h, w) }
+    }
+    h
+}
+
+fn blend(h: u32, w: u32) -> u32 {
+    let n = (h ^ w).wrapping_mul(0x01000193)
+    n ^ (n >> 15)
+}
+
+/// A view after it was checked and sorted.
+struct Sight { newest: Table = Table {}, kept: Table = Table {}, once: Table = Table {}, wrong: u64 = 0 }
+
+/// Checks everything against the descriptions and sorts it. What is outside its limits, or there twice, is left out and
+/// counted, because half a number would be a lie.
+fn sight(v: View, shapes: [Shape], decoration: bool) -> Sight {
+    let out = Sight {}
+    let places: Vec<u64> = []
+    for i in 0..v.rows.len() {
+        let kind = v.rows[i].kind.to_u64()
+        let from = v.rows[i].at.to_u64()
+        if kind == 0 || kind > shapes.len() { out.wrong += 1; continue }
+        let shape = shapes[kind - 1]
+        let words = v.words.view_of()[from..if i + 1 < v.rows.len() { v.rows[i + 1].at.to_u64() } else { v.words.len() }]
+        if !shape.allows(words) || !(shape.way == .Newest || shape.way == .Kept || shape.way == .Once) { out.wrong += 1; continue }
+        if shape.decoration && !decoration { continue }
+        if shape.way == .Once { out.once.push(v.rows[i].kind, v.rows[i].far, words); continue }
+        // Almost everything comes in order already, so this looks from the end.
+        let at = places.len()
+        let twice = false
+        while at > 0 {
+            let other = v.rows[places[at - 1]]
+            let c = if other.kind != v.rows[i].kind { if other.kind < v.rows[i].kind { -1 } else { 1 } }
+                else { order(v.words.view_of()[other.at.to_u64()..other.at.to_u64() + shape.fields.len()], words, shape.keys) }
+            if c <= 0 { twice = c == 0; break }
+            at -= 1
+        }
+        if twice { out.wrong += 1; continue }
+        places.insert(at, i) ?? () // `at` is inside
+    }
+    for i in places {
+        let row = v.rows[i]
+        let shape = shapes[row.kind.to_u64() - 1]
+        let words = v.words.view_of()[row.at.to_u64()..row.at.to_u64() + shape.fields.len()]
+        if shape.way == .Newest { out.newest.push(row.kind, row.far, words) } else { out.kept.push(row.kind, row.far, words) }
+    }
+    out
+}
