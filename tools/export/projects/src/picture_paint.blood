@@ -237,6 +237,7 @@ priv fn picture_cut(from: [u8], width: u64, x: u64, y: u64, w: u64, h: u64, zoom
 /// The pixels of these frames in RGBA, each a piece of the stage or all of it.
 priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if frames.is_empty() { return frames }
     let width = typed_whole(e.project, "width")
     let height = typed_whole(e.project, "height")
     if !e.shown {
@@ -289,7 +290,9 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
     // Check all lists before changing any pictures. Orders can follow the list, so only its count tells where to stop.
     let used = frame.len()
     if e.quads {
-        if used < 160 || module_word(frame, 0, 0) != 5 { fail Invalid { message: "Incomplete quad list" } }
+        if used < 160 || module_word(frame, 0, 0) != 5 || module_word(frame, 0, 36) == 0 || module_word(frame, 0, 37) == 0 {
+            fail Invalid { message: "Incomplete quad list" }
+        }
         let words = module_used(frame, ModulePart { at: 0, words: used / 4 })
         if words > used / 4 { fail Invalid { message: "Incomplete quad list" } }
         used = 4 * words
@@ -302,7 +305,6 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
     // The stage of a game that follows the screen has the size that the list says.
     let across = module_word(frame, 0, 36)
     let down = module_word(frame, 0, 37)
-    if across == 0 || down == 0 { fail Invalid { message: "Incomplete quad list" } }
     picture_holds(v, across, down, PAINT_DRAWN)?
     EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom, used }
 }

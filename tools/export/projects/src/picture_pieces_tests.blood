@@ -154,14 +154,18 @@ test "pieces: incomplete lists stop before the painter or its library sees them"
         for extra in ["", r#","library":{"folder":"pictures"}"#] {
             let project = std.json.Value.parse("{\"width\":64,\"height\":64,\"presentation\":{\"quads\":64}$extra}")?
             let e = easel_new("", project, .None)
+            let empty = try { easel_develop(mut e, [])?.is_empty() } catch { Invalid { .. } => false }
+            assert empty && e.hosts.is_empty()
             let list = Vec.filled(192, 0u8)
             std.bytes.store_u32_le_slice(mut list, 0, 5)
             std.bytes.store_u32_le_slice(mut list, 4 * 32, 1)
+            std.bytes.store_u32_le_slice(mut list, 4 * 36, 64)
+            std.bytes.store_u32_le_slice(mut list, 4 * 37, 64)
             for n in [0u64, 159, 160, 188, 191] {
                 let said = try { let _ = easel_develop(mut e, [list[..n].to_vec()])?; "" } catch { Invalid { message } => message.clone() }
                 assert said == "Incomplete quad list" && e.hosts.is_empty()
             }
-            for (word, value) in [(0u64, 4u32), (32, 5), (32, 0xffff_ffff), (33, 0xffff_ffff), (38, 0xffff_ffff), (39, 0xffff_ffff)] {
+            for (word, value) in [(0u64, 4u32), (32, 5), (32, 0xffff_ffff), (33, 0xffff_ffff), (36, 0), (37, 0), (38, 0xffff_ffff), (39, 0xffff_ffff)] {
                 let bad = list.clone()
                 std.bytes.store_u32_le_slice(mut bad, 4 * word, value)
                 let said = try { let _ = easel_develop(mut e, [list.clone(), bad])?; "" } catch { Invalid { message } => message.clone() }

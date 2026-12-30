@@ -163,6 +163,12 @@ priv fn album_shown(p: Pond, all: [Vec<(u32, u64)>], room: u64) -> Vec<Vec<u8>>
     let made = try {
         // The painter opens with the first list.
         out.append_move(easel_develop(mut e, [easel_list(p, all[0])?])?)
+        // The painter has all four levels of the 127 by 123 stamp, padded to 128 by 128.
+        let charged = 0u64
+        for one in e.library[0].kept {
+            if one.id == library_id("stamps/plain_01") { charged = one.texels }
+        }
+        assert charged == 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16
         e.library[0].room = room
         let rest: Vec<Vec<u8>> = []
         for keys in all[1..] { rest.push(easel_list(p, keys)?) }
