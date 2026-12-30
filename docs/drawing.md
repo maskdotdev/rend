@@ -304,7 +304,7 @@ In all of these cases it draws the quad as before:
 - A piece is turned, cut by a clip box, tinted with an alpha below 255 or not marked.
 - A quad that stands in was drawn after the piece. Draw all of them first, also those for several places.
 - The quad that stands in is turned or has soft edges, and the pieces do not hide the whole stage.
-- Borders of neighbors lie too close to the middle of a pixel. With places between the pixels that happens in a few pictures of a hundred.
+- Borders of neighbors lie too close to the middle of a pixel. With places between the pixels that happens now and then.
 - The pieces take more than 128 quads or lie so scattered that looking through them would take long.
 
 A piece that stands in counts as shown all the same. It keeps its place on the card and is there at once when a hole opens. No world
@@ -313,7 +313,7 @@ learns what was left out, and the picture is the same to the last bit. The rest 
 `rend_desk_cover` after `rend_desk_settle`. One that does not draws everything.
 
 [Atrium](../tests/games/atrium) has a floor that fills the stage and samples that each have a place of their own. At rest its page paints the
-stage once instead of three times. The look at the list takes 1 to 2 microseconds in a picture of 20 pieces, needs no memory between pictures and adds
+stage once instead of three times. The look at the list goes through the marked pieces at most 512 times, needs no memory between pictures and adds
 2 KB to the packed page. A game without the setting stays the same to the last byte.
 
 ### Pieces in the pictures of a recording
