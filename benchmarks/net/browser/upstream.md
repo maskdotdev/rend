@@ -17,3 +17,19 @@
 - **Early streams.** A stream that overtakes the CONNECT request is refused here. The drafts allow a server to keep a few of them until the request arrives.
 - **An event for the end of a session.** Here the application reads the capsules itself.
 - **Room to write.** `quic` says when a stream can take more, `http.h3` does not pass it on.
+
+## A flaw in `quic`
+
+`Server.server_ingest_packet` in `endpoint.blood` calls `remove_slot` as soon as a packet ends the connection. Everything that arrived just before and that nobody has read yet goes with it. Firefox ends its connection 0.4 ms after the capsule with its goodbye, so code and reason are often gone before the application can ask for them. The package should keep what it has already confirmed until the application has read it, or hand it over with the event about the end.
+
+## What browsers speak
+
+All of them use the same bytes on a stream, whatever the draft. They differ in the settings and in the header of the request.
+
+| Browser | What it sends | What it takes |
+| --- | --- | --- |
+| Chromium 151 | setting `0x2b603742`, header `sec-webtransport-http3-draft02: 1` | draft 02 |
+| Firefox 162 | the same | draft 02 |
+| WebKit 26.5 of Playwright | settings `0xc671706a` and `0x14e9cd29`, flow control of draft 13 (`0x2b61` 8 MiB, `0x2b64` and `0x2b65` 100), no header | draft 07. It also offers draft 14, which nothing here can answer |
+
+Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three. What else is worth knowing about them is in [the lab's page](README.md).
