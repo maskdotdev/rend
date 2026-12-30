@@ -61,7 +61,8 @@ impl rend.play.Game for World {
         .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
     }
 
-    // The stones at the right edge belong to the next tile.
+    // The stones at the right edge belong to the next tile, and the piece waits for it. Those at the lower edge belong to the tile
+    // below, and until that one is there the piece shows its own.
     fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {
         let block = p.version >> 1
         let x = block % 8 * 8 + p.place % 8
@@ -71,6 +72,7 @@ impl rend.play.Game for World {
         o.draft([rend.TileKey { source, z: COARSE, x: x / 4, y: y / 4 }], 3)
         let own = rend.TileKey { source, z: FINE, x, y }
         if x + 1 == ACROSS.to_u32() { o.final([own]) } else { o.final([own, rend.TileKey { x: x + 1, ..own }]) }
+        if y + 1 < ACROSS.to_u32() { o.optional([rend.TileKey { y: y + 1, ..own }]) }
     }
 
     // As far as the way of the last tick leads in a second.

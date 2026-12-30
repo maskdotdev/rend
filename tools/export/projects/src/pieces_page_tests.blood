@@ -177,7 +177,7 @@ test "painted: a painter that fails or stops leaves only its own piece empty" {
 // ---- Tiles of a server ----
 
 /// What the test's own server does. The page asks while the test waits for it, so the server only works between two questions.
-priv struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool }
+priv struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool, low: bool }
 
 /// The color of a stone of the finished wall. The coarse tiles have the one in the middle of what they stand for.
 priv fn stone_color(source: str, column: u64, row: u64) -> [u8; 3] {
@@ -224,11 +224,13 @@ priv fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Po
     for q in new { w.waiting.push((q.clone(), now + w.late)) }
     let rest: Vec<(ServeRequest, u64)> = []
     for (q, due) in w.waiting {
-        if due > now || w.coarse && !q.path.contains("/4/") { rest.push((q.clone(), due)); continue }
+        if due > now || w.coarse && !q.path.contains("/4/") || w.low && q.path.contains("/6/") && q.path.ends_with("/1") { rest.push((q.clone(), due)); continue }
         serve_answer(mut s, q.link, w.reply(q.path))
     }
     w.waiting = move rest
 }
+
+priv const PIECES_STONES: str = "(p => p.unfinished === 0 && p.painting === 0 ? 'still' : JSON.stringify(p))(rendPieces())"
 
 /// The wall as a page should show it, computed from the same colors and nothing else of the game.
 priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
@@ -239,9 +241,12 @@ priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
             let y = top + j
             let column = x / 32
             let edge = x % 32 == 0 || y % 32 == 0
+            let row = y / 32
             // The right half of the last stone comes from the next tile.
             let from = if column % 8 == 7 && x % 32 >= 16 { column + 1 } else { column }
-            let color = if edge { [16u8, 20, 24] } else if stone_bare(from / 8, y / 256) { [216u8, 210, 200] } else { stone_color(source, from, y / 32) }
+            // The lower half of the last one comes from the tile below.
+            if from == column && row % 8 == 7 && y % 32 >= 16 { row += 1 }
+            let color = if edge { [16u8, 20, 24] } else if stone_bare(from / 8, row / 8) { [216u8, 210, 200] } else { stone_color(source, from, row) }
             for b in color { out.push(b) }
             out.push(255)
         }
@@ -253,7 +258,7 @@ priv fn stone_rest(mut c: Chrome, tab: str, mut w: Stones, mut s: Serve, what: s
     let end = std.sys.Clock.now() + 20 * SERVE_SECOND
     loop {
         w.turn(mut s)?
-        let said = c.say(tab, "advance(1, 0); (p => p.unfinished === 0 && p.painting === 0 ? 'still' : JSON.stringify(p))(rendPieces())")?
+        let said = c.say(tab, "advance(1, 0); $PIECES_STONES")?
         if said == "still" { break }
         if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: $said" } }
         std.sys.Clock.sleep(std.time.millis(4))
@@ -271,7 +276,7 @@ priv fn stone_compare(mut c: Chrome, tab: str, source: str, what: str) needs { s
 priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
     let g = pieces_game(root, "", "", "", "http://127.0.0.1:$port")?
-    let w = Stones { late: 0, waiting: [], asked: Map.new<str, u64>(), bytes: 0, coarse: true }
+    let w = Stones { late: 0, waiting: [], asked: Map.new<str, u64>(), bytes: 0, coarse: true, low: true }
     let tab = c.visit(g.url, PIECES_WIDE, true)?
 
     // The game goes on while a server says nothing. First come only the tiles for drafts.
@@ -287,8 +292,47 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     let draft = c.look(tab)?
     if w.asked.len() != 1 { fail Invalid { message: "${w.asked.len()} answers made the drafts, and all of them share one tile" } }
     w.coarse = false
-    stone_rest(mut c, tab, mut w, mut s, "the start")?
+
+    // The upper row is finished without the tiles below it, which only the lower row needs. Then it gets better in one step.
+    end = std.sys.Clock.now() + 10 * SERVE_SECOND
+    while c.say(tab, "advance(1, 0); (p => p.unfinished + ' ' + p.painting)(rendPieces())")? != "3 0" {
+        w.turn(mut s)?
+        if std.sys.Clock.now() > end { fail Invalid { message: "Pieces waited for tiles that they can do without: ${c.say(tab, "JSON.stringify(rendPieces())")?}" } }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
+    let wall = stone_wall("day", 0, 0)
+    let alone = c.look(tab)?
+    let upper = 256 * 4 * PIECES_WIDE[0]
+    let seam = 240 * 4 * PIECES_WIDE[0]
+    if alone[..seam] != wall[..seam] || alone[seam..upper] == wall[seam..upper] { fail Invalid { message: "The upper row is not finished without the tiles below it" } }
+    let sent = c.ask(tab, "rendPieces().sent")?.as_u64() ?? 0
+    w.low = false
+    end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    loop {
+        w.turn(mut s)?
+        let said = c.say(tab, "advance(1, 0); $PIECES_STONES")?
+        let now = c.look(tab)?
+        for column in 0..3u64 {
+            // Three pieces, each with or without the tile below, and never half of it.
+            let old = 0u64
+            let new = 0u64
+            for y in 240..256u64 { for x in column * 256..std.num.min(column * 256 + 240, PIECES_WIDE[0]) {
+                let at = 4 * (y * PIECES_WIDE[0] + x)
+                if now[at..at + 4] != alone[at..at + 4] { new += 1 }
+                if now[at..at + 4] != wall[at..at + 4] { old += 1 }
+            } }
+            if old != 0 && new != 0 { fail Invalid { message: "Piece $column shows a part of its better version" } }
+        }
+        if said == "still" { break }
+        if std.sys.Clock.now() > end { fail Invalid { message: "The lower row never came: $said" } }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
     stone_compare(mut c, tab, "day", "The start")?
+    // Three drafts were there, so this is three pieces of the lower row and once more the three above.
+    let more = (c.ask(tab, "rendPieces().sent")?.as_u64() ?? 0) - sent
+    if more != 6 * 256 * 256 * 4 { fail Invalid { message: "$more bytes were sent for the lower row and the seam above it" } }
     let by = pond_apart(draft, c.look(tab)?, PIECES_WIDE[0])
     if by.off < 2000 { fail Invalid { message: "The draft looks like the finished wall" } }
     for path in w.asked.keys() {

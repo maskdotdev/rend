@@ -31,16 +31,22 @@ fn bench(order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes:
         if i < wanted.len() && table[3 * i] != wanted[i] || end > bytes.len() { return .None }
         files[i] = rend.File { number: table[3 * i], bytes: bytes[at..end] }
     }
-    let keys = order.tiles(stage)
-    if spans.len() != 2 * keys.len() { return .None }
-    let tiles = [rend.Tile { key: rend.TileKey { source: 0, z: 0, x: 0, y: 0 }, bytes: tiled[..0] }; 64]
-    for i in 0..keys.len() {
+    let keys = [rend.TileKey { source: 0, z: 0, x: 0, y: 0 }; 64]
+    let named = 0u64
+    for key in order.tiles(stage) { keys[named] = key; named += 1 }
+    if shrink == 0 {
+        let options = order.options()
+        for i in 0..options.len() { if order.brought() >> i.to_u32() & 1 != 0 { keys[named] = options[i]; named += 1 } }
+    }
+    if spans.len() != 2 * named { return .None }
+    let tiles = [rend.Tile { key: keys[0], bytes: tiled[..0] }; 64]
+    for i in 0..named {
         let at = spans[2 * i].to_u64()
         let end = at + spans[2 * i + 1].to_u64()
         if end > tiled.len() { return .None }
         tiles[i] = rend.Tile { key: keys[i], bytes: tiled[at..end] }
     }
-    .Some(Bench { job: rend.Job { piece, shrink, width, height, from, to }, files, count, tiles, tiled: keys.len() })
+    .Some(Bench { job: rend.Job { piece, shrink, width, height, from, to }, files, count, tiles, tiled: named })
 }
 
 /// Writes the numbers of the files that this stage needs besides those in `table` and returns how many. A host begins with an

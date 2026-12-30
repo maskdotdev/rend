@@ -14,6 +14,7 @@ const PIECE_SIDE: u32 = 2048
 const MANY_PIECES: u32 = 7
 const DRAFTS: u64 = 3
 const TILES: u64 = 64
+const OPTIONS: u64 = 32
 const FILES: u64 = 16
 const WORDS: u64 = 16_384
 
@@ -35,8 +36,9 @@ pub struct TileKey { source: u32 = 1, z: u32, x: u32, y: u32 }
 @repr(C)
 pub struct Order {
     priv of: Piece, priv refused: u32, priv drafts: u32,
-    // The last one of both belongs to the finished piece.
-    priv shrinks: [u32; 4], priv ends: [u32; 4],
+    // The one after the drafts belongs to the finished piece, and the last to what may be missing. `there` has a bit for each of
+    // those that a painter gets.
+    priv shrinks: [u32; 4], priv ends: [u32; 5], priv there: u32,
     priv filed: u32, priv files: [u32; 16], priv keys: [TileKey; 64],
     // Last, so that a host only passes on as much as there is.
     priv count: u32, priv words: [u32; 16_384]
@@ -53,7 +55,22 @@ pub fn Order.draft(mut o: Order, tiles: [TileKey], shrink: u32) {
 }
 
 /// What the finished piece needs. Call it once, after the drafts.
-pub fn Order.final(mut o: Order, tiles: [TileKey]) { o.add(tiles, DRAFTS) }
+pub fn Order.final(mut o: Order, tiles: [TileKey]) {
+    if o.ends[DRAFTS + 1] != 0 { o.refused = 1; return }
+    o.add(tiles, DRAFTS)
+}
+
+/// Up to 32 tiles that make the finished piece better and that it can do without, such as those beside it for a seam. Call it
+/// after `final`. Nobody fetches them or waits for them. The painter gets those that are there anyway, after the others. When more
+/// have come for other pieces, this one is painted again with all that it had and those, and stays in view until that is done.
+pub fn Order.optional(mut o: Order, tiles: [TileKey]) {
+    let from = std.num.max(o.last(), o.ends[DRAFTS].to_u64())
+    let at = std.num.max(from, o.ends[DRAFTS + 1].to_u64())
+    if at + tiles.len() > TILES || at + tiles.len() - from > OPTIONS { o.refused = 1; return }
+    for i in 0..tiles.len() { o.keys[at + i] = tiles[i] }
+    o.ends[DRAFTS] = from.to_u32()
+    o.ends[DRAFTS + 1] = (at + tiles.len()).to_u32()
+}
 
 priv fn Order.add(mut o: Order, tiles: [TileKey], stage: u64) {
     let at = if stage == DRAFTS { o.last() } else if stage == 0 { 0 } else { o.ends[stage - 1].to_u64() }
@@ -82,7 +99,7 @@ pub fn Order.data(mut o: Order, words: [u32]) {
 
 /// An empty one, for a test or a host of its own. It is large, so begin the same one anew for the next piece.
 pub fn Order.new(p: Piece) -> Order {
-    Order { of: p, refused: 0, drafts: 0, shrinks: [0; 4], ends: [0; 4], filed: 0, files: [0; 16], keys: [TileKey { z: 0, x: 0, y: 0 }; 64], count: 0, words: [0; 16_384] }
+    Order { of: p, refused: 0, drafts: 0, shrinks: [0; 4], ends: [0; 5], there: 0, filed: 0, files: [0; 16], keys: [TileKey { z: 0, x: 0, y: 0 }; 64], count: 0, words: [0; 16_384] }
 }
 
 /// Empties it for this piece.
@@ -91,7 +108,8 @@ pub fn Order.begin(mut o: Order, p: Piece) {
     o.refused = 0
     o.drafts = 0
     o.shrinks = [0; 4]
-    o.ends = [0; 4]
+    o.ends = [0; 5]
+    o.there = 0
     o.filed = 0
     o.count = 0
 }
@@ -106,12 +124,20 @@ pub fn Order.tiles(o: Order, stage: u32) -> [TileKey] {
     if stage >= o.drafts { return o.keys[o.last()..std.num.max(o.last(), o.ends[DRAFTS].to_u64())] }
     o.keys[if stage == 0 { 0 } else { o.ends[stage.to_u64() - 1].to_u64() }..o.ends[stage.to_u64()].to_u64()]
 }
+/// The tiles that the finished piece can do without.
+pub fn Order.options(o: Order) -> [TileKey] {
+    let from = o.ends[DRAFTS].to_u64()
+    o.keys[from..std.num.max(from, o.ends[DRAFTS + 1].to_u64())]
+}
+/// Says which of them the painter gets, with the lowest bit for the first. A host does so before it passes the order on.
+pub fn Order.bring(mut o: Order, there: u32) { o.there = there }
+pub fn Order.brought(o: Order) -> u32 { o.there }
 /// The numbers of the files it asked for.
 pub fn Order.filed(o: Order) -> [u32] { o.files[..o.filed.to_u64()] }
 pub fn Order.given(o: Order) -> [u32] { o.words[..o.count.to_u64()] }
 /// How many 32-bit words of it a painter needs. The rest is left over from others.
 pub fn Order.length(o: Order) -> u32 { ORDER_HEAD + o.count }
-const ORDER_HEAD: u32 = 5 + 2 + 8 + 1 + 16 + 256 + 1
+const ORDER_HEAD: u32 = 5 + 2 + 9 + 1 + 1 + 16 + 256 + 1
 
 /// What a game will show soon. The player has these painted once everything in view is there.
 @repr(C)
@@ -144,7 +170,8 @@ pub struct Tile { key: TileKey, bytes: [u8] }
 @derive(Copy)
 pub struct File { number: u32, bytes: [u8] }
 
-/// All that a piece may depend on besides its `Job`: the numbers, tiles and files that the game put into the `Order`.
+/// All that a piece may depend on besides its `Job`: the numbers, tiles and files that the game put into the `Order`. After the
+/// tiles of the stage come the optional ones that are there. All rows of a job get the same.
 @derive(Copy)
 pub struct Given { data: [u32], tiles: [Tile], files: [File] }
 
