@@ -224,15 +224,20 @@ priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
-/// Painted pieces and pictures by name on one page, which share the time of a frame.
-priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+/// The museum with the pictures of the album, so that one page has painted pieces and a library.
+priv fn album_museum(root: str) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let bell = "        c.put(BELL,"
     let shown = """
         if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
         for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
 
         """
-    let g = pieces_game(root, [("src/museum.blood", bell, "$shown$bell")], "", false, "{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+    pieces_game(root, [("src/museum.blood", bell, "$shown$bell")], "", false, "{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+}
+
+/// Painted pieces and pictures by name on one page, which share the time of a frame.
+priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_museum(root)?
     let tab = c.visit(g.url, PIECES_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     pieces_rest(mut c, tab, "the start")?

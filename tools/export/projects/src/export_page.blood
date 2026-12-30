@@ -16,8 +16,8 @@ priv struct ExportElement { tag: str, at: u64, from: u64, to: u64, end: u64 }
 
 priv struct ExportStream { bytes: Vec<u8>, used: u64 }
 
-/// What a finished page holds. `sizes` goes into its receipt.
-priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value }
+/// What a finished page holds. `sizes` goes into its receipt, and `library` has the pictures by name of a site.
+priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value, library: Vec<LibraryPicture> = [] }
 
 priv fn export_need(passed: bool, message: str) fails { Invalid } { if !passed { fail Invalid { message: message.clone() } } }
 
@@ -211,6 +211,7 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
     let sizes = std.json.object()
     sizes.push("sha256", string_value(hash))
     let opens = data.len()
+    let library = ExportLibrary { pictures: [], colors: [] }
     if folder == "" {
         sizes.push("downloadBytes", std.json.Value.from_u64(data.len()))
         let shell = export_gzip(export_shell(project, page, elements, bundles[0])?)
@@ -219,7 +220,16 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
         export_compressed(mut sizes, packed, shell)
         sizes.push("files", export_files(made))
     } else {
-        let opening = export_beside(project, page, pieces, folder, files)?
+        let program = export_host(page)?
+        let rest = program.clone()
+        if library_of(project) {
+            let settings = export_settings(program, project)?
+            library = export_library(project, settings.all)?
+            // What is left names the files of everything else.
+            rest = "${program[..settings.from]}${program[settings.to..]}"
+        }
+        let opening = export_beside(project, page, rest, library.pictures, pieces, folder, files)?
+        export_library_files(library, folder)?
         let all = 0u64
         for file in files { all += file.bytes }
         opens = 0
@@ -227,6 +237,7 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
         sizes.push("downloadBytes", std.json.Value.from_u64(all))
         sizes.push("files", export_files(made))
         sizes.push("site", export_files(files))
+        if library_of(project) { sizes.push("library", export_library_receipt(library)) }
         sizes.push("opening", opening)
         sizes.push("initialBytes", std.json.Value.from_u64(opens))
         sizes.push("installedBytes", std.json.Value.from_u64(all))
@@ -235,7 +246,7 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
     }
     let limit = typed_whole(project, "downloadLimit")
     export_need(opens < limit, "the download has $opens bytes and must stay under $limit")?
-    ExportParts { module: module.bytes, art, sizes: (move sizes).finish() }
+    ExportParts { module: module.bytes, art, sizes: (move sizes).finish(), library: library.pictures }
 }
 
 priv fn export_compressed(mut sizes: std.json.ObjectBuilder, packed: u64, shell: u64) {
@@ -372,7 +383,8 @@ priv fn export_painter_file(packed: [u8], row: std.json.Value, index: u64) fails
 
 /// Checks the files beside a page for a site. The page and its unpacked program name every file they will ever ask for.
 /// The game opens with those that the page asks for in its head. Recordings of sounds follow after the first picture.
-priv fn export_beside(project: std.json.Value, page: str, pieces: [(str, u64)], folder: str, files: [ExportFile]) -> std.json.Value
+/// `program` comes without the settings of the library, whose pictures are in `library`.
+priv fn export_beside(project: std.json.Value, page: str, program: str, library: [LibraryPicture], pieces: [(str, u64)], folder: str, files: [ExportFile]) -> std.json.Value
     needs { std.sys.Fs } fails { Invalid } {
     let opening = std.json.object()
     opening.push("page", std.json.Value.from_u64(files[0].bytes))
@@ -380,10 +392,10 @@ priv fn export_beside(project: std.json.Value, page: str, pieces: [(str, u64)], 
         if export_count(page, "<link rel=\"preload\" href=\"${pieces[i].0}\"") == 0 { continue }
         opening.push(if i == 0 { "code" } else if i == 1 && export_wants_art(project) { "artwork" } else { "sounds" }, std.json.Value.from_u64(pieces[i].1))
     }
-    let program = export_host(page)?
     let asked = export_asked(program, ["png", "webp", "mp3", "r8", "rpi", "mip"])
     let named = asked.clone()
     named.append_move(export_asked(page, ["bin"]))
+    for one in library { named.push(one.file.clone()) }
     // A painter and its inputs are fetched on demand, by the program. They are not parts of the game's bundle.
     let paint = field(project, "pieces")
     let rows = if draw_truthy(paint) { export_painter_rows(program, paint)? } else { media_list([]) }
