@@ -1,0 +1,37 @@
+namespace net_lab
+
+// The programs of the lab for browsers. `./rend blood run net_browser.main` builds and starts it in a container of its own.
+
+/// A run with browsers in the place of the players.
+@derive(Copy)
+struct Outing { job: Job, browser: u8 = CHROMIUM, fault: u8 = 0 }
+
+fn Outing.words(o: Outing) -> Vec<str> {
+    let words = o.job.words()
+    words.push("browser=${o.browser}")
+    words.push("fault=${o.fault}")
+    words
+}
+
+fn read_outing(words: [str]) -> Outing fails { Broken } {
+    Outing { job: read_job(words)?, browser: word(words, "browser", 1)?.to_u8(), fault: word(words, "fault", 0)?.to_u8() }
+}
+
+pub fn main() -> u8 {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        try { start(args)? } catch { Broken { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Broken } {
+    if args.is_empty() { fail Broken { why: "say what to do: trial or trials" } }
+    let words = args[1..]
+    match args[0] {
+        "peer" => { play_peer(read_outing(words)?, 65_000_000_000)?; 0 },
+        "try" => { try_page(read_outing(words)?)?; 0 },
+        "trials" => if trials(words)? == 0 { 0 } else { 1 },
+        "trial" => if trial(words)? == 0 { 0 } else { 1 },
+        other => fail Broken { why: "${other} is nothing that this lab can do" }
+    }
+}
