@@ -1,0 +1,104 @@
+namespace ticker
+
+// A line of news that lies as UTF-8 in a buffer of fixed size. It is measured, drawn and read aloud from there, and no
+// picture and no tick needs memory for it. A second key goes the way over `str` instead, to compare the two.
+
+const NEXT: u32 = 1
+const COPY: u32 = 2
+const ROOM: u64 = 48
+const LONG: u32 = 600
+const WIDTH: i32 = 480
+const SIZE: i32 = 24
+
+const LINES: [str; 4] = [
+    "AVA pays 5 € for Tea No. ", "Été à Zürich, Tag ", "火と水, 🙂 and AVAVA ",
+    // The buffer ends inside its last letter.
+    "This one is too long for its buffer, Zoé, ééééé"
+]
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, held: u32 = 0, lines: u32 = 0, copies: u32 = 0, fresh: u32 = 0, damaged: u32 = 0,
+    used: u32 = 0, line: [u8; 48] = [0; 48]
+}
+
+fn World.put(mut w: World, byte: u8) {
+    if w.used.to_u64() < ROOM { w.line[w.used.to_u64()] = byte; w.used += 1 }
+}
+
+fn World.write(mut w: World) {
+    w.used = 0
+    let words: [u8] = LINES[(w.lines % 4).to_u64()]
+    for byte in words { w.put(byte) }
+    if w.lines % 100 >= 10 { w.put('0' + (w.lines / 10 % 10).to_u8()) }
+    w.put('0' + (w.lines % 10).to_u8())
+    if !std.bytes.is_valid_utf8(w.line[..w.used.to_u64()]) { w.damaged += 1 }
+}
+
+fn row(wide: i32) -> rend.Area {
+    let w = std.num.clamp(wide, 1, WIDTH)
+    rend.area((WIDTH - w) / 2, 60, w, 40)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_line(mut page: rend.Reader, line: [u8], fresh: bool, urgent: bool) fails { std.Malformed } {
+    let at = row(FACE.measure(line, SIZE))
+    page.add_utf8(rend.Control { id: 2, role: .Text, area: at }, line)?
+    if fresh && urgent { page.urgent_utf8(line)? }
+    if fresh && !urgent { page.say_utf8(line)? }
+}
+
+priv fn read_copy(mut page: rend.Reader, line: [u8], fresh: bool, urgent: bool) fails { std.Malformed } {
+    let text = std.text.from_utf8_slice(line)?
+    page.add(rend.Control { id: 2, role: .Text, area: row(FACE.width(text, SIZE)) }, text)
+    if fresh && urgent { page.urgent(text) }
+    if fresh && !urgent { page.say(text) }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World { lines: seed % 4 }
+        w.write()
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick >= LONG { return }
+        w.tick += 1
+        let pressed = input.keys & ~w.held
+        w.held = input.keys
+        w.fresh = pressed & NEXT
+        if pressed & COPY != 0 { w.copies = 1 - w.copies }
+        if w.fresh != 0 { w.lines += 1; w.write() }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { if w.tick % 30 == 29 { NEXT } else { 0 } }
+    fn outcome(w: Self) -> u32 { if w.tick >= LONG { 1 } else { 0 } }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.lines
+        fields[1] = w.damaged
+        fields[2] = FACE.measure(w.line[..w.used.to_u64()], SIZE).to_u32()
+        3
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .Some(rend.pixels.Scene { clock: w.tick }) }
+
+    fn read(w: Self, mut page: rend.Reader) {
+        page.add(rend.Control { id: 1, role: .Button, area: rend.area(190, 140, 100, 36) }, "Next")
+        let line = w.line[..w.used.to_u64()]
+        let urgent = w.lines % 2 == 1
+        let done = if w.copies != 0 { try { read_copy(mut page, line, w.fresh != 0, urgent)? } } else { try { read_line(mut page, line, w.fresh != 0, urgent)? } }
+        // Nothing of a damaged line has reached the list, so there is room for these words.
+        if done is .Err(_) { page.add(rend.Control { id: 2, role: .Text, area: row(200) }, "This line is damaged") }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, WIDTH, 200), 0x14202eff)
+        let line = w.line[..w.used.to_u64()]
+        // Both have to end at the same pixel: what was measured and what is drawn.
+        let at = row(FACE.measure(line, SIZE))
+        c.solid(rend.area(at.x, at.y + 34, at.w, 2), 0xffc46bff)
+        let _ = c.words(FACE, line, rend.Words { x: at.x, y: at.y, size: SIZE })
+        c.solid(rend.area(190, 140, 100, 36), 0x2f5d7cff)
+        c.centered(FACE, "Next", 240, 146, 22, 0xffffffff)
+    }
+}

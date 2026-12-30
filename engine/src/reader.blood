@@ -21,7 +21,9 @@ pub struct Reader {
     priv entries: [Entry; 1_024], priv text: [u8; 16_384]
 }
 
-pub fn Reader.add(mut r: Reader, control: Control, name: str) {
+pub fn Reader.add(mut r: Reader, control: Control, name: str) { r.append(control.id, control.state(), control.area, name) }
+
+priv fn Control.state(control: Control) -> u32 {
     let state: u32 = match control.role {
         .Button => 0, .Toggle => 1, .Tab => 2, .Item => 3, .Heading => 4, .Text => 5,
     }
@@ -29,13 +31,29 @@ pub fn Reader.add(mut r: Reader, control: Control, name: str) {
     if control.selected { state |= 16 }
     if control.disabled { state |= 32 }
     if control.focus { state |= 64 }
-    r.append(control.id, state, control.area, name)
+    state
 }
 
 pub fn Reader.say(mut r: Reader, message: str) { r.append(0, 6, area(0, 0, 0, 0), message) }
 pub fn Reader.urgent(mut r: Reader, message: str) { r.append(0, 7, area(0, 0, 0, 0), message) }
 
-priv fn Reader.append(mut r: Reader, id: u32, state: u32, bounds: Area, name: str) {
+// The same for text in a buffer of the caller. Bytes that are not UTF-8 fail before anything reaches the list.
+pub fn Reader.add_utf8(mut r: Reader, control: Control, name: [u8]) fails { std.Malformed } {
+    std.bytes.validate_utf8(name)?
+    r.append(control.id, control.state(), control.area, name)
+}
+
+pub fn Reader.say_utf8(mut r: Reader, message: [u8]) fails { std.Malformed } {
+    std.bytes.validate_utf8(message)?
+    r.append(0, 6, area(0, 0, 0, 0), message)
+}
+
+pub fn Reader.urgent_utf8(mut r: Reader, message: [u8]) fails { std.Malformed } {
+    std.bytes.validate_utf8(message)?
+    r.append(0, 7, area(0, 0, 0, 0), message)
+}
+
+priv fn Reader.append(mut r: Reader, id: u32, state: u32, bounds: Area, name: [u8]) {
     let index = r.count.to_u64()
     let from = r.used.to_u64()
     if index >= r.entries.len() { r.status |= 4; return }
@@ -48,7 +66,7 @@ priv fn Reader.append(mut r: Reader, id: u32, state: u32, bounds: Area, name: st
         r.entries[index] = entry
     }
     for i in 0..name.len() {
-        let byte = name.byte(i)
+        let byte = name[i]
         if r.text[from + i] != byte {
             r.status |= 1
             r.text[from + i] = byte
