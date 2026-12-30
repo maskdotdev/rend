@@ -12,7 +12,9 @@ pub linear struct Line {
     priv heard: u64 = 0
 }
 
-pub fn Line.new() -> Line needs { std.sys.Poll } fails { Trouble } {
+/// From here on a write to somebody who has gone is an answer like any other, and no longer the end of the program.
+pub fn Line.new() -> Line needs { std.sys.Poll, std.sys.Process } fails { Trouble } {
+    std.sys.Process.ignore_sigpipe()
     let poller = std.sys.Poll.open() catch { e => fail Trouble { why: "${e}" } }
     Line { poller, wires: Vec.new_linear<Wire>(), links: Vec.new_linear<Link>() }
 }

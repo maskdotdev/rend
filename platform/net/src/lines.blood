@@ -31,8 +31,10 @@ pub linear struct Lines {
     priv most: u64
 }
 
-/// `most` lines may be open at once. More than that are not even listened to.
-pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll } fails { Trouble } {
+/// `most` lines may be open at once. More than that are not even listened to. From here on a write to somebody who has
+/// gone is an answer like any other. Otherwise the system would end the server because one player left.
+pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Process } fails { Trouble } {
+    std.sys.Process.ignore_sigpipe()
     let door = wire_listen(here)?
     errdefer std.sys.Net.close_quiet(move door)
     let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }

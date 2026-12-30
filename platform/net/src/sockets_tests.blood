@@ -154,6 +154,37 @@ test "behind a slow line only the newest movement waits" {
     provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { slow()? } catch { Trouble { why } => why }) == "" }
 }
 
+/// Somebody goes while the other end is still talking, and who is left talks on without having heard of it. The
+/// second word after that meets a closed connection, at which a system ends a program that did not say otherwise.
+fn gone(player: bool) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    p.dial(home(l.port()), true, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if news.opened.is_empty() { return "never opened" }
+    let id = news.opened[0].id
+    if player { p.hang_up() } else { l.end(id) }
+    for _ in 0..5 {
+        if player { l.begin(); let _ = l.say(id, 1, bytes_of("and then")); l.flush()? } else { p.begin(); p.say(1, bytes_of("and then")); p.flush(std.sys.Clock.now()) }
+        let nobody = std.sys.command("sleep")
+        nobody.args = ["0.02"]
+        let _ = std.sys.Process.run_status(nobody) ?? return "no pause"
+    }
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if player { if news.over.len() == 1 { "" } else { "nobody noticed the end" } } else if p.is_dead() { "" } else { "the player noticed nothing" }
+}
+
+test "whoever talks to somebody who has just gone lives on" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        assert (try { gone(true)? } catch { Trouble { why } => why }) == ""
+        assert (try { gone(false)? } catch { Trouble { why } => why }) == ""
+    }
+}
+
 /// So much comes in at once that nobody could say whose word was dropped. Then every line of QUIC ends, and all call again.
 fn flood(noise: Vec<u8>) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
     let papers = trust()?

@@ -28,7 +28,7 @@ fn Player.turns<B: rooms.Bot + std.Storable>(mut p: Player<B>, wholes: u64) {
 }
 
 fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
-    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { Stuck } {
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Process } fails { Stuck } {
     let key = std.text.from_utf8_lossy(read("${job.dir}/key")?)
     let certificate: Vec<u8> = if sockets.has_quic() { read("${job.dir}/cert.pem")? } else { [] }
     let line = sockets.Line.new() catch { sockets.Trouble { why } => fail Stuck { why } }
