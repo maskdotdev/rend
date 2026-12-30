@@ -1,0 +1,36 @@
+namespace net_browser
+
+// The browsers of the container, each of them one release and checked against its hash. They are for 64-bit ARM.
+
+struct Browser { name: str, url: str, hash: str }
+
+const BROWSERS: [Browser; 2] = [
+    Browser {
+        name: "chromium", url: "https://cdn.playwright.dev/builds/chromium/1234/chromium-linux-arm64.zip", // 151.0.7922.34
+        hash: "b5ad7d8fe70f230b34198ddb5626d717c016db2f627cb44b922babbcaf3479b9"
+    },
+    Browser {
+        name: "firefox", url: "https://ftp.mozilla.org/pub/firefox/releases/162.0.2/linux-aarch64/en-US/firefox-162.0.2.tar.xz",
+        hash: "de62283e2f965c2e25a55d51e65842b96da354445abaa22417a1eceee81d5dac"
+    }
+]
+
+fn Browser.folder(b: Browser) -> str { "${b.name}-${b.hash[..12]}" }
+
+/// Downloads and unpacks it, unless that has been done. The folder gets its name last, so one with that name is whole.
+fn fetch(b: Browser, into: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stuck } {
+    let folder = "${into}/${b.folder()}"
+    if std.sys.Fs.exists(folder) catch { e => fail Stuck { why: "${folder}: ${e}" } } { return }
+    let part = "${folder}.part"
+    let _ = ask("rm", ["-rf", part.clone()])?
+    let _ = ask("mkdir", ["-p", part.clone()])?
+    std.sys.Stdio.eprintln("Downloading ${b.name}")
+    let file = "${folder}.download"
+    let _ = ask("curl", ["-fsSL", "--retry", "3", "-o", file.clone(), b.url.clone()])?
+    let digest: Vec<u8> = []
+    for byte in std.crypto.sha256(std.sys.Fs.read(file) catch { e => fail Stuck { why: "${file}: ${e}" } }) { digest.push(byte) }
+    if std.text.to_hex(digest) != b.hash { fail Stuck { why: "${b.name} from ${b.url} is another file than expected" } }
+    let _ = if b.url.ends_with(".zip") { ask("unzip", ["-q", file.clone(), "-d", part.clone()])? } else { ask("tar", ["-xf", file.clone(), "-C", part.clone()])? }
+    std.sys.Fs.rename(part, folder) catch { e => fail Stuck { why: "${folder}: ${e}" } }
+    std.sys.Fs.remove(file) catch { e => fail Stuck { why: "${file}: ${e}" } }
+}
