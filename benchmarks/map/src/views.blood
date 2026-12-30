@@ -1,0 +1,79 @@
+namespace map_bench.views
+
+// How long it takes to say which pieces a view needs, and what that allocates. `kind` is 0 for one kept list, 1 for a
+// new list each time and 2 for a slice on the stack. `size` is the view: 0 a phone, 1 a 4K screen, 2 the most there is.
+//
+//   ./rend blood build map_bench.views.main --release -o .rend/map-views
+//   ./tools/build-wasm map_bench.views.views .rend/map-views.wasm
+
+const NONE: map.Wanted = map.Wanted { x: 0, y: 0, column: 0, soon: 0 }
+
+fn view(size: u32, i: u64) -> map.View {
+    let (level, width, height, speed) = if size == 0 { (15i64, 1080i64, 2400i64, 900i64) } else if size == 1 { (12i64, 3840i64, 2160i64, 3000i64) } else { (12i64, 14000i64, 11000i64, 3000i64) }
+    let step = (map.WORLD >> level) / map.SHOWN
+    let turn = (i % 64).to_i64()
+    map.View { x: map.WORLD / 2 + turn * 37 * step, y: map.WORLD / 3 - turn * 23 * step, step, width, height, east: speed, south: speed * (turn % 3 - 1) }
+}
+
+/// A hash of `rounds` lists. Every kind has to give the same.
+fn run(kind: u32, size: u32, rounds: u32) -> u32 {
+    let sum = 2166136261u32
+    let kept: Vec<map.Wanted> = []
+    let room = [NONE; 1024]
+    for i in 0..rounds.to_u64() {
+        let v = view(size, i)
+        let level = v.level()
+        if kind == 0 {
+            v.pieces(level, mut kept)
+            sum = mix(sum, kept)
+        } else if kind == 1 {
+            let list = Vec.with_capacity<map.Wanted>(16)
+            v.pieces(level, mut list)
+            sum = mix(sum, list)
+        } else {
+            sum = mix(sum, room[..v.plan(level, mut room)])
+        }
+    }
+    sum
+}
+
+fn mix(sum: u32, list: [map.Wanted]) -> u32 {
+    let n = list.len()
+    if n == 0 { return sum }
+    let (a, b, c) = (list[0], list[n / 2], list[n - 1])
+    let h = (sum ^ n.to_u32()).wrapping_mul(16777619)
+    h = (h ^ a.x ^ a.y << 16).wrapping_mul(16777619)
+    h = (h ^ b.x ^ b.y << 16 ^ b.soon).wrapping_mul(16777619)
+    (h ^ c.x ^ c.y << 16 ^ c.soon).wrapping_mul(16777619)
+}
+
+/// The same for a page or a worker, and what this module has allocated so far.
+@export("map_views")
+pub fn views(kind: u32, size: u32, rounds: u32) -> u32 { run(kind, size, rounds) }
+@export("map_views_allocs")
+pub fn allocs() -> u64 { std.perf.heap_allocs() }
+@export("map_views_bytes")
+pub fn bytes() -> u64 { std.perf.heap_bytes() }
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let rounds = 1024u32
+    for size in 0..3u32 {
+        for kind in 0..3u32 {
+            let best = 0xffffffffffffffffu64
+            let hash = 0u32
+            run(kind, size, 1).black_box()
+            let before = (std.perf.heap_allocs(), std.perf.heap_bytes())
+            run(kind, size, rounds).black_box()
+            let used = (std.perf.heap_allocs() - before.0, std.perf.heap_bytes() - before.1)
+            for _ in 0..25 {
+                let begun = std.perf.now_ns()
+                hash = run(kind, size, rounds).black_box()
+                best = std.num.min(best, std.perf.now_ns() - begun)
+            }
+            let pieces: Vec<map.Wanted> = []
+            view(size, 0).pieces(view(size, 0).level(), mut pieces)
+            std.sys.Stdio.write_out("{\"size\":$size,\"kind\":$kind,\"pieces\":${pieces.len()},\"bestNs\":${best / rounds.to_u64()},\"allocs\":${used.0},\"bytes\":${used.1},\"hash\":$hash}\n")?
+        }
+    }
+    0
+}
