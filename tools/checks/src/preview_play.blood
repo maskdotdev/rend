@@ -1,0 +1,78 @@
+// ./tools/checks/run preview-play
+// Check the final receipts that a caller gets from live play, independently of the summary of keys.
+namespace checks
+
+priv fn preview_play(root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "play", false)?
+    defer bench_close(b)
+    try { std.sys.Fs.make_dir_all(b.kept("tools"))? } catch { e => fail file_trouble(e) }
+    copied("$root/tools/preview", b.kept("tools/preview"))?
+    let door = door_open()?
+    defer std.sys.Net.close_quiet(move door)
+    write(b.kept(".rend/preview/session.json"), "{\"pid\":1,\"url\":\"${door_address(door)?}\",\"token\":\"test\"}")?
+    let over = std.sync.Atomic.new(false)
+    let clients = ["native", "web"]
+    let commands = ["throw", "attack", "pickup", "reconnect"]
+    let replies = std.tasks.par_map_dynamic([0u64, 1], 1, { lane =>
+        if lane == 0 {
+            let result = try { limited(b, 30, "node", ["tools/preview/cli.mjs", "live", "play", "B", "A", "P", "C", "--json"], [])? }
+            over.store(true, .Release)
+            match result {
+                .Ok(done) => (done.code == 0, done.out.clone(), done.err.clone()),
+                .Err(Wrong { message }) => (false, "", message),
+            }
+        } else {
+            preview_answers(door, over, clients)
+            (true, "", "")
+        }
+    })
+    let (success, out, err) = replies[0]
+    need(success, "live play failed: $err$out")?
+    let report = parsed(out)?
+    need(yes(report, "ok")?, out)?
+    let seats = at(report, "encounters")?
+    same(seats.len(), clients.len(), "Encounters")?
+    for i in 0..clients.len() {
+        same(text(seats, "$i.name")?, clients[i], "Client $i")?
+        same(count(seats, "$i.pending")?, 0u64, "Pending on ${clients[i]}")?
+        same(at(seats, "$i.requests")?.len(), commands.len(), "Receipts on ${clients[i]}")?
+        for j in 0..commands.len() {
+            same(text(seats, "$i.requests.$j.command")?, commands[j], "Request $j")?
+            same(text(seats, "$i.requests.$j.status")?, "accepted", commands[j])?
+        }
+    }
+    say("Live play returned all four receipts for both clients.")
+}
+
+/// Both players act together. An encounter reports only requests already made.
+priv fn preview_answers(door: std.os.Fd, over: std.sync.Atomic<bool>, clients: [str]) needs { std.sys.Net, std.sys.Clock } {
+    let requests: Vec<str> = []
+    while door_next(door, over) is .Some(fd) {
+        defer std.sys.Net.close_quiet(move fd)
+        let request = caller_asks(fd, over) ?? continue
+        let call = std.json.Value.parse(request.body) ?? .Null
+        let op = text(call, "op") ?? ""
+        let body = if op == "status" {
+            r#"{"ok":true,"game":"fractara","targets":["native","web"],"clients":[{"name":"native"},{"name":"web"}]}"#
+        } else if op == "encounter" {
+            let rows = std.text.join(requests, ",")
+            let seats = ["{\"name\":\"$name\",\"ids\":{\"hero\":\"$name\"},\"status\":1,\"online\":true,\"pending\":0,\"stored\":{},\"requests\":[$rows]}" for name in clients]
+            "{\"ok\":true,\"encounters\":[${std.text.join(seats, ",")}]}"
+        } else {
+            let (pending, command) = match text(call, "key") ?? "" {
+                "B" => (1u64, "throw"), "A" => (2u64, "attack"), "P" => (3u64, "pickup"), "C" => (4u64, "reconnect"), _ => (0u64, ""),
+            }
+            if op == "key" && pending != 0 {
+                requests.push("{\"serial\":${requests.len()+1},\"command\":\"$command\",\"status\":\"accepted\"}")
+            }
+            // The frame's pending request and serial are words 8 and 21.
+            let state = "[0,0,0,0,0,0,0,0,$pending,0,0,0,0,0,0,0,0,0,0,0,0,${requests.len()}]"
+            let frames = ["{\"name\":\"$name\",\"activated\":7,\"state\":$state}" for name in clients]
+            "{\"ok\":true,\"frames\":[${std.text.join(frames, ",")}]}"
+        }
+        let out = answer_head("200 OK", ["Content-Length: ${body.len()}"])
+        out.push_str(body)
+        let _ = caller_hears(fd, out, over)
+    }
+}

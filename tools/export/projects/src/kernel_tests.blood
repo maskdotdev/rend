@@ -40,7 +40,8 @@ test "another process can publish the same build first" {
 
 test "a hash tells lists apart that read the same when joined" {
     assert kept_hash(["ab", "c"]) != kept_hash(["a", "bc"]) && kept_hash(["ab"]) != kept_hash(["ab", ""])
-    assert kept_hash(["ab", "c"]) == kept_hash(["ab", "c"])
+    // First twelve bytes of SHA-256 over the length-prefixed rows 2\0ab1\0c.
+    assert kept_hash(["ab", "c"]) == "499cdd84814fbc4f27d17a78"
 }
 
 priv fn kernel_said(text: str, function: str) -> str {
@@ -56,7 +57,12 @@ test "a program exports the functions that a host calls and no private twin" {
 test "every program can be put together from this repository" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert build_names(kernel_quads(root)?.files).len() > 10
+        let quads = kernel_quads(root)?
+        assert quads.entry == "quads.draw" && quads.target == "web"
+        for path in ["engine/package.blood", "engine/src/canvas.blood", "platform/quads/package.blood", "platform/quads/src/quads.blood"] {
+            assert quads.files.lookup(path) == .Some(path_read("$root/$path")?)
+        }
+        for name in build_names(quads.files) { assert !name.ends_with("_tests.blood") }
         let strip = kernel_strips(root, true, true, true)?
         for name in build_names(strip.files) {
             if name.starts_with("src/") { assert (strip.files.lookup(name) ?? "").starts_with("namespace strip\n") }

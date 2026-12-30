@@ -1,0 +1,504 @@
+namespace recorder_sim
+
+// Plays many small runs with engine/recorder and breaks the storage below it at every step. One seed always gives the same
+// run and the same faults, so a failure can be repeated with its seed alone.
+//
+// The simulator keeps its own account of what really happened. After each fault it reads the ring again and compares. The
+// recorder may lose what a fault hit, but it has to say so. It must never lose anything else and never report what was not.
+//
+// A process can end between any two writes, and neither the compiler nor the processor keeps their order. So a torn step
+// is any mixture of the words before and after it.
+
+const SMALL: u64 = 3000 // words of the largest ring here
+const PAGE: u64 = 16 // words that storage loses or misplaces together
+
+/// Always the same numbers for a seed.
+@derive(Copy)
+struct Dice { state: u64 }
+
+@overflow(wrap)
+fn Dice.roll(mut d: Dice) -> u64 {
+    d.state += 0x9e3779b97f4a7c15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 { d.roll() % n }
+fn Dice.word(mut d: Dice) -> u32 { (d.roll() & 0xffffffff).to_u32() }
+/// True in `n` of 1000 cases.
+fn Dice.often(mut d: Dice, n: u64) -> bool { d.below(1000) < n }
+
+@inline @overflow(wrap)
+fn mix(a: u32, b: u32) -> u32 {
+    let n = (a ^ b) * 0x9e3779b1
+    n ^ (n >> 15)
+}
+
+/// A game that keeps every input in its world, so any other input ends in another one.
+struct Toy { state: Vec<u32> }
+
+fn Toy.open(mut g: Toy, seed: u32, profile: u32, batch: [u32]) {
+    let sum = mix(mix(1, seed), profile)
+    for word in batch { sum = mix(sum, word) }
+    for i in 0..g.state.len() { sum = mix(sum, i.to_u32()); g.state[i] = sum }
+    g.state[0] = 0
+}
+
+fn Toy.step(mut g: Toy, keys: u32, x: u32, y: u32, batch: [u32]) {
+    let n = g.state.len()
+    let last = n - 1
+    let sum = mix(mix(mix(g.state[last], keys), x), y)
+    for word in batch { sum = mix(sum, word) }
+    g.state[0] = mix(g.state[0], 7)
+    g.state[1 + (g.state[0].to_u64() % last)] = sum
+    g.state[last] = mix(g.state[last], sum)
+}
+
+/// One thing that happened. A run opened with `a` and `b`, or a tick had the keys `a` at `b`,`c`. Its messages are in `posts`.
+@derive(Copy)
+struct Entry { open: bool, a: u32, b: u32, c: u32, from: u64, to: u64 }
+
+/// Where a segment began and what the world was then.
+@derive(Copy)
+struct Begin { entry: u64, sum: u64, blank: bool, run: u32, tick: u32 }
+
+struct Sim {
+    dice: Dice,
+    shape: recorder.Shape,
+    session: u64 = 1,
+    /// The ring, and how it was before the last step.
+    mem: Vec<u32>, before: Vec<u32>, broken: Vec<u32>,
+    /// What each slot had before its present segment.
+    elder: Vec<u32>,
+    writer: recorder.Recorder,
+    toy: Toy, again: Toy,
+    entries: Vec<Entry> = [], posts: Vec<u32> = [], begins: Vec<Begin> = [],
+    /// The tick that the player spent waiting, if the last step took one back.
+    waited: Option<Entry> = .None,
+    run: u32 = 0, tick: u32 = 0,
+    found: Vec<recorder.Piece>,
+    /// How much of a player this is, in thousandths of the ticks.
+    moves: u64, writes: u64, waits: u64, restarts: u64,
+    tally: Tally = Tally {},
+    /// What was broken last, for the message of a failure.
+    fault: str = "nothing",
+}
+
+/// What was tried, so that nobody takes an empty run for a proof.
+@derive(Copy, Eq)
+pub struct Tally {
+    runs: u64 = 0, steps: u64 = 0, torn: u64 = 0, flipped: u64 = 0, lost: u64 = 0, misplaced: u64 = 0, cut: u64 = 0,
+    killed: u64 = 0, segments: u64 = 0, reports: u64 = 0,
+    /// Faults that the reader had to name, because they hit something.
+    named: u64 = 0,
+}
+
+pub fn Tally.add(mut t: Tally, o: Tally) {
+    t.runs += o.runs; t.steps += o.steps; t.torn += o.torn; t.flipped += o.flipped; t.lost += o.lost
+    t.misplaced += o.misplaced; t.cut += o.cut; t.killed += o.killed; t.segments += o.segments; t.reports += o.reports
+    t.named += o.named
+}
+
+/// What the recorder did wrong.
+pub struct Broken { message: str }
+
+@overflow(wrap)
+fn digest(words: [u32]) -> u64 {
+    // Another arithmetic than the recorder's, so the two cannot be wrong together.
+    let sum: u64 = 14695981039346656037
+    for word in words { sum = ((sum << 7 | sum >> 57) + word.to_u64()) * 1099511628211 }
+    sum
+}
+
+fn Sim.new(seed: u64) -> Sim {
+    let dice = Dice { state: seed }
+    let _ = dice.roll()
+    let shape = recorder.Shape {}
+    // Small rings turn often. Some have only the room they need at least.
+    loop {
+        let world = 1 + dice.below(24)
+        let rest = dice.below(6)
+        let out = 1 + dice.below(8)
+        let most = if dice.often(300) { 0 } else { dice.below(40) }
+        let words = 300 + dice.below(SMALL - 300)
+        let ticks = 2 + dice.below(400)
+        let tried: Option<recorder.Shape> = try { Option.Some(recorder.plan(words, world, rest, out, most, ticks)?) } catch { recorder.Unfit { .. } => Option.None }
+        if tried is .Some(found) { shape = found; break }
+    }
+    let words = shape.words()
+    let size = shape.state()
+    let g = Sim {
+        dice, shape, mem: Vec.filled(words, 0u32), before: Vec.filled(words, 0u32), broken: Vec.filled(words, 0u32), elder: Vec.filled(words, 0u32),
+        writer: recorder.Recorder {}, toy: Toy { state: Vec.filled(size, 0u32) }, again: Toy { state: Vec.filled(size, 0u32) },
+        found: Vec.filled(recorder.SLOTS, recorder.Piece {}),
+        moves: 0, writes: 0, waits: 0, restarts: 0,
+    }
+    // Memory that somebody used before.
+    for i in 0..words { g.mem[i] = g.dice.word() }
+    g.moves = [5u64, 100, 600, 1000][g.dice.below(4)]
+    g.writes = if shape.most == 0 { 0 } else { [0u64, 20, 300][g.dice.below(3)] }
+    g.waits = [0u64, 30, 300][g.dice.below(3)]
+    g.restarts = [0u64, 5, 60][g.dice.below(3)]
+    g.begin()
+    g
+}
+
+/// A game starts, with a ring in the place of an earlier one.
+fn Sim.begin(mut g: Sim) {
+    g.session += 1
+    g.writer = recorder.Recorder.open(g.shape, g.session, [g.session.to_u32(), 77], mut g.mem)
+    g.entries.clear()
+    g.posts.clear()
+    g.begins.clear()
+    g.waited = .None
+    g.run = 0
+    g.tick = 0
+    for i in 0..g.mem.len() { g.before[i] = g.mem[i] }
+}
+
+/// Up to `most` words of messages for the next entry.
+fn Sim.post(mut g: Sim) -> (u64, u64) {
+    let from = g.posts.len()
+    if g.shape.most != 0 && g.dice.often(g.writes) {
+        for _ in 0..1 + g.dice.below(g.shape.most) { g.posts.push(g.dice.word()) }
+    }
+    (from, g.posts.len())
+}
+
+fn Sim.reopen(mut g: Sim) fails { Broken } {
+    let (from, to) = g.post()
+    let one = Entry { open: true, a: g.dice.word(), b: g.dice.word(), c: 0, from, to }
+    g.run += 1
+    g.tick = 0
+    let segment = g.writer.due(to - from)
+    if segment { g.begins.push(Begin { entry: g.entries.len(), sum: 0, blank: true, run: g.run, tick: 0 }) }
+    let done = g.writer.start(mut g.mem, one.a, one.b, g.posts[from..to])
+    g.toy.open(one.a, one.b, g.posts[from..to])
+    g.entries.push(one)
+    g.check(done, segment, true)?
+}
+
+/// One tick as a host plays it. It begins a segment when one is due, notes the input and plays it.
+fn Sim.play(mut g: Sim) fails { Broken } {
+    let last = if g.entries.len() == 0 { Entry { open: true, a: 0, b: 0, c: 0, from: 0, to: 0 } } else { g.entries[g.entries.len() - 1] }
+    let one = if last.open { Entry { open: false, a: 0, b: 0, c: 0, from: 0, to: 0 } } else { last }
+    one.open = false
+    if g.dice.often(g.moves) {
+        if g.dice.often(400) { one.a = g.dice.word() & 31 }
+        if g.dice.often(700) { one.b = g.dice.below(65536).to_u32(); one.c = g.dice.below(900).to_u32() }
+    }
+    let (from, to) = g.post()
+    one.from = from
+    one.to = to
+    if g.writer.due(to - from) {
+        let s = g.shape
+        g.begins.push(Begin { entry: g.entries.len(), sum: digest(g.toy.state), blank: false, run: g.run, tick: g.tick })
+        let done = g.writer.segment(mut g.mem, g.toy.state[..s.world], g.toy.state[s.world..s.world + s.rest], g.toy.state[s.world + s.rest..])
+        g.check(done, true, false)?
+    }
+    let done = g.writer.note(mut g.mem, one.a, one.b, one.c, g.posts[from..to])
+    g.entries.push(one)
+    g.check(done, false, true)?
+    if g.dice.often(g.waits) {
+        g.entries.truncate(g.entries.len() - 1)
+        g.waited = .Some(one)
+        g.check(g.writer.withdraw(mut g.mem), false, false)?
+        return
+    }
+    g.toy.step(one.a, one.b, one.c, g.posts[from..to])
+    g.tick += 1
+}
+
+/// The recorder did one thing. Now everything goes wrong that can, each on a copy.
+fn Sim.check(mut g: Sim, done: bool, segment: bool, input: bool) fails { Broken } {
+    if !done { fail Broken { message: "the recorder refused a sound step" } }
+    g.tally.steps += 1
+    if segment {
+        let at = recorder.COVER + g.begins.len() % g.shape.slots * g.shape.room
+        for i in at..at + g.shape.room { g.elder[i] = g.before[i] }
+    }
+    g.fault = "nothing"
+    g.sound(g.mem.clone())?
+    g.tear(g.begins.len() - if segment { 1 } else { 0 }, g.entries.len() - if input { 1 } else { 0 })?
+    g.damage(g.mem.clone(), g.kept())?
+    for i in 0..g.mem.len() { g.before[i] = g.mem[i] }
+}
+
+/// What the reader found, as far as it is true.
+@derive(Copy)
+struct Verdict { complete: u64 = 0, usable: u64 = 0, named: bool = false, last: u64 = 0 }
+
+fn same(a: Entry, b: Entry) -> bool { a.open == b.open && a.a == b.a && a.b == b.b && a.c == b.c }
+
+/// Compares a ring or a report with what happened. `hurt` may be damaged. Everything else has to be there.
+fn Sim.judge(mut g: Sim, mem: [u32], hurt: Option<(u64, u64)>) -> Verdict fails { Broken } {
+    let out = Verdict {}
+    let s = recorder.survey(mem, mut g.found)
+    if s.flaw != .None {
+        out.named = true
+        if hurt.is_none() { fail Broken { message: "the covers of a sound ring are refused" } }
+        return out
+    }
+    if s.session != g.session || s.shape.words() != g.shape.words() { fail Broken { message: "the covers belong to another ring" } }
+    if s.who(mem)[1] != 77 { fail Broken { message: "the covers name another host" } }
+    out.named = s.worn || s.extra != 0
+    out.usable = s.count
+    for i in s.count..s.all { if g.found[i].flaw != .Empty { out.named = true } }
+    let alive = false // whether `again` stands where the piece begins
+    for i in 0..s.count {
+        let p = g.found[i]
+        if p.seq == 0 || p.seq.to_u64() > g.begins.len() { fail Broken { message: "segment ${p.seq} never was" } }
+        let begin = g.begins[p.seq.to_u64() - 1]
+        let end = if p.seq.to_u64() < g.begins.len() { g.begins[p.seq.to_u64()].entry } else { g.entries.len() }
+        if p.run != begin.run || p.tick != begin.tick || p.blank != begin.blank { fail Broken { message: "segment ${p.seq} begins elsewhere" } }
+        if p.seq.to_u64() + g.shape.slots <= g.found[s.count - 1].seq.to_u64() { fail Broken { message: "segment ${p.seq} should be gone" } }
+        if i != 0 && g.found[i - 1].seq >= p.seq { fail Broken { message: "segment ${p.seq} is out of order" } }
+        if p.flaw != .None || p.late || p.mended || !p.whole { out.named = true }
+        if p.whole && !p.blank {
+            if digest(mem[p.state..p.log]) != begin.sum { fail Broken { message: "segment ${p.seq} has another world" } }
+            // The segment before has to lead here.
+            if alive && p.linked && digest(g.again.state) != begin.sum { fail Broken { message: "segment ${p.seq} does not follow" } }
+            for w in 0..g.again.state.len() { g.again.state[w] = mem[p.state + w] }
+            alive = true
+        } else if !p.linked { alive = false }
+        let at = begin.entry
+        let cursor = p.read()
+        loop {
+            let event = cursor.next(mem)
+            let one = Entry { open: false, a: 0, b: 0, c: 0, from: 0, to: 0 }
+            match event {
+                .End => { break },
+                .Open { seed, profile, from, to } => { one = Entry { open: true, a: seed, b: profile, c: 0, from, to } },
+                .Tick { keys, x, y, from, to } => { one = Entry { open: false, a: keys, b: x, c: y, from, to } },
+            }
+            if at >= end {
+                // A tick that the player waited may stand at the end. The process ended before it was taken back.
+                let extra = if g.waited is .Some(tick) { same(tick, one) && hurt.is_some() } else { false }
+                if !(extra && at == g.entries.len()) { fail Broken { message: "segment ${p.seq} has an input that never was" } }
+                alive = false
+                break
+            }
+            let real = g.entries[at]
+            if !same(real, one) || real.to - real.from != one.to - one.from { fail Broken { message: "segment ${p.seq} has a wrong input" } }
+            for w in 0..one.to - one.from {
+                if mem[one.from + w] != g.posts[real.from + w] { fail Broken { message: "segment ${p.seq} has a wrong message" } }
+            }
+            if one.open { g.again.open(one.a, one.b, mem[one.from..one.to]); alive = true }
+            else if alive { g.again.step(one.a, one.b, one.c, mem[one.from..one.to]) }
+            at += 1
+        }
+        if at == end && p.whole { out.complete += 1 } else { alive = false }
+        out.last = at
+        // Nobody can notice that the very last write is missing. Everything before it was confirmed by a later one.
+        let last = p.seq.to_u64() == g.begins.len() && at + 1 == end
+        if at != end && p.flaw == .None && !p.late && !last { fail Broken { message: "segment ${p.seq} lost ${end - at} inputs and says nothing" } }
+        let touched = if hurt is .Some(range) { range.0 < p.at + s.shape.room && range.1 > p.at } else { false }
+        if !touched && (at != end || p.flaw != .None || p.late || p.mended || !p.whole) {
+            fail Broken { message: "segment ${p.seq} is damaged where nothing happened" }
+        }
+        if !touched && i != 0 && !p.linked {
+            let q = g.found[i - 1]
+            let near = if hurt is .Some(range) { range.0 < q.at + s.shape.room && range.1 > q.at } else { false }
+            // The one between them may be the one that was hit.
+            if !near && q.seq + 1 == p.seq { fail Broken { message: "segment ${p.seq} lost its place without a reason" } }
+        }
+    }
+    out
+}
+
+/// How many segments the ring has to have after a sound step.
+fn Sim.kept(g: Sim) -> u64 { std.num.min(g.begins.len(), g.shape.slots) }
+
+/// A sound ring has every segment that fits, and the newest ends with the last input.
+fn Sim.sound(mut g: Sim, mem: [u32]) fails { Broken } {
+    let v = g.judge(mem, .None)?
+    if v.named { fail Broken { message: "a sound ring has a flaw" } }
+    if v.complete != g.kept() || (v.complete != 0 && v.last != g.entries.len()) { fail Broken { message: "a sound ring has ${v.complete} of ${g.kept()} segments" } }
+}
+
+/// The process ended somewhere in the last step. `before` has the ring as it was. Nothing but the segment that was being
+/// written may be missing, and of the inputs only the last.
+fn Sim.tear(mut g: Sim, begun: u64, inputs: u64) fails { Broken } {
+    let share = g.dice.below(1001)
+    let low = g.mem.len()
+    let high: u64 = 0
+    for i in 0..g.mem.len() {
+        let word = g.mem[i]
+        if g.before[i] != word {
+            if low > i { low = i }
+            high = i + 1
+            if !g.dice.often(share) { word = if g.dice.often(100) { 0 } else { g.before[i] } }
+        }
+        g.broken[i] = word
+    }
+    g.tally.torn += 1
+    g.fault = "torn at $low to $high"
+    let v = g.judge(g.broken.clone(), .Some((low, high)))?
+    let kept = std.num.min(begun, g.shape.slots)
+    // A new segment takes the slot of the oldest one.
+    let least = if g.begins.len() != begun && kept == g.shape.slots { kept - 1 } else { kept }
+    if v.usable < least { fail Broken { message: "a torn step left ${v.usable} of $least segments" } }
+    if begun != 0 && v.last < inputs { fail Broken { message: "a torn step lost ${inputs - v.last} earlier inputs" } }
+}
+
+/// Storage fails while the game goes on. The segments that it did not touch stay.
+fn Sim.damage(mut g: Sim, mem: [u32], usable: u64) fails { Broken } {
+    let broken = mem.to_vec()
+    let n = broken.len()
+    let low: u64 = 0
+    let high: u64 = 0
+    let ring = n == g.shape.words()
+    let pieces = recorder.survey(mem, mut g.found).count
+    if pieces == 0 { return }
+    let kind = g.dice.below(if ring { 4 } else { 3 })
+    match if ring || kind < 2 { kind } else { 3 } {
+        0 => {
+            low = g.dice.below(n)
+            high = low + 1
+            // One bit or many of them, and also the pair of top bits that a simple checksum misses.
+            broken[low] = broken[low] ^ if g.dice.often(700) { 1u32 << g.dice.below(32).to_u32() } else { std.num.max(1, g.dice.word()) }
+            if g.dice.often(300) && low + 3 < n {
+                broken[low] = mem[low] ^ 0x80000000
+                broken[low + 2] = mem[low + 2] ^ 0x80000000
+                high = low + 3
+            }
+            if g.dice.often(150) {
+                // Both heads of a segment.
+                low = g.found[g.dice.below(pieces)].at + 16
+                high = low + 16
+                for i in 0..n { broken[i] = mem[i] }
+                for i in low..high { broken[i] = g.dice.word() }
+            }
+            g.tally.flipped += 1
+        },
+        1 => {
+            // The last write to a page got lost, if this is the ring and not a report.
+            low = g.dice.below(n / PAGE) * PAGE
+            high = low + PAGE
+            for i in low..high { broken[i] = if ring { g.before[i] } else { 0 } }
+            g.tally.lost += 1
+        },
+        2 => {
+            // A whole segment never arrived, and nobody noticed at the time.
+            low = recorder.COVER + g.dice.below(g.shape.slots) * g.shape.room
+            high = low + g.shape.room
+            for i in low..high { broken[i] = g.elder[i] }
+            g.tally.lost += 1
+        },
+        _ => {
+            // Something that belongs elsewhere. Often it is a whole slot, which is sound in itself.
+            let slots = g.dice.often(500) && ring
+            let size = if slots { g.shape.room } else { PAGE }
+            let first = if slots { recorder.COVER } else { 0 }
+            let from = first + g.dice.below((n - first) / size) * size
+            low = first + g.dice.below((n - first) / size) * size
+            high = low + size
+            if !ring && g.dice.often(500) {
+                // A segment of a report in the place of another.
+                let one = g.found[g.dice.below(pieces)]
+                let other = g.found[g.dice.below(pieces)]
+                from = one.at
+                low = other.at
+                size = std.num.min(one.words, other.words)
+                high = low + size
+            }
+            for i in 0..size { broken[low + i] = mem[from + i] }
+            g.tally.misplaced += 1
+        },
+    }
+    g.fault = "${["flipped", "lost", "stale", "misplaced"][if ring || kind < 2 { kind } else { 3 }]} at $low to $high of $n"
+    let changed = false
+    for i in low..high { if broken[i] != mem[i] { changed = true } }
+    let v = g.judge(broken, .Some((low, high)))?
+    if v.named { g.tally.named += 1 }
+    for i in 0..std.num.max(v.usable, 1) - 1 {
+        // The next segment says how this one ended.
+        let p = g.found[i]
+        let heads = p.at + 16 <= low && high <= p.at + 32 && g.found[i + 1].seq == p.seq + 1
+        if heads && (p.flaw != .None || p.late) { fail Broken { message: "nobody asked the next segment how ${p.seq} ended" } }
+    }
+    // It is smaller than a slot or takes one of them, so it can lie in two at most. One cover is always left.
+    if v.usable + 2 < usable { fail Broken { message: "one bad write cost ${usable - v.usable} segments" } }
+    if v.named && !changed { fail Broken { message: "a write that changed nothing has a flaw" } }
+}
+
+/// The run stops, and the ring becomes a report as a host makes it. Then the file goes wrong too.
+fn Sim.report(mut g: Sim, torn: bool) fails { Broken } {
+    let ring = if torn { g.broken.clone() } else { g.mem.clone() }
+    let before = ring.clone()
+    let reason = if torn { recorder.Reason.Killed } else { recorder.Reason.Rules }
+    if !recorder.close(mut ring, reason, 9, [1, 2, 3]) { fail Broken { message: "a ring does not close" } }
+    // The process may end in here as well. The second cover is finished before the first one changes, so one is always sound.
+    let half = before
+    let first = g.dice.often(500)
+    for i in 0..recorder.COVER {
+        let at = half.len() - recorder.COVER + i
+        if first { half[at] = ring[at]; if g.dice.often(500) { half[i] = ring[i] } } else if g.dice.often(500) { half[at] = ring[at] }
+    }
+    if recorder.survey(half, mut g.found).flaw != .None { fail Broken { message: "a ring that was closing has no covers" } }
+
+    let s = recorder.survey(ring, mut g.found)
+    let covers = Vec.filled(2 * recorder.COVER, 0u32)
+    if !recorder.pack(ring, g.found, s, mut covers) { fail Broken { message: "a closed ring makes no report" } }
+    let file: Vec<u32> = []
+    for word in covers.view_of()[..recorder.COVER] { file.push(word) }
+    for i in 0..s.count {
+        let p = g.found[i]
+        for word in ring.view_of()[p.at..p.at + p.words] { file.push(word) }
+    }
+    for word in covers.view_of()[recorder.COVER..] { file.push(word) }
+    g.fault = if torn { "${g.fault}, then closed" } else { "closed" }
+    let whole = g.judge(ring, .Some((0, ring.len())))?
+    let told = recorder.survey(file, mut g.found)
+    if told.reason != reason || told.detail != 9 || told.note(file)[2] != 3 || !told.packed || told.ends != (told.count != 0) { fail Broken { message: "a report lost its reason" } }
+    let packed = g.judge(file, .Some((0, file.len())))?
+    if packed.complete != whole.complete || packed.usable != whole.usable || packed.last != whole.last { fail Broken { message: "a report has less than its ring" } }
+    g.tally.reports += 1
+    if !torn { g.damage(file, whole.usable)? }
+
+    // A full disk, or a transfer that stopped.
+    let size = g.dice.below(file.len())
+    g.fault = "cut at $size of ${file.len()}"
+    let v = g.judge(file.view_of()[..size], .Some((if torn { 0 } else { size }, file.len())))?
+    if !v.named && whole.usable != 0 { fail Broken { message: "a report without its end has no flaw" } }
+    let left = recorder.survey(file.view_of()[..size], mut g.found)
+    if left.count != 0 {
+        let p = g.found[left.count - 1]
+        if left.ends && p.flaw == .None && !p.late && v.last != whole.last { fail Broken { message: "a report lost its end and says that it is there" } }
+        if !left.ends && v.usable == whole.usable { fail Broken { message: "a report has its end and says that it is missing" } }
+    }
+    g.tally.cut += 1
+}
+
+/// One seed. Fails with the step at which the recorder broke a promise.
+pub fn simulate(seed: u64, steps: u64) -> Tally fails { Broken } {
+    let g = Sim.new(seed)
+    g.tally.runs = 1
+    for step in 0..steps {
+        try {
+            g.waited = .None
+            if g.entries.len() == 0 || g.dice.often(g.restarts) { g.reopen()? } else { g.play()? }
+            if g.dice.often(30) { g.report(false)? }
+            if g.dice.often(20) {
+                // Killed in this step. The next start makes the report, and then the ring begins anew in the same memory.
+                g.report(true)?
+                g.tally.segments += g.begins.len()
+                g.tally.killed += 1
+                let old = g.broken.clone()
+                for i in 0..g.mem.len() { g.mem[i] = old[i] }
+                g.begin()
+                g.sound(g.mem.clone())?
+                // If the start did not reach the storage everywhere, the old segments must stay out.
+                let low = g.dice.below(g.mem.len() / PAGE) * PAGE
+                for i in low..low + PAGE { g.mem[i] = old[i] }
+                let v = g.judge(g.mem.clone(), .Some((low, low + PAGE)))?
+                if v.usable != 0 { fail Broken { message: "a new ring has a segment of the old one" } }
+                g.begin()
+            }
+        } catch { Broken { message } => fail Broken { message: "Seed $seed, step $step: $message (${g.fault}, slots of ${g.shape.room})" } }
+    }
+    g.tally.segments += g.begins.len()
+    g.tally
+}

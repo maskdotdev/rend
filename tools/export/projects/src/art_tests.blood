@@ -35,6 +35,9 @@ priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { Invalid
 test "the shaders of Rend have no noise from a sine" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
+        let files = path_list("$root/engine/shaders")?
+        assert files.any({ file => file.name.ends_with(".frag") })
+        assert files.any({ file => file.name.ends_with(".vert") })
         assert check_shader_noise("$root/engine/shaders")? > 8
     }
 }

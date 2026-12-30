@@ -1,0 +1,68 @@
+// ./tools/checks/run recorder
+// Takes one safeguard after the other out of a private copy of engine/recorder. The simulator in tests/recorder has to notice each
+// of them, or it proves nothing about the rest. The recorder as it is has to pass the same seeds.
+namespace checks
+
+/// What each safeguard is for, its file and its text, and what stands there without it.
+priv const SAFEGUARDS: [(str, str, str, str); 16] = [
+    ("a checksum that sees two flipped top bits", "recorder", "    next ^ (next >> 32)\n", "    next\n"),
+    ("the line of a tick that was taken back is erased", "recorder", "    if g.end != g.old_end { mem[g.at + g.log + g.old_end] = 0 }\n", ""),
+    ("two heads that take turns", "recorder", "(g.turn % 2).to_u64() * HEAD", "0"),
+    ("a segment names the one before", "recorder", "let parent = if g.seq == 0 { 0 } else { ending(g.front, g.chain, g.ticks, g.end) }", "let parent: u64 = 0"),
+    ("a segment does not rely on the keys of the one before", "recorder", "    // The log says what the player holds from its first line, so it does not need the one before.\n    g.keys = 0\n", ""),
+    ("a head says how long the last line is", "recorder", "    h[H_LAST] = g.last\n", "    h[H_LAST] = 0\n"),
+    ("a front knows its slot", "recorder", "    f[F_SLOT] = slot.to_u32()\n", "    f[F_SLOT] = 0\n"),
+    ("the second cover", "survey", "if !first && !second { out.flaw", "if !first { out.flaw"),
+    ("segments of an earlier ring stay out", "survey", "if wide(f, F_SESSION) != session {", "if false {"),
+    ("a segment in a wrong slot stays out", "survey", "if found[i].slot != found[i].seq.to_u64() % s.slots { found[i].flaw = .Place }\n            else if", "if"),
+    ("a segment that should be gone stays out", "survey", "found[i].seq.to_u64() + s.slots <= newest.to_u64()", "false"),
+    ("a report knows which segments it has", "survey", "found[i].seq.to_u64() + age.to_u64() != c[C_NEWEST].to_u64()", "false"),
+    ("a report knows whether its end is there", "survey", "found[out.count - 1].seq == newest", "true"),
+    ("the copy of the world has a checksum", "survey", "total(SEED_STATE, mem[p.state..log]) == wide(f, F_STATE)", "true"),
+    ("every line has a check word", "survey", "if short(chain) != line[words - 1] || tick", "if tick"),
+    ("the next segment tells how a damaged one ended", "survey", "if one.flaw == .Heads || one.late { one = mend", "if false { one = mend"),
+]
+
+priv const SIMULATED: str = "1000"
+
+priv fn recorder_faults(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "recorder", false)?
+    defer bench_close(whole)
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let sound = recorder_played(whole, blood, 0)?
+    need(sound.code == 0, "The recorder broke a promise:\n${sound.out}${sound.err}")?
+    say("The recorder as it is: ${sound.out.trim()}")
+    let jobs: Vec<u64> = []
+    for i in 0..SAFEGUARDS.len() { jobs.push(i + 1) }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { recorder_played(whole, blood, job)? } })
+    let missed: Vec<str> = []
+    for i in 0..done.len() {
+        let name = SAFEGUARDS[i].0
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => {
+                let first = ran.out.split("\n")[0].clone()
+                if ran.code == 1 && first.starts_with("Seed ") { say("Without \"$name\": $first") } else { missed.push(name.clone()) }
+            },
+        }
+    }
+    need(missed.is_empty(), "The simulator does not notice when these are missing: ${std.text.join(missed, "; ")}")?
+    say("The simulator noticed all ${SAFEGUARDS.len()} missing safeguards.")
+}
+
+/// Builds the simulator with the recorder that lacks a safeguard, counted from 1, and plays it.
+priv fn recorder_played(b: Bench, blood: str, job: u64) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let place = b.kept("fault$job")
+    for path in ["engine/recorder", "tests/recorder"] {
+        try { std.sys.Fs.make_dir_all(std.path.parent("$place/$path") ?? ".")? } catch { e => fail file_trouble(e) }
+        copied("${b.root}/$path", "$place/$path")?
+    }
+    write("$place/workspace.blood", "Workspace { members: [\"engine/recorder\", \"tests/recorder\"] }\n")?
+    if job != 0 {
+        let (_, file, from, to) = SAFEGUARDS[job - 1]
+        edited("$place/engine/recorder/src/$file.blood", from, to)?
+    }
+    let built = ran(blood, ["build", "recorder_sim.main", "--release", "-o", "$place/sim"], place, ["BLOOD_JOBS=2"])?
+    need(built.code == 0, "The recorder does not build without safeguard $job:\n${built.out}${built.err}")?
+    ran("$place/sim", ["1", SIMULATED, "200"], place, [])?
+}

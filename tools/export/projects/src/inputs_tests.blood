@@ -72,3 +72,25 @@ test "residency budgets only apply to mip-first color pages" {
             "game needs pictures.mipFirst for pictures.residencyMiB"
     }
 }
+
+priv fn recorder_kept(text: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    field(std.json.Value.parse(configured("{\"recorder\":$text}")?)?, "recorder").encode()
+}
+
+test "the bug recorder is a setting of typed games with limits of its own" {
+    provide { std.sys.MemFs } {
+        assert recorder_kept("{}")? == r#"{"minutes":3,"memoryKiB":1024}"#
+        assert recorder_kept(r#"{"minutes":60,"memoryKiB":65536}"#)? == r#"{"minutes":60,"memoryKiB":65536}"#
+        assert recorder_kept(r#"{"minutes":1,"memoryKiB":16}"#)? == r#"{"minutes":1,"memoryKiB":16}"#
+        // Nothing of it is there unless a game asks.
+        assert configured("{}")? == r#"{"history":32}"#
+        for text in [r#"{"minutes":0}"#, r#"{"minutes":61}"#, r#"{"minutes":1.5}"#, r#"{"memoryKiB":15}"#, r#"{"memoryKiB":65537}"#, r#"{"private":["name"]}"#, "true"] {
+            let said = configured("{\"recorder\":$text}")?
+            assert said.starts_with("game ") && said.contains("recorder")
+        }
+        let words = std.json.Value.parse(r#"{"typed":false,"width":320,"height":200,"words":8,"history":32}"#)?
+        let raw = std.json.Value.parse(r#"{"recorder":{}}"#)?
+        let old = try { inputs(raw, words, "old", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+        assert old.contains("recorder") && !old.starts_with("{")
+    }
+}

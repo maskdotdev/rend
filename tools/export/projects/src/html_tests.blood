@@ -71,10 +71,13 @@ test "a page repeats a function of a module" {
     assert html_exported(module, "third2") == "() => {\n  if (1) { 2 }\n}"
     assert html_exported(module, "third") == "m.mjs does not export third as a page can repeat it"
     provide { std.sys.Host } {
-        for (file, name) in [("open", "open"), ("opening", "startDecoder")] {
-            let path = "platform/web/$file.mjs"
-            assert html_export(path, path_read(path)?, name)?.len() > 100
-        }
+        let open = path_read(HTML_OPEN)?
+        let unpack = html_export(HTML_OPEN, open, "open")?
+        assert open.trim_end().ends_with("export const open = $unpack")
+        let opening = path_read(HTML_OPENING)?
+        let decoder = html_export(HTML_OPENING, opening, "startDecoder")?
+        assert decoder.starts_with("function startDecoder(") && decoder.ends_with("\n}")
+        assert opening.contains("export $decoder") && !decoder.contains("\nexport ")
     }
 }
 

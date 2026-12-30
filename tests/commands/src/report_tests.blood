@@ -1,0 +1,185 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "report:" --engine native
+//
+// Bug reports of a small game, from outside: ./rend playtest --report makes one and ./rend replay plays it. What the ring keeps
+// when storage lies is checked with many more faults in tests/recorder. docs/recorder.md has the promises.
+
+const LAPS: str = r#"namespace NAME
+
+// Notes the time every ten seconds while the button is held. There is room for four.
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, value: u32 = 0, laps: [u32; 4] = [0; 4], named: u32 = 0, touched: u32 = 0,
+    stage: rend.play.Screen = rend.play.Screen {}
+}
+
+fn World.mix(mut w: World, word: u32) { w.value = w.value % 100000000 * 31 + word % 1000000000 }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { value: seed } }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen }
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) { w.named += 1; for b in text { w.mix(b.to_u32()) } }
+    fn fingers(mut w: Self, list: [rend.play.Finger]) {
+        w.touched += 1
+        for f in list { w.mix(f.x.to_u32() + 1000 * f.y.to_u32()); if f.phase == .Landed { w.mix(7) } }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        w.mix(input.keys)
+        if input.keys & 1 != 0 && w.tick % 600 == 0 {
+            let lap = (w.tick / 600 - 1).to_u64()
+            w.laps[lap] = w.tick
+        }
+    }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { if policy == 0 { 1 } else { 0 } }
+    fn outcome(w: Self) -> u32 { if w.tick >= 9000 { 1 } else { 0 } }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.tick; fields[1] = w.named; fields[2] = w.touched; 3 }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.area(0, 0, 100, 100), 0x243849ff) }
+}
+"#
+
+struct Laps { root: str, name: str, home: str, source: str, dir: str }
+
+fn laps(root: str) -> Laps needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let name = "laps_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+    let home = "$root/.rend/qa/world-$name"
+    if run("/bin/mkdir", ["-p", "$home/src"])?.code != 0 { fail broken("cannot make $home") }
+    write("$home/src/laps.blood", std.bytes.of_str(changed(LAPS, "NAME", name)?))?
+    write("$home/package.blood", std.bytes.of_str("Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n"))?
+    write("$home/export.json", std.bytes.of_str(r#"{"renderer":"quads","id":"org.example.laps","title":"Laps","display":"Laps",
+"description":"Notes laps.","width":480,"height":300,"screen":{"min":[300,200],"max":[1920,1080]},"keys":3,"bindings":{"Space":1},
+"controls":{"primary":1,"point":2},"fingers":2,"typing":{"fields":1,"bytes":8},"policies":["racer","sleeper"],
+"metrics":{"ticks":"sum","named":"sum","touched":"sum"},"tape":{"magic":["LAP1"],"extension":"lap"},
+"recorder":{"minutes":1,"memoryKiB":64}}"#))?
+    Laps { root: root.clone(), name, source: "$home/src/laps.blood", dir: scratch(root, "reports")?, home }
+}
+fn Laps.gone(g: Laps) needs { std.sys.Process } { forgotten(g.root, g.name, g.home); remove([g.dir.clone()]) }
+fn Laps.replay(g: Laps, file: str, more: [str] = []) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    report(g.root, joined(["replay", g.home.clone(), file.clone()], more))?
+}
+
+@timeout(ms: 600000)
+test "report: a run with all that came from outside ends in the same world" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = laps(root)?
+        defer { g.gone() }
+        let steps = "${g.dir}/steps.json"
+        // A name, one finger that rests and one that comes and goes, over many copies of the world.
+        write(steps, std.bytes.of_str(r#"[{"keys":"none","ticks":4000},{"keys":"none","typed":{"field":1,"text":"Ada"}},
+{"keys":"none","ticks":700,"fingers":[[0,50,60]]},{"keys":"Space","ticks":5,"fingers":[[0,50,60],[1,90,80]]},
+{"keys":"none","ticks":2900,"fingers":[[0,51,61]]},{"keys":"none","typed":{"field":1,"text":"Grace"},"fingers":[[0,51,61]]},{"keys":"none","ticks":40,"fingers":[]}]"#))?
+        let (bug, tape) = ("${g.dir}/a.report", "${g.dir}/a.lap")
+        // The size of the stage is part of the build. A report finds its build without being told.
+        let asked = ["playtest", g.home.clone(), "--inputs", steps.clone(), "--seed", "7", "--screen", "500x400"]
+        let plain = report(root, asked)?
+        let made = report(root, joined(asked, ["--report", bug.clone(), "--save", tape.clone()]))?
+        for key in ["hash", "inputs", "metrics", "outcome"] { assert text(made, key) == text(plain, key) }
+        assert text(made, "report") == bug && text(made, "saved") == tape && text(made, "metrics.named") == "2"
+        assert text(made, "held.bytes") == "${bytes(bug)?.len()}"
+        assert text(report(root, ["replay", g.home.clone(), tape.clone(), "--rules", text(g.replay(bug)?, "rules")])?, "hash") == text(plain, "hash")
+
+        let again = g.replay(bug)?
+        assert text(again, "reason") == "asked" && text(again, "reproduced") == "true" && count(again, "damage") == 0
+        assert text(again, "end.hash") == text(plain, "hash") && text(again, "end.metrics") == text(plain, "metrics")
+        // The beginning is gone, and no less than the promised minute is left.
+        let from = whole(text(again, "from.input"))?
+        let kept = whole(text(again, "inputs"))?
+        assert from > 0 && kept >= 3600 && from + kept == whole(text(plain, "inputs"))?
+        assert whole(text(again, "compared"))? > 5
+        // A report is never overwritten, and one that is taken is refused before anything is played.
+        assert refused(root, joined(asked, ["--report", bug.clone()]))?.contains("already exists")
+
+        // ---- Damage ----
+        // Whatever happens to the file, the answer is a refusal or a run that names the damage. It never tells another story.
+        let sound = bytes(bug)?
+        let broken_file = "${g.dir}/b.report"
+        let played = 0u64
+        for i in 0..48u64 {
+            let bad = sound.clone()
+            let at = (i * 7919 * 4 + i * 13) % bad.len()
+            if i % 4 == 0 { bad[at] = bad[at] ^ (1u32 << (i / 4 % 8).to_u32()).to_u8() }
+            else if i % 4 == 1 { bad.truncate(at) }
+            else if i % 4 == 2 { for k in at..std.num.min(at + 512, bad.len()) { bad[k] = 0 } }
+            else { for k in at..std.num.min(at + 512, bad.len()) { bad[k] = sound[(k + 512) % sound.len()] } }
+            write(broken_file, bad)?
+            let said = rend(root, ["replay", g.home.clone(), broken_file.clone()])?
+            if said.code != 0 { assert said.code == 1 && said.out == "" && said.err != ""; continue }
+            let told = std.json.Value.parse(said.out) ?? fail broken("no report: ${said.out}")
+            if bad != sound { assert count(told, "damage") > 0 }
+            if text(told, "reproduced") == "true" { assert text(told, "end.hash") == text(plain, "hash") }
+            played += 1
+        }
+        assert played > 20
+
+        // ---- Storage ----
+        // A disk that is full, and a recorder that is killed in the middle of writing. Nothing may look like a report.
+        for start in ["trap '' XFSZ; ulimit -f 4;", "ulimit -f 4;"] {
+            let to = "${g.dir}/full.report"
+            let said = run("/bin/sh", ["-c", "$start exec \"$@\"", "sh", "$root/rend", "playtest", g.home.clone(), "--inputs", steps.clone(), "--seed", "7", "--screen", "500x400", "--report", to.clone()], root)?
+            assert said.code != 0 && said.out == "" && said.err != ""
+            assert run("/bin/ls", [g.dir.clone()])?.out == "a.lap\na.report\nb.report\nsteps.json\n"
+            assert run("/bin/ls", ["-A", g.dir.clone()])?.out.contains(".rend-run") == false
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "report: the rules stop again at the same input, until they are fixed" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let g = laps(root)?
+        defer { g.gone() }
+        let bug = "${g.dir}/stop.report"
+        let said = refused(root, ["playtest", g.home.clone(), "--policy", "racer", "--seed", "3", "--report", bug.clone()])?
+        assert said.contains("The rules stopped at input 2999 of seed 3") && said.contains("index 4 out of bounds for len 4")
+        assert said.contains("./rend replay ${g.home} $bug")
+        let first = g.replay(bug)?
+        assert text(first, "reason") == "rules" && text(first, "reproduced") == "true"
+        assert text(first, "stopped.input") == "2999" && text(first, "stopped.rules") == "true"
+        assert text(first, "stopped.why").contains("index 4 out of bounds") && text(first, "stopped.why").starts_with(text(first, "message"))
+        let own = text(first, "rules")
+
+        // Other commands and options say what the file is.
+        for more in [["--at", "3"], ["--sheet", "${g.dir}/x.png"], ["--target", "web"]] {
+            assert refused(root, joined(["replay", g.home.clone(), bug.clone()], more))?.contains("is a bug report. Leave it out")
+        }
+        assert refused(root, ["inspect", g.home.clone(), bug.clone()])?.contains("inspect reads recordings")
+        assert refused(root, ["replay", "tests/games/relay", bug.clone()])?.contains("is a bug report of ${g.name} and not of relay")
+
+        // The report still belongs to the rules that made it. Those of today no longer stop.
+        edit(g.source, "w.laps[lap] = w.tick", "w.laps[lap % 4] = w.tick")?
+        assert text(g.replay(bug)?, "rules") == own
+        let fixed = g.replay(bug, ["--rules", "current"])?
+        assert text(fixed, "reproduced") == "false" && text(fixed, "stopped") == "null" && text(fixed, "parted") == "null"
+        assert text(fixed, "reportedBy") == own && text(fixed, "rules") != own && text(fixed, "inputs") == "3000"
+        // An edit that changes more than the mistake says where, by the name of the field.
+        edit(g.source, "w.mix(input.keys)", "w.mix(input.keys + 1)")?
+        let parted = g.replay(bug, ["--rules", "current"])?
+        assert text(parted, "parted").contains("of run 1. Word 1 of the world, value, is ")
+
+        // Words of another world would mean something else.
+        edit(g.source, "tick: u32 = 0, value", "more: u32 = 0, tick: u32 = 0, value")?
+        assert refused(root, ["replay", g.home.clone(), bug.clone(), "--rules", "current"])?.contains("The fields of World changed since rules $own")
+        // Without its build a report is not played by whatever is there.
+        let builds = run("/bin/ls", ["$root/.rend/recorders/${g.name}"])?.out
+        for build in builds.split("\n") { if build.starts_with(own) { remove(["$root/.rend/recorders/${g.name}/$build"]) } }
+        assert refused(root, ["replay", g.home.clone(), bug.clone()])?.contains("Rules $own made this bug report, and that build of ${g.name} is not here")
+        assert refused(root, ["replay", g.home.clone(), bug.clone(), "--rules", "current"])?.contains("nobody knows whether World still has the same fields")
+
+        // A world that is too large for the memory is refused with what would do.
+        edit(g.source, "more: u32 = 0, tick", "more: [u32; 20000] = [0; 20000], tick")?
+        let ask = ["playtest", g.home.clone(), "--policy", "sleeper", "--report", "${g.dir}/no.report"]
+        let small = refused(root, ask)?
+        assert run("/bin/ls", [g.dir.clone()])?.out == "stop.report\n"
+        let need = between(small, "needs recorder.memoryKiB of ", " or more")?
+        edit("${g.home}/export.json", "\"memoryKiB\":64", "\"memoryKiB\":$need")?
+        assert whole(need)? > 64 && text(report(root, ask)?, "inputs") == "9000"
+        // Without the setting nothing is recorded, and nothing pretends to be.
+        edit("${g.home}/export.json", ",\n\"recorder\":{\"minutes\":1,\"memoryKiB\":$need}", "")?
+        assert refused(root, ["playtest", g.home.clone(), "--policy", "sleeper", "--report", "${g.dir}/none.report"])?.contains("--report needs the setting recorder")
+        assert refused(root, ["replay", g.home.clone(), bug.clone()])?.contains("has no recorder setting any more")
+    }
+}

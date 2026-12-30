@@ -1,0 +1,48 @@
+namespace recorder_sim
+
+// ./rend blood run recorder_sim.main -- cost      What the recorder costs on this computer, for worlds of three sizes.
+// Each number is the best of many, so other programs disturb it less. Measure on a quiet computer all the same.
+
+/// Plays a segment of `ticks` with a change of keys in every eighth, and returns how many lines of the ring are used.
+fn drive(mut rec: recorder.Recorder, mut mem: [u32], ticks: u32) -> u64 {
+    let noted: u64 = 0
+    for tick in 0..ticks { if rec.note(mut mem, tick / 8, 100, 100, []) { noted += 1 } }
+    noted
+}
+
+fn cost() -> Vec<str> needs { std.sys.Clock } {
+    let lines: Vec<str> = []
+    for (name, world) in [("8 KB", 2048u64), ("340 KB", 87040u64), ("1.2 MB", 307200u64)] {
+        let shape = recorder.Shape {}
+        let tried: Option<recorder.Shape> = try { Option.Some(recorder.plan(4 * world + 40000, world, 300, 16, 64, 600)?) } catch { recorder.Unfit { .. } => Option.None }
+        if tried is .Some(found) { shape = found }
+        let mem = Vec.filled(shape.words(), 0u32)
+        let state = Vec.filled(shape.world, 3u32)
+        let rest = Vec.filled(shape.rest, 4u32)
+        let out = Vec.filled(shape.out, 5u32)
+        let covers = Vec.filled(2 * recorder.COVER, 0u32)
+        let found = Vec.filled(recorder.SLOTS, recorder.Piece {})
+        let rec = recorder.Recorder.open(shape, 1, [], mut mem)
+        let _ = rec.start(mut mem, 1, 1, [])
+        let copy = 0xffffffffu64
+        let note = 0xffffffffu64
+        let read = 0xffffffffu64
+        for _ in 0..200 {
+            let from = std.sys.Clock.now()
+            let _ = rec.segment(mut mem, state, rest, out)
+            copy = std.num.min(copy, std.sys.Clock.now() - from)
+            from = std.sys.Clock.now()
+            let _ = drive(mut rec, mut mem, 200)
+            note = std.num.min(note, std.sys.Clock.now() - from)
+        }
+        for _ in 0..20 {
+            let from = std.sys.Clock.now()
+            let _ = recorder.close(mut mem, .Asked, 0, [])
+            let s = recorder.survey(mem, mut found)
+            let _ = recorder.pack(mem, found, s, mut covers)
+            read = std.num.min(read, std.sys.Clock.now() - from)
+        }
+        lines.push("A world of $name in ${shape.slots} segments: ${copy / 1000} us for a copy, ${note / 200} ns for a tick, ${read / 1000} us for a report of ${4 * shape.words() / 1024} KiB")
+    }
+    lines
+}

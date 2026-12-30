@@ -56,9 +56,10 @@ priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source
 }
 
 /// `linked` once there is a finished session to link.
-priv fn typed_manifest(name: str, linked: bool) -> str {
+priv fn typed_manifest(name: str, linked: bool, recorded: bool) -> str {
     let link = if linked { ", common: Link { lib_dirs: [\"$TYPED_OUT\"], libs: [\"world\"] }" } else { "" }
-    "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }] }\n"
+    let more = if recorded { ", Dep { name: \"recorder\" }" } else { "" }
+    "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }$more] }\n"
 }
 
 /// The file with the session's exports.
@@ -76,6 +77,8 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
+    // Campaigns play without the bug recorder.
+    let recorded = recorder != "" && has(project, "recorder")
     let header = path_join(out, "world.h")
     let program = if recorder == "" { path_join(out, "check") } else { recorder.clone() }
     let dirt = path_join(out, "dirt")
@@ -85,7 +88,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     try {
         std.sys.Fs.make_dir_all(out)?
         if recorder == "" { std.sys.write_text(exporter, main)? }
-        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false))?
+        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false, recorded))?
     } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
     // The compiler supplies the exact layout with a library. Keep the short-lived
     // checker cheap, and optimize the session that will also play recordings.
@@ -112,7 +115,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
 
     try {
         std.sys.write_text(exporter, typed_program(main))?
-        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))?
+        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true, recorded))?
     }
     catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
     let args: Vec<str> = ["worker_entry.main"]

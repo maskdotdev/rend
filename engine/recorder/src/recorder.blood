@@ -1,0 +1,386 @@
+namespace recorder
+
+// Keeps the last minutes of a run in memory of a fixed size, so that a game which stops can show how that happened.
+// docs/recorder.md has the promises and the format.
+//
+// The host owns the words and this package only reads and writes them. It allocates nothing, asks nobody for the time and
+// knows no game, no renderer and no server. It is a package of its own, so a game that does not ask for it is built
+// without it.
+//
+// It takes for granted that storage lies. A process may end between any two writes, a write may get lost or land in
+// another place and a bit may turn over. So nothing here depends on the order of writes. Everything has a checksum, and
+// survey.blood finds what is still sound and names what is not.
+//
+//   cover               the settings and why the run stopped
+//   slot, slot, ...     each has one segment: its front, two heads, a copy of the world and a log of inputs
+//   cover               the same again, far from the first, because what breaks one word often breaks those beside it
+//
+// A segment is an independent beginning. The next one goes into the slot after it and overwrites the oldest.
+
+/// Words of one cover. A ring and a report begin with one and end with one.
+pub const COVER: u64 = 96
+/// Slots of a ring at most, and so the segments of a report.
+pub const SLOTS: u64 = 32
+/// Ticks of a segment at most, because a line of the log counts them in 16 bits.
+pub const SPAN: u64 = 65535
+/// What a host may say about itself: build, artwork and name. The recorder only keeps it.
+pub const WHO: u64 = 24
+/// Text that explains a stop, in words of four bytes.
+pub const NOTE: u64 = 16
+
+const FEWEST: u64 = 3 // slots. While one is written, the other two still hold a segment with its whole log.
+const FRONT: u64 = 16
+const HEAD: u64 = 8
+const FIXED: u64 = 32 // the front and two heads
+const LINE: u64 = 5 // words of a line without its message
+const LEAST_LOG: u64 = 64
+const TURNS: u32 = 0xfffffff0 // of the heads in one segment. A player who waits for two years gets the next one.
+
+const COVER_MAGIC: u32 = 0x43455252 // RREC
+const FRONT_MAGIC: u32 = 0x47455352 // RSEG
+const FORMAT: u32 = 1
+
+const PHASE_OPEN: u32 = 0
+const PHASE_CLOSED: u32 = 1
+const PHASE_PACKED: u32 = 2
+
+// The words of a cover.
+const C_FORMAT: u64 = 1
+const C_COPY: u64 = 2
+const C_PHASE: u64 = 3
+const C_SLOTS: u64 = 4
+const C_ROOM: u64 = 5
+const C_WORLD: u64 = 6
+const C_REST: u64 = 7
+const C_OUT: u64 = 8
+const C_MOST: u64 = 9
+const C_SESSION: u64 = 10
+const C_REASON: u64 = 12
+const C_DETAIL: u64 = 13
+const C_PIECES: u64 = 14
+const C_LOST: u64 = 15
+const C_WHO: u64 = 16
+const C_NOTE: u64 = 40
+const C_LENGTHS: u64 = 56
+const C_NEWEST: u64 = 88
+const C_AGES: u64 = 89
+const C_CHECK: u64 = 94
+
+// The words of a front.
+const F_SEQ: u64 = 1
+const F_SLOT: u64 = 2
+const F_SESSION: u64 = 3
+const F_RUN: u64 = 5
+const F_TICK: u64 = 6
+const F_BLANK: u64 = 7
+const F_PARENT: u64 = 8
+const F_STATE: u64 = 10
+const F_CHECK: u64 = 14
+
+// The words of a head. The newer one of two counts.
+const H_TURN: u64 = 0
+const H_TICKS: u64 = 1
+const H_END: u64 = 2
+const H_CHAIN: u64 = 3
+const H_LAST: u64 = 5 // the words of the line that came with it, twice, and 1 more if that was a tick
+const H_CHECK: u64 = 6
+
+// The first word of a line has the tick in its segment, then what follows.
+const L_KEYS: u32 = 1 << 16
+const L_POINT: u32 = 1 << 17
+const L_MESSAGE: u32 = 1 << 18
+const L_OPEN: u32 = 1 << 19
+const L_TAG: u32 = 0xa5000000
+
+const SEED_COVER: u64 = 0x5265636f72644331
+const SEED_FRONT: u64 = 0x5265636f72644631
+const SEED_STATE: u64 = 0x5265636f72645331
+const PRIME: u64 = 0x9e3779b97f4a7c15
+
+/// Why there is no room for a ring: the words it needs at least, or the most ticks it can promise.
+@derive(Copy)
+pub struct Unfit { words: u64 = 0, ticks: u64 = 0 }
+
+/// The sizes of a ring. `plan` makes one.
+@derive(Copy, Eq) @repr(C)
+pub struct Shape {
+    slots: u64 = 0,
+    /// Words of one slot.
+    room: u64 = 0,
+    /// Words of the three parts of a copy: the world, what the session keeps beside it and its output.
+    world: u64 = 0, rest: u64 = 0, out: u64 = 0,
+    /// Words of messages in one tick at most.
+    most: u64 = 0,
+    /// Ticks in one segment.
+    span: u64 = 0,
+}
+
+pub fn Shape.state(s: Shape) -> u64 { s.world + s.rest + s.out }
+
+/// All words of the ring, which can be a few less than it was offered.
+pub fn Shape.words(s: Shape) -> u64 { 2 * COVER + s.slots * s.room }
+
+/// Divides `words` so that the ring keeps `ticks`. One slot is always being filled again, so the others have to cover them.
+/// More slots waste less in that one and spend more on copies. The log gets the most between the two.
+/// A player who does very much in every tick fills the log sooner, and then the ring goes back less far.
+pub fn plan(words: u64, world: u64, rest: u64, out: u64, most: u64, ticks: u64) -> Shape fails { Unfit } {
+    let copy = FIXED + world + rest + out
+    let least = 2 * COVER + FEWEST * (copy + std.num.max(LEAST_LOG, LINE + most))
+    // A tick index and every size have to fit into 32 bits.
+    if words < least || words > 0x3fffffff || world == 0 { fail Unfit { words: least } }
+    let slots = FEWEST
+    let gained = 0u64
+    for n in FEWEST..SLOTS + 1 {
+        let room = (words - 2 * COVER) / n
+        if room < copy + std.num.max(LEAST_LOG, LINE + most) { break }
+        let log = (n - 1) * (room - copy)
+        if log > gained { gained = log; slots = n }
+    }
+    if ticks == 0 || ticks > (slots - 1) * SPAN { fail Unfit { ticks: (slots - 1) * SPAN } }
+    Shape { slots, room: (words - 2 * COVER) / slots, world, rest, out, most, span: (ticks + slots - 2) / (slots - 1) }
+}
+
+// A checksum over words. Each step can be undone, so one changed word always changes the result. FNV-1a, which recordings
+// use, misses two flipped top bits.
+
+@inline @overflow(wrap)
+fn fold(sum: u64, word: u64) -> u64 {
+    let next = (sum ^ word) * PRIME
+    next ^ (next >> 32)
+}
+
+@overflow(wrap)
+fn total(seed: u64, words: [u32]) -> u64 {
+    let sum = fold(seed, words.len())
+    let pairs = words.len() / 2
+    for i in 0..pairs { sum = fold(sum, words[2 * i].to_u64() | words[2 * i + 1].to_u64() << 32) }
+    if words.len() % 2 != 0 { sum = fold(sum, words[words.len() - 1].to_u64()) }
+    fold(sum, seed)
+}
+
+@inline
+fn wide(words: [u32], at: u64) -> u64 { words[at].to_u64() | words[at + 1].to_u64() << 32 }
+
+@inline
+fn put_wide(mut words: [u32], at: u64, value: u64) {
+    words[at] = (value & 0xffffffff).to_u32()
+    words[at + 1] = (value >> 32).to_u32()
+}
+
+/// The check word of a line, from the chain that includes it.
+@inline
+fn short(sum: u64) -> u32 { ((sum ^ (sum >> 32)) & 0xffffffff).to_u32() }
+
+/// What the next segment names as its parent: the whole of this one.
+fn ending(front: u64, chain: u64, ticks: u32, end: u64) -> u64 { fold(fold(fold(front, chain), ticks.to_u64()), end) }
+
+// Writing
+
+/// What the writer remembers between two ticks. The host keeps it outside of the ring. Nothing that is read back depends on it.
+@repr(C)
+pub struct Recorder {
+    shape: Shape = Shape {},
+    session: u64 = 0,
+    /// The number of the segment that is being written, from 1. Zero before the first.
+    seq: u64 = 0,
+    /// Where its slot is, where its log begins and how much of that is used.
+    at: u64 = 0, log: u64 = 0, end: u64 = 0,
+    /// The checksum of its front and the one over the lines after it.
+    front: u64 = 0, chain: u64 = 0,
+    turn: u32 = 0,
+    /// Ticks in the segment, and what the player held in the last one.
+    ticks: u32 = 0, keys: u32 = 0, point: u32 = 0,
+    /// The run, from 1, and its next tick.
+    run: u32 = 0, tick: u32 = 0,
+    /// How it was before the last tick.
+    old_end: u64 = 0, old_chain: u64 = 0, old_keys: u32 = 0, old_point: u32 = 0,
+    /// The last word of a head.
+    last: u32 = 0,
+    ready: u32 = 0, noted: u32 = 0,
+}
+
+/// Prepares `mem`, which must have exactly the words of the shape. `session` tells this ring from one that was in the same
+/// place before. `who` may be shorter than WHO.
+pub fn Recorder.open(shape: Shape, session: u64, who: [u32], mut mem: [u32]) -> Recorder {
+    if mem.len() != shape.words() || who.len() > WHO || shape.slots < FEWEST || shape.slots > SLOTS { return Recorder {} }
+    for slot in 0..shape.slots { mem[COVER + slot * shape.room] = 0 }
+    let last = mem.len() - COVER
+    cover(mut mem[..COVER], 0, shape, session, who)
+    cover(mut mem[last..], 1, shape, session, who)
+    Recorder { shape, session, ready: 1 }
+}
+
+fn cover(mut c: [u32], copy: u64, shape: Shape, session: u64, who: [u32]) {
+    for i in 0..COVER { c[i] = 0 }
+    c[0] = COVER_MAGIC
+    c[C_FORMAT] = FORMAT
+    c[C_COPY] = copy.to_u32()
+    c[C_PHASE] = PHASE_OPEN
+    c[C_SLOTS] = shape.slots.to_u32()
+    c[C_ROOM] = shape.room.to_u32()
+    c[C_WORLD] = shape.world.to_u32()
+    c[C_REST] = shape.rest.to_u32()
+    c[C_OUT] = shape.out.to_u32()
+    c[C_MOST] = shape.most.to_u32()
+    put_wide(mut c, C_SESSION, session)
+    for i in 0..who.len() { c[C_WHO + i] = who[i] }
+    put_wide(mut c, C_CHECK, total(SEED_COVER, c[..C_CHECK]))
+}
+
+/// Whether a tick with so many words of messages needs a new segment first.
+@inline
+pub fn Recorder.due(g: Recorder, words: u64) -> bool {
+    g.seq == 0 || g.ticks.to_u64() >= g.shape.span || g.turn > TURNS || g.log + g.end + LINE + words > g.shape.room
+}
+
+/// Begins a segment with a copy of the world as it is between two ticks. The three parts must have the lengths of the shape.
+pub fn Recorder.segment(mut g: Recorder, mut mem: [u32], world: [u32], rest: [u32], out: [u32]) -> bool {
+    let s = g.shape
+    if g.ready == 0 || g.run == 0 || world.len() != s.world || rest.len() != s.rest || out.len() != s.out { return false }
+    let at = g.place()
+    let from = at + FIXED
+    let _ = std.slice.copy_from(mut mem[from..from + s.world], world)
+    let _ = std.slice.copy_from(mut mem[from + s.world..from + s.world + s.rest], rest)
+    let _ = std.slice.copy_from(mut mem[from + s.world + s.rest..from + s.state()], out)
+    g.enter(mut mem, FIXED + s.state(), total(SEED_STATE, mem[from..from + s.state()]))
+    true
+}
+
+/// The slot of the next segment. What is left of the one that was there cannot pass for a part of the new one, because its heads
+/// and lines belong to its own front.
+fn Recorder.place(g: Recorder) -> u64 { COVER + (g.seq + 1) % g.shape.slots * g.shape.room }
+
+/// Writes the front of the next segment, whose copy is in its slot. Without one, `state` is 0 and the log begins sooner.
+fn Recorder.enter(mut g: Recorder, mut mem: [u32], log: u64, state: u64) {
+    g.at = g.place()
+    let parent = if g.seq == 0 { 0 } else { ending(g.front, g.chain, g.ticks, g.end) }
+    g.seq += 1
+    let slot = g.seq % g.shape.slots
+    g.front = g.title(mut mem[g.at..g.at + FRONT], slot, log == FIXED, parent, state)
+    g.log = log
+    g.end = 0
+    g.chain = g.front
+    g.ticks = 0
+    // The log says what the player holds from its first line, so it does not need the one before.
+    g.keys = 0
+    g.point = 0
+    g.turn = 0
+    g.noted = 0
+    g.last = 0
+    g.head(mut mem)
+    g.head(mut mem)
+}
+
+/// Writes a front and returns its checksum.
+fn Recorder.title(g: Recorder, mut f: [u32], slot: u64, blank: bool, parent: u64, state: u64) -> u64 {
+    f[0] = FRONT_MAGIC
+    f[F_SEQ] = g.seq.to_u32()
+    f[F_SLOT] = slot.to_u32()
+    put_wide(mut f, F_SESSION, g.session)
+    f[F_RUN] = g.run
+    f[F_TICK] = g.tick
+    f[F_BLANK] = if blank { 1 } else { 0 }
+    put_wide(mut f, F_PARENT, parent)
+    put_wide(mut f, F_STATE, state)
+    put_wide(mut f, F_STATE + 2, 0)
+    let sum = total(SEED_FRONT, f[..F_CHECK])
+    put_wide(mut f, F_CHECK, sum)
+    sum
+}
+
+/// Writes over the older head. If that goes wrong, the newer one is still there and is one tick behind at most.
+@inline
+fn Recorder.head(mut g: Recorder, mut mem: [u32]) {
+    g.turn += 1
+    let from = g.at + FRONT + (g.turn % 2).to_u64() * HEAD
+    g.count(mut mem[from..from + HEAD])
+}
+
+@inline
+fn Recorder.count(g: Recorder, mut h: [u32]) {
+    h[H_TURN] = g.turn
+    h[H_TICKS] = g.ticks
+    h[H_END] = g.end.to_u32()
+    put_wide(mut h, H_CHAIN, g.chain)
+    h[H_LAST] = g.last
+    put_wide(mut h, H_CHECK, total(g.front, h[..H_CHECK]))
+}
+
+/// Notes that a run opens, before the session does it. Its messages are the batch that opens it. Does what is needed when
+/// the segment is full. A run that stops while it opens is in the report as well.
+pub fn Recorder.start(mut g: Recorder, mut mem: [u32], seed: u32, profile: u32, batch: [u32]) -> bool {
+    if g.ready == 0 || batch.len() > g.shape.most { return false }
+    g.run += 1
+    g.tick = 0
+    if g.due(batch.len()) { g.enter(mut mem, FIXED, 0) }
+    g.line(mut mem, L_TAG | L_OPEN | g.ticks, [seed, profile], 2, batch)
+    g.keys = 0
+    g.point = 0
+    g.noted = 0
+    g.head(mut mem)
+    true
+}
+
+/// Adds a line of `first`, some of the words and the messages.
+@inline
+fn Recorder.line(mut g: Recorder, mut mem: [u32], first: u32, words: [u32; 2], used: u64, batch: [u32]) {
+    let at = g.at + g.log + g.end
+    let n = at + 1
+    mem[at] = first
+    for i in 0..used { mem[n] = words[i]; n += 1 }
+    if first & (L_OPEN | L_MESSAGE) != 0 {
+        mem[n] = batch.len().to_u32()
+        n += 1
+        for word in batch { mem[n] = word; n += 1 }
+    }
+    g.chain = total(g.chain, mem[at..n])
+    mem[n] = short(g.chain)
+    g.end += n + 1 - at
+    g.last = (n + 1 - at).to_u32() << 1
+}
+
+/// Notes one tick before it is played, so a tick that never ends is in the report too. Returns false when a segment is due
+/// or the tick has too many messages.
+pub fn Recorder.note(mut g: Recorder, mut mem: [u32], keys: u32, x: u32, y: u32, batch: [u32]) -> bool {
+    if g.ready == 0 || g.due(batch.len()) || batch.len() > g.shape.most || x > 65535 || y > 65535 { return false }
+    g.old_end = g.end
+    g.old_chain = g.chain
+    g.old_keys = g.keys
+    g.old_point = g.point
+    g.last = 0
+    let point = x | y << 16
+    if keys != g.keys || point != g.point || batch.len() != 0 {
+        let first = L_TAG | g.ticks
+        let words = [0u32; 2]
+        let used: u64 = 0
+        if keys != g.keys { first |= L_KEYS; words[0] = keys; used = 1 }
+        if point != g.point { first |= L_POINT; words[used] = point; used += 1 }
+        if batch.len() != 0 { first |= L_MESSAGE }
+        g.line(mut mem, first, words, used, batch)
+        g.keys = keys
+        g.point = point
+    }
+    g.ticks += 1
+    g.tick += 1
+    g.noted = 1
+    g.last |= 1
+    g.head(mut mem)
+    true
+}
+
+/// Takes the last tick back. The session spent it waiting, so it is not part of the run.
+pub fn Recorder.withdraw(mut g: Recorder, mut mem: [u32]) -> bool {
+    if g.ready == 0 || g.noted == 0 { return false }
+    // Its line must not come back when both heads are damaged.
+    if g.end != g.old_end { mem[g.at + g.log + g.old_end] = 0 }
+    g.end = g.old_end
+    g.chain = g.old_chain
+    g.keys = g.old_keys
+    g.point = g.old_point
+    g.ticks -= 1
+    g.tick -= 1
+    g.noted = 0
+    g.last = 0
+    g.head(mut mem)
+    true
+}

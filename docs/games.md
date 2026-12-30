@@ -175,7 +175,7 @@ Blood uses full link-time optimization for the native Mac game library and the A
 
 `./rend devices` needs no Node. A page can start WebAssembly only from JavaScript, so it has a few lines of it, and everything else there is Blood.
 
-`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
+`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. For the planted faults, include at least one of `native`, `windows`, `android` or `ios-simulator`. To check only ordinary play and recordings, for example on `interpreter` or `android-app` alone, add `--skip-tag planted`.
 
 ## Measure how smoothly it runs
 

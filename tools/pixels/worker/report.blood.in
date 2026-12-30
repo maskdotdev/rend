@@ -1,0 +1,429 @@
+namespace worker_entry
+
+// Plays a run with the bug recorder beside it, and plays a bug report again. Only the recorder of a project with the
+// setting `recorder` has this file. docs/recorder.md explains both.
+
+const REPORT_NAME: str = "@GAME@"
+const REPORT_WHO: u32 = 1 // the version of what `who` holds: this number, the rules in 3 words and the name in 8
+const REPORT_NAMED: u64 = 32
+const REPORT_BYTES: u64 = @MEMORY@
+const REPORT_TICKS: u64 = @KEPT@
+const REPORT_REST: u64 = @REST@ // at the end of the history: what a server is asked and where pictures are. The rest is no state.
+const REPORT_STOPPED: u8 = 3 // the exit code when the run stopped and its report was written
+
+/// Why a run cannot go on. The report explains it.
+struct Stopped { reason: recorder.Reason, message: str }
+
+fn report_shape() -> recorder.Shape fails { Refused } {
+    let words = REPORT_BYTES / 4
+    try { recorder.plan(words, WORLD / 4, REPORT_REST, rend.play.OUTPUT, INBOX_ROOM, REPORT_TICKS)? } catch {
+        recorder.Unfit { words: least, ticks } => {
+            if least > words { fail Refused { message: "The world of ${REPORT_NAME} has ${WORLD} bytes, so its export.json needs recorder.memoryKiB of ${(least + 255) / 256} or more" } }
+            fail Refused { message: "The memory of the recorder can promise ${ticks / 3600} minutes. Raise recorder.memoryKiB in export.json or lower recorder.minutes" }
+        },
+    }
+}
+
+/// `rules` is the name of the build that asks, 24 hexadecimal digits.
+fn report_who(rules: str) -> Vec<u32> fails { Refused } {
+    if rules.len() != 24 { fail Refused { message: "The recorder needs the name of its own rules" } }
+    let out = Vec.filled(recorder.WHO, 0u32)
+    out[0] = REPORT_WHO
+    for i in 0..24u64 {
+        let c = rules.byte(i).to_u32()
+        let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { fail Refused { message: "The recorder needs the name of its own rules" } }
+        out[1 + i / 8] = out[1 + i / 8] << 4 | digit
+    }
+    let name: [u8] = REPORT_NAME
+    for i in 0..std.num.min(name.len(), REPORT_NAMED) { out[4 + i / 4] |= name[i].to_u32() << (8 * (i % 4)).to_u32() }
+    out
+}
+
+/// As much of a text as a cover holds. A character that does not fit is left out as a whole.
+fn report_note(text: str) -> Vec<u32> {
+    let bytes: [u8] = text
+    let end = std.num.min(bytes.len(), 4 * recorder.NOTE)
+    while end < bytes.len() && end > 0 && bytes[end] & 0xc0 == 0x80 { end -= 1 }
+    let out = Vec.filled(recorder.NOTE, 0u32)
+    for i in 0..end { out[i / 4] |= bytes[i].to_u32() << (8 * (i % 4)).to_u32() }
+    out
+}
+
+fn report_text(words: [u32]) -> str {
+    let bytes: Vec<u8> = []
+    for word in words {
+        for i in 0..4u32 {
+            let byte = (word >> (8 * i) & 255).to_u8()
+            if byte == 0 { return std.text.from_utf8_lossy(bytes) }
+            bytes.push(byte)
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+fn report_same(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+// Recording
+
+/// A run with its recorder. `mem` is the ring. It is reserved before the run opens.
+struct Watched { run: RendRun, tape: Tape, rec: recorder.Recorder, mem: Vec<u32> }
+
+fn report_stop(run: RendRun, usual: str) -> Stopped needs { Session, ProbeTrap } {
+    if probe_trapped() { return Stopped { reason: .Rules, message: probe_reason() } }
+    Stopped { reason: .Refused, message: refused(run.notes, usual) }
+}
+
+fn Watched.open(mut w: Watched, seed: u32) needs { Session, ProbeTrap } fails { Refused, Stopped } {
+    let count = deliver(mut w.run.notes, OPENING, false)?
+    if !w.rec.start(mut w.mem, seed, 0, w.run.notes.view_of()[INBOX..INBOX + count]) { fail Refused { message: "The recorder did not take the start of the run" } }
+    if !w.run.open(seed, 0) { fail report_stop(w.run, "The game refused to open seed ${seed} with profile 0.") }
+}
+
+fn Watched.tick(mut w: Watched, keys: u32, x: u32, y: u32, batch: [u32]) needs { Session, ProbeTrap } fails { Refused, Stopped } {
+    let count = deliver(mut w.run.notes, batch, true)?
+    if OPENING.len() != 0 && w.tape.length == 0 && names(batch, OPENING[0]) { fail Refused { message: "Invalid engine message." } }
+    if w.rec.due(count) {
+        let _ = w.rec.segment(mut w.mem, w.run.world, w.run.notes.view_of()[HISTORY - REPORT_REST..], w.run.output)
+    }
+    // Before the tick, so that one which never ends is in the report too.
+    if !w.rec.note(mut w.mem, keys, x, y, w.run.notes.view_of()[INBOX..INBOX + count]) { fail Refused { message: "The recorder did not take input ${w.tape.length}" } }
+    if !w.run.advance(keys, x, y) { fail report_stop(w.run, "The game refused input ${w.tape.length} with keys ${keys} at ${x},${y}.") }
+    w.tape.append(keys, x, y, w.run.notes.view_of()[INBOX..INBOX + count])?
+}
+
+fn Watched.over(w: Watched) -> bool needs { Session, ProbeTrap } fails { Refused, Stopped } {
+    let result = w.run.read_outcome()
+    if probe_trapped() { fail Stopped { reason: .Rules, message: probe_reason() } }
+    if result > 2 { fail Refused { message: "The game returned the unknown outcome ${result}." } }
+    result != 0
+}
+
+/// Plays like `play`, and returns the state at the end.
+fn Watched.play(mut w: Watched, seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>) -> str
+    needs { Session, ProbeTrap } fails { Refused, Stopped } {
+    w.open(seed)?
+    if script is .Some(words) {
+        let at: u64 = 0
+        while at < words.len() {
+            let end = at + 5 + words[at + 4].to_u64()
+            for _ in 0..words[at] { w.tick(words[at + 1], words[at + 2], words[at + 3], words.view_of()[at + 5..end])? }
+            at = end
+        }
+        let _ = w.over()?
+    } else {
+        while w.tape.length < limit && !w.over()? {
+            let keys = w.run.read_agent(policy)?
+            w.tick(keys, 0, 0, [])?
+        }
+    }
+    run_state(w.run)?
+}
+
+/// Closes the ring and writes the report that is in it. Returns what the report holds.
+fn report_save(mut mem: Vec<u32>, reason: recorder.Reason, detail: u32, note: str, file: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let found = Vec.filled(recorder.SLOTS, recorder.Piece {})
+    let covers = Vec.filled(2 * recorder.COVER, 0u32)
+    let closed = recorder.close(mut mem, reason, detail, report_note(note))
+    let seen = recorder.survey(mem, mut found)
+    if !closed || !recorder.pack(mem, found, seen, mut covers) { fail Refused { message: "The recorder could not make its report" } }
+    let out = std.bytes.Bytes.with_capacity(4 * mem.len())
+    let ticks: u64 = 0
+    for i in 0..recorder.COVER { out.push_u32_le(covers[i]) }
+    for i in 0..seen.count {
+        for word in mem.view_of()[found[i].at..found[i].at + found[i].words] { out.push_u32_le(word) }
+        ticks += found[i].ticks.to_u64()
+    }
+    for i in recorder.COVER..2 * recorder.COVER { out.push_u32_le(covers[i]) }
+    let bytes = std.bytes.Bytes.into_vec(move out)
+    try { std.sys.Fs.write(file, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail Refused { message: "Cannot write the bug report to ${file}: ${kind.message()}" },
+    }
+    "{\"inputs\":${ticks},\"bytes\":${bytes.len()}}"
+}
+
+/// Arguments: the rules, a seed, a policy, a limit, a script or -, a tape or - and the file for the report.
+fn report_run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Session, ProbeTrap } fails { Refused, std.sys.IoError } {
+    let who = report_who(args[0])?
+    let .Some(seed) = whole(args[1], 0, 0xffffffff) else { return usage() }
+    let policy = whole(args[2], 0, 0xffffffff) ?? 0xffffffff
+    let limit = whole(args[3], 1, TICKS) ?? 0
+    let script: Option<Vec<u32>> = .None
+    if args[4] != "-" { script = .Some(steps(std.sys.Fs.read(args[4])?)?) }
+    else if policy >= POLICIES || limit == 0 { return usage() }
+    let shape = report_shape()?
+    let mem = Vec.filled(shape.words(), 0u32)
+    let rec = recorder.Recorder.open(shape, seed.to_u64(), who, mut mem)
+    let w = Watched { run: RendRun.new(), tape: Tape { keep: args[5] != "-" }, rec: move rec, mem: move mem }
+
+    let ended: Result<str, Stopped> = try { .Ok(w.play(seed, policy, limit, script)?) } catch {
+        Stopped { reason, message } => .Err(Stopped { reason, message }),
+        // Something around the rules went wrong, such as a bot. The run itself is sound up to there.
+        Refused { message } => .Err(Stopped { reason: .Other, message }),
+    }
+    match ended {
+        .Ok(state) => {
+            if args[5] != "-" { std.sys.Fs.write(args[5], w.tape.encode(seed, 0, w.run.hash()))? }
+            let held = report_save(mut w.mem, .Asked, w.run.hash(), "", args[6])?
+            std.sys.Stdio.write_out("{\"seed\":${seed},\"inputs\":${w.tape.length},\"held\":${held},${state[1..]}\n")?
+            0
+        },
+        .Err(Stopped { reason, message }) => {
+            // The hash of a world that broke a rule in the middle of a tick says nothing.
+            let detail = match reason { .Rules | .Refused => w.tape.length, _ => w.run.hash() }
+            let _ = report_save(mut w.mem, reason, detail, message, args[6])?
+            std.sys.Stdio.eprintln(if reason == .Rules { "The rules stopped at input ${w.tape.length} of seed ${seed}: ${message}" } else { message.clone() })
+            REPORT_STOPPED
+        },
+    }
+}
+
+// Replaying
+
+/// Goes through a report. `foreign` plays it under other rules than those that made it. These may part from the report, so
+/// every copy of the world counts as what happened.
+struct Review {
+    run: RendRun, foreign: bool,
+    playing: bool = false,
+    /// Where play is: the run, counted from 1, and the next input in it.
+    number: u32 = 0, tick: u32 = 0,
+    inputs: u64 = 0, checked: u64 = 0,
+    /// Where it began.
+    first: str = "",
+    /// What is missing or damaged, as sentences.
+    notes: Vec<str> = [],
+    /// Where other rules parted from the report first.
+    parted: str = "",
+}
+
+fn report_place(number: u32, tick: u32) -> str { "\"run\":${number},\"input\":${tick}" }
+
+/// The first difference between this run and the copy in a segment, or nothing.
+fn Review.differs(g: Review, copy: [u32]) -> str {
+    let world = WORLD / 4
+    for i in 0..world {
+        if g.run.world[i] != copy[i] { return "Word ${i} of the world is ${g.run.world[i]} here and ${copy[i]} in the report." }
+    }
+    // The other words of the history and of the output are scratch space of whoever played.
+    let from = world + REPORT_REST - PLACES
+    for i in 0..PLACES {
+        if g.run.notes[HISTORY - PLACES + i] != copy[from + i] { return "The file in picture place ${i} is not the one in the report." }
+    }
+    let out = world + REPORT_REST
+    if rend.play.SCREEN != 0 {
+        for i in [rend.play.STAGE, rend.play.SIDES, rend.play.ENDS] {
+            if g.run.output[i] != copy[out + i] { return "The size of the stage is not the one in the report." }
+        }
+    }
+    if rend.play.FINGERS != 0 && g.run.output[rend.play.CONTACTS] != copy[out + rend.play.CONTACTS] { return "The fingers on the screen are not those in the report." }
+    ""
+}
+
+fn Review.adopt(mut g: Review, copy: [u32]) -> bool {
+    let world = WORLD / 4
+    let out = world + REPORT_REST
+    // A session that never opened has no run to go on with.
+    if copy[out + rend.pixels.FORM] == 0 { return false }
+    let _ = std.slice.copy_from(mut g.run.world, copy[..world])
+    for i in 0..HISTORY { g.run.notes[i] = 0 }
+    for i in 0..REPORT_REST { g.run.notes[HISTORY - REPORT_REST + i] = copy[world + i] }
+    let _ = std.slice.copy_from(mut g.run.output, copy[out..])
+    true
+}
+
+/// Gets ready for a segment. Returns false when nothing before it leads there.
+fn Review.enter(mut g: Review, mem: [u32], p: recorder.Piece, after: bool) -> bool fails { Refused } {
+    let follows = after && p.linked && g.playing
+    if after && !p.linked { g.notes.push("Inputs are missing before input ${p.tick} of run ${p.run}.") }
+    if p.blank {
+        // It begins with a new run. The session that was there leaves nothing to it but its memory.
+        if !follows { g.run = RendRun.new(); g.number = p.run - 1 }
+        g.playing = true
+    } else if follows && g.number == p.run && g.tick == p.tick {
+        if p.whole {
+            let copy = mem[p.state..p.log]
+            let odd = g.differs(copy)
+            g.checked += 1
+            if odd != "" {
+                let where = "at input ${p.tick} of run ${p.run}"
+                if !g.foreign { fail Refused { message: "The report parted from this build ${where}. ${odd}" } }
+                if g.parted == "" { g.parted = "These rules part from the report ${where}. ${odd}" }
+                g.playing = g.adopt(copy)
+            }
+        } else { g.notes.push("The copy of the world at input ${p.tick} of run ${p.run} is damaged. Play went on from the one before.") }
+    } else if p.whole {
+        g.playing = g.adopt(mem[p.state..p.log])
+        g.number = p.run
+    } else {
+        g.playing = false
+        g.notes.push("The part from input ${p.tick} of run ${p.run} has a damaged copy of the world and nothing leads to it.")
+    }
+    g.tick = p.tick
+    if g.playing && g.first == "" { g.first = "{${report_place(p.run, p.tick)}}" }
+    g.playing
+}
+
+/// Plays one event. The answer is false when the session did not take it.
+fn Review.play(mut g: Review, mem: [u32], event: recorder.Event) -> bool needs { Session } fails { Refused } {
+    match event {
+        .Open { seed, profile, from, to } => {
+            g.number += 1
+            g.tick = 0
+            let _ = deliver(mut g.run.notes, mem[from..to], false)?
+            g.run.open(seed, profile)
+        },
+        .Tick { keys, x, y, from, to } => {
+            let _ = deliver(mut g.run.notes, mem[from..to], false)?
+            if !g.run.advance(keys, x, y) { return false }
+            g.tick += 1
+            g.inputs += 1
+            true
+        },
+        .End => true,
+    }
+}
+
+/// What the covers say is wrong with the whole file.
+fn report_flaw(flaw: recorder.Flaw) -> str {
+    match flaw {
+        .Short => "The bug report is damaged: it ends before its first part does.",
+        .Covers => "The bug report is damaged: neither its beginning nor its end can be read.",
+        .Format => "A later version of Rend wrote this bug report.",
+        .Sizes => "The bug report is damaged: its sizes do not fit together.",
+        _ => "",
+    }
+}
+
+fn report_piece(p: recorder.Piece) -> str {
+    let place = "from input ${p.tick} of run ${p.run}"
+    match p.flaw {
+        .Empty => "Part ${p.slot + 1} is empty.",
+        .Front => "Part ${p.slot + 1} cannot be read.",
+        .Place => "Part ${p.slot + 1} is in the wrong place.",
+        .Stale => "Part ${p.slot + 1} is older than the rest and was left out.",
+        .Heads => "The part ${place} has lost its length. Its last inputs may be missing.",
+        .Log => "The part ${place} is damaged after ${p.ticks} inputs.",
+        .Cut => if p.log == 0 { "The file ends before part ${p.slot + 1}." } else { "The file ends in the part ${place}, after ${p.ticks} inputs." },
+        .None if p.late => "The last input of the part ${place} may be missing.",
+        .None if p.mended => "The part ${place} had a damaged length. The part after it has it too, so nothing is missing.",
+        .None | .Short | .Covers | .Format | .Sizes => "",
+    }
+}
+
+fn report_reason(reason: recorder.Reason) -> str {
+    match reason {
+        .Asked => "asked", .Rules => "rules", .Refused => "refused", .Picture => "picture", .Renderer => "renderer",
+        .Killed => "killed", .Other => "other",
+    }
+}
+
+fn report_list(texts: [str]) -> str { std.text.join([std.json.encode<str>(text) for text in texts], ",") }
+
+/// Plays all of it that is sound. The last input of a run that stopped has to stop it again, for the same reason. What does
+/// not come out as the report says is refused when nothing at its end is missing, and otherwise not called reproduced.
+fn report_replay(mem: [u32], rules: str, foreign: bool) -> str needs { Session, ProbeTrap } fails { Refused } {
+    let found = Vec.filled(recorder.SLOTS, recorder.Piece {})
+    let seen = recorder.survey(mem, mut found)
+    let flaw = report_flaw(seen.flaw)
+    if flaw != "" { fail Refused { message: flaw } }
+    let made = seen.who(mem)
+    let own = report_who(rules)?
+    if made[0] != REPORT_WHO { fail Refused { message: "A later version of Rend wrote this bug report." } }
+    if !report_same(made[4..12], own[4..12]) { fail Refused { message: "This is a bug report of ${report_text(made[4..12])}." } }
+    if !foreign && !report_same(made[1..4], own[1..4]) { fail Refused { message: "Other rules made this bug report." } }
+    let s = seen.shape
+    if s.world != WORLD / 4 || s.rest != REPORT_REST || s.out != rend.play.OUTPUT || s.most > INBOX_ROOM {
+        fail Refused { message: "The world in the bug report has ${4 * s.world} bytes and this one has ${WORLD}, so they cannot be compared." }
+    }
+
+    let g = Review { run: RendRun.new(), foreign }
+    if seen.worn { g.notes.push("One of the two covers of the report is damaged.") }
+    if seen.lost != 0 { g.notes.push("${seen.lost} damaged parts were left out when the report was made.") }
+    if seen.extra != 0 { g.notes.push("${4 * seen.extra} bytes of the file belong to nothing.") }
+    let ends = false // the file ended, so nothing is there of all the parts behind
+    for p in found.view_of()[..seen.all] {
+        let gone = p.flaw == .Cut && p.log == 0
+        let text = report_piece(p)
+        if text != "" && !(gone && ends) { g.notes.push(text) }
+        if gone { ends = true }
+    }
+    let note = report_text(seen.note(mem))
+    let stops = seen.reason is .Rules | .Refused
+    let stopped = ""
+    let ended = false // the stop came with the last input
+    for i in 0..seen.count {
+        let p = found[i]
+        if !g.enter(mem, p, i > 0)? { continue }
+        let c = p.read()
+        loop {
+            let event = c.next(mem)
+            if event == .End { break }
+            let ahead = c
+            let last = seen.ends && i + 1 == seen.count && ahead.next(mem) == .End
+            let fine = g.play(mem, event)?
+            // What the rules say about the end of a run belongs to its last input.
+            if fine && last { let _ = g.run.read_outcome(); fine = !probe_trapped() }
+            if fine { continue }
+            let trapped = probe_trapped()
+            let why = if trapped { probe_reason() } else { refused(g.run.notes, "The session refused the input.") }
+            let where = "input ${g.tick} of run ${g.number}"
+            if !last && !foreign { fail Refused { message: "Replay stopped at ${where}, before the end of the report: ${why}" } }
+            if last && !foreign && stops {
+                if g.tick != seen.detail { fail Refused { message: "Replay stopped at ${where} and the run in the report at input ${seen.detail}: ${why}" } }
+                if trapped != (seen.reason == .Rules) { fail Refused { message: "Replay stopped at ${where} in another way than in the report: ${why}" } }
+                if trapped && !report_same(report_note(why), seen.note(mem)) { fail Refused { message: "Replay stopped at ${where} for another reason. The report says: ${note}. Here it is: ${why}" } }
+            }
+            ended = last
+            stopped = "{${report_place(g.number, g.tick)},\"rules\":${trapped},\"why\":${std.json.encode<str>(why)}}"
+            break
+        }
+        if stopped != "" { break }
+    }
+    if g.first == "" { fail Refused { message: "Nothing in this bug report can be played.${if g.notes.is_empty() { "" } else { " ${std.text.join(g.notes, " ")}" }}" } }
+
+    let place = "input ${g.tick} of run ${g.number}"
+    if !seen.ends { g.notes.push(if g.playing { "The last part of the report is missing, from ${place} on." } else { "The end of the report is missing." }) }
+    let end = found[seen.count - 1]
+    // Whether all is there that the reason and the hash in the covers speak about.
+    let sure = seen.ends && seen.lost == 0 && end.flaw == .None && !end.late && g.playing
+    let reproduced = match seen.reason {
+        .Rules | .Refused => ended && g.tick == seen.detail,
+        .Killed => sure && (ended || stopped == ""),
+        _ => stopped == "" && g.playing && g.run.hash() == seen.detail,
+    }
+    // Other rules may come to the same end in another way.
+    if g.parted != "" { reproduced = false }
+    if sure && !foreign && !reproduced {
+        if stops { fail Refused { message: "The report says that the run stopped before ${place}, but here it goes on. The report says: ${note}" } }
+        if stopped != "" { fail Refused { message: "Replay stopped at ${place}, but in the report the run went on: ${stopped}" } }
+        fail Refused { message: "The world before ${place} is not the one in the report. Its hash is ${g.run.hash()} here and ${seen.detail} in the report." }
+    }
+    let out = "{\"reason\":\"${report_reason(seen.reason)}\",\"message\":${std.json.encode<str>(note)},\"from\":${g.first},\"inputs\":${g.inputs},\"compared\":${g.checked},\"reproduced\":${reproduced}"
+    if stopped != "" { out.push(",\"stopped\":${stopped}") }
+    if g.parted != "" { out.push(",\"parted\":${std.json.encode<str>(g.parted)}") }
+    if stopped == "" && g.playing { out.push(",\"end\":${run_state(g.run)?}") }
+    out.push(",\"damage\":[${report_list(g.notes)}]}\n")
+    out
+}
+
+fn report_words(bytes: [u8]) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 { words.push(std.bytes.load_u32_le(bytes, 4 * i)) }
+    words
+}
+
+/// report-run records, and `report RULES same|other FILE` plays a report.
+fn report_launch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Session, ProbeTrap } {
+    try {
+        if args[0] == "report-run" && args.len() == 8 { return report_run(args[1..])? }
+        if args[0] != "report" || args.len() != 4 { return usage() }
+        std.sys.Stdio.write_out(report_replay(report_words(std.sys.Fs.read(args[3])?), args[1], args[2] == "other")?)?
+        0
+    } catch {
+        Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind.message()}"); 1 },
+    }
+}
