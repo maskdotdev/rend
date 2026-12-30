@@ -355,6 +355,20 @@ test "pieces: a display that stays late because of the uploads never becomes the
     assert late <= 8
 }
 
+test "pieces: a display that becomes slower by itself holds the uploads back for some frames only" {
+    let all = states(4, 1)
+    for _ in 0..120 { all[0].pace.spent = 1; all[0].budget(100, 8333, 16) }
+    assert all[0].pace.units == 16
+    // A screen can go from 120 to 60 pictures a second, whatever is sent to it.
+    let sent = 0u32
+    for _ in 0..60 { all[0].pace.spent = 1; all[0].budget(100, 16667, 16); sent += all[0].pace.units }
+    assert sent > 300 && all[0].pace.units == 16
+    // The new pace counts from then on.
+    all[0].pace.spent = 1
+    all[0].budget(100, 33333, 16)
+    assert all[0].pace.units == 8
+}
+
 test "pieces: a damaged list is refused" {
     let all = states(4, 1)
     let list = shows([(1, 0, 100)])
