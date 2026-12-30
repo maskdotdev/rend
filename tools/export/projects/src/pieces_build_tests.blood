@@ -93,8 +93,8 @@ test "pieces: a compiled painter gives the same pixels in any bands and on any i
             files.push(move file)
         }
         // Orders as the game writes them: the piece, one draft and the data, which begins with the room.
-        let first = [(0u64, 1u32), (1, 5), (3, 128), (4, 128), (6, 1), (7, 2), (288, 3), (289, 0), (290, 77), (291, 0x203040)]
-        let second = [(0u64, 1u32), (1, 5), (3, 128), (4, 128), (6, 1), (7, 2), (288, 3), (289, 1), (290, 77), (291, 0x203040)]
+        let first = [(0u64, 1u32), (1, 5), (3, 128), (4, 128), (6, 1), (7, 2), (290, 3), (291, 0), (292, 77), (293, 0x203040)]
+        let second = [(0u64, 1u32), (1, 5), (3, 128), (4, 128), (6, 1), (7, 2), (290, 3), (291, 1), (292, 77), (293, 0x203040)]
         let wholes: Vec<Vec<u8>> = []
         for run in 0..3u64 {
             let (machine, e) = piece_bench(m, bytes, if run == 2 { second[..] } else { first[..] }, sizes)?

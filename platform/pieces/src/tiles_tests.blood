@@ -11,16 +11,23 @@ priv fn row_order(mut o: rend.Order, place: u32, version: u32) {
     o.final([rend.TileKey { z: 3, x: place, y: version }, rend.TileKey { z: 3, x: place + 1, y: version }])
 }
 
-priv struct Sim { s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
+/// With the tiles on both sides of those besides.
+priv fn wide_order(mut o: rend.Order, place: u32, version: u32) {
+    row_order(mut o, place, version)
+    if place != 0 { o.optional([rend.TileKey { z: 3, x: place - 1, y: version }]) }
+    o.optional([rend.TileKey { z: 3, x: place + 2, y: version }])
+}
+
+priv struct Sim { wide: bool, given: Vec<(u32, u32)>, s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
 
 priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
-    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, pauses: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
-        chains: [0; 256], slots: [Slot {}; 1024], needs: [Need {}; 512] }]
+    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, news: 0, pauses: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
+        chains: [0; 256], slots: [Slot {}; 1024], needs: [Need {}; 512], wished: [[rend.TileKey { source: 0, z: 0, x: 0, y: 0 }; 32]; 512] }]
     assert t[0].open([most], limit)
     let s = states(cells, 2)
     s[0].tiled = 1
     s[0].units = 16
-    Sim { s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
+    Sim { wide: false, given: [], s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
 }
 
 priv fn row_list(from: u32, count: u32, version: u32) -> Vec<u32> {
@@ -51,7 +58,7 @@ priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
             let entry = w.t[0].unasked(w.s[0])
             if entry == ENTRIES { break }
             let e = w.s[0].entries[entry]
-            row_order(mut w.o[0], e.place, e.version)
+            if w.wide { wide_order(mut w.o[0], e.place, e.version) } else { row_order(mut w.o[0], e.place, e.version) }
             assert w.t[0].take(mut w.s[0], entry, w.o[0])
         }
         w.t[0].refresh(mut w.s[0])
@@ -59,9 +66,14 @@ priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
         w.t[0].refresh(mut w.s[0])
         if w.t[0].leaving != 0 { continue }
         let .Some(n) = w.s[0].next() else { break }
+        w.t[0].choose(mut n)
         let list = [0u32; 64]
-        let count = w.t[0].list(n.entry, n.ready - 1, mut list)
-        assert count == if n.ready == 4 { 2u32 } else { 1 }
+        let count = w.t[0].list(n.entry, n.ready - 1, n.has, mut list)
+        assert count == (if n.ready == 4 { 2u32 } else { 1 }) + n.has.popcount() && (w.wide || n.has | n.lacks == 0)
+        let shown = w.s[0].entries[n.entry]
+        // What is finished is painted again only with all that it had and more.
+        if shown.stage == FINAL { assert n.ready == 4 && shown.has & ~n.has == 0 && shown.has != n.has }
+        w.given.push((n.place, n.has))
         // Everything that a painter gets is there.
         for i in 0..count.to_u64() { let there = false; for had in w.had { if had == list[i] { there = true } }; assert there }
         let shrink = if n.ready == 4 { 0u32 } else { 2 }
@@ -77,22 +89,29 @@ priv fn Sim.sound(w: Sim) {
     let held = 0u64
     let loading = 0u32
     let refs = Vec.filled(SLOTS, 0u32)
-    for n in w.t[0].needs { if n.live != 0 { for i in 0..n.ends[3].to_u64() { refs[n.slots[i].to_u64()] += 1 } } }
+    let wishes = Vec.filled(SLOTS, 0u32)
+    for n in w.t[0].needs {
+        if n.live == 0 { continue }
+        for i in 0..n.ends[4].to_u64() {
+            if n.slots[i] == NOWHERE { continue }
+            if n.live == WISHING || i >= n.ends[3].to_u64() { wishes[n.slots[i].to_u64()] += 1 } else { refs[n.slots[i].to_u64()] += 1 }
+        }
+    }
     for i in 0..SLOTS {
         let o = w.t[0].slots[i]
         held += o.size.to_u64()
         if o.state == LOADING { loading += 1 }
-        assert o.refs == refs[i]
+        assert o.refs.to_u32() == refs[i] && o.wishes.to_u32() == wishes[i]
         assert (o.state == ABSENT) == (o.ticket == 0)
     }
     // Those that no piece names are all in one row.
     let free = 0u64
-    for n in refs { if n == 0 { free += 1 } }
+    for i in 0..SLOTS { if refs[i] == 0 && wishes[i] == 0 { free += 1 } }
     let at = w.t[0].oldest
     let before = 0u32
     while at != 0 {
         let o = w.t[0].slots[at.to_u64() - 1]
-        assert o.refs == 0 && o.before == before && free != 0
+        assert o.refs == 0 && o.wishes == 0 && o.before == before && free != 0
         before = at
         at = o.after
         free -= 1
@@ -192,9 +211,13 @@ test "tiles: a new version has no draft and leaves the old piece alone" {
     for (_, key, _) in w.way { assert key.z == 3 && key.y == 1 }
 }
 
-test "tiles: whatever the camera and the server do, nothing leaks, room stays bounded and everything arrives" {
+test "tiles: whatever the camera and the server do, nothing leaks, room stays bounded and everything arrives" { wander(false)? }
+test "tiles: the same holds with optional ones, and none is painted again without gaining one" { wander(true)? }
+
+priv fn wander(wide: bool) fails { std.NotFound } {
     for (cells, limit) in [(40u32, 4096u32), (12, 300), (6, 100)] {
         let w = sim(cells, limit)
+        w.wide = wide
         let seed = 7u32 + cells
         let from = 40u32
         let version = 0u32
@@ -203,6 +226,7 @@ test "tiles: whatever the camera and the server do, nothing leaks, room stays bo
             let now = step * 16
             if seed >> 28 < 5 { from = std.num.min(from + (seed >> 20 & 3), 200) } else if seed >> 28 < 8 { from -= std.num.min(from, seed >> 20 & 7) }
             if seed >> 16 & 63 == 0 { version ^= 1 }
+            if wide && seed >> 17 & 127 == 0 { while w.way.len() != 0 { let _ = w.came(0, 0, FAILED, now)? }; w.s[0].lost(cells) }
             let list = row_list(from, 4, version)
             assert w.s[0].settle(mut list, now)
             for i in 0..4u32 { w.s[0].expect(1, from + 4 + i, version, BOTH_SIDES, 300 * i) }
@@ -268,4 +292,161 @@ test "tiles: a still picture looks for nothing and a pause ends all the same" {
     w.frame(260)?
     w.frame(270)?
     assert w.s[0].unfinished() == 0 && w.t[0].asked != 0 && w.t[0].brought != 0 && w.t[0].pauses == 0
+}
+
+test "tiles: optional ones are never fetched or waited for, and a finished piece gets better once" {
+    let plain = sim(16, 4096)
+    let w = sim(16, 4096)
+    w.wide = true
+    for step in 0..3u32 {
+        let list = row_list(4, 1, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        let same = row_list(4, 1, 0)
+        assert plain.s[0].settle(mut same, step * 16)
+        plain.frame(step * 16)?
+        while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)?; let _ = plain.came(0, 1000, CAME, step * 16)? }
+    }
+    assert w.fetched == plain.fetched && w.fetched == 3 && w.painted == plain.painted && w.s[0].unfinished() == 0
+    let (_, first) = w.given[w.given.len() - 1]
+    assert first == 0
+    // Two pieces further right come into view. Their tiles are on the way, so the one that is there waits for them.
+    let before = w.painted.len()
+    for step in 3..6u32 {
+        let list = row_list(4, 3, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        for (place, _) in w.painted[before..] { assert step > 3 || place != 4 }
+        while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)? }
+    }
+    let again: Vec<u32> = []
+    for i in before..w.given.len() { let (place, has) = w.given[i]; if place == 4 { again.push(has) } }
+    assert again == [2]
+    // The one on the left comes as well, and nothing is painted twice after that.
+    for step in 6..20u32 {
+        let list = row_list(3, 4, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)? }
+    }
+    again.clear()
+    for i in before..w.given.len() { let (place, has) = w.given[i]; if place == 4 { again.push(has) } }
+    assert again == [2, 3]
+    // Everything that was fetched was needed: 3 to 7 and two drafts.
+    assert w.fetched == 7
+}
+
+test "tiles: what gets better gives way to what is empty, and one that cannot get better stays" {
+    let w = sim(3, 4096)
+    w.wide = true
+    let list = row_list(4, 2, 0)
+    assert w.s[0].settle(mut list, 0)
+    w.frame(0)?
+    while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, 0)? }
+    w.frame(0)?
+    let again = row_list(4, 2, 0)
+    assert w.s[0].settle(mut again, 16)
+    let shown = source(again, 0)
+    assert shown.is_some()
+    w.s[0].budget(0, 0, 16)
+    w.t[0].frame()
+    w.t[0].refresh(mut w.s[0])
+    let count = 0u32
+    for e in w.s[0].entries { if e.painter != 0 && e.stage == FINAL && e.lacks != 0 { count += 1; assert w.s[0].urgency(e) >> 32 == BETTER } }
+    assert count == 2
+    for step in 2..6u32 {
+        let next = row_list(4, 2, 0)
+        assert w.s[0].settle(mut next, step * 16) && source(next, 0).is_some()
+        w.frame(step * 16)?
+    }
+    assert w.s[0].empty() == 0
+    // A painter that fails with more tiles is not asked again, and the piece stays.
+    for i in 0..ENTRIES { if w.s[0].entries[i].stage == FINAL { w.s[0].entries[i].lacks = 1; w.s[0].refuse(i, 100); assert w.s[0].entries[i].lacks == 0 && w.s[0].entries[i].cell != 0 && w.s[0].entries[i].fails == 0 } }
+}
+
+test "tiles: wishes give way when every slot is needed" {
+    let w = sim(64, 4096)
+    let o = rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })
+    // 32 pieces with 64 tiles each, half of them optional, name 2048 tiles. There are slots for 1024.
+    let list = row_list(0, 32, 0)
+    assert w.s[0].settle(mut list, 0)
+    let taken = 0u32
+    for i in 0..32u32 {
+        w.t[0].frame()
+        let entry = w.t[0].unasked(w.s[0])
+        assert entry != ENTRIES
+        let place = w.s[0].entries[entry].place
+        o.begin(rend.Piece { place, width: 256, height: 256 })
+        let keys: Vec<rend.TileKey> = []
+        for k in 0..64u32 { keys.push(rend.TileKey { z: 9, x: place, y: k }) }
+        o.final(keys[..32])
+        o.optional(keys[32..])
+        assert o.whole() && w.t[0].take(mut w.s[0], entry, o)
+        if w.s[0].entries[entry].known != 0 { taken += 1 }
+        w.sound()
+    }
+    assert taken == 32
+}
+
+test "tiles: a piece gets better as well after a long way that left every slot full" {
+    let w = sim(64, 65_536)
+    w.wide = true
+    let now = 0u32
+    for from in 0..320u32 {
+        for _ in 0..3u32 {
+            now += 16
+            let list = row_list(from * 4, 4, 0)
+            assert w.s[0].settle(mut list, now)
+            w.frame(now)?
+            while w.way.len() != 0 { let _ = w.came(0, 100, CAME, now)? }
+        }
+    }
+    let there = 0u64
+    for o in w.t[0].slots { if o.state == THERE { there += 1 } }
+    assert there == SLOTS
+    // The last piece of a row lacks the tile after it, which only the next piece brings.
+    for (from, count) in [(4000u32, 2u32), (4000, 3), (4000, 4)] {
+        let fetched = w.fetched
+        for _ in 0..4u32 {
+            now += 16
+            let list = row_list(from, count, 0)
+            assert w.s[0].settle(mut list, now)
+            w.frame(now)?
+            while w.way.len() != 0 { let _ = w.came(0, 100, CAME, now)? }
+        }
+        assert w.fetched - fetched == if count == 2 { 4 } else { 1 }
+        for e in w.s[0].entries {
+            if e.painter == 0 || e.seen != w.s[0].frame { continue }
+            assert e.stage == FINAL && (e.has & 2 != 0) == (e.place + 2 <= from + count)
+        }
+    }
+}
+
+test "tiles: a piece waits while more of its optional ones are on the way, but not for one that failed" {
+    for lost in [false, true] {
+        let w = sim(16, 4096)
+        w.wide = true
+        for step in 0..2u32 {
+            let list = row_list(4, 1, 0)
+            assert w.s[0].settle(mut list, step * 16)
+            w.frame(step * 16)?
+            while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)? }
+        }
+        let again = row_list(4, 1, 0)
+        assert w.s[0].settle(mut again, 32)
+        w.frame(32)?
+        let before = w.given.len()
+        // The pieces on both sides bring one each, and the one on the right is there long before.
+        let wide = row_list(3, 3, 0)
+        assert w.s[0].settle(mut wide, 48)
+        w.frame(48)?
+        for i in 0..w.way.len() { let (_, key, _) = w.way[i]; if key.x == 6 && key.z == 3 { let _ = w.came(i, 1000, CAME, 60)?; break } }
+        w.frame(64)?
+        for (place, _) in w.given[before..] { assert place != 4 }
+        while w.way.len() != 0 { let _ = w.came(0, 1000, if lost { FAILED } else { CAME }, 70)? }
+        w.frame(80)?
+        let got: Vec<u32> = []
+        for (place, has) in w.given[before..] { if place == 4 { got.push(has) } }
+        assert got == [if lost { 2u32 } else { 3 }]
+    }
 }

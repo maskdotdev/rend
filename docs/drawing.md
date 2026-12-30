@@ -194,8 +194,22 @@ were not needed for longest leave first. It counts a tile on its way as large as
 more. A single piece whose tiles need more gets them all the same. A server on another host has to
 allow requests from the page. Tiles never reach the world or a recording.
 
+Some tiles only make a piece better, such as those beside it when a line should go on across the edge. Name them after `final`.
+
+```blood
+    o.final([own])
+    o.optional([left, right, above, below]) // up to 32, which count among the 64
+```
+
+No draft and no piece waits for them, and nobody fetches them for this piece. The painter gets those that are there at that moment, after the
+tiles of `final`, and finds out by their `key` which ones they are. All rows of a job get the same. When more have come because other
+pieces needed them, the finished piece is painted once more with all that it had and the new ones. It shows as it was until the new one is
+whole. That happens only after everything else was painted, waits while more of them are on their way for something in view, and at
+most once for each optional tile. It never fetches one again, so a piece whose own tiles have left stays as it is. Since the same
+numbers can then mean two pictures, these should differ in no more than what a player may miss.
+
 `rend.Order.new(piece)` makes an order in a test. `order.tiles(stage)` reads the tiles of a stage, from 0 to 2 for the drafts and 3 for
-the finished piece.
+the finished piece. `order.options()` reads the optional ones.
 
 [Mosaic](../tests/games/mosaic) is a small game with such pieces.
 

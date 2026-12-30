@@ -18,6 +18,11 @@ impl rend.Painter for Painter {
     fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
         if given.data.len() != 2 || given.tiles.len() == 0 { return .Failed }
         let size = job.width.to_u64() / STONES
+        // The tile on the right is always there, and the one below only sometimes.
+        let own = given.tiles[0]
+        let right = own
+        let below = own
+        for t in given.tiles { if t.key.x == own.key.x + 1 { right = t } else if t.key.y == own.key.y + 1 { below = t } }
         let at = 0u64
         for y in job.from.to_u64()..job.to.to_u64() {
             for x in 0..job.width.to_u64() {
@@ -26,8 +31,9 @@ impl rend.Painter for Painter {
                     let half = job.width.to_u64() / 2
                     stone(given.tiles[0], (given.data[0] % 4 * 2).to_u64() + x / half, (given.data[1] % 4 * 2).to_u64() + y / half)
                 } else if x % size == 0 || y % size == 0 { 0xff181410 }
-                else if x / size + 1 == STONES && given.tiles.len() == 2 && x % size * 2 >= size { stone(given.tiles[1], 0, y / size) }
-                else { stone(given.tiles[0], x / size, y / size) }
+                else if x / size + 1 == STONES && right.key != own.key && x % size * 2 >= size { stone(right, 0, y / size) }
+                else if y / size + 1 == STONES && below.key != own.key && y % size * 2 >= size { stone(below, x / size, 0) }
+                else { stone(own, x / size, y / size) }
                 at += 1
             }
         }

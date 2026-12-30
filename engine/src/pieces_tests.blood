@@ -70,7 +70,7 @@ test "pieces: sides have to be whole eighths up to 2048" {
 
 test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
     let orders = [Order.new(GROUND)]
-    assert orders[0].whole() && orders[0].shrink(0) == 0 && orders[0].length() == 289
+    assert orders[0].whole() && orders[0].shrink(0) == 0 && orders[0].length() == 291
     let key = TileKey { z: 4, x: 2, y: 3 }
     orders[0].draft([key], 3)
     let other = TileKey { z: 5, x: 4, y: 6 }
@@ -82,7 +82,7 @@ test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
     orders[0].data([1, 2])
     orders[0].data([3])
     assert orders[0].whole() && orders[0].shrink(0) == 3 && orders[0].shrink(1) == 1 && orders[0].shrink(2) == 0
-    assert orders[0].ends == [1, 3, 0, 6] && orders[0].given() == [1, 2, 3] && orders[0].length() == 292
+    assert orders[0].ends == [1, 3, 0, 6, 0] && orders[0].given() == [1, 2, 3] && orders[0].length() == 294
     // A finer draft cannot come before a coarser one.
     orders[0].draft([], 2)
     assert !orders[0].whole()
@@ -92,6 +92,33 @@ test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
     orders[0].data(many)
     assert orders[0].whole()
     orders[0].data([1])
+    assert !orders[0].whole()
+}
+
+test "pieces: optional tiles come after the finished ones and are 32 at most" {
+    let orders = [Order.new(GROUND)]
+    let keys: Vec<TileKey> = []
+    for x in 0..33u32 { keys.push(TileKey { z: 1, x, y: 0 }) }
+    orders[0].draft([keys[0]], 1)
+    // Without `final` the piece needs none of them.
+    orders[0].optional([keys[1]])
+    assert orders[0].whole() && orders[0].tiles(3).len() == 0 && orders[0].options() == [keys[1]]
+    orders[0].begin(GROUND)
+    orders[0].draft([keys[0]], 1)
+    orders[0].final([keys[2], keys[3]])
+    assert orders[0].options().len() == 0
+    orders[0].optional([keys[4]])
+    orders[0].optional([keys[5], keys[6]])
+    assert orders[0].whole() && orders[0].tiles(0) == [keys[0]] && orders[0].tiles(3) == [keys[2], keys[3]] && orders[0].options() == [keys[4], keys[5], keys[6]]
+    orders[0].bring(5)
+    assert orders[0].brought() == 5
+    orders[0].final([keys[0]])
+    assert !orders[0].whole()
+    orders[0].begin(GROUND)
+    assert orders[0].whole() && orders[0].options().len() == 0 && orders[0].brought() == 0
+    orders[0].optional(keys[..32])
+    assert orders[0].whole()
+    orders[0].optional([keys[32]])
     assert !orders[0].whole()
 }
 

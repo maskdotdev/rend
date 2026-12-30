@@ -112,10 +112,12 @@ pub fn next_tiled<W: rend.play.Game>(r: [W], mut d: TiledDesk, now: u32, busy: u
     let late = d.tiles.forget()
     if late != 0 { d.desk.act[0] = late; return FORGET }
     let .Some(n) = d.desk.state.next() else { return NOTHING }
+    d.tiles.choose(mut n)
     let stage = n.ready - 1
     let p = rend.Piece { painter: n.painter, place: n.place, version: n.version, width: n.size & 0xffff, height: n.size >> 16 }
     d.desk.order.begin(p)
     W.piece(r[0], p, mut d.desk.order)
-    let tiles = d.tiles.list(n.entry, stage, mut d.list)
+    d.desk.order.bring(n.has)
+    let tiles = d.tiles.list(n.entry, stage, n.has, mut d.list)
     d.desk.paint(n, stage, tiles)
 }
