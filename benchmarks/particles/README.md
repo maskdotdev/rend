@@ -76,6 +76,23 @@ At 120 Hz, eight walls accounted for 8,074 of the 8,453 additional pictures read
 
 With six walls, 5 → 12 missed intervals first crossed the 1½-period threshold at GPU completion. Another 3 → 10 first crossed it at wake-up. We counted gaps touching out-of-order completions, missing callbacks and missing submissions separately before comparing the requested time, wake, submission and completion of consecutive frames. The longest original stall explained only part of the variation. Both builds inherited the same 11 skipped callbacks when we replayed that schedule. They missed 22 → 17 GPU intervals and finished 1,376 → 1,392 pictures on time out of 1,440.
 
+### What reached the 120 Hz display
+
+We compared `cfeb2272` with `ea19f09a` in 16 pairs of signed, full-screen Mac players at 3024 × 1701. Each run measured 4.8 seconds after three seconds of warm-up. Every window stayed visible and every confirmed world matched its recording. Times below are means. The latency clock starts when the refresh callback runs and stops at Metal's reported presentation time.
+
+| Scene | Pairs | Presented per second | Missed at 120 Hz | GPU time | Callback to presentation | 95th percentile |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Four walls | 8 | 119.95 → 119.56 | 2 → 17 | 5.62 → 5.37 ms | 24.88 → 25.38 ms | 25.48 → 33.15 ms |
+| Six walls | 4 | 119.53 → 119.84 | 9 → 3 | 5.41 → 5.33 ms | 24.83 → 24.79 ms | 25.21 → 25.25 ms |
+| Eight walls | 4 | 119.95 → 118.90 | 1 → 21 | 7.38 → 5.50 ms | 29.12 → 26.80 ms | 33.11 → 33.07 ms |
+| All | 16 | 119.84 → 119.46 | 12 → 41 | 6.01 → 5.39 ms | 25.93 → 25.59 ms | 33.10 → 33.07 ms |
+
+Mean latency fell in eight pairs. **Ten pairs missed more refreshes**, three tied and three improved. Removing any one pair still leaves 20 to 34 extra missed intervals. Metal confirmed 9,170 → 9,143 presentations, with 50 → 51 callbacks still pending and no explicit drops. The longest gap was 16.67 ms in both builds. Neither missed an interval against a 60 Hz budget on this 120 Hz display.
+
+The macOS process power estimate fell in 15 pairs. CPU use fell in 13 but rose in three of the four eight-wall pairs. The median change in peak process footprint within a pair was +0.12 MiB. The energy estimate covers the process alone. These brief Mac runs cannot establish phone battery life.
+
+The player cut the surface limit from three to two five times. It restored three after just two submissions every time. Fourteen missed refreshes came in the three frames following these cuts. Another 22 fell within six frames before or one frame after the three increases from the initial limit, including the frame of the increase. Five fell outside both windows. These are timing associations. The trace does not tell us when the compositor released a surface.
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
