@@ -1,5 +1,5 @@
 // The players of Legions and Grand Siege: one offline page, one Mac app and the library that trains agents. They run the rules
-// of examples/siege through tools/siege/bridge and share the artwork that examples/siege/art.mjs makes.
+// of examples/siege through tools/siege/bridge and share the artwork that examples/siege/art makes.
 namespace projects
 
 priv const SIEGE_WEB: str = "platform/web"

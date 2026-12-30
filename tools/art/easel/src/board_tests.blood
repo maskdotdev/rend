@@ -1,0 +1,207 @@
+// What a board paints, with values that follow from the geometry.
+namespace easel
+
+const WHITE: u32 = 0xffffff
+
+priv fn pixel(b: Board, x: u64, y: u64) -> u32 { b.image.pixels[y*b.image.width+x] }
+priv fn alpha(b: Board, x: u64, y: u64) -> u32 { pixel(b, x, y) >> 24 }
+// All that was painted, in whole pixels.
+priv fn sum(b: Board) -> f64 {
+    let all = 0u64
+    for p in b.image.pixels.view_of() { all += (p >> 24).to_u64() }
+    all.to_f64()/255.0
+}
+priv fn close(a: f64, b: f64, by: f64) -> bool { (a-b).abs() <= by }
+priv fn painted(shape: Shape) -> Board {
+    let b = Board.new(64, 64)
+    b.fill(shape, flat(rgb(WHITE)))
+    b
+}
+
+test "a pixel gets as much of a color as the shape covers of it" {
+    let b = painted(rect(2.0, 3.5, 4.25, 2.0))
+    assert alpha(b, 2, 4) == 255
+    assert alpha(b, 2, 3) == 128
+    assert alpha(b, 6, 4) == 64
+    assert alpha(b, 6, 3) == 32
+    assert alpha(b, 7, 4) == 0
+    let triangle = painted(polygon([(0.0, 0.0), (8.0, 8.0), (0.0, 8.0)]))
+    for i in 0u64..8 { assert alpha(triangle, i, i) == 128 }
+    assert close(sum(triangle), 32.0, 0.1)
+    // Outside the picture nothing is painted, and nothing stops either.
+    assert close(sum(painted(rect(-5.0, -5.0, 200.0, 8.0))), 64.0*3.0, 0.001)
+}
+
+test "curves, circles and holes have their true area" {
+    assert close(sum(painted(ellipse(32.0, 32.0, 20.0, 10.0))), std.f64.PI*200.0, 1.0)
+    let bow = Shape.new()
+    bow.start(4.0, 40.0)
+    bow.quad(20.0, 8.0, 36.0, 40.0)
+    assert close(sum(painted(bow)), 2.0/3.0*32.0*16.0, 1.0)
+    let wave = Shape.new()
+    wave.start(4.0, 40.0)
+    wave.curve(4.0, 20.0, 36.0, 20.0, 36.0, 40.0)
+    assert close(sum(painted(wave)), 32.0*20.0*0.6, 1.0)
+    // Two parts that overlap are painted once. A part that goes round the other way cuts a hole.
+    let cross = rect(10.0, 20.0, 30.0, 10.0)
+    cross.start(20.0, 10.0)
+    cross.line(30.0, 10.0)
+    cross.line(30.0, 40.0)
+    cross.line(20.0, 40.0)
+    assert close(sum(painted(cross)), 500.0, 0.001)
+    let frame = rect(10.0, 10.0, 20.0, 20.0)
+    frame.start(15.0, 15.0)
+    frame.line(15.0, 25.0)
+    frame.line(25.0, 25.0)
+    frame.line(25.0, 15.0)
+    assert close(sum(painted(frame)), 300.0, 0.001)
+}
+
+test "a line has its width, with pointed or round corners" {
+    let square = rect(10.0, 10.0, 20.0, 20.0)
+    let b = Board.new(64, 64)
+    b.stroke(square, flat(rgb(WHITE)), Pen { width: 4.0 })
+    assert close(sum(b), 24.0*24.0-16.0*16.0, 0.001)
+    assert alpha(b, 8, 8) == 255 && alpha(b, 7, 8) == 0
+    let round = Board.new(64, 64)
+    round.stroke(square, flat(rgb(WHITE)), Pen { width: 4.0, round: true })
+    assert close(sum(round), 24.0*24.0-16.0*16.0-(16.0-std.f64.PI*4.0), 0.3)
+    let open = Shape.new()
+    open.start(10.0, 10.0)
+    open.line(30.0, 10.0)
+    let line = Board.new(64, 64)
+    line.stroke(open, flat(rgb(WHITE)), Pen { width: 3.0 })
+    assert close(sum(line), 60.0, 0.1)
+}
+
+test "colors are laid over, onto and under what is there" {
+    let b = Board.new(3, 1)
+    b.fill(rect(0.0, 0.0, 2.0, 1.0), flat(rgb(0x204060)))
+    assert pixel(b, 0, 0) == 0xff604020 // red comes first in memory
+    b.mode = .Atop
+    b.fill(rect(1.0, 0.0, 2.0, 1.0), flat(rgb(0xff0000).alpha(128)))
+    assert pixel(b, 1, 0) == 0xff302090
+    assert pixel(b, 2, 0) == 0
+    b.mode = .Under
+    b.fill(rect(0.0, 0.0, 3.0, 1.0), flat(rgb(0x00ff00)))
+    assert pixel(b, 0, 0) == 0xff604020
+    assert pixel(b, 2, 0) == 0xff00ff00
+}
+
+test "colors run along a line and around a point" {
+    let b = Board.new(11, 1)
+    b.fill(rect(0.0, 0.0, 11.0, 1.0), ramp(0.5, 0.0, 10.5, 0.0, [rgb(0), rgb(0xff0000), rgb(0x0000ff)]))
+    assert pixel(b, 0, 0) == 0xff000000
+    assert pixel(b, 5, 0) == 0xff0000ff
+    assert pixel(b, 10, 0) == 0xffff0000
+    assert pixel(b, 1, 0) == 0xff000033
+    let ring = Board.new(21, 21)
+    let edge = rgb(WHITE).alpha(0)
+    ring.fill(rect(0.0, 0.0, 21.0, 21.0), halo(10.5, 10.5, 2.0, 8.0, [(0.0, rgb(WHITE)), (1.0, edge)]))
+    assert alpha(ring, 10, 10) == 255 && alpha(ring, 12, 10) == 255
+    assert alpha(ring, 15, 10) == 128 && alpha(ring, 10, 5) == 128
+    assert alpha(ring, 18, 10) == 0
+    let gold = hsl(120.0, 100.0, 25.0)
+    assert close(gold.g.to_f64(), 128.0/255.0, 0.0001) && gold.r == 0.0 && gold.b == 0.0
+}
+
+test "a shade is as strong as its shape, lies below it and is soft on all sides alike" {
+    let b = Board.new(64, 64)
+    b.cast(Shape.new(), flat(rgb(WHITE)), Shade { color: rgb(0), down: 4.0, blur: 6.0 })
+    assert sum(b) == 0.0
+    let far = Board.new(64, 64)
+    far.cast(rect(28.0, 8.0, 8.0, 8.0), flat(rgb(WHITE)), Shade { color: rgb(0), down: 24.0, blur: 6.0 })
+    assert close(sum(far), 128.0, 1.5)
+    for i in 1u64..20 {
+        assert alpha(far, 31, 36+i) == alpha(far, 32, 35-i)
+        assert alpha(far, 31-i, 36) == alpha(far, 32+i, 36)
+    }
+    assert pixel(far, 30, 10) == 0xffffffff
+    // A shape outside the room throws the same shade into it.
+    let part = Board.new(64, 64)
+    let _ = part.only([Area { x: 20, y: 34, w: 12, h: 30 }])
+    part.cast(rect(28.0, 8.0, 8.0, 8.0), flat(rgb(WHITE)), Shade { color: rgb(0), down: 24.0, blur: 6.0 })
+    for y in 34u64..64 { for x in 20u64..32 { assert pixel(part, x, y) == pixel(far, x, y) } }
+}
+
+test "nothing leaves the room of a board, and moving, turning and scaling move the shape" {
+    let b = Board.new(64, 64)
+    let old = b.shift(10.0, 0.0)
+    let room = b.only([Area { x: 0, y: 0, w: 4, h: 64 }, Area { x: 20, y: 0, w: 4, h: 64 }])
+    b.cast(rect(-8.0, 10.0, 60.0, 10.0), flat(rgb(WHITE)), Shade { color: rgb(0), down: 3.0, blur: 5.0 })
+    for y in 0u64..64 { for x in 0u64..64 { if !(x >= 10 && x < 14 || x >= 30 && x < 34) { assert pixel(b, x, y) == 0 } } }
+    assert alpha(b, 12, 15) == 255
+    b.room = room
+    b.at = old
+    b.fill(rect(0.0, 0.0, 1.0, 1.0), flat(rgb(WHITE)))
+    assert alpha(b, 0, 0) == 255
+    b.clear(Area { x: -3, y: -3, w: 100, h: 100 })
+    assert sum(b) == 0.0
+    b.at = b.at.shift(32.0, 32.0).turn(std.f64.PI/2.0).scale(2.0, 1.0)
+    b.fill(rect(0.0, 0.0, 10.0, 5.0), flat(rgb(WHITE)))
+    assert close(sum(b), 100.0, 0.01)
+    assert alpha(b, 28, 50) == 255 && alpha(b, 33, 40) == 0
+}
+
+test "a picture keeps its pixels on whole places and is mixed between them" {
+    let two = projects.Texture { width: 2, height: 1, pixels: [0xff0000ff, 0xff00ff00] }
+    let b = Board.new(4, 2)
+    b.picture(two, 1.0, 0.0, 1.0)
+    assert b.image.pixels == [0u32, 0xff0000ff, 0xff00ff00, 0, 0, 0, 0, 0].to_vec()
+    let mirrored = Board.new(2, 1)
+    let _ = mirrored.shift(2.0, 0.0)
+    mirrored.scale(-1.0, 1.0)
+    mirrored.picture(two, 0.0, 0.0, 1.0)
+    assert mirrored.image.pixels == [0xff00ff00u32, 0xff0000ff].to_vec()
+    let faint = Board.new(2, 1)
+    faint.picture(two, 0.0, 0.0, 0.5)
+    assert alpha(faint, 0, 0) == 128
+}
+
+test "letters stand on their line, as wide as the font says, and a missing one is named" {
+    provide { std.sys.Host } {
+        let job = Job.at(std.sys.Fs.resolve(".")?, "", "")
+        let face = job.face("fira-sans")?
+        let print = Print { size: 40.0 }
+        let one = face.width("H", print)
+        assert one > 20.0 && one < 32.0
+        assert close(face.width("HH", Print { size: 40.0, spacing: 3.0 }), 2.0*one+6.0, 0.001)
+        assert face.width("AV", print) < face.width("A", print)+face.width("V", print)
+        // An H is upright: its stems start and end on the same rows, and its bar is between them.
+        let b = Board.new(128, 64)
+        b.fill(face.words("H", 64.0, 32.0, Print { size: 40.0, align: .Center })?, flat(rgb(WHITE)))
+        let rows = [y for y in 0u64..64 if [x for x in 0u64..128 if alpha(b, x, y) > 200].len() > 4]
+        assert rows.len() >= 26 && rows.len() <= 29 // 0.69 of the size
+        assert rows[rows.len()-1]-rows[0]+1 == rows.len()
+        for y in rows.view_of() { for i in 0u64..40 { let a = alpha(b, 63-i, y); let c = alpha(b, 64+i, y); assert a.to_i64()-c.to_i64() < 12 && c.to_i64()-a.to_i64() < 12 } }
+        // They stand on whole pixels, so a small step changes nothing.
+        let moved = Board.new(128, 64)
+        moved.fill(face.words("H", 64.0, 32.3, Print { size: 40.0, align: .Center })?, flat(rgb(WHITE)))
+        assert moved.image.pixels == b.image.pixels
+        let why = ""
+        try { let _ = face.words("a\u{4e00}", 0.0, 0.0, print)? } catch { projects.Invalid { message } => { why = message } }
+        assert why == "The font fira-sans has no letter for code 19968"
+    }
+}
+
+priv fn refused(file: [u8]) -> bool { try { let _ = face_read("cut", file)?; false } catch { projects.Invalid { .. } => true } }
+
+test "a damaged font is refused" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read("tools/art/strikes/cinzel.rfo")?
+        for cut in [0u64, 4, 7, 60, file.len()-1] { assert refused(file[0..cut]) }
+        let raw = std.compress.deflate.inflate_zlib(file[4..], std.compress.deflate.Options { max_out: 1u64 << 24 })?
+        for size in [0u64, 4, 400, 5000, raw.len()-1] {
+            let short: Vec<u8> = std.bytes.of_str("RFO1")
+            std.compress.deflate.deflate_zlib_level_into(raw[0..size], 6, mut short)
+            assert refused(short)
+        }
+        let whole: Vec<u8> = std.bytes.of_str("RFO1")
+        std.compress.deflate.deflate_zlib_level_into(raw, 6, mut whole)
+        assert face_read("whole", whole)?.name == "whole"
+        raw.push(0)
+        let long: Vec<u8> = std.bytes.of_str("RFO1")
+        std.compress.deflate.deflate_zlib_level_into(raw, 6, mut long)
+        assert refused(long)
+    }
+}

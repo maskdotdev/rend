@@ -1,0 +1,4 @@
+Package { name: "siege_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
+    deps: [Dep { name: "easel", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
+        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }],
+    test_deps: [Dep { name: "siege" }] }

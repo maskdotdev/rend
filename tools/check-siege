@@ -3,4 +3,10 @@
 set -eu
 export BLOOD_NO_VERDICT_CACHE=1
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+if [ -d "${FRACTARA_ROOT:-$HOME/code/games/fractara}/assets/runtime-source" ]; then
+    ./rend blood test examples/siege/art --release --guard --format=compact
+else
+    ./rend blood test examples/siege/art --skip-tag fractara --release --guard --format=compact
+    echo 'Skipped the real artwork. It needs a Fractara checkout, see docs/milestone-9.md.'
+fi
 exec node tests/siege/check.mjs "$@"

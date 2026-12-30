@@ -1,6 +1,6 @@
 namespace siege
 
-// All positions in the atlas are fixed by art.mjs and interface.mjs. The top of the atlas is
+// All positions in the atlas are fixed by examples/siege/art. The top of the atlas is
 // the whole opaque field. No cache or renderer state needs to survive a replay or a rewind.
 const FRAME_PIXELS: u64 = 1536 * 864
 /// Half of a split 12x frame: 36 field rows at 12 pixels each.

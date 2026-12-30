@@ -1,0 +1,4 @@
+// The art of Legions. All three battles use one recipe, in examples/siege/art.
+namespace legions_art
+
+pub fn main() -> u8 { provide { std.sys.Host, std.tasks.PoolTasks } { siege_art.run(.Legions) } }

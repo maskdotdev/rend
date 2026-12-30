@@ -1,0 +1,118 @@
+// What the two large battles have instead of the circles: tiny fighters, pennants and light.
+namespace siege_art
+
+// The cells of the fighters are four rows of 30. The first keeps the five poses of each kind for the close view. The
+// other three hold 72 small poses, 16 pictures of silk and two pools of light.
+fn legions(mut b: easel.Board) fails { projects.Invalid } {
+    spells(mut b)
+    let ranks = projects.Texture { width: 960, height: 32, pixels: [b.image.pixels[(864+i/960)*WIDTH+i%960] for i in 0..960*32] }
+    // A shadow under each rank, behind the marks of its side. It costs nothing more, since it is part of the pose.
+    for i in 0..30 {
+        let old = cell(mut b, i)
+        b.mode = .Under
+        shadow(mut b, 12.0, 27.0, 12.0, 4.0)
+        b.mode = .Over
+        b.at = old
+    }
+    b.clear(easel.Area { x: 0, y: 896, w: 960, h: 96 })
+    for kind in 0..6 {
+        for frame in 0..3 {
+            let size = [12u64, 11, 12, 11, 12, 14][kind]
+            let pose = [0u64, 1, 3][frame]
+            let base = projects.smooth_draw(ranks, [(5*kind+pose)*32, 0, 32, 32], size, size, 16, 16)?
+            projects.smooth_plain(mut base)
+            for style in 0..4 {
+                let old = cell(mut b, 30+style*18+kind*3+frame)
+                shadow(mut b, 15.0, 20.0, 5.0, 2.0)
+                b.picture(soften(tiny(base, kind, style))?, 8.0, 8.0, 1.0)
+                b.at = old
+            }
+        }
+    }
+    for side in 0..2 {
+        for frame in 0..8 {
+            let old = cell(mut b, 102+side*8+frame)
+            pennant(mut b, side == 1, frame.to_f64())
+            b.at = old
+        }
+        let old = cell(mut b, 118+side)
+        let tint = easel.rgb(if side == 1 { 0xff540e } else { 0x10d6fc })
+        let near = easel.rgb(if side == 1 { 0xffcb45 } else { 0xa3efff }).alpha(0xfa)
+        b.fill(easel.rect(0.0, 0.0, 32.0, 32.0), easel.halo(16.0, 16.0, 0.0, 16.0,
+            [(0.0, easel.rgb(0xfff7cc)), (0.12, near), (0.27, tint.alpha(0xa0)), (0.62, tint.alpha(0x25)), (1.0, tint.alpha(0))]))
+        b.at = old
+    }
+}
+
+// Moves the origin to one of the cells and returns the old place.
+priv fn cell(mut b: easel.Board, index: u64) -> easel.Place { b.shift((index%30*32).to_f64(), CELLS+(index/30*32).to_f64()) }
+
+// A small pose with more contrast, in the color of its side or of what happens to it. A bright rim on the helmet keeps
+// copper armor apart from a field of yellow grass.
+priv fn tiny(base: projects.Texture, kind: u64, style: u64) -> projects.Texture {
+    let own: [[f64; 3]; 6] = [[25.0, 158.0, 241.0], [43.0, 211.0, 221.0], [136.0, 141.0, 255.0],
+        [202.0, 62.0, 122.0], [243.0, 100.0, 33.0], [207.0, 48.0, 26.0]]
+    let color: [f64; 3] = match style {
+        0 => own[kind],
+        1 => [255.0, 245.0, 201.0],
+        2 => [70.0, 221.0, 255.0],
+        _ => if kind < 3 { [255.0, 206.0, 69.0] } else { [224.0, 102.0, 255.0] },
+    }
+    let mix = [0.38f64, 0.84, 0.71, 0.68][style]
+    let out = projects.Texture { width: 16, height: 16, pixels: Vec.filled(256, 0u32) }
+    for n in 0..256 {
+        let p = base.pixels[n]
+        let alpha = p >> 24
+        if alpha < 32 { continue }
+        let rim = if n >= 16 && base.pixels[n-16] >> 24 < 62 && alpha > 142 { 52.0f64 } else { 0.0 }
+        let solid = if alpha > 188 { 255u32 } else { alpha }
+        let pixel = solid << 24
+        for k in 0..3 {
+            let shift = (8*k).to_u32()
+            let ink = (((p >> shift) & 255).to_f64()-75.0)*1.55+73.0
+            let v = std.num.max(0.0f64, std.num.min(ink*(1.0-mix)+color[k]*mix+rim, 255.0)).round_ties_even().to_u32()
+            pixel |= (v*solid+127)/255 << shift
+        }
+        out.pixels[n] = pixel
+    }
+    out
+}
+
+priv fn pennant(mut b: easel.Board, foe: bool, frame: f64) {
+    b.shift(if foe { 6.0 } else { 26.0 }, 1.0)
+    if !foe { b.scale(-1.0, 1.0) }
+    b.fill(easel.rect(-2.0, 2.0, 4.0, 28.0), ink(0x241827))
+    b.fill(easel.rect(-1.0, 1.0, 1.5, 28.0), ink(0xffdb78))
+    // Thread by thread, so that the two tails and the crest move with the folds.
+    for i in 0..21 {
+        let x = i.to_f64()
+        let top = 4.0+wave(x, frame)
+        let light = (37.0+wave(x+3.0, frame)*8.0+0.5).floor()
+        let silk = easel.flat(if foe { easel.hsl(354.0, 82.0, light) } else { easel.hsl(200.0, 94.0, light-4.0) })
+        let bite = if i > 12 { (x-12.0)*0.64 } else { 0.0f64 }
+        b.fill(easel.rect(x, top-1.0, 1.0, 16.0), ink(0x261929))
+        for half in 0..2 {
+            let h = 7.0-bite
+            let y = top+half.to_f64()*(7.0+bite)
+            b.fill(easel.rect(x, y, 1.0, h), ink(0xe1a750))
+            b.fill(easel.rect(x, if half == 0 { y+1.0 } else { y }, 1.0, h-1.0), silk)
+        }
+        let crest = 4.0-(7.0-x).abs()
+        if crest <= 0.0 { continue }
+        b.fill(easel.rect(x, top+7.0-crest, 1.0, crest*2.0), ink(0xffe299))
+        if crest > 2.0 { b.fill(easel.rect(x, top+9.0-crest, 1.0, crest*2.0-4.0), silk) }
+    }
+    b.turn(std.f64.PI/4.0)
+    b.fill(easel.rect(0.1, 0.1, 3.5, 3.5), ink(0xffdc8e))
+}
+
+priv fn wave(x: f64, frame: f64) -> f64 { (x*0.37-frame*std.f64.PI/4.0).sin()*(1.0+x/18.0) }
+
+priv fn shadow(mut b: easel.Board, x: f64, y: f64, rx: f64, ry: f64) {
+    let old = b.shift(x, y)
+    b.scale(rx, ry)
+    let night = easel.rgb(0x0c071c)
+    b.fill(easel.rect(-1.0, -1.0, 2.0, 2.0),
+        easel.halo(0.0, 0.0, 0.0, 1.0, [(0.0, easel.rgb(0x090714).alpha(0xcc)), (0.64, night.alpha(0x66)), (1.0, night.alpha(0))]))
+    b.at = old
+}

@@ -1,0 +1,136 @@
+// The whole battle's artwork in one picture, from the source art in a Fractara checkout. No file and no font of it gets
+// into a game, only this picture in the form that the player reads.
+namespace siege_art
+
+/// The three battles share their art but not their words. The two larger ones also have tiny fighters.
+@derive(Copy)
+pub enum Size { Siege, Legions, Grand }
+
+fn Size.large(size: Size) -> bool { !(size is .Siege) }
+
+/// Everything that the recipe reads, with the pictures in the order of the numbers below.
+struct Source { pictures: Vec<projects.Texture>, sans: easel.Face, serif: easel.Face }
+const BACKGROUND: u64 = 0
+const GUARDS: u64 = 1 // three of each
+const FOES: u64 = 4
+const ATTACKS: u64 = 7
+const BANNER: u64 = 10
+const FIRE: u64 = 11
+const ICE: u64 = 12
+const SKULL: u64 = 13
+const TOWER: u64 = 14
+
+fn draw(size: Size) needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let job = easel.Job.open()?
+    let source = open(mut job)?
+    let board = paint(source, size)?
+    job.write("field.rpk", pack_field(board.image.pixels, if size.large() { .Fld7 } else { .Fld5 })?)?
+    job.write("Citadel.icns", icon(source.pictures[TOWER])?)?
+    (move job).finish()?
+}
+
+fn open(mut job: easel.Job) -> Source needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let art = job.checkout(job.variable("FRACTARA_ROOT"), "code/games/fractara", "assets/runtime-source")
+    if art == "" { fail projects.Invalid { message: "The siege's artwork needs a Fractara checkout. Set FRACTARA_ROOT to its folder." } }
+    let files = ["${job.root}/examples/siege/assets/emberfall.png"].to_vec()
+    let made = "$art/assets/runtime-source"
+    for name in ["breaker", "ranger", "cinder"] { files.push("$made/structures/citadel-units/$name-frame-v2.webp") }
+    for name in ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"] { files.push("$made/mob-atlases/source/approved/mobs/$name.png") }
+    for name in ["breaker", "ranger", "cinder"] { files.push("$made/structures/citadel-units/$name-frame-attack-v3.webp") }
+    for name in ["assets/skill-art/war-banner-v1", "assets/pet-skill-art/dragon-fire-v1", "sprites/items/approved/tidal-core-v1",
+        "assets/skill-art/mark-v1"] { files.push("$art/packages/client/public/$name.png") }
+    files.push("$made/structures/citadel-structures/citadel-core-stone-arch-v2.webp")
+    let read = [(file.clone(), job.read(file)?) for file in files.view_of()]
+    let pictures: Vec<projects.Texture> = []
+    let opened = std.tasks.par_map_dynamic(read, 1, { item => unpack(item.1, item.0) })
+    while opened.try_remove(0) is .Some(result) {
+        match move result { .Ready { image } => pictures.push(image), .Broken { why } => fail projects.Invalid { message: why } }
+    }
+    Source { pictures, sans: job.face("fira-sans")?, serif: job.face("cinzel")? }
+}
+
+priv enum Unpacked { Ready { image: projects.Texture }, Broken { why: str } }
+
+priv fn unpack(bytes: [u8], name: str) -> Unpacked {
+    try { .Ready { image: projects.smooth_open(bytes, name)? } } catch { projects.Invalid { message } => .Broken { why: message } }
+}
+
+fn paint(source: Source, size: Size) -> easel.Board fails { projects.Invalid } {
+    let back = source.pictures[BACKGROUND]
+    let sheet = projects.smooth_draw(back, [0, 0, back.width, back.height], WIDTH, HEIGHT, WIDTH, HEIGHT)?
+    sheet.pixels.append_cloned(Vec.filled(WIDTH*ROWS, 0u32))
+    sheet.height = SHEET
+    let board = easel.Board.of(move sheet)
+    army(mut board, source)?
+    projectiles(mut board)
+    if !size.large() {
+        aura(mut board, 0, 150.0, 0x95ffa0, 0x439b43)
+        aura(mut board, 1, 105.0, 0xffcc63, 0xff4400)
+        aura(mut board, 2, 140.0, 0xa4fbff, 0x177cff)
+    }
+    interface(mut board, source, size)?
+    if size.large() { legions(mut board)? }
+    board
+}
+
+// The part of a picture with something in it: left, top, width and height.
+fn trim(image: projects.Texture) -> [u64; 4] fails { projects.Invalid } {
+    let left = image.width
+    let top = image.height
+    let right = 0u64
+    let bottom = 0u64
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if image.pixels[y*image.width+x] >> 24 < 24 { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x+1)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y+1)
+        }
+    }
+    if right <= left { fail projects.Invalid { message: "Empty sprite in the siege atlas" } }
+    [left, top, right-left, bottom-top]
+}
+
+// The largest picture of a part that fits into `width` by `height`. It gets smaller in steps, since a single one from
+// 560 to 24 pixels would lose thin weapons and armor.
+fn sprite(image: projects.Texture, part: [u64; 4], width: u64, height: u64) -> projects.Texture fails { projects.Invalid } {
+    let ratio = std.num.min(width.to_f64()/part[2].to_f64(), height.to_f64()/part[3].to_f64())
+    let w = std.num.max(1u64, (part[2].to_f64()*ratio+0.5).to_u64())
+    let h = std.num.max(1u64, (part[3].to_f64()*ratio+0.5).to_u64())
+    let scale = 1u64
+    while (2*scale).to_f64()*ratio <= 1.0 { scale *= 2 }
+    let out = projects.smooth_draw(image, part, w*scale, h*scale, w*scale, h*scale)?
+    while scale > 1 {
+        scale /= 2
+        out = projects.smooth_draw(out, [0, 0, out.width, out.height], w*scale, h*scale, w*scale, h*scale)?
+    }
+    out
+}
+
+// Takes the hardest edges off a small picture.
+fn soften(image: projects.Texture) -> projects.Texture fails { projects.Invalid } {
+    projects.smooth_draw(image, [0, 0, image.width, image.height], image.width, image.height, image.width, image.height)?
+}
+
+// An icon for the Mac app. It holds PNG files, so building it needs no icon compiler.
+priv fn icon(tower: projects.Texture) -> Vec<u8> fails { projects.Invalid } {
+    let part = trim(tower)?
+    let all = std.bytes.Bytes.new()
+    for (kind, size) in [("icp5", 32u64), ("icp6", 64), ("ic07", 128), ("ic08", 256)] {
+        let building = sprite(tower, part, size, size)?
+        let board = easel.Board.new(size, size)
+        board.picture(building, ((size-building.width)/2).to_f64(), ((size-building.height)/2).to_f64(), 1.0)
+        projects.smooth_plain(mut board.image)
+        entry(mut all, kind, projects.png_file(board.image)?)
+    }
+    let out = std.bytes.Bytes.new()
+    entry(mut out, "icns", all.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn entry(mut out: std.bytes.Bytes, kind: str, bytes: [u8]) {
+    out.push_str(kind)
+    out.push_u32_be((bytes.len()+8).to_u32())
+    out.push_bytes(bytes)
+}

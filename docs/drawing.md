@@ -27,7 +27,7 @@ A game with multiple painters can replace `presentation` with `presentations`, k
 }
 ```
 
-Use `./rend run riftfall` for quads or `./rend --renderer pixels run riftfall` for Pixels. Put the same option before `dev`, `replay`, `pace` or `export`. In JavaScript, use `readGame("riftfall", { renderer: "quads" })`. A game that prepares its own art can use `packArt(out, { renderer })` to include only what the selected painter uses.
+Use `./rend run riftfall` for quads or `./rend --renderer pixels run riftfall` for Pixels. Put the same option before `dev`, `replay`, `pace` or `export`. In JavaScript, use `readGame("riftfall", { renderer: "quads" })`. A [program that makes a game's art](pixels.md) finds the selected one in `job.renderer` and can include only what that painter uses.
 
 For more room, list up to 14 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
 

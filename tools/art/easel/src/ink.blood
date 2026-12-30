@@ -1,0 +1,68 @@
+// Colors and how they run into each other.
+namespace easel
+
+/// A color with parts from 0 to 1. They aren't multiplied with the alpha yet.
+@derive(Copy)
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1.0 }
+
+/// An opaque color, 0xrrggbb.
+pub fn rgb(hex: u32) -> Color { Color { r: part(hex >> 16), g: part(hex >> 8), b: part(hex) } }
+
+/// The same with an alpha from 0 to 255.
+pub fn Color.alpha(c: Color, alpha: u32) -> Color { Color { r: c.r, g: c.g, b: c.b, a: part(alpha) } }
+
+/// A color by its hue in degrees and its saturation and lightness in percent.
+pub fn hsl(hue: f64, saturation: f64, light: f64) -> Color {
+    let l = light/100.0
+    let span = saturation/100.0*std.num.min(l, 1.0-l)
+    let channel = [0.0f64, 8.0, 4.0]
+    for i in 0..3 {
+        let k = (channel[i]+hue/30.0)%12.0
+        channel[i] = ((l-span*std.num.max(-1.0f64, std.num.min(std.num.min(k-3.0, 9.0-k), 1.0)))*255.0).round()/255.0
+    }
+    Color { r: channel[0].to_f32(), g: channel[1].to_f32(), b: channel[2].to_f32() }
+}
+
+priv fn part(hex: u32) -> f32 { (hex & 255).to_f32()/255.0 }
+
+/// What fills a shape: one color or several that run into each other.
+pub struct Ink { priv way: Way, priv stops: Vec<(f64, Color)> }
+priv enum Way { Flat, Line { x: f64, y: f64, dx: f64, dy: f64 }, Round { x: f64, y: f64, near: f64, far: f64 } }
+
+pub fn flat(color: Color) -> Ink { Ink { way: .Flat, stops: [(0.0, color)] } }
+
+/// Colors at even distances on the way from one point to another.
+pub fn ramp(x: f64, y: f64, tx: f64, ty: f64, colors: [Color]) -> Ink {
+    let long = (tx-x)*(tx-x)+(ty-y)*(ty-y)
+    let last = std.num.max(1u64, colors.len()-1).to_f64()
+    Ink { way: .Line { x, y, dx: (tx-x)/long, dy: (ty-y)/long }, stops: [(i.to_f64()/last, colors[i]) for i in 0..colors.len()] }
+}
+
+/// Colors around (x, y), from the distance `near` to the distance `far`.
+pub fn halo(x: f64, y: f64, near: f64, far: f64, stops: [(f64, Color)]) -> Ink {
+    Ink { way: .Round { x, y, near, far }, stops: stops.to_vec() }
+}
+
+// The color at a point of the program's coordinates, multiplied with its alpha.
+fn Ink.at(ink: Ink, x: f64, y: f64) -> [f32; 4] {
+    let at = match ink.way {
+        .Flat => 0.0f64,
+        .Line { x: px, y: py, dx, dy } => (x-px)*dx+(y-py)*dy,
+        .Round { x: px, y: py, near, far } => (((x-px)*(x-px)+(y-py)*(y-py)).sqrt()-near)/(far-near),
+    }
+    let stops = ink.stops.view_of()
+    let (first, low) = stops[0]
+    if at <= first { return low.ready() }
+    for i in 1..stops.len() {
+        let (to, high) = stops[i]
+        if at >= to { continue }
+        let (from, under) = stops[i-1]
+        let t = ((at-from)/(to-from)).to_f32()
+        return Color { r: under.r+(high.r-under.r)*t, g: under.g+(high.g-under.g)*t, b: under.b+(high.b-under.b)*t,
+            a: under.a+(high.a-under.a)*t }.ready()
+    }
+    let (_, last) = stops[stops.len()-1]
+    last.ready()
+}
+
+priv fn Color.ready(c: Color) -> [f32; 4] { [c.r*c.a, c.g*c.a, c.b*c.a, c.a] }

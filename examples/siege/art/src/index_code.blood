@@ -1,0 +1,94 @@
+// FLD7. Static rANS for the 4-bit indices of the ground. The guess and the layout of the tables are shared with
+// examples/siege/src/terrain_codec.blood. Decoded, a field has exactly the size, the colors and the indices of FLD6.
+namespace siege_art
+
+const TILES: u64 = 96*54
+const PIXELS: u64 = TILES*AREA
+const RANGE: u32 = 4096
+const CONTEXTS: u64 = 8*16
+// In words of 16 bits.
+const HEADER: u64 = 4+CONTEXTS*16
+const BANDS: [u64; 17] = [0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6, 6, 7]
+
+// A color near the gradient is more likely than a distant one. How much more depends on the texture around it. Only
+// earlier pixels of the same patch count.
+priv fn scan(tiles: [u32], mut counts: [u32]) -> Vec<u16> {
+    let symbols = Vec.with_capacity<u16>(PIXELS)
+    let above: [i64; 16] = [0; 16]
+    for t in 0..TILES {
+        let error = 0i64
+        for y in 0..SIDE {
+            let left = 0i64
+            let corner = 0i64
+            for x in 0..SIDE {
+                let top = above[x]
+                let next = above[std.num.min(15u64, x+1)]
+                let guess = if x > 0 && y > 0 { std.num.clamp(12*left+6*top-5*corner+3*next+8, 0, 255) >> 4 }
+                    else if x > 0 { left } else if y > 0 { top } else { 7i64 }
+                let rough = if x > 0 && y > 0 { (top-corner).abs()+(left-corner).abs()+(next-top).abs()+error } else { 9i64 }
+                let context = BANDS[std.num.min(16i64, rough).to_u64()]*16+guess.to_u64()
+                let level = ((tiles[t*PATCH+COLORS+2*y+x/8] >> (4*(x%8)).to_u32()) & 15).to_i64()
+                let symbol = context*16+level.to_u64()
+                counts[symbol] += 1
+                symbols.push(symbol.to_u16())
+                error = (level-guess).abs()
+                corner = top
+                left = level
+                above[x] = level
+            }
+        }
+    }
+    symbols
+}
+
+// Every index that occurs gets at least one slot. What rounding leaves goes to the most common one, also where a whole
+// context is unused.
+priv fn normalize(counts: [u32], mut slots: [u32], mut starts: [u32]) {
+    for row in 0..CONTEXTS {
+        let base = row*16
+        let total = 0u64
+        let best = base
+        for i in base..base+16 {
+            total += counts[i].to_u64()
+            if counts[i] > counts[best] { best = i }
+        }
+        let used = 0u32
+        for i in base..base+16 {
+            if counts[i] > 0 { slots[i] = std.num.max(1u64, counts[i].to_u64()*(RANGE.to_u64()-16)/total).to_u32() }
+            used += slots[i]
+        }
+        slots[best] += RANGE-used
+        for i in base+1..base+16 { starts[i] = starts[i-1]+slots[i-1] }
+    }
+}
+
+/// The indices in the space that they have without the code. The stream begins at the far end, so the decoder can write
+/// over the header and over what it has read. A very irregular field would be overwritten too early and gives nothing.
+fn encode_indices(tiles: [u32]) -> Option<Vec<u32>> {
+    let counts = Vec.filled(CONTEXTS*16, 0u32)
+    let slots = Vec.filled(CONTEXTS*16, 0u32)
+    let starts = Vec.filled(CONTEXTS*16, 0u32)
+    let symbols = scan(tiles, mut counts)
+    normalize(counts, mut slots, mut starts)
+    let halves = Vec.filled(PIXELS/4, 0u32)
+    let pos = halves.len()
+    let state = 65536u64
+    for back in 0..PIXELS {
+        let n = PIXELS-1-back
+        if n%8 == 7 && 4*pos < n+1 { return .None }
+        let symbol = symbols[n].to_u64()
+        let count = slots[symbol].to_u64()
+        if state >= count << 20 {
+            if pos <= HEADER { return .None }
+            pos -= 1
+            halves[pos] = (state & 65535).to_u32()
+            state = state >> 16
+        }
+        state = state/count*RANGE.to_u64()+state%count+starts[symbol].to_u64()
+    }
+    for i in 0..slots.len() { halves[4+i] = slots[i] }
+    let out = [halves[2*i] | halves[2*i+1] << 16 for i in 0..PIXELS/8]
+    out[0] = pos.to_u32()
+    out[1] = state.to_u32()
+    .Some(out)
+}

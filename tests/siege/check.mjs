@@ -5,8 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileS
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { gzipSync } from "node:zlib"
-import { packArt } from "../../examples/siege/art.mjs"
-import { built, run, seedPage, siege, tape as recording } from "./build.mjs"
+import { built, field, run, seedPage, siege, tape as recording } from "./build.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
@@ -15,7 +14,6 @@ import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkEmberfall } from "./emberfall.mjs"
-import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "./rosters.mjs"
 import { checkBands, checkGrand, requireCadence } from "./grand.mjs"
 
@@ -39,17 +37,17 @@ const folder = mkdtempSync(join(base, (layout.folder || "siege") + "-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => siege(legion, ...args)
-let art, codec
+let art, packed
 const players = values.live && !!legion
 const files = players ? { ...built("both", legion), proof: built("proof", legion).native } : { ...built("agent", legion), ...built("module", legion) }
 // Pack the field here too. The players have to carry exactly these bytes.
-if (players) await packArt(folder, { legion, inspect(sheet, packed) {
-  art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
-} })
+if (players) {
+  packed = field(values.grand ? "grand_siege" : "legions", folder)
+  art = { stored_bytes: packed.length, resident_bytes: packed.readUInt32LE() * 4 }
+}
 const { wasm } = files
 if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
-  run(process.execPath, ["tests/siege/pack.mjs"])
   run("./rend", ["blood", "test", "tools/siege/worker", "--format=compact"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   if (legion === true) run(process.execPath, ["tests/siege/stream.mjs"])
@@ -74,8 +72,7 @@ assert.equal(idle.verdict, "breached")
 // the actual log of the in-browser agent as well as every word of the two battle states.
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
-if (codec) checkCodec(game, codec.field, codec.reference)
-if (codec && values.grand) checkBands(game, codec.field)
+if (packed && values.grand) checkBands(game, packed)
 function world() {
   const length = layout.words
   const address = game.blood_alloc(4 * length, 16)
@@ -267,8 +264,8 @@ if (!legion) {
   assert.deepEqual(mac.captured_ticks, [0, 60, 120, 240, 300])
   const frames = macFrames(dir, mac.captured_ticks)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
-  const field = join(files.native, "Contents/Resources/field.rpk")
-  const shell = statSync(exe).size, content = statSync(field).size
+  const shown = join(files.native, "Contents/Resources/field.rpk")
+  const shell = statSync(exe).size, content = statSync(shown).size
   // Include the icon, Info.plist and ad hoc signature. Count uncompressed
   // file lengths, independent of the filesystem's allocation unit.
   const bundle = readdirSync(files.native, { recursive: true, withFileTypes: true })
@@ -276,7 +273,7 @@ if (!legion) {
     .reduce((size, entry) => size + statSync(join(entry.parentPath, entry.name)).size, 0)
   const budget = 1.5 * 1024 ** 2
   assert.ok(bundle < budget, `Mac bundle is ${bundle} bytes, budget ${budget}`)
-  assert.equal(sha(field), sha(join(folder, "field.rpk")))
+  assert.equal(sha(shown), sha(join(folder, "field.rpk")))
   checkMac(mac)
   assert.ok(shell < 512 * 1024, "Mac executable exceeded 512 KiB")
   assert.equal(art.stored_bytes, content)
@@ -299,7 +296,7 @@ if (!legion) {
   assert.deepEqual(replayStats.captured_ticks, [0, 60, 60.5, 300])
   checkMac(replayStats)
   summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bundle_bytes: bundle,
-    bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+    bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(shown) }
   if (values.full) {
     console.log("Playing all 3,600 ticks through the Mac display link.")
     const end = join(dir, "agent")

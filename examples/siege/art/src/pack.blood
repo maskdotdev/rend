@@ -1,0 +1,157 @@
+// The packed field. The game reads it where it lies, without an atlas of its own size at the start or while it draws.
+// examples/siege/src/art.blood is the reader.
+namespace siege_art
+
+const WIDTH: u64 = 1536
+const HEIGHT: u64 = 864
+const ROWS: u64 = 1024
+// The whole sheet: the picture of the field, and the sprites and the interface below it.
+const SHEET: u64 = HEIGHT+ROWS
+// Four rows of 30 poses, then 12 projectiles.
+const SPRITES: u64 = 132
+const MAX_COLORS: u64 = 0xc000
+// Where the agent's button starts. The reader can also enter a row here, inside the letters.
+const HUD_SPLIT: u64 = 1062
+
+/// The three layouts. The second has the rows of close-ups in groups of four pixels and its miniatures as squares. The
+/// third is the same with coded indices.
+@derive(Copy)
+enum Layout { Fld5, Fld6, Fld7 }
+
+priv struct Stamps { rows: Vec<u32>, pixels: Vec<u32> }
+priv struct Panels { colors: Vec<u32>, rows: Vec<u32>, tokens: Vec<u32> }
+
+// The fighters are drawn often and keep their full colors. Each row has its own offset and width, right down to the last
+// faint pixel.
+priv fn stamps(sheet: [u32], wide: bool) -> Stamps fails { projects.Invalid } {
+    let out = Stamps { rows: [], pixels: [] }
+    for sprite in 0..SPRITES {
+        let first = (HEIGHT+sprite/30*32)*WIDTH+sprite%30*32
+        for y in 0..32 {
+            let start = first+y*WIDTH
+            let left = 0u64
+            let end = 32u64
+            while end > 0 && sheet[start+end-1] == 0 { end -= 1 }
+            while left < end && sheet[start+left] == 0 { left += 1 }
+            if wide && sprite < 30 {
+                // Only what can be seen, rounded up to a group of four. It grows to the left at the right edge.
+                let width = (end-left+3)/4*4
+                left = std.num.min(left, 32-width)
+                end = left+width
+            } else if wide && sprite < 102 {
+                let inset = if (sprite-30)%18 >= 14 { 8u64 } else { 10u64 }
+                let active = y >= inset && y < 32-inset
+                if end > 0 && (!active || left < inset || end > 32-inset) { fail projects.Invalid { message: "Miniature exceeds tile" } }
+                if active { left = inset; end = 32-inset }
+            }
+            out.rows.push(((end-left) << 5 | left).to_u32())
+            for x in left..end { out.pixels.push(sheet[start+x]) }
+        }
+    }
+    out
+}
+
+// Panels and spells share one palette without a loss. Long gradients often have short runs, so the first 2,048 places go
+// to the colors that gain most from a code with their length in it.
+priv fn panels(sheet: [u32]) -> Panels fails { projects.Invalid } {
+    let runs: Vec<(u32, u64)> = []
+    let offsets: Vec<u64> = []
+    for y in 0..ROWS {
+        let row = sheet[(y+HEIGHT)*WIDTH..(y+HEIGHT+1)*WIDTH]
+        // These parts are stamps.
+        let skip = if y < 128 { 960u64 } else if y < 160 { 384u64 } else { 0u64 }
+        offsets.push(runs.len())
+        let x = 0u64
+        while x < WIDTH {
+            let color = if x < skip { 0u32 } else { row[x] }
+            let end = if x < skip { skip } else { x+1 }
+            // The small controls on the right need an entry of their own.
+            let limit = if (y < 160 || y >= 952) && x < HUD_SPLIT { HUD_SPLIT } else { WIDTH }
+            while end < limit && row[end] == color { end += 1 }
+            runs.push((color, end-x))
+            x = end
+        }
+    }
+    offsets.push(runs.len())
+    // Sorted by color, equal ones are neighbors and need no table to be counted.
+    let seen = [((color.to_u64() << 1) | if length >= 2 && length <= 8 { 1 } else { 0 }) for (color, length) in runs.view_of()]
+    seen.sort()
+    let found: Vec<(u64, u32)> = []
+    let hits = 0u64
+    for i in 0..seen.len() {
+        hits += seen[i] & 1
+        if i+1 < seen.len() && seen[i+1] >> 1 == seen[i] >> 1 { continue }
+        // The most hits first, then the smallest color.
+        found.push((std.u64.MAX-hits, (seen[i] >> 1).to_u32()))
+        hits = 0
+    }
+    if found.len() > MAX_COLORS { fail projects.Invalid { message: "The siege overlay palette is full" } }
+    found.sort()
+    let index = Map.new<u32, u32>()
+    let out = Panels { colors: [], rows: [], tokens: [] }
+    for i in 0..found.len() {
+        let (_, color) = found[i]
+        index.insert(color, i.to_u32())
+        out.colors.push(color)
+    }
+    for y in 0..ROWS {
+        out.rows.push(out.tokens.len().to_u32())
+        for i in offsets[y]..offsets[y+1] {
+            let (color, length) = runs[i]
+            let id = index.lookup(color) ?? 0
+            let long = length.to_u32()
+            if long == 1 { out.tokens.push(id) }
+            else if long <= 8 && id < 2048 { out.tokens.push(MAX_COLORS.to_u32()+(long-2)*2048+id) }
+            else { out.tokens.push(0xf7ff+long); out.tokens.push(id) }
+        }
+    }
+    out.rows.push(out.tokens.len().to_u32())
+    out
+}
+
+/// The number of words and then the words as a zlib stream. `sheet` has the whole atlas, with alpha multiplied into its
+/// colors.
+fn pack_field(sheet: [u32], layout: Layout) -> Vec<u8> needs { std.tasks.Tasks } fails { projects.Invalid } {
+    if sheet.len() != WIDTH*(HEIGHT+ROWS) { fail projects.Invalid { message: "Expected the complete 1536 × 1888 siege sheet" } }
+    let ground = encode_terrain(sheet[0..WIDTH*HEIGHT], WIDTH, HEIGHT)?
+    let stamps = stamps(sheet, !(layout is .Fld5))?
+    let panels = panels(sheet)?
+    let kind = match layout { .Fld5 => 0x35444c46u32, .Fld6 => 0x36444c46u32, .Fld7 => 0x37444c46u32 }
+    let indices = terrain_indices(ground)
+    if layout is .Fld7 {
+        if encode_indices(ground) is .Some(coded) { indices = coded } else { kind = 0x36444c46 }
+    }
+    let words = Vec.with_capacity<u32>(512*1024)
+    words.push(kind)
+    words.push(0)
+    let palette = 10+ground.len()/PATCH*12+stamps.pixels.len()
+    words.push(palette.to_u32())
+    words.push(panels.colors.len().to_u32())
+    for i in 0..6 { words.push(sheet[992*WIDTH+400+i]) }
+    words.append_cloned(terrain_colors(ground))
+    words.append_cloned(stamps.pixels)
+    // Colors and rows as what is added to the one before. The reader adds them up again.
+    push_differences(mut words, panels.colors)
+    words.append_cloned(indices)
+    words.append_cloned(stamps.rows)
+    push_differences(mut words, panels.rows)
+    for i in 0..(panels.tokens.len()+1)/2 {
+        let high = if 2*i+1 < panels.tokens.len() { panels.tokens[2*i+1] } else { 0u32 }
+        words.push(panels.tokens[2*i] | high << 16)
+    }
+    words[1] = words.len().to_u32()
+    if 4*words.len() > 2*1024*1024 { fail projects.Invalid { message: "The siege field exceeds 2 MiB in memory" } }
+    let plain = std.bytes.Bytes.with_capacity(4*words.len())
+    for w in words.view_of() { plain.push_u32_le(w) }
+    let stream: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(plain.view_of(), 9, mut stream)
+    let packed = std.bytes.Bytes.with_capacity(4+stream.len())
+    packed.push_u32_le(words.len().to_u32())
+    packed.push_bytes(stream)
+    (move packed).into_vec()
+}
+
+priv fn push_differences(mut words: Vec<u32>, values: [u32]) {
+    let before = 0u32
+    for v in values { words.push(v.wrapping_sub(before)); before = v }
+}

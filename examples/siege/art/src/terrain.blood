@@ -1,0 +1,224 @@
+// The ground, in patches of 16 × 16 pixels with 16 colors each. All decisions are made here once. The players only have
+// to look up a nibble.
+namespace siege_art
+
+const SIDE: u64 = 16
+const COLORS: u64 = 16
+const AREA: u64 = 256
+// A patch is its 16 colors, from dark to bright, and 32 words with eight indices each.
+const PATCH: u64 = 48
+
+// One patch while its colors are chosen.
+priv struct Patch {
+    // Brightness, green, red and blue of each pixel. A group is split along one of these.
+    axes: [[i64; 256]; 4], weight: [i64; 256], group: [u64; 256],
+    gain: [f64; 16], axis: [u64; 16], cut: [i64; 16], ink: [Tone; 16],
+}
+
+/// Red, green and blue of a color, or their sums over many pixels, and how much they count.
+@derive(Copy)
+priv struct Tone { r: i64 = 0, g: i64 = 0, b: i64 = 0, n: i64 = 0 }
+
+priv fn Tone.plus(t: Tone, o: Tone) -> Tone { Tone { r: t.r+o.r, g: t.g+o.g, b: t.b+o.b, n: t.n+o.n } }
+priv fn Tone.less(t: Tone, o: Tone) -> Tone { Tone { r: t.r-o.r, g: t.g-o.g, b: t.b-o.b, n: t.n-o.n } }
+
+// Counts an error in brightness as well as one in each channel. The squares also work on weighted sums when a split is
+// chosen.
+priv fn Tone.energy(t: Tone) -> i64 {
+    let light = t.r+2*t.g+t.b
+    12*(t.r*t.r+t.g*t.g+t.b*t.b)+light*light
+}
+
+priv fn Patch.tone(p: Patch, i: u64) -> Tone {
+    let n = p.weight[i]
+    Tone { r: p.axes[2][i]*n, g: p.axes[1][i]*n, b: p.axes[3][i]*n, n }
+}
+
+priv fn channel(color: u32, i: u64) -> i64 { ((color >> (8*i).to_u32()) & 255).to_i64() }
+priv fn light(color: u32) -> i64 { (77*channel(color, 0)+150*channel(color, 1)+29*channel(color, 2)) >> 8 }
+
+// Tries every threshold along each axis in a single sweep, and keeps the split that removes the most squared error.
+// Pixels are counted, so a common tone has more influence than an isolated speck.
+priv fn Patch.plan(mut p: Patch, group: u64) {
+    let members: [u64; 256] = [0; 256]
+    let size = 0u64
+    let all = Tone {}
+    for i in 0..AREA {
+        if p.group[i] != group { continue }
+        members[size] = i
+        size += 1
+        all = all.plus(p.tone(i))
+    }
+    p.gain[group] = 0.0
+    if size < 2 { return }
+    let before = all.energy().to_f64()/all.n.to_f64()
+    let sums: [Tone; 256] = [Tone {}; 256]
+    for a in 0..4 {
+        let low = 255u64
+        let high = 0u64
+        for k in 0..size {
+            let i = members[k]
+            let at = p.axes[a][i].to_u64()
+            low = std.num.min(low, at)
+            high = std.num.max(high, at)
+            sums[at] = sums[at].plus(p.tone(i))
+        }
+        let part = Tone {}
+        for at in low..high+1 {
+            if sums[at].n == 0 { continue }
+            part = part.plus(sums[at])
+            sums[at] = Tone {}
+            if part.n == all.n { break }
+            let rest = all.less(part)
+            let saved = part.energy().to_f64()/part.n.to_f64()+rest.energy().to_f64()/rest.n.to_f64()-before
+            if saved > p.gain[group] {
+                p.gain[group] = saved
+                p.axis[group] = a
+                p.cut[group] = at.to_i64()
+            }
+        }
+    }
+}
+
+// Splits the pixels into up to 16 groups and moves each to its nearest color until nothing changes.
+priv fn Patch.fit(mut p: Patch) {
+    p.group = [0; 256]
+    p.plan(0)
+    let size = 1u64
+    while size < COLORS {
+        let best = 0u64
+        for i in 1..size { if p.gain[i] > p.gain[best] { best = i } }
+        if p.gain[best] == 0.0 { break }
+        for i in 0..AREA {
+            if p.group[i] == best && p.axes[p.axis[best]][i] > p.cut[best] { p.group[i] = size }
+        }
+        p.plan(best)
+        p.plan(size)
+        size += 1
+    }
+    // If another split could help, the patch is an approximation already. Even steps make its colors compress better then.
+    // A patch with 16 colors or fewer stays exact, also with odd values.
+    let step = 1i64
+    if size == COLORS { for g in p.gain { if g > 0.0 { step = 2 } } }
+    for _ in 0..10 {
+        let sums: [Tone; 16] = [Tone {}; 16]
+        for i in 0..AREA { sums[p.group[i]] = sums[p.group[i]].plus(p.tone(i)) }
+        for k in 0..size {
+            let n = sums[k].n*step
+            if n == 0 { continue }
+            p.ink[k] = Tone { r: nearest(sums[k].r, n, step), g: nearest(sums[k].g, n, step), b: nearest(sums[k].b, n, step) }
+        }
+        let changed = false
+        for i in 0..AREA {
+            let color = Tone { r: p.axes[2][i], g: p.axes[1][i], b: p.axes[3][i] }
+            let best = 0u64
+            let error = std.i64.MAX
+            for k in 0..size {
+                let cost = color.less(p.ink[k]).energy()
+                if cost < error { best = k; error = cost }
+            }
+            if p.group[i] != best { p.group[i] = best; changed = true }
+        }
+        if !changed { break }
+    }
+    for k in size..COLORS { p.ink[k] = p.ink[0] }
+}
+
+priv fn nearest(sum: i64, n: i64, step: i64) -> i64 { std.num.min(255i64, step*((2*sum+n)/(2*n))) }
+
+/// The patches of a picture, row by row.
+fn encode_terrain(pixels: [u32], width: u64, height: u64) -> Vec<u32> needs { std.tasks.Tasks } fails { projects.Invalid } {
+    if width == 0 || height == 0 || width%SIDE != 0 || height%SIDE != 0 || pixels.len() != width*height {
+        fail projects.Invalid { message: "Terrain needs complete 16 × 16 tiles" }
+    }
+    for c in pixels { if c >> 24 != 255 { fail projects.Invalid { message: "Terrain must be opaque" } } }
+    let rows = [y for y in 0..height/SIDE]
+    let done = std.tasks.par_map_dynamic(rows, 1, { y => patches(pixels, width, height, y*SIDE) })
+    let out = Vec.with_capacity<u32>(pixels.len()/AREA*PATCH)
+    for row in done.view_of() { out.append_cloned(row) }
+    out
+}
+
+// The row of patches that starts at `top`.
+priv fn patches(pixels: [u32], width: u64, height: u64, top: u64) -> Vec<u32> {
+    let out = Vec.filled(width/SIDE*PATCH, 0u32)
+    let p = Patch { axes: [[0; 256]; 4], weight: [0; 256], group: [0; 256], gain: [0.0; 16], axis: [0; 16], cut: [0; 16], ink: [Tone {}; 16] }
+    for t in 0..width/SIDE {
+        let left = t*SIDE
+        for i in 0..AREA {
+            let x = left+i%SIDE
+            let y = top+i/SIDE
+            let at = y*width+x
+            let c = pixels[at]
+            let own = light(c)
+            p.axes[0][i] = own
+            p.axes[1][i] = channel(c, 1)
+            p.axes[2][i] = channel(c, 0)
+            p.axes[3][i] = channel(c, 2)
+            // Smooth regions get a stronger vote. The neighbors can belong to another patch.
+            let activity = (own-light(pixels[if x > 0 { at-1 } else { at }])).abs()+(own-light(pixels[if x+1 < width { at+1 } else { at }])).abs()
+                +(own-light(pixels[if y > 0 { at-width } else { at }])).abs()+(own-light(pixels[if y+1 < height { at+width } else { at }])).abs()
+            p.weight[i] = if activity < 16 { 10 } else if activity < 32 { 6 } else if activity < 80 { 5 } else { 4 }
+        }
+        p.fit()
+        // From dark to bright. Neighbors are close then, and so are their differences.
+        let order: [(i64, u64); 16] = [(0, 0); 16]
+        for k in 0..COLORS {
+            let one = (p.ink[k].r*3+p.ink[k].g*6+p.ink[k].b, k)
+            let at = k
+            while at > 0 && order[at-1] > one { order[at] = order[at-1]; at -= 1 }
+            order[at] = one
+        }
+        let slot: [u32; 16] = [0; 16]
+        for i in 0..COLORS {
+            let (_, k) = order[i]
+            slot[k] = i.to_u32()
+            out[t*PATCH+i] = 0xff000000 | p.ink[k].b.to_u32() << 16 | p.ink[k].g.to_u32() << 8 | p.ink[k].r.to_u32()
+        }
+        for i in 0..AREA { out[t*PATCH+COLORS+i/8] |= slot[p.group[i]] << (4*(i%8)).to_u32() }
+    }
+    out
+}
+
+/// The colors of the patches as differences, three bytes for each. Each patch has three runs of 16 channel values, and
+/// its first color continues the first color of the patch before.
+fn terrain_colors(tiles: [u32]) -> Vec<u32> {
+    let out = Vec.filled(tiles.len()/PATCH*12, 0u32)
+    for t in 0..tiles.len()/PATCH {
+        let base = t*PATCH
+        for c in 0..3 {
+            let shift = (8*c).to_u32()
+            let before = if t > 0 { (tiles[base-PATCH] >> shift) & 255 } else { 0u32 }
+            for i in 0..COLORS {
+                let value = (tiles[base+i] >> shift) & 255
+                let at = base+c*COLORS+i
+                out[at/4] |= ((value+256-before) & 255) << (8*(at%4)).to_u32()
+                before = value
+            }
+        }
+    }
+    out
+}
+
+/// The indices as what is left of them after a guess from the left, the top and their shared corner, modulo 16.
+fn terrain_indices(tiles: [u32]) -> Vec<u32> {
+    let out = Vec.filled(tiles.len()/PATCH*32, 0u32)
+    let above: [i64; 16] = [0; 16]
+    for t in 0..tiles.len()/PATCH {
+        for y in 0..SIDE {
+            let left = 0i64
+            let corner = 0i64
+            for x in 0..SIDE {
+                let shift = (4*(x%8)).to_u32()
+                let index = ((tiles[t*PATCH+COLORS+2*y+x/8] >> shift) & 15).to_i64()
+                let guess = if y == 0 { left } else if x == 0 { above[x] }
+                    else { std.num.clamp((6*left+5*above[x]-3*corner+4) >> 3, 0, 15) }
+                corner = above[x]
+                out[t*32+2*y+x/8] |= ((index-guess) & 15).to_u32() << shift
+                above[x] = index
+                left = index
+            }
+        }
+    }
+    out
+}

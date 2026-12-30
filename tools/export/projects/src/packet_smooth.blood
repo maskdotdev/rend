@@ -1,5 +1,53 @@
 namespace projects
 
+/// A PNG or WebP picture whose colors are multiplied with their alpha, as `smooth_draw` wants it.
+pub fn smooth_open(bytes: [u8], name: str) -> Texture fails { Invalid } {
+    let webp = packet_has(bytes, 0, "RIFF")
+    let image = if webp { recipe_webp(name, bytes)? } else { texture_png(bytes, name)? }
+    smooth_ready(mut image, webp)
+    image
+}
+
+/// Draws a part of a picture, its left and top edge, width and height, with `w` by `h` pixels in the middle of a new one.
+/// An odd margin covers half a pixel at each side. Like the best filter of a canvas, it reads up to two pixels beyond
+/// the part.
+pub fn smooth_draw(image: Texture, from: [u64; 4], w: u64, h: u64, width: u64, height: u64) -> Texture fails { Invalid } {
+    if from[2] == 0 || from[3] == 0 || from[0]+from[2] > image.width || from[1]+from[3] > image.height ||
+        w == 0 || h == 0 || w > width || h > height { fail packet_invalid("Invalid part of a picture") }
+    let out = Texture { width, height, pixels: Vec.filled(width*height, 0u32) }
+    fit_draw(mut out, image, FitPart { from, w, h, width, height })
+    out
+}
+
+/// Gives such a picture plain colors again, as a file keeps them.
+pub fn smooth_plain(mut image: Texture) {
+    for i in 0..image.pixels.len() {
+        let p = image.pixels[i]
+        let a = p >> 24
+        if a == 0 || a == 255 { continue }
+        let plain = a << 24
+        for shift in [0u32, 8, 16] {
+            plain |= std.num.min(255.0f32, ((p >> shift) & 255).to_f32()*255.0/a.to_f32()).round_ties_even().to_u32() << shift
+        }
+        image.pixels[i] = plain
+    }
+}
+
+// Multiplies the colors of a picture with their alpha. The WebP reader of a canvas truncates here, PNG rounds.
+priv fn smooth_ready(mut image: Texture, webp: bool) {
+    for i in 0..image.pixels.len() {
+        let p = image.pixels[i]
+        let a = p >> 24
+        if a == 255 { continue }
+        let ready = a << 24
+        for shift in [0u32, 8, 16] {
+            let v = ((p >> shift) & 255)*a
+            ready |= (if webp { v/255 } else { (v+127)/255 }) << shift
+        }
+        image.pixels[i] = ready
+    }
+}
+
 // At original size the Mitchell kernel has weights [1,16,1]/18 on each
 // axis. Read across cell edges and clamp only at the sheet boundary.
 // Keep three rows of horizontal sums, with no rounding between passes.
@@ -14,7 +62,7 @@ priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture f
         let xs = [filter_tap(ox, grid.width, w, image.width, x) for x in 0..w]
         for y in 0..h {
             let tap = filter_tap(oy, grid.height, h, image.height, y)
-            for x in 0..w { pixels[y*w+x] = filter_pixel(image, xs[x], tap, grid.webp) }
+            for x in 0..w { pixels[y*w+x] = filter_pixel(image, xs[x], tap) }
         }
         return Texture { width: w, height: h, pixels }
     }
@@ -27,7 +75,7 @@ priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture f
                 let p = image.pixels[sy*image.width+sx]
                 let weight = if dx == 1 { 16u32 } else { 1u32 }
                 for c in 0..4 {
-                    let v = filter_premul(p, c, grid.webp)
+                    let v = (p >> (8*c).to_u32()) & 255
                     let at = base+4*x+c
                     if dx == 0 { rows[at] = v } else { rows[at] += v*weight }
                 }
@@ -44,7 +92,7 @@ priv fn recipe_smooth(image: Texture, index: u64, grid: RecipeGrid) -> Texture f
                     let lo = sum/324
                     if c == 3 || recipe_channel(lo,a,false,true) != recipe_channel(lo+1,a,false,true) {
                         pixel = filter_pixel(image, filter_tap(ox,w,w,image.width,x),
-                            filter_tap(oy,h,h,image.height,y-2), grid.webp)
+                            filter_tap(oy,h,h,image.height,y-2))
                         break
                     }
                 }
@@ -93,17 +141,8 @@ priv fn filter_cubic(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
     std.f32.fma(std.f32.fma(std.f32.fma(d,t,c),t,b),t,a)
 }
 
-priv fn filter_premul(p: u32, c: u64, webp: bool) -> u32 {
-    let a = p >> 24
-    if c == 3 { return a }
-    let v = (p >> (8*c).to_u32()) & 255
-    if webp { v*a/255 } else { (v*a+127)/255 }
-}
-
-priv fn filter_pixel(image: Texture, x: FilterTap, y: FilterTap, webp: bool) -> u32 {
-    filter_cover(image,x,y,webp,1.0)
-}
-priv fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, webp: bool, coverage: f32) -> u32 {
+priv fn filter_pixel(image: Texture, x: FilterTap, y: FilterTap) -> u32 { filter_cover(image,x,y,1.0) }
+priv fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, coverage: f32) -> u32 {
     let acc = [0.0f32; 4]
     for j in 0..4 {
         for i in 0..4 {
@@ -111,7 +150,7 @@ priv fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, webp: bool, cov
             if weight == 0.0 { continue }
             let p = image.pixels[y.at[j]*image.width+x.at[i]]
             for c in 0..4 {
-                let value = filter_premul(p,c,webp).to_f32()*(1.0f32/255.0)
+                let value = ((p >> (8*c).to_u32()) & 255).to_f32()*(1.0f32/255.0)
                 acc[c] = std.f32.fma(weight, value, acc[c])
             }
         }

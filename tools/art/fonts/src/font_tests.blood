@@ -21,3 +21,14 @@ test "font digits skip the escape character and never truncate a cell" {
     assert !ok
     assert out.len() == 2
 }
+
+@tag("fontsource")
+test "the outlines in tools/art/strikes are those of the locked fonts" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for name in ["cinzel", "fira-sans"] {
+            let options = std.json.decode<std.json.Value>("{\"family\":\"$name\"}")?
+            assert outlines(root, options)? == std.sys.Fs.read("$root/tools/art/strikes/$name.rfo")?
+        }
+    }
+}

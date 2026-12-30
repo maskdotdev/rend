@@ -1,0 +1,95 @@
+// The finished sheets of the three battles.
+namespace siege_art
+
+priv fn clear(sheet: projects.Texture, x: u64, y: u64, w: u64, h: u64) -> bool {
+    for row in y..y+h { for at in row*1536+x..row*1536+x+w { if sheet.pixels[at] != 0 { return false } } }
+    true
+}
+
+// A field that is packed and read again shows no shadow that a button threw onto an arrow. So only the interface is
+// drawn here, on an empty sheet.
+test "the interface stays out of the field, the fighters and the spells" {
+    provide { std.sys.Host } {
+        let job = easel.Job.at(std.sys.Fs.resolve(".")?, "", "")
+        let icon = projects.Texture { width: 8, height: 8, pixels: Vec.filled(64, 0xffffffffu32) }
+        let source = Source { pictures: [icon.clone() for _ in 0u64..15], sans: job.face("fira-sans")?, serif: job.face("cinzel")? }
+        for size in [Size.Siege, .Legions, .Grand] {
+            let board = easel.Board.new(1536, 1888)
+            interface(mut board, source, size)?
+            assert clear(board.image, 0, 0, 1536, 864)
+            assert clear(board.image, 0, 864, 960, 128)
+            assert clear(board.image, 0, 992, 432, 32)
+            if size is .Siege { assert clear(board.image, 0, 1024, 912, 304) }
+            assert board.image.pixels[1450*1536+768] >> 24 != 0 // the clock of the battle
+        }
+    }
+}
+
+// How close two opaque pictures are, in windows of 8 × 8 pixels. The worst window has a limit of its own, since a single
+// broken tile disappears in an average.
+struct Closeness { ssim: f64, worst: f64, noise: f64, most: u64 }
+
+priv fn brightness(c: u32) -> f64 { ((c & 255)+2*((c >> 8) & 255)+((c >> 16) & 255)).to_f64()/4.0 }
+
+fn closeness(before: [u32], after: [u32], w: u64, h: u64) -> Closeness {
+    let sum = 0.0
+    let worst = 1.0
+    let squared = 0.0
+    let peaks = Vec.filled(256, 0u64)
+    for window in 0..w*h/64 {
+        let first = window/(w/8)*8*w+window%(w/8)*8
+        let (a, b, aa, bb, ab) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for k in 0..64 {
+            let p = before[first+k/8*w+k%8]
+            let q = after[first+k/8*w+k%8]
+            let u = brightness(p)
+            let v = brightness(q)
+            a += u
+            b += v
+            aa += u*u
+            bb += v*v
+            ab += u*v
+            let peak = 0u64
+            for shift in [0u32, 8, 16] {
+                let x = ((p >> shift) & 255).to_f64()-((q >> shift) & 255).to_f64()
+                squared += x*x
+                peak = std.num.max(peak, x.abs().to_u64())
+            }
+            peaks[peak] += 1
+        }
+        a /= 64.0
+        b /= 64.0
+        let score = (2.0*a*b+6.5025)*(2.0*(ab/64.0-a*b)+58.5225)/((a*a+b*b+6.5025)*((aa+bb)/64.0-a*a-b*b+58.5225))
+        sum += score
+        worst = if score < worst { score } else { worst }
+    }
+    let most = 0u64
+    let seen = peaks[0]
+    while seen*100 < w*h*99 { most += 1; seen += peaks[most] }
+    Closeness { ssim: sum*64.0/(w*h).to_f64(), worst, noise: 10.0*(3.0*(w*h).to_f64()*65025.0/squared).log10(), most }
+}
+
+@tag("fractara")
+test "each battle keeps every pixel of its sprites and words, and its ground stays close to the painting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let job = easel.Job.at(std.sys.Fs.resolve(".")?, "", "")
+        let source = open(mut job)?
+        for size in [Size.Siege, .Legions, .Grand] {
+            let sheet = paint(source, size)?.image.pixels
+            let plain = pack_field(sheet, if size.large() { .Fld6 } else { .Fld5 })?
+            if size.large() { check_coding(plain, pack_field(sheet, .Fld7)?)? }
+            assert plain.len() < 1572864
+            assert std.bytes.load_u32_le(plain, 0) <= 524288
+            let read = unpack_field(plain)?
+            assert read[1536*864..] == sheet[1536*864..]
+            let ground = closeness(sheet, read, 1536, 864)
+            assert ground.ssim >= 0.992
+            assert ground.worst >= 0.93
+            assert ground.noise >= 39.0
+            assert ground.most <= 12
+        }
+        let icon = icon(source.pictures[TOWER])?
+        assert std.text.from_utf8_lossy(icon[0..4]) == "icns"
+        assert std.bytes.load_u32_be(icon, 4).to_u64() == icon.len()
+    }
+}

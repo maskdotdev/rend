@@ -36,15 +36,14 @@ priv fn paint_plate(src: [u8]) -> Vec<u8> fails { Invalid } {
     let h = packet_u32(src,4)
     if w == 0 || h == 0 || w > TEXTURE_SIDE || h > TEXTURE_SIDE { fail packet_invalid("Invalid painting dimensions") }
     let file = src[40..]
-    let webp = packet_has(file,0,"RIFF")
-    let image = if webp { recipe_webp("Painting",file)? } else { texture_png(file,"Painting")? }
+    let image = smooth_open(file,"Painting")?
     let xs = [filter_tap(0,image.width,w,image.width,x) for x in 0..w]
     let pixels = Vec.filled<u8>(40+w*h*4,0)
     for i in 0..40 { pixels[i] = src[i] }
     for y in 0..h {
         let tap = filter_tap(0,image.height,h,image.height,y)
         for x in 0..w {
-            let p = filter_pixel(image,xs[x],tap,webp)
+            let p = filter_pixel(image,xs[x],tap)
             let alpha = p>>24
             let at = 40+4*(y*w+x)
             if alpha == 0 { continue }

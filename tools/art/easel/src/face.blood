@@ -1,0 +1,136 @@
+// Letters as shapes, from the outlines that `./rend font outlines` wrote into tools/art/strikes.
+namespace easel
+
+/// A font of any size.
+pub struct Face {
+    priv name: str, priv codes: Vec<u32>, priv letters: Vec<Letter>, priv pairs: Vec<i64>,
+    priv units: f64, priv rise: f64, priv fall: f64,
+}
+priv struct Letter { wide: i64, points: Vec<Knot>, ends: Vec<u64> }
+@derive(Copy)
+priv struct Knot { x: f64, y: f64, on: bool }
+
+@derive(Copy)
+pub enum Align { Left, Center, Right }
+
+/// The size of letters in pixels, which side of a text its place is on and how much space follows every letter.
+@derive(Copy)
+pub struct Print { pub size: f64, pub align: Align = .Left, pub spacing: f64 = 0.0 }
+
+/// The font tools/art/strikes/NAME.rfo.
+pub fn Job.face(mut job: Job, name: str) -> Face needs { std.sys.Fs } fails { projects.Invalid } {
+    let file = "${job.root}/tools/art/strikes/$name.rfo"
+    face_read(name, job.read(file)?) ?? fail projects.Invalid { message: "$file isn't a font from ./rend font outlines" }
+}
+
+/// The letters of a text as one shape. Its middle is as high as `y`.
+pub fn Face.words(face: Face, text: str, x: f64, y: f64, print: Print) -> Shape fails { projects.Invalid } {
+    let line: Vec<u64> = []
+    for c in text.chars() {
+        line.push(face.find(c.to_u64()) ?? fail projects.Invalid { message: "The font ${face.name} has no letter for code ${c.to_u64()}" })
+    }
+    let scale = print.size/face.units
+    let shift = match print.align { .Left => 0.0f64, .Center => 0.5, .Right => 1.0 }
+    let at = x-shift*face.wide(line, print)
+    // Letters stand on whole pixels, which keeps them crisp. A browser rounds the heights above and below that line too.
+    let base = (y+((face.rise*scale).round()+(face.fall*scale).round())/2.0+0.5).floor()
+    let out = Shape.new()
+    for i in 0..line.len() {
+        face.letters[line[i]].draw(mut out, at, base, scale)
+        at += face.step(line, i).to_f64()*scale+print.spacing
+    }
+    out
+}
+
+/// How wide a text is, with the space after its last letter.
+pub fn Face.width(face: Face, text: str, print: Print) -> f64 {
+    let line = [i for c in text.chars() if face.find(c.to_u64()) is .Some(i)]
+    face.wide(line, print)
+}
+
+priv fn Face.wide(face: Face, line: [u64], print: Print) -> f64 {
+    let units = 0i64
+    for i in 0..line.len() { units += face.step(line, i) }
+    units.to_f64()*print.size/face.units+print.spacing*line.len().to_f64()
+}
+
+// From one letter to the next one, which may stand closer.
+priv fn Face.step(face: Face, line: [u64], i: u64) -> i64 {
+    face.letters[line[i]].wide+if i+1 < line.len() { face.pairs[line[i]*face.codes.len()+line[i+1]] } else { 0 }
+}
+
+priv fn Face.find(face: Face, code: u64) -> Option<u64> {
+    for i in 0..face.codes.len() { if face.codes[i].to_u64() == code { return .Some(i) } }
+    .None
+}
+
+// Between two points that only pull the line, it goes through their middle.
+priv fn Letter.draw(letter: Letter, mut out: Shape, x: f64, base: f64, scale: f64) {
+    let from = 0u64
+    for end in letter.ends.view_of() {
+        let points = letter.points.view_of()[from..end]
+        from = end
+        let n = points.len()
+        if n < 2 { continue }
+        let first = points[0]
+        if !first.on { first = if points[n-1].on { points[n-1] } else { between(points[n-1], first) } }
+        out.start(x+first.x*scale, base-first.y*scale)
+        let pull: Option<Knot> = .None
+        for i in 0..n+1 {
+            let p = if i < n { points[i] } else { first }
+            if pull is .Some(q) {
+                let to = if p.on { p } else { between(q, p) }
+                out.quad(x+q.x*scale, base-q.y*scale, x+to.x*scale, base-to.y*scale)
+                pull = if p.on { .None } else { .Some(p) }
+            } else if p.on { out.line(x+p.x*scale, base-p.y*scale) } else { pull = .Some(p) }
+        }
+        out.close()
+    }
+}
+
+priv fn between(p: Knot, q: Knot) -> Knot { Knot { x: (p.x+q.x)/2.0, y: (p.y+q.y)/2.0, on: true } }
+
+// See tools/art/fonts/src/outlines.blood for the format.
+priv fn face_read(name: str, file: [u8]) -> Face fails { projects.Invalid } {
+    let broken = projects.Invalid { message: "Not a font" }
+    if file.len() < 8 || !std.bytes.eq(file[0..4], std.bytes.of_str("RFO1")) { fail broken }
+    let data = std.compress.deflate.inflate_zlib(file[4..file.len()], std.compress.deflate.Options { max_out: 1u64 << 24 }) ?? fail broken
+    let r = Reader { data }
+    let n = r.word()?
+    if n == 0 || n > 1024 { fail broken }
+    let codes: Vec<u32> = []
+    for _ in 0..n { codes.push(r.word()?.to_u32()) }
+    let units = r.word()?
+    if units == 0 { fail broken }
+    let rise = signed(r.word()?)
+    let fall = signed(r.word()?)
+    let letters: Vec<Letter> = []
+    for _ in 0..n {
+        let letter = Letter { wide: r.word()?.to_i64(), points: [], ends: [] }
+        let lines = r.short()?
+        for _ in 0..lines { letter.ends.push(std.num.max(0i64, r.short()?).to_u64()) }
+        for i in 0..letter.ends.len() { if i > 0 && letter.ends[i] < letter.ends[i-1] { fail broken } }
+        for _ in 0..if letter.ends.is_empty() { 0 } else { letter.ends[letter.ends.len()-1] } {
+            let x = r.short()?
+            letter.points.push(Knot { x: (x >> 1).to_f64(), y: r.short()?.to_f64(), on: x&1 == 1 })
+        }
+        letters.push(move letter)
+    }
+    let pairs = Vec.with_capacity<i64>(n*n)
+    for _ in 0..n*n { pairs.push(r.short()?) }
+    if r.at != r.data.len() { fail broken }
+    Face { name: name.clone(), codes, letters, pairs, units: units.to_f64(), rise: rise.to_f64(), fall: fall.to_f64() }
+}
+
+priv struct Reader { data: Vec<u8>, at: u64 = 0 }
+priv fn Reader.word(mut r: Reader) -> u64 fails { projects.Invalid } {
+    if r.at+4 > r.data.len() { fail projects.Invalid { message: "Not a font" } }
+    r.at += 4
+    std.bytes.load_u32_le(r.data, r.at-4).to_u64()
+}
+priv fn Reader.short(mut r: Reader) -> i64 fails { projects.Invalid } {
+    if r.at+2 > r.data.len() { fail projects.Invalid { message: "Not a font" } }
+    r.at += 2
+    signed(r.data[r.at-2].to_u64()+256*r.data[r.at-1].to_u64())
+}
+priv fn signed(v: u64) -> i64 { ((v & 65535)^32768).to_i64()-32768 }

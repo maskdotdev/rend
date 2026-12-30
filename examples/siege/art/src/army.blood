@@ -1,0 +1,103 @@
+// The fighters, what they throw and the circles of the spells.
+namespace siege_art
+
+/// Where the cells of 32 pixels begin, with the fighters first.
+const CELLS: f64 = 864.0
+
+// Six kinds in five poses each, in four rows: as they are, hit, frozen and boosted.
+fn army(mut b: easel.Board, source: Source) fails { projects.Invalid } {
+    for kind in 0..6 {
+        let guard = kind < 3
+        let image = source.pictures[GUARDS+kind]
+        let size = [25u64, 23, 25, 24, 22, 26][kind]
+        let idle = sprite(image, trim(image)?, size, size)?
+        for pose in 0..5 {
+            let cell = easel.Board.new(32, 32)
+            if guard && pose > 0 {
+                let attack = source.pictures[ATTACKS+kind]
+                if attack.width != 1120 || attack.height != 1120 { fail projects.Invalid { message: "Unexpected Frame attack sheet" } }
+                cell.picture(sprite(attack, [(pose-1)%2*560, (pose-1)/2*560, 560, 560], 32, 32)?, 0.0, 0.0, 1.0)
+            } else {
+                // Everyone stands on the same place in every pose.
+                cell.shift(16.0+[0.0f64, 1.0, -1.0, -2.0, 0.0][pose], 26.0)
+                cell.turn([0.0f64, 0.11, -0.08, -0.20, -0.05][pose])
+                cell.picture(idle, -(idle.width/2).to_f64(), -idle.height.to_f64(), 1.0)
+            }
+            for style in 0..4 {
+                let old = b.shift(((5*kind+pose)*32).to_f64(), CELLS+(style*32).to_f64())
+                b.fill(easel.ellipse(16.0, 25.0, 11.0, 3.5), easel.flat(easel.rgb(0x261703).alpha(0x85)))
+                let ring = easel.Shape.new()
+                ring.arc(16.0, 24.5, 10.0, 3.5, 0.3, std.f64.PI-0.3)
+                b.stroke(ring, easel.flat(easel.rgb(if guard { 0x58f5fa } else { 0xff7650 })), easel.Pen { width: 1.4 })
+                let tint = match style {
+                    0 => if guard { easel.rgb(0x0861b5).alpha(0x2a) } else { easel.rgb(0xcd320c).alpha(0x23) },
+                    1 => easel.rgb(0xfffadc).alpha(0xd1),
+                    2 => easel.rgb(0x4fdde7).alpha(0xae),
+                    _ => if guard { easel.rgb(0xffda56).alpha(0x8a) } else { easel.rgb(0xc169f7).alpha(0xb0) },
+                }
+                let ink = easel.Board.of(cell.image.clone())
+                ink.mode = .Atop
+                ink.fill(easel.rect(0.0, 0.0, 32.0, 32.0), easel.flat(tint))
+                b.picture(soften(ink.image)?, 0.0, 0.0, if !guard && style == 3 { 0.75 } else { 1.0 })
+                b.at = old
+            }
+        }
+    }
+}
+
+priv fn glow(mut b: easel.Board, radius: f64, inner: easel.Color, outer: u32) {
+    let color = easel.rgb(outer)
+    let ink = easel.halo(0.0, 0.0, 0.0, radius, [(0.0, inner), (0.38, color.alpha(0x9a)), (1.0, color.alpha(0))])
+    b.fill(easel.rect(-radius, -radius, 2.0*radius, 2.0*radius), ink)
+}
+
+fn projectiles(mut b: easel.Board) {
+    let colors: [u32; 12] = [0xff9f35, 0x41eaff, 0xed5dff, 0xfff5bc, 0x79eaff, 0xff5d21,
+        0xffcf6a, 0xa4eeff, 0x67ffa0, 0xff781c, 0x43bfff, 0x68331e]
+    let white = easel.flat(easel.rgb(0xfffdeb))
+    for i in 0..12 {
+        let old = b.shift((16+i*32).to_f64(), 1008.0)
+        if i == 11 {
+            b.scale(1.0, 0.55)
+            glow(mut b, 16.0, easel.rgb(0x160d0a).alpha(0xaf), 0x312014)
+        } else if i == 6 || i == 7 {
+            let arrow = easel.Shape.new()
+            arrow.start(-13.0, 10.0)
+            arrow.quad(0.0, -11.0, 13.0, -8.0)
+            arrow.quad(0.0, -6.0, -13.0, 10.0)
+            b.cast(arrow, easel.flat(easel.rgb(0xfff6d5)), easel.Shade { color: easel.rgb(colors[i]), blur: 3.0 })
+        } else {
+            glow(mut b, if i < 3 { 9.0 } else { 12.0 }, easel.rgb(0xfffce7), colors[i])
+            if i == 2 { b.scale(-1.0, 1.0) }
+            if i < 3 { b.fill(easel.polygon([(-16.0, 0.0), (3.0, -1.4), (2.0, 1.4)]), white) }
+            else if i == 9 || i == 10 {
+                b.fill(easel.polygon([(-3.0, 4.0), (if i == 9 { 4.0 } else { -2.0 }, -12.0), (4.0, 5.0), (0.0, 9.0)]), white)
+            } else {
+                b.fill(easel.rect(-1.0, -6.0, 2.0, 12.0), white)
+                b.fill(easel.rect(-5.0, -1.0, 10.0, 2.0), white)
+            }
+        }
+        b.at = old
+    }
+    // One pixel of each color that Blood draws sparks and lines with.
+    let inks: [u32; 6] = [0xffbb46, 0x6bf6ed, 0x9accff, 0xfff9c7, 0xd63825, 0xff722c]
+    for i in 0..6 { b.fill(easel.rect((400+i).to_f64(), 992.0, 1.0, 1.0), easel.flat(easel.rgb(inks[i]))) }
+}
+
+fn aura(mut b: easel.Board, i: u64, radius: f64, bright: u32, dark: u32) {
+    let color = easel.rgb(bright)
+    let shade = easel.rgb(dark)
+    let old = b.shift((152+i*304).to_f64(), 1176.0)
+    let light = easel.halo(0.0, 0.0, 2.0, radius, [(0.0, shade.alpha(0x46)), (0.67, shade.alpha(0x27)), (0.94, color.alpha(0x7f)), (1.0, shade.alpha(0xc0))])
+    let circle = easel.ellipse(0.0, 0.0, radius, radius)
+    b.fill(circle, light)
+    b.stroke(circle, easel.flat(color), easel.Pen { width: 2.0 })
+    b.stroke(easel.ellipse(0.0, 0.0, radius-9.0, radius-9.0), easel.flat(easel.rgb(0xfff7d1).alpha(0xca)), easel.Pen { width: 1.25 })
+    for j in 0..32 {
+        let ink = easel.flat(if j%4 == 0 { easel.rgb(0xfffce8) } else { color })
+        b.fill(easel.rect(-1.0, radius-7.0, 2.0, 5.0), ink)
+        if j%4 == 0 { b.fill(easel.polygon([(0.0, radius-22.0), (5.0, radius-10.0), (0.0, radius-5.0), (-5.0, radius-10.0)]), ink) }
+        b.turn(std.f64.PI/16.0)
+    }
+    b.at = old
+}

@@ -1,0 +1,277 @@
+// The panels, buttons and words, set once when the art is made. Counters, aiming and buttons that react are the game's.
+namespace siege_art
+
+const IVORY: u32 = 0xfff3d6
+const GOLD: u32 = 0xf0ca87
+const BLUE: u32 = 0x81e8f9
+const RED: u32 = 0xffa78d
+const SLATE: u32 = 0x253441
+
+fn ink(hex: u32) -> easel.Ink { easel.flat(easel.rgb(hex)) }
+
+// Colors from top to bottom.
+priv fn down(y: f64, h: f64, colors: [u32]) -> easel.Ink { easel.ramp(0.0, y, 0.0, y+h, [easel.rgb(c) for c in colors]) }
+
+// Words that are centered from their left edge to their right one and half as high as `y`.
+priv fn label(mut b: easel.Board, face: easel.Face, text: str, x: f64, y: f64, print: easel.Print, ink: easel.Ink) fails { projects.Invalid } {
+    // The shadow stays close to the letters. A wide one breaks a plain background into thousands of short runs of
+    // slightly different colors.
+    let shade = easel.Shade { color: easel.rgb(0x090912).alpha(0xb0), down: 1.5, blur: 0.5 }
+    b.cast(face.words(text, x, y, print)?, ink, shade)
+}
+
+priv fn middle(size: f64) -> easel.Print { easel.Print { size, align: .Center } }
+priv fn wide(size: f64, spacing: f64) -> easel.Print { easel.Print { size, align: .Center, spacing } }
+
+priv fn jewel(mut b: easel.Board, x: f64, y: f64, r: f64, hex: u32) {
+    let old = b.shift(x, y)
+    b.turn(std.f64.PI/4.0)
+    b.fill(easel.rect(-r/2.0, -r/2.0, r, r), ink(hex))
+    b.at = old
+}
+
+// A rectangle without its corners.
+priv fn cut(x: f64, y: f64, w: f64, h: f64, bevel: f64) -> easel.Shape {
+    easel.polygon([(x+bevel, y), (x+w-bevel, y), (x+w, y+bevel), (x+w, y+h-bevel),
+        (x+w-bevel, y+h), (x+bevel, y+h), (x, y+h-bevel), (x, y+bevel)])
+}
+
+priv fn plate(mut b: easel.Board, x: f64, y: f64, w: f64, h: f64, tint: u32, trim: u32 = 0xbb945b) {
+    let edge = cut(x, y, w, h, 12.0)
+    b.cast(edge, down(y, h, [tint, 0x171c26, 0x10131d]), easel.Shade { color: easel.rgb(0x070811).alpha(0xbb), down: 3.0, blur: 2.0 })
+    b.stroke(edge, ink(0x14121b), easel.Pen { width: 3.5 })
+    b.stroke(edge, down(y, h, [0xffe4af, trim, 0x846045]), easel.Pen { width: 1.8 })
+    b.stroke(cut(x+4.0, y+4.0, w-8.0, h-8.0, 10.0), easel.flat(easel.rgb(0xffdc91).alpha(0x2e)), easel.Pen { width: 1.0 })
+    for dx in [x+6.0, x+w-6.0] { jewel(mut b, dx, y+h/2.0, 4.0, GOLD) }
+}
+
+priv fn art(mut b: easel.Board, image: projects.Texture, x: f64, y: f64, size: u64) fails { projects.Invalid } {
+    let icon = sprite(image, trim(image)?, size, size)?
+    b.picture(soften(icon)?, x-(icon.width/2).to_f64(), y-(icon.height/2).to_f64(), 1.0)
+}
+
+priv fn key(mut b: easel.Board, sans: easel.Face, name: str, x: f64, y: f64, w: f64 = 28.0) fails { projects.Invalid } {
+    let cap = cut(x-w/2.0, y-14.0, w, 28.0, 4.0)
+    b.fill(cap, easel.flat(easel.rgb(0x080c14).alpha(0xa8)))
+    b.stroke(cap, easel.flat(easel.rgb(0xdbc59c).alpha(0x7a)), easel.Pen { width: 1.0 })
+    label(mut b, sans, name, x, y+1.0, middle(if name.len() > 1 { 14.0 } else { 17.0 }), ink(0xf1ddb4))?
+}
+
+priv fn wings(mut b: easel.Board, x: f64, y: f64, gap: f64, length: f64) {
+    for sign in [-1.0f64, 1.0] {
+        let from = x+sign*gap
+        let to = from+sign*length
+        let gold = easel.rgb(0xffd086)
+        b.fill(easel.rect(from, y, to-from, 1.5), easel.ramp(from, y, to, y, [gold, gold.alpha(0)]))
+        jewel(mut b, from, y+1.0, 5.0, GOLD)
+    }
+}
+
+priv fn title(mut b: easel.Board, serif: easel.Face, text: str, x: f64, y: f64, size: f64) fails { projects.Invalid } {
+    label(mut b, serif, text, x, y, middle(size), down(y-size/2.0, size, [0xfffbe6, 0xffe2a3, 0xd29a4d]))?
+}
+
+priv fn command(mut b: easel.Board, source: Source, x: f64, y: f64, text: str) fails { projects.Invalid } {
+    let old = b.shift(x, y)
+    plate(mut b, 8.0, 3.0, 380.0, 65.0, 0x19796e, 0xffd584)
+    b.fill(cut(16.0, 11.0, 364.0, 49.0, 8.0), down(11.0, 49.0, [0x166462, 0x174744, 0x092e31]))
+    label(mut b, source.serif, text, 163.0, 37.0, middle(28.0), ink(0xfff4d4))?
+    key(mut b, source.sans, "SPACE", 322.0, 36.0, 68.0)?
+    b.at = old
+}
+
+priv fn side_button(mut b: easel.Board, sans: easel.Face, x: f64, y: f64, text: str, hotkey: str, active: bool = false) fails { projects.Invalid } {
+    let old = b.shift(x, y)
+    plate(mut b, 6.0, 4.0, 258.0, 64.0, if active { 0x177062 } else { 0x232d37 })
+    key(mut b, sans, hotkey, 43.0, 36.0)?
+    label(mut b, sans, text, 150.0, 37.0, middle(21.0), ink(if active { 0x8ef9cc } else { IVORY }))?
+    b.at = old
+}
+
+// Dark at one edge of the screen, so that words stay readable over the battle.
+priv fn edge_shade(mut b: easel.Board, height: f64, top: bool) {
+    let colors = [easel.rgb(0x070d1b).alpha(0xea), easel.rgb(0x090d18).alpha(0x6e), easel.rgb(0x060712).alpha(0)].to_vec()
+    if !top { colors.reverse() }
+    b.fill(easel.rect(0.0, 0.0, WIDTH.to_f64(), height), easel.ramp(0.0, 0.0, 0.0, height, colors))
+}
+
+fn interface(mut b: easel.Board, source: Source, size: Size) fails { projects.Invalid } {
+    let large = size.large()
+    // The first rows belong to the fighters, projectiles and spells too, so nothing may leave these areas, not even the
+    // shadow of a word or a panel.
+    let start = if large { 1024i64 } else { 1328 }
+    let areas = [easel.Area { x: 960, y: 864, w: 576, h: 128 }, easel.Area { x: 432, y: 992, w: 1104, h: 32 },
+        easel.Area { x: 0, y: start, w: WIDTH.to_i64(), h: SHEET.to_i64()-start }].to_vec()
+    if !large { areas.push(easel.Area { x: 912, y: 1024, w: 624, h: 304 }) }
+    let room = b.only(areas)
+    header(mut b, source, size)?
+    battle(mut b, source, large)?
+    let old = b.shift(1332.0, 1816.0)
+    plate(mut b, 4.0, 2.0, 64.0, 68.0, SLATE)
+    for x in [25.0f64, 40.0] { b.fill(easel.rect(x, 22.0, 7.0, 28.0), ink(IVORY)) }
+    b.at = old
+    docks(mut b, source, large)?
+    strips(mut b, source, large)?
+    b.room = room
+}
+
+// Above the battle: what is at stake and who fights.
+priv fn header(mut b: easel.Board, source: Source, size: Size) fails { projects.Invalid } {
+    let old = b.shift(0.0, 1328.0)
+    let large = size.large()
+    edge_shade(mut b, 112.0, true)
+    plate(mut b, 445.0, 7.0, 646.0, 94.0, 0x273241)
+    wings(mut b, 768.0, 32.0, if large { 194.0 } else { 105.0 }, if large { 90.0 } else { 148.0 })
+    let (above, name, guards, foes) = match size {
+        .Siege => ("FRACTARA", "Siege of Emberfall", "400 defenders", "600 invaders"),
+        .Legions => ("FRACTARA   ·   10,000 FIGHTERS", "Emberfall Legions", "4,000 defenders", "6,000 invaders"),
+        .Grand => ("FRACTARA   ·   100,000 FIGHTERS", "Emberfall Grand Siege", "40,000 defenders", "60,000 invaders"),
+    }
+    label(mut b, source.serif, above, 770.0, 31.0, wide(17.0, if large { 2.0 } else { 5.0 }), ink(GOLD))?
+    title(mut b, source.serif, name, 768.0, 70.0, 39.0)?
+    for (x, tint, image, at, words, who, color, count) in [(22.0f64, 0x15475au32, GUARDS, 50.0f64, 188.0f64, "THE CITADEL", BLUE, guards),
+        (1176.0, 0x5b2925, FOES+2, 289.0, 149.0, "THE HORDE", RED, foes)] {
+        let inner = b.shift(x, 13.0)
+        plate(mut b, 0.0, 0.0, 338.0, 83.0, tint)
+        art(mut b, source.pictures[image], at, 41.0, 72)?
+        label(mut b, source.sans, who, words, 25.0, wide(15.0, 2.5), ink(color))?
+        label(mut b, source.sans, count, words, 53.0, middle(24.0), ink(IVORY))?
+        b.at = inner
+    }
+    b.at = old
+}
+
+// The same place during the battle, with room for the numbers that the game writes.
+priv fn battle(mut b: easel.Board, source: Source, large: bool) fails { projects.Invalid } {
+    let old = b.shift(0.0, 1440.0)
+    let sans = source.sans.clone()
+    edge_shade(mut b, 112.0, true)
+    plate(mut b, 24.0, 13.0, 370.0, 79.0, 0x164658)
+    art(mut b, source.pictures[TOWER], 72.0, 51.0, 74)?
+    label(mut b, sans, "GATE", 125.0, 39.0, easel.Print { size: 19.0, spacing: 2.5 }, ink(GOLD))?
+    b.fill(easel.rect(123.0, 57.0, 240.0, 18.0), ink(0x060c10))
+    if large {
+        plate(mut b, 405.0, 13.0, 210.0, 78.0, 0x1f3444)
+        b.fill(easel.rect(414.0, 21.0, 192.0, 62.0), ink(0x0b101a))
+        let line = easel.flat(easel.rgb(0xefc790).alpha(0x44))
+        for x in [435.0f64, 510.0, 585.0] { b.fill(easel.rect(x, 21.0, 1.0, 62.0), line) }
+        b.fill(easel.rect(414.0, 52.0, 192.0, 1.0), line)
+        let gate = easel.flat(easel.rgb(0xfad695).alpha(0xad))
+        b.fill(easel.rect(426.0, 41.0, 4.0, 17.0), gate)
+        for y in [39.0f64, 56.0] { b.fill(easel.rect(424.0, y, 8.0, 4.0), gate) }
+    }
+    plate(mut b, 628.0, 9.0, 280.0, 91.0, SLATE)
+    label(mut b, sans, if large { "HOLD EMBERFALL" } else { "HOLD THE GATE" }, 768.0, 31.0, wide(16.0, 2.0), ink(GOLD))?
+    if large {
+        let inner = b.shift(936.0, 21.0)
+        plate(mut b, 0.0, 0.0, 192.0, 60.0, 0x21304b)
+        for (letter, x, word, at) in [("V", 26.0f64, "Zoom", 64.0f64), ("T", 112.0, "Track", 152.0)] {
+            key(mut b, sans, letter, x, 30.0, 22.0)?
+            label(mut b, sans, word, at, 31.0, middle(17.0), ink(IVORY))?
+        }
+        b.at = inner
+    }
+    plate(mut b, 1153.0, 13.0, 277.0, 79.0, 0x492726)
+    art(mut b, source.pictures[SKULL], 1197.0, 51.0, 53)?
+    label(mut b, sans, "SLAIN", 1235.0, 53.0, easel.Print { size: 16.0, spacing: 1.3 }, ink(RED))?
+    b.at = old
+}
+
+// Below the battle: before it begins, during it, and the buttons that take the place of others.
+priv fn docks(mut b: easel.Board, source: Source, large: bool) fails { projects.Invalid } {
+    let sans = source.sans.clone()
+    let old = b.shift(0.0, 1552.0)
+    edge_shade(mut b, 132.0, false)
+    command(mut b, source, 570.0, 30.0, "Begin siege")?
+    label(mut b, sans, "Hold the gate for 60 seconds", 54.0, 77.0, easel.Print { size: 22.0 }, ink(IVORY))?
+    if large {
+        let inner = b.shift(1000.0, 36.0)
+        plate(mut b, 0.0, 0.0, 192.0, 60.0, 0x21304b)
+        key(mut b, sans, "V", 38.0, 30.0)?
+        label(mut b, sans, "Zoom", 114.0, 32.0, middle(21.0), ink(IVORY))?
+        b.at = inner
+    }
+    side_button(mut b, sans, 1240.0, 24.0, if large { "Watch demo" } else { "Watch agent" }, if large { "D" } else { "A" })?
+
+    b.at = old.shift(0.0, 1684.0)
+    edge_shade(mut b, 132.0, false)
+    side_button(mut b, sans, 26.0, 24.0, "Rewind 5s", "Z")?
+    side_button(mut b, sans, 1240.0, 24.0, "Agent off", "A")?
+    let x = 384.0f64
+    for (image, number, name, detail, tint, color) in [(BANNER, "1", "Rally", "Heal & boost", 0x204a41u32, 0x9fe7b5u32),
+        (FIRE, "2", "Firestorm", "Burn enemies", 0x662e20, 0xffb384), (ICE, "3", "Frost", "Freeze foes", 0x183c62, 0x99dffe)] {
+        let inner = b.shift(x, 10.0)
+        plate(mut b, 3.0, 4.0, 242.0, 92.0, tint)
+        art(mut b, source.pictures[image], 46.0, 49.0, 67)?
+        label(mut b, sans, name, 88.0, 38.0, easel.Print { size: 22.0 }, ink(IVORY))?
+        label(mut b, sans, detail, 88.0, 65.0, easel.Print { size: 16.0 }, ink(color))?
+        key(mut b, sans, number, 217.0, 32.0)?
+        b.at = inner
+        x += 260.0
+    }
+
+    b.at = old.shift(0.0, 1816.0)
+    command(mut b, source, 0.0, 0.0, "Resume")?
+    command(mut b, source, 396.0, 0.0, "Try again")?
+    side_button(mut b, sans, 792.0, 0.0, "Restart", "R")?
+    side_button(mut b, sans, 1062.0, 0.0, "Agent on", "A", true)?
+    b.at = old
+}
+
+// Everything that fits beside the projectiles and circles.
+priv fn strips(mut b: easel.Board, source: Source, large: bool) fails { projects.Invalid } {
+    let sans = source.sans.clone()
+    // Other words for buttons of the docks. Each covers the old ones exactly, also on the paused screen, where the key
+    // changes with them.
+    let strip = easel.Area { x: 0, y: 0, w: 248, h: 32 }
+    let old = b.shift(432.0, 992.0)
+    let room = b.only([strip])
+    command(mut b, source, -39.0, -21.0, "Play replay")?
+    b.room = room
+    b.at = old.shift(688.0, 992.0)
+    let next = b.only([strip])
+    side_button(mut b, sans, -11.0, -20.0, "Take over", "A")?
+    b.room = next
+    for (x, caption) in [(1210.0f64, "REPLAY"), (1358.0, "REPLAY END")] {
+        b.at = old.shift(x, 970.0)
+        plate(mut b, 8.0, 6.0, 130.0, 39.0, 0x164658)
+        label(mut b, sans, caption, 73.0, 26.0, wide(16.0, 1.3), ink(BLUE))?
+    }
+    if large {
+        // The game draws the circles of the spells itself, so their place is free for the number of a fighter.
+        b.at = old.shift(0.0, 1024.0)
+        plate(mut b, 0.0, 0.0, 192.0, 60.0, 0x105366)
+        key(mut b, sans, "T", 28.0, 30.0, 24.0)?
+        label(mut b, sans, "ID", 60.0, 31.0, middle(17.0), ink(BLUE))?
+        b.at = old.shift(0.0, 1090.0)
+        let last = b.only([strip])
+        side_button(mut b, sans, -11.0, -20.0, "Replay", "D")?
+        b.room = last
+    }
+    let y = 1024.0f64
+    for (heading, below, tint) in [("Battle paused", "Space to resume   ·   Period to step one tick", 0x273344u32),
+        ("Emberfall stands", "You held the gate for a full minute", 0x13564b),
+        ("The gate has fallen", "Rewind five seconds to change your orders", 0x60272b)] {
+        b.at = old.shift(918.0, y)
+        plate(mut b, 8.0, 4.0, 592.0, 91.0, tint)
+        title(mut b, source.serif, heading, 304.0, 39.0, 32.0)?
+        label(mut b, sans, below, 304.0, 71.0, middle(18.0), ink(IVORY))?
+        y += 100.0
+    }
+    b.at = old
+    // Digits in three sizes, and the sign that follows each.
+    for i in 0..11 {
+        let n = i.to_f64()
+        for (sign, x, line, size, color) in [(":", 972.0+24.0*n, 889.0f64, 38.0f64, IVORY), ("%", 969.0+18.0*n, 932.0, 23.0, IVORY),
+            ("s", 969.0+18.0*n, 968.0, 23.0, GOLD)] {
+            label(mut b, sans, if i == 10 { sign } else { "$i" }, x, line, middle(size), ink(color))?
+        }
+    }
+    // The frame of the chosen spell, and full bars of both sides.
+    b.at = old.shift(1250.0, 864.0)
+    b.stroke(cut(3.0, 4.0, 242.0, 92.0, 12.0), ink(0xffdd7d), easel.Pen { width: 3.5 })
+    for x in [7.0f64, 241.0] { jewel(mut b, x, 50.0, 9.0, 0xffe5a3) }
+    b.at = old
+    b.fill(easel.rect(960.0, 996.0, 234.0, 12.0), down(996.0, 12.0, [IVORY, BLUE, 0x177f9d]))
+    b.fill(easel.rect(960.0, 1010.0, 234.0, 12.0), down(1010.0, 12.0, [IVORY, RED, 0xc52c20]))
+}

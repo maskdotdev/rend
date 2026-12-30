@@ -164,6 +164,8 @@ priv fn recipe_tiles(assets: str, sheet: RecipeSheet, mut tiles: std.bytes.Bytes
     let count = if sheet.count > 0 { sheet.count } else { total }
     if count > total { fail packet_invalid("$where.count is $count but the sheet has $total frames") }
     if sheet.radius > 0 && sheet.frame >= count { fail packet_invalid("$where.diamond.frame must be below $count") }
+    // The smooth filter works with colors that are multiplied with their alpha.
+    if sheet.smooth { smooth_ready(mut image, webp) }
     let grid = RecipeGrid { width: w, height: h, w: sheet.w, h: sheet.h, webp, smooth: sheet.smooth }
     for i in 0..count {
         let radius = if i == sheet.frame { sheet.radius } else { 0u64 }

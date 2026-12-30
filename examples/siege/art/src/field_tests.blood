@@ -1,0 +1,219 @@
+// Packed fields, read by a second reader that shares nothing with the packer or the game. It rebuilds every pixel of the
+// sheet once, also the parts that a certain battle never uses.
+namespace siege_art
+
+// Little numbers of a packed field.
+priv fn half(words: [u32], i: u64) -> u64 { ((words[i/2] >> (i%2*16).to_u32()) & 65535).to_u64() }
+priv fn octet(words: [u32], i: u64) -> u32 { (words[i/4] >> (i%4*8).to_u32()) & 255 }
+
+priv fn field_words(packed: [u8]) -> Vec<u32> fails { std.compress.deflate.Error } {
+    let bytes = std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 2 << 20 })?
+    assert bytes.len() == 4*std.bytes.load_u32_le(packed, 0).to_u64()
+    [std.bytes.load_u32_le(bytes, 4*i) for i in 0..bytes.len()/4]
+}
+
+fn unpack_field(packed: [u8]) -> Vec<u32> fails { std.compress.deflate.Error } {
+    let words = field_words(packed)?
+    assert words[0] == 0x35444c46 || words[0] == 0x36444c46
+    assert words[1].to_u64() == words.len()
+    let palette = words[2].to_u64()
+    let colors = words[3].to_u64()
+    let indices = palette+colors
+    let ground = 1536u64*864
+    let stamps = indices+ground/8
+    let rows = stamps+132*32
+    let body = 2*(rows+1025)
+    for i in palette+1..indices { words[i] = words[i].wrapping_add(words[i-1]) }
+    let sheet = Vec.filled(1536*1888, 0u32)
+    let ink = Vec.filled(16, 0u32)
+    let tile = Vec.filled(256, 0i64)
+    for t in 0..ground/256 {
+        let color = if t > 0 { ink[0] } else { 0xff000000u32 }
+        for i in 0..16 {
+            let at = 40+t*48+i
+            let r = (color+octet(words, at)) & 255
+            let g = ((color >> 8)+octet(words, at+16)) & 255
+            let b = ((color >> 16)+octet(words, at+32)) & 255
+            color = 0xff000000 | b << 16 | g << 8 | r
+            ink[i] = color
+        }
+        let first = t/96*16*1536+t%96*16
+        for i in 0..256 {
+            let x = i%16
+            let y = i/16
+            let delta = ((words[indices+32*t+i/8] >> (i%8*4).to_u32()) & 15).to_i64()
+            let guess = if x > 0 && y > 0 {
+                ((tile[i-1]*6+tile[i-16]*5-tile[i-17]*3).to_f64()/8.0+0.5).floor().to_i64()
+            } else if x > 0 { tile[i-1] } else if y > 0 { tile[i-16] } else { 0i64 }
+            tile[i] = (std.num.clamp(guess, 0i64, 15i64)+delta)%16
+            sheet[first+y*1536+x] = ink[tile[i].to_u64()]
+        }
+    }
+    let cursor = 0u64
+    assert words[rows] == 0
+    for row in 0..1024 {
+        let end = cursor+words[rows+row+1].to_u64()
+        let at = ground+row*1536
+        while cursor < end {
+            let code = half(words, body+cursor)
+            cursor += 1
+            let length = if code < 49152 { 1u64 } else if code < 63488 { 2+(code-49152)/2048 } else { code-63487 }
+            let id = if code < 49152 { code } else { code%2048 }
+            if code >= 63488 { id = half(words, body+cursor); cursor += 1 }
+            assert id < colors
+            for i in at..at+length { sheet[i] = words[palette+id] }
+            at += length
+        }
+        assert cursor == end
+        assert at == ground+(row+1)*1536
+    }
+    assert rows+1025+(cursor+1)/2 == words.len()
+    let start = 10+ground/256*12
+    for row in 0..132*32 {
+        let sprite = row/32
+        let entry = words[stamps+row]
+        let skip = (entry & 31).to_u64()
+        let length = ((entry >> 5) & 63).to_u64()
+        assert entry >> 11 == 0
+        assert skip+length <= 32
+        let to = (864+sprite/30*32+row%32)*1536+sprite%30*32+skip
+        for i in 0..length { sheet[to+i] = words[start+i] }
+        start += length
+    }
+    assert start == palette
+    for i in 0..6 { assert words[4+i] == sheet[992*1536+400+i] }
+    sheet
+}
+
+priv fn empty_sheet(ground: u32) -> Vec<u32> {
+    let sheet = Vec.filled(1536*1888, 0u32)
+    for i in 0..1536*864 { sheet[i] = ground }
+    sheet
+}
+
+priv fn spread(mut sheet: Vec<u32>, x: u64, y: u64, length: u64, color: u32) {
+    for i in 0..length { sheet[y*1536+x+i] = color }
+}
+
+test "tiles with 16 colors keep them exactly and never depend on their neighbors" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let source = [if i%32 < 16 { 0xff020901u32 } else { 0xff111111+(i%16).to_u32() } for i in 0u64..512]
+        let tiles = encode_terrain(source, 32, 16)?
+        assert tiles.len() == 96
+        for i in 0..512 {
+            let base = if i%32 < 16 { 0u64 } else { 48 }
+            let word = tiles[base+16+2*(i/32)+i%16/8]
+            assert tiles[base+((word >> (i%8*4).to_u32()) & 15).to_u64()] == source[i]
+        }
+        let why = ""
+        try { let _ = encode_terrain(source, 8, 64)? } catch { projects.Invalid { message } => { why = message } }
+        assert why.contains("tiles")
+        try { let _ = encode_terrain(Vec.filled(256, 0u32), 16, 16)? } catch { projects.Invalid { message } => { why = message } }
+        assert why.contains("opaque")
+    }
+}
+
+test "noisy ground gets colors in steps of two, but a flat tile beside it keeps its color" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let source = [if i%32 >= 16 { 0xff030507u32 }
+            else { 0xff000000 | ((i%16*12+2*(i/32)+1)*0x010101).to_u32() } for i in 0u64..512]
+        let tiles = encode_terrain(source, 32, 16)?
+        for i in 0..16 {
+            assert tiles[i] & 0x010101 == 0
+            for k in 0..i { assert tiles[i] != tiles[k] }
+        }
+        assert tiles[48] == 0xff030507
+    }
+}
+
+test "clipped sprites, long rows and colors with two tokens survive packing, and packing again gives the same bytes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sheet = empty_sheet(0xff000000)
+        // A full row, the right edge, a hole and both sides of sprite 120.
+        spread(mut sheet, 0, 864, 32, 0x55221412)
+        for (x, y) in [(31u64, 895u64), (0, 896), (959, 991), (383, 1023), (400, 992), (1535, 1887)] { sheet[y*1536+x] = 0x70464b01 }
+        for i in 0..4096 { spread(mut sheet, i*2, 1328, 2, 0xff000000+i.to_u32()) }
+        let bytes = pack_field(sheet, .Fld5)?
+        assert unpack_field(bytes)? == sheet
+        assert pack_field(sheet, .Fld5)? == bytes
+        let why = ""
+        try { let _ = pack_field(sheet[1..], .Fld5)? } catch { projects.Invalid { message } => { why = message } }
+        assert why.contains("complete")
+    }
+}
+
+test "the rows of close-ups come in groups of four pixels, also at the right edge" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sheet = empty_sheet(0xff331504)
+        for (y, left, width) in [(0u64, 0u64, 32u64), (1, 31, 1), (2, 7, 5), (4, 6, 4)] {
+            spread(mut sheet, left, 864+y, width, 0xff123456)
+        }
+        let packed = pack_field(sheet, .Fld6)?
+        assert unpack_field(packed)? == sheet
+        let words = field_words(packed)?
+        let rows = words[2].to_u64()+words[3].to_u64()+1536*864/8
+        let found = [(words[rows+i] & 31, words[rows+i] >> 5) for i in 0u64..5]
+        assert found == [(0u32, 32u32), (28, 4), (7, 8), (0, 0), (6, 4)]
+    }
+}
+
+test "tiny fighters keep their clear margins, and one that leaves its square is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let sheet = empty_sheet(0xff331504)
+        for sprite in [30u64, 43, 44, 45, 63, 90, 101] {
+            let y = 864+sprite/30*32
+            let x = sprite%30*32
+            sheet[(y+11)*1536+x+10] = 0xa0446b66
+            sheet[(y+21)*1536+x+21] = 0xfff264ac
+        }
+        assert unpack_field(pack_field(sheet, .Fld6)?)? == sheet
+        sheet[(896+4)*1536+10] = 0xff334455
+        let why = ""
+        try { let _ = pack_field(sheet, .Fld6)? } catch { projects.Invalid { message } => { why = message } }
+        assert why.contains("Miniature")
+    }
+}
+
+// What the game makes of a field, for a screen with red or with blue first. It leaves a field alone that it refuses.
+priv fn opened(words: [u32], order: u32, ok: u32 = 1) -> Vec<u32> {
+    let out = words.to_vec()
+    assert siege.prepare(mut out, order) == ok
+    if ok == 0 { assert out == words }
+    out
+}
+
+fn check_coding(plain: [u8], coded: [u8]) fails { std.compress.deflate.Error } {
+    let before = field_words(plain)?
+    let after = field_words(coded)?
+    assert before[0] == 0x36444c46
+    assert after[0] == 0x37444c46
+    assert before.len() == after.len()
+    assert coded.len() < plain.len()
+    for order in 0u32..2 { assert opened(before, order) == opened(after, order) }
+    let base = after[2].to_u64()+after[3].to_u64()
+    // A stream that overlaps the tables, one without data, a state that cannot be and shares that do not add up.
+    for (at, value) in [(0u64, 16u32), (0, 331776), (1, 0), (2, 0xffffffff)] {
+        let bad = after.clone()
+        bad[base+at] = value
+        let _ = opened(bad, 0, 0)
+    }
+    let bad = after.clone()
+    bad[base+1536*864/8-1] ^= 0x80000000
+    let _ = opened(bad, 0, 0)
+}
+
+test "the game opens coded ground to the same words as plain ground and refuses damaged ground" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Slow waves with a few brighter dots, like painted grass.
+        let sheet = empty_sheet(0)
+        for i in 0u64..1536*864 {
+            let x = (i%1536).to_f64()
+            let y = (i/1536).to_f64()
+            let dot = if i.to_u32().wrapping_mul(2654435761) >> 28 == 0 { 9.0 } else { 0.0 }
+            let v = (90.0+40.0*(x/70.0).sin()+30.0*(y/45.0+x/200.0).cos()+dot).to_u32()
+            sheet[i] = 0xff000000 | (v/3) << 16 | v << 8 | (v/2)
+        }
+        spread(mut sheet, 0, 864, 32, 0xff123456)
+        check_coding(pack_field(sheet, .Fld6)?, pack_field(sheet, .Fld7)?)?
+    }
+}

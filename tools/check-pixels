@@ -84,6 +84,12 @@ NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs t
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
 node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs
 ./rend blood test examples/riftfall/art --format=compact
+./rend blood test tools/art/easel --format=compact
+if [ -d tools/art/node_modules/@fontsource ]; then ./rend blood test tools/art/fonts --format=compact
+else
+    ./rend blood test tools/art/fonts --skip-tag fontsource --format=compact
+    echo 'Skipped the outlines of the locked fonts. They need npm --prefix tools/art ci.'
+fi
 check_phase 'Quiver'
 node tests/pixels/quiver.mjs "$@"
 

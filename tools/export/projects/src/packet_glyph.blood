@@ -104,7 +104,7 @@ pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     if src.len() < 12 { fail wf_bad() }
     let mode = packet_u32(src,0)
     let em = packet_u32(src,4)
-    if mode > 2 || em < 4 || em > 128 { fail wf_bad() }
+    if mode > 3 || em < 4 || em > 128 { fail wf_bad() }
     let out = std.bytes.Bytes.new()
     let at = 8u64
     // Mode 1 returns an encoded page. No glyph metadata or unpacked
@@ -186,12 +186,30 @@ priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, 
             if mode != 1 { out.push_u32_le(advance.to_u32()) }
             let shape = TTShape { points:[],ends:[] }
             tt_glyph(outlines.loc,outlines.glyf,true,id,0,mut shape)?
-            if mode == 2 { letter_draw(mut shape,em.to_f64()/units.to_f64(),advance,w,h,mut out)? }
+            if mode == 3 { glyph_lines(shape,mut out)? }
+            else if mode == 2 { letter_draw(mut shape,em.to_f64()/units.to_f64(),advance,w,h,mut out)? }
             else { glyph_record(mut shape,em,units,mode == 1,mut out)? }
             if out.len() > 24<<20 { fail wf_bad() }
         }
-        if mode == 0 { wf_pairs(kern,substitutions,ids,units,mut out)? }
+        if mode == 0 { wf_steps(wf_pairs(kern,substitutions,ids)?,units,mut out) }
+        if mode == 3 { for pair in wf_pairs(kern,substitutions,ids)? { glyph_word(pair,mut out)? } }
     }
+}
+
+// The outline itself: how many lines go round it, the last point of each and all points. A point has twice its x, plus
+// one if the line goes through it, and its y.
+priv fn glyph_lines(shape: TTShape, mut out: std.bytes.Bytes) fails { Invalid } {
+    glyph_word(shape.ends.len().to_i64(),mut out)?
+    for end in shape.ends.view_of() { glyph_word(end.to_i64(),mut out)? }
+    for p in shape.points.view_of() {
+        glyph_word(2*p.x.round().to_i64()+(if p.on { 1 } else { 0 }),mut out)?
+        glyph_word(p.y.round().to_i64(),mut out)?
+    }
+}
+priv fn glyph_word(v: i64, mut out: std.bytes.Bytes) fails { Invalid } {
+    if v < -32768 || v > 32767 { fail wf_bad() }
+    out.push_byte((v&255).to_u8())
+    out.push_byte(((v>>8)&255).to_u8())
 }
 
 // The missing-letter mark is a 0.5 em rectangle with a 0.07 em border.

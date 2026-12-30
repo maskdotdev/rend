@@ -1,0 +1,2 @@
+Package { name: "legions_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "legions_art.main",
+    deps: [Dep { name: "siege_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

@@ -1,6 +1,6 @@
-# Bitmap fonts for the atlas packer
+# Fonts for the atlas packer
 
-These two developer assets contain the original four-bit coverage and advance
+The two `.rfs` files contain the original four-bit coverage and advance
 for printable ASCII (32–126) at every integer size from 4 through 128. A game
 gets only the sizes in its recipe. The files never ship with the player.
 The source fonts are Fira Sans and Cinzel, Latin weight 700 normal, from
@@ -17,3 +17,12 @@ Apple silicon macOS and run `node tests/font-strikes.mjs --write` at the
 repository root. Run it without the flag to compare against the reference.
 Keep the font licenses current and check both atlas digests and displayed
 text when changing glyphs. No canvas library is needed to use these files.
+
+The two `.rfo` files are the same fonts as outlines, for programs that paint
+letters of any size with [easel](../easel). After RFO1 comes one zlib stream:
+the number of letters, their codes, the units of an em, the heights above and
+below the line, then for each letter its advance and its curves, and last the
+kerning of each pair. Write them again with
+`./rend font outlines tools/art/strikes/cinzel.rfo '{"family":"cinzel"}'`, and
+`fira-sans` the same way. A test in tools/art/fonts compares them with the
+locked packages.

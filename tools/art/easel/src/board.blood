@@ -1,0 +1,168 @@
+// A picture that a program paints, with the few operations of a canvas that game art needs.
+namespace easel
+
+/// How a color meets what is there: over it, only where something is, or behind it.
+@derive(Copy)
+pub enum Mode { Over, Atop, Under }
+
+/// A picture in the making. Its pixels have red first and are multiplied with their alpha, as the packers want them.
+pub struct Board {
+    pub image: projects.Texture, pub at: Place = Place {}, pub mode: Mode = .Over,
+    /// Only these areas can change. They never overlap.
+    pub room: Vec<Area>,
+}
+
+/// A copy of a shape below itself, `down` pixels lower and soft around its edges.
+@derive(Copy)
+pub struct Shade { pub color: Color, pub down: f64 = 0.0, pub blur: f64 = 0.0 }
+
+pub fn Board.new(width: u64, height: u64) -> Board {
+    Board.of(projects.Texture { width, height, pixels: Vec.filled(width*height, 0u32) })
+}
+
+/// Goes on with a finished picture.
+pub fn Board.of(move image: projects.Texture) -> Board {
+    let all = Area { x: 0, y: 0, w: image.width.to_i64(), h: image.height.to_i64() }
+    Board { image, room: [all] }
+}
+
+/// Draws what follows with (x, y) as its origin, and returns the old place to put back into `at`.
+pub fn Board.shift(mut b: Board, x: f64, y: f64) -> Place { let old = b.at; b.at = old.shift(x, y); old }
+
+/// Turns what follows clockwise around the origin, in radians.
+pub fn Board.turn(mut b: Board, angle: f64) { b.at = b.at.turn(angle) }
+
+/// Draws what follows `x` times as wide and `y` times as high. A negative number mirrors it.
+pub fn Board.scale(mut b: Board, x: f64, y: f64) { b.at = b.at.scale(x, y) }
+
+/// Keeps everything outside these areas as it is, and returns the old `room` to put back. The areas may be moved like
+/// the board, but not turned or scaled, and must not overlap.
+pub fn Board.only(mut b: Board, areas: [Area]) -> Vec<Area> {
+    let dx = b.at.e.round().to_i64()
+    let dy = b.at.f.round().to_i64()
+    let room: Vec<Area> = []
+    for old in b.room.view_of() {
+        for a in areas {
+            let both = Area { x: a.x+dx, y: a.y+dy, w: a.w, h: a.h }.meet(old)
+            if both.w > 0 && both.h > 0 { room.push(both) }
+        }
+    }
+    std.mem.replace(mut b.room, move room)
+}
+
+/// Makes an area of the picture transparent again.
+pub fn Board.clear(mut b: Board, area: Area) {
+    let a = area.meet(b.whole())
+    for y in a.y..a.y+a.h {
+        for x in a.x..a.x+a.w { b.image.pixels[(y*b.image.width.to_i64()+x).to_u64()] = 0 }
+    }
+}
+
+pub fn Board.fill(mut b: Board, shape: Shape, ink: Ink) {
+    let cover = shape.cover(b.at, b.reach())
+    b.paint(cover, ink)
+}
+
+/// Fills a shape with its shade below it. The shade falls straight down on the board, also from a turned shape.
+pub fn Board.cast(mut b: Board, shape: Shape, ink: Ink, shade: Shade) {
+    let more = (1.5*shade.blur).ceil().to_i64()
+    let room = b.reach()
+    let wide = Area { x: room.x-more, y: room.y-more, w: room.w+2*more, h: room.h+2*more }
+    let place = b.at
+    place.f += shade.down
+    let soft = shape.cover(place, wide).blur(shade.blur)
+    b.paint(soft, flat(shade.color))
+    b.fill(shape, ink)
+}
+
+/// Draws the line of a shape.
+pub fn Board.stroke(mut b: Board, shape: Shape, ink: Ink, pen: Pen) { b.fill(shape.stroke(pen), ink) }
+
+/// Draws another picture with its upper left corner at (x, y) and `alpha` from 0 to 1. A turned one is smoothed.
+pub fn Board.picture(mut b: Board, other: projects.Texture, x: f64, y: f64, alpha: f64) {
+    let cover = rect(x, y, other.width.to_f64(), other.height.to_f64()).cover(b.at, b.reach())
+    let back = b.at.back()
+    let thin = alpha.to_f32()
+    b.each(cover, { px, py =>
+        let (ux, uy) = back.put(px.to_f64()+0.5, py.to_f64()+0.5)
+        let color = sample(other, ux-x-0.5, uy-y-0.5)
+        [color[0]*thin, color[1]*thin, color[2]*thin, color[3]*thin]
+    })
+}
+
+priv fn Board.whole(b: Board) -> Area { Area { x: 0, y: 0, w: b.image.width.to_i64(), h: b.image.height.to_i64() } }
+
+// The smallest area with all of the room.
+priv fn Board.reach(b: Board) -> Area {
+    if b.room.is_empty() { return Area { x: 0, y: 0, w: 0, h: 0 } }
+    let all = b.room[0]
+    for a in b.room.view_of() {
+        let x = std.num.min(all.x, a.x)
+        let y = std.num.min(all.y, a.y)
+        all = Area { x, y, w: std.num.max(all.x+all.w, a.x+a.w)-x, h: std.num.max(all.y+all.h, a.y+a.h)-y }
+    }
+    all
+}
+
+priv fn Board.paint(mut b: Board, cover: Cover, ink: Ink) {
+    let back = b.at.back()
+    if ink.way is .Flat {
+        let color = ink.at(0.0, 0.0)
+        b.each(cover, { _, _ => color })
+        return
+    }
+    b.each(cover, { px, py =>
+        let (x, y) = back.put(px.to_f64()+0.5, py.to_f64()+0.5)
+        ink.at(x, y)
+    })
+}
+
+priv fn Board.each(mut b: Board, cover: Cover, color: (i64, i64) -> [f32; 4]) {
+    let width = b.image.width.to_i64()
+    for r in 0..b.room.len() {
+        let area = cover.area.meet(b.room[r])
+        for y in area.y..area.y+area.h {
+            for x in area.x..area.x+area.w {
+                let part = cover.parts[((y-cover.area.y)*cover.area.w+x-cover.area.x).to_u64()]
+                if part <= 0.0 { continue }
+                let at = (y*width+x).to_u64()
+                b.image.pixels[at] = mix(b.image.pixels[at], color(x, y), part, b.mode)
+            }
+        }
+    }
+}
+
+// One color over another, rounded once.
+priv fn mix(under: u32, color: [f32; 4], part: f32, mode: Mode) -> u32 {
+    let there = (under >> 24).to_f32()/255.0
+    let alpha = color[3]*part
+    let (take, keep) = match mode {
+        .Over => (part, 1.0-alpha),
+        .Atop => (part*there, 1.0-alpha),
+        .Under => (part*(1.0-there), 1.0f32),
+    }
+    let out = 0u32
+    for i in 0..4 {
+        let shift = (8*i).to_u32()
+        let v = color[i]*take*255.0+((under >> shift) & 255).to_f32()*keep
+        out |= std.num.max(0.0f32, std.num.min(v, 255.0)).round_ties_even().to_u32() << shift
+    }
+    out
+}
+
+// The color between four pixels. Beyond its edge a picture goes on with its last pixel.
+priv fn sample(image: projects.Texture, x: f64, y: f64) -> [f32; 4] {
+    let left = x.floor()
+    let top = y.floor()
+    let right = (x-left).to_f32()
+    let down = (y-top).to_f32()
+    let out: [f32; 4] = [0.0; 4]
+    for (dx, dy, part) in [(0i64, 0i64, (1.0-right)*(1.0-down)), (1, 0, right*(1.0-down)), (0, 1, (1.0-right)*down), (1, 1, right*down)] {
+        if part <= 0.0 { continue }
+        let px = std.num.clamp(left.to_i64()+dx, 0, image.width.to_i64()-1).to_u64()
+        let py = std.num.clamp(top.to_i64()+dy, 0, image.height.to_i64()-1).to_u64()
+        let color = image.pixels[py*image.width+px]
+        for i in 0..4 { out[i] += ((color >> (8*i).to_u32()) & 255).to_f32()/255.0*part }
+    }
+    out
+}

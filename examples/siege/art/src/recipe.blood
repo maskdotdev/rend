@@ -1,0 +1,7 @@
+// One recipe for the artwork of all three battles. examples/{emberfall,legions,grand_siege}/art are the programs.
+namespace siege_art
+
+/// Makes what `./rend` asks for. tools/art/easel/src/job.blood says how such a program is started.
+pub fn run(size: Size) -> u8 needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try { draw(size)?; 0 } catch { projects.Invalid { message } => easel.stop(message) }
+}

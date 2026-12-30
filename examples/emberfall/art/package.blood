@@ -1,0 +1,2 @@
+Package { name: "emberfall_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "emberfall_art.main",
+    deps: [Dep { name: "siege_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

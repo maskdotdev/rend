@@ -34,3 +34,21 @@ pub fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
     }
     rows
 }
+
+/// A PNG file of a picture with plain colors.
+pub fn png_file(image: Texture) -> Vec<u8> fails { Invalid } {
+    let raw = std.bytes.Bytes.with_capacity(8+4*image.pixels.len())
+    for n in [image.width,image.height] { raw.push_u32_le(n.to_u32()) }
+    for p in image.pixels.view_of() { raw.push_u32_le(p) }
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(png_rows(raw.view_of())?,9,mut packed)
+    let head = std.bytes.Bytes.new()
+    for n in [image.width,image.height] { head.push_u32_be(n.to_u32()) }
+    head.push_bytes([8,6,0,0,0]) // 8 bits, red, green, blue and alpha
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])
+    packet_chunk("IHDR",head.view_of(),mut out)
+    packet_chunk("IDAT",packed,mut out)
+    packet_chunk("IEND",[],mut out)
+    std.bytes.Bytes.into_vec(move out)
+}

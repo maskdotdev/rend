@@ -27,6 +27,15 @@ export function tape(worker, file, legion) {
   return Buffer.from(Uint32Array.from(words).buffer)
 }
 
+// The art of a battle as its own program makes it, for a comparison with what an app carries.
+export function field(game, dir) {
+  const maker = join(dir, "maker")
+  run("./rend", ["blood", "build", game + "_art.main", "--release", "-o", maker])
+  run(maker, [root, dir, "pixels"])
+  rmSync(maker)
+  return readFileSync(join(dir, "field.rpk"))
+}
+
 // The page that a fresh battle with this seed opens. A stand-in for `open` keeps the browser closed.
 export function seedPage(seed, legion) {
   const dir = mkdtempSync(join(tmpdir(), "rend-siege-open-"))
