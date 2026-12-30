@@ -64,7 +64,7 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
             inputs = stage_first(inputs, "    ShadePictures { texels, side,", "    ShadePictures { one: ShadePicture { texels, first: 0, width: 1, height: 1, levels: 0, letters: false }, texels, side,")
             inputs = stage_first(inputs, "    let none = shade_f(0.0)\n    let layer = ", "    if s.side == 0 { return shade_level(s.one, x, y, level) }\n    let none = shade_f(0.0)\n    let layer = ")
         } else { inputs = "$inputs$SHADE_ONE" }
-        inputs = "$inputs${SHADE_OWN.replace("@REST@", if repeats { ", texels: [], side: 0, words: 1, last: 0" } else { "" })}"
+        inputs = "$inputs${SHADE_OWN.replace("@REST@", if repeats { ", texels, side: 0, words: 1, last: 0" } else { "" })}"
         // What a piece has beside its colors. quads.vert sets the same bit.
         inputs = stage_first(inputs, "vQuad: [(q.left | q.top << 16).to_u32(),", "vQuad: [(q.left | q.top << 16).to_u32() | if q.page == PAINTED && art.beside.len() != 0 { 0x1000000 } else { 0 },")
         inputs = stage_first(inputs, "uBack: shade_back(art),", "uBack: shade_back(pages[0]),")
