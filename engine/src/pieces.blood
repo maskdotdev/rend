@@ -62,7 +62,8 @@ pub fn Order.final(mut o: Order, tiles: [TileKey]) {
 
 /// Up to 32 tiles that make the finished piece better and that it can do without, such as those beside it for a seam. Call it
 /// after `final`. Nobody fetches them or waits for them. The painter gets those that are there anyway, after the others. When more
-/// have come for other pieces, this one is painted again with all that it had and those, and stays in view until that is done.
+/// have come for other pieces, this one is painted again with all that it had and those, and stays in view until that is done. See
+/// `Painter.misses` for those that make no difference.
 pub fn Order.optional(mut o: Order, tiles: [TileKey]) {
     let from = std.num.max(o.last(), o.ends[DRAFTS].to_u64())
     let at = std.num.max(from, o.ends[DRAFTS + 1].to_u64())
@@ -204,6 +205,9 @@ pub trait Painter {
     fn more(mut p: Self, job: Job, given: Given, mut more: More) {}
     /// Fills `out` with premultiplied RGBA for the rows of the job, and `beside` when it returns `Both`.
     fn paint(mut p: Self, job: Job, given: Given, mut out: [u32], mut beside: [u8]) -> Painted
+    /// Whether an optional tile that was not there could change a pixel of the piece just finished. When it says no for all that
+    /// are missing, the piece is never painted again for them. Without this function every one of them counts.
+    fn misses(mut p: Self, job: Job, given: Given, key: TileKey) -> bool { true }
 }
 
 // ---- In the list ----

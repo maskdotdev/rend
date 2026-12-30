@@ -338,6 +338,9 @@ priv fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Po
 
 priv const PIECES_STONES: str = "(p => p.unfinished === 0 && p.painting === 0 ? 'still' : JSON.stringify(p))(rendPieces())"
 
+/// Writes down the place, version and stage of everything that a painter gets.
+priv const PIECES_JOBS: str = "(() => { const send = Worker.prototype.postMessage; window.rendJobs = []; Worker.prototype.postMessage = function (data, ...more) { if (data.order) rendJobs.push(data.order[1] + ' ' + data.order[2] + ' ' + data.stage); return send.call(this, data, ...more) } })()"
+
 /// The wall as a page should show it, computed from the same colors and nothing else of the game.
 priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -350,8 +353,8 @@ priv fn stone_wall(source: str, left: u64, top: u64) -> Vec<u8> {
             let row = y / 32
             // The right half of the last stone comes from the next tile.
             let from = if column % 8 == 7 && x % 32 >= 16 { column + 1 } else { column }
-            // The lower half of the last one comes from the tile below.
-            if from == column && row % 8 == 7 && y % 32 >= 16 { row += 1 }
+            // The lower half of the last one comes from the tile below, except in plaster.
+            if from == column && row % 8 == 7 && y % 32 >= 16 && !stone_bare(column / 8, row / 8) { row += 1 }
             let color = if edge { [16u8, 20, 24] } else if stone_bare(from / 8, row / 8) { [216u8, 210, 200] } else { stone_color(source, from, row) }
             for b in color { out.push(b) }
             out.push(255)
@@ -447,9 +450,24 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         if tries != most { fail Invalid { message: "$path was fetched $tries times and not $most" } }
     }
 
+    // Down to where the row below comes into view, and back. Its tiles change the pieces above it once, and the plaster not at all.
+    let _ = c.ask(tab, PIECES_JOBS)?
+    let keys: Vec<(u32, u64)> = []
+    for (held, name, what) in [(4u32, "ArrowDown", "The third row"), (8, "ArrowUp", "The way up")] {
+        c.hold(tab, name)?
+        let _ = c.ask(tab, "advance(40)")?
+        c.release(tab, name)?
+        let _ = c.ask(tab, "advance(1)")?
+        keys.push((held, 40))
+        keys.push((0, 1))
+        stone_rest(mut c, tab, mut w, mut s, what)?
+        stone_compare(mut c, tab, "day", what)?
+    }
+    let again = c.say(tab, "[8, 9, 10].map(place => rendJobs.filter(job => job === place + ' 0 3').length).join()")?
+    if again != "1,0,1" { fail Invalid { message: "The second row was painted $again times for the tiles below it" } }
+
     // A walk. The server takes its time, like a real one.
     w.late = 200_000_000
-    let keys: Vec<(u32, u64)> = []
     for (held, name, run) in [(1u32, "walk", false), (33, "run", true)] {
         if run { c.hold(tab, "KeyR")? } else { c.hold(tab, "ArrowRight")? }
         let empty = 0u64

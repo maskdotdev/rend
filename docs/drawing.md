@@ -221,6 +221,14 @@ whole. That happens only after everything else was painted, waits while more of 
 most once for each optional tile. It never fetches one again, so a piece whose own tiles have left stays as it is. Since the same
 numbers can then mean two pictures, these should differ in no more than what a player may miss.
 
+Often a painter sees in its own tile that one beside it makes no difference, for example when no line reaches that edge. A `misses` beside
+`paint` says so. It is called for each optional tile that was not there, right after the finished piece. A piece that misses none of them
+is never painted again for one, and nothing waits for the others.
+
+```blood
+    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { p.reaches(given.tiles[0], key) }
+```
+
 `rend.Order.new(piece)` makes an order in a test. `order.tiles(stage)` reads the tiles of a stage, from 0 to 2 for the drafts and 3 for
 the finished piece. `order.options()` reads the optional ones.
 

@@ -4,6 +4,7 @@ namespace pieces
 // one knows the painter's name.
 
 const FILES: u64 = 16
+const FINISHED: u32 = 3 // any stage after the drafts
 pub const REFUSED: u32 = 0
 pub const COLOR: u32 = 1
 pub const BOTH: u32 = 2
@@ -74,6 +75,16 @@ pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u3
         n += 1
     }
     n.to_u32()
+}
+
+/// Which optional tiles that the finished piece did not get could change it, with the lowest bit for the first.
+pub fn misses<P: rend.Painter>(mut p: P, order: rend.Order, table: [u32], bytes: [u8], spans: [u32], tiled: [u8]) -> u32 {
+    let .Some(b) = bench(order, FINISHED, 0, order.asked().height, table, bytes, spans, tiled) else { return 0xffffffff }
+    let given = rend.Given { data: order.given(), tiles: b.tiles[..b.tiled], files: b.files[..b.count] }
+    let options = order.options()
+    let out = 0u32
+    for i in 0..options.len() { if order.brought() >> i.to_u32() & 1 == 0 && p.misses(b.job, given, options[i]) { out |= 1 << i.to_u32() } }
+    out
 }
 
 /// Paints the rows `from` up to `to` of one stage of the order. Returns REFUSED when the painter fails or anything does not fit

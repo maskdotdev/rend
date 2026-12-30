@@ -1243,7 +1243,9 @@ function paintPieces({ files, side: most, filesMiB, stateMiB, beside, tiles, blo
       const whole = (width + 3 & ~3) * (rows + 3 & ~3)
       const color = hue ? send(at.color, whole, ROOM, colors) : send(at.color, 4 * pixels, 4 * ROOM, colors)
       const soft = got < 2 ? null : side ? send(at.packed, whole / 2, ROOM / 2, softs) : send(at.soft, pixels, ROOM, softs)
-      self.postMessage({ ticket, rows, color, soft }, soft ? [color, soft] : [color])
+      // Which optional tiles that it did not get could still change the finished piece.
+      const misses = tiles && stage === 3 && y + rows === height ? code.rend_misses(box, at.order, 1, at.table, 3 * count, at.room, room, ...laid) : undefined
+      self.postMessage({ ticket, rows, color, soft, misses }, soft ? [color, soft] : [color])
     }
   }
 
@@ -1308,6 +1310,7 @@ export function createPieces(config, ask, redraw, card) {
       if (file !== undefined) return worker.postMessage({ file, text: document.getElementById("piece" + file).textContent })
       const job = jobs.get(ticket)
       if (!data.done) {
+        if (TILES && data.misses !== undefined) ask("rend_desk_misses", desk, 1, ticket, data.misses)
         if (job && ask("rend_desk_painted", desk, 1, ticket, data.rows, data.soft ? 1 : 0)) { job.colors.push(data.color); job.soft.push(data.soft) }
         return
       }
