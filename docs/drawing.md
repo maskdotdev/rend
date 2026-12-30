@@ -276,11 +276,71 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 | Simplified Chinese | 162,690 | 186,947 |
 | Traditional Chinese | 172,357 | 197,986 |
 
-A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
+A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tools/checks/src/squares.blood).
 
 ## Light and dark
 
 `dusk` darkens everything drawn before it. A channel of `0x80` leaves a color alone, 0 is black and `0xff` doubles it. `light` brightens that dark around a point, wherever in the list it stands, and light and dark together never do more than double a color. What is drawn after `dusk` keeps its own colors, so words and buttons belong there. A second `dusk` takes the place of the first.
+
+## Let a device choose how much to draw
+
+A picture that is rich on a new laptop can be too much for an old phone, and movement that delights one player makes another one sick. Both are choices of the device and the person, so the host keeps them. **The world never sees them.** A recording has the same inputs, events and hash at every setting, and anyone can watch it at theirs.
+
+```json
+"presentation": { "quads": 2048, "detail": true }
+```
+
+```blood
+if c.detail() != .Low { mist(mut c) }        // decoration
+let sway = if c.calm() { 0 } else { time }   // movement that carries no news
+```
+
+`c.detail()` is `.High`, `.Balanced` or `.Low`. `c.calm()` is true for someone who wants less motion. Only a game with `detail` in its `export.json` has them. Any other is built from the same text as if they did not exist, to the last byte, and does not compile once it asks. `c.choose(.Low, true)` sets both for a test.
+
+**Take away decoration first.** Mist, far layers, reflections, glows and idle movement can go. Everything a player acts on looks the same at every setting and stays where it is: the hero, hazards and their outlines, pickups, the light that says how things stand, words, numbers and buttons. Calm stops shaking, swaying and drifting. It never stops a thing whose movement is the game.
+
+| Host | Detail | Calm |
+| --- | --- | --- |
+| Web page | A slider in the settings, kept in the browser | A box in the settings. It starts as the system's reduced motion says |
+| Mac player | `.High` | As the system's reduced motion says |
+| `./rend replay --frame` and `--sheet` | `--detail high`, `balanced` or `low` | `--calm` |
+| Other players | `.High` | false |
+
+A host passes the choice to `rend_draw` in the upper half of `alpha`. Bits 0 to 15 are the way between two ticks, 0 to 256 as before. Bits 16 and 17 are 0 for high, 1 for balanced and 2 for low. Bit 18 is calm. Any other bit or the value 3 refuses the picture, and so does every bit above 15 in a game without `detail`. The rest of the call and the list stay as they are. No renderer needs to know.
+
+## Water that mirrors
+
+The package `water` draws the pond below a shore: what stands on the bank upside down, broken light under a lamp and a moving surface. Name it in `package.blood` and list its shader. It asks for the detail of the last section, so `export.json` needs that too. A game that does not name it gets none of it.
+
+```blood
+Package { name: "moth", caps: [], deps: [Dep { name: "rend" }, Dep { name: "water" }] }
+```
+
+```json
+"presentation": { "detail": true, "fragment": ["@engine/shaders/water.frag"] }
+```
+
+```blood
+let pond = water.Water { level: 230 * 256, unit: 256, time } // time from rend.moment
+c.solid(rend.area(0, 230 * 256, 640 * 256, 130 * 256), 0x0a2a38ff)
+pond.mirror(mut c, TREES, trees)   // the same rend.Put that drew them above
+pond.lamp(mut c, x, 60, 0xffc56ac0)
+pond.surface(mut c, rend.area(0, 230 * 256, 640 * 256, 130 * 256), 0x9fe0dcff)
+```
+
+| | High | Balanced | Low |
+| --- | --- | --- | --- |
+| `mirror` | One material. It bends every row and thins where waves break | The sprite in up to 12 strips that sway | In up to 4 strips at rest |
+| `lamp` | 9 flat glows that sway | 6 | 3 at rest |
+| `surface` | One material with bright crests | A glint every 60 pixels that drifts | One every 180 at rest |
+
+**These rules hold for every tier.** `level` is the y of the shore in units of the camera, and `unit` how many of those make a pixel, as in `look`. A point that is `d` above the shore appears `d` below it. What would appear above the shore is cut off, to a whole texel, and so is what lies deeper than `reach`. The mirror image has `tint` multiplied into it, and its alpha falls in a straight line from that of `tint` at the shore to 0 at `reach` pixels below. A material has few bits, so colors keep 16 steps in each channel and 32 in alpha, `reach` goes in steps of 16 up to 240 and `waves` in steps of 64 up to 448. A row `d` pixels below moves sideways by `waves / 256` times a sum of two sines of `d` and `time`, which is 0 at the shore and at most 1 + `d` / 14 pixels. So neighboring pieces bend together and no seam opens. With `c.calm()` the time of the water stands still. Balanced and low use only sprites and glows, so the [reference](#what-every-pixel-looks-like) defines every pixel of them. Their strips are at least 8 and 24 pixels high, and each has the alpha that belongs to its middle.
+
+A piece with a `turn` keeps it in the mirror. It is drawn as one sprite at every tier and is not cut at the shore, so draw the bank or the hull after it. A piece with `add` is never a material. `flash` does not count in the mirror. Give `surface` all of the water and not only what the camera sees, because the crests keep their place in the area. A camera with a `turn` tilts the whole pond and is not supported.
+
+Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface. [Duskmere](../examples/duskmere) mirrored each tree next to the tree at first and needed 53 draw calls for a picture. One pass for all reflections made it 9.
+
+`water.frag` defines `material` with the numbers 0 and 1. To add shaders of your own, list your file after it, put `#define REND_OWN_MATERIAL` in a file before it, and call `water(which, uv, data, effects)` from your `material`. `first` moves the two numbers.
 
 ## A shader of your own
 
@@ -543,7 +603,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 0 | Schema, 5 |
 | 1 | The clock of the scene, one more for each tick that moves something |
 | 17 | Low 16 bits select the background, zero for a single picture. Ignore the high bits |
-| 18 to 31 | For a game with `pictures`, word 18 + page gives the file number in that place, or 0 while empty. Ignore for permanent pages |
+| 18 to 31 | For a game with `pictures`, word 18 + page gives the file number in that place, or 0 while empty. Ignore for permanent pages. The engine keeps the [choice of detail](#let-a-device-choose-how-much-to-draw) in word 18, as page 0 is always permanent |
 | 32 | How many quads there are, from the start |
 | 33 | How many lights there are. They follow the quads |
 | 34 | How many quads lie in the dark |
@@ -642,7 +702,7 @@ Graphics cards differ in rounding and in the last bits of filtering, so no two p
 
 The first limit is for the edges of turned quads. The second is for blending. Every renderer may round each blend its own way, and in a crowd of a dozen layers that adds up. An NVIDIA card and Mesa's software renderer were 0.45 to 0.7 apart on average, 0.06% of the pixels by more than 8 and the worst square by 2.4 (measured on crowds of quads and on the flock). The last limit finds a single thing that is missing or in the wrong place, which would drown in the others. The tests plant faults and expect each to break a limit, down to one bird among a hundred thousand that faces the wrong way.
 
-[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.blood](../tools/export/projects/src/metal.blood). What it cannot translate is refused with its file and line. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window. It also holds back display surfaces and GPU completions independently.
+[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.blood](../tools/export/projects/src/metal.blood). What it cannot translate is refused with its file and line. The build also [compiles the result](engineering-plan.md#compiled-shaders-in-the-mac-player), so a Mac that plays a game does not have to. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window. It also holds back display surfaces and GPU completions independently.
 
 During animation the player asks for one empty display surface while the GPU draws the current picture. It still reads input and advances the world on the normal clock. Before building the next list, it needs both a surface of the right size and a buffer the GPU has finished reading.
 

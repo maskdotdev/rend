@@ -8,7 +8,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
-import { root } from "./build.mjs"
+import { root } from "../../tools/siege/build.mjs"
 import { driveClock } from "./clients.mjs"
 import { observe } from "./drill.mjs"
 

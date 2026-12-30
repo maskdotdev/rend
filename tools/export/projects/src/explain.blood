@@ -165,6 +165,7 @@ priv fn explain_against(report: std.json.Value, file: str, other: str, mut lines
     let moments = explain_count(report, "moments")
     if worlds.is_null() {
         lines.push("The $what never differ in $moments shared moments.")
+        if has(report, "bits") { lines.push("${parted_bits(field(report, "bits"), 0, "in A", "in B")}.") }
         return
     }
     let tick = explain_count(worlds, "tick")

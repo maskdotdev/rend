@@ -280,6 +280,9 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
     let shown = 0u64
     let heard = 0u64
     let files = stage_strings(field(pictures, "files"))
+    let held = Vec.filled<bool>(files.len(), false)
+    // An adaptive page holds its pictures in the order of their download. Any other has them by number.
+    let ordered = !draw_truthy(field(pictures, "residencyMiB"))
     for i in 0..elements.len() {
         let one = elements[i]
         if !draw_truthy(pictures) { break }
@@ -293,11 +296,15 @@ priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElemen
         if export_atlas_tag(one.tag).is_some() { cut.push((one.at, one.end)); continue }
         if draw_truthy(pictures) {
             if export_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">").is_some() { cut.push((one.at, one.end)); continue }
-            if export_number(one.tag, "<script type=\"application/octet-stream\" id=\"picture", "\">") is .Some(id) {
+            let picture = "<script type=\"application/octet-stream\" id=\"picture"
+            if one.tag.starts_with(picture) {
+                let id = export_number(one.tag, picture, "\">") ?? 0
                 shown += 1
-                export_need(id == shown && shown <= files.len(), "the page has a missing or invalid picture")?
+                export_need(id > 0 && id <= files.len() && (id == shown || !ordered), "the page has a missing or invalid picture")?
+                export_need(!held[id - 1], "the page has a missing or invalid picture")?
+                held[id - 1] = true
                 let bytes = html_unbase64(page[one.from..one.to]) ?? fail Invalid { message: "the page has a missing or invalid picture" }
-                export_picture(pictures, files[shown - 1], bytes, previews.remove(id))?
+                export_picture(pictures, files[id - 1], bytes, previews.remove(id))?
                 cut.push((one.at, one.end))
                 continue
             }
@@ -393,6 +400,9 @@ priv fn export_previews(program: str) -> std.json.Value {
     }
     media_list([])
 }
+
+/// The program of a finished page, for tests outside of this package.
+pub fn page_host(page: str) -> str fails { Invalid } { export_host(page)? }
 
 /// The program of a page, read without running anything. Pages from before 29 December 2026 have it as base64.
 priv fn export_host(page: str) -> str fails { Invalid } {

@@ -283,12 +283,48 @@ async function bakedBands(kernel, at, place, ticket, bytes, format, base = 0) {
   } finally { if (channel) channel.port1.close() }
 }
 
+// An adaptive page plays while the browser still reads the pictures below
+// its player. Hand each one to the worker once, as soon as all of it is here.
+// The parser adds whatever follows an element only after closing it.
+function inlineArrivals({ areas, previews }, worker, signal) {
+  const waiting = new Map()
+  previews.forEach((id, i) => { if (id) waiting.set(-i-1, { id }) })
+  areas.forEach((_, i) => waiting.set(i+1, { id:"picture" + (i+1) }))
+  const observer = new MutationObserver(take)
+  function take() {
+    const parsed = document.readyState !== "loading"
+    for (const [file, entry] of waiting) {
+      const tag = document.getElementById(entry.id)
+      if (!parsed && !tag?.nextSibling) continue
+      waiting.delete(file)
+      if (tag) {
+        worker.postMessage({ file, bytes:tag.textContent })
+        tag.remove()
+      }
+      entry.arrived?.()
+    }
+    if (!waiting.size) observer.disconnect()
+  }
+  if (document.readyState === "loading") {
+    observer.observe(document.body, { childList:true })
+    document.addEventListener("DOMContentLoaded", take, { once:true, signal })
+    signal.addEventListener("abort", () => observer.disconnect(), { once:true })
+  }
+  take()
+  // Nothing to wait for once a file is with the worker. A damaged page ends
+  // every wait when it has been read, and the worker reports what is missing.
+  return file => {
+    const entry = waiting.get(file)
+    return entry && (entry.wait ??= new Promise(resolve => { entry.arrived = resolve }))
+  }
+}
+
 // Only one undemanded prefix. It never owns a texture, slot or arrival.
 // Tickets for these messages are independent of the game's place tickets.
-function predictions({ paths, previews, forecast }, worker) {
+function predictions({ paths, previews, forecast }, worker, late) {
   let warm, serial = 0, started = false
   const pending = new Map()
-  if (!paths) previews.forEach((id, i) => {
+  if (!paths && !late) previews.forEach((id, i) => {
     if (!id) return
     const tag = document.getElementById(id)
     worker.postMessage({ file: -i-1, bytes: tag.textContent })
@@ -298,10 +334,14 @@ function predictions({ paths, previews, forecast }, worker) {
   function load(file, format, guess, reload) {
     const controller = new AbortController(), ticket = ++serial
     const { signal } = controller
-    const timer = setTimeout(() => controller.abort(), 30000)
+    let timer
     const result = (async () => {
       try {
         let bytes
+        // The rest of the page has as long as its download takes.
+        const wait = late?.(-file)
+        if (wait) await wait
+        timer = setTimeout(() => controller.abort(), 30000)
         if (paths) {
           const response = await fetch(previews[file-1], { signal, priority: guess ? "low" : "auto", cache: reload ? "reload" : "default" })
           if (!response.ok) throw Error("Cannot fetch mip " + file)
@@ -326,6 +366,7 @@ function predictions({ paths, previews, forecast }, worker) {
     return { controller, result, file, format }
   }
   return {
+    late,
     receive(data) { pending.get(data.ticket)?.(data) },
     demand(file, format, retries) {
       if (warm?.file === file && warm.format === format && !retries) {
@@ -355,32 +396,58 @@ function predictions({ paths, previews, forecast }, worker) {
 function residency(game, at, { areas, residencyMiB, forecast }, slots, listen, apply) {
   // Private presentation history. Rebind after memory growth. No reference
   // to a world, session, tape or worker buffer crosses this boundary.
-  new Uint32Array(game.memory.buffer, at, 128).fill(0)
-  let timer, pressure = false, ready = false, hint = forecast?.[0] || 0
-  function submit(from) {
+  new Uint32Array(game.memory.buffer, at, 160).fill(0)
+  let timer, wake, late = false, pressure = false, ready = false, hint = forecast?.[0] || 0
+  // Complete textures which no place shows. Blood decides after every
+  // change which of them fit, and only for as long as they do.
+  let spares = []
+  // A quiet call has no news about demand. It leaves a prediction alone.
+  function submit(from, quiet) {
     if (from) hint = forecast?.[from] || 0
     const pixels = Math.min(33554432, innerWidth * innerHeight * devicePixelRatio ** 2)
-    const plan = new Uint32Array(game.memory.buffer, at, 128)
+    const plan = new Uint32Array(game.memory.buffer, at, 160)
     plan.set([slots.length,residencyMiB,pixels,+pressure,+(apply.format() === 1),hint])
     for (const { place, file } of slots) {
       plan[8+4*place] = file
       plan[9+4*place] = areas[file-1] || 0
     }
-    const guess = game.rend_residency(at, 128)
+    for (const { page } of spares.splice(5)) apply.release(page)
+    plan[128] = performance.now()
+    plan[134] = spares.length
+    spares.forEach(({ file, base }, i) => plan.set([file,areas[file-1],base], 140+4*i))
+    const guess = game.rend_residency(at, 160)
     hint = 0
+    late = false
+    clearTimeout(wake)
+    if (plan[129]) wake = setTimeout(quietly, plan[129])
+    spares = spares.filter((spare, i) => {
+      const answer = plan[143+4*i]
+      if (!answer) apply.release(spare.page)
+      else if (answer > 1) apply.adopt(slots[answer-2], spare)
+      return answer === 1
+    })
     // Release detail before promoting other slots.
     for (const reduce of [true,false]) for (const slot of slots) {
       const base = plan[10+4*slot.place]
       if (slot.file && slot.base !== base && (base > slot.base) === reduce) {
+        // Overlap is only paid for what the plan knows about.
+        slot.keep = !!(plan[136] >> slot.place & 1) && slot.publishedBase >= slot.base
         slot.base = base
         apply.request(slot)
       }
     }
-    apply.predict(guess)
+    if (!quiet) apply.predict(guess)
   }
+  // A hidden page starts no transfer. It catches up when it is seen again.
+  function quietly() {
+    if (!ready) return
+    if (document.hidden) late = true
+    else submit(0, true)
+  }
+  listen(document, "visibilitychange", () => { if (late && !document.hidden) quietly() })
   listen(window, "resize", () => {
     clearTimeout(timer)
-    timer = setTimeout(() => { if (ready) submit() }, 100)
+    timer = setTimeout(quietly, 100)
   })
   // Hidden tabs can stop receiving frames. Never start replacement I/O
   // just because a tab is suspended. A driver refusal can lower the budget.
@@ -407,7 +474,10 @@ function residency(game, at, { areas, residencyMiB, forecast }, slots, listen, a
         gl.uniform2f(each[name], (1 << base)-1, base)
       }
     },
-    lost() { ready = false; programs.length = 0 },
+    lost() { ready = false; programs.length = spares.length = 0 },
+    spare(slot) { spares.unshift({ file:slot.file, base:slot.publishedBase, page:slot.page }) },
+    // The other format may cost four times as much.
+    clear() { for (const { page } of spares.splice(0)) apply.release(page) },
     follow(changed, from) {
       if (!ready || changed) submit(from)
       ready = true
@@ -444,7 +514,8 @@ function blockFormat(gl) {
 // The first Blood plan adopts or cancels it. Like later predictions it
 // cannot create a texture or send an arrival before a real demand.
 export function primePictures(config, worker, gl, signal) {
-  const mips = predictions(config, worker)
+  const late = config.paths ? undefined : inlineArrivals(config, worker, signal)
+  const mips = predictions(config, worker, late)
   if (config.forecast?.[0] && gl && !document.hidden && !gl.isContextLost()) {
     worker.onmessage = ({ data }) => mips.receive(data)
     signal.addEventListener("abort", mips.clear, { once:true })
@@ -503,7 +574,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     return slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
   }
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  if (!paths) {
+  if (!paths && !mips?.late) {
     // Move the packed text once at startup. Copying several MB to the worker at a room change
     // would block the main thread. Only the worker unpacks it, on demand.
     for (let file = 1, tag; (tag = document.getElementById("picture" + file)); file++) {
@@ -512,7 +583,20 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     }
   }
   const policy = adaptive?.(project.pictures, slots, listen, {
-    request, format: () => format, predict: guess => mips.follow(0,slots,format,guess),
+    format: () => format, predict: guess => mips.follow(0,slots,format,guess),
+    release: page => gl.deleteTexture(page),
+    request(slot) {
+      // The texture on screen may be the one the new plan wants.
+      if (slot.done && slot.publishedBase === slot.base) cancel(slot)
+      else request(slot)
+    },
+    adopt(slot, { page, base }) {
+      slot.base = base
+      slot.done = true
+      publish(slot, { page, base })
+      bind(slot, page)
+      redraw()
+    },
   })
   worker.onmessage = async ({ data }) => {
     const { place, ticket, blob } = data, slot = slots[place]
@@ -595,11 +679,23 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
   // Poll only one fence at a time so uploads cannot consume each other's
   // errors. Cancellation retires the fence along with its texture.
   function publish(slot, job) {
-    if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
+    if (slot.page && slot.page !== job.page) {
+      gl.deleteTexture(slot.page)
+      slot.done = false
+    }
     slot.page = job.page
     slot.publishedBase = job.base
     policy?.publish(gl, "uMip"+(first+slot.place), job.base)
-    if (job.base === 3) slot.upload = null
+    if (job.base === 3) {
+      slot.upload = null
+      slot.done = true
+    }
+  }
+
+  // A sharper texture stays until the replacement shows as much, or all it
+  // has. Without the memory for both, the first complete level replaces it.
+  function better(slot, job) {
+    return !slot.keep || !slot.done || job.lod+job.base <= Math.max(slot.publishedBase, job.base)
   }
 
   function confirmMip() {
@@ -614,8 +710,8 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
       rejected(slot, job, error)
       return false
     }
-    publish(slot, job)
     job.lod = 3-job.base
+    if (better(slot, job)) publish(slot, job)
     bind(slot, slot.page)
     redraw()
     return true
@@ -625,13 +721,19 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     if (job.page === slot.page) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, job.lod)
     bind(slot, slot.page || blank)
     if (policy && error === gl.OUT_OF_MEMORY) {
+      const { base } = slot
       cancel(slot)
       slot.base = undefined
-      if (!policy.reduce()) failed(slot, "Texture memory exhausted")
+      if (!policy.reduce()) {
+        // Never answer a refusal with a request for every level.
+        slot.base = base
+        failed(slot, "Texture memory exhausted")
+      }
     } else if (job.compressed) {
       format = 0
       if (policy) {
         cancel(slot)
+        policy.clear()
         slot.base = undefined
         policy.follow(true)
       } else request(slot)
@@ -684,6 +786,11 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
         clearTimeout(slot.timeout)
         slot.controller = null
       }
+      const wait = mips?.late?.(file)
+      if (wait) {
+        await wait
+        if (slot.ticket !== ticket) return
+      }
       slot.pending = true
       slot.bytes = bytes
       decode()
@@ -701,9 +808,11 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     if (slot.page) {
       bind(slot, blank)
       if (slot.upload?.page === slot.page) slot.upload.page = null
-      gl.deleteTexture(slot.page)
+      if (policy && slot.done) policy.spare(slot)
+      else gl.deleteTexture(slot.page)
       slot.page = null
     }
+    slot.done = false
     slot.file = file
     slot.failures = 0
     if (policy) slot.base = undefined
@@ -749,6 +858,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
         cancel(slot)
         slot.file = 0
         slot.page = null
+        slot.done = false
       }
     },
     reload(next) {
@@ -891,7 +1001,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
             }
             if (promote && band.more) {
               job.lod = lod
-              if (slot.page !== job.page) publish(slot, job)
+              if (slot.page !== job.page && better(slot, job)) publish(slot, job)
               redraw()
               if (band.coarse) break
             }
@@ -902,6 +1012,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
               job.port?.close()
               if (slot.page !== job.page) publish(slot, job)
               slot.upload = slot.controller = null
+              slot.done = true
               decode()
               redraw()
             }

@@ -6,8 +6,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { built, compile, run } from "../../tests/siege/build.mjs"
-import { roster } from "../../tests/siege/rosters.mjs"
+import { built, compile, run } from "../../tools/siege/build.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 const { values } = parseArgs({ options: {
   grand: { type: "boolean" }, "sweep-only": { type: "boolean" }, worlds: { type: "string" }, jobs: { type: "string" },

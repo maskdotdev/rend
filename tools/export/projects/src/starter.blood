@@ -28,11 +28,14 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
             i += 1
         }
         let parts = folder.split("/")
-        let name = given.lookup("--name") ?? std.text.lower(parts[parts.len() - 1]).replace("-", "").replace(" ", "").replace("_", "")
+        let leaf = parts[parts.len() - 1].clone()
+        let name = given.lookup("--name") ?? starter_name(leaf)
         let quality = given.lookup("--quality") ?? "standard"
         if !core_among(["standard", "light", "shader"], quality) { fail Invalid { message: STARTER_USAGE } }
         if !core_word(name, CORE_LOWER, CORE_LOWER | CORE_DIGIT, 40) {
-            fail Invalid { message: "Choose --name followed by up to 40 lowercase letters and digits, starting with a letter." }
+            // Letters without a Latin form leave nothing to name a package with, so show a command that works.
+            let few = core_word("game$name", CORE_LOWER, CORE_LOWER | CORE_DIGIT, 40) && name != ""
+            fail Invalid { message: "Choose --name followed by up to 40 lowercase letters and digits, starting with a letter.\nTry ./rend new ${explain_shell(folder)} --name ${if few { "game$name" } else { "mygame" }}" }
         }
         // Session and worker sources both refer to the namespace as a bare identifier.
         if core_among(["rend", "std", "break", "const", "continue", "else", "enum", "false", "fn", "for", "if",
@@ -45,7 +48,8 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
         }
         let game = Found { name: name.clone(), home: path_relative(root, folder) }
         let next = "./rend dev ${called(root, game)?}"
-        starter_write(root, game, quality)?
+        let display = if given.contains("--name") { "" } else { starter_title(leaf) }
+        starter_write(root, game, quality, display)?
         if !json { return ("Created $name ($quality). Play with $next", 0) }
         out.push("ok", .Bool { value: true })
         out.push("name", string_value(name))
@@ -56,20 +60,49 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
         Invalid { message } => {
             if !json { fail Invalid { message } }
             out.push("ok", .Bool { value: false })
-            out.push("error", string_value(message))
-            out.push("next", string_value(STARTER_USAGE))
+            diagnose_push(mut out, diagnose(root, cwd, "new", if folder == "" { "" } else { args[0].clone() }, message))
             (out.finish().encode(), 1)
         },
     }
 }
 
-priv fn starter_write(root: str, game: Found, quality: str) needs { std.sys.Fs } fails { Invalid } {
+// Latin letters with a mark, by the plain letters that stand in for them in a package name. A folder made in
+// Finder can also spell a mark as a character of its own, which is left out like a space.
+const STARTER_MARKS: [(str, str); 24] = [("a", "àáâãåāăą"), ("ae", "äæ"), ("c", "çćĉċč"), ("d", "ďđð"), ("e", "èéêëēĕėęě"),
+    ("g", "ĝğġģ"), ("h", "ĥħ"), ("i", "ìíîïĩīĭįı"), ("j", "ĵ"), ("k", "ķ"), ("l", "ĺļľŀł"), ("n", "ñńņňŋ"),
+    ("o", "òóôõōŏőø"), ("oe", "öœ"), ("r", "ŕŗř"), ("s", "śŝşšș"), ("ss", "ß"), ("t", "ţťŧț"), ("th", "þ"),
+    ("u", "ùúûũūŭůűų"), ("ue", "ü"), ("w", "ŵ"), ("y", "ýÿŷ"), ("z", "źżž")]
+
+/// The package name for a folder. Everything but letters and digits is left out.
+priv fn starter_name(folder: str) -> str {
+    let out = ""
+    for c in std.text.lower(folder).chars() {
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { out.push_char(c); continue }
+        for (plain, marked) in STARTER_MARKS { for each in marked.chars() { if each == c { out.push(plain) } } }
+    }
+    out
+}
+
+/// What players read, which keeps the words and letters of the folder. Empty if the settings would refuse it.
+priv fn starter_title(folder: str) -> str {
+    let words: Vec<str> = []
+    for word in folder.replace("-", " ").replace("_", " ").split(" ") {
+        if word == "" { continue }
+        let first = word.floor_char_boundary(1)
+        words.push(if first == 0 { word.clone() } else { "${std.text.upper(word[0..1])}${word[1..]}" })
+    }
+    let title = std.text.join(words, " ")
+    if title == "" || core_units(title) > 60 || !core_printable(title) || !core_names_folder(title) { "" } else { title }
+}
+
+priv fn starter_write(root: str, game: Found, quality: str, display: str) needs { std.sys.Fs } fails { Invalid } {
     let name = game.name.clone()
     let folder = path_resolve(root, game.home)
     let source = path_join(root, "templates/lantern")
     let files: Vec<(str, str)> = []
     let title = "${std.text.upper(name[0..1])}${name[1..]}"
     let config = path_read("$source/export.json")?.replace("org.example.lantern", "org.example.$name").replace("Lantern", title)
+    if display != "" { config = config.replace("\"display\": \"$title\"", "\"display\": ${string_value(display).encode()}") }
     let detail = if quality == "light" { "0" } else if quality == "shader" { "2" } else { "1" }
     if quality == "shader" {
         files.push(("pond.frag", path_read("$root/templates/materials/pond.frag")?))

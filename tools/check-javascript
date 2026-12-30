@@ -1,0 +1,40 @@
+#!/bin/sh
+# Refuses JavaScript and TypeScript that tools/javascript.txt does not list. New code is Blood.
+# The list names what is left to port, so it only gets shorter. --trim takes out files that are gone.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case "$*" in
+    ""|--trim) ;;
+    *) echo 'Usage: ./tools/check-javascript [--trim]' >&2; exit 2 ;;
+esac
+if [ ! -e .git ]; then echo 'Skipped the check for new JavaScript. It asks Git for the files.'; exit 0; fi
+
+LC_ALL=C
+export LC_ALL
+list=tools/javascript.txt
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+# Files that nobody added to Git yet count too. Those that Git ignores do not.
+git -c core.quotePath=false ls-files --cached --others --exclude-standard > "$dir/files"
+grep -iE '\.([cm]?[jt]s|[jt]sx)$' "$dir/files" | while IFS= read -r file; do
+    if [ -e "$file" ]; then printf '%s\n' "$file"; fi
+done | sort -u > "$dir/found"
+sort -u "$list" > "$dir/listed"
+
+if [ "${1:-}" = --trim ]; then
+    comm -12 "$dir/found" "$dir/listed" > "$dir/kept"
+    cp "$dir/kept" "$list"
+    cp "$dir/kept" "$dir/listed"
+fi
+comm -23 "$dir/found" "$dir/listed" > "$dir/new"
+comm -13 "$dir/found" "$dir/listed" > "$dir/gone"
+if [ -s "$dir/new" ]; then
+    echo 'New JavaScript or TypeScript. Write it in Blood, as docs/engineering-plan.md#no-new-javascript says:' >&2
+    sed 's/^/  /' "$dir/new" >&2
+fi
+if [ -s "$dir/gone" ]; then
+    echo "Gone, but still in $list. Run ./tools/check-javascript --trim:" >&2
+    sed 's/^/  /' "$dir/gone" >&2
+fi
+if [ -s "$dir/new" ] || [ -s "$dir/gone" ]; then exit 1; fi
+echo "No new JavaScript. $(($(wc -l < "$dir/found"))) files are left to port or connect a browser."

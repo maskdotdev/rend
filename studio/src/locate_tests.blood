@@ -1,0 +1,99 @@
+namespace studio
+
+const LOCATE_ERROR: str = r#"rend export: Blood build failed
+[load] rejected unknown_variant: Platfrom (/games/mesa/src/level.blood) at /games/mesa/src/level.blood:10:36
+  --> /games/mesa/src/level.blood:10:36
+Next: Correct /games/mesa/src/level.blood:10 and run the same command again"#
+
+test "an export error leads to the object and back to the line, also in an edited file" {
+    provide { std.sys.MemFs } {
+        let e = starter()
+        let near = e.locate("examples", LOCATE_ERROR)?
+        assert near.part == "level" && near.line == 10 && near.id == .Some(5) && near.kind == .Some("platform")
+        assert near.matches.is_none() && near.words() == "level.blood:10 · platform 5"
+        let back = e.line_of(5)?
+        assert back.line == 10 && back.text == near.text && back.text.contains("Object { id: 5, kind: .Platform, x: 140")
+        for o in e.scene.level.objects() {
+            let at = e.line_of(o.id)?
+            assert e.locate("examples", "src/level.blood:${at.line}:9")?.id == .Some(o.id)
+        }
+
+        let path = export_game(e, "examples", "mesa")?
+        let file = std.path.join(path, "src/level.blood")
+        assert e.locate("examples", LOCATE_ERROR)?.matches == .Some(true)
+        // A comment moved every line and the author broke this one. The ID still says what it is.
+        let source = std.sys.Fs.read_text(file)?
+        std.sys.write_text(file, "// mine\n${source.replace("id: 4, kind: .Platform", "id: 4, kind: .Platfrom")}")?
+        let edited = e.locate("examples", LOCATE_ERROR)?
+        assert edited.id == .Some(4) && edited.matches == .Some(false) && edited.text.contains("kind: .Platform,")
+        assert edited.words().ends_with("changed after export")
+        assert std.sys.Fs.read_text(file)?.starts_with("// mine\n")
+    }
+}
+
+test "a line of the artwork names its frame and row, and other lines say why they lead nowhere" {
+    provide { std.sys.MemFs } {
+        let e = starter()
+        let refused = [("nothing here", "names a line"), ("src/world.blood:12", "exported file"), ("level.blood:900", "Studio writes only"),
+            ("level.blood:0", "names a line"), ("", "names a line")]
+        for (text, why) in refused {
+            let said = try { let _ = e.locate("examples", text)?; "" } catch { Refusal { message } => message }
+            assert said.contains(why)
+        }
+        assert (try e.line_of(0)).is_err() && (try e.line_of(99)).is_err()
+        // The starter's own artwork has no frames to edit.
+        assert e.locate("examples", "src/sprite.blood:4")?.frame.is_none()
+        e.player = little_loop()?
+        let source = sprite_code(e.player, "mesa").lines()
+        let h = e.player.frame(0).h
+        let last = source.len() - 1
+        let spot = e.locate("examples", "mesa/src/sprite.blood:$last")?
+        assert spot.frame == .Some(e.player.len()) && spot.y == .Some(h - 1)
+        assert spot.text == source[last - 1] && spot.words().contains("frame ${e.player.len()}, row ${h - 1}")
+        assert e.locate("examples", "src/sprite.blood:${last - h}")?.frame == .Some(e.player.len() - 1)
+        assert e.locate("examples", "src/sprite.blood:${last + 1}")?.frame.is_none()
+        // The name in the path has to be a game in the output folder.
+        assert mark_of("../../etc/src/level.blood:3") is .Some(m) && m.name == "etc"
+        assert mark_of("/a b/src/level.blood:3") is .Some(n) && n.name.is_empty()
+    }
+}
+
+test "code mode finds a line and an object without changing anything" {
+    provide { std.sys.MemFs, LuaHost } {
+        let scripts = CodeSession {}
+        let p = open_project("scene.json","out")?
+        let code = "local a=locate('mesa/src/level.blood:10') local b=locate(a.id) return a.kind,a.id,b.line,a.text==b.text,a.matches"
+        let .Compact(found,_) = scripts.run(mut p,false,"",script(code))? else { assert false; return }
+        assert found.contains("[\"platform\",5,10,true,null]")
+        // The line that opens the artwork holds quotes.
+        p.editor.player = little_loop()?
+        let art = "for i=1,40 do local s=locate('src/sprite.blood:'..i) if s.frame then return s.frame,s.y,locate('src/sprite.blood:'..(i-1)).text end end"
+        let .Compact(first,_) = scripts.run(mut p,false,"",script(art))? else { assert false; return }
+        assert first.contains(r#"[1,0,"pub const PLAYER_ART: str = r#\""]"#)
+        assert !p.saved && p.editor.revision == 0
+        for code in ["return locate('nowhere')", "return locate(77)", "return locate()"] {
+            let reply: Option<ToolReply> = try scripts.run(mut p,false,"",script(code))
+            assert reply.is_none()
+        }
+    }
+}
+
+test "a pasted error selects its object in the window and Enter shows it in the scene" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .ShowExport, mut cmds)
+        update(mut s, .Find(LOCATE_ERROR), mut cmds)
+        assert s.lost.is_empty() && s.project.editor.scene.selected == 5 && !s.sprite_code && s.exporting
+        assert s.marked_line(level_code(s.project.editor.scene.level, "mesa").lines()) == 10
+        update(mut s, .Reveal, mut cmds)
+        assert !s.exporting && s.project.editor.scene.selected == 5 && s.project.editor.revision == 0
+        update(mut s, .ShowExport, mut cmds)
+        update(mut s, .Find("oops"), mut cmds)
+        assert s.lost.contains("names a line") && s.spot.is_none()
+        update(mut s, .Reveal, mut cmds)
+        assert s.exporting
+        update(mut s, .Name("mesa"), mut cmds)
+        assert s.place.is_empty() && s.lost.is_empty()
+    }
+}

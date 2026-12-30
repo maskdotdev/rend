@@ -1,0 +1,203 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "line:" --engine native
+//
+// A bad line keeps every byte and its order, takes as long as it was asked to, and breaks off when it should. Both ends of it
+// are here, and the real command is between them. Its clock is driven by hand in tools/line.
+
+/// Opens ./rend line to a door here. Answers where it leads from.
+struct Way { it: Serving, port: u16, said: str }
+fn way(root: str, door: std.os.Fd, options: [str]) -> Way needs { std.sys.Net, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let it = serving(root, joined(["/usr/bin/env"], started(root, joined(["line", "http://127.0.0.1:${door_port(door)?}"], options))))?
+    errdefer serving_end(move it)
+    let said = it.says("http://127.0.0.1:")?
+    let port = whole(between(said, "http://127.0.0.1:", "/ leads to ")?)?.to_u16()
+    Way { it: move it, port, said }
+}
+fn way_end(move w: Way) needs { std.sys.Process } {
+    let Way { it, .. } = move w
+    serving_end(move it)
+}
+
+fn rest() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(200000)) }
+/// Waits until this many bytes are back, with an echo at the other end. Answers how long it took.
+fn back(mut here: End, mut there: End, bytes: u64, most: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let from = std.sys.Clock.now()
+    while here.got.len() < bytes {
+        here.turn()
+        there.echo()
+        if here.over || std.sys.Clock.now() - from > most { fail broken("only ${here.got.len()} of $bytes bytes came back") }
+        rest()
+    }
+    std.sys.Clock.now() - from
+}
+
+@timeout(ms: 600000)
+test "line: what goes in comes out, whole and in its order, however uneven the line is" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "40", "--uneven", "60"])?
+        defer way_end(move way)
+        let here = reach(way.port)?
+        defer end_close(move here)
+        let there = visitor(door)?
+        defer end_close(move there)
+        let sent = ""
+        for i in 0..300 {
+            sent = "$sent$i "
+            here.say("$i ")
+            here.turn()
+            there.echo()
+            if i % 3 == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+        }
+        here.last = true
+        let until = std.sys.Clock.now() + PATIENCE
+        while !here.over { here.turn(); there.echo(); assert std.sys.Clock.now() < until; rest() }
+        assert there.heard() == sent && here.heard() == sent
+    }
+}
+
+@timeout(ms: 600000)
+test "line: much at once arrives whole, and the answer to it too when the visitor has already said its last" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "10", "--uneven", "10"])?
+        defer way_end(move way)
+        let here = reach(way.port)?
+        defer end_close(move here)
+        let there = visitor(door)?
+        defer end_close(move there)
+        // Numbers, so that nothing can change places without a trace.
+        let body: Vec<u8> = []
+        for i in 0..(20u32 << 20) / 4 { for shift in [0u32, 8, 16, 24] { body.push((i.wrapping_mul(2654435761) >> shift & 255).to_u8()) } }
+        here.out.push_bytes(body)
+        here.last = true
+        let until = std.sys.Clock.now() + PATIENCE
+        while !here.over {
+            here.turn()
+            there.turn()
+            // It answers only when all has arrived.
+            if there.over && !there.last { there.out.push_bytes(there.got.view_of()); there.last = true }
+            assert std.sys.Clock.now() < until
+            rest()
+        }
+        assert there.got.len() == body.len() && there.got.view_of() == body && here.got.len() == body.len() && here.got.view_of() == body
+    }
+}
+
+@timeout(ms: 600000)
+test "line: there and back takes the delay, and never less" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "120"])?
+        defer way_end(move way)
+        let here = reach(way.port)?
+        defer end_close(move here)
+        let there = visitor(door)?
+        defer end_close(move there)
+        let took: Vec<u64> = []
+        for i in 1..6u64 { here.say("x"); took.push(back(mut here, mut there, i, PATIENCE)? / 1000000) }
+        took.sort()
+        assert took[0] >= 120
+        assert took[2] < 160
+    }
+}
+
+@timeout(ms: 600000)
+test "line: a computer that is busy leaves nothing behind" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "20"])?
+        defer way_end(move way)
+        let here = reach(way.port)?
+        defer end_close(move here)
+        let there = visitor(door)?
+        defer end_close(move there)
+        for i in 1..21u64 {
+            here.say("x")
+            here.turn()
+            // The line itself gets no time, before it hears this or while it holds it, until long after it was due.
+            if i % 2 == 0 { std.sys.Clock.sleep(std.time.millis(3)) }
+            let group = "-${way.it.child.pid()}"
+            assert run("/bin/kill", ["-STOP", "--", group.clone()])?.code == 0
+            std.sys.Clock.sleep(std.time.millis(15))
+            assert run("/bin/kill", ["-CONT", "--", group])?.code == 0
+            let _ = back(mut here, mut there, i, SECOND / 2)?
+        }
+        assert here.got.len() == 20
+    }
+}
+
+@timeout(ms: 600000)
+test "line: a cut line ends for both sides, and the next one opens" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "0", "--cut", "0.2"])?
+        defer way_end(move way)
+        for _ in 0..2 {
+            let from = std.sys.Clock.now()
+            let here = reach(way.port)?
+            defer end_close(move here)
+            let there = visitor(door)?
+            defer end_close(move there)
+            while !here.over { here.turn(); assert std.sys.Clock.now() - from < PATIENCE; rest() }
+            assert std.sys.Clock.now() - from >= 190000000
+            let until = std.sys.Clock.now() + SECOND
+            while !there.over { there.turn(); assert std.sys.Clock.now() < until; rest() }
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "line: a line that goes still tells nobody, and the next one opens" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "0", "--still", "0.2"])?
+        defer way_end(move way)
+        let here = reach(way.port)?
+        defer end_close(move here)
+        let there = visitor(door)?
+        defer end_close(move there)
+        here.say("a")
+        let _ = back(mut here, mut there, 1, PATIENCE)?
+        std.sys.Clock.sleep(std.time.millis(300))
+        here.say("b")
+        let until = std.sys.Clock.now() + SECOND / 5
+        while std.sys.Clock.now() < until { here.turn(); there.echo(); rest() }
+        assert here.heard() == "a" && there.heard() == "a" && !here.over && !there.over
+        let next = reach(way.port)?
+        defer end_close(move next)
+        let other = visitor(door)?
+        defer end_close(move other)
+        next.say("c")
+        let _ = back(mut next, mut other, 1, PATIENCE)?
+        assert next.heard() == "c"
+    }
+}
+
+@timeout(ms: 600000)
+test "line: the command prints its address and refuses what is no number" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let door = door()?
+        defer std.sys.Net.close_quiet(move door)
+        let way = way(root, door, ["--delay", "20", "--uneven", "10"])?
+        defer way_end(move way)
+        assert way.said.contains("/ leads to http://127.0.0.1:${door_port(door)?}")
+        let all = "${std.text.join(way.it.said, "\n")}\n${std.text.from_utf8_lossy(way.it.got.view_of())}"
+        assert all.contains("20 to 30 ms longer")
+        assert refused(root, ["line", "http://127.0.0.1:1", "--delay", "soon"])? == "rend: --delay takes a whole number\n"
+    }
+}

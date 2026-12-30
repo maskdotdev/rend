@@ -1,0 +1,202 @@
+// Runs the module of a game tick by tick, as a player would, with every word in reach. The module is what ./rend builds for a
+// page, so a check sees the same rules as a visitor. It plays in the interpreter that ./rend export check uses.
+namespace checks
+
+pub const RECORD: u32 = 1
+pub const SAVE: u32 = 2
+pub const REOPEN: u32 = 128
+pub const DISPOSABLE: u32 = 512
+priv const SCRIPTED: u64 = 3
+
+/// Words in the memory of the module, and how many of them the game is told about.
+@derive(Copy) priv struct Room { at: u64, words: u64, told: u64 }
+
+pub struct Machine {
+    module: projects.WasmModule, run: projects.WasmMachine, project: std.json.Value,
+    typed: bool, words: u64, source: u64, version: u64, inbox: u64,
+    world: Room, past: Room, before: Room, answer: Room, metrics: Room, art: Room, wall: Room, frame: Room,
+}
+
+/// Opens a module. `live` runs whole sessions as in a player, with practice and saves. A script needs less.
+priv fn machine_of(project: std.json.Value, bytes: [u8], live: bool) -> Machine fails { Wrong } {
+    let module = try { projects.wasm_read(bytes)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let run = try { projects.wasm_open(module, bytes)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let none = Room { at: 0, words: 0, told: 0 }
+    let m = Machine {
+        module, run, project: project.clone(), typed: yes(project, "typed")?, words: whole(project, "words"), source: if live { 0 } else { SCRIPTED },
+        version: at(project, "tape.magic")?.len(), inbox: 34 + whole(project, "messages.words"),
+        world: none, past: none, before: none, answer: none, metrics: none, art: none, wall: none, frame: none,
+    }
+    let _ = m.call("__wasm_call_ctors", [])?
+    if m.typed { m.words = m.call("rend_size", [])?.to_u64() / 4 }
+    let history = whole(project, "history")
+    let area = whole(project, "width") * whole(project, "height")
+    m.world = m.room(m.words, m.typed)?
+    m.past = m.room(if live || m.typed { history } else { 0 }, false)?
+    m.before = m.room(m.words, m.typed)?
+    if !live { m.before.told = 0 }
+    m.answer = m.room(16, false)?
+    m.metrics = m.room(m.metric_names().len(), false)?
+    m.wall = m.room(if yes(project, "backdrop") ?? false { area } else { 0 }, false)?
+    m.frame = m.room(if whole(project, "frameWords") > 0 { whole(project, "frameWords") } else { area }, false)?
+    m
+}
+
+/// The machine of a game as local tools see it.
+pub fn Bench.machine(b: Bench, project: std.json.Value) -> Machine needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    machine_of(project, bytes_of("${b.module(project, true)?}/game.wasm")?, false)?
+}
+
+pub fn Machine.call(mut m: Machine, name: str, given: [u64]) -> u32 fails { Wrong } {
+    let got = try { projects.wasm_call(m.module, mut m.run, name, given)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    (got & 0xffffffff).to_u32()
+}
+
+pub fn Machine.room(mut m: Machine, words: u64, one: bool) -> Room fails { Wrong } {
+    let from = m.call("blood_alloc", [std.num.max(words, 1) * 4, 16])?.to_u64()
+    need(from != 0 && from % 16 == 0, "The module has no memory for $words words")?
+    // A world counts as one thing, however large it is.
+    let room = Room { at: from, words, told: if one { 1 } else { words } }
+    m.put(room, Vec.filled(words, 0u32))
+    room
+}
+
+pub fn Machine.see(m: Machine, room: Room) -> Vec<u32> { [std.bytes.load_u32_le(m.run.memory, room.at + 4 * i) for i in 0..room.words] }
+
+pub fn Machine.put(mut m: Machine, room: Room, words: [u32]) {
+    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut m.run.memory, room.at + 4 * i, words[i]) }
+}
+
+/// The world as words, what the last tick said about it and what a typed game keeps beside it.
+pub fn Machine.state(m: Machine) -> Vec<u32> { m.see(m.world) }
+
+pub fn Machine.said(m: Machine) -> Vec<u32> { m.see(m.answer) }
+
+/// One field of the world by its place.
+pub fn Machine.word(m: Machine, i: u64) -> u32 { std.bytes.load_u32_le(m.run.memory, m.world.at + 4 * i) }
+
+pub fn Machine.hash(m: Machine) -> u32 { hash_of(m.state()) }
+
+pub fn Machine.deliver(mut m: Machine, mail: [u32]) fails { Wrong } {
+    if m.past.words == 0 || lacks(m.project, "messages") { return need(mail.is_empty(), "This game takes no messages")? }
+    need(m.inbox + mail.len() <= m.past.words, "This batch is longer than the inbox")?
+    m.put(Room { at: m.past.at + 4 * m.inbox, words: mail.len(), told: 0 }, mail)
+    std.bytes.store_u32_le_slice(mut m.run.memory, m.past.at + 128, mail.len().to_u32())
+}
+
+pub fn Machine.session(m: Machine) -> Vec<u64> {
+    [m.world.at, m.world.told, m.past.at, m.past.told, m.before.at, m.before.told, m.answer.at, 16]
+}
+
+pub fn Machine.reset(mut m: Machine, seed: u32, opening: [u32]) fails { Wrong } { m.open(seed, 0, m.version, 0, opening)? }
+
+pub fn Machine.open(mut m: Machine, seed: u32, profile: u32, version: u64, access: u64, opening: [u32]) fails { Wrong } {
+    m.deliver(opening)?
+    let given: Vec<u64> = [seed.to_u64(), profile.to_u64(), version, access]
+    for one in m.session() { given.push(one) }
+    need(m.call("rend_open", given)? == 1, "The game refused rend_open")?
+}
+
+/// One tick. A game that refuses it fails here with the word refused.
+pub fn Machine.tick(mut m: Machine, keys: u32, x: u32, y: u32, mail: [u32]) fails { Wrong } {
+    m.deliver(mail)?
+    m.advance(keys, x, y, m.source)?
+}
+
+pub fn Machine.advance(mut m: Machine, keys: u32, x: u32, y: u32, source: u64) fails { Wrong } {
+    let given: Vec<u64> = [keys.to_u64(), x.to_u64(), y.to_u64(), source]
+    for one in m.session() { given.push(one) }
+    need(m.call("rend_advance", given)? == 1, "The game refused rend_advance")?
+}
+
+/// Whether the game refuses a tick with these messages. Its world and its answer have to stay as they were.
+pub fn Machine.refuses(mut m: Machine, mail: [u32]) fails { Wrong } {
+    let world = m.state()
+    let said = m.said()
+    match try { m.tick(0, 0, 0, mail)? } {
+        .Ok(_) => fail Wrong { message: "The game took the messages ${shown(mail)}" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    need(m.state() == world && m.said() == said, "The refused messages ${shown(mail)} changed something")?
+}
+
+/// Gives the game its artwork, which it needs before it draws.
+pub fn Machine.prepare(mut m: Machine, art: [u8]) fails { Wrong } {
+    m.art = m.room(art.len() / 4, false)?
+    m.put(m.art, words_of(art))
+    need(m.call("rend_prepare", [m.art.at, m.art.told, m.wall.at, m.wall.told])? == 1, "The game refused rend_prepare")?
+}
+
+/// What the game draws of this moment. A list and packets end with their last word in use.
+pub fn Machine.draw(mut m: Machine) -> Vec<u32> fails { Wrong } {
+    let span = whole(m.project, "frameSpan")
+    let told = if span > 0 { span } else { m.frame.words }
+    need(m.call("rend_draw", [m.world.at, m.world.told, m.past.at, m.past.told, m.before.at, m.world.told, m.art.at, m.art.told, m.wall.at, m.wall.told,
+        256, m.frame.at, told, m.answer.at, 16])? == 1, "The game refused rend_draw")?
+    let shown = m.see(m.frame)
+    if span == 0 { return shown }
+    let used = if shown[0] == 5 { 40 + 8 * (shown[32] + shown[33]) + 4 * shown[38] } else { 40 + 12 * shown[32] }
+    shown[..used.to_u64()].to_vec()
+}
+
+/// What the world asked for in its last tick.
+pub fn Machine.request(m: Machine) -> Vec<u32> {
+    let past = m.see(m.past)
+    past[34..34 + past[33].to_u64()].to_vec()
+}
+
+pub fn Machine.metric_names(m: Machine) -> Vec<str> {
+    let list = at(m.project, "metrics") ?? return []
+    names_in(list)
+}
+
+/// The metrics as `name value`, one after the other.
+pub fn Machine.observe(mut m: Machine) -> str fails { Wrong } {
+    let names = m.metric_names()
+    same(m.call("rend_observe", [m.world.at, m.world.told, m.metrics.at, m.metrics.words])?.to_u64(), names.len(), "The number of metrics")?
+    let values = m.see(m.metrics)
+    std.text.join(["${names[i]} ${values[i]}" for i in 0..names.len()], " ")
+}
+
+/// What the game would press.
+pub fn Machine.agent(mut m: Machine, policy: u64) -> u32 fails { Wrong } {
+    m.call("rend_agent", [m.world.at, m.world.told, policy, m.past.at, m.past.told])?
+}
+
+/// Plays a recording from its start and fails when it ends in another world.
+pub fn Machine.replay(mut m: Machine, tape: Read) fails { Wrong } {
+    m.open(tape.seed, tape.profile, tape.version, 0, tape.opening)?
+    for one in tape.ticks { m.tick(one.keys, one.x, one.y, one.mail)? }
+    need(m.hash() == tape.hash, "The recording diverged: ${m.hash()} and not ${tape.hash}")?
+}
+
+/// The keys of an object, in their order.
+priv fn names_in(list: std.json.Value) -> Vec<str> {
+    if list is .Object { keys, .. } { [keys[i].clone() for i in 0..keys.len()] } else { [] }
+}
+
+/// The words of a report, which are a list or an object with their places.
+priv fn listed(value: std.json.Value) -> Vec<u32> fails { Wrong } {
+    let wrong = Wrong { message: "${value.encode()} is no list of words" }
+    if value is .Object { keys, values } { return [(values[i].as_u64() ?? fail wrong).to_u32() for i in 0..keys.len()] }
+    [(at(value, "$i")?.as_u64() ?? fail wrong).to_u32() for i in 0..value.len()]
+}
+
+/// Fails unless this is refused with one of the game's own words.
+priv fn declined(done: Result<(), Wrong>, word: str, what: str) fails { Wrong } {
+    match done {
+        .Ok(_) => fail Wrong { message: "$what was taken" },
+        .Err(Wrong { message }) => need(message.contains(word), "$what: $message")?,
+    }
+}
+
+/// Words for a sentence.
+priv fn shown(words: [u32]) -> str { std.text.join(["$word" for word in words], " ") }
+
+/// The metrics of a report in the same way.
+priv fn metrics_of(report: std.json.Value) -> str fails { Wrong } {
+    let list = at(report, "metrics")?
+    let out: Vec<str> = []
+    if list is .Object { keys, values } { for i in 0..keys.len() { out.push("${keys[i]} ${values[i].encode()}") } }
+    std.text.join(out, " ")
+}

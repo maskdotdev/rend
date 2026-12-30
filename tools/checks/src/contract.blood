@@ -1,0 +1,178 @@
+// ./tools/checks/run contract [GAME...] [--full] [--live]
+// Takes every game through the public commands. No title and no renderer may decide what a game gets. Names of games check only
+// those, for example to share the work between several runs. --full also compares batches, and --live plays the recordings in
+// the real players.
+namespace checks
+
+/// What a refused recording may be called.
+priv const CONTRACT_REFUSED: Vec<str> = ["recording", "tape", "replay", "checksum"]
+
+/// One game, and what its check said.
+priv struct Contract { name: str, line: str, wrong: str }
+
+/// Returns whether the options make sense.
+priv fn contract(root: str, options: [str]) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let full = has(options, "--full")
+    let live = has(options, "--live")
+    let chosen: Vec<str> = [one.clone() for one in options if !one.starts_with("--")]
+    if options.len() != chosen.len() + (if full { 1 } else { 0 }) + (if live { 1 } else { 0 }) { return false }
+    let b = bench_open(root, "contract", false)?
+    defer bench_close(b)
+    b.home = root.clone()
+    write(b.kept("inputs.json"), r#"[{"keys":"none","ticks":3},{"keys":0,"point":"1,1"}]"#)?
+    let games = parsed(b.ask(["catalog"], "null")?)?
+    contract_catalog(b, games, chosen)?
+    let picked: Vec<std.json.Value> = []
+    for i in 0..games.len() {
+        if chosen.is_empty() || has(chosen, text(games, "$i.name")?) { picked.push(at(games, "$i")?) }
+    }
+    // The real players share one screen.
+    let most = if live { 1 } else { std.num.min(picked.len(), 4) }
+    let next = std.sync.Atomic.new(0u64)
+    let lanes = [i for i in 0..most]
+    let done = std.tasks.par_map_dynamic(lanes, 1, { _ => contract_lane(b, picked, next, full, live) })
+    let wrong: Vec<str> = []
+    for lane in done { for one in lane { if one.wrong == "" { say(one.line) } else { wrong.push("${one.name}: ${one.wrong}") } } }
+    if !wrong.is_empty() { fail Wrong { message: std.text.join(wrong, "\n") } }
+    // A game refuses the recording of any other.
+    for i in 1..picked.len() {
+        contract_refused(b, ["replay", text(picked[i], "name")?, b.kept(text(picked[i - 1], "name")?)])?
+    }
+    true
+}
+
+/// No two games share an id or a kind of recording, and the short catalog says what the settings say.
+priv fn contract_catalog(b: Bench, games: std.json.Value, chosen: [str]) needs { std.sys.Process } fails { Wrong } {
+    need(games.len() > 0, "The catalog is empty")?
+    let short = b.report(["games", "--json"])?
+    same(short.len(), games.len(), "The number of games")?
+    let used: Vec<str> = []
+    let names: Vec<str> = []
+    for i in 0..games.len() {
+        let game = at(games, "$i")?
+        let name = text(game, "name")?
+        for key in ["name", "display", "renderer", "policies", "demo"] {
+            same(at(short, "$i.$key")?.encode(), at(game, key)?.encode(), "The $key of $name in the catalog")?
+        }
+        same(text(short, "$i.recording")?, text(game, "tape.extension")?, "The recordings of $name")?
+        same(yes(short, "$i.saves")?, !lacks(game, "save"), "Whether $name saves")?
+        let marks: Vec<str> = [text(game, "id")?]
+        let magics = at(game, "tape.magic")?
+        for k in 0..magics.len() { marks.push(text(magics, "$k")?) }
+        for mark in marks {
+            need(!has(used, mark), "$name uses $mark, which another game has")?
+            used.push(mark.clone())
+        }
+        names.push(name)
+    }
+    for name in chosen { need(has(names, name), "There is no game $name")? }
+}
+
+priv fn contract_lane(b: Bench, games: [std.json.Value], next: std.sync.Atomic<u64>, full: bool, live: bool) -> Vec<Contract>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let done: Vec<Contract> = []
+    loop {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= games.len() { break done }
+        let name = text(games[i], "name") ?? ""
+        done.push(match try { contract_game(b, games[i], full, live)? } {
+            .Ok(line) => Contract { name, line, wrong: "" },
+            .Err(Wrong { message }) => Contract { name, line: "", wrong: message },
+        })
+    }
+}
+
+priv fn contract_refused(b: Bench, args: [str]) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", args, b.root, [])?
+    need(done.code != 0, "./rend ${spoken(args)} took a recording that is not its own")?
+    let said = done.err.lower()
+    let found = false
+    for word in CONTRACT_REFUSED { if said.contains(word) { found = true } }
+    need(found, "./rend ${spoken(args)} does not speak of the recording: ${done.err}")?
+}
+
+priv fn with_more(words: [str], more: [str]) -> Vec<str> {
+    let all = words.to_vec()
+    for word in more { all.push(word.clone()) }
+    all
+}
+
+priv fn contract_game(b: Bench, game: std.json.Value, full: bool, live: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = text(game, "name")?
+    let tape = b.kept(name)
+    let other = "$tape.branch"
+    let inputs = b.kept("inputs.json")
+    // Every game works from ordinary inputs, including a new project without a bot.
+    let manual = b.report(["playtest", name.clone(), "--inputs", inputs.clone(), "--save", other.clone()])?
+    same(count(manual, "inputs")?, 4, "The ticks of the inputs")?
+    same(count(b.report(["replay", name.clone(), other.clone()])?, "hash")?, count(manual, "hash")?, "The end of the inputs")?
+    if yes(game, "demo")? { contract_demo(b, game)? }
+    let policy = text(game, "policies.0") ?? ""
+    let pick: Vec<str> = if policy == "" { ["--inputs", inputs] } else { ["--policy", policy.clone(), "--ticks", "32"] }
+    let first = with_more(["playtest", name.clone(), "--seed", "2"], pick)
+    let play = b.report(with_more(first, ["--save", tape.clone()]))?
+    let ticks = count(play, "inputs")?
+    let hash = count(play, "hash")?
+    need(ticks >= 1, "The run has no ticks")?
+    same(std.text.join(names_in(at(play, "metrics")?), " "), std.text.join(names_in(at(game, "metrics")?), " "), "The metrics")?
+    if yes(game, "recordedReplies")? { same(text(play, "replies")?, "recorded", "The replies")? }
+
+    let half = ticks / 2
+    let proof: Vec<str> = if live { ["--target", "both", "--evidence", ".rend/qa/runs"] } else { [] }
+    let verified = b.report(with_more(["replay", name.clone(), tape.clone(), "--at", "$half"], proof))?
+    need(yes(verified, "verified")?, "The replay is not verified: ${verified.encode()}")?
+    same(count(verified, "hash")?, hash, "The end of the replay")?
+    let copy = b.report(["fork", name.clone(), tape.clone(), "--at", "$half", "--recorded", "--keys", "${count(verified, "at.input.0")?}", "--save", "$tape.copy"])?
+    same(count(copy, "hash")?, hash, "The end of a fork that changes nothing")?
+    let bytes = bytes_of(tape)?
+    need(bytes == bytes_of("$tape.copy")?, "A fork that changes nothing wrote another recording")?
+    let follow: Vec<str> = if policy == "" { ["--recorded"] } else { ["--policy", policy.clone(), "--ticks", "33"] }
+    let fork = b.report(with_more(with_more(["fork", name.clone(), tape.clone()], follow), ["--at", "$half", "--keys", "none", "--save", "$tape.fork"]))?
+    same(count(fork, "at.hash")?, count(verified, "at.hash")?, "The world where the fork begins")?
+    same(count(fork, "parent")?, hash, "The parent of the fork")?
+    same(count(b.report(["replay", name.clone(), "$tape.fork"])?, "hash")?, count(fork, "hash")?, "The end of the fork")?
+    let parent = tape_read(game, bytes)?
+    let branch = tape_read(game, bytes_of("$tape.fork")?)?
+    need(parent.seed == 2 && parent.ticks.len() == ticks && parent.hash.to_u64() == hash, "The recording says something else than the report")?
+    // The native recorder wrote both hashes, so the WebAssembly player has to reach them too.
+    let wasm = b.machine(game)?
+    wasm.replay(parent)?
+    for i in 0..half { need(parent.ticks[i] == branch.ticks[i], "The fork changed tick $i, before it begins")? }
+
+    bytes[bytes.len() - 1] = bytes[bytes.len() - 1] ^ 1
+    try { std.sys.Fs.write(other, bytes)? } catch { e => fail file_trouble(e) }
+    contract_refused(b, ["replay", name.clone(), other.clone()])?
+    contract_refused(b, ["fork", name.clone(), other, "--recorded", "--at", "$half", "--keys", "none"])?
+    if full && policy != "" { contract_batches(b, game, first, pick, play)? }
+    "$name • ${text(game, "renderer")?} • $ticks inputs • $hash • recording, replay, fork, refusals OK"
+}
+
+/// The same input source as --demo, without a presenter: it never saves and presses only keys that exist.
+priv fn contract_demo(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let m = machine_of(game, bytes_of("${b.module(game, true)?}/game.wasm")?, true)?
+    m.open(2, 0, m.version, 2, [])?
+    let keys = count(game, "keys")?.to_u32()
+    for tick in 0..32 {
+        m.advance(0, 0, 0, 1)?
+        let said = m.said()
+        need(said[0] & SAVE == 0, "The demo saves at tick $tick")?
+        need(said[1] & (0xffffffff ^ keys) == 0, "The demo presses ${said[1]} at tick $tick")?
+        if said[0] & REOPEN != 0 { m.open(2, 0, m.version, 2, [])? }
+    }
+}
+
+/// A batch of one is the single run, and a batch of two adds up the runs of its seeds.
+priv fn contract_batches(b: Bench, game: std.json.Value, first: [str], pick: [str], play: std.json.Value) needs { std.sys.Process } fails { Wrong } {
+    let one = b.report(with_more(first, ["--trials", "1", "--jobs", "1"]))?
+    for key in ["hash", "inputs", "metrics"] { same(at(one, key)?.encode(), at(play, key)?.encode(), "The $key of a batch of one")? }
+    let two = b.report(with_more(first, ["--trials", "2", "--jobs", "2"]))?
+    let next = b.report(with_more(["playtest", text(game, "name")?, "--seed", "3"], pick))?
+    same(count(two, "inputs")?, count(play, "inputs")? + count(next, "inputs")?, "The ticks of a batch of two")?
+    for key in names_in(at(game, "metrics")?) {
+        let x = count(play, "metrics.$key")?
+        let y = count(next, "metrics.$key")?
+        let want = match text(game, "metrics.$key")? { "last" => y, "max" => std.num.max(x, y), _ => x + y }
+        same(count(two, "metrics.$key")?, want, "$key in a batch of two")?
+    }
+}

@@ -55,6 +55,14 @@ test "portable: only a large enough quad player can opt into the Android stencil
     assert (portable_stencil(large, "no") ?? "invalid") == "invalid"
 }
 
+test "portable: only a package with a stopwatch gets one" {
+    let plain = portable_timed(.None)
+    assert plain.0 == "" && plain.1 == ""
+    let timed = portable_timed(.Some(html_json(r#"{"id":"0123456789abcdef0123456789abcdef","seconds":1200,"content":"c0de"}"#)))
+    assert timed.0 == "#define PACE_ID \"0123456789abcdef0123456789abcdef\"\n#define PACE_CONTENT \"c0de\"\n#define PACE_SECONDS 1200.0\n"
+    assert timed.1 == "set(REND_PACE ON)\n"
+}
+
 /// Artwork that ends with this backdrop, after an atlas of three bytes.
 priv fn portable_block(back: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()

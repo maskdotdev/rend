@@ -107,6 +107,12 @@ priv fn player_away(mut stage: PlayerStage) {
     stage.members = members
 }
 
+/// What the compiler said, with the author's own files instead of the staged copies.
+priv fn player_own(job: PlayerJob, stage: PlayerStage, text: str) -> str needs { std.sys.Fs } {
+    if !path_outside(job.home) && !job.home.starts_with("/") { return text.replace("${stage.at}/", "${job.home}/") }
+    diagnose_sources(job.root, Found { name: job.name.clone(), home: job.home.clone() }, text)
+}
+
 /// Finds the compiler and gives it the linker of this checkout, and for a device what that needs from outside.
 priv fn player_tools(root: str, target: str) -> PlayerTools
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
@@ -114,6 +120,8 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
     let known: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
         if name == "BLOOD_CPU" && player_module(target) { continue }
+        // A guarded test has its own memory checked. The compiler is written in Blood too and would take twenty times as long.
+        if name.starts_with("BLOOD_RT_") { continue }
         if !name.is_empty() { env.push("$name=$value") }
         if !value.is_empty() { known.push(name.clone()) }
     }
@@ -182,7 +190,7 @@ priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir:
     build_clear(work)?
     match made {
         .Ok(_) => (),
-        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+        .Err(Invalid { message }) => fail Invalid { message: player_own(job, stage, message) },
     }
 }
 
@@ -223,7 +231,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
         let reason = "${built.out}${built.err}".trim()
         fail Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
     }
-    if built.err.trim() != "" { std.sys.Stdio.eprintln(built.err.trim()) }
+    if built.err.trim() != "" { std.sys.Stdio.eprintln(player_own(job, stage, built.err.trim())) }
     if player_size(file) == 0 { fail Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
     if job.typed {
         let text = path_read(header)?
@@ -259,7 +267,7 @@ priv fn player_checked(root: str, project: std.json.Value, target: str, develope
 /// Names everything that decides what a build becomes, and the code here that writes and checks it. The staged files hold
 /// what a patch made of them, so rules have the same name before and after someone applies it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let project = without_keys(job.project, ["patch", "edits"])
+    let project = without_keys(job.project, ["patch", "edits", "numbered"])
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), project.encode()]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
     rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)

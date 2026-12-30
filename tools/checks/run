@@ -1,0 +1,14 @@
+#!/bin/sh
+# ./tools/checks/run NAME [OPTIONS] builds the checks that are written in Blood and runs one of them.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+mkdir -p "$root/.rend/checks"
+# A name of its own, so that a second run never replaces a program that still plays.
+program=$(mktemp "$root/.rend/checks/run.XXXXXX")
+trap 'rm -f "$program"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+"$root/rend" blood build checks.main --release -o "$program" </dev/null >&2
+case $(uname -s) in Darwin) REND_OS=darwin ;; *) REND_OS=linux ;; esac
+export REND_OS
+"$program" "$root" "$@"

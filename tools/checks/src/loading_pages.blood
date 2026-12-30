@@ -1,0 +1,450 @@
+// The walk in Chromium and WebKit: pictures that fail, wait or arrive too late, a lost graphics card, an edited picture and two
+// hundred rooms. The reference painter of ./rend replay says how each moment has to look.
+namespace checks
+
+priv const ROOMS_WIDTH: u64 = 128
+priv const ROOMS_HEIGHT: u64 = 64
+
+/// Stands before every page. The check holds the clock, `pump` draws again without letting time pass, `memory` counts textures,
+/// and every request for a picture is noted and may fail or wait: `faults` has what to answer first and `held` whom to hold.
+priv const ROOMS_PAGE: str = r#"(()=>{
+let frame,now=0
+window.requestAnimationFrame=fn=>{frame=fn;return 1}
+window.pump=()=>frame(now)
+window.advance=n=>{while(n-->0)frame(now+=1000/60);if(!failure.hidden)throw Error(failure.textContent)}
+window.wrongs=[];window.warnings=[]
+addEventListener("error",e=>wrongs.push(String(e.message)))
+addEventListener("unhandledrejection",e=>wrongs.push(String(e.reason)))
+const warn=console.warn
+console.warn=(...all)=>{if(String(all[0]).includes("Cannot load picture"))warnings.push(all.join(" "));warn.apply(console,all)}
+const gl=WebGL2RenderingContext.prototype,create=gl.createTexture,remove=gl.deleteTexture,live=new Set()
+window.memory={count:()=>live.size,high:0,made:0}
+gl.createTexture=function(){const page=create.call(this);memory.made++;live.add(page);memory.high=Math.max(memory.high,live.size);return page}
+gl.deleteTexture=function(page){live.delete(page);remove.call(this,page)}
+window.asked=[];window.faults={};window.held=""
+const hold=new Promise(done=>{window.release=done}),far=window.fetch
+window.fetch=async(url,options)=>{
+  const name=String(url).split("/").pop()
+  if(!/\.(png|webp)$/.test(name))return far.call(window,url,options)
+  asked.push({name,time:performance.now(),cache:options&&options.cache})
+  if(held==="*"||held===name)await hold
+  const fault=(faults[name]||[]).shift()
+  if(fault===503)return new Response("",{status:503})
+  if(fault)return new Response(fault)
+  return far.call(window,url,options)
+}
+})()"#
+
+/// A worker that cannot open a picture, even in a browser whose workers can. Counts how often it tried.
+priv const ROOMS_BLIND: str = r#"(()=>{
+const Plain=Worker,Whole=Blob
+window.tries=0
+window.Blob=class extends Whole{constructor(parts,options){
+  super(options&&options.type==="text/javascript"?["self.createImageBitmap=()=>{self.postMessage({tried:1});throw Error()};",...parts]:parts,options)
+}}
+window.Worker=function(...all){
+  const worker=new Plain(...all)
+  worker.addEventListener("message",e=>{if(e.data&&e.data.tried){tries++;e.stopImmediatePropagation()}})
+  return worker
+}
+})()"#
+
+/// Calls the loader without a card, a worker or a clock. First six places ask at once, then one place gets two large pictures and
+/// a third that is given up when its first strip is there.
+priv const ROOMS_PACING: str = r#"(async()=>{
+let worker,sent=0,asked=[],history
+const out={},rest=()=>new Promise(done=>setTimeout(done))
+window.Worker=class{constructor(){worker=this}addEventListener(){}postMessage(job){asked.push(job)}}
+window.fetch=async()=>new Response(new Uint8Array(8))
+Object.defineProperty(performance,"now",{value:()=>0})
+const gl=new Proxy({},{get:(_,name)=>name==="getParameter"?()=>4096:name==="texSubImage2D"?(...a)=>{sent+=a[4]*a[5]*4}:/^[A-Z]/.test(name)?0:()=>{}})
+const levels=side=>[side,side/2,side/4,side/8].map(n=>new Uint8Array(4*n*n))
+const make=(places,paths)=>{
+  asked=[];history=new Uint32Array(100)
+  const it=createPictures({history:100,messages:{words:0},pictures:{places,first:1,kind:4,paths}},()=>{},()=>{})
+  it.bind(history.buffer,0)
+  return it
+}
+const wait=async n=>{for(let i=0;i<200&&asked.length<n;i++)await rest()}
+const opened=(side,more)=>{const {place,ticket}=asked.at(-1);return worker.onmessage({data:{place,ticket,width:side,height:side,levels:levels(side),...more}})}
+
+const six=make(6,["a","b","c","d","e","f"])
+for(let i=0;i<6;i++)history[94+i]=(0x80000000|i+1)>>>0
+six.attach(gl,()=>({}))
+await wait(1);await opened(8);await opened(8);await rest()
+out.jobs=[asked.length]
+six.upload();out.jobs.push(asked.length)
+await opened(8);await opened(8);out.jobs.push(asked.length)
+history[94+asked[3].place]=0
+six.follow();out.jobs.push(asked.length)
+
+const one=make(1,["a","b"])
+out.frames=[]
+for(const file of [1,2]){
+  history[99]=(0x80000000|file)>>>0
+  const before=asked.length
+  file===1?one.attach(gl,()=>({})):one.follow()
+  await wait(before+1);await opened(1024)
+  const each=[]
+  for(let i=0;i<200;i++){sent=0;one.upload();if(!sent)break;each.push(sent)}
+  out.frames.push(each)
+}
+history[99]=0x80000001
+one.follow()
+await wait(3)
+const {place,ticket}=asked.at(-1),replies=[],port={postMessage(value){replies.push(value)},close(){}}
+const band={place,ticket,width:8,height:32,rows:8,y:0,port,more:true,levels:levels(8)}
+await worker.onmessage({data:band})
+one.upload()
+out.partial=[one.waiting(new Uint32Array([4,2,0,1])),replies[0] instanceof ArrayBuffer]
+history[99]=0x80000002
+one.follow()
+out.partial.push(replies[1]===false)
+await worker.onmessage({data:{...band,port:undefined,y:8}})
+sent=0;one.upload();out.partial.push(sent===0)
+await worker.onmessage({data:{place,ticket,cancelled:true}})
+await wait(4)
+out.partial.push(asked.at(-1).file===2,asked.at(-1).ticket!==ticket,one.waiting(new Uint32Array([4,2,0,2])))
+return out
+})()"#
+
+/// Changes both rooms two hundred times while the clock of the game stands still for every upload.
+priv const ROOMS_MANY: str = r#"(async()=>{
+const key=type=>dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
+for(let i=0;i<200;i++){
+  key("keydown");advance(1);key("keyup");advance(1)
+  for(let tries=0;memory.count()<5&&tries<400;tries++){await new Promise(done=>setTimeout(done,5));pump()}
+  if(memory.count()!==5)throw Error("A picture did not load in room "+i)
+}
+return [memory.count(),memory.high,memory.made]
+})()"#
+
+/// What a promise in the page gives, in both browsers.
+pub fn Browser.awaits(mut c: Browser, expression: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(window.awaited=null,Promise.resolve($expression).then(value=>{awaited={value}},error=>{awaited={error:String(error)}}),0)")?
+    c.until("!!awaited")?
+    let told = c.look("awaited")?
+    if told.get_view("error") is .Some(why) { fail Wrong { message: "The page says ${why.encode()}" } }
+    at(told, "value")?
+}
+
+// ---- A server with a page of its own and the darkroom ----
+
+priv fn rooms_lane(door: std.os.Fd, home: str, over: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    while door_next(door, over) is .Some(fd) {
+        if caller_asks(fd, over) is .Some(request) { let _ = caller_hears(fd, rooms_answer(home, request.path), over) }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn rooms_answer(home: str, path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let name = path[1..path.find("?") ?? path.len()].clone()
+    let data = if name.contains("..") { [] } else { std.sys.Fs.read("$home/$name") ?? [] }
+    if data.is_empty() { return answer_head("404 Not Found", ["Content-Length: 0"]) }
+    let kind = if name.ends_with(".html") { "text/html" } else if name.ends_with(".mjs") { "text/javascript" }
+        else if data[0] == 82 { "image/webp" } else if data[0] == 137 { "image/png" } else { "application/octet-stream" }
+    let out = answer_head("200 OK", ["Content-Type: $kind", "Content-Length: ${data.len()}", "Cache-Control: no-store"])
+    out.push_bytes(data)
+    out
+}
+
+/// Everything that the lanes serve apart from the page that waits.
+priv fn rooms_site(b: Bench, home: str, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    try { std.sys.Fs.make_dir_all("$home/picture")? } catch { e => fail file_trouble(e) }
+    copied("${b.root}/.rend/pixels/${text(game, "name")?}/files", "$home/files")?
+    write("$home/pixel-preview.mjs", "export function connect(){}")?
+    write("$home/room.html", "<!doctype html><canvas></canvas><script type=\"module\">import { darkroom } from \"./darkroom.mjs\"\nwindow.darkroom = darkroom</script>")?
+    for file in ["darkroom.mjs", "renderer.mjs", "packet-presenter.mjs", "quads.mjs"] { copied("${b.root}/platform/web/$file", "$home/$file")? }
+    try { std.sys.Fs.write("$home/art", b.artwork(game)?)? } catch { std.sys.IoError { kind, path } => fail file_trouble(std.sys.io(kind, path)), Wrong { message } => fail Wrong { message } }
+    let files = at(game, "pictures.files")?
+    for i in 0..files.len() {
+        let own = text(files, "$i")?
+        copied("$place/${own[(own.rfind("/") ?? 0) + 1..]}", "$home/picture/${i + 1}")?
+    }
+}
+
+priv fn rooms_open(b: Bench, browser: str, place: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let game = b.sized(b.with(place, [])?)?
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "1", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http:")?.trim().clone()
+    let home = b.kept("$browser-site")
+    rooms_site(b, home, place, game)?
+    let door = door_open()?
+    defer std.sys.Net.close_quiet(move door)
+    let address = door_address(door)?
+    let over = std.sync.Atomic.new(false)
+    let lanes = [i for i in 0u64..5]
+    // The first lane is the player, and the others are the server until the player is done.
+    let said = std.tasks.par_map_dynamic(lanes, 1, { lane =>
+        if lane == 0 {
+            let done = try { rooms_seen(b, browser, game, place, url, home, address)? }
+            over.store(true, .Release)
+            match done { .Ok(line) => (line, ""), .Err(Wrong { message }) => ("", "$browser: $message") }
+        } else { rooms_lane(door, home, over); ("", "") }
+    })
+    need(said[0].1 == "", said[0].1)?
+    said[0].0.clone()
+}
+
+// ---- What the player sees ----
+
+priv fn rooms_ready(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.until("(advance(1),(world=>!!world[3]&&!!world[4])(rendTest.snapshot()))")?
+}
+
+/// Plays a page's recording again. The machine has to come to the same world, and the painter to the same picture, which it returns.
+priv fn rooms_checked(mut c: Browser, b: Bench, game: std.json.Value, mut world: Machine, place: str, file: str) -> (Vec<u8>, Read)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let state = c.words("rendTest.snapshot()")?
+    let tape = c.saved()?
+    let told = tape_read(game, tape)?
+    world.replay(told)?
+    same(world.state(), state, "The world after the page's recording")?
+    try { std.sys.Fs.write(file, tape)? } catch { e => fail file_trouble(e) }
+    let _ = b.report(["replay", place.clone(), file.clone(), "--at", "${told.ticks.len() - 1}", "--frame", "$file.png"])?
+    let expected = picture_bytes("$file.png")?
+    same(expected.len(), 4 * ROOMS_WIDTH * ROOMS_HEIGHT, "The bytes of the picture")?
+    rooms_alike(mut c, expected, "The page")?
+    (expected, told)
+}
+
+priv fn rooms_alike(mut c: Browser, expected: [u8], what: str) needs { std.sys.Clock } fails { Wrong } {
+    let shown = c.bytes("rendTest.pixels()")?
+    let seen = likeness(expected, shown, ROOMS_WIDTH)?
+    need(seen.alike, "$what looks different: ${likeness_line(seen)}")?
+    need(!likeness(Vec.filled(shown.len(), 0u8), shown, ROOMS_WIDTH)?.alike, "$what is empty")?
+}
+
+/// No page may have made a mistake that nobody saw.
+priv fn rooms_calm(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    let wrong = c.look("wrongs")?
+    need(wrong.len() == 0, "The page made mistakes: ${wrong.encode()}")?
+}
+
+priv fn rooms_pressed(mut c: Browser, ticks: u64) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } { c.press("Space")?; c.advance(ticks)? }
+
+/// What this page asked the network for.
+priv fn rooms_outside(c: Browser) -> Vec<str> {
+    let out: Vec<str> = []
+    for event in c.events {
+        if event.0 != c.page { continue }
+        let method = text(event.1, "method") ?? ""
+        let url = if method == "Network.requestWillBeSent" { text(event.1, "params.request.url") ?? "" }
+            else if method == "Network.webSocketCreated" { text(event.1, "params.url") ?? "" } else { "" }
+        if url.starts_with("http") || url.starts_with("ws") { out.push(url) }
+    }
+    out
+}
+
+/// Cuts the line of the page or joins it again.
+priv fn rooms_line(mut c: Browser, whole: bool) needs { std.sys.Clock } fails { Wrong } {
+    if c.webkit { let _ = c.order("Network.setEmulateOfflineState", "{\"offline\":${!whole}}")? } else { c.reach(whole)? }
+}
+
+priv fn rooms_seen(b: Bench, browser: str, game: std.json.Value, place: str, url: str, home: str, address: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let c = stage_open(b, browser, ROOMS_WIDTH, ROOMS_HEIGHT)?
+    defer browser_close(move c)
+    rooms_paced(mut c, b)?
+    let paths = parsed(b.ask(["page-pictures"], game.encode())?)?
+    let names: Vec<str> = []
+    for i in 0..ROOMS_PICTURES { names.push(rooms_served(b, place, game, url, paths, i, "$browser-served")?) }
+
+    // The first picture is refused twice and the second one arrives broken.
+    c.reach(true)?
+    c.first(ROOMS_PAGE)?
+    c.visit("$url&test")?
+    c.begun()?
+    same(c.look("asked")?.len(), 0, "The pictures asked for before the first room")?
+    let _ = c.look("(faults={${quoted(names[0])}:[503,503],${quoted(names[1])}:[\"bad\"]},0)")?
+    same(rooms_pressed(mut c, 5)?, [5u32, 1, 0, 0, 0].to_vec(), "The world while its pictures are on the way")?
+    rooms_ready(mut c)?
+    let times: Vec<f64> = []
+    let log = c.look("asked")?
+    for i in 0..log.len() { if text(log, "$i.name")? == names[0] { times.push(number(log, "$i.time")?) } }
+    same(times.len(), 3, "The requests for the first picture")?
+    same(log.len(), 5, "The requests for both pictures")?
+    same(c.look("warnings")?.len(), 2, "The warnings")?
+    // Each wait is twice as long as the one before.
+    need(times[1] - times[0] >= 230.0 && times[2] - times[1] >= 480.0, "The page asked again after ${times[1] - times[0]} and ${times[2] - times[1]} ms")?
+    c.goes(2)?
+    let state = c.words("rendTest.snapshot()")?
+    let (picture, told) = rooms_checked(mut c, b, game, mut world, place, b.kept("$browser-first"))?
+    let frame = world.draw()?
+    let first = 0u64
+    while first < told.ticks.len() && told.ticks[first].mail.is_empty() { first += 1 }
+    need(first >= 5 && first < told.ticks.len(), "The pictures arrived in tick $first")?
+    let tape = std.enc.base64_str(bytes_of(b.kept("$browser-first"))?, .Standard)
+    let here = c.page.clone()
+
+    // A replay whose pictures are late waits at their tick, whatever the clock says.
+    copied(b.page(game, "{\"preview\":true,\"tape\":\"$tape\"}")?, "$home/cold.html")?
+    c.begins = "$ROOMS_PAGE;held=\"*\""
+    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
+    c.visit("$address/cold.html?test")?
+    c.begun()?
+    same(c.advance(told.ticks.len() + 20)?[0].to_u64(), first, "The tick that waits for the pictures")?
+    let _ = c.look("(release(),0)")?
+    rooms_over(mut c, state, picture, "The late replay")?
+
+    // The offline page asks nobody, also when its worker opens no picture and when the graphics card is lost.
+    c.begins = if browser == "chromium" { "$ROOMS_PAGE;$ROOMS_BLIND" } else { ROOMS_PAGE.clone() }
+    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
+    c.visit("${file_url(b.page(game, "{\"tape\":\"$tape\"}")?)}?test")?
+    c.begun()?
+    rooms_over(mut c, state, picture, "The offline replay")?
+    if browser == "chromium" { same(c.look("tries")?.encode(), "1", "How often the worker tried to open a picture")? }
+    let restored = rooms_lost(mut c, state, picture)?
+    same(rooms_outside(c), [], "What the offline page asked for")?
+
+    rooms_developed(mut c, address, frame, picture)?
+
+    // Two rooms further before the first picture is there.
+    c.begins = ROOMS_PAGE.clone()
+    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
+    c.visit("$url&test")?
+    c.begun()?
+    let _ = c.look("(held=${quoted(names[0])},0)")?
+    let _ = rooms_pressed(mut c, 2)?
+    let _ = rooms_pressed(mut c, 2)?
+    let _ = c.look("(release(),0)")?
+    rooms_ready(mut c)?
+    same(c.advance(1)?[3..].to_vec(), [2u32, 3].to_vec(), "The pictures of the second room")?
+    let _ = rooms_pressed(mut c, 2)?
+    let _ = rooms_pressed(mut c, 2)?
+    rooms_ready(mut c)?
+    same(c.advance(1)?[3..].to_vec(), [4u32, 5].to_vec(), "The pictures of the fourth room")?
+    let _ = rooms_checked(mut c, b, game, mut world, place, b.kept("$browser-fast"))?
+    rooms_calm(mut c)?
+
+    // An edited picture comes into the running game, which never hears about it.
+    c.page = here
+    let _ = c.look("(window.samePage=true,0)")?
+    copied("$place/three.png", "$place/one.png")?
+    c.until("(advance(1),rendTest.pixels()[0]===255)")?
+    need(c.holds("window.samePage===true")?, "The edited picture opened the page again")?
+    same(c.words("rendTest.snapshot()")?[2], 2, "The arrivals after the edit")?
+    let again = c.look("asked.filter(one=>one.name===${quoted(names[1])}).length")?
+    same(again.encode(), "2", "The requests for the picture that stayed")?
+    rooms_line(mut c, false)?
+    same(rooms_pressed(mut c, 3)?[1], 2, "The room without a line")?
+    c.pass(60)
+    need(!c.holds("rendTest.snapshot().slice(3).every(Boolean)")?, "A page without a line got its pictures")?
+    rooms_line(mut c, true)?
+    rooms_ready(mut c)?
+    rooms_calm(mut c)?
+
+    // Two places need two textures beside the atlas, the backdrop and the empty one, however many rooms there were.
+    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
+    c.visit("${file_url(b.page(game, "{}")?)}?test")?
+    c.begun()?
+    let base = c.words("[memory.count()]")?[0]
+    let counts = c.awaits(ROOMS_MANY)?
+    same(counts.encode(), "[${base + 2},${base + 2},${base + 400}]", "The textures at the end, at most and in all")?
+    rooms_calm(mut c)?
+    let failures = c.failures()?
+    need(failures.is_empty(), "The pages failed: ${spoken(failures)}")?
+    "$browser: retries, recorded waits, offline, $restored, an edited picture and 200 changes of both textures passed"
+}
+
+/// One picture as the preview serves it. Returns its name.
+priv fn rooms_served(b: Bench, place: str, game: std.json.Value, url: str, paths: std.json.Value, i: u64, file: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let path = text(paths, "$i")?
+    let name = path[(path.rfind("/") ?? 0) + 1..].clone()
+    let dot = name.find(".") ?? 0
+    need(path == "files/$name" && dot == 24, "Picture ${i + 1} has the path $path")?
+    let own = text(game, "pictures.files.$i")?
+    let from = url[..(url.find("?") ?? url.len())]
+    let head = rooms_got(b, "${from[..(from.rfind("/") ?? 0) + 1]}$path", b.kept(file))?
+    need(line_with(head, "cache-control:").contains("immutable"), "A browser asks for $path again: $head")?
+    same(line_with(head, "content-type:").lower(), "content-type: image/${name[dot + 1..]}", "The kind of $path")?
+    need(bytes_of(b.kept(file))? == bytes_of("$place/${own[(own.rfind("/") ?? 0) + 1..]}")?, "The preview serves another picture ${i + 1}")?
+    name
+}
+
+/// Lets a replay in the page end, which has to be where the recording ended.
+priv fn rooms_over(mut c: Browser, state: [u32], picture: [u8], what: str) needs { std.sys.Clock } fails { Wrong } {
+    c.until("(advance(1),!rendTest.stats().watching)")?
+    same(c.words("rendTest.snapshot()")?, state.to_vec(), "The end of ${what.lower()}")?
+    rooms_alike(mut c, picture, what)?
+    rooms_calm(mut c)?
+}
+
+/// Takes the graphics card away and gives it back. The pictures return without a word to the world, which already heard of them.
+priv fn rooms_lost(mut c: Browser, state: [u32], picture: [u8]) -> str needs { std.sys.Clock } fails { Wrong } {
+    let able = c.holds("(()=>{window.card=game.getContext('webgl2').getExtension('WEBGL_lose_context');if(!card)return false;game.addEventListener('webglcontextlost',()=>{window.lost=true});card.loseContext();return true})()")?
+    if !able { return "no way to lose the card" }
+    c.until("window.lost===true")?
+    let _ = c.look("(card.restoreContext(),0)")?
+    let until = std.sys.Clock.now() + 10 * SECOND
+    while !likeness(picture, c.bytes("rendTest.pixels()")?, ROOMS_WIDTH)?.alike && std.sys.Clock.now() < until { c.pass(20); c.goes(1)? }
+    rooms_alike(mut c, picture, "The page with its card back")?
+    same(c.words("rendTest.snapshot()")?, state.to_vec(), "The world with its card back")?
+    rooms_calm(mut c)?
+    "a lost card"
+}
+
+/// How much the card gets at once, without a card.
+priv fn rooms_paced(mut c: Browser, b: Bench) needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    c.module(b, "pictures.mjs", "createPictures")?
+    let told = c.awaits(ROOMS_PACING)?
+    // Two open pictures wait at most. The next one is opened when the card took one or when a place was given up.
+    same(at(told, "jobs")?.encode(), "[2,3,4,5]", "The pictures given to the worker")?
+    // Only what a game opens with may take a whole MiB of a frame.
+    for one in [(0u64, 1048576u64), (1, 262144)] {
+        let each = at(told, "frames.${one.0}")?
+        let sum = 0u64
+        let most = 0u64
+        for i in 0..each.len() { let n = count(each, "$i")?; sum += n; most = std.num.max(most, n) }
+        same(sum, 1024 * 1024 * 4 * 85 / 64, "The bytes of picture ${one.0 + 1}")?
+        need(most <= one.1 && most > one.1 / 2, "Picture ${one.0 + 1} took $most bytes of a frame")?
+    }
+    // A picture in parts never arrives, and one that nobody wants any more stops its worker and is never shown.
+    same(at(told, "partial")?.encode(), "[true,true,true,true,true,true,true]", "A picture given up after its first strip")?
+}
+
+/// Frames in a changed order, two of them at once. The third needs a picture in the first place that the second is just replacing.
+/// One file is a PNG and the other a WebP, so either may be there first.
+priv fn rooms_developed(mut c: Browser, address: str, frame: [u32], picture: [u8]) needs { std.sys.Clock } fails { Wrong } {
+    same(frame[19..21].to_vec(), [1u32, 2].to_vec(), "The pictures of the frame")?
+    c.begins = ""
+    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
+    c.visit("$address/room.html")?
+    c.until("!!window.darkroom")?
+    let _ = c.awaits("(async()=>{const assets=new Uint8Array(await (await fetch('art')).arrayBuffer());window.room=await darkroom(document.querySelector('canvas'),{width:128,height:64,quads:true,assets,first:1,places:2});return 0})()")?
+    let orders: Vec<Vec<(u32, u32)>> = [[(1, 2), (2, 1), (1, 1)], [(2, 1), (1, 2), (2, 2)]]
+    for order in orders {
+        let lists: Vec<str> = []
+        for one in order {
+            let list = frame.to_vec()
+            list[19] = one.0
+            list[20] = one.1
+            lists.push("[${std.text.join(["$word" for word in list], ",")}]")
+        }
+        let _ = c.awaits("(async()=>{const lists=[${std.text.join(lists, ",")}],draw=list=>room.present(Uint32Array.from(list)).then(shown=>shown.slice());window.drawn=[await draw(lists[0]),...await Promise.all(lists.slice(1).map(draw))];return 0})()")?
+        for i in 0..order.len() {
+            let shown = c.bytes("drawn[$i]")?
+            for n in 0..order.len() {
+                let seen = likeness(rooms_halves(picture, order[n].0, order[n].1), shown, ROOMS_WIDTH)?
+                need(seen.alike == (n == i), "Frame $i against $n: ${likeness_line(seen)}")?
+            }
+        }
+    }
+}
+
+/// The picture of a room with other files. Each file fills one half of the reference, the first one the left.
+priv fn rooms_halves(picture: [u8], left: u32, right: u32) -> Vec<u8> {
+    let half = (ROOMS_WIDTH / 2 * 4)
+    let out: Vec<u8> = []
+    for y in 0..ROOMS_HEIGHT {
+        for file in [left, right] {
+            let from = 2 * half * y + half * (file.to_u64() - 1)
+            out.append_move(picture[from..from + half].to_vec())
+        }
+    }
+    out
+}

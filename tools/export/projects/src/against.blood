@@ -13,6 +13,8 @@ priv struct AgainstPair { one: Lens, two: Lens, size: u64, seen: bool }
 /// `named` pairs are the fields that were asked for, and the others the plain memory of worlds with a rend.Server.
 priv struct Against {
     pairs: Vec<AgainstPair>, named: u64, apart: Vec<u64>, alike: bool, recordings: bool,
+    /// Every word was compared, and `bits` is the first that differs although all fields read the same.
+    exact: bool, bits: Option<std.json.Value>,
     only_one: Vec<std.json.Value>, only_two: Vec<std.json.Value>,
     by_one: Vec<u32>, by_two: Vec<u32>,
     inputs: Option<std.json.Value>, worlds: Option<std.json.Value>, spread: Vec<std.json.Value>,
@@ -21,8 +23,10 @@ priv struct Against {
 
 /// `first` and `second` are all fields of each game in order. `a` and `b` have not shown a moment yet. `memory` has the fields
 /// of the first world without the names of its facts, or nothing if it has none.
-priv fn inspect_against(mut a: Trace, mut b: Trace, project: std.json.Value, first: [Lens], second: [Lens],
-    pattern: Option<str>, recordings: bool, memory: Vec<Lens> = []) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+priv fn inspect_against(mut a: Trace, mut b: Trace, q: Query, first: [Lens], second: [Lens],
+    recordings: bool, memory: Vec<Lens> = []) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    let project = q.project
+    let pattern = q.given.lookup("fields")
     let found = against_start(first, second, pattern, recordings, memory)?
     loop {
         // Both take the step even if the first has ended.
@@ -34,7 +38,15 @@ priv fn inspect_against(mut a: Trace, mut b: Trace, project: std.json.Value, fir
     // The longer run still has to reach the world that its recording names.
     while Trace.next(mut a)? {}
     while Trace.next(mut b)? {}
-    against_checked(a.end, b.end, a.rules, b.rules, recordings)?
+    try { against_checked(a.end, b.end, a.rules, b.rules, recordings)? } catch {
+        Invalid { message } => {
+            let first_sound = field(a.end, "recorded").as_bool() ?? false
+            let second_sound = field(b.end, "recorded").as_bool() ?? false
+            let promised = if first_sound { b.promised } else { a.promised }
+            let ended = field(if first_sound { b.end } else { a.end }, "hash")
+            fail Invalid { message: "$message${against_where(found, q, if first_sound { 1 } else { 0 }, first_sound || second_sound, promised, ended)}" }
+        },
+    }
     let sides = [against_side(a.rules, a.seed, a.profile, a.end), against_side(b.rules, b.seed, b.profile, b.end)]
     against_report(found, project, pattern, sides)
 }
@@ -73,7 +85,7 @@ priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recor
         for lens in memory { pairs.push(AgainstPair { one: lens.clone(), two: lens.clone(), size: against_size(lens.kind), seen: false }) }
     }
     Against {
-        pairs, named, apart: [], alike, recordings, only_one, only_two, by_one: [], by_two: [],
+        pairs, named, apart: [], alike, recordings, exact: alike && pattern.is_none(), bits: .None, only_one, only_two, by_one: [], by_two: [],
         inputs: .None, worlds: .None, spread: [], stretches: [], open: false, followed: 0, moments: 0,
     }
 }
@@ -120,6 +132,7 @@ priv fn against_follow(mut s: Against, project: std.json.Value, tick: u64, one: 
     }
     let count = s.apart.len()
     if count == 0 {
+        if s.exact && s.bits.is_none() && one != two { s.bits = .Some(against_word(s, tick, one, two)) }
         s.open = false
         return
     }
@@ -157,6 +170,24 @@ priv fn against_follow(mut s: Against, project: std.json.Value, tick: u64, one: 
     if s.open { s.stretches[s.stretches.len() - 1].1 = tick + 1 }
     else { s.stretches.push((tick, tick + 1)) }
     s.open = true
+}
+
+/// The first word that differs, with the last field that starts at or before it.
+priv fn against_word(s: Against, tick: u64, one: [u32], two: [u32]) -> std.json.Value {
+    let word = 0u64
+    while word + 1 < one.len() && one[word] == two[word] { word += 1 }
+    let name = ""
+    let nearest = 0u64
+    for i in 0..s.named {
+        let at = s.pairs[i].one.at / 4
+        if at <= word && (name == "" || at > nearest) { name = s.pairs[i].one.path.clone(); nearest = at }
+    }
+    let row = std.json.object()
+    row.push("tick", std.json.Value.from_u64(tick))
+    row.push("word", std.json.Value.from_u64(word))
+    row.push("field", string_value(name))
+    row.push("words", media_list([std.json.Value.from_u64(one[word].to_u64()), std.json.Value.from_u64(two[word].to_u64())]))
+    row.finish()
 }
 
 /// Compares as != does in JavaScript, where 0 equals -0 and a 64-bit integer equals an ordinary one. Here NaN also
@@ -241,6 +272,7 @@ priv fn against_report(s: Against, project: std.json.Value, pattern: Option<str>
     out.push("moments", std.json.Value.from_u64(s.moments))
     if s.recordings { out.push("inputs", s.inputs.clone() ?? .Null) }
     out.push("worlds", s.worlds.clone() ?? .Null)
+    if s.worlds.is_none() { if s.bits is .Some(row) { out.push("bits", row.clone()) } }
     if s.worlds.is_some() {
         out.push("spread", media_list(s.spread.clone()))
         let stretches: Vec<std.json.Value> = []

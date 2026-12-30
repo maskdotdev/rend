@@ -1,0 +1,42 @@
+namespace projects
+
+priv fn paint_at(n: i64) -> u64 { if n < 0 { 16777216 - (0 - n).to_u64() * 256 } else { n.to_u64() * 256 } }
+
+/// A quad of `kind` around x and y, in pixels of the stage, as docs/drawing.md writes it.
+priv fn paint_quad(kind: u64, x: i64, y: i64, w: u64, h: u64, turn: u64, box: u64) -> Vec<u64> {
+    let (wide, high) = (w * 128, h * 128)
+    [paint_at(x) | wide >> 16 << 24, paint_at(y) | high >> 16 << 24, wide & 65535 | (high & 65535) << 16, 0, 0, 0, box << 24, turn << 16 | kind]
+}
+
+/// What a list of these quads and clip boxes paints on a stage of 200 by 100.
+priv fn paint_of(quads: Vec<Vec<u64>>, boxes: Vec<u64>) -> Vec<f64> {
+    let words = Vec.filled(40, 0u64)
+    words[0] = 5
+    words[32] = quads.len()
+    words[36] = 200
+    words[37] = 100
+    words[38] = boxes.len() / 4
+    for quad in quads { for word in quad { words.push(word) } }
+    for edge in boxes { words.push(edge * 256) }
+    let bytes: Vec<u8> = []
+    for word in words { for n in 0..4u64 { bytes.push((word >> 8 * n & 255).to_u8()) } }
+    let sums = Vec.filled(256, 0.0)
+    paint_add(bytes, mut sums)
+    sums
+}
+
+test "paint: each kind and each material counts by itself, as far as it is on the screen" {
+    let sums = paint_of([paint_quad(0, 100, 50, 200, 100, 0, 0), paint_quad(1, 0, 0, 100, 100, 0, 0), paint_quad(1, 100, 50, 20, 10, 0, 0),
+        paint_quad(6, -50, 50, 20, 20, 0, 0), paint_quad(131, 100, 50, 1000, 1000, 0, 0)], [])
+    assert sums[0] == 1.0
+    assert sums[1] == 0.125 + 0.01
+    assert sums[6] == 0.0
+    assert sums[131] == 1.0
+    assert paint_told(sums, 1).encode() == r#"{"times":2.135,"moments":1,"parts":{"solids":1,"material 3":1,"sprites":0.135}}"#
+}
+
+test "paint: a clip box cuts, and what is turned counts whole" {
+    let sums = paint_of([paint_quad(1, 100, 50, 200, 100, 0, 2), paint_quad(3, 100, 50, 40, 50, 8192, 0)], [0, 0, 1, 1, 50, 25, 100, 75])
+    assert sums[1] == 0.125
+    assert sums[3] == 0.1
+}

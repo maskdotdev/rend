@@ -1,0 +1,174 @@
+// ./tools/checks/run describe
+// Reads games through ./rend games GAME --json and compares the answers with their files and with ./rend export. Nothing is
+// built.
+namespace checks
+
+priv const DESCRIBE_TARGETS: str = "web wasm32, online wasm32, macos arm64, macos x64, linux arm64, linux x64, windows x64, windows arm64, android arm64, ios-simulator arm64, ios arm64"
+
+priv fn describe(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "describe", false)?
+    defer bench_close(b)
+    b.home = b.outside.clone() // there is no single game
+    two_renderers(b)?
+    whole_catalog(b)?
+    elsewhere_described(mut b)?
+    fresh_settings(mut b)?
+    let parts = b.report(["games", "sunskip", "--json"])?
+    need(at(parts, "project.controls")? is .Object { .. }, "Sunskip has no controls")?
+    same(names_of(at(parts, "renderers")?, "")?, "sprites", "The renderers of a compact cartridge")?
+    refused_early(mut b)?
+    let usage = b.rend(["export", "--help"])?
+    for one in DESCRIBE_TARGETS.split(", ") { need(usage.contains(one.split(" ")[0]), "The usage of ./rend export has no $one")? }
+    invalid(mut b)?
+    say("Every game is described as its files and ./rend export have it, and wrong settings and arguments are refused.")
+}
+
+/// The names in a list, in order. With a key, only of the entries where it is true.
+priv fn names_of(list: std.json.Value, key: str) -> str fails { Wrong } {
+    let out: Vec<str> = []
+    for i in 0..list.len() { if key == "" || yes(list, "$i.$key")? { out.push(text(list, "$i.name")?) } }
+    std.text.join(out, " ")
+}
+
+priv fn target_of(game: std.json.Value, target: str, arch: str) -> std.json.Value fails { Wrong } {
+    let list = at(game, "targets")?
+    for i in 0..list.len() { if text(list, "$i.target")? == target && text(list, "$i.arch")? == arch { return at(list, "$i")? } }
+    fail Wrong { message: "There is no target $target $arch" }
+}
+
+/// Why an entry is refused, or nothing.
+priv fn refusal_of(entry: std.json.Value) -> str { text(entry, "refused") ?? "" }
+
+priv fn player_of(game: std.json.Value, target: str, arch: str) -> str fails { Wrong } { text(target_of(game, target, arch)?, "player")? }
+
+priv fn two_renderers(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let manifest = parsed(read("${b.root}/examples/riftfall/export.json")?)?
+    let game = b.report(["games", "riftfall", "--json"])?
+    same(text(game, "game")?, "riftfall", "The game")?
+    same(text(game, "folder")?, "${b.root}/examples/riftfall", "The folder")?
+    for key in ["id", "keys", "bindings", "controls", "save", "policies", "metrics", "words"] {
+        same(at(game, "project.$key")?.encode(), at(manifest, key)?.encode(), "The setting $key")?
+    }
+    let renderers = at(game, "renderers")?
+    same(names_of(renderers, "")?, "pixels quads", "The renderers")?
+    same(names_of(renderers, "default")?, text(manifest, "renderer")?, "The default renderer")?
+    need(count(renderers, "1.frameWords")? > 40, "The quads have no room for a picture")?
+    same(count(game, "recording.ticks")?, 216000, "The longest recording")?
+    need(count(game, "recording.bytes")? >= 8 * 216000, "The longest recording has no room")?
+    need(refusal_of(target_of(game, "online", "wasm32")?).contains("typed world"), "The online target is not refused")?
+    same(player_of(game, "web", "wasm32")?, "session", "The player of the web")?
+    same(player_of(game, "macos", "arm64")?, "session", "The player of an Apple silicon Mac")?
+    same(player_of(game, "macos", "x64")?, "portable", "The player of an Intel Mac")?
+    same(player_of(game, "windows", "x64")?, "portable", "The player of Windows")?
+}
+
+priv fn whole_catalog(b: Bench) needs { std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let list = b.report(["games", "--json"])?
+    need(list.len() > 0, "The catalog is empty")?
+    for i in 0..list.len() {
+        let name = text(list, "$i.name")?
+        let game = b.report(["games", name.clone(), "--json"])?
+        same(text(game, "game")?, name, "The name")?
+        same(names_of(at(game, "renderers")?, "default")?, text(list, "$i.renderer")?, "The default renderer of $name")?
+        let targets = at(game, "targets")?
+        let found: Vec<str> = []
+        for t in 0..targets.len() {
+            let entry = at(targets, "$t")?
+            found.push("${text(entry, "target")?} ${text(entry, "arch")?}")
+            let player = text(entry, "player") ?? ""
+            need((player == "") != (refusal_of(entry) == ""), "$name has neither player nor refusal, or both: ${entry.encode()}")?
+        }
+        same(std.text.join(found, ", "), DESCRIBE_TARGETS, "The targets of $name")?
+        same(player_of(game, "web", "wasm32")?, "session", "The web player of $name")?
+    }
+}
+
+/// A game elsewhere, with its defaults.
+priv fn elsewhere_described(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let moth = b.moth("{}")?
+    let game = b.report(["games", moth.home.clone(), "--json"])?
+    let inside = ran("${b.root}/rend", ["games", ".", "--json"], moth.home, [])?
+    same(parsed(inside.out)?.encode(), game.encode(), "The description from inside the folder")?
+    same(text(game, "game")?, moth.home, "What the game is called")?
+    same(text(game, "folder")?, moth.home, "Its folder")?
+    same(text(game, "project.name")?, moth.name, "Its name")?
+    need(yes(game, "project.typed")? && yes(game, "project.pad")?, "The defaults are missing")?
+    same(count(game, "project.downloadLimit")?, 1000000, "The limit of a download")?
+    need(lacks(at(game, "project")?, "words"), "A typed world has a number of words")?
+    let targets = at(game, "targets")?
+    for i in 0..targets.len() { same(refusal_of(at(targets, "$i")?), "", "A refusal")? }
+}
+
+/// Every command reads the settings anew, also after an edit that keeps the size of the file.
+priv fn fresh_settings(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let moth = b.moth("{}")?
+    let file = "${moth.home}/export.json"
+    let before = read(file)?
+    let edits: Vec<(u64, str)> = [(320, before.clone()), (640, before.replace(r#""width":320"#, r#""width":640"#)), (320, before.clone())]
+    for (width, now) in edits {
+        write(file, now)?
+        same(count(b.report(["games", moth.home.clone(), "--json"])?, "project.width")?, width, "The width")?
+    }
+    write(file, "{\n  \"width\": }")?
+    b.refuses(["games", moth.home.clone(), "--json"], "export.json — ")?
+    b.refuses(["games", moth.home.clone(), "--json"], "line 2 column 12")?
+}
+
+/// An export refuses what the description refuses, before a build. Without a compiler, one that is not refused gets as far as
+/// its build.
+priv fn refused_early(mut b: Bench) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
+    let foreign: Vec<str> = if mac { ["linux"] } else { ["macos", "ios", "ios-simulator"] }
+    let typing = b.moth(r#"{"typing":{"fields":1,"bytes":32}}"#)?
+    let messages = b.moth(r#"{"messages":{"words":1,"queue":2}}"#)?
+    let _ = without_compiler(b, typing, "windows", "x64", [])?
+    need(!there(b.kept("exports")) && !there("${b.root}/.rend/pixels/${typing.name}"), "A refused export left something")?
+    for moth in [typing.clone(), messages.clone()] {
+        let game = b.report(["games", moth.home.clone(), "--json"])?
+        let targets = at(game, "targets")?
+        let open: Vec<str> = []
+        for i in 0..targets.len() {
+            let entry = at(targets, "$i")?
+            let target = text(entry, "target")?
+            let refused = refusal_of(entry)
+            if refused == "" { open.push(target.clone()) }
+            if has(foreign, target) { continue }
+            let err = without_compiler(b, moth, target, text(entry, "arch")?, [])?
+            let want = if refused == "" { "/no/compiler" } else { refused }
+            need(err.contains(want), "The export of ${entry.encode()} should say '$want' and says $err")?
+        }
+        if moth.name == typing.name { same(std.text.join(open, " "), "web online", "The targets of a game with typed text")? }
+        else {
+            need(refusal_of(target_of(game, "macos", "arm64")?).contains("--player portable"), "The Mac player takes messages")?
+            same(player_of(game, "macos", "x64")?, "portable", "The player of an Intel Mac")?
+        }
+    }
+    if mac {
+        let err = without_compiler(b, messages, "macos", "arm64", ["--player", "portable"])?
+        need(err.contains("/no/compiler"), "The portable player for a Mac is refused: $err")?
+    }
+}
+
+priv fn without_compiler(b: Bench, moth: Moth, target: str, arch: str, more: [str]) -> str needs { std.sys.Process } fails { Wrong } {
+    let args: Vec<str> = ["export", moth.home.clone(), "--target", target.clone(), "--out", b.kept("exports")]
+    if arch != "wasm32" { args.push("--arch"); args.push(arch.clone()) }
+    for word in more { args.push(word.clone()) }
+    let done = ran("${b.root}/rend", args, b.outside, ["BLOOD=/no/compiler"])?
+    need(done.code != 0, "./rend ${spoken(args)} worked without a compiler")?
+    done.err
+}
+
+priv fn invalid(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    b.refuses(["games", b.moth(r#"{"sparkle":true}"#)?.home, "--json"], "unsupported setting 'sparkle'")?
+    b.refuses(["games", "nothing_here", "--json"], "No offline export")?
+    b.refuses(["games", b.outside.clone(), "--json"], "There is no game at")?
+    let twin = b.kept("twin")
+    copied("${b.root}/examples/quiver", twin)?
+    b.refuses(["games", twin, "--json"], "has the name of examples/quiver")?
+    let wrong: Vec<Vec<str>> = [["quiver"], ["--json", "--json"], ["quiver", "clash", "--json"], ["quiver", "clash"], ["--all"]]
+    for args in wrong {
+        let all: Vec<str> = ["games"]
+        for word in args { all.push(word.clone()) }
+        b.refuses(all, "Usage: ./rend games")?
+    }
+}

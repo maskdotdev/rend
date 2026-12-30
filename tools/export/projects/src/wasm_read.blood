@@ -39,7 +39,7 @@ priv struct WasmExport { name: str, kind: u8, index: u64 }
 @derive(Copy) priv struct WasmData { at: u64, from: u64, to: u64 }
 @derive(Copy) priv struct WasmBody { from: u64, to: u64 }
 
-priv struct WasmModule {
+pub struct WasmModule {
     kinds: Vec<WasmKind> = [],
     functions: Vec<WasmFunction> = [],
     ops: Vec<WasmOp> = [],
@@ -126,7 +126,7 @@ priv fn wasm_type(kind: u8) -> u8 fails { Invalid } {
 @inline priv fn wasm_width(kind: u8) -> u32 { if kind == WASM_V128 { 2 } else if kind == WASM_NOTHING { 0 } else { 1 } }
 
 /// Reads and checks a whole module, and prepares its functions to be played.
-priv fn wasm_read(bytes: [u8]) -> WasmModule fails { Invalid } {
+pub fn wasm_read(bytes: [u8]) -> WasmModule fails { Invalid } {
     if bytes.len() < 8 || std.bytes.load_u32_le(bytes, 0) != 0x6d73_6100 { fail wasm_wrong("it does not begin like one") }
     if std.bytes.load_u32_le(bytes, 4) != 1 { fail wasm_wrong("it has another version") }
     let m = WasmModule {}

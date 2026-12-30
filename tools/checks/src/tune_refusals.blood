@@ -1,0 +1,52 @@
+// ./tools/checks/run tune-refusals
+// Asks ./rend tune for two constants of the coin game that nobody can tune. One stands in a pattern, where Blood needs a fixed
+// number, and the other only colors the picture. tests/commands/src/tune_tests.blood asks the same game for goals that have an answer.
+namespace checks
+
+/// The settings that tests/commands/src/tune_tests.blood gives the same game.
+priv const COIN_SETTINGS: str = r#"{ "renderer": "pixels", "id": "org.example.coin", "title": "Coin", "display": "Coin",
+  "description": "Press Space on the cue.", "width": 32, "height": 18, "words": 5, "keys": 8, "bindings": { "Space": 8 },
+  "policies": ["steady", "clumsy", "sleeper"], "metrics": { "ticks": "sum" } }"#
+
+priv fn tune_refusals(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let (outside, name) = refused_coin(root)?
+    need(!there(outside), "${outside} was left behind")?
+    for kind in std.sys.Fs.list("$root/.rend") ?? [] {
+        need(!there("$root/.rend/${kind.name}/$name"), ".rend/${kind.name}/$name was left behind")?
+    }
+    say("A constant in a pattern and one that no rule reads were refused, in JSON and as text, and the game stayed as it was.")
+}
+
+priv fn refused_coin(root: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let b = bench_open(root, "tune", false)?
+    defer bench_close(b)
+    let name = b.unique("coin")?
+    let home = b.kept(name)
+    let fixture = "$root/tests/pixels/coin/coin.blood"
+    let rules = read(fixture)?
+    need(rules.starts_with("namespace coin\n"), "$fixture has another namespace")?
+    write("$home/package.blood", "Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
+    write("$home/src/coin.blood", rules.replace("namespace coin\n", "namespace $name\n"))?
+    write("$home/export.json", COIN_SETTINGS)?
+    let before = everything(home)?
+    for (knob, says) in [("ASLEEP:1..9", "ASLEEP cannot be tuned. Blood needs a fixed number"), ("TINT:1..9", "No rule reads TINT")] {
+        tune_refused(b, home, knob, says)?
+        need(everything(home)? == before, "Refusing $knob edited the game")?
+        need(read(fixture)? == rules, "Refusing $knob edited $fixture")?
+    }
+    (b.outside.clone(), name)
+}
+
+/// The message is the report's `error`. Its `cause` can be the compiler's own line instead.
+priv fn tune_refused(b: Bench, home: str, knob: str, says: str) needs { std.sys.Process } fails { Wrong } {
+    let args: Vec<str> = ["tune", home.clone(), "--goal", "steady wins 1..2%", "--knob", knob.clone(), "--json"]
+    let done = ran("${b.root}/rend", args, b.outside, b.env)?
+    let said = done.err.clone()
+    let problem = refusal(args, done)?
+    same(text(problem, "feature")?, "tune", "The feature of $knob")?
+    same(text(problem, "target")?, home, "The game of $knob")?
+    let error = text(problem, "error")?
+    need(error.starts_with(says), "Refusing $knob should say '$says' and says ${problem.encode()}")?
+    need(text(problem, "cause")? != "" && text(problem, "next")? != "", "Refusing $knob explains nothing: ${problem.encode()}")?
+    need(said.contains("rend: ${error.trim()}"), "Refusing $knob gives people another message: $said")?
+}

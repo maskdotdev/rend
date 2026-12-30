@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { parseArgs } from "node:util"
-import { built, compile, run } from "../../tests/siege/build.mjs"
+import { built, compile, run } from "../../tools/siege/build.mjs"
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   browser: { type: "string" }, clock: { type: "boolean" },

@@ -5,6 +5,7 @@ enum Msg {
     Do(Command), Choose(Tool), Point(Pointer), Nudge { axis: Axis, by: i32 },
     Begin(Axis), Type { axis: Axis, text: str }, End(Axis), Apply,
     Duplicate, Delete, Grid, Snap, Back, Save, ShowExport, Name(str), Export,
+    Find(str), Reveal, Line(u32),
     TogglePlay, Frame, Key { mask: u32, down: bool }, Release, Focus(bool)
 }
 
@@ -24,6 +25,9 @@ struct Studio {
     title: str = "Sunridge",
     redraw: bool = false,
     exported: str = "",
+    place: str = "",
+    spot: Option<Spot> = .None,
+    lost: str = "",
     error: str = "",
     notice: str = "",
     agent: bool = false,
@@ -70,6 +74,38 @@ fn Studio.frame(mut s: Studio, now: u64) fails { Refusal } {
         }
     }
     s.last = now
+}
+
+fn Studio.forget_place(mut s: Studio) {
+    s.place = ""
+    s.spot = .None
+    s.lost = ""
+}
+
+/// Selects what the pasted line came from and shows the file it is in.
+fn Studio.find_place(mut s: Studio) needs { std.sys.Fs } fails { Refusal } {
+    let spot = try { s.project.editor.locate(s.project.output, s.place)? } catch {
+        Refusal { message } => { s.lost = move message; return }
+    }
+    s.sprite_code = spot.part == "sprite"
+    if spot.id is .Some(id) { s.project.send(.Select(id))? }
+    s.spot = .Some(move spot)
+}
+
+/// Leaves the export view for the object or the frame that was found.
+fn Studio.reveal(mut s: Studio) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(spot) = s.spot else { return }
+    if spot.id is .Some(id) {
+        s.project.send(.Select(id))?
+        s.art.active = false
+        s.exporting = false
+    } else if spot.frame is .Some(frame) {
+        s.art.active = true
+        let time = s.art.time
+        time.seek(frame - 1)
+        s.art.time = time
+        s.exporting = false
+    }
 }
 
 fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
@@ -165,9 +201,17 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
             s.sprite_code = s.art.active
             cmds.focus(ui.key("root").child("export").child("options").child("name"))
             s.exported = ""
+            s.forget_place()
             s.tool = .Select
         }
-        .Name(name) => s.name = move name
+        .Name(name) => { s.name = move name; s.forget_place() }
+        .Find(text) => {
+            s.forget_place()
+            s.place = move text
+            if !s.place.is_empty() { s.find_place()? }
+        }
+        .Line(id) => s.project.send(.Select(id))?
+        .Reveal => s.reveal()?
         .Export => {
             if !s.exported.is_empty() { s.exporting = false; return }
             s.exported = export_game(s.project.editor, s.project.output, s.name)?

@@ -64,15 +64,25 @@ test "a Mac app that cannot exist is refused" {
 test "each kind of app gets its own flags and name" {
     let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
     let project = app_changed("{}")
-    let flags = std.text.join(app_flags("/r", project, plain, "/i", "/g", "/x"), " ")
-    for part in [" -Oz ", " -DREND_CLIPS -DREND_PACKED -DREND_QUADS -Wl,-objc_stubs_small ", "/pixel_quads.m ", " -framework Metal ", " /g/game.a ", " -lz -o /x"] { assert flags.contains(part) }
+    let library: Vec<str> = ["-sectcreate", "__TEXT", "__rend_quads", "/i/quads, one.metallib"]
+    let given = app_flags("/r", project, plain, "/i", "/g", "/x", library)
+    // A path of its own, so that a comma in it changes nothing.
+    assert given.contains("/i/quads, one.metallib")
+    let flags = std.text.join(given, " ")
+    for part in [" -Oz ", " -DREND_CLIPS -DREND_PACKED -DREND_QUADS -Wl,-objc_stubs_small ", "/pixel_quads.m ", " -sectcreate __TEXT __rend_quads /i/quads, one.metallib ", " -framework Metal ", " /g/game.a ", " -lz -o /x"] { assert flags.contains(part) }
     for part in ["REND_QA", "REND_PREVIEW", "REND_TRIAL", "OpenGL", "IOKit", "AudioToolbox"] { assert !flags.contains(part) }
     assert app_name(project, plain) == "Moth & \"Lamp\" \\.app"
     let tested = AppAsk { qa: true, practice: true, ..plain.clone() }
     assert app_name(project, tested) == "Moth Test.app"
-    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "/x"), " ")
+    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "/x", library), " ")
     for part in [" -O3 ", " -DREND_QA ", " -DREND_TYPED_PRACTICE ", " -DREND_SPRITES -DREND_LARGE_ATLAS ", "/draw.c ", " -framework OpenGL ", "IOKit", "AudioToolbox"] { assert sprites.contains(part) }
-    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "/x"), " ")
+    assert !sprites.contains("sectcreate")
+    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "/x", library), " ")
+    assert !flags.contains("REND_DETAIL")
+    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "/x", library)
+    assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
+    // A game with a choice of detail gets its compiled shaders as well.
+    assert core_among(choice, "__rend_quads")
     assert !sprites.contains("-objc_stubs_small") && !bare.contains("-objc_stubs_small")
     assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
 }
@@ -81,6 +91,26 @@ test "the shaders of an app name their files and come with a sum" {
     let parts = app_parts("#define REND_MATERIAL 1\n#line 4\nshared\n#line 4\nown", ["quads.frag", "water.frag"])
     assert parts == [("tools/export/projects/src/packet.blood", "#define REND_MATERIAL 1\n"), ("quads.frag", "shared\n"), ("water.frag", "own")]
     assert app_parts("a\n#line 4\nb", ["one"]) == [("one", "a\n"), ("the shader", "b")]
+}
+
+test "the header has both texts, and a sum of the library only if there is one" {
+    let text = app_quads_header("a \"b\"\nc\\\n\n", "cover\n", 7, .None)
+    assert text == "#define REND_QUADS_SUM 7u\n#define REND_QUADS_SOURCE \\\n\"a \\\"b\\\"\\n\" \\\n\"c\\\\\\n\"\n#define REND_COVER_SOURCE \\\n\"cover\\n\"\n"
+    let whole = app_quads_header("a", "b", 7, .Some(4294967295))
+    assert whole.starts_with("#define REND_QUADS_SUM 7u\n#define REND_QUADS_BUILT 4294967295u\n#define REND_QUADS_SOURCE ")
+}
+
+test "places are compiled exactly and colors the short way" {
+    let stages = app_stages("/r", "/i/quads.metal")
+    let told: Vec<str> = ["${one.0} ${one.1} ${std.text.join(one.2, " ")}" for one in stages]
+    assert told == ["places /i/quads.metal -fmetal-math-mode=safe -DREND_ONLY_VERTEX", "colors /i/quads.metal -fmetal-math-mode=relaxed -DREND_ONLY_FRAGMENT",
+        "laying /r/platform/native/macos/pixel_cover.metal -fmetal-math-mode=safe"]
+}
+
+test "a broken shader is reported from its first error on" {
+    assert app_first_error("q.metal:1:2: warning: unused\n  x\nq.metal:3:4: error: no\n  y\n") == "q.metal:3:4: error: no\n  y"
+    assert app_first_error("q.metal:1:1: fatal error: gone\n") == "q.metal:1:1: fatal error: gone"
+    assert app_first_error(" killed \n") == "killed"
 }
 
 priv fn app_iconed(bytes: Vec<u8>) -> str { try { "${app_icon("a.icns", bytes.clone())?.len()} bytes" } catch { Invalid { message } => message.clone() } }

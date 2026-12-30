@@ -96,6 +96,43 @@ test "pictures: options that do nothing here are refused" {
     assert pictures_close(["sheet", "a.png", "crop", "0,0,9,9", "zoom", "9"]).contains("--zoom must be a whole number from 1 to 8")
 }
 
+/// The bits for a device, or why there are none.
+priv fn pictures_look(words: [str], shown: str) -> str {
+    let project = std.json.Value.parse("{\"title\":\"Moth\",\"presentation\":$shown}") ?? .Null
+    let given = pictures_options(words)
+    try { shots_offered(given, project)?; "${shots_look(given)?}" } catch { Invalid { message } => message.clone() }
+}
+
+test "pictures: a device draws only what its game offers" {
+    let offered = r#"{"detail":true}"#
+    for (words, bits) in [(["detail", "high"].to_vec(), "0"), (["detail", "balanced"].to_vec(), "65536"), (["detail", "low"].to_vec(), "131072"),
+        (["calm", ""].to_vec(), "262144"), (["detail", "low", "calm", ""].to_vec(), "393216")] {
+        for kind in ["frame", "sheet"] {
+            let all = words.clone()
+            all.push(kind.clone())
+            all.push("a.png")
+            assert pictures_look(all, offered) == bits
+            let headless = all.clone()
+            headless.push("target")
+            headless.push("headless")
+            assert pictures_look(headless, offered) == bits
+            for key in PLAYER_OPTIONS {
+                let player = all.clone()
+                player.push(key.clone())
+                player.push("")
+                assert pictures_look(player, offered) == "--detail and --calm draw without a player. Leave out --$key"
+            }
+        }
+        assert pictures_look(words, offered) == "--detail and --calm go with --frame or --sheet"
+    }
+    assert pictures_look(["frame", "a.png", "detail", "ultra"], offered) == "--detail must be high, balanced or low"
+    assert pictures_look(["frame", "a.png", "calm", "", "target", "web"], offered) == "--detail and --calm draw without a player. Leave out --target"
+    for shown in ["null", "{}", r#"{"detail":false}"#] {
+        assert pictures_look(["frame", "a.png", "calm", ""], shown) == "Moth draws the same everywhere. Set presentation.detail in its export.json to offer a choice"
+    }
+    for op in ["fork", "inspect"] { for key in LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
+}
+
 test "pictures: a video is one stretch without gaps and has an end" {
     assert shots_footage(.None, 2, 1)? == [0, 1, 2] && shots_footage(.Some([4, 5]), 9, 8)? == [4, 5]
     assert pictures_film(.Some([1, 3]), 9, 1) == "A video shows one stretch without gaps. Write --at FROM-TO"
@@ -188,11 +225,16 @@ test "pictures: one is averaged, repeated or kept, and never shifted" {
 test "pictures: a PNG holds the same pixels" {
     for channels in [3u64, 4] {
         let data: Vec<u8> = [((i * 91 + (i >> 3)) & 255).to_u8() for i in 0..7 * 5 * channels]
-        let back = texture_png(sheet_png(7, 5, data, channels), "a.png")?
-        assert back.width == 7 && back.height == 5
-        for i in 0..35u64 {
-            for k in 0..3u64 { assert (back.pixels[i] >> (8 * k).to_u32()) & 255 == data[i * channels + k].to_u32() }
-            assert back.pixels[i] >> 24 == if channels == 4 { data[4 * i + 3].to_u32() } else { 255 }
+        // Without filters, and with the one that suits each row.
+        let sized: Vec<u8> = [7, 0, 0, 0, 5, 0, 0, 0]
+        sized.append_copy(data)
+        for png in [sheet_png(7, 5, data, channels), sheet_rows(7, 5, png_rows(sized)?, channels)] {
+            let back = texture_png(png, "a.png")?
+            assert back.width == 7 && back.height == 5
+            for i in 0..35u64 {
+                for k in 0..3u64 { assert (back.pixels[i] >> (8 * k).to_u32()) & 255 == data[i * channels + k].to_u32() }
+                assert back.pixels[i] >> 24 == if channels == 4 { data[4 * i + 3].to_u32() } else { 255 }
+            }
         }
     }
 }

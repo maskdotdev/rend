@@ -81,7 +81,7 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
         if !check_hears(project) { fail Invalid { message: "$name has no messages of its own, so check has no use for a recording" } }
         if has(project, "initial") { fail Invalid { message: "A recording has a screen of its own. Check it without --screen" } }
         let path = path_resolve(cwd, file)
-        recording_file(project, path)?
+        recording_file(project, name, path)?
         recordings.push(path)
     }
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }

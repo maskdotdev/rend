@@ -1,0 +1,168 @@
+// What a picture of 2048 x 2048 pixels costs a page, measured from outside: the calls to the graphics card, what the worker holds
+// and what waits in between. Nothing in the player is changed for it.
+namespace checks
+
+priv const ROOMS_MIB: u64 = 1048576
+
+/// Stands before the page. A worker gets a few lines in front of its own, which tell what it holds with every strip.
+priv const ROOMS_METER: str = r#"(()=>{
+window.cost={start:0,sent:0,taken:0,peak:0,jobs:[],page:[],frames:[]}
+window.warnings=[]
+const warn=console.warn
+console.warn=(...all)=>{warnings.push(all.join(" "));warn.apply(console,all)}
+const meter="FORCED(()=>{let memory,canvas,begun=0;"+
+  "const open=WebAssembly.instantiate,post=self.postMessage.bind(self),Plain=self.OffscreenCanvas;"+
+  "WebAssembly.instantiate=async(...all)=>{const made=await open.apply(WebAssembly,all);memory=(made.exports||made.instance.exports).memory;return made};"+
+  "if(Plain)self.OffscreenCanvas=function(w,h){return canvas=new Plain(w,h)};"+
+  "self.addEventListener('message',({data})=>{if(data.place!==undefined)begun=performance.now()});"+
+  "self.postMessage=(data,list)=>{if(data.levels){data.took=performance.now()-begun;"+
+  "data.scratch=(canvas?canvas.width*canvas.height*8:0)+(memory?memory.buffer.byteLength:0)}post(data,list)}})();\n"
+const url=URL.createObjectURL,Plain=Worker,open=window.createImageBitmap
+URL.createObjectURL=function(blob){
+  if(blob.type==="text/javascript"){window.pictureWorker=blob;blob=new Blob([meter,blob],{type:blob.type})}
+  return url.call(this,blob)
+}
+window.Worker=function(...all){
+  const worker=new Plain(...all)
+  worker.addEventListener("message",({data})=>{
+    if(!data||!data.levels)return
+    const job=cost.jobs[data.place]||=[0,0]
+    job[0]=data.took;job[1]=Math.max(job[1],data.scratch)
+    cost.sent+=data.levels[0].buffer.byteLength
+    cost.peak=Math.max(cost.peak,cost.sent-cost.taken)
+  })
+  return worker
+}
+window.createImageBitmap=async(...all)=>{const begun=performance.now(),made=await open.apply(window,all);if(cost.start)cost.page.push(performance.now()-begun);return made}
+let first=0,last=0
+const gl=WebGL2RenderingContext.prototype
+for(const name of ["texStorage2D","texSubImage2D"]){
+  const call=gl[name]
+  gl[name]=function(...all){
+    const begun=performance.now()
+    call.apply(this,all)
+    if(!cost.start||(name==="texSubImage2D"&&all.length<9))return
+    first||=begun
+    last=performance.now()
+    if(name==="texSubImage2D")cost.taken+=all[4]*all[5]*4
+  }
+}
+const next=window.requestAnimationFrame
+window.requestAnimationFrame=fn=>next.call(window,time=>{first=0;fn(time);if(first)cost.frames.push(last-first)})
+})()"#
+
+/// Neither bitmaps nor frames of video in the worker, so that the page has to open the picture and a canvas has to copy it.
+priv const ROOMS_FORCED: str = "self.VideoFrame=undefined;self.createImageBitmap=()=>{throw Error()};"
+
+/// Gives the worker of the page a picture that is opaque at first and becomes translucent only after its first strip, and compares
+/// every pixel with what a canvas says.
+priv const ROOMS_ALPHA: str = r#"(async()=>{
+const w=520,h=1040,canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext("2d",{willReadFrequently:true}),input=ctx.createImageData(w,h)
+for(let i=0;i<w*h;i++)input.data.set([i&255,i>>4&255,255-(i&255),i<w*510?255:i>>2&255],i*4)
+ctx.putImageData(input,0,0)
+const bitmap=await createImageBitmap(await canvas.convertToBlob(),{premultiplyAlpha:"premultiply",colorSpaceConversion:"none"})
+ctx.globalCompositeOperation="copy"
+ctx.drawImage(bitmap,0,0)
+const expected=ctx.getImageData(0,0,w,h).data,worker=new Worker(URL.createObjectURL(pictureWorker))
+let port,line=0
+try{
+  await new Promise((resolve,reject)=>{
+    setTimeout(()=>reject(Error("No last strip")),8000)
+    worker.onerror=event=>reject(Error(event.message))
+    worker.onmessage=({data})=>{
+      if(data.error)return reject(Error(data.error))
+      if(data.y!==line)return reject(Error("No strip at "+line))
+      const base=data.levels[0]
+      for(let i=0,j=line*w*4;i<base.length;i+=4,j+=4)for(let c=0;c<4;c++){
+        const a=expected[j+3],value=c===3?a:(expected[j+c]*a+127)/255|0
+        if(base[i+c]!==value)return reject(Error("Another color at byte "+(j+c)))
+      }
+      line+=data.rows
+      port||=data.port
+      if(data.more)port.postMessage(base.buffer,[base.buffer]);else resolve()
+    }
+    worker.postMessage({place:0,ticket:1,bitmap},[bitmap])
+  })
+}finally{port?.close();worker.terminate()}
+return line
+})()"#
+
+priv fn loading_cost(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let b = bench_open(root, "loading", true)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("walk")?
+    let bytes = rooms_large(b)?
+    try { std.sys.Fs.write("$place/one.webp", bytes)? } catch { e => fail file_trouble(e) }
+    say("One picture of 2048 x 2048 pixels, ${bytes.len()} bytes of WebP. Chromium runs with a quarter of the processor.")
+    let game = b.sized(b.with(place, [("pictures", r#"{ "places": 2, "files": ["one.webp", "two.webp", "three.png", "four.webp", "five.webp", "six.png"] }"#)])?)?
+    let page = "${file_url(b.page(game, "{}")?)}?test"
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "1", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http:")?.trim().clone()
+    say(rooms_measured(b, "chromium", "$url&test", false)?)
+    say(rooms_measured(b, "chromium", page, true)?)
+    say(rooms_measured(b, "webkit", page, false)?)
+}
+
+/// Makes the large picture out of one from Foxfire.
+priv fn rooms_large(b: Bench) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let source = std.enc.base64_str(bytes_of("${b.root}/examples/foxfire/assets/shrine.webp")?, .Standard)
+    let c = stage_open(b, "chromium", 800, 400)?
+    defer browser_close(move c)
+    let _ = c.awaits("(async()=>{const raw=Uint8Array.from(atob('$source'),c=>c.charCodeAt(0)),image=await createImageBitmap(new Blob([raw],{type:'image/webp'})),canvas=new OffscreenCanvas(2048,2048);canvas.getContext('2d').drawImage(image,0,0,2048,2048);window.made=new Uint8Array(await (await canvas.convertToBlob({type:'image/webp',quality:.85})).arrayBuffer());return 0})()")?
+    c.bytes("made")?
+}
+
+priv fn rooms_measured(b: Bench, browser: str, url: str, forced: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 800, 400)?
+    defer browser_close(move c)
+    c.reach(true)?
+    // This page draws by itself, so it gets the meter in place of the clock.
+    c.begins = ROOMS_METER.replace("FORCED", if forced { ROOMS_FORCED } else { "" })
+    c.tab(800, 400)?
+    if browser == "chromium" { let _ = c.order("Emulation.setCPUThrottlingRate", r#"{"rate":4}"#)? }
+    c.visit(url)?
+    c.until("!!window.rendTest||!failure.hidden")?
+    let card = c.look("(gl=>gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL))(game.getContext('webgl2'))")?.as_str() ?? "unknown"
+    let _ = c.look("(cost.start=performance.now(),['keydown','keyup'].forEach(type=>dispatchEvent(new KeyboardEvent(type,{code:'Space'}))),0)")?
+    c.until("(rendTest.snapshot()[2]===2&&(cost.elapsed||=performance.now()-cost.start)>0)||!failure.hidden")?
+    let why = c.look("failure.hidden?'':failure.textContent")?.as_str() ?? ""
+    need(why == "", why)?
+    same(c.words("rendTest.snapshot()")?[3..].to_vec(), [1u32, 2].to_vec(), "The pictures of the first room")?
+    let told = c.look("cost")?
+    let title = "$browser${if forced { " without bitmaps in its worker" } else { "" }}"
+    same(c.look("warnings")?.encode(), "[]", "The warnings of $title")?
+    let elapsed = number(told, "elapsed")?
+    need(elapsed < 15000.0, "$title took $elapsed ms")?
+
+    // The game opens with 1 MiB for each frame and gets less later.
+    let sent = count(told, "sent")?
+    let list = at(told, "frames")?
+    let frames = [number(list, "$i")? for i in 0..list.len()]
+    need(sent >= 2048 * 2048 * 4 * 85 / 64, "Only $sent bytes left the worker")?
+    same(count(told, "taken")?, sent, "The bytes that went to the card")?
+    need(frames.len() >= (sent + ROOMS_MIB - 1) / ROOMS_MIB, "$sent bytes went to the card in ${frames.len()} frames")?
+    let peak = count(told, "peak")?
+    need(peak > 0 && peak <= 3 * ROOMS_MIB, "$peak bytes waited for the card at once")?
+    let jobs = at(told, "jobs")?
+    same(jobs.len(), 2, "The pictures that a worker opened")?
+    let most = if forced { 5 * ROOMS_MIB } else { 5 * ROOMS_MIB / 2 }
+    for i in 0..2 {
+        let held = count(jobs, "$i.1")?
+        need(held > 0 && held <= most, "The worker held $held bytes for picture ${i + 1}")?
+    }
+    // The way over a canvas has to run at all.
+    if forced { need(count(jobs, "0.1")? > 4 * ROOMS_MIB, "The worker used no canvas")? }
+    // A worker of WebKit may open none on a local page, so there the page has to.
+    let own = at(told, "page")?.len()
+    if browser == "chromium" { same(own, if forced { 2 } else { 0 }, "The pictures that the page opened itself")? }
+    same(c.awaits(ROOMS_ALPHA)?.encode(), "1040", "The rows of a picture that becomes translucent")?
+
+    frames.sort()
+    let late = 0u64
+    for ms in frames { if ms > 4.0 { late += 1 } }
+    "$title on $card: ready after ${elapsed.to_u64()} ms, ${frames.len()} frames with uploads, p95 ${rooms_tenth(frames[frames.len() * 95 / 100])} ms, worst ${rooms_tenth(frames[frames.len() - 1])} ms, $late over 4 ms. At most ${peak / 1024} KiB waited and ${count(jobs, "0.1")? / 1024} KiB were in the worker. The page opened $own itself."
+}
+
+priv fn rooms_tenth(ms: f64) -> str { let all = (ms * 10.0).to_u64(); "${all / 10}.${all % 10}" }

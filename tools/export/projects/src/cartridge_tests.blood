@@ -646,6 +646,39 @@ test "cartridge: a package stays within its limits" {
     assert cart_allows("atlas.r8", LIGHT_ATLAS, true) && !cart_allows("atlas.r8", LIGHT_ATLAS - 1, true)
 }
 
+/// What is said about a compact APK with this player and this SDL beside it. Empty bytes leave a file out.
+priv fn cart_android(main: [u8], sdl: [u8]) -> str {
+    let files: Vec<InsideMade> = [inside_made("assets/game/$name", std.bytes.of_str(name)) for name in cart_files(true, false)]
+    files.push(InsideMade { name: "assets/game/", mode: 0x41ed, bytes: [] })
+    files.push(InsideMade { name: "lib/", mode: 0x41ed, bytes: [] })
+    files.push(inside_made("AndroidManifest.xml", [3]))
+    files.push(inside_made("classes.dex", std.bytes.of_str("dex\n035\0")))
+    if !main.is_empty() { files.push(inside_made(INSIDE_MAIN, main)) }
+    if !sdl.is_empty() { files.push(inside_made(INSIDE_SDL, sdl)) }
+    let one = ExportTarget { name: "android", arch: "arm64", player: "", key: "android-arm64" }
+    try { let _ = cart_archive(html_json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { Invalid { message } => message }
+}
+
+test "cartridge: SDL for Android is in the player or beside it" {
+    let bare = inside_elf_head(3, 183, 0)
+    let half = inside_library(16, [("SDL_Init", 0x12, 0, 0), ("SDL_main", 0x12, 0, 1)])
+    // The symbols lie behind the part of a file that is kept.
+    let whole = inside_library(INSIDE_HEAD + 16, [("JNI_OnLoad", 0x12, 0, 1), ("SDL_main", 0x12, 0, 1)])
+    let cases: Vec<(str, str)> = [
+        (cart_android(whole, []), ""),
+        (cart_android(whole, bare), ""),
+        (cart_android(half, bare), ""),
+        (cart_android(half, []), INSIDE_ALONE.clone()),
+        (cart_android(bare, []), INSIDE_ALONE.clone()),
+        (cart_android([], bare), "the player is incomplete, there is no 'lib/arm64-v8a/libmain.so'"),
+        (cart_android(whole, [1, 2, 3]), "'lib/arm64-v8a/libSDL3.so' is not a 64-bit ELF file"),
+    ]
+    for one in cases {
+        if one.0 != one.1 { dbg((one.0.clone(), one.1.clone())) }
+        assert one.0 == one.1
+    }
+}
+
 priv fn cart_reads(name: str, text: str) -> bool {
     cart_receipted(std.json.Value.parse(CART_PROJECT) ?? .Null, 3, name, std.json.Value.parse(text) ?? .Null).is_some()
 }

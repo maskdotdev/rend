@@ -1,0 +1,89 @@
+namespace projects
+
+priv fn parted_game() -> std.json.Value {
+    std.json.Value.parse(r#"{"name":"g","width":640,"height":360,"keys":7,"controls":{"left":1,"right":2,"point":4}}"#) ?? .Null
+}
+
+priv fn parted_json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// A tape of three runs with 5, 1 and 10 inputs, and then what arrived with input 5.
+priv fn parted_tape(change: u64 = 99, by: u32 = 1) -> Vec<u8> {
+    let words = [0x31525647u32, 7, 0, 0x80000010, 11, 22, 1, 4 << 20, 2, 0, 0, 9 << 20, 5, 2, 70, 71, 4]
+    if change < words.len() { words[change] ^= by }
+    let out: Vec<u8> = []
+    for word in words { for i in 0..4u32 { out.push(((word >> (8 * i)) & 255).to_u8()) } }
+    out
+}
+
+test "parted: the first damaged byte has a place in the recording" {
+    let game = parted_game()
+    let whole = parted_tape()
+    assert parted_files(game, whole, whole) == ""
+    assert parted_files(game, parted_tape(1), whole) == ". It first differs from the other at byte 4, in the seed"
+    assert parted_files(game, parted_tape(4), whole) == ". It first differs from the other at byte 16, in the final hash"
+    assert parted_files(game, parted_tape(5), whole) == ". It first differs from the other at byte 20, in the checksum"
+    assert parted_files(game, parted_tape(6), whole) == ". It first differs from the other at byte 24, in the run of inputs that starts at 0"
+    assert parted_files(game, parted_tape(8), whole) == ". It first differs from the other at byte 32, in the run of inputs that starts at 5"
+    assert parted_files(game, parted_tape(11, 0x100000), whole) == ". It first differs from the other at byte 46, in the run of inputs that starts at 6"
+    assert parted_files(game, parted_tape(15), whole) == ". It first differs from the other at byte 60, in what arrived with input 5"
+    assert parted_files(game, whole[..40], whole) == ". The first file is a copy of the other that ends at byte 40 of 68"
+    assert parted_files(game, whole, whole[..40]) == ". The second file is a copy of the other that ends at byte 40 of 68"
+    assert parted_files(game, [], whole) == ". The first file is a copy of the other that ends at byte 0 of 68"
+}
+
+test "parted: damage of the checksum never hides an earlier or later one" {
+    let game = parted_game()
+    let bad = parted_tape(5)
+    bad[60] ^= 1
+    assert parted_files(game, bad.view_of(), parted_tape()) == ". It first differs from the other at byte 60, in what arrived with input 5"
+}
+
+test "parted: a fork repeats an input only when it can" {
+    let game = parted_game()
+    let left = parted_json(r#"{"keys":1,"names":"left"}"#)
+    let right = parted_json(r#"{"keys":2,"names":"right"}"#)
+    let point = parted_json(r#"{"keys":4,"names":"point","x":9,"y":8}"#)
+    let moved = parted_json(r#"{"keys":1,"names":"left","x":9,"y":8}"#)
+    let heard = parted_json(r#"{"keys":1,"names":"left","messages":[16,1,5]}"#)
+    assert parted_fork(game, left, right) == .Some("--keys left")
+    assert parted_fork(game, point, left) == .Some("--keys point --point 9,8")
+    assert parted_fork(game, moved, left).is_none()
+    assert parted_fork(game, heard, left).is_none() && parted_fork(game, left, heard).is_none()
+    assert parted_fork(game, .Null, left).is_none() && parted_fork(game, left, .Null).is_none()
+}
+
+test "parted: a command stays alone on the last line" {
+    assert parted_add("It broke", "Do this") == "It broke. Do this"
+    assert parted_add("It broke\nRepeat it with ./rend x", "Do this") == "It broke. Do this\nRepeat it with ./rend x"
+    assert parted_word("runs/a-1.tape") == "runs/a-1.tape"
+    assert parted_word("words[2]") == "'words[2]'"
+    assert parted_word("it's here") == "'it'\\''s here'"
+}
+
+test "parted: values name the side that failed first" {
+    let worlds = parted_json(r#"{"tick":9,"count":3,"fields":{"x":[5,7],"y":[1,2]}}"#)
+    assert parted_field(worlds, 0, "here", "in the other").1 == "x is 5 here and 7 in the other, and 2 more fields differ"
+    assert parted_field(worlds, 1, "here", "in the other").1 == "x is 7 here and 5 in the other, and 2 more fields differ"
+}
+
+test "parted: equal numbers with other bits are not called the same" {
+    let lens = [Lens { path: "n", kind: "int32_t", at: 0 }, Lens { path: "f", kind: "float", at: 4 }]
+    let s = against_start(lens, lens, .None, true)?
+    against_see(mut s, parted_game(), 0, [1, 0], [1, 0], [0, 0], [0, 0])
+    against_see(mut s, parted_game(), 1, [1, 0], [1, 0x80000000], [], [])
+    let report = against_text(s, .None)
+    assert field(report, "worlds").is_null()
+    assert field(report, "bits").encode() == r#"{"tick":1,"word":1,"field":"f","words":[0,2147483648]}"#
+    assert parted_bits(field(report, "bits"), 0, "here", "in the other")
+        == "No field reads differently, but the worlds first differ in bits at moment 1: word 1, f, is 0 here and 2147483648 in the other"
+}
+
+test "parted: only a run that went wrong is asked about again" {
+    assert parted_played(PICTURE_DIVERGED)
+    assert parted_played("The module stopped in rend_advance: it divided by zero")
+    assert parted_played("Wasm refused rend_advance")
+    assert parted_played("The game stopped in rend_advance: division_by_zero in moth:moth.step at src/moth.blood:9")
+    for other in ["The module stopped in rend_draw: it divided by zero", "Wasm refused rend_draw", "out.png already exists", "Recording checksum does not match."] {
+        assert !parted_played(other)
+    }
+}

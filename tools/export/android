@@ -126,7 +126,7 @@ cmake --build "$REND_BUILD" --parallel "$REND_JOBS" >&2
 
 mkdir -p "$stage/apk/lib/$abi" "$stage/assets" "$stage/classes"
 library=$(sed -n 's/^set(REND_COMPILED "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
-for lib in SDL3 main ${library:+game}; do
+for lib in main ${library:+game}; do
     built=$REND_BUILD/libraries/lib$lib.so
     [ "$lib" != game ] || built=$library/libgame.so
     [ -f "$built" ] || die "the native build did not produce lib$lib.so"

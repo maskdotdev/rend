@@ -1,0 +1,578 @@
+// ./tools/checks/run saves [store] [damage] [crash] [game]
+// Tries the experimental saves of docs/save-trial.md. The parts share nothing and run side by side. `crash` kills a real process
+// before, during and after each write and `game` plays two releases of Satchel.
+namespace checks
+
+priv const SATCHEL: str = "games.test.satchel"
+priv const SAVES_GONE: str = "No save in one can be used. Recovery is needed. Nothing was changed."
+priv const EVERY: u32 = 0xffffffff
+/// Gold, arrows, vials and room, as the first release wrote them.
+priv const SMALL: [u32; 5] = [1, 9, 2, 1, 3]
+/// The upgrade worked out by hand: a heart for three rooms, then two arrows and one potion as items.
+priv const BIG: [u32; 16] = [2, 4, 9, 3, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// The second save with something else in one place, which is gold unless said otherwise.
+priv fn big(value: u32, place: u64 = 2) -> Vec<u32> {
+    let out = BIG.to_vec()
+    out[place] = value
+    out
+}
+
+priv fn saves(root: str, asked: [str])
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "saves", false)?
+    defer bench_close(b)
+    let parts: Vec<str> = if asked.is_empty() { ["game", "store", "damage", "crash"] } else { asked.to_vec() }
+    // Outside this repository, like any other game. The first release differs in its bag and the name of its tapes.
+    let games: Vec<str> = []
+    if has(parts, "game") {
+        games.push(b.fixture("satchel")?)
+        games.push(b.fixture("satchel")?)
+        let bag = read("${games[0]}/first/bag.blood")?
+        let named = read("${games[0]}/src/bag.blood")?.split("\n")[0].clone()
+        write("${games[0]}/src/bag.blood", bag.replace("namespace satchel\n", "$named\n"))?
+        b.set(games[0], [("tape", r#"{ "magic": ["SAT1"], "extension": "sat" }"#)])?
+    }
+    let done = std.tasks.par_map_dynamic(parts, 1, { part =>
+        // A lane has its own place to call ./rend from.
+        let own = b.clone()
+        try { saves_part(mut own, part, games)? }
+    })
+    for one in done { match one { .Ok(line) => say(line), .Err(Wrong { message }) => fail Wrong { message: message.clone() } } }
+}
+
+priv fn saves_part(mut b: Bench, part: str, games: [str]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let home = b.kept("saves $part")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    match part {
+        "store" => saves_kept(home)?,
+        "damage" => saves_damaged(home)?,
+        "crash" => saves_killed(b.root, home)?,
+        _ => saves_played(mut b, home, games[0], games[1])?,
+    }
+}
+
+// ---- One line for each answer of the store ----
+
+/// Opens the folder. A program that another lane starts at this moment holds a copy of every open lock until it runs, so a folder
+/// that was just closed can still be locked for an instant.
+priv fn sack(dir: str, game: str = SATCHEL) -> projects.Saves needs { std.sys.Fs } fails { Wrong } {
+    for _ in 0..100 {
+        match try { projects.saves_open(dir, game)? } {
+            .Ok(s) => return move s,
+            .Err(projects.Invalid { message }) => if !message.contains("already open") { fail Wrong { message: message.clone() } },
+        }
+        let _ = try {
+            let held = std.sys.Fs.open("$dir/lock", .Read)?
+            defer std.sys.Fs.close_quiet(move held)
+            std.sys.Fs.lock(held, .Exclusive)?
+        }
+    }
+    fail Wrong { message: "$dir stays locked" }
+}
+
+/// `saved 7`, or why not.
+priv fn put_in(s: projects.Saves, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } {
+    try { "saved ${projects.saves_commit(s, slot, head, words)?}" } catch {
+        projects.Invalid { message } => message
+        projects.Stale { message } => "Stale. $message"
+    }
+}
+
+/// `5 of 6: 2 4 9` and what was skipped, `nothing`, or why not.
+priv fn taken(s: projects.Saves, slot: str, through: u32) -> str needs { std.sys.Fs } {
+    let found = try { projects.saves_load(s, slot, through)? } catch { projects.Invalid { message } => return message }
+    let .Some(save) = found else { return "nothing" }
+    let lines: Vec<str> = [full(save.generation, save.head, save.words)]
+    for line in save.skipped { lines.push(line.clone()) }
+    std.text.join(lines, ". ")
+}
+
+/// The same with the folder opened for this alone.
+priv fn put_at(dir: str, slot: str, head: u64, words: [u32]) -> str needs { std.sys.Fs } fails { Wrong } {
+    let s = sack(dir)?
+    defer projects.saves_close(move s)
+    put_in(s, slot, head, words)
+}
+
+priv fn taken_at(dir: str, slot: str, through: u32, game: str = SATCHEL) -> str needs { std.sys.Fs } fails { Wrong } {
+    let s = sack(dir, game)?
+    defer projects.saves_close(move s)
+    taken(s, slot, through)
+}
+
+priv fn full(generation: u64, head: u64, words: [u32]) -> str { "$generation of $head: ${shown(words)}" }
+
+/// The rows of a slot, newest first.
+priv fn rows_of(dir: str, slot: str = "one") -> Vec<std.json.Value> needs { std.sys.Fs } fails { Wrong } {
+    let list = at(parsed(read("$dir/state.json")?)?, "slots.$slot")?
+    let .List { items } = list else { fail Wrong { message: "There is no list of saves for $slot" } }
+    items.view_of().to_vec()
+}
+
+priv fn generations(dir: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let out: Vec<str> = []
+    for row in rows_of(dir)? { out.push("${count(row, "generation")?}") }
+    std.text.join(out, " ")
+}
+
+priv fn object_of(dir: str, generation: u64) -> str needs { std.sys.Fs } fails { Wrong } {
+    for row in rows_of(dir)? { if count(row, "generation")? == generation { return "$dir/${text(row, "hash")?}" } }
+    fail Wrong { message: "No generation $generation is listed in $dir" }
+}
+
+priv fn overwritten(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.write(file, bytes.to_vec())? } catch { e => fail file_trouble(e) }
+}
+
+priv fn untouched(dir: str, before: [(str, Vec<u8>)], what: str) needs { std.sys.Fs } fails { Wrong } {
+    need(everything(dir)?.view_of() == before, "$what changed the folder of the saves")?
+}
+
+/// Six generations: the first in the old schema, then five with the number before their own as gold.
+priv fn six(dir: str) needs { std.sys.Fs } fails { Wrong } {
+    let s = sack(dir)?
+    defer projects.saves_close(move s)
+    same(put_in(s, "one", 0, SMALL), "saved 1", "The first save")?
+    for head in 1u64..6 { same(put_in(s, "one", head, big(head.to_u32())), "saved ${head + 1}", "The next save")? }
+}
+
+/// What becomes of the save `7` in a build that gives these answers.
+priv fn upgrade_of(ask: Vec<u32> -> Vec<u32>) -> str {
+    try { shown(projects.saves_upgrade([7], ask)?) } catch { projects.Invalid { message } => message }
+}
+
+// ---- The parts ----
+
+priv fn saves_kept(home: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let dir = "$home/saves"
+    {
+        let s = sack(dir)?
+        defer projects.saves_close(move s)
+        same(taken(s, "one", EVERY), "nothing", "An unwritten slot")?
+        let none: Vec<u32> = []
+        for bad in [none, Vec.filled(1024, 0u32)] { same(put_in(s, "one", 0, bad), "A save needs 1 to 1023 words.", "A save of ${bad.len()} words")? }
+        for bad in ["../out", "", "One", ".one", "one two", std.text.repeat("a", 65)] {
+            same(put_in(s, bad, 0, SMALL), "The slot needs a short lowercase name.", "Saving in '$bad'")?
+            same(taken(s, bad, EVERY), "The slot needs a short lowercase name.", "Loading from '$bad'")?
+        }
+        same(put_in(s, "one", 0, SMALL), "saved 1", "The first save")?
+        // What the first version of this store wrote for the same save, before it was ported from JavaScript.
+        same(text(rows_of(dir)?[0], "hash")?, "507dffd7a63cca57547fdd7ac253173c151381cb1dff2b89440a18943f30d380", "The file of the first save")?
+        // Two windows that loaded the same generation. Only one of them can add the next.
+        same(put_in(s, "one", 1, BIG), "saved 2", "The faster window")?
+        let stale = "Stale. The slot is at generation 2, not 1. Load it before saving again."
+        same(put_in(s, "one", 1, SMALL), stale, "The slower window")?
+        same(taken(s, "one", EVERY), full(2, 2, BIG), "What the faster window saved")?
+        match try { projects.saves_open(dir, SATCHEL)? } {
+            .Ok(other) => { projects.saves_close(move other); fail Wrong { message: "The saves were opened twice" } }
+            .Err(projects.Invalid { message }) => need(message.contains("already open"), message)?
+        }
+        same(put_in(s, "two", 0, BIG), "saved 1", "Another slot")?
+    }
+    // A later process with an old number changes nothing either.
+    let before = everything(dir)?
+    need(put_at(dir, "one", 1, SMALL)?.starts_with("Stale."), "An old number was accepted")?
+    untouched(dir, before, "An old number")?
+
+    for head in 2u64..6 { same(put_at(dir, "one", head, big(head.to_u32()))?, "saved ${head + 1}", "The next save")? }
+    let newer = std.text.join(["Generation $n has the newer schema 2" for n in [6u64, 5]], ".. ")
+    same(taken_at(dir, "one", 1)?, "${full(1, 6, SMALL)}. $newer.", "The last save of the old schema")?
+    same(taken_at(dir, "two", EVERY)?, full(1, 1, BIG), "The other slot")?
+    same(generations(dir)?, "6 5 1", "The generations kept")?
+    same(everything(dir)?.len(), 6, "The lock, the state and four saves")?
+
+    // Damage falls back in order, says so and destroys nothing.
+    let files: Vec<str> = [object_of(dir, 6)?, object_of(dir, 5)?, object_of(dir, 1)?]
+    let whole: Vec<Vec<u8>> = [bytes_of(files[0])?, bytes_of(files[1])?, bytes_of(files[2])?]
+    let flipped = whole[0].clone()
+    flipped[flipped.len() - 1] ^= 1
+    let empty: Vec<u8> = []
+    for bytes in [flipped, whole[0][..whole[0].len() - 3].to_vec(), empty, whole[1].clone()] {
+        overwritten(files[0], bytes)?
+        same(taken_at(dir, "one", EVERY)?, "${full(5, 6, big(4))}. Generation 6 is damaged.", "A load beside a damaged save")?
+        need(bytes_of(files[0])? == bytes, "Loading changed the damaged save")?
+    }
+    for i in 1u64..3 { overwritten(files[i], std.bytes.of_str("damaged"))? }
+    let damaged = everything(dir)?
+    same(taken_at(dir, "one", EVERY)?, "${SAVES_GONE} Generation 6 is damaged. Generation 5 is damaged. Generation 1 is damaged.", "A load without any good save")?
+    untouched(dir, damaged, "A load without any good save")?
+    for i in 0..3 { overwritten(files[i], whole[i])? }
+
+    same(taken_at(dir, "one", EVERY, "games.test.other")?, "These saves belong to $SATCHEL, not games.test.other. Nothing was changed.", "Another game")?
+    let good = read("$dir/state.json")?
+    for bad in ["{", "{\"format\":2}", "{\"format\":1,\"game\":\"$SATCHEL\",\"slots\":{\"one\":[]}}"] {
+        write("$dir/state.json", bad)?
+        need(taken_at(dir, "one", EVERY)?.contains(" "), "The state $bad was read")?
+        need(!put_at(dir, "one", 0, SMALL)?.starts_with("saved"), "The state $bad was replaced")?
+        same(read("$dir/state.json")?, bad, "The state after a refusal")?
+    }
+    write("$dir/state.json", good)?
+    same(taken_at(dir, "one", EVERY)?, full(6, 6, big(5)), "The mended saves")?
+    // A build that reads its own save as something else, and one that says nothing.
+    same(upgrade_of({ batch => [2u32, batch[2] + 1].to_vec() }), "The upgraded save changes when it is read again.", "A drifting upgrade")?
+    same(upgrade_of({ batch => [] }), "The game did not answer its starting save.", "A silent build")?
+    same(upgrade_of({ batch => [2u32, 8].to_vec() }), "8", "A steady upgrade")?
+    "Stale, damaged, foreign and oversized saves passed."
+}
+
+/// Lets nobody open these files, or not even look at them, as a disk with errors would.
+priv layer FlakyFs(move failing: Vec<str>, blind: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        for one in failing { if blind && one == path { fail std.sys.io_of(std.os.EIO, path) } }
+        std.sys.Fs.stat(path)?
+    }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        for one in failing { if one == path { fail std.sys.io_of(std.os.EIO, path) } }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+/// What a commit keeps when generations before it cannot be read, and which lists of saves are refused.
+priv fn saves_damaged(home: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let base = "$home/base"
+    six(base)?
+    let next = big(50)
+    let spoiled = std.bytes.of_str("damaged")
+    same(generations(base)?, "6 5 1", "The generations kept")?
+
+    // 6 is damaged, so 7 follows 5. When 7 is damaged too, 5 must still be there.
+    let twice = "$home/twice"
+    copied(base, twice)?
+    overwritten(object_of(twice, 6)?, spoiled)?
+    same(taken_at(twice, "one", EVERY)?, "${full(5, 6, big(4))}. Generation 6 is damaged.", "A load beside a damaged save")?
+    same(put_at(twice, "one", 6, next)?, "saved 7", "A save after a damaged one")?
+    same(generations(twice)?, "7 5 1", "The generations beside a damaged one")?
+    overwritten(object_of(twice, 7)?, spoiled)?
+    same(taken_at(twice, "one", EVERY)?, "${full(5, 7, big(4))}. Generation 7 is damaged.", "The save before two damaged ones")?
+    need(taken_at(twice, "one", 1)?.starts_with(full(1, 7, SMALL)), "The save of the old schema is gone")?
+    same(put_at(twice, "one", 7, next)?, "saved 8", "The number after a damaged save, which is not used again")?
+    same(generations(twice)?, "8 5 1", "The generations after two damaged ones")?
+
+    // With every newer save damaged, the last one of the old schema stays.
+    let schema = "$home/schema"
+    copied(base, schema)?
+    for n in [6u64, 5] { overwritten(object_of(schema, n)?, spoiled)? }
+    need(taken_at(schema, "one", EVERY)?.starts_with(full(1, 6, SMALL)), "The save of the old schema was not found")?
+    same(put_at(schema, "one", 6, next)?, "saved 7", "A save after the old schema")?
+    same(generations(schema)?, "7 1", "The generations after the old schema")?
+
+    let none = "$home/none"
+    copied(base, none)?
+    for n in [6u64, 5, 1] { overwritten(object_of(none, n)?, spoiled)? }
+    let before = everything(none)?
+    need(put_at(none, "one", 6, next)?.contains("Recovery is needed"), "A save followed nothing readable")?
+    untouched(none, before, "A refused save")?
+
+    saves_flaky(base, "$home/flaky", next, false)?
+    saves_flaky(base, "$home/blind", next, true)?
+
+    // Too long for a save, then too long for the store to read at all. A missing one counts as damaged too.
+    for size in [0u64, 1048576, 16777217] {
+        let large = "$home/large $size"
+        copied(base, large)?
+        let file = object_of(large, 6)?
+        if size == 0 { try { std.sys.Fs.remove(file)? } catch { e => fail file_trouble(e) } } else { overwritten(file, Vec.filled(size, 0u8))? }
+        let why = if size == 0 { "missing" } else { "too long" }
+        same(taken_at(large, "one", EVERY)?, "${full(5, 6, big(4))}. Generation 6 is $why.", "A load beside a file of $size bytes")?
+        same(put_at(large, "one", 6, next)?, "saved 7", "A save beside a file of $size bytes")?
+        same(generations(large)?, "7 5 1", "The generations beside a file of $size bytes")?
+    }
+    let lists = saves_lists(base, "$home/edited", next)?
+    "Damaged and unreadable generations kept the last good saves, $lists damaged lists were refused."
+}
+
+/// A read that fails now may work later, so it removes nothing.
+priv fn saves_flaky(base: str, dir: str, next: [u32], blind: bool) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    copied(base, dir)?
+    let newest: Vec<str> = [object_of(dir, 6)?]
+    let old = everything(dir)?
+    provide { FlakyFs(move newest, blind) } { same(put_at(dir, "one", 6, next)?, "saved 7", "A save beside one that cannot be read now")? }
+    same(generations(dir)?, "7 6 5 1", "The generations beside one that cannot be read now")?
+    for one in old { if one.0 != "state.json" { need(bytes_of("$dir/${one.0}")? == one.1, "${one.0} changed although it may be read later")? } }
+    let whole = everything(dir)?
+    let all = [object_of(dir, n)? for n in [7u64, 6, 5, 1]]
+    provide { FlakyFs(move all, blind) } { need(put_at(dir, "one", 7, next)?.contains("Recovery is needed"), "A save followed nothing readable")? }
+    untouched(dir, whole, "A refused save")?
+    same(put_at(dir, "one", 7, next)?, "saved 8", "A save after the disk recovered")?
+    same(generations(dir)?, "8 7 1", "The generations after the disk recovered")?
+}
+
+priv fn row_text(generation: str, schema: str, sum: str) -> str { "{\"generation\":$generation,\"schema\":$schema,\"hash\":$sum}" }
+priv fn first_text(others: str, first: str) -> str { "{\"one\":[$first,$others]}" }
+priv fn list_text(slots: str) -> str { "{\"format\":1,\"game\":\"$SATCHEL\",\"slots\":$slots}" }
+
+/// Lists that no commit writes. Each is refused as a whole, for every slot. Returns how many there were.
+priv fn saves_lists(base: str, dir: str, next: [u32]) -> u64 needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    copied(base, dir)?
+    let listed = rows_of(dir)?
+    let hash = text(listed[0], "hash")?
+    let others = "${listed[1].encode()},${listed[2].encode()}"
+    let good = row_text("6", "2", "\"$hash\"")
+
+    // Whole in every way, with one word too many.
+    let long = std.bytes.of_str("{\"format\":1,\"game\":\"$SATCHEL\",\"slot\":\"one\",\"generation\":6,\"words\":1024}\n")
+    long.push(2)
+    for _ in 1..4096 { long.push(0) }
+    let sum = std.crypto.Sha256.new()
+    sum.update(long)
+    let wide = std.text.to_hex(sum.finish().to_vec())
+    overwritten("$dir/$wide", long)?
+    write("$dir/state.json", list_text(first_text(others, row_text("6", "2", "\"$wide\""))))?
+    same(taken_at(dir, "one", EVERY)?, "${full(5, 6, big(4))}. Generation 6 is not a save of $SATCHEL in one.", "A save with a word too many")?
+
+    // A list that calls the save older than it is would hand it to a build that cannot read it.
+    write("$dir/state.json", list_text(first_text(others, row_text("6", "1", "\"$hash\""))))?
+    need(taken_at(dir, "one", 1)?.starts_with(full(1, 6, SMALL)), "A save counted as one of another schema")?
+
+    let nine = std.text.join([row_text("${9 - i}", "2", "\"$hash\"") for i in 0u64..9], ",")
+    let lists: Vec<str> = ["null", "[]", "[[$good,$others]]", "\"one\"", "{\"../out\":[$good,$others]}"]
+    for bad in ["{}", "[]", "[null]", "[[$good]]", "[$good,$good]", "[${listed[2].encode()},${listed[1].encode()},$good]", "[$nine]"] { lists.push("{\"one\":$bad}") }
+    for bad in ["null", "[\"$hash\"]", "\"${hash.upper()}\"", "\"${hash[1..]}\"", "\"$hash\\n\""] { lists.push(first_text(others, row_text("6", "2", bad))) }
+    for bad in ["null", "\"2\"", "-1", "1.5", "4294967296"] { lists.push(first_text(others, row_text("6", bad, "\"$hash\""))) }
+    for bad in ["null", "\"6\"", "0", "-1", "6.5", "9007199254740992", "1e300"] { lists.push(first_text(others, row_text(bad, "2", "\"$hash\""))) }
+    for slots in lists {
+        write("$dir/state.json", list_text(slots))?
+        let before = everything(dir)?
+        let refused = "The list of saves is damaged. Recovery is needed. Nothing was changed."
+        for slot in ["one", "0", "new"] {
+            same(taken_at(dir, slot, EVERY)?, refused, "Loading $slot from the list $slots")?
+            same(put_at(dir, slot, 0, next)?, refused, "Saving $slot in the list $slots")?
+        }
+        untouched(dir, before, "The list $slots")?
+    }
+
+    // Nothing can follow the last number that counts exactly. Writing it anyway would make the whole list unreadable.
+    let top: u64 = 9007199254740991
+    write("$dir/state.json", list_text(first_text(others, row_text("$top", "2", "\"$hash\""))))?
+    let before = everything(dir)?
+    need(taken_at(dir, "one", EVERY)?.starts_with(full(5, top, big(4))), "The last number was not loaded")?
+    same(put_at(dir, "one", top, next)?, "There is no number left for a save in one. Nothing was changed.", "A save after the last number")?
+    untouched(dir, before, "A save after the last number")?
+    lists.len()
+}
+
+// ---- Kills ----
+
+/// Which change to the disk is the last one of this process, and how it ends.
+priv struct Halt { stop: u64, when: str, seen: std.sync.Atomic<u64> }
+
+/// Whether this change is that one. Ends the process or refuses the change when it should not even begin.
+priv fn halted(plan: Halt) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    if plan.seen.fetch_add(1, .AcqRel) + 1 != plan.stop { return false }
+    if plan.when == "full" { fail std.sys.io_of(std.os.ENOSPC, "the disk") }
+    if plan.when == "before" { killed() }
+    true
+}
+
+priv fn killed() needs { std.sys.Process } {
+    let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9)
+    std.sys.Process.exit(99)
+}
+
+/// Counts every change that the store asks the system for and stops at one of them.
+priv layer HaltFs(move plan: Halt): std.sys.Fs needs { std.sys.Fs, std.sys.Process } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        let last = halted(plan)?
+        std.sys.Fs.write_all(fd, if last && plan.when == "during" { bytes[..bytes.len() / 2] } else { bytes })?
+        if last { killed() }
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        let last = halted(plan)?
+        std.sys.Fs.sync(fd, how)?
+        if last { killed() }
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        let last = halted(plan)?
+        std.sys.Fs.rename(from, to)?
+        if last { killed() }
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        let last = halted(plan)?
+        std.sys.Fs.remove(path)?
+        if last { killed() }
+    }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
+        let last = halted(plan)?
+        std.sys.Fs.sync_dir_os(dir)?
+        if last { killed() }
+    }
+    ..
+}
+
+/// What the check starts as a process of its own: `saves --write FOLDER STOP WHEN`.
+priv fn saves_writer(dir: str, stop: str, when: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let plan = Halt { stop: std.num.parse_u64(stop) ?? 0, when: when.clone(), seen: std.sync.Atomic.new(0u64) }
+    let s = sack(dir)?
+    defer projects.saves_close(move s)
+    provide { HaltFs(move plan) } { let _ = put_in(s, "one", 3, big(40)) }
+}
+
+priv fn saves_killed(root: str, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let base = "$home/base"
+    same(put_at(base, "one", 0, SMALL)?, "saved 1", "The first save")?
+    for head in [1u64, 2] { same(put_at(base, "one", head, big(10 * head.to_u32()))?, "saved ${head + 1}", "The next save")? }
+    copied(base, "$home/plain")?
+    // Two files written, synced and renamed, each with its folder synced, then the old generation removed and the folder synced.
+    need(!saves_child(root, "$home/plain", 11, "before")?, "The store makes more than 10 changes for a save, so read this check again")?
+
+    let jobs: Vec<(u64, str)> = []
+    for stop in 1u64..11 { for when in ["before", "during", "after", "full"] { jobs.push((stop, when.clone())) } }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { saves_stopped(root, home, job.0, job.1)? } })
+    for one in done { if one is .Err(Wrong { message }) { fail Wrong { message: message.clone() } } }
+    "${jobs.len()} interrupted or refused writes left a whole save."
+}
+
+/// Whether the writer was killed. Otherwise it has to end well.
+priv fn saves_child(root: str, dir: str, stop: u64, when: str) -> bool needs { std.sys.Process } fails { Wrong } {
+    let own = try { std.sys.Process.self_path()? } catch { e => fail file_trouble(e) }
+    let done = ran(own, ["$root", "saves", "--write", "$dir", "$stop", "$when"], root, [])?
+    need(done.code == 0 || done.signal == 9, "The writer that stops $when write $stop ended with ${done.code}. ${done.err}")?
+    done.signal == 9
+}
+
+priv fn saves_stopped(root: str, home: str, stop: u64, when: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let dir = "$home/$stop $when"
+    let what = "The save whose write $stop stopped $when"
+    copied("$home/base", dir)?
+    let ended = saves_child(root, dir, stop, when)?
+    same(ended, when != "full", "Whether the writer was killed at write $stop $when")?
+    // Renaming the state is the one moment that counts: the seventh write.
+    let fresh = stop > 7 || stop == 7 && (when == "during" || when == "after")
+    let head = if fresh { 4u64 } else { 3 }
+    same(taken_at(dir, "one", EVERY)?, full(head, head, big(if fresh { 40 } else { 20 })), what)?
+    need(taken_at(dir, "one", 1)?.starts_with(full(1, head, SMALL)), "$what lost the old schema")?
+    for one in everything(dir)? { need(!one.0.ends_with(".tmp"), "$what left ${one.0}")? }
+    // The next start can always go on, and never from the number it had before.
+    if fresh { need(put_at(dir, "one", 3, SMALL)?.starts_with("Stale."), "$what can be replaced")? }
+    same(put_at(dir, "one", head, BIG)?, "saved ${head + 1}", "The save after write $stop stopped $when")?
+    same(taken_at(dir, "one", EVERY)?, full(head + 1, head + 1, BIG), "The save after write $stop stopped $when")?
+    same(everything(dir)?.len(), 5, "The files after write $stop stopped $when")?
+}
+
+// ---- Two releases of a game ----
+
+/// A finished run: its outcome, the saves it asked for, its recording and the last metrics.
+priv struct Carried { outcome: u32, points: Vec<Vec<u32>>, tape: Vec<u8>, metrics: str }
+
+/// What a player does: the save goes in with input zero, and each save point is written before the next tick. `dir` is the folder of
+/// the saves, or nothing for a run that saves nowhere.
+priv fn carried(mut m: Machine, start: [u32], dir: str) -> Carried needs { std.sys.Fs } fails { Wrong } {
+    let none: Vec<u32> = []
+    m.reset(1, none)?
+    let tape = tape_new(m.project, 1)?
+    let points: Vec<Vec<u32>> = []
+    let head = if dir == "" || !there("$dir/state.json") { 0 } else { count(rows_of(dir)?[0], "generation")? }
+    let outcome = 0u32
+    while outcome == 0 {
+        let keys = m.agent(0)?
+        let mail = if tape.ticks.is_empty() && !start.is_empty() { projects.saves_starting(start) } else { none.clone() }
+        m.tick(keys, 0, 0, mail)?
+        tape.add(keys, 0, 0, mail)?
+        if projects.saves_saved(m.request()) is .Some(words) {
+            if dir != "" {
+                same(put_at(dir, "one", head, words)?, "saved ${head + 1}", "The save in tick ${tape.ticks.len()}")?
+                head += 1
+            }
+            points.push(words)
+        }
+        outcome = m.call("rend_outcome", [m.world.at, m.world.told])?
+    }
+    Carried { outcome, points, tape: tape.encode(m.state()), metrics: m.observe()? }
+}
+
+/// The words of a save in this release, or why it refuses them.
+priv fn upgraded(mut m: Machine, words: [u32]) -> str {
+    try {
+        shown(projects.saves_upgrade(words, { batch => m.reset(0, [])?; m.tick(0, 0, 0, batch)?; m.request() })?)
+    } catch { projects.Invalid { message } => message, Wrong { message } => message }
+}
+
+priv fn saves_played(mut b: Bench, home: str, older: str, newer: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (before_it, now) = all { b.project(older)?, b.project(newer)? }
+    let (kept, fresh) = all { b.module(before_it, true)?, b.module(now, true)? }
+    let first = machine_of(before_it, bytes_of("$kept/game.wasm")?, false)?
+    let second = machine_of(now, bytes_of("$fresh/game.wasm")?, false)?
+
+    let dir = "$home/saves"
+    let lost = carried(mut first, [], dir)?
+    same((lost.outcome, lost.points.len()), (2u32, 3u64), "The outcome and the saves of the first run")?
+    same(taken_at(dir, "one", EVERY)?, full(3, 3, SMALL), "160 bits that no single profile word could hold")?
+    let stuck = carried(mut first, SMALL, "")?
+    need(stuck.outcome == 2 && stuck.metrics.contains("room 3 "), "The first release got further with this save: ${stuck.metrics}")?
+
+    // Refusals leave every byte of the store alone.
+    let before = everything(dir)?
+    for words in [SMALL.to_vec(), BIG.to_vec()] { same(upgraded(mut second, words), shown(BIG), "The upgrade of ${shown(words)}")? }
+    let longer = BIG.to_vec()
+    longer.push(0)
+    let unread = "The game cannot read this save."
+    let newest = "This save comes from a newer version of the game."
+    same(upgraded(mut second, [3, 0]), newest, "A save of a third release")?
+    for bad in [[1u32, 9, 2, 1].to_vec(), [1u32, 1000, 2, 1, 3].to_vec(), [0u32, 9, 2, 1, 3].to_vec(), big(9, 1), big(1, 6), big(3, 8), longer] {
+        same(upgraded(mut second, bad), unread, "The save ${shown(bad)}")?
+    }
+    same(upgraded(mut first, BIG), newest, "A save of the second release in the first")?
+    untouched(dir, before, "A refused upgrade")?
+
+    same(put_at(dir, "one", 3, BIG)?, "saved 4", "The upgraded save")?
+    let won = carried(mut second, BIG, dir)?
+    same((won.outcome, won.points.len()), (1u32, 3u64), "The outcome and the saves of the second release")?
+    need(won.metrics.contains("room 6 "), "The second release won in another room: ${won.metrics}")?
+    let last = won.points[2].clone()
+    same((last[0], last[3]), (2u32, 6u32), "The schema and the room of the last save")?
+    same(taken_at(dir, "one", EVERY)?, full(7, 7, last), "The last save")?
+    need(taken_at(dir, "one", 1)?.starts_with(full(1 + 2, 7, SMALL)), "The first release lost its save")?
+
+    // The recording needs neither the store nor this process.
+    let stored = everything(dir)?
+    let away = "$home/away"
+    let empty = "$home/empty"
+    try { std.sys.Fs.rename(dir, away)?; std.sys.Fs.make_dir_all(empty)? } catch { e => fail file_trouble(e) }
+    let tape = "$empty/won.sat"
+    overwritten(tape, won.tape)?
+    let recorded = tape_read(now, won.tape)?
+    second.replay(recorded)?
+    b.home = empty.clone()
+    let again = b.report(["replay", newer.clone(), tape.clone(), "--json"])?
+    same(text(again, "outcome")?, "win", "The outcome of the replay")?
+    same(count(again, "hash")?, recorded.hash.to_u64(), "The world after the replay")?
+    same(metrics_of(again)?, won.metrics, "The metrics of the replay")?
+    let child = "$empty/child.sat"
+    let _ = b.rend(["fork", newer.clone(), tape.clone(), "--recorded", "--at", "4", "--keys", "KeyD", "--save", child.clone()])?
+    let branch = tape_read(now, bytes_of(child)?)?
+    need(branch.ticks[0].mail == projects.saves_starting(BIG), "The fork lost its starting save")?
+    same(count(b.report(["replay", newer.clone(), child.clone(), "--json"])?, "hash")?, branch.hash.to_u64(), "The world after the fork")?
+    let _ = b.rend(["playtest", newer.clone(), "--policy", "keeper", "--seed", "1"])?
+    same([one.0.clone() for one in everything(empty)?], ["child.sat", "won.sat"].to_vec(), "The files after a replay, a fork and a bot")?
+
+    // The same inputs from an empty bag, or from another save, are another run.
+    let none: Vec<u32> = []
+    for start in [none, projects.saves_starting(big(0))] {
+        let other = tape_new(now, 1)?
+        for i in 0..recorded.ticks.len() {
+            let one = recorded.ticks[i]
+            other.add(one.keys, one.x, one.y, if i == 0 { start.clone() } else { one.mail.clone() })?
+        }
+        let file = b.kept("other.sat")
+        overwritten(file, other.closed(recorded.hash))?
+        b.refuses(["replay", newer.clone(), file], "diverged")?
+    }
+
+    // The first release's tape keeps its first save and plays on in the build that was kept, without its source.
+    let archive = bytes_of("$kept/game.wasm")?
+    try { std.sys.Fs.remove_tree(older)? } catch { e => fail file_trouble(e) }
+    let old = tape_read(before_it, stuck.tape)?
+    need(old.ticks[0].mail == projects.saves_starting(SMALL), "The old recording lost its starting save")?
+    let play = machine_of(before_it, archive, false)?
+    play.replay(old)?
+    let file = b.kept("stuck.sat")
+    overwritten(file, stuck.tape)?
+    b.refuses(["replay", newer.clone(), file], "build that recorded it")?
+
+    try { std.sys.Fs.rename(away, dir)? } catch { e => fail file_trouble(e) }
+    untouched(dir, stored, "A replay, a fork or a bot")?
+    "A five word save became sixteen, won its run and replayed without a store, hash ${recorded.hash}."
+}

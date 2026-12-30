@@ -1,0 +1,37 @@
+// The game that docs/worlds.md teaches, built from the text of that page. A check may change its rules and settings.
+namespace checks
+
+pub struct Moth { name: str, home: str, rules: str }
+
+/// The file with this name as the page prints it.
+priv fn block(root: str, file: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let page = read("$root/docs/worlds.md")?
+    let named = "\n`$file`\n\n```"
+    let missing = Wrong { message: "docs/worlds.md has no block for $file" }
+    let from = (page.find(named) ?? fail missing) + named.len()
+    from = (std.text.find_from(page, "\n", from) ?? fail missing) + 1
+    let to = std.text.find_from(page, "\n```\n", from) ?? fail missing
+    "${page[from..to]}\n"
+}
+
+/// A JSON object with the fields of another one in place of its own or after them.
+priv fn with_fields(base: std.json.Value, more: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys[i].clone(), (more.get_view(keys[i]) ?? values[i]).to_owned()) }
+    }
+    if more is .Object { keys, values } {
+        for i in 0..keys.len() { if lacks(base, keys[i]) { out.push(keys[i].clone(), values[i].clone()) } }
+    }
+    out.finish()
+}
+
+/// The Moth in a folder of its own outside the checkout. `settings` is an object that adds to its export.json.
+pub fn Bench.moth(mut b: Bench, settings: str) -> Moth needs { std.sys.Fs, std.sys.Random } fails { Wrong } {
+    let name = b.unique("moth")?
+    let home = b.kept(name)
+    write("$home/package.blood", block(b.root, "package.blood")?.replace("moth", name))?
+    write("$home/src/moth.blood", block(b.root, "src/moth.blood")?.replace("namespace moth", "namespace $name"))?
+    write("$home/export.json", with_fields(parsed(block(b.root, "export.json")?)?, parsed(settings)?).encode())?
+    Moth { rules: "$home/src/moth.blood", name, home }
+}

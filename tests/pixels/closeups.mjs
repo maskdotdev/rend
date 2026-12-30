@@ -127,8 +127,35 @@ test("another build stands below this one when both end the recording alike", as
     await refused(/diverged/, ...crop, "--against", first.build)
     const other = basename(dirname(await headless(game))).slice(0, 12)
     writeFileSync(rules, original)
-    await refused(new RegExp(`Build ${other} ends this recording differently`), ...crop, "--against", other)
+    await refused(new RegExp(`Build ${other} ends this recording differently.*with the name of a build in \\.rend/recorders/${game.name}`), ...crop, "--against", other)
     await refused(/No build of/, ...crop, "--against", "zzzz")
+  } finally { writeFileSync(rules, original) }
+})
+
+test("a picture of a run that goes wrong says where, like a replay without one", async () => {
+  const said = (tape, ...how) => exec("./rend", ["replay", "./" + game.home, file(tape), ...how]).then(() => assert.fail(`${tape} replayed`), error => {
+    assert.deepEqual([error.code, error.stdout], [1, ""], error.stderr)
+    return error.stderr
+  })
+  const same = async (tape, message) => {
+    const [plain, ...pictures] = await Promise.all([said(tape), said(tape, "--sheet", file("none.png")), said(tape, "--at", "50", "--frame", file("none-frame.png"))])
+    assert.match(plain, message)
+    // Only a replay without a picture takes the name of a build for those.
+    const words = plain.replace(/\. Add --rules \w+ to use them/, "")
+    assert.deepEqual(pictures, [words, words])
+    assert.ok(!existsSync(file("none.png")) && !existsSync(file("none-frame.png")))
+    return plain
+  }
+  const { hash, inputs } = await rend("replay", "./" + game.home, file("run"))
+  await same("diverged", new RegExp(`Its ${inputs} inputs end in world hash ${hash}, and the recording names (?!${hash})\\d+`))
+  try {
+    writeFileSync(rules, change(["w.x - 2, 0", "w.x - 3, 0"])(original))
+    const plain = await same("run", /Rules (\w+) still reproduce it\. Add --rules \1 to use them\. The worlds first differ at moment 1, where x is \d+ here and \d+ under those rules/)
+    const build = plain.match(/Rules (\w+)/)[1]
+    await refused(/That names a build for runs without pictures/, "--rules", build)
+    // The module and the worker trap in the same input, far to the right where the first probe of a build never comes.
+    writeFileSync(rules, change(["w.x + 2, WIDTH", "w.x + 2 + 0 * (1 / (w.x - 260)), WIDTH"])(original))
+    await same("run", /Replay stopped at input 90 of 100/)
   } finally { writeFileSync(rules, original) }
 })
 

@@ -97,11 +97,12 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
             },
             .Err(Invalid { message }) => {
                 failed = true
+                let found = diagnose_live(diagnose(root, cwd, "playtest", field(original.project, "name").as_str() ?? "", message))
                 if original.json {
-                    out.push("error", string_value(message))
+                    diagnose_push(mut out, found)
                     out.push("ms", std.json.Value.from_u64(ms))
                     line = out.finish().encode()
-                } else { line = watch_failure(message) }
+                } else { line = watch_failure(diagnose_text(found)) }
             },
         }
         if !line.is_empty() {

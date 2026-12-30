@@ -88,13 +88,40 @@ test "dev: a project cannot end the element that holds it" {
 test "dev: whoever waits gets the last page that worked, or the reason" {
     let s = dev_example()
     s.waiting = [5]
-    let bad = dev_packed(mut s, .None, "no")
+    let bad = provide { std.sys.MemFs } { dev_packed(mut s, .None, "no") }
     assert bad.len() == 1 && bad[0].1.status == 500 && (bad[0].1.body.to_str() ?? "") == "no" && s.said.is_empty()
     s.page = .Some(DevPage { revision: DEV_FIRST, html: [65] })
     s.waiting = [6]
-    let kept = dev_packed(mut s, .None, "no")
+    let kept = provide { std.sys.MemFs } { dev_packed(mut s, .None, "no") }
     assert kept[0].1.status == 200 && (kept[0].1.body.to_str() ?? "") == "A"
     assert s.said == ["web    0123456789ab kept the running game. no"]
+}
+
+test "dev: every line can be JSON, and a failed build names the author's line" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/repo/examples/moth/src/moth.blood", "")?
+        let wrong = "Blood build failed\n[load] rejected unbound_name: speed at examples/moth/src/moth.blood:3:20\n  --> examples/moth/src/moth.blood:3:20"
+        let s = dev_example()
+        s.root = "/repo"
+        s.cwd = "/repo"
+        s.typed = "moth"
+        dev_wrong(mut s, "build", DEV_FIRST, wrong)
+        assert s.said[0].starts_with("build  0123456789ab kept the running game. Blood build failed\n")
+        assert s.said[0].ends_with("\nNext: Correct /repo/examples/moth/src/moth.blood:3 and save it")
+        s.said = []
+        s.json = true
+        dev_wrong(mut s, "build", DEV_FIRST, wrong)
+        let reply = html_json(s.said[0])
+        assert core_keys(reply) == ["target", "revision", "ok", "error", "cause", "file", "line", "column", "next"]
+        assert field(reply, "ok").as_bool() == .Some(false) && explain_text(reply, "cause") == "unbound_name: speed"
+        assert explain_text(reply, "file") == "/repo/examples/moth/src/moth.blood" && typed_whole(reply, "line") == 3
+        assert explain_text(reply, "next") == "Correct /repo/examples/moth/src/moth.blood:3 and save it"
+        dev_report(mut s, "web", DEV_FIRST, "")
+        dev_report(mut s, "native", DEV_FIRST, "World changed")
+        assert s.said[1] == r#"{"target":"web","revision":"0123456789ab","ok":true}"#
+        assert s.said[2] == r#"{"target":"native","revision":"0123456789ab","ok":false,"error":"World changed"}"#
+    }
 }
 
 test "dev: a receipt reaches the terminal without what it could do there" {
@@ -110,6 +137,10 @@ test "dev: a receipt reaches the terminal without what it could do there" {
         plain.kind = ""
         assert dev_ask(mut s, plain) == "415 Expected JSON."
         assert s.said.len() == 2
+        // A page knows the files of a material only by their numbers.
+        s.current.project = std.json.Value.parse(r#"{"presentation":{"fragment":["@engine/shaders/water.frag","pond.frag"]}}"#) ?? .Null
+        assert dev_ask(mut s, dev_post("/receipt", "", r#"{"revision":"01","error":"ERROR: 2:10: 'x'"}"#)) == "200 "
+        assert s.said[2] == "web    01 kept the running game. ERROR: line 7 of pond.frag: 'x'"
     } }
 }
 
@@ -158,6 +189,7 @@ test "dev: some settings need a restart" {
     assert dev_changed("\"a\"", "\"b\"") == "the fields of World changed, and an old world would be read wrongly. Restart for a new run"
     assert dev_changed("\"keys\":3", "\"keys\":7,\"typing\":{}") == "export.json changed keys, typing. Restart to use it"
     assert dev_changed("false", "true") == "export.json changed largeAtlas. Restart to use it"
+    assert dev_changed("\"glow\":1", "\"detail\":true") == "export.json changed detail. Restart to use it"
 }
 
 priv fn dev_shared(text: str) -> str { std.text.join(dev_picture_folders(std.json.Value.parse(text) ?? .Null), " ") }

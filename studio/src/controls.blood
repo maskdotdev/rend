@@ -204,7 +204,8 @@ fn shortcuts(s: Studio, mut v: ui.View<Msg>) {
     v.key(.Escape, plain, .Back)
     if s.number.is_some() { v.key(.Enter, plain, .Apply); return }
     if s.exporting {
-        v.key(.Enter, plain, .Export)
+        // Enter belongs to what was typed last. A new game name clears the pasted line.
+        v.key(.Enter, plain, if s.place.is_empty() { .Export } else { .Reveal })
         return
     }
     if s.project.editor.preview.is_some() {

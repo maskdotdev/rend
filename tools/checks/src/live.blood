@@ -1,0 +1,296 @@
+// ./tools/checks/run live [--web] [GAME...]
+// ./tools/checks/run background [GAME...]
+// Operates previews with the public commands alone. Without --web they are real windows.
+namespace checks
+
+/// A preview that waits for ./rend live. `mac` says whether its window is open beside the page.
+priv struct Previewed { b: Bench, name: str, pid: str, mac: bool, pixels: bool }
+
+/// What every player of the preview says after a command.
+priv fn Previewed.asks(p: Previewed, args: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
+    at(p.b.report(with_more(with_more(["live", p.name.clone()], args), ["--pid", p.pid.clone()]))?, "clients")?
+}
+
+priv fn Previewed.refuses(p: Previewed, args: [str], cause: str) needs { std.sys.Process } fails { Wrong } {
+    p.b.refuses(with_more(with_more(["live", p.name.clone()], args), ["--pid", p.pid.clone()]), cause)?
+}
+
+/// The one state that the page and the window agree on.
+priv fn Previewed.agree(p: Previewed, args: [str]) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let said = p.asks(args)?
+    let web = at(said, "web")?
+    same(count(web, "seed")?, 12, "The seed of the page")?
+    if p.mac {
+        let mac = at(said, "macos")?
+        same(simulation(mac)?, simulation(web)?, "After ${spoken(args)} the Mac window")?
+        if p.pixels && !lacks(mac, "image") && !lacks(web, "image") {
+            need(bytes_of(text(mac, "image")?)? == bytes_of(text(web, "image")?)?, "The window and the page show different pictures")?
+        }
+    }
+    web
+}
+
+/// All that a player says, apart from its picture and whether its window is covered, which only the computer decides.
+priv fn simulation(state: std.json.Value) -> str fails { Wrong } {
+    need(at(state, "suspended")?.as_bool().is_some(), "This does not say whether the window is covered: ${state.encode()}")?
+    ordered(state, ["suspended", "image"])?
+}
+
+/// JSON with its names in order, so that two of them can be compared.
+priv fn ordered(value: std.json.Value, without: [str]) -> str fails { Wrong } {
+    if value.is_array() {
+        let list: Vec<str> = []
+        for i in 0..value.len() { list.push(ordered(at(value, "$i")?, [])?) }
+        return "[${std.text.join(list, ",")}]"
+    }
+    let names = names_in(value)
+    if names.is_empty() { return value.encode() }
+    names.sort()
+    let parts: Vec<str> = []
+    for name in names { if !has(without, name) { parts.push("${quoted(name)}:${ordered(at(value, name)?, [])?}") } }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// These games of the catalog, or all of them.
+priv fn live_games(b: Bench, names: [str]) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let all = parsed(b.ask(["catalog"], "null")?)?
+    let games: Vec<std.json.Value> = []
+    for i in 0..all.len() { if names.is_empty() || has(names, text(all, "$i.name")?) { games.push(at(all, "$i")?) } }
+    need(names.is_empty() || games.len() == names.len(), "Not all of these are games: ${spoken(names)}")?
+    games
+}
+
+priv fn live_all(root: str, options: [str]) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let web = has(options, "--web")
+    let names: Vec<str> = [name.clone() for name in options if name != "--web"]
+    if names.any({ name => name.starts_with("--") }) { return false }
+    let b = bench_open(root, "live", true)?
+    defer bench_close(b)
+    b.home = root.clone()
+    b.env.push("REND_PREVIEW_QA=1")
+    let games = live_games(b, names)?
+    let next = std.sync.Atomic.new(0u64)
+    let lanes = [i for i in 0..std.num.min(games.len(), 3)]
+    let done = std.tasks.par_map_dynamic(lanes, 1, { lane => live_lane(b, games, next, "chromium$lane", !web) })
+    let wrong: Vec<str> = []
+    for lane in done { for one in lane { match one {
+        .Ok(begin) => say("$begin • live clocks, frame, verified checkpoint, branch and byte-identical return"),
+        .Err(Wrong { message }) => wrong.push(message.clone()),
+    } } }
+    if !wrong.is_empty() { fail Wrong { message: std.text.join(wrong, "\n") } }
+    true
+}
+
+/// Three games are open at once, each with a browser of its own, since a hidden tab has no clock.
+priv fn live_lane(b: Bench, games: [std.json.Value], next: std.sync.Atomic<u64>, browser: str, mac: bool) -> Vec<Result<str, Wrong>>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let done: Vec<Result<str, Wrong>> = []
+    let c = try { chromium_open(b, b.kept(browser), b.kept("$browser.files"), 1280, 900)? } catch { e => { done.push(.Err(e)); return done } }
+    loop {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= games.len() { break }
+        let begin = "${text(games[i], "name") ?? ""} • ${text(games[i], "renderer") ?? ""}"
+        done.push(match try { c.reach(true)?; live_played(b, mut c, games[i], mac)? } {
+            .Ok(_) => .Ok(begin),
+            .Err(Wrong { message }) => .Err(Wrong { message: "$begin: $message" }),
+        })
+    }
+    browser_close(move c)
+    done
+}
+
+priv fn live_played(b: Bench, mut c: Browser, game: std.json.Value, mac: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Wrong } {
+    let name = text(game, "name")?
+    let dev = live_opened(b, mut c, ["dev", name.clone(), "--paused", "--target", if mac { "both" } else { "web" }, "--no-open", "--seed", "12"])?
+    defer serving_leave(move dev)
+    let p = Previewed { b: b.clone(), name: name.clone(), pid: "${dev.child.pid()}", mac, pixels: text(game, "renderer")? == "pixels" }
+
+    let first = p.agree(["status"])?
+    need(yes(first, "paused")? && count(first, "inputs")? == 0, "The preview does not wait at its start: ${first.encode()}")?
+    let start = simulation(first)?
+    if mac {
+        // While one of the two runs, the other cannot advance alone.
+        let _ = p.asks(["resume", "--target", "web"])?
+        p.refuses(["step", "2"], "Pause before")?
+        same(simulation(at(p.asks(["status", "--target", "macos"])?, "macos")?)?, start, "The window beside a running page")?
+        same(simulation(p.agree(["reset"])?)?, start, "The game after a reset")?
+    }
+    p.refuses(["return"], "no original")?
+    p.refuses(["step", "601"], "600")?
+    p.refuses(["step", "--keys", "unknown"], "Unknown key")?
+
+    let pick = live_key(game)?
+    let point = "${count(game, "width")? / 2},${count(game, "height")? / 2}"
+    let early = p.agree(["step", "2", "--keys", pick.clone(), "--point", point])?
+    same(count(early, "inputs")?, 2, "The inputs after two ticks")?
+    same(at(p.agree(["checkpoint"])?, "checkpoint.hash")?.encode(), at(early, "hash")?.encode(), "The hash of the checkpoint")?
+    let end = p.agree(["step", "7", "--keys", "none"])?
+    same(count(end, "inputs")?, 9, "The inputs after nine ticks")?
+    let folder = b.kept(name)
+    let checked = p.agree(["verify", "--out", folder.clone()])?
+    need(yes(checked, "verified")?, "The run was not verified: ${checked.encode()}")?
+    let hash = at(end, "hash")?.encode()
+    same(at(checked, "hash")?.encode(), hash, "The verified hash")?
+    need(bytes_of(text(checked, "image")?)?.len() > 60, "The picture is empty")?
+
+    let (original, branch, returned) = ("$folder/original", "$folder/branch", "$folder/returned")
+    let _ = p.agree(["record", "--save", original.clone()])?
+    let opened = p.agree(["branch"])?
+    need(yes(opened, "branch")?, "This is no branch: ${opened.encode()}")?
+    same(at(opened, "hash")?.encode(), at(early, "hash")?.encode(), "The hash where the branch begins")?
+    same(at(opened, "original.hash")?.encode(), hash, "The hash of the run that waits")?
+    p.refuses(["checkpoint"], "Return from")?
+    let _ = p.agree(["step", "5", "--keys", pick])?
+    let fork = p.agree(["record", "--save", branch.clone()])?
+    same(count(fork, "inputs")?, 7, "The inputs of the branch")?
+    same(at(b.report(["replay", name.clone(), branch, "--json"])?, "hash")?.encode(), at(fork, "hash")?.encode(), "The replayed branch")?
+    live_clocks(b, p, hash, original, returned)?
+    same(simulation(p.agree(["reset"])?)?, start, "The game after the last reset")?
+    let failures = c.failures()?
+    need(failures.is_empty(), "The page failed: ${spoken(failures)}")?
+}
+
+/// Starts a preview and opens its page. Returns when all of its players answer.
+priv fn live_opened(b: Bench, mut c: Browser, args: [str]) -> Serving needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let turn = live_turn(b)?
+    defer turn.release()
+    let dev = b.serve(args)?
+    errdefer serving_leave(move dev)
+    c.visit(dev.starts("http://")?)?
+    c.until("!!document.getElementById('preview')")?
+    let _ = b.rend(["live", args[1].clone(), "status", "--pid", "${dev.child.pid()}"])?
+    dev
+}
+
+/// The screen for one window. A covered window has no clock, and a typed world behind one waits for the next press. So windows
+/// open one by one, hide when they could cover another, and none opens while the clock of another is watched.
+priv fn live_turn(b: Bench) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    try { std.sys.Fs.lock_path_within(b.kept("screen"), std.time.seconds(300))? } catch { e => fail file_trouble(e) }
+}
+
+/// Goes back to the original run and lets both clocks go.
+priv fn live_clocks(b: Bench, p: Previewed, hash: str, original: str, returned: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let app = if p.mac { p.window()? } else { "" }
+    if p.mac { let _ = window_asked(b, app, "app.hide")? }
+    let turn = live_turn(b)?
+    defer turn.release()
+    if p.mac {
+        let _ = window_asked(b, app, "app.unhide")?
+        let until = std.sys.Clock.now() + 60 * SECOND
+        while yes(p.asks(["status"])?, "macos.suspended")? {
+            need(std.sys.Clock.now() < until, "Another window covers this one")?
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+    let back = p.agree(["return"])?
+    need(!yes(back, "branch")? && count(back, "inputs")? == 9, "This is not the original run: ${back.encode()}")?
+    same(at(back, "hash")?.encode(), hash, "The hash after the return")?
+    let _ = p.agree(["record", "--save", returned.clone()])?
+    need(bytes_of(returned)? == bytes_of(original)?, "The branch changed the recording of the original run")?
+
+    let resumed = p.asks(["resume"])?
+    for player in names_in(resumed) {
+        need(!yes(resumed, "$player.paused")? && count(resumed, "$player.inputs")? == 9, "$player did not resume where it was: ${resumed.encode()}")?
+    }
+    p.refuses(["step", "--target", "web"], "Pause before")?
+    // A command can finish before a busy display draws a single frame, so wait until every clock was seen to go.
+    let until = std.sys.Clock.now() + 20 * SECOND
+    let running = p.asks(["status"])?
+    while !live_goes(running)? {
+        need(std.sys.Clock.now() < until, "A clock stands still, or its window is covered: ${running.encode()}")?
+        std.sys.Clock.sleep(std.time.millis(100))
+        running = p.asks(["status"])?
+    }
+    let paused = p.asks(["pause"])?
+    for player in names_in(running) {
+        need(yes(paused, "$player.paused")? && count(paused, "$player.inputs")? >= count(running, "$player.inputs")?, "$player did not pause: ${paused.encode()}")?
+    }
+}
+
+/// Whether every player is visible, runs and is past the nine ticks.
+priv fn live_goes(clients: std.json.Value) -> bool fails { Wrong } {
+    for player in names_in(clients) {
+        if yes(clients, "$player.suspended")? || yes(clients, "$player.paused")? || count(clients, "$player.inputs")? <= 9 { return false }
+    }
+    true
+}
+
+/// The main key of a game, or its first one.
+priv fn live_key(game: std.json.Value) -> str fails { Wrong } {
+    let primary = count(game, "controls.primary") ?? 0
+    if primary != 0 { return "$primary" }
+    let bindings = names_in(at(game, "bindings")?)
+    if bindings.is_empty() { "0" } else { at(game, "bindings.${bindings[0]}")?.encode() }
+}
+
+/// A Mac window that shows nothing gets no signals of the display. It has to answer all the same, and must not advance alone.
+priv fn background(root: str, names: [str]) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    if names.any({ name => name.starts_with("--") }) { return false }
+    let b = bench_open(root, "background", false)?
+    defer bench_close(b)
+    b.home = root.clone()
+    need(b.darwin, "Only a Mac has this window")?
+    let games = live_games(b, names)?
+    for i in 0..games.len() {
+        let renderer = text(games[i], "renderer")?
+        // Without names, the last game of each renderer.
+        if names.is_empty() && games[i + 1..].any({ later => (text(later, "renderer") ?? "") == renderer }) { continue }
+        let name = text(games[i], "name")?
+        let dev = b.serve(["dev", name.clone(), "--target", "macos", "--no-open", "--paused", "--seed", "12"])?
+        let done = try { background_hidden(b, mut dev, name)? }
+        let ended = serving_ended(move dev)
+        try { done? } catch { Wrong { message } => fail Wrong { message: "$name • $renderer: $message" } }
+        need(ended, "./rend dev $name did not end well after Ctrl-C")?
+        say("$name • $renderer • status, step and reset answered with the window hidden")
+    }
+    true
+}
+
+priv fn background_hidden(b: Bench, mut dev: Serving, name: str) needs { std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let pid = "${dev.child.pid()}"
+    while !dev.line()?.ends_with(" pid $pid") {}
+    let p = Previewed { b: b.clone(), name: name.clone(), pid, mac: true, pixels: false }
+    let shown = at(p.asks(["status"])?, "macos")?
+    need(yes(shown, "paused")? && count(shown, "inputs")? == 0, "The preview does not wait at its start: ${shown.encode()}")?
+    let start = simulation(shown)?
+    let app = p.window()?
+    let _ = window_asked(b, app, "app.hide")?
+    std.sys.Clock.sleep(std.time.millis(900))
+    same(window_asked(b, app, "String(app.isHidden)")?, "true", "Whether the window is hidden")?
+
+    p.rests(["status"], start)?
+    let resumed = at(p.asks(["resume"])?, "macos")?
+    need(!yes(resumed, "paused")? && yes(resumed, "suspended")?, "The hidden window should wait to run: ${resumed.encode()}")?
+    std.sys.Clock.sleep(std.time.millis(350))
+    same(at(p.asks(["status"])?, "macos")?.encode(), resumed.encode(), "The hidden game after a third of a second")?
+    p.rests(["pause"], start)?
+    let advanced = at(p.asks(["step", "2"])?, "macos")?
+    need(yes(advanced, "paused")? && yes(advanced, "suspended")? && count(advanced, "inputs")? == 2, "Two ticks behind a hidden window: ${advanced.encode()}")?
+    p.rests(["reset"], start)?
+    same(window_asked(b, app, "String(app.isHidden)")?, "true", "Whether the window is still hidden")?
+}
+
+/// After this command the hidden window is where the game began.
+priv fn Previewed.rests(p: Previewed, args: [str], start: str) needs { std.sys.Process } fails { Wrong } {
+    let now = at(p.asks(args)?, "macos")?
+    need(yes(now, "suspended")?, "The hidden window does not say so after ${spoken(args)}")?
+    same(simulation(now)?, start, "The hidden game after ${spoken(args)}")?
+}
+
+/// The process that has the window.
+priv fn Previewed.window(p: Previewed) -> str needs { std.sys.Process } fails { Wrong } {
+    let app = ran("/usr/bin/pgrep", ["-P", p.pid.clone()], p.b.root, [])?.out.trim().clone()
+    need((std.num.parse_u64(app) ?? 0) > 0, "The preview has no single window: $app")?
+    app
+}
+
+/// Speaks to this one process, without a key press or a look at any other window.
+priv fn window_asked(b: Bench, app: str, action: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let script = "ObjC.import('AppKit'); const app = $$.NSRunningApplication.runningApplicationWithProcessIdentifier($app); $action"
+    let done = ran("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], b.root, [])?
+    need(done.code == 0, "Cannot reach the window: ${done.err}")?
+    done.out.trim().clone()
+}

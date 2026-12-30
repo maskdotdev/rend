@@ -1,11 +1,11 @@
 namespace projects
 
 // The private workspace of a game's batch worker, by relative path and in the order it is written. Its text
-// names the build, so it must match sources.mjs and worker.mjs in tools/pixels byte for byte.
+// names the build, so it must match worker.mjs in tools/pixels byte for byte.
 
 priv const STAGE_WORKER: str = "tools/pixels/worker"
 priv const STAGE_OUTGROWN: u64 = 3
-// The kind of a wheel message, as in tools/pixels/wheel.mjs, and clipSlots in presentation.mjs.
+// The kind of a wheel message, as in tools/pixels/wheel.mjs, and how many boxes engine/src/clips.blood can hold.
 priv const STAGE_WHEEL: u64 = 5
 priv const STAGE_CLIPS: u64 = 255
 
@@ -71,6 +71,28 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
     members
+}
+
+/// What a JS host builds a game from: its packages with their folders in the workspace as `at`, every file with its text
+/// and, for a worker, the files of that.
+priv fn stage_answer(root: str, project: std.json.Value, mode: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let plan = source_plan(root, Found { name: explain_text(project, "name"), home: explain_text(project, "home") }, mode)?
+    let files = Map.new<str, str>()
+    let members = stage_game(root, project, plan, false, mut files)?
+    let packages = std.buf.new<std.json.Value>()
+    for package in player_items(plan, "packages") {
+        let row = std.json.object()
+        for key in core_keys(package) { row.push(key, field(package, key).clone()) }
+        row.push("at", string_value(members[packages.len()]))
+        packages.push(row.finish())
+    }
+    let texts = std.buf.new<std.json.Value>()
+    for path in files.keys_view() { texts.push(core_list([path.clone(), files.lookup(path) ?? ""])) }
+    let out = std.json.object()
+    out.push("packages", .List { items: move packages })
+    out.push("files", .List { items: move texts })
+    if has(plan, "worker") { out.push("worker", field(plan, "worker").clone()) }
+    out.finish().encode()
 }
 
 // The project was checked when it was resolved. These are the limits that only a worker has.
@@ -155,6 +177,16 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let path = "engine/src/pictures.blood"
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
+    }
+    // Without detail neither its file nor its lines are there, so such a game compiles byte for byte as if nobody had written them.
+    let detail = "engine/src/detail.blood"
+    if files.contains(detail) && core_empty(field(presentation, "detail")) {
+        let _ = files.shift_remove(detail)
+        if files.contains(play) {
+            let kept: Vec<str> = []
+            for line in stage_text(files, play)?.split("\n") { if !line.ends_with(" // with detail") { kept.push(line.clone()) } }
+            files.insert(play, std.text.join(kept, "\n"))
+        }
     }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {

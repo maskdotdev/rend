@@ -109,7 +109,7 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     let game = if asked.words.len() > 0 { asked.words[0].clone() } else { "" }
     if game == "" { fail Invalid { message: "Name a game to play. Check the arguments with ./rend playtest GAME --help" } }
     if asked.words.len() > 1 {
-        fail Invalid { message: "playtest takes one game, but '${asked.words[1]}' follows ${game}. Check the arguments with ./rend playtest ${game} --help" }
+        fail Invalid { message: "playtest takes one game, but '${asked.words[1]}' follows ${game}. Check the arguments with ./rend playtest ${explain_shell(game)} --help" }
     }
     let inputs = if given.lookup("inputs") is .Some(file) { path_resolve(cwd, file) } else { "" }
     let save = play_file(given, "save", cwd)?

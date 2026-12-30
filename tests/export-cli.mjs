@@ -37,8 +37,14 @@ function passes(args, using = env) {
 }
 function fails(args, message, using = env) {
   const { status, stdout, stderr } = rend(args, using)
-  assert.deepEqual([status, stdout], [1, ""], `${args.join(" ")}\n${stderr}`)
+  const said = `${args.join(" ")}\n${stdout}\n${stderr}`
+  assert.equal(status, 1, said)
   assert.match(stderr, message)
+  if (!args.includes("--json")) return assert.equal(stdout, "", said)
+  // A script reads the same failure as one object, and nothing beside it.
+  const { ok, feature, error, cause, next } = JSON.parse(stdout)
+  assert.deepEqual([ok, feature], [false, "export"], said)
+  assert.ok(stderr.startsWith(`rend export: ${error}`) && cause && next, said)
 }
 /** Changes one scratch file while `body` runs. */
 function edited(file, change, body) {
@@ -54,7 +60,7 @@ const rule = (from, to) => text => String(text).replace(from, to)
 let shipped
 before(() => {
   mkdirSync(cwd)
-  for (const name of ["rend", "workspace.blood", "package.lock", "engine", "examples", "platform", "tools", "benchmarks"]) {
+  for (const name of ["rend", "workspace.blood", "package.lock", "engine", "examples", "platform", "tools", "benchmarks", "tests/commands"]) {
     cpSync(join(source, name), join(root, name), {
       recursive: true, filter: path => !["node_modules", ".blood", ".rend"].includes(basename(path)),
     })

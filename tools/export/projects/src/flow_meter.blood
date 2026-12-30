@@ -1,0 +1,254 @@
+// Counts the textures of a page while it plays. The page only writes down what it asked of the graphics card, of its worker and of
+// the residency plan. Everything that follows from that is worked out here. Bytes of textures are what the page asked for, not the
+// memory that a card used.
+namespace projects
+
+/// Runs in the page before the game. `flow.log` gets one row for each event, with its time in microseconds, and `flow.fault` says
+/// what goes wrong next. Only a page can do this, so it is JavaScript.
+priv const FLOW_PAGE: str = r#"{ const gl = WebGL2RenderingContext.prototype, units = new Map(), shown = new WeakMap(), sent = new WeakMap(), jobs = new Map()
+let unit = 0, count = 0, error = 0, program
+const now = () => Math.round(performance.now() * 1000), world = () => window.rendTest ? [...window.rendTest.snapshot().subarray(0, 5)] : []
+const fault = { memory: 0, upload: 0, reply: 0, late: null }, say = (...row) => { flow.log.push([now(), ...row]) }
+const flow = window.flow = { log: [], moved: 0, fault, say, take: () => [now(), flow.log.splice(0)], press: async (code, times, ms) => {
+  for (; times > 0; times--) { for (const type of ["keydown", "keyup"]) dispatchEvent(new KeyboardEvent(type, { code })); await new Promise(done => setTimeout(done, ms)) } } }
+const hit = name => { if (!fault[name]) return false; fault[name]--; say("hit", name); return true }
+const wrap = (name, make) => { const old = gl[name]; gl[name] = function(...all) { return make(this, all, () => old.apply(this, all)) } }
+const put = (level, bytes) => { const id = units.get(unit)?.flow; if (id) { flow.moved += bytes; say("put", id, level, bytes) } }
+wrap("activeTexture", (g, [u], go) => { unit = u - g.TEXTURE0; return go() })
+wrap("bindTexture", (g, [target, texture], go) => { if (target === g.TEXTURE_2D) units.set(unit, texture); return go() })
+wrap("texStorage2D", (g, [, levels, format, wide, high], go) => {
+  if (wide >= 256 && hit("memory")) error = g.OUT_OF_MEMORY
+  say("made", units.get(unit).flow = ++count, levels, format, wide, high); return go() })
+wrap("texParameteri", (g, [, key, value], go) => { if (key === g.TEXTURE_MIN_LOD && units.get(unit)?.flow) say("lod", units.get(unit).flow, value); return go() })
+wrap("compressedTexSubImage2D", (g, all, go) => { if (hit("upload")) { error = g.INVALID_OPERATION; return } put(all[1], all[9] ?? all[7].byteLength); return go() })
+wrap("texSubImage2D", (g, all, go) => { put(all[1], all[4] * all[5] * 4); return go() })
+wrap("deleteTexture", (g, [texture], go) => { if (texture?.flow) say("gone", texture.flow); for (const [u, each] of units) if (each === texture) units.set(u, null); return go() })
+wrap("useProgram", (g, [next], go) => { program = next; return go() })
+wrap("drawArraysInstanced", (g, all, go) => {
+  const result = go()
+  if (program && !shown.has(program)) {
+    const at = ["uPage1", "uPage2"].map(name => g.getUniformLocation(program, name)), own = at.every(Boolean) && at.map(each => g.getUniform(program, each))
+    if (!own || own[0] !== own[1]) shown.set(program, own)
+  }
+  const own = shown.get(program)
+  if (own) say("draw", ...own.map(u => units.get(u)?.flow ?? 0), ...world())
+  return result })
+wrap("getError", (g, all, go) => { const own = error; error = 0; return own || go() })
+wrap("getExtension", (g, [name], go) => /compressed/.test(name) && /[?&]plain/.test(location.search) ? null : go())
+addEventListener("webglcontextlost", () => { say("lost"); units.clear() }, true)
+requestAnimationFrame(function frame(at) { if (window.rendTest) say("frame", Math.round(at * 1000), ...world()); requestAnimationFrame(frame) })
+const arrived = data => {
+  if (data.place < 0 || !data.levels) return
+  const key = data.place + ":" + data.ticket, { port } = data
+  if (port) {
+    const job = ++count, post = port.postMessage.bind(port), close = port.close.bind(port)
+    jobs.set(key, job)
+    port.postMessage = (what, list) => { say(what ? "credit" : "over", job, sent.get(what) ?? 0); post(what, list) }
+    port.close = () => { say("over", job); close() }
+  }
+  if (!jobs.has(key)) return
+  sent.set(data.levels.find(Boolean).buffer, ++count)
+  say("levels", jobs.get(key), count, data.levels.reduce((n, level) => n + (level?.byteLength || 0), 0)) }
+window.Worker = class extends Worker { set onmessage(take) { super.onmessage = event => {
+  let { data } = event
+  const give = () => { arrived(data); take({ data }) }
+  if (data?.levels && data.place >= 0 && data.more && !data.port && hit("reply")) data = { place: data.place, ticket: data.ticket, error: "An injected fault" }
+  if (!fault.late || !data) return give()
+  say("hit", "late")
+  setTimeout(give, fault.late[data.place < 0 ? 0 : 1]) } } }
+const { instantiate } = WebAssembly
+WebAssembly.instantiate = async (...all) => {
+  const result = await instantiate(...all), exports = { ...result.instance?.exports }, { rend_residency: plan } = exports
+  if (!plan) return result
+  exports.rend_residency = (at, n) => {
+    const words = () => new Uint32Array(exports.memory.buffer, at, n), before = [...words()], guess = plan(at, n)
+    say("plan", guess, ...before, ...words())
+    return guess }
+  return { module: result.module, instance: { exports } } } }"#
+
+priv const FLOW_PLAN: u64 = 160 // words of a plan
+priv const FLOW_NONE: u64 = 9 // the level of a place that shows nothing
+priv const FLOW_BLOCKS: [u64; 3] = [0x83f3, 0x9278, 0x93b0] // one byte for each texel
+
+/// A page on the card. `base` is the level of the whole page that its first one holds, `lod` the finest that may be seen, `shown`
+/// the finest that was, and `put` the bytes for each level.
+struct FlowTexture { id: u64, levels: u64, wide: u64, unit: u64, base: u64, bytes: u64, lod: u64 = 99, shown: u64 = 99, put: Vec<u64> }
+/// Levels that the worker sent and that wait for the card, by batch.
+struct FlowJob { id: u64, batches: Vec<(u64, u64)> = [], over: bool = false }
+struct FlowPlan { before: Vec<u32>, plan: Vec<u32> }
+/// One picture on the screen: how long it stood, the stop of the way and the levels that it showed.
+struct FlowFrame { time: u64, stop: u64, levels: Vec<u64> }
+struct FlowPhase { name: str, moved: u64 = 0, wasted: u64 = 0, peak: u64, blanks: u64 = 0, queued: u64, plans: Vec<FlowPlan> = [], frames: Vec<FlowFrame> = [] }
+
+/// `room` is how many ticks Foxfire stays at a stop, or 0 for the walk. The last phase is `open` until it ends.
+struct FlowMeter {
+    textures: Vec<FlowTexture> = [], jobs: Vec<FlowJob> = [], phases: Vec<FlowPhase> = [], open: bool = false, room: u64 = 0,
+    levels: Vec<u64> = [], world: Vec<u64> = [], plan: Vec<u32> = [], hits: Vec<str> = [],
+    now: u64 = 0, frame: u64 = 0, bytes: u64 = 0, peak: u64 = 0, moved: u64 = 0, wasted: u64 = 0, made: u64 = 0, blanks: u64 = 0, blank: u64 = 0, returned: u64 = 0, most: u64 = 0,
+}
+
+fn FlowMeter.queued(m: FlowMeter) -> u64 {
+    let sum = 0u64
+    for job in m.jobs { for batch in job.batches { sum += batch.1 } }
+    sum
+}
+
+fn FlowMeter.find(m: FlowMeter, id: u64) -> Option<u64> {
+    for i in 0..m.textures.len() { if m.textures[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn FlowMeter.phase(mut m: FlowMeter, change: |mut FlowPhase| -> ()) { if m.open { change(mut m.phases[m.phases.len() - 1]) } }
+
+/// The level that a texture shows in the frame that was just drawn.
+fn FlowMeter.level(mut m: FlowMeter, id: u64) -> u64 {
+    let .Some(at) = m.find(id) else { return FLOW_NONE }
+    if m.textures[at].lod == 99 { return FLOW_NONE }
+    let level = m.textures[at].base + m.textures[at].lod
+    m.textures[at].shown = std.num.min(m.textures[at].shown, level)
+    level
+}
+
+priv fn flow_n(row: std.json.Value, i: u64) -> u64 { explain_number(explain_item(row, i)) }
+
+fn FlowMeter.take(mut m: FlowMeter, row: std.json.Value) {
+    let at = flow_n(row, 0)
+    match explain_item(row, 1).as_str() ?? "" {
+        "made" => {
+            let levels = flow_n(row, 3)
+            let wide = flow_n(row, 5)
+            let page = levels > 0 && levels < 5 && wide == flow_n(row, 6) && wide == 128u64 << levels.to_u32()
+            // Only whole pages count: square and with every level down to the smallest that is used.
+            if !page { return }
+            let unit = 4u64
+            for one in FLOW_BLOCKS { if one == flow_n(row, 4) { unit = 1 } }
+            let bytes = 0u64
+            for level in 0..levels.to_u32() { bytes += (wide >> level) * (wide >> level) * unit }
+            m.textures.push(FlowTexture { id: flow_n(row, 2), levels, wide, unit, base: 4 - levels, bytes, put: [0, 0, 0, 0] })
+            m.made += 1
+            m.bytes += bytes
+            let now = m.bytes
+            m.peak = std.num.max(m.peak, now)
+            m.phase({ p => p.peak = std.num.max(p.peak, now) })
+        },
+        "lod" => if m.find(flow_n(row, 2)) is .Some(i) { m.textures[i].lod = flow_n(row, 3) },
+        "put" => if m.find(flow_n(row, 2)) is .Some(i) {
+            let bytes = flow_n(row, 4)
+            m.textures[i].put[flow_n(row, 3)] += bytes
+            m.moved += bytes
+            m.phase({ p => p.moved += bytes })
+        },
+        "gone" => if m.find(flow_n(row, 2)) is .Some(i) {
+            let old = m.textures.remove(i) ?? return
+            let waste = 0u64
+            for level in 0..old.put.len() { if old.base + level < old.shown { waste += old.put[level] } }
+            m.bytes -= old.bytes
+            m.wasted += waste
+            m.phase({ p => p.wasted += waste })
+        },
+        // A lost card has nothing left to delete.
+        "lost" => { m.textures = []; m.bytes = 0; m.levels = [] },
+        "returned" => m.returned = at,
+        "draw" => {
+            m.levels = [m.level(flow_n(row, 2)), m.level(flow_n(row, 3))]
+            if row.len() < 9 { return }
+            m.world = [flow_n(row, i) for i in 4..9]
+            // A place whose picture has arrived must show some level in every frame.
+            for i in 0..2u64 {
+                let file = m.world[3 + i]
+                if m.room == 0 && file != 0 && file != 6 && m.levels[i] == FLOW_NONE { m.blanks += 1; m.blank = at; m.phase({ p => p.blanks += 1 }); return }
+            }
+        },
+        "frame" => {
+            if row.len() < 8 { return }
+            m.world = [flow_n(row, i) for i in 3..8]
+            let time = flow_n(row, 2) - std.num.min(m.frame, flow_n(row, 2))
+            if m.frame != 0 {
+                let levels = if m.levels.is_empty() { [FLOW_NONE, FLOW_NONE].to_vec() } else { m.levels.clone() }
+                let stop = if m.room == 0 { m.world[1] } else { m.world[0] / m.room }
+                // Foxfire shows one of its two places at a time.
+                let frame = FlowFrame { time, stop, levels: if m.room == 0 { levels } else { [levels[stop % 2]].to_vec() } }
+                m.phase({ p => p.frames.push(frame.clone()) })
+            }
+            m.frame = flow_n(row, 2)
+        },
+        "plan" => {
+            let before: Vec<u32> = [flow_n(row, 3 + i).to_u32() for i in 0..FLOW_PLAN]
+            m.plan = [flow_n(row, 3 + FLOW_PLAN + i).to_u32() for i in 0..FLOW_PLAN]
+            let plan = FlowPlan { before, plan: m.plan.clone() }
+            m.phase({ p => p.plans.push(plan.clone()) })
+        },
+        "levels" => {
+            let known = false
+            let batch = (flow_n(row, 3), flow_n(row, 4))
+            for i in 0..m.jobs.len() { if m.jobs[i].id == flow_n(row, 2) { known = true; if !m.jobs[i].over { m.jobs[i].batches.push(batch) } } }
+            if !known { m.jobs.push(FlowJob { id: flow_n(row, 2), batches: [batch] }) }
+            let now = m.queued()
+            m.most = std.num.max(m.most, now)
+            m.phase({ p => p.queued = std.num.max(p.queued, now) })
+        },
+        "credit" => for i in 0..m.jobs.len() { if m.jobs[i].id == flow_n(row, 2) { m.jobs[i].batches = [batch for batch in m.jobs[i].batches if batch.0 != flow_n(row, 3)] } },
+        "over" => for i in 0..m.jobs.len() { if m.jobs[i].id == flow_n(row, 2) { m.jobs[i].batches = []; m.jobs[i].over = true } },
+        "begin" => m.begin(explain_item(row, 2).as_str() ?? ""),
+        "end" => m.open = false,
+        "hit" => m.hits.push(explain_item(row, 2).as_str() ?? ""),
+        _ => {},
+    }
+}
+
+fn FlowMeter.begin(mut m: FlowMeter, name: str) {
+    m.phases.push(FlowPhase { name: name.clone(), peak: m.bytes, queued: m.queued() })
+    m.open = true
+}
+
+/// How often this fault was met.
+fn FlowMeter.met(m: FlowMeter, name: str) -> u64 {
+    let count = 0u64
+    for one in m.hits { if one == name { count += 1 } }
+    count
+}
+
+/// Reads what the page wrote down since the last time.
+fn Chrome.meter(mut c: Chrome, tab: str, mut m: FlowMeter) needs { std.sys.Process } fails { Invalid } {
+    let heard = c.ask(tab, "flow.take()")?
+    let rows = explain_item(heard, 1)
+    for i in 0..rows.len() { m.take(explain_item(rows, i)) }
+    m.now = explain_number(explain_item(heard, 0))
+}
+
+// ---- What a plan says ----
+
+/// Why each place changed its picture or its detail, read from the words of the plan in platform/stream/src/residency.blood.
+priv fn flow_why(p: FlowPlan) -> Vec<str> {
+    let out: Vec<str> = []
+    let pressure = p.plan[3] != 0
+    let demand = false
+    for i in 0..p.plan[0].to_u64() { if p.before[11 + 4 * i] != p.plan[8 + 4 * i] { demand = true } }
+    for place in 0..p.plan[0].to_u64() {
+        let at = 8 + 4 * place
+        let file = p.plan[at]
+        let base = p.plan[at + 2]
+        if file == 0 { continue }
+        let bit = 1u32 << (16 + place).to_u32()
+        let from = p.before[at + 2]
+        if p.before[at + 3] != file {
+            let kept = false
+            for n in 0..std.num.min(p.plan[134].to_u64(), 5) { if !kept && p.plan[143 + 4 * n] == 2 + place.to_u32() { kept = true; from = p.plan[142 + 4 * n] } }
+            if !kept { out.push(if p.plan[138] & bit != 0 { "running past" } else { "new page" }); continue }
+            if from == base { out.push("kept texture"); continue }
+        }
+        if from == base { continue }
+        out.push(if base > from { if pressure { "memory pressure" } else if demand { "another page needs the room" } else { "smaller display or budget" } }
+            else if p.before[133] & 1 != 0 && !pressure { "pressure ended" } else if p.before[138] & bit != 0 { "stopped running" }
+            else if demand { "moved here" } else { "stayed long enough" })
+    }
+    out
+}
+
+priv fn flow_say(title: str, rows: Vec<Vec<str>>) needs { std.sys.Stdio } {
+    let lines: Vec<str> = [title.clone()]
+    explain_table(rows, mut lines)
+    std.sys.Stdio.eprintln(std.text.join(lines, "\n"))
+}
+
+priv fn flow_sleep(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }

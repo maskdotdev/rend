@@ -5,18 +5,32 @@
 // keeps a picture of every stop for a person to look at.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { quadCamera } from "./camera.mjs"
 import { pictures, checkPicture, commands, loadPlaywright } from "./pictures.mjs"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
+import { projects } from "../export/resolver.mjs"
 import { native, root, web } from "./build.mjs"
 import { machine } from "./machine.mjs"
 import { tapeCodec } from "./tape.mjs"
 
 export const hooks = "tools/pixels/evidence.h"
 const SAMPLES = 8 // worlds and canvases compared in each browser
+
+/** What this computer is and which commit it built, for a receipt. computer.blood finds both out. */
+export const computer = () => projects("computer")
+export const revision = () => projects("revision")
+
+/** Keeps one receipt where ./rend proof looks for it. The name holds the time and never a device. */
+export function keep(kind, game, receipt) {
+  const folder = join(root, ".rend", kind, game), file = join(folder, `${receipt.at.replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`)
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(file, JSON.stringify(receipt) + "\n", { flag: "wx" })
+  return file
+}
 
 /**
  * Runs players side by side, each started with a signal that stops it. The first failure, an interrupt

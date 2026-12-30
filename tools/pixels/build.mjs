@@ -59,6 +59,9 @@ export async function sized(project, dir) {
 /** The path of game.rpk, or null for a game without art. art_build.blood packs it and runs a game's own art.mjs. */
 export const artwork = async project => await building("art-build", [], project) || null
 
+/** Names what a game consists of, whichever player shows it. content.blood says what goes into this digest. */
+export const content = project => building("content", [], edited(project))
+
 /** The .icns file for the apps of a game, which its art.mjs can make as well. */
 export const icon = project => building("art-icon", [], project)
 

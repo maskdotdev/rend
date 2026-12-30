@@ -34,6 +34,30 @@ priv fn player_changed(root: str, name: str, target: str, developer: str, change
     player_job(root, settings.finish(), target, developer)
 }
 
+// A game can build by itself and still lack runtime calls made by native.c after a trap.
+// Link the real adapter against each available SDK without booting a phone.
+@tag("app") @timeout(ms: 180000)
+test "the iPhone and simulator libraries link with the native player" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let minimum = app_run("/usr/bin/plutil", ["-extract", "MinimumOSVersion", "raw", "-o", "-", "platform/course/ios/Info.plist"], root)?
+        for (sdk, target, suffix) in [("iphoneos", "ios-arm64", ""), ("iphonesimulator", "ios-simulator-arm64", "-simulator")] {
+            if build_run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "--show-sdk-path"], root)?.status != 0 {
+                std.sys.Stdio.eprintln("Skipped the $sdk link. Install that SDK to check it.")
+                continue
+            }
+            let lib = player_built(player_sample(root, "particles", target, "")?)?
+            let dir = export_scratch(root, "link-$sdk")?
+            let done = build_run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "clang", "-target", "arm64-apple-ios$minimum$suffix",
+                "-Wl,-fatal_warnings", "-dynamiclib", "-DREND_NATIVE", "-I", lib.clone(), "-I", "platform/desktop",
+                "platform/portable/native.c", "$lib/game.a", "-o", "$dir/player.dylib"], root)?
+            build_clear(dir)?
+            if done.killed || done.status != 0 { assert done.err == "" }
+            assert !done.killed && done.status == 0
+        }
+    }
+}
+
 priv fn player_told(job: PlayerJob) -> str needs { std.sys.Fs } {
     try { let _ = player_files(job)?; "staged" } catch { Invalid { message } => message }
 }
@@ -79,6 +103,28 @@ test "a game below a folder called tests is built under another name" {
     assert stage.members == ["checks/games/g", "engine", "latest/checks"]
     assert build_names(stage.files) == ["checks/games/g/package.blood", "checks/games/g/src/g.blood", "engine/src/tests.blood", "workspace.blood"]
     assert (stage.files.lookup("checks/games/g/src/g.blood") ?? "") == "tests/games/g/src/g.blood"
+}
+
+test "a failed build names the author's files" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/games/Über mine/src/nest.blood", "")?
+        for (home, at, own) in [("../games/Über mine", "games/nest", "/games/Über mine"), ("tests/games/nest", "checks/games/nest", "tests/games/nest"),
+            ("examples/nest", "examples/nest", "examples/nest")] {
+            let job = player_job("/repo", html_json("{\"name\":\"nest\",\"home\":\"$home\"}"), "web", "")
+            let stage = PlayerStage { files: Map.new<str, str>(), members: [], at: at.clone(), deps: [] }
+            assert player_own(job, stage, "--> $at/src/nest.blood:3:20") == "--> $own/src/nest.blood:3:20"
+        }
+    }
+}
+
+// ./tools/check --full runs this with guards. Without them there is nothing to pass on.
+test "a guarded test does not guard the compiler that it starts" {
+    provide { std.sys.Host } {
+        let by = player_tools(std.sys.Fs.resolve(".")?, "web")?
+        assert [row.clone() for row in by.env if row.starts_with("BLOOD_RT_")] == []
+        assert by.env.len() > 0
+    }
 }
 
 test "a build stages the game, its packages and what the target needs" {

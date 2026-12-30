@@ -5,8 +5,12 @@ namespace projects
 priv struct Query {
     project: std.json.Value, game: str, file: str, shown: str,
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str, players: bool = false,
+    /// The files and folders of a command that verifies many recordings. Then `file` and `shown` are empty.
+    many: Vec<str> = [],
 }
 
+/// How a device draws, which only games with presentation.detail let it choose.
+const LOOK_OPTIONS: [str; 2] = ["detail", "calm"]
 const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
 /// These need a player, which launch.blood opens.
 const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
@@ -14,9 +18,12 @@ const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
 priv fn recording_help() -> str {
     r#"Usage
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--rules NAME]
+  ./rend replay GAME FILE FILE... or FOLDER [--rules NAME]
   ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
   ./rend replay GAME FILE --sheet FILE.png|FILE.mp4 --at FROM-TO[/STEP] [--crop X,Y,W,H [--zoom N]] [--between N]
                           [--against RULES] [--slow N]
+                          [--detail high|balanced|low] [--calm]
+  ./rend replay GAME FILE --paint
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend replay GAME FILE --target macos|web|both [--at N] [--frame FILE.png] [--evidence DIR [--browser NAME]]
   ./rend replay GAME FILE --rematch [--at N] [--target macos|web|both]
@@ -33,6 +40,8 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
                   Fork replaces it and then hands over to the policy
   --rules NAME    play an earlier build of the game that is still in .rend/recorders
   --patch FILE    use the game as it would be with a patch from tune, without applying it
+  --json          with replay and fork, print the cause, the file and line and what to do next as JSON when
+                  the command fails
 
 Pictures need no window. A game with a shader that the CPU does not know is drawn by an installed Chrome, Chromium,
 Edge or Brave. REND_BROWSER names the program of another one.
@@ -49,7 +58,14 @@ Edge or Brave. REND_BROWSER names the program of another one.
   --between N     with --sheet, N pictures for each tick, as a display with N times 60 pictures a second
                   shows them, up to 8. Where players show a tick only as a whole, the label says so
   --slow N        with a video, N times as slow, up to 16
+  --detail NAME   with --frame or --sheet, draw as on a device set to high, balanced or low, in games with
+                  presentation.detail. The run and its hash stay the same
+  --calm          with --frame or --sheet, draw as for someone who wants less motion, in the same games
   --against RULES with --sheet, the same moments of an earlier build below these, when both end the recording alike
+
+  --paint         add how often the pictures paint their own screen, on average over the recording, and with what. A
+                  graphics card pays for pixels, so this is what less detail saves. Needs a game with quads and
+                  always counts high detail without --calm
 
   --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a
                   typed game. Repeat it to compare several tries from that moment. With --policy an agent plays on
@@ -90,7 +106,7 @@ priv fn recording_option(op: str, key: str) -> bool {
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
     if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
-    core_among(["target", "practice", "save", "frame", "sheet"], key) || core_among(SHEET_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
+    core_among(["target", "practice", "save", "frame", "sheet", "paint"], key) || core_among(SHEET_OPTIONS, key) || core_among(LOOK_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
 }
 
 priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
@@ -108,7 +124,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         let name = word[2..at].clone()
         if !recording_option(op, name) { fail Invalid { message: "$op has no --$name option" } }
         let value = ""
-        if core_among(["why", "json", "recorded", "rematch"], name) {
+        if core_among(["why", "json", "recorded", "rematch", "calm", "paint"], name) {
             if at != word.len() { fail Invalid { message: "--$name takes no value" } }
         } else if at != word.len() { value = word[at + 1..].clone() }
         else {
@@ -119,7 +135,8 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         if name == "practice" { scripts.push(path_resolve(cwd, value)) }
         given.insert(name, value)
     }
-    if files.len() != 2 { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
+    let many = replays_asked(op, cwd, files)
+    if files.len() != 2 && !many { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
     // Paths belong to the caller. Projects and builds belong to the checkout.
     if given.lookup("evidence") is .Some(folder) {
         if folder == "" { fail Invalid { message: "--evidence needs a folder" } }
@@ -135,18 +152,23 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     let found = find_game(root, cwd, files[0])?
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
+    if many { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: op.clone(), save, many: files[1..].to_vec() } }
     let mode = if scripts.is_empty() { op.clone() } else { "practice" }
     let players = false
     if mode == "replay" {
         for key in ["policy", "save"] {
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
         }
+        if given.contains("detail") || given.contains("calm") { shots_offered(given, project)? }
+        // Only the frame would follow the choice, and the numbers beside it would not.
+        if given.contains("paint") && shots_look(given)? != 0 { fail Invalid { message: "--paint counts high detail without --calm. Draw another device with --frame in a command of its own" } }
         if given.contains("rules") {
             for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "Only this command knows earlier rules. Leave out --$key" } } }
+            if given.contains("paint") { fail Invalid { message: "--paint looks at the rules of today. Leave out --rules" } }
             if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Only this command knows earlier rules. Leave out --target" } }
         }
         if given.contains("sheet") {
-            for key in ["frame", "target", "rematch", "evidence", "browser"] {
+            for key in ["frame", "target", "rematch", "evidence", "browser", "paint"] {
                 if given.contains(key) { fail Invalid { message: "--sheet draws a picture of its own. Leave out --$key" } }
             }
         } else {
@@ -155,7 +177,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         players = launch_asked(given, project)?
     }
     if mode == "practice" {
-        for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), ["target"].to_vec(), PLAYER_OPTIONS.to_vec()] {
+        for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), LOOK_OPTIONS.to_vec(), ["target", "paint"].to_vec(), PLAYER_OPTIONS.to_vec()] {
             for key in keys { if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } } }
         }
         if !given.contains("at") { fail Invalid { message: "Choose the input to practice from with --at N" } }
@@ -173,10 +195,15 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players }
 }
 
-priv fn recording_file(project: std.json.Value, file: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn recording_file(project: std.json.Value, game: str, file: str) needs { std.sys.Fs } fails { Invalid } {
     let max = if has(project, "messages") { 10u64 } else { 2u64 }
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", file)
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { fail path_failure(kind, "stat", file) }
+            let policy = field(project, "policies").at(0) ?? .Null
+            let hint = if policy.as_str() is .Some(name) { "\nTry ./rend playtest $game --policy $name --seed 1 --save ${explain_shell(file)}" } else { "" }
+            fail Invalid { message: "There is no recording at $file$hint" }
+        }
     }
     if !(stat.kind is .File) || stat.len > max * 1048576 {
         fail Invalid { message: "The recording must be a file of at most $max MiB" }
@@ -248,26 +275,55 @@ priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.jso
     match result { .Ok(value) => value, .Err(Invalid { message }) => fail Invalid { message: message.clone() } }
 }
 
-priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
+/// What to print and the exit code.
+priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8)
     needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
-    for arg in args { if arg == "--help" || arg == "-h" { return recording_help() } }
+    for arg in args { if arg == "--help" || arg == "-h" { return (recording_help(), 0) } }
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
-    recording_file(q.project, q.file)?
-    if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
-    if q.given.contains("sheet") { return shots_sheet(root, cwd, q, compiler)? }
+    if !q.many.is_empty() { return replays_command(root, cwd, q, q.many, compiler)? }
+    recording_file(q.project, q.game, q.file)?
+    if op == "inspect" { return (inspect_recording(root, cwd, q, compiler)?, 0) }
+    if q.given.contains("sheet") {
+        return try { (shots_sheet(root, cwd, q, compiler)?, 0) } catch {
+            Invalid { message } => fail parted_picture(root, cwd, q, compiler, message)
+        }
+    }
     let frame = q.given.contains("frame")
     let rematch = q.given.contains("rematch")
     // A refused rematch leaves no picture behind.
-    let report = if frame && !rematch { shots_frame(root, q)? } else { recording_report(root, q, compiler)? }
-    if rematch { launch_practice(root, q, report)? }
-    if frame && rematch { report = shots_frame(root, q)? }
+    let report = if frame && !rematch { recording_frame(root, cwd, q, compiler)? } else { recording_report(root, cwd, q, compiler)? }
+    if rematch {
+        // The session of a game with a world of words is played by its module, like a picture.
+        try { launch_practice(root, q, report)? } catch {
+            Invalid { message } => fail parted_picture(root, cwd, q, compiler, message)
+        }
+    }
+    if frame && rematch { report = recording_frame(root, cwd, q, compiler)? }
+    if q.given.contains("paint") {
+        // The build that draws counts them, so it can also disagree with the native worker.
+        let paint = try { paint_report(root, q.project, q.file)? } catch {
+            Invalid { message } => fail parted_picture(root, cwd, q, compiler, message)
+        }
+        let out = std.json.object()
+        for key in core_keys(report) { out.push(key, field(report, key)) }
+        out.push("paint", paint)
+        report = out.finish()
+    }
     if q.players { report = launch_replay(root, q, report)? }
-    report.encode()
+    (report.encode(), 0)
+}
+
+/// Saves the picture of a moment. When the run itself goes wrong, the native worker says where.
+priv fn recording_frame(root: str, cwd: str, q: Query, compiler: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    try { shots_frame(root, q)? } catch {
+        Invalid { message } => fail parted_picture(root, cwd, q, compiler, message)
+    }
 }
 
 /// Verifies a recording without a window and says how it went, with what its fork or its tries came to.
-priv fn recording_report(root: str, q: Query, compiler: str) -> std.json.Value
+priv fn recording_report(root: str, cwd: str, q: Query, compiler: str) -> std.json.Value
     needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { Invalid } {
     let request = recording_args(q)?
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
@@ -276,7 +332,9 @@ priv fn recording_report(root: str, q: Query, compiler: str) -> std.json.Value
     if request[5] != "-" {
         out.push("policy", field(q.project, "policies").at(std.num.parse_u64(request[5]) ?? 0) ?? .Null)
     }
-    let report = review_run(root, exe, q, mut request)?
+    let report = try { review_run(root, exe, q, mut request)? } catch {
+        Invalid { message } => fail recording_advice(root, cwd, q, compiler, exe, parted_snapshot(exe, q.project, message))
+    }
     for key in core_keys(report) {
         if key != "tries" { out.push(key, field(report, key)); continue }
         let tries = field(report, "tries")
@@ -338,9 +396,10 @@ priv fn recording_cache(root: str, game: str) -> Vec<RecordingBuild> needs { std
 }
 
 /// Only try older builds after a verified divergence. No cache scan on a successful replay.
-priv fn recording_advice(root: str, cwd: str, q: Query, current: str, message: str) -> Invalid
-    needs { std.sys.Fs, std.sys.Process } {
-    if !message.contains("does not play out as recorded") && !message.contains("under neither rules") {
+priv fn recording_advice(root: str, cwd: str, q: Query, compiler: str, current: str, message: str) -> Invalid
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let replayed = message.starts_with("Replay diverged") || message.starts_with("Replay stopped")
+    if !replayed && !message.contains("does not play out as recorded") && !message.contains("under neither rules") {
         return Invalid { message: message.clone() }
     }
     let game = field(q.project, "name").as_str() ?? ""
@@ -351,8 +410,16 @@ priv fn recording_advice(root: str, cwd: str, q: Query, current: str, message: s
         let report = run_recording(root, build.exe, ["recording", file.clone(), "replay", "-", "-", "-", "-", "-", "-", "-"]) ?? std.json.Value.Null
         if !typed_flag(report, "verified") { continue }
         let rules = build.name[..12]
+        if replayed {
+            // A fork and a player have no --rules, and a picture needs a page's build, which has another name.
+            let headless = q.mode != "fork" && !q.players && !q.given.contains("sheet") && !q.given.contains("frame")
+            let again = if headless { ". Add --rules $rules to use them" } else { "" }
+            return Invalid { message: "${parted_add(message, "Rules $rules still reproduce it$again")}${parted_rules(root, cwd, q, compiler, current, rules)}" }
+        }
         let more = if q.given.contains("against") { "" } else { " to inspect it, or compare edits with ./rend inspect ${q.game} FILE --against $rules" }
-        return Invalid { message: "$message. Rules $rules still reproduce it. Add --rules $rules$more" }
+        let parted = if q.given.contains("against") { "" } else { parted_rules(root, cwd, q, compiler, current, rules) }
+        return Invalid { message: "${parted_add(message, "Rules $rules still reproduce it. Add --rules $rules$more")}$parted" }
     }
-    Invalid { message: "$message. No build of $game left in .rend/recorders/$game reproduces it either. Check out the rules that made it and inspect it there" }
+    let advice = if message.contains(" in the other") { "Something altered it, or other rules made it" } else { "Check out the rules that made it and inspect it there" }
+    Invalid { message: parted_add(message, "No build of $game left in .rend/recorders/$game reproduces it either. $advice") }
 }

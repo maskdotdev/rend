@@ -9,6 +9,7 @@ struct Trace {
     used: Vec<u64> = [], delta: bool = false,
     words: Vec<u32> = [], input: Vec<u32> = [],
     detail: std.json.Value = .Null, end: std.json.Value = .Null,
+    promised: std.json.Value = .Null, // the hash in the file, which older builds do not repeat
     rules: str, old: bool,
 }
 
@@ -68,6 +69,7 @@ fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } 
         let result = std.json.Value.parse_bytes(raw.view_of()) ?? fail Invalid { message: "Unreadable inspection trailer" }
         t.detail = field(result, "detail")
         t.end = field(result, "end")
+        t.promised = field(result, "promised")
         if !has(t.end, "recorded") { fail Invalid { message: "Missing inspection result" } }
         if t.old {
             t.end = without_keys(t.end, ["metrics"])

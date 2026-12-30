@@ -1,0 +1,44 @@
+namespace projects
+
+priv fn replays_told(mut all: Replays, out: str, first: u64, asked: u64, ended: bool) -> str {
+    try { "${replays_read(mut all, out, first, asked, ended)?}" } catch { Invalid { message } => message }
+}
+
+priv fn replays_allowed(words: [str]) -> str {
+    try { replays_options(pictures_options(words))?; "verifies" } catch { Invalid { message } => message.clone() }
+}
+
+test "replays: many recordings never open a player" {
+    assert replays_allowed([]) == "verifies"
+    assert replays_allowed(["rules", "0123456789ab", "patch", "/a.patch", "target", "headless"]) == "verifies"
+    for name in ["macos", "web", "both", ""] { assert replays_allowed(["target", name.clone()]) == "--target is for a single recording" }
+    for key in ["at", "frame", "sheet", "practice", "rematch", "evidence", "browser"] {
+        assert replays_allowed([key.clone(), "1"]) == "--$key is for a single recording"
+    }
+}
+
+test "replays: every line counts for its own file" {
+    let all = Replays {}
+    assert replays_told(mut all, "{\"inputs\":7,\"outcome\":\"win\"}\n!Too short\n{\"inputs\":5,\"outcome\":\"running\"}\n", 0, 3, true) == "3"
+    assert replays_told(mut all, "{\"inputs\":1,\"outcome\":\"loss\"}\n", 3, 1, true) == "1"
+    assert (all.inputs, all.win, all.loss, all.running) == (13, 1, 1, 1)
+    assert all.failed.len() == 1 && all.failed[0].0 == 1 && all.failed[0].1 == "Too short"
+}
+
+test "replays: a worker that stopped names the file without a line" {
+    let all = Replays {}
+    assert replays_told(mut all, "{\"inputs\":7,\"outcome\":\"win\"}\n", 10, 4, false) == "2"
+    assert all.failed.len() == 1 && all.failed[0].0 == 11 && all.failed[0].1 == ""
+    assert replays_told(mut all, "", 12, 2, false) == "1"
+    assert all.failed[1].0 == 12
+}
+
+test "replays: a report that is short, long or strange never passes" {
+    let row = "{\"inputs\":7,\"outcome\":\"win\"}\n"
+    let bad = "Incomplete report of the recordings"
+    for wrong in [(row.clone(), 2u64, true), ("", 1, true), ("$row$row", 1, true), (row.clone(), 1, false), ("nonsense\n", 1, true),
+        ("{\"inputs\":7}\n", 1, true), ("{\"inputs\":7,\"outcome\":\"trapped\"}\n", 1, true)] {
+        let all = Replays {}
+        assert replays_told(mut all, wrong.0, 0, wrong.1, wrong.2) == bad
+    }
+}

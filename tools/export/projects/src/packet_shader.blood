@@ -137,11 +137,12 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
     "#define REND_VARIANTS 1\n${PACKET_NEXT}${body}"
 }
 
-/// The web renderer adds three lines of its own and counts errors from the line after them.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, stock: PacketVariants) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+/// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
+/// also says which file of the game it means, counted from one.
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     for i in 0..files.len() {
-        if i > 0 { out.push_str("\n${PACKET_NEXT}") }
+        if i > 0 { out.push_str(if numbered { "\n#line 4 $i\n" } else { "\n${PACKET_NEXT}" }) }
         // Only the first file is shared and has marks.
         if i == 0 && pages > 0 {
             let text = std.text.from_utf8_lossy(packet_read(root,files[i])?)

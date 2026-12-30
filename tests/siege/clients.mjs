@@ -6,8 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { root } from "./build.mjs"
-import { roster } from "./rosters.mjs"
+import { root } from "../../tools/siege/build.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex")
 const require = createRequire(import.meta.url)

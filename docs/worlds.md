@@ -236,7 +236,34 @@ The fork is certain, since anyone can repeat it. That nothing later wins is only
 ./rend inspect driftline lost.drf --against fbbc006eabd5
 ```
 
-`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
+`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` answers only `--against` for them and names a field by its number, such as `words[2]`. Use `./rend replay GAME FILE --at N` for their metrics.
+
+### Find where a replay went wrong
+
+A recording keeps its inputs and one hash of the last world. When a replay ends in another world, `replay`, `fork`, `--practice` and `inspect` stop with exit code 1, print both hashes and save nothing. If a kept build still reproduces the recording, they also name the first moment and field where the rules here differ.
+
+Compare a recording that fails with an intact copy, or with another run that you trust:
+
+```sh
+./rend inspect moth broken.moth --against first.moth
+```
+
+The error names the first input that differs, then the first moment whose world does, with both values. "Here" is the recording that failed. The last line is a command that repeats that one input on the intact recording and stops right after it. A fork cannot replace messages, so for those the command is an `inspect` of the field. When every input and world is the same, only the hash in the file is wrong. A damaged or cut file cannot be played at all. Then the error names the first damaged byte and the inputs it belongs to.
+
+Every branch checks the snapshot it starts from against the moment that it copied. If memory changed in between, the command names the word and both values and stops before the first new input.
+
+### Verify many recordings
+
+Name several files, or a folder, to check them all in one command. A folder stands for the recordings in it that end in the game's own extension.
+
+```sh
+./rend replay moth runs/
+./rend replay moth first.moth lost.moth runs/ --rules NAME
+```
+
+One report counts the recordings, their inputs and how they ended. `verified` is true, and the exit code 0, only when every one of them ends in its own world. Otherwise `failed` lists each file with its reason, and the error explains the first as if you had replayed it alone, with a command that repeats it. A recording that is damaged or traps does not keep the others from being checked. A folder without recordings is refused. `--at`, pictures, practice and players are for a single file.
+
+Use this before a release. One program verifies them all, so a thousand short runs take about as long as starting the tools a few dozen times.
 
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
 
@@ -323,7 +350,7 @@ Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the 
 
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
-No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. Device courses cannot carry messages yet.
+No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 
@@ -484,7 +511,7 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 | 2,000 | 1 tick | 0.04 ms | 0.13 ms | 1,005 |
 | 10,000 | 1 tick | 0.19 ms | 0.73 ms | 5,005 |
 
-A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
+A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `./tools/checks/run facts --cost`.
 
 **Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between. Count its milliseconds from the start of the session, since a word holds only 49 days of them.
 
@@ -537,7 +564,7 @@ An older game can have `send` in place of `rend.Server`. It writes one request a
 
 After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still ask.
 
-`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
+`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. If a later message no longer fits the changed world, the fork stops, names that input and saves nothing. The native Mac player refuses games with messages for now. `./rend devices` plays them from a [recording](games.md#play-the-same-on-every-device).
 
 ### Keep the connection
 
@@ -790,11 +817,15 @@ Add `"residencyMiB": 8` to the `pictures` object above to give streamed pages an
 
 Blood starts each requested page at its coarsest usable mip, then adds detail across places in rounds. Earlier places get first choice within a round. Put critical pages first. The player can shrink the physical texture while keeping the original sprite coordinates. On a 2048 × 2048 BC3 page, retaining levels 1 through 3 costs 1.3125 MiB instead of 5.3125 MiB. A change of quality never calls `loaded` again.
 
+The player also keeps the picture steady. A page that stays where it is waits 0.8 seconds before it sharpens. If that detail is soon taken away again, the next wait doubles, up to 6.4 seconds. While the player runs through rooms in under 0.2 seconds each, new pages stop at their coarse level until the run ends. A page that leaves can keep its texture while the target has room, so a look into the next room and back loads nothing. Memory pressure and new pages still take detail away at once.
+
 The budget adapts to the display and pressure signals. Treat it as a target for [resident streamed texture data](engineering-plan.md#adaptive-texture-residency). Small and unaligned pictures must fit whole. Leave headroom for temporary replacements, permanent atlases, framebuffers and the driver. A web export can still fetch an entire detail file even if the GPU keeps only part of it.
 
 The same setting enables [adaptive uploads](engineering-plan.md#adaptive-uploads). The player measures time spent submitting pixels and reduces the amount it sends when submissions are expensive or a frame is late. Compressed pages and RGBA fallbacks have separate limits. The player keeps the last complete level visible while finer detail arrives. Timing changes how quickly the picture sharpens. A replay still waits for the recorded arrival.
 
 With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. On the web, the loader can prepare the first preview while the game module opens. The first memory plan can reuse or cancel that work. [Measure when the first pictures and their finer versions finish drawing](engineering-plan.md#time-to-both-opening-pictures). Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
+
+An offline page with this setting holds its files in the order of their use. The game, its atlas and the first predicted preview come first, and the player opens as soon as the browser has read them. The other pictures follow from the smallest to the largest, then the music. A visitor on a slow line can play while they arrive. Expect `loaded` for a large picture without a preview only when all of it is there. Draw something useful for an empty place. [This changes the first visit](engineering-plan.md#play-during-the-download) and not the size of the page.
 
 #### Show the opening frame during shader compilation
 

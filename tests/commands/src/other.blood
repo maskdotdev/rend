@@ -1,0 +1,104 @@
+namespace commands
+
+// Recordings by another player than the one that is tested: rules in WebAssembly, and files written and read here.
+
+/// A run as this package sees it. `worlds` has one more moment than inputs, or only the last.
+struct Run { seed: u32, keys: Vec<u32>, worlds: Vec<Vec<u32>>, outcome: str, hash: u32, bytes: Vec<u8> }
+
+const HEAD: u64 = 6 // magic, seed, profile, length, hash of the last world, checksum
+const FINAL: u64 = 4
+const CHECKSUM: u64 = 5
+const LONGEST: u32 = 4096 // ticks in one pair of words
+
+fn hashed(words: [u32]) -> u32 {
+    let sum = 2166136261u32
+    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
+    sum
+}
+fn words(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, 4 * i) for i in 0..bytes.len() / 4] }
+fn packed(words: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for word in words { for shift in [0u32, 8, 16, 24] { out.push((word >> shift & 255).to_u8()) } }
+    out
+}
+/// The file with a checksum that is right, whatever else is wrong with it.
+fn sealed(file: [u8]) -> Vec<u8> {
+    let all = words(file)
+    all[CHECKSUM] = 0
+    all[CHECKSUM] = hashed(all)
+    packed(all)
+}
+/// The file with one bit of a word turned over.
+fn bent(file: [u8], word: u64) -> Vec<u8> { let out = file.to_vec(); out[4 * word] = out[4 * word] ^ 1; out }
+
+fn taped(magic: str, seed: u32, keys: [u32], hash: u32) -> Vec<u8> {
+    let all: Vec<u32> = [std.bytes.load_u32_le(std.bytes.of_str(magic), 0), seed, 0, keys.len().to_u32(), hash, 0]
+    let i = 0u64
+    while i < keys.len() {
+        let n = 1u32
+        while n < LONGEST && i + n.to_u64() < keys.len() && keys[i + n.to_u64()] == keys[i] { n += 1 }
+        all.push(keys[i])
+        all.push((n - 1) << 20)
+        i += n.to_u64()
+    }
+    sealed(packed(all))
+}
+
+/// The keys of every tick of a recording without a pointer or messages.
+fn pressed(file: [u8]) -> Vec<u32> {
+    let all = words(file)
+    let keys: Vec<u32> = []
+    for i in 0..(all.len() - HEAD) / 2 { for _ in 0..(all[HEAD + 2 * i + 1] >> 20) + 1 { keys.push(all[HEAD + 2 * i]) } }
+    keys
+}
+
+/// Plays until the run is over. `script` has the first inputs, and the policy the rest.
+fn played(mut w: projects.Witness, magic: str, seed: u32, script: [u32], policy: u32, every: bool) -> Run fails { projects.Invalid } {
+    w.open(seed, 0)?
+    let run = Run { seed, keys: [], worlds: [], outcome: "", hash: 0, bytes: [] }
+    if every { run.worlds.push(w.world()) }
+    while run.keys.len() < script.len() || w.outcome()? == "running" {
+        let keys = if run.keys.len() < script.len() { script[run.keys.len()] } else { w.keys(policy)? }
+        w.step(keys)?
+        run.keys.push(keys)
+        if every { run.worlds.push(w.world()) }
+    }
+    let last = w.world()
+    if !every { run.worlds.push(last.clone()) }
+    run.outcome = w.outcome()?
+    run.hash = hashed(last)
+    run.bytes = taped(magic, seed, run.keys, run.hash)
+    run
+}
+
+/// A word of a world that holds a number with a sign.
+fn signed(word: u32) -> i64 { if word >> 31 == 1 { word.to_i64() - 4294967296 } else { word.to_i64() } }
+
+// ---- The game of docs/worlds.md ----
+
+struct Moth { root: str, name: str, home: str, rules: str }
+
+/// The block of that page below the name of a file.
+fn lesson(page: str, file: str) -> str fails { Broken } {
+    let after = between(page, "\n`$file`\n", "\n```\n")?
+    "${after[(after.find_from("\n", 4) ?? fail broken("the page no longer has $file")) + 1..]}\n"
+}
+
+/// The game with its rules edited, under a name of its own, since tests run at the same time.
+fn moth(root: str, edits: [(str, str)]) -> Moth needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let name = "moth_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+    let home = "$root/.rend/qa/world-$name"
+    if run("/bin/mkdir", ["-p", "$home/src"])?.code != 0 { fail broken("cannot make $home") }
+    let page = read("$root/docs/worlds.md")?
+    let rules = changed(lesson(page, "src/moth.blood")?, "namespace moth\n", "namespace $name\n")?
+    for (from, to) in edits { rules = changed(rules, from, to)? }
+    write("$home/package.blood", std.bytes.of_str(changed(lesson(page, "package.blood")?, "\"moth\"", "\"$name\"")?))?
+    write("$home/export.json", std.bytes.of_str(lesson(page, "export.json")?))?
+    write("$home/src/moth.blood", std.bytes.of_str(rules))?
+    Moth { root: root.clone(), name, home, rules }
+}
+fn Moth.rewrite(m: Moth, from: str, to: str) needs { std.sys.Fs } fails { Broken } { write("${m.home}/src/moth.blood", std.bytes.of_str(changed(m.rules, from, to)?))? }
+/// Removes the game and what was built for it.
+fn Moth.gone(m: Moth) needs { std.sys.Process } {
+    remove([m.home.clone(), "${m.root}/.rend/recorders/${m.name}", "${m.root}/.rend/workers/${m.name}", "${m.root}/.rend/pixels/${m.name}"])
+}

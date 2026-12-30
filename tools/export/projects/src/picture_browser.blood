@@ -39,18 +39,19 @@ priv fn browser_cached(folder: str) -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// Where Playwright puts its browsers.
-priv fn browser_folder(mac: bool) -> str needs { std.sys.Env } {
+/// The folder that Playwright fills with browsers.
+priv fn browser_folder() -> str needs { std.sys.Env } {
     let folder = std.sys.Env.var("PLAYWRIGHT_BROWSERS_PATH") ?? ""
     if folder != "" && folder != "0" { return folder }
-    "${std.sys.Env.var("HOME") ?? ""}/${if mac { "Library/Caches" } else { ".cache" }}/ms-playwright"
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.sys.Env.var("REND_OS") == .Some("darwin") { "$home/Library/Caches/ms-playwright" } else { "$home/.cache/ms-playwright" }
 }
 
 priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
     if std.sys.Env.var("REND_BROWSER") is .Some(file) { if file != "" { return file } }
     let home = std.sys.Env.var("HOME") ?? ""
     let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
-    if browser_cached(browser_folder(mac)) is .Some(file) { return file }
+    if browser_cached(browser_folder()) is .Some(file) { return file }
     if mac { for app in BROWSER_APPS { for top in ["", home.clone()] {
         let file = "$top/Applications/$app.app/Contents/MacOS/$app"
         if std.sys.Fs.exists(file) ?? false { return file }
@@ -58,6 +59,9 @@ priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid 
     for name in BROWSER_NAMES { if std.sys.which(name, .BinaryOnly) is .Some(file) { return file } }
     fail Invalid { message: "Install Chrome, Chromium or Edge, or name the program of one in REND_BROWSER" }
 }
+
+/// The browser that pictures are drawn with, for checks that play in one.
+pub fn installed_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } { browser_find()? }
 
 /// What the page has to know about a game.
 priv fn browser_options(project: std.json.Value) -> std.json.Value {

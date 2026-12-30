@@ -7,8 +7,8 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { gzipSync, inflateSync } from "node:zlib"
-import { root } from "./build.mjs"
-import { roster } from "./rosters.mjs"
+import { root } from "../../tools/siege/build.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 import { driveClock, macFrames } from "./clients.mjs"
 
 const MiB = 1024 ** 2

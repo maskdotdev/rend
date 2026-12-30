@@ -2,15 +2,16 @@
 namespace projects
 
 /// The code that decides what a converted page contains.
-priv const PAGES_CODE: [str; 14] = ["bake", "blocks", "packet_bytes", "packet_empty", "packet_filter", "packet_levels", "packet_mask",
+priv const PAGES_CODE: [str; 15] = ["bake", "blocks", "html_dense", "packet_bytes", "packet_empty", "packet_filter", "packet_levels", "packet_mask",
     "packet_page", "packet_recipe", "packet_rows", "packet_stream", "packet_vp", "packet_webp", "texture"]
 
 /// What a page becomes.
 /// Smaller: a lossless WebP, or the same PNG if that is no smaller.
 /// Mask: the letters of a font.
 /// Native: a picture, or letters, for a player with machine code.
+/// Packed: not a page but a whole block of artwork, deflated for a download.
 /// Gpu: blocks for the graphics card, in the formats and layouts of bake.blood. `early` puts small levels in front.
-priv enum PageKind { Smaller, Mask, Native { mask: bool }, Gpu { format: u32, layout: u8, early: bool } }
+priv enum PageKind { Smaller, Mask, Packed, Native { mask: bool }, Gpu { format: u32, layout: u8, early: bool } }
 
 /// The converted pages that this code has made.
 priv struct Pages { folder: str, code: str }
@@ -21,7 +22,7 @@ priv fn pages_open(root: str) -> Pages needs { std.sys.Fs } fails { Invalid } {
 
 priv fn pages_named(kind: PageKind) -> str {
     match kind {
-        .Smaller => "smaller", .Mask => "mask",
+        .Smaller => "smaller", .Mask => "mask", .Packed => "packed",
         .Native { mask } => if mask { "native-mask" } else { "native" },
         .Gpu { format, layout, early } => "gpu $format $layout $early",
     }
@@ -29,7 +30,7 @@ priv fn pages_named(kind: PageKind) -> str {
 
 priv fn pages_make(kind: PageKind, page: [u8]) -> Vec<u8> fails { Invalid } {
     match kind {
-        .Smaller => page_smaller(page)?, .Mask => mask_page(page)?,
+        .Smaller => page_smaller(page)?, .Mask => mask_page(page)?, .Packed => html_dense(page)?,
         .Native { mask } => native_page(page, mask)?,
         .Gpu { format, layout, early } => bake_gpu(page, format, layout, early)?,
     }
@@ -62,7 +63,7 @@ priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std
         "native" => pages_get(pages, .Native { mask: false }, page)?, "native-mask" => pages_get(pages, .Native { mask: true }, page)?,
         "gpu" => pages_get(pages, .Gpu { format: build_number(what[1]).to_u32(), layout: build_number(what[2]).to_u8(), early: what.len() > 3 }, page)?,
         "web" => pages_web(pages, page, core_among(what, "small"), core_among(what, "early"))?,
-        "package" => pages_lighter(pages, page)?,
+        "package" => pages_lighter(pages, page, true)?,
         _ => fail Invalid { message: "Unknown page conversion ${what[0]}" },
     }
 }
@@ -104,19 +105,22 @@ priv fn pages_list(atlas: [u8]) -> Vec<Vec<u8>> fails { Invalid } {
     out
 }
 
-/// The packed artwork of a game for quads with every page as small as it gets.
-priv fn pages_lighter(pages: Pages, packed: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+/// The packed artwork of a game for quads with every page as small as it gets. A `dense` one is for a download.
+priv fn pages_lighter(pages: Pages, packed: [u8], dense: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let block = packet_prefix(packed)?
     let place = pages_atlas(block)?
     let list = pages_list(block[place.from..place.to])?
+    let empty = packet_empty(8, 8)
     let made: Vec<Vec<u8>> = []
     let changed = false
     for page in list {
-        let small = pages_get(pages, .Smaller, page)?
+        // A page knows the black picture of a game without artwork by its bytes, see black_page in platform/stream/, and
+        // then keeps it away from the graphics card.
+        let small = if page == empty { page.clone() } else { pages_get(pages, .Smaller, page)? }
         if small.len() != page.len() { changed = true }
         made.push(small)
     }
-    if !changed { return packed.to_vec() }
+    if !changed && !dense { return packed.to_vec() }
     let atlas = packet_atlas(made)?
     let out = std.bytes.Bytes.with_capacity(block.len())
     out.push_bytes(block[0..place.from])
@@ -126,7 +130,13 @@ priv fn pages_lighter(pages: Pages, packed: [u8]) -> Vec<u8> needs { std.sys.Fs 
     out.push_bytes(block[place.info..place.info + 20])
     out.push_u32_le(atlas.len().to_u32())
     out.push_bytes(block[place.info + 24..])
-    let result = packet_compress(out.view_of())
+    let result = if dense {
+        let size = out.len()
+        let made: Vec<u8> = []
+        for shift in [0u64, 8, 16, 24] { made.push((size >> shift & 255).to_u8()) }
+        made.append_copy(pages_get(pages, .Packed, out.view_of())?)
+        made
+    } else { packet_compress(out.view_of()) }
     if result.len() < packed.len() { result } else { packed.to_vec() }
 }
 

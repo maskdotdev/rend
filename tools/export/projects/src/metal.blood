@@ -99,14 +99,16 @@ priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
     }
     let out = std.bytes.Bytes.new()
     out.push_str("$METAL_PRELUDE\nstruct Uniforms {\n$uniforms};\nstruct Attributes {\n$attributes};\nstruct Varyings {\n")
-    out.push_str("    float4 position [[position]];\n$fields};\n\n$vertex_text\n")
+    out.push_str("    float4 position [[position]];\n$fields};\n\n")
+    // A build can compile either stage alone, each with its own rules for arithmetic.
+    out.push_str("#ifndef REND_ONLY_FRAGMENT\n$vertex_text\n")
     out.push_str("vertex Varyings rend_vertex(Attributes in [[stage_in]], uint index [[vertex_id]], constant Uniforms &host [[buffer(0)]]")
     out.push_str("$records$parameters) {\n    Vertex run;\n${metal_fill(mut first, vertex, job)}")
     out.push_str("    run.${metal_function(mut first, vertex, vertex.main)}();\n    float4 at = run.${metal_var(mut first, vertex, position)};\n")
-    out.push_str("    // Metal counts depth from 0 and GL from -1.\n    return {float4(at.xy, (at.z + at.w) * 0.5f, at.w)$passed};\n}\n\n$fragment_text\n")
+    out.push_str("    // Metal counts depth from 0 and GL from -1.\n    return {float4(at.xy, (at.z + at.w) * 0.5f, at.w)$passed};\n}\n#endif\n\n#ifndef REND_ONLY_VERTEX\n$fragment_text\n")
     out.push_str("fragment float4 rend_fragment(Varyings in [[stage_in]], constant Uniforms &host [[buffer(0)]]$parameters) {\n    Fragment run;\n")
     out.push_str("${metal_fill(mut second, fragment, job)}    run.${metal_function(mut second, fragment, fragment.main)}();\n")
-    out.push_str("    return run.${metal_var(mut second, fragment, color)};\n}\n")
+    out.push_str("    return run.${metal_var(mut second, fragment, color)};\n}\n#endif\n")
     (move out).into_str_lossy()
 }
 

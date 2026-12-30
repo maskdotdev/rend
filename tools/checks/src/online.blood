@@ -1,0 +1,408 @@
+// ./tools/checks/run online [--browser] [--cost]
+// Exports a small game as a page with its files beside it. Each file is called after what is in it, an update changes only what it
+// has to, and broken downloads are noticed. In a browser a second visit loads only what is new, and the page asks again for a file
+// that broke on the way. --cost only measures how long a visit takes.
+namespace checks
+
+/// A site need not stand at the top of its server.
+priv const SITE_PATH: str = "/play/here/"
+priv const SITE_LANES: u64 = 6
+priv const SITE_PATIENCE: u64 = 9 * SECOND
+/// Keeps what the page warns of.
+priv const SITE_WARNINGS: str = "window.warned=[];console.warn=(...all)=>{warned.push(all.join(' '))}"
+/// Notes when the first picture is there.
+priv const SITE_WATCH: str = "Object.defineProperty(window,'rendTest',{set(value){window.shown=performance.now();Object.defineProperty(window,'rendTest',{value})},configurable:true})"
+
+priv struct SiteFile { name: str, bytes: u64, sha256: str }
+
+/// One version of the game. `starts` are the files that its page needs before the first picture: the code and the art.
+priv struct Release { exports: std.json.Value, home: str, files: Vec<SiteFile>, starts: Vec<str> }
+
+priv fn online(root: str, browser: bool, cost: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "online", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = site_game(mut b)?
+    if cost {
+        let first = site_built(b, place, 1)?
+        site_changed(place)?
+        for line in site_open(b, "chromium", place, first, site_built(b, place, 2)?, true)? { say(line) }
+        return
+    }
+    let relay = b.fixture("relay")?
+    let early = site_game(mut b)?
+    let (first, _, _) = all { site_first(b, place)?, site_bare(b, relay)?, site_early(b, early)? }
+    let second = site_updates(b, place, first)?
+    say("Built the same site again, kept what an update left alone and refused broken downloads.")
+    if !browser { return }
+    let (one, two) = all { site_open(b, "chromium", place, first, second, false)?, site_open(b, "webkit", place, first, second, false)? }
+    for line in one { say(line) }
+    for line in two { say(line) }
+}
+
+// ---- The game ----
+
+/// The walk through rooms with artwork, a sound, music, one more picture and an adapter.
+priv fn site_game(mut b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let place = b.fixture("walk")?
+    copied("${b.root}/examples/foxfire/assets/jump.mp3", "$place/jump.mp3")?
+    copied("${b.root}/examples/foxfire/assets/atlas.png", "$place/atlas.png")?
+    copied("${b.root}/examples/driftline/assets/atlas.png", "$place/extra.png")?
+    write("$place/sound.mjs", "export const cues = { 1: { sound: 'jump' } }\n")?
+    write("$place/adapter.mjs", "export function connect() { window.connected = true }\n")?
+    edited(site_rules(place), "    fn agent", "    fn music(w: Self) -> u32 { 1 }\n    fn agent")?
+    b.set(place, site_settings(4000000))?
+    place
+}
+
+priv fn site_rules(place: str) -> str { "$place/src/walk.blood" }
+
+priv const SITE_PICTURES: [str; 7] = ["one.png", "two.webp", "three.png", "four.webp", "five.webp", "six.png", "extra.png"]
+
+priv fn site_settings(limit: u64) -> Vec<(str, str)> {
+    let files = std.text.join([quoted(file) for file in SITE_PICTURES], ", ")
+    [("presentation", r#"{ "atlas": "atlas.png" }"#), ("pictures", "{ \"places\": 2, \"files\": [$files] }"),
+        ("messages", r#"{ "queue": 1, "words": 1, "adapter": "adapter.mjs" }"#), ("music", r#"{ "tracks": [{ "file": "jump.mp3" }] }"#),
+        ("sounds", r#"{ "table": "sound.mjs", "recordings": { "jump": "jump.mp3" } }"#), ("downloadLimit", "$limit")]
+}
+
+/// The rules of the second version.
+priv fn site_changed(place: str) needs { std.sys.Fs } fails { Wrong } {
+    edited(site_rules(place), "w.rooms += 1", "w.rooms += 2")?
+    edited(site_rules(place), "0x102030ff", "0x302010ff")?
+}
+
+priv fn site_built(b: Bench, place: str, version: u64) -> Release needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let exports = at(b.report(["export", place.clone(), "--targets", "online,web", "--version", "$version", "--json"])?, "exports")?
+    let home = text(exports, "0.artifact")?
+    let list = at(exports, "0.site")?
+    let files: Vec<SiteFile> = []
+    for i in 0..list.len() {
+        let one = at(list, "$i")?
+        files.push(SiteFile { name: text(one, "name")?, bytes: count(one, "bytes")?, sha256: text(one, "sha256")? })
+    }
+    let starts = site_starts(read("$home/index.html")?)
+    Release { exports, home, files, starts }
+}
+
+/// What the head of a page asks for, in its order.
+priv fn site_starts(page: str) -> Vec<str> {
+    let head = page[..page.find("<script") ?? page.len()].clone()
+    let out: Vec<str> = []
+    for part in head.split("<link rel=\"preload\" href=\"")[1..] {
+        let end = part.find("\"") ?? continue
+        if part[end..].starts_with("\" as=\"fetch\">") { out.push(part[..end].clone()) }
+    }
+    out
+}
+
+priv fn site_check(b: Bench, place: str, version: str) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
+    b.report(["export", "check", place.clone(), "--version", version.clone(), "--json"])?
+}
+
+priv fn site_sum(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    std.text.to_hex(hash.finish().to_vec())
+}
+
+priv fn site_ending(name: str) -> str { name[name.rfind(".") ?? name.len()..].clone() }
+
+priv fn site_moved(from: str, to: str) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("/bin/mv", [from.clone(), to.clone()], "/", [])?
+    need(done.code == 0, "Cannot move $from: ${done.err}")?
+}
+
+priv fn site_gone(path: str) needs { std.sys.Fs } fails { Wrong } { try { std.sys.Fs.remove(path)? } catch { e => fail file_trouble(e) } }
+
+priv fn site_put(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Wrong } { try { std.sys.Fs.write(path, bytes)? } catch { e => fail file_trouble(e) } }
+
+// ---- The files of an export ----
+
+/// A game with nothing but code is a page and that. A game without a typed world cannot be split at all.
+priv fn site_bare(b: Bench, relay: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    for name in ["emberfall", "sunskip"] { b.refuses(["export", name.clone(), "--target", "online"], "typed world")? }
+    let files = at(b.report(["export", relay.clone(), "--target", "online", "--json"])?, "exports.0.site")?
+    let kinds: Vec<str> = []
+    for i in 0..files.len() { kinds.push(site_ending(text(files, "$i.name")?)) }
+    same(kinds, [".html", ".bin"].to_vec(), "The files of a game without artwork")?
+    let _ = b.report(["export", "check", relay.clone(), "--json"])?
+}
+
+/// The walk waits for the first key. A game that shows pictures before one has a longer first visit, and the export says so.
+priv fn site_early(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    edited(site_rules(place), "rooms: u32 = 0", "rooms: u32 = 1")?
+    let release = site_built(b, place, 1)?
+    same(count(release.exports, "0.firstPictures.count")?, 2, "The pictures before the first key")?
+    same(count(release.exports, "0.firstPictures.bytes")?, bytes_of("$place/one.png")?.len() + bytes_of("$place/two.webp")?.len(), "Their size")?
+}
+
+/// Everything about one version, and what is wrong with a damaged one.
+priv fn site_first(b: Bench, place: str) -> Release needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let first = site_built(b, place, 1)?
+    same([one.0.split("/")[0].clone() for one in everything(first.home)? if !one.0.contains("/")], ["files", "index.html"].to_vec(), "The site")?
+    // The page, the code, the art, the sound and the music.
+    same(first.files.len(), 5 + SITE_PICTURES.len(), "The number of files")?
+    for file in first.files {
+        let data = bytes_of("${first.home}/${file.name}")?
+        same(data.len(), file.bytes, "The size of ${file.name}")?
+        same(site_sum(data), file.sha256, "The digest of ${file.name}")?
+        if file.name != "index.html" { same(file.name, "files/${file.sha256[..24]}${site_ending(file.name)}", "The name of a file")? }
+    }
+    // Recorded sounds come after the first picture.
+    same(first.starts.len(), 2, "The files before the first picture")?
+    let opening = at(first.exports, "0.opening")?
+    let sizes: Vec<u64> = []
+    for name in names_in(opening)[1..] { sizes.push(count(opening, name)?) }
+    let starts: Vec<u64> = []
+    for name in first.starts { for file in first.files { if file.name == name { starts.push(file.bytes) } } }
+    same(sizes, starts, "The sizes of what opens the game")?
+    let page = read("${first.home}/index.html")?
+    for kind in ["picture", "music"] { need(!page.contains("id=\"${kind}1\""), "The page holds a $kind")? }
+    same(count(first.exports, "0.firstPictures.count")?, 0, "The pictures before the first key")?
+    same(count(first.exports, "0.firstPictures.bytes")?, 0, "Their size")?
+
+    let checked = site_check(b, place, "1")?
+    same([text(checked, "results.0.target")?, text(checked, "results.1.target")?].to_vec(), ["online", "web"].to_vec(), "What was checked")?
+    site_damaged(b, place, first, text(checked, "play.hash")?)?
+    first
+}
+
+priv fn site_damaged(b: Bench, place: str, first: Release, hash: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let check: Vec<str> = ["export", "check", place.clone(), "--version", "1"]
+    let part = "${first.home}/${first.starts[1]}"
+    let original = bytes_of(part)?
+    site_gone(part)?
+    b.refuses(check, "is missing")?
+    site_put(part, [0u8 for _ in 0..original.len()])?
+    b.refuses(check, "wrong hash")?
+    let again = ran("${b.root}/rend", ["export", place.clone(), "--targets", "online,web", "--version", "1"], b.home, b.env)?
+    need(again.code != 0 && (again.err.contains("wrong hash") || again.err.contains("overwrite")), "A damaged site was built over: ${again.err}")?
+    site_put(part, original.clone())?
+    let extra = "${first.home}/files/${site_sum(original)[..24]}.png"
+    site_put(extra, original)?
+    b.refuses(check, "disagree")?
+    site_gone(extra)?
+
+    // The limit is for what opens the game. The offline page holds everything and would not fit.
+    let offline = std.path.parent(text(first.exports, "1.artifact")?) ?? ""
+    let limit = count(first.exports, "0.initialBytes")?
+    site_moved(offline, b.kept("aside"))?
+    b.set(place, site_settings(limit))?
+    b.refuses(check, "must stay under")?
+    b.set(place, site_settings(limit + 1))?
+    same(text(site_check(b, place, "1")?, "play.hash")?, hash, "The end of the run on the site alone")?
+    b.set(place, site_settings(4000000))?
+    site_moved(b.kept("aside"), offline)?
+
+    let receipt = text(first.exports, "0.receipt")?
+    let said = read(receipt)?
+    let list = said.find("\"site\"") ?? fail Wrong { message: "The receipt has no site" }
+    write(receipt, "${said[..list]}${renumber(said[list..], "\"bytes\": ", "1")?}")?
+    b.refuses(check, "differs from the receipt")?
+    write(receipt, said)?
+}
+
+/// What a visit after an update has to fetch again. Returns the version with other rules.
+priv fn site_updates(b: Bench, place: str, first: Release) -> Release needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let rules = read(site_rules(place))?
+    let hash = text(site_check(b, place, "1")?, "play.hash")?
+    site_changed(place)?
+    let second = site_built(b, place, 2)?
+    same(site_new(first, second), ["index.html", second.starts[0].clone()].to_vec(), "The new files after a change of the rules")?
+    need(text(site_check(b, place, "2")?, "play.hash")? != hash, "Other rules ended in the same world")?
+    site_put("$place/atlas.png", bytes_of("$place/one.png")?)?
+    let third = site_built(b, place, 3)?
+    same(site_new(second, third), ["index.html", third.starts[1].clone()].to_vec(), "The new files after a change of the art")?
+    write(site_rules(place), rules)?
+    second
+}
+
+priv fn site_new(old: Release, now: Release) -> Vec<str> {
+    let before = [file.name.clone() for file in old.files]
+    [file.name.clone() for file in now.files if file.name == "index.html" || !has(before, file.name)]
+}
+
+// ---- Visits ----
+
+/// Serves the site and plays it in this browser. Returns what to say about it.
+priv fn site_open(b: Bench, browser: str, place: str, first: Release, second: Release, cost: bool) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let door = door_open()?
+    defer std.sys.Net.close_quiet(move door)
+    let url = "${door_address(door)?}$SITE_PATH"
+    let folder = b.kept("site-$browser")
+    let asked: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let over = std.sync.Atomic.new(false)
+    let lanes = [i for i in 0..SITE_LANES + 1]
+    // The first lane is the player, and the others are the server until the player is done.
+    let said: Vec<(Vec<str>, str)> = std.tasks.par_map_dynamic(lanes, 1, { lane =>
+        if lane == 0 {
+            let done = try { if cost { site_cost(b, folder, url, asked, first, second)? } else { site_visits(b, browser, place, folder, url, asked, first, second)? } }
+            over.store(true, .Release)
+            match done { .Ok(lines) => (lines, ""), .Err(Wrong { message }) => { let none: Vec<str> = []; (none, "$browser: $message") } }
+        } else { site_lane(door, folder, asked, over); let none: Vec<str> = []; (none, "") }
+    })
+    let _ = std.sync.Mutex.into_inner(move asked)
+    need(said[0].1 == "", said[0].1)?
+    said[0].0.clone()
+}
+
+priv fn site_lane(door: std.os.Fd, folder: str, asked: std.sync.Mutex<Vec<str>>, over: std.sync.Atomic<bool>)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    while door_next(door, over) is .Some(fd) {
+        if caller_asks(fd, over) is .Some(request) { let _ = caller_hears(fd, site_answer(folder, request.path, asked), over) }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn site_answer(folder: str, path: str, asked: std.sync.Mutex<Vec<str>>) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let inside = path.starts_with(SITE_PATH)
+    let place = path[..path.find("?") ?? path.len()].clone()
+    let name = if inside { place[SITE_PATH.len()..].clone() } else { place }
+    if name == "" { name = "index.html" }
+    asked.with { mut list => { list.push(name.clone()) } }
+    let data = if inside && !name.contains("..") { std.sys.Fs.read("$folder/$name") ?? [] } else { [] }
+    if data.is_empty() { return answer_head("404 Not Found", ["Content-Length: 0"]) }
+    let page = name.ends_with(".html")
+    let out = answer_head("200 OK", ["Content-Type: ${if page { "text/html" } else { "application/octet-stream" }}", "Content-Length: ${data.len()}",
+        "Cache-Control: ${if page { "no-cache" } else { "public, max-age=31536000, immutable" }}"])
+    out.push_bytes(data)
+    out
+}
+
+/// Puts a version on the server. The files of the one before stay, because somebody may still play it.
+priv fn site_publish(release: Release, folder: str, offline: bool) needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.make_dir_all("$folder/files")? } catch { e => fail file_trouble(e) }
+    for file in release.files { site_put("$folder/${file.name}", bytes_of("${release.home}/${file.name}")?)? }
+    if offline { site_put("$folder/offline.html", bytes_of(text(release.exports, "1.artifact")?)?)? }
+}
+
+priv fn site_asked(asked: std.sync.Mutex<Vec<str>>) -> Vec<str> { asked.with { mut list => list.clone() } }
+
+priv fn site_sorted(names: [str]) -> Vec<str> {
+    let out = names.to_vec()
+    out.sort()
+    out
+}
+
+/// Opens the page as somebody who comes back would. Returns the first byte of its picture.
+priv fn site_visit(mut c: Browser, url: str, asked: std.sync.Mutex<Vec<str>>) -> u64 needs { std.sys.Clock } fails { Wrong } {
+    asked.with { mut list => { list.clear() } }
+    c.visit("$url?test&seed=3")?
+    c.begun()?
+    need(c.holds("window.connected===true")?, "The adapter of the game did not run")?
+    c.look("rendTest.pixels()[0]")?.as_u64() ?? fail Wrong { message: "The page has no picture" }
+}
+
+/// Plays until this is true in the page.
+priv fn site_until(mut c: Browser, expression: str) needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + SITE_PATIENCE
+    while !c.holds(expression)? {
+        need(std.sys.Clock.now() < until, "The page never came to $expression")?
+        c.goes(1)?
+        c.pass(20)
+    }
+}
+
+priv fn site_loaded(ending: str) -> str { "performance.getEntriesByType('resource').some(one=>one.name.endsWith('$ending'))" }
+
+/// Everything a page loaded came from its own folder.
+priv fn site_alone(mut c: Browser, url: str) needs { std.sys.Clock } fails { Wrong } {
+    let others = c.look("performance.getEntriesByType('resource').map(one=>one.name).filter(name=>/^https?:/.test(name)&&!name.startsWith('$url')).join(' ')")?.as_str() ?? ""
+    same(others, "", "What the page asked for elsewhere")?
+}
+
+priv fn site_visits(b: Bench, browser: str, place: str, folder: str, url: str, asked: std.sync.Mutex<Vec<str>>, first: Release, second: Release) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    site_publish(first, folder, false)?
+    let c = stage_open(b, browser, 128, 64)?
+    defer browser_close(move c)
+    c.reach(true)?
+    c.first("$PAGE_CLOCK;$SITE_WARNINGS")?
+    let sound = ""
+    for file in first.files { if file.name.ends_with(".bin") && !has(first.starts, file.name) { sound = file.name.clone() } }
+    same(site_visit(mut c, url, asked)?, 16, "The first picture")?
+    c.until(site_loaded(sound))?
+    let names = site_asked(asked)
+    let opening = first.starts.clone()
+    opening.push("index.html")
+    same(site_sorted(names[..3]), site_sorted(opening), "What the first visit asked for first")?
+    same(names[3], sound, "What it asked for next")?
+
+    // A new version comes out while somebody plays. Music and pictures arrive on their own, and the next visit needs both.
+    site_publish(second, folder, false)?
+    c.press("Space")?
+    site_until(mut c, "rendTest.snapshot()[2]===2&&${site_loaded(".mp3")}")?
+    names = site_asked(asked)
+    same([name.clone() for name in names if name.ends_with(".png") || name.ends_with(".webp")].len(), 2, "The pictures of the first room")?
+    let tape = "$folder.tape"
+    site_put(tape, c.saved()?)?
+    same(count(b.report(["replay", place.clone(), tape])?, "metrics.arrivals")?, 2, "The pictures in the recording")?
+    site_alone(mut c, url)?
+
+    same(site_visit(mut c, url, asked)?, 48, "The first picture of the second version")?
+    // This WebKit keeps nothing on a disk, and between two pages only what a page asked for in its head.
+    names = [name.clone() for name in site_asked(asked) if browser != "webkit" || name != sound]
+    same(site_sorted(names), site_sorted([second.starts[0].clone(), "index.html"]), "What the second visit asked for")?
+
+    // The second version goes straight to room two. Its new picture is missing at first, and the page asks for it again.
+    let picture = "$folder/files/${site_sum(bytes_of("$place/three.png")?)[..24]}.png"
+    site_gone(picture)?
+    c.press("Space")?
+    site_until(mut c, "warned.some(line=>/picture/i.test(line))")?
+    site_put(picture, bytes_of("$place/three.png")?)?
+    site_until(mut c, "rendTest.snapshot()[2]===2")?
+    same(count(c.look("rendTest.snapshot()")?, "1")?, 2, "The room")?
+    site_alone(mut c, url)?
+    site_broken(b, browser, "$folder/${second.starts[0]}", url)?
+    ["$browser played both versions below another path, kept what it had, replayed the download and asked again for a broken file."]
+}
+
+/// Somebody who has nothing yet gets only a part of the code.
+priv fn site_broken(b: Bench, browser: str, code: str, url: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 128, 64)?
+    defer browser_close(move c)
+    c.reach(true)?
+    let whole = bytes_of(code)?
+    write(code, "short")?
+    c.visit("$url?test")?
+    c.until("!!window.rendTest||!failure.hidden")?
+    let why = c.look("failure.hidden?'':failure.textContent")?.as_str() ?? ""
+    need(in_order(why, ["did not arrive", "try again"]), "With half of the code the page says '$why'")?
+    site_put(code, whole)?
+    while c.event("Page.loadEventFired", 0)?.is_some() {}
+    let _ = c.order("Page.reload", "{}")?
+    need(c.event("Page.loadEventFired", 10 * BROWSER_SECOND)?.is_some(), "The page did not load again")?
+    c.begun()?
+}
+
+// ---- What a visit costs ----
+
+/// Loads both versions as one file and as a site, over a line of ten megabits.
+priv fn site_cost(b: Bench, folder: str, url: str, asked: std.sync.Mutex<Vec<str>>, first: Release, second: Release) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = chromium_open(b, "$folder.profile", "$folder.saved", 128, 64)?
+    defer browser_close(move c)
+    c.first(SITE_WATCH)?
+    let _ = c.order("Network.emulateNetworkConditions", r#"{"offline":false,"latency":0,"downloadThroughput":1250000,"uploadThroughput":1250000}"#)?
+    let out: Vec<str> = []
+    for version in 1u64..3 {
+        site_publish(if version == 1 { first } else { second }, folder, true)?
+        for name in ["offline.html", ""] {
+            asked.with { mut list => { list.clear() } }
+            c.visit("$url$name?test&seed=3")?
+            c.until("window.shown>0||!failure.hidden")?
+            let millis = c.look("Math.round(shown)")?.as_u64() ?? fail Wrong { message: "The page showed nothing" }
+            let size = 0u64
+            let kinds: Vec<str> = []
+            for one in site_asked(asked) {
+                size += bytes_of("$folder/$one")?.len()
+                kinds.push(site_ending(one))
+            }
+            out.push("${if name == "" { "site" } else { name }} $version: $size bytes, $millis ms, ${std.text.join(kinds, " ")}")
+        }
+    }
+    out
+}

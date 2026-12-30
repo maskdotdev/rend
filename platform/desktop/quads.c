@@ -91,7 +91,8 @@ struct Quads {
 #if defined(REND_STREAM) && defined(REND_BAKED)
     GLuint previous[MAX_PAGES];
     unsigned base[MAX_PAGES], places;
-    uint8_t published[MAX_PAGES];
+    uint8_t published[MAX_PAGES], until[MAX_PAGES];
+    GLuint parked[PARKED];
     bool simple, hint;
     bool staging[MAX_PAGES];
 #endif
@@ -511,12 +512,25 @@ bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
 }
 
 #ifdef REND_BAKED
-void quads_rebase(Quads *q, unsigned page, unsigned base) {
+void quads_rebase(Quads *q, unsigned page, unsigned base, unsigned until) {
     if (q->staging[page]) glDeleteTextures(1, &q->atlas[page]);
     else q->previous[page] = q->atlas[page];
     q->atlas[page] = 0;
     q->staging[page] = true;
     q->base[page] = base;
+    q->until[page] = (uint8_t)until;
+}
+
+bool quads_replacing(const Quads *q, unsigned page) { return q->staging[page]; }
+
+// Forget an unfinished replacement. What is on screen stays.
+void quads_undo(Quads *q, unsigned page) {
+    if (!q->staging[page]) return;
+    glDeleteTextures(1, &q->atlas[page]);
+    q->atlas[page] = q->previous[page];
+    q->previous[page] = 0;
+    q->base[page] = q->published[page];
+    q->staging[page] = false;
 }
 
 static void publish_base(Quads *q, unsigned page) {
@@ -530,6 +544,29 @@ static void publish_base(Quads *q, unsigned page) {
     glDeleteTextures(1, &q->previous[page]);
     q->previous[page] = 0;
     q->staging[page] = false;
+}
+#endif
+
+#ifdef REND_BAKED
+void quads_park(Quads *q, unsigned page, unsigned spare) {
+    quads_undo(q, page);
+    q->parked[spare] = q->atlas[page];
+    q->atlas[page] = 0;
+    quads_drop(q, page);
+}
+
+void quads_unpark(Quads *q, unsigned page, unsigned spare, unsigned base) {
+    q->atlas[page] = q->parked[spare];
+    q->parked[spare] = 0;
+    glActiveTexture(GL_TEXTURE0 + page + 2);
+    glBindTexture(GL_TEXTURE_2D, q->atlas[page]);
+    q->base[page] = base;
+    publish_base(q, page);
+}
+
+void quads_discard(Quads *q, unsigned spare) {
+    glDeleteTextures(1, &q->parked[spare]);
+    q->parked[spare] = 0;
 }
 #endif
 
@@ -594,7 +631,7 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
 #ifdef REND_BAKED
     if (lod >= 0) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, lod);
     if (q->staging[page]) {
-        if (lod >= 0) publish_base(q, page);
+        if (lod >= 0 && (unsigned)lod + base <= q->until[page]) publish_base(q, page);
         else {
             glBindTexture(GL_TEXTURE_2D, q->previous[page] ? q->previous[page] : q->blank);
             visible = true;
@@ -750,6 +787,7 @@ void quads_close(Quads *q) {
     glDeleteTextures(MAX_PAGES, q->atlas);
 #ifdef REND_BAKED
     glDeleteTextures(MAX_PAGES, q->previous);
+    glDeleteTextures(PARKED, q->parked);
 #endif
 #else
     glDeleteTextures((GLsizei)q->pages, q->atlas);

@@ -9,7 +9,7 @@ import { createServer } from "node:https"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { root } from "./build.mjs"
+import { root } from "../../tools/siege/build.mjs"
 import { playShowcase } from "./showcase.mjs"
 import { driveClock } from "./clients.mjs"
 
