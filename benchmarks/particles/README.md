@@ -19,6 +19,28 @@ Run `node --test tests/pixels/paint.mjs` to compare against an independent CPU p
 
 The same test substitutes [two moving shutters](shutters.blood.in) for the fixture’s `draw` method in memory. It leaves the benchmark, recordings and simulation alone. Policy `panels` closes the shutters over a dense stream. `joined` leaves one stage pixel open and `overload` moves them apart and back. Two lights stay in front. The test compares each picture with a full draw, then checks that removing the stream changes only the pictures with an opening.
 
+## Comparing the integrated players
+
+On 30 December 2026 we built `cfeb2272` and `ea19f09a` separately with Blood 0.0.26 on an M5 Pro Mac. Both used the same precompiled Metal library and the same art. The older comparisons below show how we chose and tested [the mask](#gpu-cost-behind-opaque-walls) and [the surface limit](#what-the-second-display-test-found).
+
+### GPU work and list preparation
+
+| Scene | GPU at 1280 × 720 | GPU at 3024 × 1701 | GPU speedup at 3024 | CPU per list |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 0.994 → 0.497 ms | 5.927 → 2.657 ms | 2.23× | 326 → 266 µs |
+| Six joined walls | 0.492 → 0.420 ms | 1.862 → 1.620 ms | 1.15× | 286 → 229 µs |
+| Eight staggered walls | 1.687 → 0.508 ms | 10.254 → 3.179 ms | 3.23× | 326 → 276 µs |
+
+These offscreen GPU times are medians of eight block medians. Each block ran 50 command buffers per build, alternating which ran first. A second test also reversed the order of renderer creation in 12 separate launches per scene and width. The newer build took less GPU time in **all 108 wall comparisons** across 320, 1280 and 3024 pixels. At 3024 the reductions in the repeat were 55.0%, 17.6% and 68.8%. CPU times are medians of 12 trials, each measuring 1,000 draws on the calling thread after 200 warm draws. These include the changes to Blood and the build settings.
+
+At 3024 pixels the closed shutters took 25.261 → 0.097 ms, **262×** using unrounded times. All but five of 5,289 draws disappeared. With a one-pixel opening the gain was 12.37× and with moving shutters it was 1.39×. Only the fully hidden stream reached 100×.
+
+The two Riftfall recordings never selected the mask in 300 sampled pictures. In 16 additional pairs at 3024 pixels the scout took 0.613 → 0.606 ms on the GPU and Bloom Conservatory took 0.697 → 0.708 ms. Their CPU draw times fell from 22.19 to 20.89 µs and 29.15 to 27.35 µs in eight paired trials.
+
+All 1,925 particle and 300 Riftfall Metal pictures matched byte for byte, including widths of 641 and 1,193. Both builds agreed at 50,400 particle steps, with 100,800 native draw comparisons at two interpolation weights and 10,217 Riftfall inputs. Particles, Driftline and Riftfall each matched over 10,000 ticks on native Mac, the interpreter, Chromium, WebKit, Firefox, an iPhone SE simulator and an Android 11 emulator.
+
+The signed Mac executables changed from 210,608 to 194,384 bytes for Particles and from 623,680 to 508,656 for Riftfall. Web pages grew by 245 and 294 bytes respectively. The current Android release package for Particles went from 693,114 to 680,826 bytes. The stencil option adds 1,096 bytes to the native player but fits in the same aligned package size. Each Android export replayed 100 runs with the same hash.
+
 ## Single panel and multiple panels
 
 On 28 December 2026, the same seed and recordings ran on an M5 Pro Mac with 48 GB of memory, on mains power with Low Power Mode off. The arrows go from `429087d` (one panel) to `98455cc` (up to eight). The following observations are specific to this machine.
