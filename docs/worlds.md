@@ -560,6 +560,8 @@ After an hour of ticks, 8 MiB of message history or a reload of the rules, the p
 
 Add `"connection": true` to `messages` and the adapter gets `open`. It finds a line that died, comes back and repeats what must happen. The server follows [a page of rules](connection.md), in any language and without a library.
 
+For a server whose rules are Blood too, see [rooms for 2 to 16 players](rooms.md). So far only players without a window join them.
+
 ```js
 const STATES = ["connecting", "connected", "returning", "elsewhere", "refused"], HERE = 3
 
