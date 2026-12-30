@@ -314,3 +314,21 @@ There were two distinct problems.
 
 - The player tried reducing the surface limit 13 times and restored three every time. All five drops occurred on the first submission after a reduction. The preceding frame took 28.73 to 29.61 ms to present, even though the drawing buffers looked ready. In `29ada7be` the player checks one presentation when 16 ready submissions remain before a high-refresh reduction. If the answer arrives in time and shows at least three periods of delay, the quiet period starts over. The main thread never waits for this answer. Looking back 16 submissions in these recordings gives 12 usable frames. Each took 28.71 to 29.67 ms, above the 25 ms threshold, with more than 103 ms left before the change. The other frame fell in warm-up. These timestamps cannot establish when Metal would have delivered the callback.
 - Two of the four six-wall launches stayed at two surfaces throughout. A cluster of three delays every 24 submissions can erase its own pressure before the next cluster. In `b7cfe25e` an initial late request above 80 Hz counts twice as much. A request spanning several callbacks still counts once. The pressure weights at 30 and 60 Hz and during recovery are unchanged.
+
+### Reproducing the surface delays offscreen
+
+At 960 × 540 we compared `8694e42b` and `29ada7be` in four pairs of 12 seconds per condition. Both players drew real Metal frames. While the limit was two, the harness could hold a surface until 1.9 periods after its scheduled offer. A second test input modelled the compositor. When asked, it reported a presentation 3½ periods after submission under pressure and 2½ periods after submission otherwise. Only the new build asks, and only at high refresh rates. These are synthetic delays, not display measurements. All 56,144 simulation steps in 72 runs matched the reference.
+
+| Condition at 120 Hz | Empty submission slots | Missed GPU intervals | Launches ending at two | Samples requested by new player |
+| --- | ---: | ---: | ---: | ---: |
+| Six walls, three delays in 24 submissions | 657 → 37 | 680 → 44 | 4 → 0 | 46 |
+| Four walls, sustained demand | 61 → 30 | 65 → 50 | 0 → 0 | 29 |
+| Four walls, first 40 slots | 48 → 24 | 55 → 34 | 4 → 4 | 4 |
+| Four walls, first four seconds | 54 → 27 | 68 → 47 | 3 → 4 | 16 |
+| Four walls, one delay in 20 submissions | 280 → 288 | 307 → 295 | 4 → 4 | 0 |
+
+There were 5,760 scheduled slots per build per row. During sustained demand the previous player tried reducing its limit six times, the latest player zero. In the last row both players stayed at two throughout. Skipped callbacks accounted for 2 → 13 of the empty slots in that row. The GPU gap count also reflects the spacing between completions.
+
+At 30 and 60 Hz each pair submitted the same number of pictures. The six-wall condition left 168 slots empty per build at 30 Hz and 324 at 60 Hz. Sustained pressure left 56 at each rate. GPU misses under sustained pressure went from 56 to 57 at 30 Hz and from 56 to 59 at 60 Hz. Neither rate requested a presentation sample.
+
+Run `node tests/pixels/metal.mjs pacing masks cpu` for the Metal controls. They also check that a missing presentation and a delayed report from before a hide cannot block recovery. The surface changes kept the shipping Mac executable at 177,824 bytes for Particles and 475,680 for Riftfall.
