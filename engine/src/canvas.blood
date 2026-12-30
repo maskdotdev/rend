@@ -124,6 +124,7 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.cover = 0
     c.sheet = 0
     c.rest = [0; 2]
+    c.no_values() // with values
     c.no_pieces() // with pieces
     c.stage()
 }

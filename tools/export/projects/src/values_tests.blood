@@ -1,0 +1,367 @@
+// Numbers for one picture, from the game to the pixels of every renderer, with tests/games/loupe: a magnifier over an old sheet.
+//
+//     ./rend blood test tools/export/projects -k "values: "
+namespace projects
+
+priv const LOUPE: str = "tests/games/loupe"
+
+// ---- Settings, shaders and files ----
+
+test "values: a game asks for them with a shader that reads them" {
+    provide { std.sys.MemFs } {
+        draw_seed()?
+        assert draw_settings("quads", r#"{"fragment":["a.frag"],"values":true}"#)?.contains(r#""values":true"#)
+        for plain in [r#"{"fragment":["a.frag"]}"#, r#"{"fragment":["a.frag"],"values":false}"#] { assert !draw_settings("quads", plain)?.contains("values") }
+        for (renderer, settings, message) in [
+            ("quads", r#"{"values":true}"#, "has values, but no shader that could read them"),
+            ("quads", r#"{"fragment":["a.frag"],"values":8}"#, "needs true or false for presentation.values"),
+            ("stage", r#"{"values":true}"#, "has an unsupported presentation setting 'values'"),
+        ] { assert draw_settings(renderer, settings)? == "g.json $message" }
+    }
+}
+
+priv fn loupe_marks(values: bool, clips: bool) -> str {
+    packet_pages(packet_values("a\n// @VALUES@ row\n// @CLIPS@ layout(x) y;\n// @CLIPS@ edge\nb\n", values, clips), 1, clips, false, 0, false)
+}
+
+test "values: the shaders have them only when a game does" {
+    provide { std.sys.Host } {
+        assert loupe_marks(false, false) == "a\nb\n"
+        assert loupe_marks(false, true) == "a\nlayout(x) y;\nedge\nb\n"
+        // The numbers lie in the table of the windows, so that is there also without any window.
+        assert loupe_marks(true, false) == "a\nrow\nlayout(x) y;\nb\n"
+        assert loupe_marks(true, true) == "a\nrow\nlayout(x) y;\nedge\nb\n"
+        let root = std.sys.Fs.resolve(".")?
+        for file in ["engine/shaders/quads.vert", "engine/shaders/quads.frag"] {
+            for clips in [false, true] {
+                let plain = std.text.from_utf8_lossy(packet_code(root, file, 1, clips)?)
+                let with = std.text.from_utf8_lossy(packet_code(root, file, 1, clips, false, false, true)?)
+                assert !plain.contains("vValues") && !plain.contains("vSpot") && with.contains("vValues") && with.contains("vSpot")
+                assert plain.contains("uBoxes[255]") == (clips && file.ends_with("vert")) && with.contains("uBoxes[255]") == file.ends_with("vert")
+            }
+        }
+    }
+}
+
+test "values: a game without them has none of their file, lines or room" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let found = Found { name: "loupe", home: LOUPE.clone() }
+        let game = resolve_game(root, found, .None, false, true)?.project.clone()
+        let plan = source_plan(root, found, "game")?
+        let all: Vec<Map<str, str>> = []
+        for without in ["", "values", "clips", "values clips"] {
+            let out = Map.new<str, str>()
+            let _ = stage_game(root, pond_with(game, "presentation", without_keys(field(game, "presentation"), without.split(" "))), plan, false, mut out)?
+            all.push(move out)
+        }
+        let (own, list) = ("engine/src/values.blood", "engine/src/canvas.blood")
+        for i in [0u64, 2] { assert (all[i].lookup(own) ?? "").contains("VALUE_ROWS: u32 = 2\n") }
+        for i in [1u64, 3] {
+            let files = all[i].clone()
+            assert !files.contains(own)
+            for path in files.keys_view() { if path.starts_with("engine/") { assert !(files.lookup(path) ?? "").contains("with values") && !(files.lookup(path) ?? "").contains("VALUE_ROWS") } }
+        }
+        // They are the first of the windows, or have two places of their own.
+        let room = [stage_room(files.lookup(list) ?? "") for files in all]
+        assert room[0] == room[1] && room[2] == room[3] + 2 && room[1] == room[3] + 255
+    }
+}
+
+// ---- Pixels ----
+
+/// The game, with other lines in place of some of its own, and without some of its settings.
+priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = resolve_game(root, Found { name: "loupe", home: LOUPE.clone() }, .None, false, true)?.project.clone()
+    let edits = std.json.object()
+    let rules = path_read("$root/$LOUPE/src/loupe.blood")?
+    if from != "" {
+        if rules.split(from).len() != 2 { fail Invalid { message: "The loupe has no '$from' any more" } }
+        rules = rules.replace(from, to)
+    }
+    if without.contains("values") {
+        // No game can call it then, so its lines go as well.
+        rules = std.text.join([line.clone() for line in rules.split("\n") if !line.contains("c.value(")], "\n")
+    }
+    if without.contains("clips") { rules = std.text.join([line.clone() for line in rules.split("\n") if !line.contains("clip(")], "\n") }
+    edits.push("$LOUPE/src/loupe.blood", string_value(rules))
+    project = pond_with(project, "edits", edits.finish())
+    if without != "" { project = pond_with(project, "presentation", without_keys(field(project, "presentation"), without.split(" "))) }
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+}
+
+/// What the patient bot sees after this many ticks.
+priv fn loupe_list(p: Pond, ticks: u64, seed: u32 = 3) -> Vec<u8> fails { Invalid } {
+    let reel = p.reel([], seed)?
+    for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
+    picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+}
+
+/// Where the numbers of a list begin, in words.
+priv fn loupe_row(list: [u8]) -> u64 { POND_WHOLE + 8 * (module_word(list, 0, 32) + module_word(list, 0, 33)) }
+priv fn loupe_values(list: [u8]) -> Vec<u32> { [module_word(list, 0, loupe_row(list) + i).to_u32() for i in 0..8u64] }
+priv fn loupe_with(list: [u8], which: u64, number: u32) -> Vec<u8> {
+    let out = list.to_vec()
+    std.bytes.store_u32_le_slice(mut out, 4 * (loupe_row(list) + which), number)
+    out
+}
+priv fn loupe_pair(x: i64, y: i64) -> u32 { (x * 16 & 65535).to_u32() | (y * 16 & 65535).to_u32() << 16 }
+
+test "values: each picture begins with zeros, the last call counts and the run knows nothing of them" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        // The third time, the numbers are for a while the same as the edges of the window that follows.
+        let lines: Vec<str> = ["c.value(6, w.tick)", "if w.tick == 2 { c.value(5, 7); c.value(5, 9) }", "if w.tick == 4 { c.value(8, 1) }",
+            "if w.tick == 3 { c.value(0, 360 * 256); c.value(1, 8 * 256); c.value(2, 472 * 256); c.value(3, 48 * 256) }", "c.clip("]
+        let odd = "        ${std.text.join(lines, "\n        ")}"
+        let p = loupe_build(root, "        c.clip(", odd)?
+        let reel = p.reel([], 4)?
+        for tick in 0..5u64 {
+            let world = reel.seat.room.world
+            let before = reel.seat.machine.memory[world.at..world.at + 4 * world.words].to_vec()
+            let drawn = try { picture_drawn(p.module, mut reel.seat, reel.view, 256)? }
+            if tick == 4 { assert pond_said(try { let _ = drawn? }) != ""; break }
+            let list = drawn?
+            assert loupe_values(list) == [loupe_pair(120, 160), loupe_pair(56, 14), 0xf6c860ff, 0xffb04040, 0, if tick == 2 { 9u32 } else { 0 }, tick.to_u32(), 0]
+            // The window of the strip is the first behind them.
+            let strip = module_word(list, 0, 32) - 1
+            assert module_word(list, 0, 38) == 3 && module_word(list, 0, POND_WHOLE + 8 * strip + 6) >> 24 == 3
+            assert [module_word(list, 0, loupe_row(list) + 8 + i) for i in 0..4u64] == [360 * 256, 8 * 256, 472 * 256, 48 * 256]
+            assert reel.seat.machine.memory[world.at..world.at + 4 * world.words] == before
+            p.tick(mut reel, 0)?
+        }
+        // Without them the same keys end in the same world, so a recording is the same file.
+        let plain = loupe_build(root)?
+        let (tape, ticks) = plain.played(0, [])?
+        assert loupe_build(root, "", "", "values")?.played(0, [])? == (tape, ticks)
+        // With no windows there are two rows and no more.
+        let alone = loupe_list(loupe_build(root, "", "", "clips")?, 40)?
+        assert module_word(alone, 0, 38) == 2 && loupe_values(alone) == loupe_values(loupe_list(plain, 40)?)
+    }
+}
+
+priv fn loupe_soft(low: f64, high: f64, x: f64) -> f64 { let t = std.num.clamp((x - low) / (high - low), 0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+priv fn loupe_half(both: u32, upper: bool) -> f64 {
+    let n = if upper { both >> 16 } else { both & 65535 }
+    (if n > 32767 { n.to_f64() - 65536.0 } else { n.to_f64() }) / 16.0
+}
+priv fn loupe_color(rgba: u32) -> [f64; 4] { [(rgba >> 24).to_f64() / 255.0, (rgba >> 16 & 255).to_f64() / 255.0, (rgba >> 8 & 255).to_f64() / 255.0, (rgba & 255).to_f64() / 255.0] }
+
+/// What paper.frag says of a color at a place of the stage, worked out apart from every renderer. It can be above 1, which a
+/// picture cuts off only after the share that a stamp covers.
+priv fn loupe_seen(values: [u32], color: [f64; 3], x: f64, y: f64) -> [f64; 3] {
+    let (i, j) = (x - loupe_half(values[0], false), y - loupe_half(values[0], true))
+    let far = (i * i + j * j).sqrt()
+    let (radius, soft) = (loupe_half(values[1], false), loupe_half(values[1], true))
+    let under = 1.0 - loupe_soft(radius - soft, radius, far)
+    let (rim, wash) = (loupe_color(values[2]), loupe_color(values[3]))
+    let gray = (color[0] * 0.3 + color[1] * 0.59 + color[2] * 0.11) * 0.45
+    let dust = std.f64.sin((x + loupe_half(values[4], false)) * 0.21) * std.f64.sin((y + loupe_half(values[4], true)) * 0.17)
+    let ring = rim[3] * (1.0 - loupe_soft(1.0, 3.0, (far - radius).abs()))
+    let out = [0.0f64; 3]
+    for c in 0..3u64 {
+        let seen = gray * (1.0 - under) + (color[c] + wash[c] * wash[3]) * under + values[7].to_f64() / 1000.0 * dust * dust
+        out[c] = seen * (1.0 - ring) + rim[c] * ring
+    }
+    out
+}
+
+priv fn loupe_sheet(x: f64, y: f64) -> [f64; 3] {
+    let plain = [0.86f64, 0.78, 0.62]
+    let (across, down) = ([0.031f64, 0.043, 0.057], [0.047f64, 0.029, 0.037])
+    let out = [0.0f64; 3]
+    for c in 0..3u64 { out[c] = plain[c] * 0.65 + (0.5 + 0.5 * std.f64.sin(x * across[c] + y * down[c])) * 0.35 }
+    out
+}
+
+/// The middle of a quad, in stage pixels.
+priv fn loupe_middle(list: [u8], i: u64) -> (f64, f64) {
+    let at = POND_WHOLE + 8 * i
+    let (x, y) = (module_word(list, 0, at) & 0xffffff, module_word(list, 0, at + 1) & 0xffffff)
+    ((if x >= 8388608 { x.to_f64() - 16777216.0 } else { x.to_f64() }) / 256.0, (if y >= 8388608 { y.to_f64() - 16777216.0 } else { y.to_f64() }) / 256.0)
+}
+
+/// The most that a picture differs from that, in levels. Only the strip is left out, where the sheet has
+/// another scale.
+priv fn loupe_apart(picture: [u8], list: [u8], zoom: u64, values: [u32]) -> f64 {
+    // The first quad is the sheet. What lies outside the stage is not in the list.
+    let left = loupe_middle(list, 0).0 - 480.0
+    let kinds = pond_kinds(list)
+    let stamps = [loupe_middle(list, i) for i in 0..kinds.len() if kinds[i] == 129]
+    // Without a window the second sheet covers all that it reaches.
+    let strip = if module_word(list, 0, 38) == 2 { [119.0f64, 480.0, 0.0, 181.0] } else { [359.0f64, 473.0, 7.0, 49.0] }
+    let most = 0.0f64
+    for row in 0..320 * zoom { for column in 0..480 * zoom {
+        let (x, y) = ((column.to_f64() + 0.5) / zoom.to_f64(), (row.to_f64() + 0.5) / zoom.to_f64())
+        if x > strip[0] && x < strip[1] && y > strip[2] && y < strip[3] { continue }
+        let want = loupe_seen(values, loupe_sheet(x - left, y), x, y)
+        for c in 0..3u64 { want[c] = std.num.clamp(want[c], 0.0, 1.0) }
+        for (i, j) in stamps {
+            let inside = 1.0 - loupe_soft(0.7, 1.0, ((x - i) * (x - i) + (y - j) * (y - j)).sqrt() / 14.0)
+            if inside <= 0.0 { continue }
+            let red = loupe_seen(values, [0.85, 0.12, 0.1], x, y)
+            for c in 0..3u64 { want[c] = std.num.clamp(want[c] * (1.0 - inside) + std.num.clamp(red[c] * inside, 0.0, 1.0), 0.0, 1.0) }
+        }
+        for c in 0..3u64 { most = std.num.max(most, (want[c] * 255.0 - picture[4 * (480 * zoom * row + column) + c].to_f64()).abs()) }
+    } }
+    most
+}
+
+test "values: the painter draws what the shader says of every pixel, wherever the picture has moved" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for without in ["", "clips"] {
+            let p = loupe_build(root, "", "", without)?
+            // At rest, on the way, far along the sheet, and with a glass that has left the stage to the upper left.
+            let moved = loupe_list(p, 200)?
+            let lists: Vec<Vec<u8>> = [loupe_list(p, 0)?, loupe_list(p, 60)?, moved.clone(), loupe_with(loupe_with(moved, 0, loupe_pair(-20, -13)), 4, loupe_pair(-900, 77))]
+            assert module_word(lists[2], 0, POND_WHOLE) != module_word(lists[0], 0, POND_WHOLE)
+            for zoom in [1u64, 2] {
+                let pictures = p.paint(lists.clone(), pond_view([480, 320], zoom))?
+                for i in 0..lists.len() {
+                    let values = loupe_values(lists[i])
+                    let most = loupe_apart(pictures[i], lists[i], zoom, values)
+                    std.sys.Stdio.eprintln("loupe $i at $zoom: at most $most levels apart")
+                    assert most <= 1.5
+                    // Every number counts.
+                    for which in [0u64, 1, 2, 3, 4, 7] {
+                        let other = values.clone()
+                        other[which] ^= 0x00400040
+                        assert loupe_apart(pictures[i], lists[i], zoom, other) > 3.0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "values: the painter refuses a list that lacks them or cuts to one of them" {
+    provide { std.sys.Host } {
+        let p = loupe_build(std.sys.Fs.resolve(".")?)?
+        let list = loupe_list(p, 40)?
+        let _ = p.paint([list.clone()], pond_view([480, 320]))?
+        let few = list.clone()
+        std.bytes.store_u32_le_slice(mut few, 4 * 38, 1)
+        assert pond_said(try { let _ = p.paint([few], pond_view([480, 320]))? }) != ""
+        for number in [1u32, 2] {
+            let cut = list.clone()
+            let at = 4 * (POND_WHOLE + 6)
+            std.bytes.store_u32_le_slice(mut cut, at, std.bytes.load_u32_le(list, at) | number << 24)
+            assert pond_said(try { let _ = p.paint([cut], pond_view([480, 320]))? }) != ""
+        }
+    }
+}
+
+priv fn loupe_browse(root: str, mut c: Chrome)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    for without in ["", "clips"] {
+        let p = loupe_build(root, "", "", without)?
+        let name = if without == "" { "loupe" } else { "loupe without windows" }
+        let (tape, length) = p.played(0, [])?
+        let options = std.json.object()
+        options.push("tape", string_value(html_base64(tape)))
+        let tab = c.visit("file://${html_build(root, p.project, options.finish())?}?test", [480, 320], true)?
+        let at = 0u64
+        for i in 0..4u64 {
+            let tick = (2 * i + 1) * length / 8
+            let _ = c.ask(tab, "advance(${tick - at})")?
+            at = tick
+            let (list, shown) = (c.words(tab, "rendTest.packets()")?, c.look(tab)?)
+            let painted = p.paint([list.clone(), loupe_with(list, 0, loupe_values(list)[0] + 64)], pond_view([480, 320]))?
+            pond_agrees("$name, moment $i", painted[0], shown, 480)?
+            // Four pixels to the right is another picture.
+            if pond_apart(painted[1], shown, 480).same { fail Invalid { message: "The limits missed another place" } }
+        }
+
+        // On an even sheet nothing moves by itself. Then the card has nothing to do, and one number is enough to wake it.
+        let still = c.visit("file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+        let _ = c.ask(still, "advance(5)")?
+        let _ = c.ask(still, "((p, d) => { window.sent = 0; p.drawArraysInstanced = function (...a) { sent++; return d.apply(this, a) } })(WebGL2RenderingContext.prototype, WebGL2RenderingContext.prototype.drawArraysInstanced)")?
+        let rest = c.words(still, "rendTest.packets()")?
+        let _ = c.ask(still, "advance(20)")?
+        let idle = c.ask(still, "sent")?.as_u64() ?? 99
+        if idle != 0 { fail Invalid { message: "A picture that rests was drawn $idle times" } }
+        c.hold(still, "ArrowRight")?
+        let _ = c.ask(still, "advance(4)")?
+        let (list, sent) = (c.words(still, "rendTest.packets()")?, c.ask(still, "sent")?.as_u64() ?? 0)
+        let same = list.clone()
+        for which in 0..8u64 { same = loupe_with(same, which, loupe_values(rest)[which]) }
+        // The clock of the scene is one more word, which a picture without a moving shader ignores.
+        std.bytes.store_u32_le_slice(mut same, 4, module_word(rest, 0, 1).to_u32())
+        if same != rest || loupe_values(list) == loupe_values(rest) { fail Invalid { message: "More than the numbers has changed" } }
+        if sent == 0 { fail Invalid { message: "New numbers drew nothing" } }
+        pond_agrees("$name after new numbers", p.paint([list.clone()], pond_view([480, 320]))?[0], c.look(still)?, 480)?
+        c.lose(still)?
+        let _ = c.ask(still, "advance(1)")?
+        let again = c.words(still, "rendTest.packets()")?
+        pond_agrees("$name with a new card", p.paint([again], pond_view([480, 320]))?[0], c.look(still)?, 480)?
+    }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "values: a page draws them like the painter, rests with them and wakes for one" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = chrome_open()?
+        let done = try { loupe_browse(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
+
+/// Moments for the renderers that draw a list from a file, with a glass half outside the stage as the last one.
+priv fn loupe_lists(p: Pond) -> Vec<Vec<u8>> fails { Invalid } {
+    let last = loupe_list(p, 200)?
+    [loupe_list(p, 60)?, last.clone(), loupe_with(last, 0, loupe_pair(-20, -13))]
+}
+
+@tag("metal") @timeout(ms: 180000)
+test "values: the renderer of the Mac player draws them like the painter" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for without in ["", "clips"] {
+            let p = loupe_build(root, "", "", without)?
+            let dir = "$root/.rend/qa/loupe-metal-${std.sys.Process.pid()}"
+            build_make(dir)?
+            let done = try {
+                pond_metal(p, dir)?
+                for list in loupe_lists(p)? { for zoom in [1u64, 2] {
+                    pond_agrees("Metal at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], pond_mac(root, dir, list, [480, 320], zoom)?, 480 * zoom)?
+                } }
+            }
+            build_clear(dir)?
+            assert pond_said(done) == ""
+        }
+    }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "values: the renderer of the portable player draws them like the painter" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let build = "$root/.rend/quads/plain"
+        let sdl = app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
+        let _ = app_run("cmake", ["-S", "$root/tests/native-quads", "-B", build.clone(), "-DCMAKE_BUILD_TYPE=Release", "-DSDL_SOURCE=$sdl"], root)?
+        let _ = app_run("cmake", ["--build", build.clone(), "--target", "quads", "--parallel", "4"], root)?
+        for without in ["", "clips"] {
+            let p = loupe_build(root, "", "", without)?
+            let dir = "$root/.rend/qa/loupe-opengl-${std.sys.Process.pid()}"
+            build_make(dir)?
+            let done = try {
+                packet_publish("$dir/art", packet_prefix(player_bytes(art_build(root, p.project)?)?)?)?
+                for list in loupe_lists(p)? {
+                    packet_publish("$dir/list", list)?
+                    for zoom in [1u64, 2] {
+                        let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
+                        pond_agrees("OpenGL at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], player_bytes("$dir/rgba")?, 480 * zoom)?
+                    }
+                }
+            }
+            build_clear(dir)?
+            assert pond_said(done) == ""
+        }
+    }
+}

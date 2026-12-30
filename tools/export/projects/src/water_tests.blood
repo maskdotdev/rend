@@ -368,7 +368,7 @@ priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.P
     let mac = "${p.root}/$APP_MAC"
     let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
         "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
-    if draw_truthy(field(presentation, "clips")) { args.push("-DREND_CLIPS") }
+    if draw_truthy(field(presentation, "clips")) || draw_truthy(field(presentation, "values")) { args.push("-DREND_CLIPS") }
     if field(presentation, "repeats").len() > 0 { args.push("-DREND_REPEATS") }
     for word in library { args.push(word.clone()) }
     for name in ["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"] { args.push("-framework"); args.push(name.clone()) }

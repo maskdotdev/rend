@@ -111,7 +111,7 @@ priv fn shade_entry(r: ShadeReader) -> str {
         for i in 0..v.of.n {
             let from = if v.of.n == 1 { "p.${v.name}" } else { "p.${v.name}[$i]" }
             let value = if v.name == "gl_FragCoord" && i < 2 { if i == 0 { "x" } else { "shade_f(p.frame_height) - y" } }
-                else if v.name == "vLocal" || v.name == "vTexel" || v.name == "vAt" {
+                else if v.name == "vLocal" || v.name == "vTexel" || v.name == "vAt" || v.name == "vSpot" {
                     smooth = true
                     "shade_smooth(p.${v.name}[$i], p.${v.name}_dx[$i], p.${v.name}_dy[$i], across, down)"
                 }
