@@ -10,7 +10,7 @@ priv const PIECES_PAGES: u64 = 12
 priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let p = field(raw, "pieces")
     if !typed || field(raw, "renderer").as_str() != .Some("quads") { fail Invalid { message: "$config needs a typed world and the quads renderer for pieces" } }
-    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files"], config)?
+    core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits"], config)?
     let painter = field(p, "painter").as_str() ?? ""
     let folder = source_path(home, painter)
     if painter == "" || painter.starts_with("@") || !path_exists(path_join(root, "$folder/package.blood")) {
@@ -35,6 +35,8 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     out.push("filesMiB", std.json.Value.from_u64(pieces_number(p, "filesMiB", 16, 1, 256, config)?))
     out.push("stateMiB", std.json.Value.from_u64(pieces_number(p, "stateMiB", 16, 1, 256, config)?))
     if beside { out.push("beside", .Bool { value: true }) }
+    let place = pieces_number(p, "placeBits", 0, 0, 32, config)?
+    if place != 0 { out.push("placeBits", std.json.Value.from_u64(place)) }
     let files = std.buf.new<std.json.Value>()
     let bad = "$config needs pieces.files to list files of the game, numbered from 1"
     if has(p, "files") {
@@ -47,8 +49,63 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
         }
     }
     out.push("files", .List { items: move files })
+    let tiles = pieces_tiles(p, config)?
+    if tiles.len() != 0 {
+        out.push("tiles", media_list(move tiles))
+        out.push("tilesMiB", std.json.Value.from_u64(pieces_number(p, "tilesMiB", 32, 1, 256, config)?))
+    } else if has(p, "tilesMiB") { fail Invalid { message: "$config needs pieces.tiles for pieces.tilesMiB" } }
     out.finish()
 }
+
+/// Where the tiles of each source lie, as an address with the numbers of the tile in it.
+priv fn pieces_tiles(p: std.json.Value, config: str) -> Vec<std.json.Value> fails { Invalid } {
+    let tiles: Vec<std.json.Value> = []
+    if !has(p, "tiles") { return tiles }
+    let bad = "$config needs pieces.tiles to list up to 16 addresses such as { \"address\": \"tiles/{z}/{x}/{y}\" }"
+    let .List { items } = field(p, "tiles") else { fail Invalid { message: bad.clone() } }
+    if items.len() == 0 || items.len() > 16 { fail Invalid { message: bad.clone() } }
+    for item in items.view_of() {
+        core_record(item, "source of tiles", ["address", "mostKiB"], config)?
+        let address = field(item, "address").as_str() ?? ""
+        let bare = address.clone()
+        for name in ["{z}", "{x}", "{y}"] { if !address.contains(name) { fail Invalid { message: bad.clone() } }; bare = bare.replace(name, "") }
+        let far = bare.starts_with("https://") || bare.starts_with("http://")
+        if bare.contains("{") || bare.contains("}") || bare.starts_with("//") || bare.contains(":") && !far { fail Invalid { message: bad.clone() } }
+        let one = std.json.object()
+        one.push("address", string_value(address))
+        one.push("mostKiB", std.json.Value.from_u64(pieces_number(item, "mostKiB", 1024, 1, 16384, config)?))
+        tiles.push(one.finish())
+    }
+    tiles
+}
+
+/// The desk's exports. One that brings tiles has more to keep, which a game without them does not carry.
+priv fn pieces_desk(project: std.json.Value) -> str {
+    let tiles = field(field(project, "pieces"), "tiles")
+    let place = field(field(project, "pieces"), "placeBits").as_u64() ?? 0
+    let desk = PIECES_DESK.replace("open(cells, painters)", "open(cells, painters, $place)")
+    if core_empty(tiles) { return desk }
+    let most = std.text.join(["${field(explain_item(tiles, i), "mostKiB").as_u64() ?? 0}u32" for i in 0..tiles.len()], ", ")
+    let limit = (field(field(project, "pieces"), "tilesMiB").as_u64() ?? 0) << 10
+    let text = desk.replace("pieces.Desk", "pieces.TiledDesk").replace("d[0]", "d[0].desk")
+    let text = text.replace("d[0].desk.open(cells, painters, $place)", "d[0].open(cells, painters, $place, [$most], $limit)")
+        .replace("d[0].desk.state.budget(", "d[0].budget(").replace("pieces.next<World>(r, mut d[0].desk,", "pieces.next_tiled<World>(r, mut d[0],")
+    "$text$PIECES_TILED"
+}
+
+priv const PIECES_TILED: str = r#"
+@export("rend_desk_list")
+pub fn rend_desk_list() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
+
+@export("rend_desk_arrived")
+pub fn rend_desk_arrived(mut d: [pieces.TiledDesk], ticket: u32, size: u32, how: u32, now: u32) { d[0].tiles.arrived(mut d[0].desk.state, ticket, size, how, now) }
+
+@export("rend_desk_loading")
+pub fn rend_desk_loading(d: [pieces.TiledDesk]) -> u32 { d[0].tiles.coming() }
+
+@export("rend_desk_held")
+pub fn rend_desk_held(d: [pieces.TiledDesk]) -> u32 { d[0].tiles.bytes() }
+"#
 
 priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most: u64, config: str) -> u64 fails { Invalid } {
     if has(p, name) { core_whole(field(p, name), "pieces.$name", least, most, config)? } else { usual }
@@ -56,7 +113,7 @@ priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most
 
 /// Adds the package that decides what is painted and shown when. The game's own package depends on it.
 priv fn player_pieces_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    for file in ["package", "src/policy", "src/session"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
+    for file in ["package", "src/policy", "src/session", "src/tiles"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
 }
 
 priv fn player_pieces(project: std.json.Value) -> bool { !core_empty(field(project, "pieces")) }
@@ -144,17 +201,17 @@ pub fn rend_shelf_size() -> u32 { std.mem.size_of<pieces.Shelf>().to_u32() }
 pub fn rend_shelf_place(mut s: [pieces.Shelf], wanted: [u32], sizes: [u32], mut room: [u8], mut table: [u32]) -> u32 { s[0].place(wanted, sizes, mut room, mut table) }
 
 @export("rend_more")
-pub fn rend_more(box: u64, orders: [rend.Order], stage: u32, table: [u32], bytes: [u8], mut out: [u32]) -> u32 {
+pub fn rend_more(box: u64, orders: [rend.Order], stage: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut out: [u32]) -> u32 {
     let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
-    let got = pieces.more<@NAME@.Painter>(mut all[0], orders[0], stage, table, bytes, mut out)
+    let got = pieces.more<@NAME@.Painter>(mut all[0], orders[0], stage, table, bytes, spans, tiled, mut out)
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
 }
 
 @export("rend_paint")
-pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], mut out: [u32], mut beside: [u8]) -> u32 {
+pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut out: [u32], mut beside: [u8]) -> u32 {
     let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED }
-    let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, mut out, mut beside)
+    let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, spans, tiled, mut out, mut beside)
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
 }

@@ -223,7 +223,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
-    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${if player_pieces(job.project) { PIECES_DESK.clone() } else { "" }}")?
+    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${if player_pieces(job.project) { pieces_desk(job.project) } else { "" }}")?
     build_make(dir)?
     let header = "$dir/game.h"
     let module = player_module(job.target)

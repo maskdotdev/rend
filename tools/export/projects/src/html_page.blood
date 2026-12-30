@@ -217,11 +217,11 @@ priv fn html_picture_list(root: str, project: std.json.Value, pages: Pages, earl
 priv fn html_pieces(root: str, plan: HtmlPlan, painter: str, beside: str) -> HtmlFiles needs { std.sys.Fs } fails { Invalid } {
     let pieces = field(plan.project, "pieces")
     let settings = std.json.object()
-    html_pick(mut settings, pieces, ["side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside"])
+    html_pick(mut settings, pieces, ["side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "tiles"])
     let text = std.bytes.Bytes.new()
     let rows: Vec<std.json.Value> = []
     let paths: Vec<str> = [painter.clone()]
-    for file in stage_strings(field(pieces, "files")) { paths.push("$root/$file") }
+    for file in stage_strings(field(pieces, "files")) { paths.push(path_resolve(root, file)) }
     for i in 0..paths.len() {
         let raw = player_bytes(paths[i])?
         let row: Vec<std.json.Value> = [std.json.Value.from_u64(raw.len())]

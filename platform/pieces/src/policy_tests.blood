@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0, tiled: 0, stale: 0, fixed: 0,
         busy: [0; 4], owner: [0; 256], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -112,6 +112,25 @@ test "pieces: the old version stays until the new one is complete" {
     let new = shows([(1, 1, 100)])
     assert all[0].settle(mut new, 32)
     assert source(new, 0) is .Some(after) && after != before
+}
+
+test "pieces: another place that only its version tells apart never stands in" {
+    // Which quad 0 shows for each number of bits, after place 1 was shown with version 0x80000001.
+    for (bits, version, stands) in [(0u32, 1u32, true), (1, 1, false), (1, 0x80000002, true), (17, 0x80007fff, true), (17, 0x80008001, false), (31, 0x80000000, true), (32, 0x80000000, false)] {
+        let all = states(4, 1)
+        assert all[0].open(4, 1, bits)
+        let list = shows([(1, 0x80000001, 100)])
+        assert all[0].settle(mut list, 0)
+        let _ = work(mut all[0], 0)
+        let next = shows([(1, version, 100)])
+        assert all[0].settle(mut next, 16)
+        assert (source(next, 0) is .Some(_)) == stands
+        assert all[0].empty() == if stands { 0 } else { 1 }
+        // Only a place with nothing to show gets a draft.
+        assert all[0].next() is .Some(n) && n.draft == !stands
+    }
+    let all = states(4, 1)
+    assert !all[0].open(4, 1, 33)
 }
 
 test "pieces: what left the picture is dropped at once and its painter answers for nothing" {

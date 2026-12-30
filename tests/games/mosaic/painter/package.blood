@@ -1,0 +1,1 @@
+Package { name: "mosaic_painter", caps: [], deps: [Dep { name: "rend" }] }

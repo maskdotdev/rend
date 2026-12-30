@@ -39,7 +39,8 @@ struct Entry {
     due: u32 = 0, area: u32 = 0, // milliseconds, and pixels of the stage
     stage: u32 = 0, cell: u32 = 0, shrink: u32 = 0, soft: u32 = 0,
     job: u32 = 0, // its number and 1
-    fails: u32 = 0, again: u32 = 0
+    fails: u32 = 0, again: u32 = 0,
+    known: u32 = 0, ready: u32 = 0 // with tiles: whether the game said which, and the stage to paint now and 1
 }
 
 @derive(Copy, Eq) @repr(C)
@@ -54,6 +55,8 @@ struct Job {
 pub struct State {
     cells: u32, painters: u32, frame: u32, now: u32, tickets: u32,
     units: u32, clean: u32, cadence: u32, left: u32, spent: u32, most: u32,
+    tiled: u32, stale: u32, // whether a piece waits for tiles, and whether anything about the pieces changed
+    fixed: u32, // the bits of a version that belong to the place
     busy: [u32; 4], // the ticket that each painter works on
     owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
     jobs: [Job; 8],
@@ -68,9 +71,10 @@ pub fn band(width: u32) -> u32 { std.num.max(8u32, BAND / std.num.max(width, 1) 
 fn Entry.width(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size & 0xffff) >> shrink) }
 fn Entry.height(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size >> 16) >> shrink) }
 
-/// Forgets everything. One cell is always kept for what replaces a piece in view, so there have to be two.
-pub fn State.open(mut s: State, cells: u32, painters: u32) -> bool {
-    if cells < 2 || cells.to_u64() > CELLS || painters == 0 || painters.to_u64() > PAINTERS { return false }
+/// Forgets everything. One cell is always kept for what replaces a piece in view, so there have to be two. The `place`
+/// highest bits of a version say where a piece is, like its place, and not which edition of it.
+pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0) -> bool {
+    if place > 32 || cells < 2 || cells.to_u64() > CELLS || painters == 0 || painters.to_u64() > PAINTERS { return false }
     s.cells = cells
     s.painters = painters
     s.frame = 1
@@ -82,6 +86,9 @@ pub fn State.open(mut s: State, cells: u32, painters: u32) -> bool {
     s.left = 0
     s.spent = 0
     s.most = 0
+    s.tiled = 0
+    s.stale = 1
+    s.fixed = if place == 32 { 0xffffffff } else { ~(0xffffffff >> place) }
     s.busy = [0; 4]
     s.owner = [0; 256]
     s.jobs = [Job {}; 8]
@@ -94,6 +101,7 @@ pub fn State.lost(mut s: State, cells: u32) {
     s.cells = std.num.min(std.num.max(cells, 2), s.cells)
     s.owner = [0; 256]
     s.jobs = [Job {}; 8]
+    s.stale = 1
     for i in 0..ENTRIES {
         s.entries[i].cell = 0
         s.entries[i].stage = EMPTY
@@ -145,7 +153,7 @@ fn State.older(mut s: State, entry: u64) -> u32 {
     let best = ENTRIES
     for i in 0..ENTRIES {
         let o = s.entries[i]
-        if o.cell == 0 || o.place != e.place || o.painter != e.painter || o.size != e.size { continue }
+        if o.cell == 0 || o.place != e.place || o.painter != e.painter || o.size != e.size || (o.version ^ e.version) & s.fixed != 0 { continue }
         if best == ENTRIES || o.last() > s.entries[best].last() { best = i }
     }
     if best == ENTRIES { return 0 }
@@ -160,6 +168,7 @@ fn State.older(mut s: State, entry: u64) -> u32 {
 pub fn State.settle(mut s: State, mut list: [u32], now: u32) -> bool {
     s.frame += 1
     s.now = now
+    s.stale = 1
     if list.len() < HEAD { return false }
     let quads = list[32].to_u64() + list[33].to_u64()
     let table = HEAD + 8 * (quads + (list[38].to_u64() + 1) / 2)
@@ -268,6 +277,7 @@ fn State.end(mut s: State, job: u64) {
     if j.cell != 0 { s.owner[j.cell.to_u64() - 1] = 0 }
     s.entries[j.entry.to_u64()].job = 0
     s.jobs[job] = Job {}
+    s.stale = 1
 }
 
 /// Where a piece could go. `cell` is a free one and 1, `from` the entry that gives its own up. Without either everything there
@@ -300,7 +310,7 @@ fn State.room(s: State, entry: u64) -> Room {
 
 /// A piece to paint and who paints it.
 @derive(Copy, Eq)
-pub struct Next { entry: u64, painter: u32, place: u32, version: u32, size: u32, worker: u32, draft: bool, priv room: Room }
+pub struct Next { entry: u64, painter: u32, place: u32, version: u32, size: u32, worker: u32, draft: bool, ready: u32, priv room: Room }
 
 /// The piece whose paint is missing most, while a painter is free.
 pub fn State.next(s: State) -> Option<Next> {
@@ -313,7 +323,7 @@ pub fn State.next(s: State) -> Option<Next> {
         let least = NONE
         for i in 0..ENTRIES {
             let e = s.entries[i]
-            if e.stage == FINAL || e.job != 0 || e.painter == 0 || e.fails != 0 && early(s.now, e.again) { continue }
+            if e.stage == FINAL || e.job != 0 || e.painter == 0 || s.tiled != 0 && e.ready == 0 || e.fails != 0 && early(s.now, e.again) { continue }
             let now = s.urgency(e)
             if now >> 32 >= class && now < least { least = now; best = i }
         }
@@ -322,7 +332,7 @@ pub fn State.next(s: State) -> Option<Next> {
         let e = s.entries[best]
         if room.cell != 0 || room.from != ENTRIES {
             return .Some(Next { entry: best, painter: e.painter, place: e.place, version: e.version, size: e.size, worker: worker.to_u32(),
-                draft: least >> 32 == IN_VIEW_EMPTY, room })
+                draft: least >> 32 == IN_VIEW_EMPTY, ready: e.ready, room })
         }
         // The others like it find no room either. What only replaces its own older one may.
         class = (least >> 32) + 1
@@ -354,6 +364,7 @@ pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
     s.jobs[slot] = Job { ticket: s.tickets, entry: by.entry.to_u32(), cell, shrink }
     s.entries[by.entry].job = slot.to_u32() + 1
     s.busy[by.worker.to_u64()] = s.tickets
+    s.stale = 1
     s.tickets
 }
 
@@ -475,4 +486,5 @@ fn State.show(mut s: State, job: u64) {
     s.entries[entry].job = 0
     s.owner[j.cell.to_u64() - 1] = entry.to_u32() + 1
     s.jobs[job] = Job {}
+    s.stale = 1
 }
