@@ -302,7 +302,8 @@ exec cat -u <&3 >"$0.in"
         let until = std.sys.Clock.now() + 20 * SERVE_SECOND
         // The trial record alone cannot show that the client is still waiting.
         while (path_read("$program.in") ?? "").is_empty() && std.sys.Clock.now() < until {
-            std.sys.Clock.sleep(std.time.millis(10))
+            // A premature updater exit makes the trial impossible. Fail as soon as it happens.
+            assert child.wait_within(SERVE_SECOND / 100)?.is_none()
         }
         assert !(path_read("$program.in") ?? "").is_empty()
         assert (path_read("${it.installed}/state.json") ?? "").contains("\"trial\"")
