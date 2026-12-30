@@ -66,7 +66,8 @@ fn play_run(job: Job, watched: bool) needs { std.sys.Process, std.sys.Fs, std.sy
     let text = ""
     wait(std.sys.Clock.now() + 300_000_000) // for the last packets
     for q in queues(job)? {
-        if q.waiting > 0 { fail Broken { why: "${q.waiting} packets still wait at ${q.card}" } }
+        // Who counts the packets needs all of them. Otherwise a last repetition may stay behind.
+        if watched && q.waiting > 0 { fail Broken { why: "${q.waiting} packets still wait at ${q.card}" } }
         text = "${text}${q.card} ${q.packets} ${q.dropped}\n"
     }
     save("${job.dir()}/queues", std.bytes.of_str(text).view_of())?
@@ -118,22 +119,28 @@ fn measure(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clo
     let cmds: Vec<std.sys.Command> = []
     for job in jobs { cmds.push(myself("run", job, "")?) }
     let began = std.sys.Clock.now()
-    together(cmds, width)?
+    // One run that fails must not take the others with it.
+    let ends = std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } }
     say("played in ${(std.sys.Clock.now() - began) / 1_000_000_000} s. Load after: ${load()}")
     let scores: Vec<net_bench.Score> = []
     let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced unseen tardy_us most_packets dropped wrongs\n"
     let wrongs = 0u64
-    let broken = 0u64
+    let broken: Vec<u32> = []
     let (kind, tardy) = ("", 0u32)
-    for job in jobs {
-        let s = score_of(job) catch {
-            Broken { why } => {
-                say(why)
-                broken += 1
-                folder("${OUT}/broken-${job.number}")?
-                for name in ["room", "player1", "player2"] { save("${OUT}/broken-${job.number}/${name}", read("${job.dir()}/${name}")?.view_of())? }
-                continue
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        let judged: Option<net_bench.Score> = try {
+            if !(ends[i].status is .Code { code: 0 }) { fail Broken { why: "run ${job.number}: ${ends[i].stdout}${ends[i].stderr}" } }
+            .Some(score_of(job)?)
+        } catch { Broken { why } => { say(why); .None } }
+        let .Some(s) = judged else {
+            broken.push(job.number)
+            folder("${OUT}/broken-${job.number}")?
+            for name in ["room", "player1", "player2"] {
+                // A program that died has left none.
+                if std.sys.Fs.exists("${job.dir()}/${name}") catch { _ => false } { save("${OUT}/broken-${job.number}/${name}", read("${job.dir()}/${name}")?.view_of())? }
             }
+            continue
         }
         let (most, dropped) = (0u64, 0u64)
         for line in std.text.from_utf8_lossy(read("${job.dir()}/queues")?.view_of()).split("\n") {
@@ -168,9 +175,9 @@ fn measure(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clo
     }
     save("${OUT}/runs.txt", std.bytes.of_str(table).view_of())?
     save("${OUT}/table.md", std.bytes.of_str(text).view_of())?
-    if broken > 0 { text = "${text}\n${broken} runs could not be judged and are missing above. Their tapes are in broken-NUMBER.\n" }
+    if !broken.is_empty() { text = "${text}\n${broken.len()} runs could not be judged and are missing above. What they left is in broken-NUMBER: ${broken}\n" }
     std.sys.Stdio.write_out(text) catch { _ => () }
-    broken
+    broken.len()
 }
 
 fn troubles(words: [str]) -> Vec<Job> fails { Broken } {
