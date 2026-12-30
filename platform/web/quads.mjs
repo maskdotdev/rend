@@ -369,7 +369,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     gl.bindTexture(kind, made)
     gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR) // It repeats and is smooth by itself.
     gl.texStorage3D(kind, Math.log2(side) + 1, gl.RGBA8, side, side, images.length)
-    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE) // Only elements heed it, and only these are elements.
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE) // Only an element heeds it, and no other picture is one.
     images.forEach((image, i) => gl.texSubImage3D(kind, 0, 0, 0, i, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, image))
     gl.generateMipmap(kind)
     return made
@@ -643,16 +643,28 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
-  // Alpha is a number like the others here, so nothing may be multiplied by it. In WebKit on Linux an ImageBitmap has been, whatever
-  // its options say, and a color under a small alpha is lost. An element is read from its file again for the card.
-  // `decode` can wait until someone looks at the page, so this does not ask for it.
-  const numbers = bytes => new Promise((done, failed) => {
-    const image = new Image(), url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }))
-    image.close = () => image.removeAttribute("src")
-    image.onload = () => { URL.revokeObjectURL(url); done(image) }
-    image.onerror = () => { URL.revokeObjectURL(url); failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:")) }
-    image.src = url
-  })
+  // Alpha is a number like the others here, so nothing may be multiplied by it. An ImageBitmap opens beside the player and is quick
+  // to hand over. In WebKit on Linux it has been multiplied, whatever its options say, and a color under a small alpha is lost.
+  // There an element is read from its file again for the card, which takes longer. Its `decode` would only add to that.
+  const numbers = file => !/^Apple/.test(navigator.vendor) ? createImageBitmap(file, { premultiplyAlpha: "none", colorSpaceConversion: "none" }) :
+    new Promise((done, failed) => {
+      const image = new Image(), url = URL.createObjectURL(file)
+      image.close = () => image.removeAttribute("src")
+      image.onload = () => { URL.revokeObjectURL(url); done(image) }
+      image.onerror = () => { URL.revokeObjectURL(url); failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:")) }
+      image.src = url
+    })
+  // A new card needs them once more. Until then only their files stay.
+  async function reopen(art) {
+    const opened = await Promise.allSettled(art.numbers.map(numbers)), failed = opened.find(result => result.status === "rejected")
+    if (failed || art !== shown || quads.gl.isContextLost()) {
+      for (const result of opened) result.value?.close()
+      if (failed) throw failed.reason
+      return false
+    }
+    art.back.repeats = opened.map(result => result.value)
+    return true
+  }
   function close(art) {
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
@@ -672,7 +684,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const repeats = REPEATS && repeatedPages(parts[3])
     if (REPEATS) parts[3] = repeats.rest
     const files = [...sheets, ...backgroundsOf(parts[3])]
-    if (REPEATS) files.push(...repeats.pages)
+    if (REPEATS) files.push(...repeats.pages.map(page => new Blob([page], { type: "image/png" })))
     const vertex = text(parts[0]), fragment = text(parts[1])
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
@@ -702,6 +714,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
     if (REPEATS) back.repeats = back.splice(back.length - repeats.pages.length)
     const next = { vertex, fragment, atlas, back, sharp }
+    if (REPEATS) next.numbers = files.slice(files.length - repeats.pages.length)
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
       if (!ADAPTIVE || !start?.replay) length = 0
@@ -713,6 +726,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
       }
       shown = next
       close(old)
+      if (REPEATS) back.repeats.forEach(image => image.close())
       if (ADAPTIVE) {
         startup = ready ? start : undefined
         return startup?.commit()
@@ -730,7 +744,9 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
         if (art !== shown || quads.gl.isContextLost()) { page.close(); return }
         art.atlas[i] = page
       }
+      if (REPEATS && !await reopen(art)) return
       quads.load(art)
+      if (REPEATS) art.back.repeats.forEach(image => image.close())
       ready = true
       restored?.()
     } catch (error) { fail?.(error) }
