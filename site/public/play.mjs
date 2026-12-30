@@ -20,7 +20,6 @@ function assets() {
   return { urls, wasm: unpack(packed.wasm).buffer, info: packed.info }
 }
 const spec = Object.hasOwn(games, name) ? games[name] : null
-const other = name === "foxfire" ? "driftline" : "foxfire"
 const canvas = $("game"),
   deck = $("deck")
 const touch = matchMedia("(any-pointer:coarse)")
@@ -110,7 +109,6 @@ function paint() {
   for (let i = 0; i < 3; i++) $("health").children[i].classList.toggle("empty", i >= world.hearts)
   $("track").firstElementChild.style.transform = "scaleX(" + world.distance / spec.length + ")"
   label("score", amount(world.points).padStart(2, "0"))
-  if (spec.speed) $("speed").firstElementChild.textContent = String(spec.speed(world))
   if (live) sound.follow(world)
   $("watching").hidden = !(bot || run.playing)
   const takeover = spec.takeover[touch.matches ? 0 : 1]
@@ -311,14 +309,7 @@ async function setup() {
   label("unit", spec.score)
   label("parameter", spec.parameter)
   label("hint", controls())
-  label("next", "Play " + games[other].title + " →")
-  $("next").href = "/play.html?game=" + other
-  $("speed").hidden = !spec.speed
-  $("pad").classList.toggle("two", Boolean(spec.pads.action))
-  for (const id of ["left", "right", "alternate", "action"]) {
-    const [button, text] = spec.pads[id] || []
-    $(id).hidden = !button
-    if (!button) continue
+  for (const [id, [button, text]] of Object.entries(spec.pads)) {
     label(id, text)
     buttons.touch($(id), () => button)
   }

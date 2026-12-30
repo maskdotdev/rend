@@ -1,14 +1,12 @@
 // node --test tests/ota-cook.mjs
-// The real launcher and game sources run against a stub compiler. Its module holds the
+// The launcher and source markers run against a stub compiler. Its module holds the
 // rules it was given and, like a real one, a debug name that changes with every build.
-// Set REND_REAL_BUILD=1 to also build and play every example.
 import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { createGame } from '../platform/web/game.mjs'
 import { cook } from '../tools/ota/cook.mjs'
 import { withoutNames } from '../tools/ota/wasm.mjs'
 
@@ -60,7 +58,7 @@ async function project(t) {
   })
   for (const path of ['rend', 'workspace.blood', 'package.lock', 'engine', home + 'package.blood', home + 'src',
     home + 'assets/material.json', home + 'updates/aurora.json']) {
-    await cp(join(repo, path), join(root, path), { recursive: true })
+    await cp(join(repo, path.replace(home, 'tests/fixtures/ota-cook/')), join(root, path), { recursive: true })
   }
   await writeFile(join(root, home, 'assets/lake.png'), png(1672, 941, 1))
   await writeFile(join(root, home, 'assets/atlas.png'), png(1024, 512, 2))
@@ -238,39 +236,4 @@ test('names what is wrong, and a failure does not block the next cook', async t 
   assert.equal(next.status, 'fulfilled')
   assert.equal((await p.builds()).length, 2)
   assert.deepEqual(await readdir(p.cache), ['objects'])
-})
-
-function request(state = [], [op, x, y, pointer] = [0, 0, 0, 0]) {
-  const input = new Uint32Array(40)
-  input.set([2, 0, op, x, y, pointer, 0xffffffff, 0])
-  input.set(state, 8)
-  return input
-}
-
-test('builds and plays every example with Blood', { skip: !process.env.REND_REAL_BUILD }, async t => {
-  const cache = await mkdtemp(join(tmpdir(), 'rend cook real '))
-  const other = await mkdtemp(join(tmpdir(), 'rend cook again '))
-  t.after(() => Promise.all([cache, other].map(path => rm(path, { recursive: true, force: true }))))
-  const cooked = {}
-  for (const name of names) {
-    const start = performance.now()
-    cooked[name] = await cook(repo, cache, name)
-    t.diagnostic(`${name}: ${Math.round(performance.now() - start)} ms`)
-  }
-  assert.deepEqual(cooked.aurora.files.game, cooked.source.files.game)
-  assert.deepEqual(await cook(repo, other), cooked.source, 'a second cold build gives the same bytes')
-  assert.equal(custom(cooked.source.files.game, 'name').length, 0)
-  assert.deepEqual(cooked.lights.files, cooked.bonus.files)
-  same(cooked.aurora.files.lake, await readFile(join(repo, home, 'updates/aurora.png')))
-
-  const [source, bonus, broken] = await Promise.all(['source', 'bonus', 'broken'].map(name => createGame(cooked[name].files.game)))
-  const play = (game, ...args) => game.frame(request(...args)).slice(0, 32)
-  const tap = (game, state) => play(game, play(game, state, [1, 345, 290, 7]), [2, 345, 290, 7])
-  const saved = tap(source, play(source))
-  assert.equal(saved[2], 100)
-  assert.deepEqual(play(bonus, saved), saved, 'an update continues the saved game')
-  assert.equal(tap(bonus, play(bonus))[2], 250)
-  const cold = play(broken)
-  assert.deepEqual(cold, play(source))
-  for (const state of [cold, saved]) assert.throws(() => play(broken, state), { status: 3 })
 })

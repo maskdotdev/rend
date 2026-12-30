@@ -1,7 +1,7 @@
 // Saves evidence through the live verify command, then replays it with the real CLI in a
 // scratch project that has no session, sources or build objects.
-// Set REND_WASM to a wispwake module to repeat the round trip and tampering on the real game.
-// Usage: [REND_WASM=<wispwake.wasm>] node --test tests/preview-evidence.mjs
+// Set REND_FRACTARA_WASM to a Fractara module to repeat the round trip and tampering on the real game.
+// Usage: [REND_FRACTARA_WASM=<fractara.wasm>] node --test tests/preview-evidence.mjs
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -21,8 +21,8 @@ import { Target } from '../tools/preview/targets.mjs'
 const project = fileURLToPath(new URL('../', import.meta.url))
 const MODULES = [
   ['the smallest module', { load: smallestModule }],
-  ['the real module', {
-    load: () => readFileSync(process.env.REND_WASM), skip: process.env.REND_WASM ? false : 'REND_WASM is not set',
+  ['the Fractara module', {
+    load: () => readFileSync(process.env.REND_FRACTARA_WASM), skip: process.env.REND_FRACTARA_WASM ? false : 'REND_FRACTARA_WASM is not set',
   }],
 ]
 const REVISION = '0123456789abcdef'
@@ -193,7 +193,7 @@ for (const [label, { load, skip }] of MODULES) test(`tampering with a recording 
   const other = sequence => sequence.replace(/^./, digit => digit === '0' ? '1' : '0')
   const cases = [
     [r => { r.before.state[2] += 1 }, /before hash/],
-    [r => { r.after.state[2] += 1 }, /after state\[2\] score/],
+    [r => { r.after.state[2] += 1 }, load === smallestModule ? /after state\[2\] score/ : /after state\[2\] game data/],
     [r => { r.after.hash ^= 1 }, /after hash/],
     [r => { r.after.draws += 1 }, /after draws/],
     [r => { r.call.ticks = 2 }, /after state\[1\] tick/],

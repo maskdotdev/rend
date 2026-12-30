@@ -1,11 +1,10 @@
 Usage  ./rend export GAME [options]
 
-  ./rend export sunskip
-  ./rend export wispwake --targets macos,web,android
-  ./rend export check wispwake --runs 100
-  ./rend export sunskip --target windows --arch x64 --version 2 --json
-  ./rend export sunskip --target macos --player both
-  ./rend export sunskip --target macos --player light
+  ./rend export foxfire
+  ./rend export riftfall --targets macos,web,android
+  ./rend export check riftfall --runs 100
+  ./rend export foxfire --target windows --arch x64 --version 2 --json
+  ./rend export foxfire --target macos --player portable
 
 Create standalone games. The default is a single offline web page.
 
@@ -30,7 +29,6 @@ Create standalone games. The default is a single offline web page.
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
 The Blood and light players need an Apple silicon Mac and a one-button sprite game.
 Light draws on a 320×180 grid and checks memory.json before packaging.
-Run ./tools/check-light --live to measure Sunskip in a real window.
 Session players include input recording, the game’s controls, saves and its playable demos.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.

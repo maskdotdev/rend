@@ -23,18 +23,35 @@ priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { In
     name
 }
 
+// Keep unrelated commands out of the program and its cache key. These files
+// compile together as the projects library in each recipe's private workspace.
+priv const ART_PACKER: [str; 30] = [
+    "common", "media_recipe", "recipe_api", "texture", "packet_bytes", "packet_cells", "packet_cue", "packet_distance",
+    "packet_empty", "packet_filter", "packet_fit", "packet_fonts", "packet_glyph", "packet_kern", "packet_letters",
+    "packet_page", "packet_palette", "packet_parts", "packet_plate", "packet_rans", "packet_recipe", "packet_rows",
+    "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_vp_kernel", "packet_vp_tables", "packet_webp", "packet_woff"
+]
+
 /// Compile only this recipe and its libraries. The game's code, renderer and
 /// local source art do not belong to the program and never invalidate it.
 priv fn art_program(root: str, name: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let home = "examples/$name/recipe"
-    let packages: Vec<str> = ["tools/export/projects", home.clone()]
+    let packages: Vec<str> = [home.clone()]
     let manifest = path_read("$root/$home/package.blood")?
     if manifest.contains("\"brush\"") { packages.push("tools/art/brush") }
     if manifest.contains("\"brush\"") || manifest.contains("\"fonts\"") { packages.push("tools/art/fonts") }
     if path_exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
     else if path_exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
     let files = kernel_packages(root, packages)?
+    let tool = "tools/export/projects"
+    packages.push(tool.clone())
+    files.insert("workspace.blood", stage_workspace(packages))
+    files.insert("$tool/package.blood", path_read("$root/$tool/package.blood")?)
+    for part in ART_PACKER {
+        let path = "$tool/src/$part.blood"
+        files.insert(path.clone(), path_read("$root/$path")?)
+    }
     kernel_built(root, Kernel { home: "$name/recipe", title: "$name artwork", files, entry: "${name}_recipe.main",
         target: "program", args: [], output: "prepare" })?
 }
@@ -71,6 +88,7 @@ priv fn art_made(root: str, project: std.json.Value, from: str, fresh: bool = fa
         fail Invalid { message: "$module could not make the art for ${explain_text(project, "title")}.\n${run.err}${run.out}".trim().clone() }
     }
     let inputs = art_inputs("$stage/inputs.json")?
+    if inputs.is_empty() { fail Invalid { message: "A missing input appeared while $module was running. Run the command again." } }
     for path in inputs {
         if art_changed(path)? > started { fail Invalid { message: "$path changed while $module was reading it. Run the command again." } }
     }
@@ -89,24 +107,39 @@ priv fn art_changed(path: str) -> i64 needs { std.sys.Fs } fails { Invalid } {
     }
 }
 
-priv fn art_inputs(path: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let read = std.json.Value.parse(path_read(path)?) ?? fail Invalid { message: "Cannot read $path. Delete its folder." }
+priv fn art_paths(path: str, read: std.json.Value) -> Vec<str> fails { Invalid } {
+    if !read.is_array() { fail Invalid { message: "$path needs a list of paths" } }
     let files: Vec<str> = []
     for i in 0..read.len() {
         let file = (read.at(i) ?? .Null).as_str() ?? ""
         if !file.starts_with("/") { fail Invalid { message: "$path needs absolute input paths" } }
         files.push(file.clone())
     }
-    if files.is_empty() { fail Invalid { message: "$path needs the files the recipe read" } }
     files.sort()
     files.dedup()
+    files
+}
+
+/// An array names the files read. A recipe with fallbacks can also name paths whose
+/// absence mattered. An empty result means the fallback is no longer valid.
+priv fn art_inputs(path: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let read = std.json.Value.parse(path_read(path)?) ?? fail Invalid { message: "Cannot read $path. Delete its folder." }
+    let files = art_paths(path, if read.is_object() { field(read, "files") } else { read })?
+    if files.is_empty() { fail Invalid { message: "$path needs the files the recipe read" } }
+    if read.is_object() {
+        for missing in art_paths(path, field(read, "absent"))? {
+            if path_exists(missing) { return [] }
+        }
+    }
     files
 }
 
 priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
     let list = "$home/inputs.json"
     if !path_exists(list) { return .None }
-    let .Some(contents) = kept_contents(art_inputs(list)?)? else { return .None }
+    let files = art_inputs(list)?
+    if files.is_empty() { return .None }
+    let .Some(contents) = kept_contents(files)? else { return .None }
     .Some("$home/${contents[0..24]}")
 }
 
@@ -184,7 +217,6 @@ priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails
     found
 }
 
-priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
 
 /// The relative paths in `from "./x"`, `import "./x"` and `import("./x")`.
 priv fn art_imports(source: str) -> Vec<str> {

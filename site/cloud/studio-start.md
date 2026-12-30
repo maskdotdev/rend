@@ -6,13 +6,13 @@ Unzip **Rend-Studio.zip** and open a terminal in the extracted folder. If a mini
 ./studio --check
 ```
 
-If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. For Foxfire or Driftline, copy the two saved Blood files into `examples/foxfire/src` or `examples/driftline/src`. Take both from the same download. For Quiver, replace `examples/quiver` in a fresh copy of this kit with the saved `quiver` folder before starting. Otherwise, start with the included game.
+If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. Copy the two saved Blood files into `examples/foxfire/src`. Take both from the same download. Otherwise, start with the included game.
 
 ```sh
 ./studio
 ```
 
-The first start installs the project's npm dependencies, headless Chromium for update testing, and the pinned Blood compiler and packages. Once the terminal prints a link, open [Studio](http://127.0.0.1:4317/#build). Foxfire opens first. Try lowering `GRAVITY` from 7 to 6, choose **Apply changes** and tap to jump. Pick Driftline to edit the race. Both games export to a single HTML file. For the Quiver workshop, choose **Quiver** and find `RING` in `quiver.blood`, change 13 to 27 and press **Apply changes**. The target should grow. Hold to draw the bow and release to shoot. Press Ctrl+C in the terminal to stop Studio.
+The first start installs the project's npm dependencies, and the pinned Blood compiler and packages. Once the terminal prints a link, open [Studio](http://127.0.0.1:4317/#build). Foxfire opens first. Try lowering `GRAVITY` from 7 to 6, choose **Apply changes** and tap to jump. Choose **Offline game** for a single HTML file. Press Ctrl+C in the terminal to stop Studio.
 
 ## Install missing tools
 
@@ -52,18 +52,10 @@ sudo apt-get install nodejs npm git curl ca-certificates build-essential clang-2
 
 For other distributions, use [Node.js with npm](https://nodejs.org/en/download) and [LLVM 20](https://apt.llvm.org/) or newer.
 
-For signed update trials, Chromium needs system libraries. If they are missing, stop Studio and run this command after the first launch. Review the requested packages before installing them.
-
-```sh
-site/node_modules/.bin/playwright install-deps chromium
-```
-
-See the [Playwright dependency guide](https://playwright.dev/docs/browsers#install-system-dependencies) for details. Mac application exports require an Apple silicon Mac. Web exports work on both hosts.
-
-### Windows and mobile
+## Windows and mobile
 
 Use [online Studio](https://rend.unyth.com/#build) to play, try the preset builds, run tests and save a project. This launcher does not support Windows or WSL2. To compile your own edits, open your saved project on macOS or Linux.
 
 ## Inside the kit
 
-The kit includes [Rend at the pinned revision](https://github.com/maskdotdev/rend/tree/{{revision}}), Studio, the web renderer, editable Foxfire, Driftline and Quiver projects, and the finished Grand Siege player. No external game checkout or account is required. See the [developer guide](site/README.md) for manual startup and test commands.
+The kit includes [Rend at the pinned revision](https://github.com/maskdotdev/rend/tree/{{revision}}), Studio, the web renderer, the editable Foxfire project, and the finished Grand Siege player. No external game checkout or account is required. See the [developer guide](site/README.md) for manual startup and test commands.

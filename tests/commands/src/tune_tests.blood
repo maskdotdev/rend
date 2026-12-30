@@ -334,17 +334,17 @@ test "tune: a patch of someone else changes the rules for one command only" {
         let root = home()?
         let folder = scratch(root, "tune")?
         defer { remove([folder.clone()]) }
-        let (path, patch) = ("examples/quiver/src/quiver.blood", "$folder/easy.patch")
+        let (path, patch) = ("$COUNTER/src/counter.blood", "$folder/easy.patch")
         write("$folder/easy", std.bytes.of_str(changed(read("$root/$path")?, "const GOAL: u32 = 3\n", "const GOAL: u32 = 1\n")?))?
         write(patch, std.bytes.of_str(run("/usr/bin/diff", ["-u", "--label", "a/$path", "--label", "b/$path", "$root/$path", "$folder/easy"])?.out))?
-        let batch: Vec<str> = ["playtest", "quiver", "--policy", "snap", "--trials", "60"]
+        let batch: Vec<str> = ["playtest", COUNTER, "--policy", "pulse", "--trials", "60"]
         let before = report(root, batch)?
         let after = report(root, joined(batch, ["--patch", patch.clone(), "--against", text(before, "rules")]))?
         assert text(after, "wins.0") == text(before, "wins") && number(after, "wins.1")? > number(before, "wins")?
         assert text(report(root, batch)?, "rules") == text(before, "rules")
         assert refused(root, joined(batch, ["--watch", "--patch", patch.clone()]))?.contains("Apply the patch first")
-        let met = report(root, ["tune", "quiver", "--goal", "lead wins 50%..", "--knob", "GOAL:1..5", "--json"])?
+        let met = report(root, ["tune", COUNTER, "--goal", "steady wins 50%..", "--knob", "GOAL:1..5", "--json"])?
         assert text(met, "status") == "met"
-        assert refused(root, ["tune", "quiver", "--goal", "lead wins 1..2%", "--knob", "GOALS:1..5"])?.contains("no constant 'GOALS'. It has GOAL\n")
+        assert refused(root, ["tune", COUNTER, "--goal", "steady wins 1..2%", "--knob", "GOALS:1..5"])?.contains("no constant 'GOALS'. It has GOAL\n")
     }
 }

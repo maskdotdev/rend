@@ -1,0 +1,57 @@
+namespace commands
+
+// ./rend blood test tests/commands -k "pack:" --engine native
+//
+// ./rend pack on a folder outside of examples/. How each kind of picture, letter and sound is packed is checked beside the
+// packer, and tests/artwork opens the blocks.
+
+/// Two cells of 8 by 8 with a margin around each.
+fn cells(color: u32) -> Vec<u8> fails { projects.Invalid } {
+    let pixels: Vec<u32> = []
+    for y in 0..8u64 { for x in 0..16u64 { pixels.push(if y % 7 > 0 && x % 8 % 7 > 0 { color } else { 0 }) } }
+    projects.png_file(projects.Texture { width: 16, height: 8, pixels })?
+}
+
+@timeout(ms: 600000)
+test "pack: an edit of a picture or a recipe makes another file, and undoing it finds the first again" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "pack")?
+        let name = "pack_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+        defer { remove([dir.clone(), "$root/.rend/pixels/$name"]) }
+        if run("/bin/mkdir", ["$dir/src", "$dir/assets"])?.code != 0 { fail broken("cannot make $dir") }
+        write("$dir/package.blood", std.bytes.of_str("Package { name: \"$name\", caps: [] }\n"))?
+        write("$dir/src/main.blood", std.bytes.of_str("namespace $name\n"))?
+        write("$dir/export.json", std.bytes.of_str(changed(read("$root/$COUNTER/export.json")?, "\"renderer\": \"pixels\",", "\"renderer\": \"pixels\", \"art\": true,")?))?
+        let sheet = r#"{"sprites":[{"file":"sheet.png","width":8,"height":8}]}"#
+        let packed: Vec<str> = []
+        for (color, recipe) in [
+            (0xff332211u32, sheet.clone()), (0xff665544, sheet.clone()), (0xff332211, sheet.clone()),
+            (0xff332211, r#"{"sprites":[{"file":"sheet.png","width":8,"height":8,"scaled":[4,5]}]}"#),
+        ] {
+            write("$dir/assets/sheet.png", cells(color)?)?
+            write("$dir/assets/pack.json", std.bytes.of_str(recipe))?
+            packed.push(told(root, ["pack", dir.clone()])?.trim().clone())
+            assert bytes(packed[packed.len() - 1])?.len() > 4
+        }
+        assert packed[0] == packed[2] && packed[0] != packed[1] && packed[0] != packed[3] && packed[1] != packed[3]
+        assert bytes(packed[0])? != bytes(packed[1])? && bytes(packed[0])? != bytes(packed[3])?
+
+        // A game that is drawn by the graphics card has its shaders in the same file.
+        let quads = changed(read("$root/templates/lantern/export.json")?, "\"presentation\": {", "\"art\": true, \"presentation\": {")?
+        write("$dir/export.json", std.bytes.of_str(changed(quads, "\"sounds\": { \"table\": \"sound.json\" },", "")?))?
+        write("$dir/assets/pack.json", std.bytes.of_str(sheet))?
+        for color in [0xff332211u32, 0xff665544, 0xff332211] {
+            write("$dir/assets/sheet.png", cells(color)?)?
+            packed.push(told(root, ["pack", dir.clone()])?.trim().clone())
+        }
+        assert packed[4] == packed[6] && packed[4] != packed[5] && !packed[0..4].any({ x => x == packed[4] || x == packed[5] })
+        assert bytes(packed[4])? != bytes(packed[5])? && bytes(packed[4])?.len() > bytes(packed[0])?.len()
+
+        for (file, says) in [("../sheet.png", "inside assets"), ("sheet.webp", "not a WebP")] {
+            write("$dir/assets/sheet.webp", [0u8 for _ in 0..32])?
+            write("$dir/assets/pack.json", std.bytes.of_str(sheet.replace("sheet.png", file)))?
+            assert refused(root, ["pack", dir.clone()])?.contains(says)
+        }
+    }
+}

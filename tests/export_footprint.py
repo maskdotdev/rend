@@ -60,7 +60,7 @@ class Footprint(unittest.TestCase):
         """Write one package as ./rend export would, with any changes to its receipt. Returns its bytes."""
         usual, _, player = key.partition("macos-arm64-")
         target, arch = ("macos", "arm64") if player else (usual, "wasm32") if key == "web" else usual.rsplit("-", 1)
-        project = json.loads((ROOT / "examples" / game / "export.json").read_text())
+        project = json.loads((ROOT / "benchmarks/export/receipts" / f"{game}.json").read_text())
         title = project.pop("title")
         data = package(target, files, padding, player)
         name = "index.html" if target == "web" else title + (".apk" if target == "android" else ".zip")

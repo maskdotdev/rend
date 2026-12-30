@@ -128,18 +128,18 @@ async function saves() {
 }
 
 async function commands() {
-  const rend = (...args) => promisify(execFile)("./rend", ["playtest", "quiver", ...args.map(String)], { cwd: root })
-  const batch = ["--policy", "snap", "--trials", 40]
+  const rend = (...args) => promisify(execFile)("./rend", ["playtest", "foxfire", ...args.map(String)], { cwd: root })
+  const batch = ["--policy", "survivor", "--trials", 40]
   const { rules, wins } = JSON.parse((await rend(...batch)).stdout)
   const same = JSON.parse((await rend(...batch, "--against", rules)).stdout)
-  assert.deepEqual([same.game, same.policy, same.against, same.rules, same.identical, same.wins], ["quiver", "snap", rules, rules, 40, [wins, wins]])
+  assert.deepEqual([same.game, same.policy, same.against, same.rules, same.identical, same.wins], ["foxfire", "survivor", rules, rules, 40, [wins, wins]])
   // The one report is JSON already, so asking for it changes nothing.
   assert.deepEqual(JSON.parse((await rend(...batch, "--json")).stdout).wins, wins)
   await Promise.all([
-    [/--against needs --trials/, "--policy", "snap", "--against", rules],
-    [/--watch needs --trials/, "--policy", "snap", "--watch"],
+    [/--against needs --trials/, "--policy", "survivor", "--against", rules],
+    [/--watch needs --trials/, "--policy", "survivor", "--watch"],
     [/--against or --watch/, ...batch, "--watch", "--against", rules],
-    [/No build of quiver/, ...batch, "--against", "ffffffffffff"],
+    [/No build of foxfire/, ...batch, "--against", "ffffffffffff"],
   ].map(([message, ...args]) => assert.rejects(rend(...args), error => error.code === 1 && message.test(error.stderr))))
 }
 

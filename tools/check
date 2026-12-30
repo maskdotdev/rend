@@ -1,29 +1,46 @@
 #!/bin/sh
-# Run local checks from the same checked-out revision. Use ./rend test for the
-# quick set of behavioral scenarios while editing.
+# Routine feedback for the engine and maintained games. --full also exercises
+# command processes, the catalog, release guards, clean builds and historical formats.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 . ./tools/lib/check-time.sh
-case "$*" in
-    ""|--full) ;;
-    *) echo 'Usage: ./tools/check [--full]' >&2; exit 2 ;;
+case "$#:${1:-}" in
+    0:|1:--ci|1:--full) ;;
+    *) echo 'Usage: ./tools/check [--ci | --full]' >&2; exit 2 ;;
 esac
 
+REND_TIMINGS=${REND_TIMINGS:-1}
+check_started=$(date +%s)
+check_phase 'Source policy'
 ./tools/check-javascript
 check_phase 'Toolchain, workspace and lint'
 ./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
-./rend blood lint engine engine/motion engine/water examples/duskmere examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/clash examples/driftline examples/foxfire examples/quiver examples/riftfall tools/siege/bridge tools/siege/lab tools/siege/worker tools/squeeze tools/cli tools/bundle tools/line tools/export/projects tools/art/fonts platform/guest platform/native platform/raster platform/quads platform/metal benchmarks/micro benchmarks/scene
-# Tests with these tags open real browsers and Mac apps or draw with Metal. Some
+./rend blood lint engine engine/motion engine/water tools/cli/targets examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/foxfire examples/riftfall tools/pixels/faults tools/siege/bridge tools/siege/lab tools/siege/worker tools/squeeze tools/cli tools/bundle tools/line tools/export/projects tools/art/fonts tools/checks/artwork platform/guest platform/native platform/raster platform/quads platform/metal benchmarks/micro benchmarks/micro/fixture benchmarks/scene
+# These tests need the fonts installed for check-pixels, open browsers or Mac apps, or draw with Metal. Some
 # need the signed games and disposable checkout that only ./tools/check-updates
 # prepares. ./tools/check-pixels --live runs it and the Metal tests.
-hosts=browser,app,metal
-# Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
-# with allocation guards, either here or in the full release suite below.
+hosts=browser,app,metal,fontsource,noto
+# Each of these plays whole checks of a game on several cores. ./tools/check-pixels runs
+# them with ./tools/check-faults, which starts few at once and gives them the time.
+elsewhere=$hosts,faults
+if [ "$#" = 0 ]; then
+    # Select source directories, not entire game trees. Art recipes, campaigns
+    # and the isolated database worker belong to the integration checks.
+    check_phase 'Engine, Fractara and host, Foxfire, Riftfall and Siege'
+    BLOOD_JOBS=${BLOOD_JOBS:-6} ./rend blood test engine examples/fractara/src examples/fractara/host \
+        examples/foxfire/src examples/riftfall/src examples/siege/src \
+        --skip-tag "campaign,$elsewhere" --slowest 5 --format=compact
+    check_phase
+    echo "Routine checks passed in $(($(date +%s) - check_started)) s (target 60 s). Use ./tools/check --full for integration."
+    exit 0
+fi
 check_phase 'Blood tests'
-./rend blood test --skip-tag "campaign,$hosts" --format=compact
-if [ "${1:-}" != --full ]; then
+./rend blood test --skip-tag "campaign,$elsewhere" --slowest 10 --format=compact
+# Keep the pre-existing pull request coverage, including campaigns. A full
+# run exercises those once in the guarded release pass instead.
+if [ "$1" = --ci ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
 check_phase 'CLI scenarios and bench'
@@ -31,23 +48,25 @@ cli=$(./rend build)
 "$cli" test
 "$cli" bench
 check_phase 'Game contracts'
-./tools/check-games "$@"
-if [ "${1:-}" = --full ]; then
-    # Blood requires a VM for generated tapes. Everything else also runs
-    # in an optimized build with allocation guards.
-    check_phase 'Generated tapes'
-    ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
-    check_phase 'Guarded release tests'
-    ./rend blood test --skip-tag "tape,$hosts" --release --guard --format=compact
-    check_phase 'Bench and soak'
-    python3 tests/play.py --rend "$cli" --bench --soak
-    check_phase 'Clean Blood-only build'
-    ./tools/check-blood
-    check_phase 'Baseline checks'
-    if [ -e .git ]; then node --test tests/baseline.mjs; fi
-else
+if [ "$1" = --ci ]; then
+    ./tools/check-games
     check_phase 'Scenario checks'
     python3 tests/play.py --rend "$cli"
+    check_phase
+    exit 0
 fi
+./tools/check-games --full
+# Blood requires a VM for generated tapes. Everything else also runs
+# in an optimized build with allocation guards.
+check_phase 'Generated tapes'
+./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
+check_phase 'Guarded release tests'
+./rend blood test --skip-tag "tape,$elsewhere" --release --guard --slowest 10 --format=compact
+check_phase 'Bench and soak'
+python3 tests/play.py --rend "$cli" --bench --soak
+check_phase 'Clean Blood-only build'
+./tools/check-blood
+check_phase 'Baseline checks'
+if [ -e .git ]; then node --test tests/baseline.mjs; fi
 check_phase
-echo "Not run here: tests tagged $hosts. Before integration also run ./tools/check-pixels --live, which includes ./tools/check-updates."
+echo "Not run here: tests tagged $elsewhere. Before integration also run ./tools/check-pixels --live, which includes ./tools/check-faults and ./tools/check-updates."

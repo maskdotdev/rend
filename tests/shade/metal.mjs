@@ -9,7 +9,7 @@ import { join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { quadShader, shaderParts } from "../../tools/pixels/packet-art.mjs"
-import { clipBlock, metal, metalShaders, pairs, programs, QUADS, stage, water } from "./scenes.mjs"
+import { clipBlock, metal, metalShaders, pairs, programs, QUADS, water } from "./scenes.mjs"
 
 const read = file => readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8")
 const dir = mkdtempSync(join(tmpdir(), "rend-shade-"))
@@ -17,6 +17,8 @@ after(() => rmSync(dir, { recursive: true, force: true }))
 
 const PACKETS = { attributes: { aRect: "uvec4", aSource: "uvec4", aStyle: "uvec4" }, uniforms: { uTime: "float", uMaterial: "vec4", uStage: "vec2" }, samplers: ["uLake", "uAtlas"], height: true }
 const names = ["engine/shaders/quads.frag", "water.frag"]
+const parts = files => [files].flat().map(file => ({ file: file.slice(1), text: read(file.slice(1)) })), stage = parts("@engine/shaders/stage.vert")
+const sprites = { vertex: "@engine/shaders/sprites.vert", fragment: ["@engine/shaders/sprites.frag"] }
 /** The shaders for quads with a game's own file behind them, joined like packet-art.mjs joins them. */
 const quads = own => metalShaders({ ...QUADS, vertex: shaderParts(read("engine/shaders/quads.vert"), ["engine/shaders/quads.vert"]),
   fragment: shaderParts(own ? `#define REND_MATERIAL 1\n#line 4\n${read(names[0])}\n#line 4\n${own}` : read(names[0]), names) })
@@ -36,7 +38,7 @@ function compile(metal) {
 test("every shader compiles for Metal", { skip: process.platform !== "darwin" && "it needs a Mac with Xcode" }, async t => {
   await t.test("quads", async () => compile(await quads()))
   await t.test("quads with a material", async () => compile(await quads(water)))
-  for (const [name, pair] of Object.entries(pairs())) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, ...pair })))
+  for (const [name, { vertex = "@engine/shaders/stage.vert", fragment }] of Object.entries({ ...pairs, sprites })) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, vertex: parts(vertex), fragment: parts(fragment) })))
   for (const [name, fragment] of Object.entries(programs)) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, vertex: stage, fragment })))
 })
 

@@ -272,8 +272,8 @@ test('base capabilities are required on both sides', () => {
   }
 })
 
-test('Wispwake\'s own files pass and come back untouched', async () => {
-  const assets = new URL('../examples/wispwake/assets/', import.meta.url)
+test('The stage fixtures pass and come back untouched', async () => {
+  const assets = new URL('./fixtures/stage/assets/', import.meta.url)
   for (const [role, name] of [['lake', 'lake.png'], ['atlas', 'atlas.png'], ['material', 'material.json']]) {
     const bytes = new Uint8Array(readFileSync(new URL(name, assets)))
     assert.equal(await verify(role, bytes), bytes)

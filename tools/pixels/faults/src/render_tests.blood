@@ -1,0 +1,170 @@
+namespace faults
+
+// ./rend render takes frames from a pipe and gives their pixels. Run these with ./tools/check-faults render.
+
+/// Capacity of a sprite or stage frame, including the 40-word header.
+priv const WORDS: u64 = 12328
+priv const SIZE: u64 = 960 * 540 * 4
+
+priv struct Shape { kind: u32 = 0, x: i64 = 0, y: i64 = 0, w: u32, h: u32, from: [u32; 4] = [0, 0, 0, 0], color: u32 = 0xffffffff, effect: u32 = 0, extra: u32 = 0 }
+
+/// A frame of this many words, as a player hands them to its renderer.
+fn frame(words: u64, width: u32, height: u32, tick: u32, shapes: [Shape]) -> Vec<u8> {
+    let words: Vec<u32> = [0u32 for _ in 0..words]
+    words[0] = 4
+    words[1] = tick
+    words[32] = shapes.len().to_u32()
+    words[36] = width
+    words[37] = height
+    let at = 40
+    for s in shapes {
+        let of = s.from
+        for word in [s.kind, (s.x + 4096).to_u32(), (s.y + 4096).to_u32(), s.w, s.h, of[0], of[1], of[2], of[3], s.color, s.effect, s.extra] {
+            words[at] = word
+            at += 1
+        }
+    }
+    let out: Vec<u8> = []
+    for word in words { for by in [0u32, 8, 16, 24] { out.push(((word >> by) & 255).to_u8()) } }
+    out
+}
+
+/// Every kind of packet, small and large, over the edges, turned in size and half clear.
+fn everything(tick: u32) -> Vec<u8> {
+    frame(WORDS, 960, 540, tick, [
+        Shape { kind: 2, w: 960, h: 540, effect: 300, extra: 700 },
+        Shape { x: 10, y: 10, w: 90, h: 40, color: 0x20c04080 }, Shape { x: -20, y: 510, w: 60, h: 80, color: 0xffb070ff },
+        Shape { kind: 1, x: 40, y: 60, w: 64, h: 64, from: [0, 0, 64, 64] },
+        Shape { kind: 1, x: 130, y: 50, w: 200, h: 120, from: [8, 8, 40, 24], color: 0xff80c0c0, effect: 250 },
+        Shape { kind: 1, x: 350, y: 90, w: 21, h: 13, from: [0, 0, 128, 96], extra: 1000 },
+        Shape { kind: 1, x: 920, y: 20, w: 90, h: 70, from: [70, 10, 30, 30], extra: 500 },
+        Shape { kind: 1, x: 220, y: 200, w: 90, h: 60, from: [100, 60, 28, 36], extra: 250 },
+        Shape { kind: 3, x: 200, y: 150, w: 160, h: 90, color: 0x40e0ffff }, Shape { kind: 3, x: -50, y: -50, w: 120, h: 120, color: 0xffd27a80 },
+        Shape { kind: 4, x: 60, y: 170, w: 100, h: 70, color: 0xff4040ff, effect: 200 }, Shape { kind: 4, x: 300, y: 30, w: 31, h: 31, effect: 1000 },
+        Shape { kind: 5, x: 250, y: 100, w: 70, h: 33, color: 0x80ff80c0 }, Shape { kind: 5, x: 935, y: 515, w: 50, h: 50, color: 0x000000ff },
+    ])
+}
+
+/// What ./rend render makes of these bytes from a pipe, and where it left the pixels.
+priv struct Drawn { status: i64, err: str, pixels: Vec<u8> }
+
+fn drawn(folder: str, game: str, input: [u8], more: [str] = []) -> Drawn needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let from = "$folder/packets.bin"
+    let to = "$folder/frames.rgba"
+    try { std.sys.Fs.write_atomic(from, input)? } catch { _ => fail bad("Cannot write $from") }
+    let command = std.sys.command("/bin/sh")
+    for arg in ["-c", "from=$$1 to=$$2; shift 2; cat \"$$from\" | ./rend render \"$$@\" > \"$$to\"", "sh", from, to.clone(), game.clone()] { std.sys.arg(mut command, arg) }
+    for arg in more { std.sys.arg(mut command, arg) }
+    let output = try { std.sys.Process.run_status(command)? } catch { _ => fail bad("Cannot start sh") }
+    let status = match output.status { .Code { code } => code.to_i64(), _ => -1 }
+    let pixels = try { std.sys.Fs.read(to)? } catch { _ => fail bad("Cannot read $to") }
+    let copy: Vec<u8> = []
+    copy.push_bytes(pixels.view_of())
+    Drawn { status, err: std.text.from_utf8_lossy(output.stderr), pixels: copy }
+}
+
+fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let high = (b >> 4u8).to_u64()
+        let low = (b & 15).to_u64()
+        out = "$out${digits[high..high + 1]}${digits[low..low + 1]}"
+    }
+    out
+}
+
+/// These frames in this order.
+fn several(frames: [Vec<u8>], order: [u64], head: [u8] = []) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(head)
+    for i in order { out.push_bytes(frames[i].view_of()) }
+    out
+}
+
+/// Draws three frames of a game and then the same ones in other orders and batches. An earlier painter in JavaScript, which
+/// shared no code with this one, gave the same bytes as `pins`. What the shaders have to draw is in shade_native_tests.blood.
+fn pinned(renderer: str, pins: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { Wrong, std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("rend-render")?
+    defer { temp.close() ?? () }
+    let dir = temp.path()
+    // Only the presenter reads these packets. Keep the original textures and material
+    // with the renderer fixtures so that the independent pixel hashes stay valid.
+    let g = moth(dir)?
+    defer { g.close() }
+    let game = g.home.clone()
+    g.change([], [
+        Edit { from: r#""renderer": "quads""#, to: "\"renderer\": \"$renderer\"" },
+        Edit { from: "\"width\": 320", to: "\"width\": 960" },
+        Edit { from: "\"height\": 180", to: "\"height\": 540" },
+    ])?
+    std.sys.Fs.make_dir_all("$game/assets")?
+    let assets = if renderer == "stage" { "stage/assets" } else { "sprites" }
+    let files: Vec<str> = if renderer == "stage" { ["atlas.png", "lake.png", "material.json"] } else { ["atlas.png"] }
+    for file in files { std.sys.Fs.write("$game/assets/$file", std.sys.Fs.read("${g.root}/tests/fixtures/$assets/$file")?)? }
+    let frames = [everything(0), everything(333), frame(WORDS, 960, 540, 1, [Shape { x: 1, y: 3, w: 51, h: 31, color: 0xc0104080 }])]
+    let one = drawn(dir, game, several(frames, [0, 1, 2]))?
+    if one.status != 0 || one.pixels.len() != 3 * SIZE { fail bad("$game ended with ${one.status} and ${one.pixels.len()} bytes. ${one.err}") }
+    let pictures: Vec<Vec<u8>> = []
+    for i in 0u64..3 {
+        let picture = one.pixels[i * SIZE..(i + 1) * SIZE]
+        let got = hex(std.crypto.sha256(picture))
+        if got != pins[i] { fail bad("$game drew frame $i as $got") }
+        let copy: Vec<u8> = []
+        copy.push_bytes(picture)
+        pictures.push(copy)
+    }
+    // Frames that repeat are kept between the workers, and one that only has another time is not the same.
+    let order = [0u64, 0, 1, 2, 1, 2, 0, 0, 0, 1, 1]
+    if drawn(dir, game, several(frames, order))?.pixels != several(pictures, order) { fail bad("$game mixed up repeated frames") }
+    let batches = several(frames, [0, 1, 2], [3])
+    batches.push_bytes(several(frames, [2, 0, 1, 1], [4]).view_of())
+    if drawn(dir, game, batches, ["--stream"])?.pixels != several(pictures, [0, 1, 2, 2, 0, 1, 1]) { fail bad("$game mixed up two batches") }
+
+    // What is no whole frame ends with a reason, not with a picture.
+    let whole = frames[0].view_of()
+    let wrong = frames[0].clone()
+    for i in 128u64..132 { wrong[i] = 255 }
+    let cut = several(frames, [0, 1, 2], [3])
+    for (input, stream, says) in [
+        (whole[..127], false, "Expected whole packet frames"), (whole[1..], false, "Expected whole packet frames"), (wrong.view_of(), false, "no valid frame"),
+        ([0u8][..], true, "Expected"), ([65u8][..], true, "Expected"), (cut[..127], true, "Expected"), (cut[..cut.len() - 1], true, "Expected whole packet frames"),
+    ] {
+        let more: Vec<str> = if stream { ["--stream"] } else { [] }
+        let ran = drawn(dir, game, input, more)?
+        if ran.status != 1 || !ran.err.contains(says) { fail bad("$game took ${input.len()} bytes with ${ran.status}. ${ran.err}") }
+    }
+}
+
+@tag("faults")
+test "render: sprites" { provide { std.sys.Host } { pinned("sprites", [
+        "97afc74c25f237ce245d701a2e088dfc13c3d25fec5308211aafc6bb5c6a9d83",
+        "97afc74c25f237ce245d701a2e088dfc13c3d25fec5308211aafc6bb5c6a9d83",
+        "8bbac7dc70bbdeba245310f794d932eb2d1fc596a9717b6d254084386ca749ce",
+    ])? } }
+@tag("faults")
+test "render: a stage" { provide { std.sys.Host } { pinned("stage", [
+        "77243a10624472bd86c46c67d00480f564123d7ae9e5944054a0b4eb71d7422d",
+        "91b3dfd7d69626992f0adf19b2ebf07c0ff8523440dffda1dc382147209a11f6",
+        "8bbac7dc70bbdeba245310f794d932eb2d1fc596a9717b6d254084386ca749ce",
+    ])? } }
+
+@tag("faults")
+test "render: an edit of a shader counts at once, also one of the same length" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-render")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        let input = frame(12328, 320, 180, 0, [Shape { w: 320, h: 180 }])
+        for (color, red) in [("0.0", 0u8), ("1.0", 255), ("0.0", 0)] {
+            shaded(g, "void main() {\n    oColor = vec4($color, 0.0, 0.0, 1.0);\n}\n")?
+            let ran = drawn(temp.path(), g.home, input)?
+            if ran.status != 0 || ran.pixels.len() != 320 * 180 * 4 { fail bad("${ran.status} and ${ran.pixels.len()} bytes. ${ran.err}") }
+            for i in 0..ran.pixels.len() { assert ran.pixels[i] == [red, 0, 0, 255][i % 4] }
+        }
+        shaded(g, "void main() {\n    switch(vKind) {}\n}\n")?
+        let ran = drawn(temp.path(), g.home, input)?
+        assert ran.status == 1 && ran.err.contains("own.frag:2: Rend cannot draw switch")
+    }
+}

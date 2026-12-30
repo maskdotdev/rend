@@ -2,7 +2,7 @@
 // letters that no package name can have.
 namespace checks
 
-priv fn failures(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
+priv fn failures(b: Bench, bare: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Wrong } {
     let folder = b.kept("Nächt ${b.name}")
     let rules = "$folder/src/lantern.blood"
     let settings = "$folder/export.json"
@@ -13,7 +13,7 @@ priv fn failures(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, s
     same(text(shown, "display")?, "Nächt L${b.name[1..]}", "Its title")?
     same(text(shown, "save.mac")?, text(shown, "title")?, "Its save")?
     next_steps(b, folder, loss)?
-    missing_tools(b, folder)?
+    missing_tools(b, folder, bare)?
 
     let good = read(rules)?
     let line = line_of(good, "const GLIDE")?
@@ -61,17 +61,34 @@ priv fn next_steps(b: Bench, folder: str, loss: str) needs { std.sys.Fs, std.sys
     same(unmade, "./rend export '$folder' --version 7", "The next step without an export")?
 }
 
+priv fn starter_tools(b: Bench) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Wrong } {
+    // CMake and Node can both live in /usr/bin on Linux. Expose only the
+    // launcher's utilities and keep the selected compilers at their real paths.
+    let bin = b.kept("bin")
+    try {
+        std.sys.Fs.make_dir_all(bin)?
+        for tool in ["sh", "uname", "dirname", "mkdir", "mktemp", "rm", "mv", "cp", "cat", "git", "grep", "sed", "tail",
+                     "tr", "sort", "find", "sha256sum", "shasum", "flock", "lockf", "ld", "as", "ar", "xcrun", "xcode-select"] {
+            if std.sys.which(tool, .BinaryOnly) is .Some(path) { std.sys.Fs.symlink(path, "$bin/$tool")? }
+        }
+    } catch { e => fail file_trouble(e) }
+    let tools = b.rend(["tools", "wasm"])?.trim().split("\n")
+    let cc = std.sys.which(tools[0], .BinaryOnly) ?? fail Wrong { message: "Missing ${tools[0]}" }
+    let ld = std.sys.which(tools[1], .BinaryOnly) ?? fail Wrong { message: "Missing ${tools[1]}" }
+    ["PATH=$bin", "BLOOD_CC=$cc", "BLOOD_WASM_LD=$ld"].to_vec()
+}
+
 /// Nothing of this game is built for the web yet.
-priv fn missing_tools(b: Bench, folder: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+priv fn missing_tools(b: Bench, folder: str, bare: [str]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     let linker = b.explained(["export", folder.clone(), "--json"], ["BLOOD_WASM_LD=/nowhere/wasm-ld"])?
     need(text(linker, "cause")?.contains("wasm-ld"), linker.encode())?
     same(text(linker, "next")?, "Install the missing tool, then check with ./rend tools starter", "The next step without a linker")?
-    // Windows has the portable player, which CMake builds.
-    let cmake = b.explained(["export", folder.clone(), "--target", "windows", "--json"], [STARTER_BARE.clone()])?
+    // The interpreter build reaches the CMake check without fetching a cross compiler.
+    let cmake = b.explained(["export", folder.clone(), "--target", "windows", "--interpret", "--json"], bare)?
     need(text(cmake, "cause")?.contains("install CMake"), cmake.encode())?
     same(text(cmake, "next")?, "Install CMake, then run the same command again", "The next step without CMake")?
     // A page needs neither Node nor Bun. tools/check-blood exports and checks the Mac app of a new game without them.
-    let page = ran("${b.root}/rend", ["export", folder.clone(), "--json"], b.outside, [STARTER_BARE.clone()])?
+    let page = ran("${b.root}/rend", ["export", folder.clone(), "--json"], b.outside, bare)?
     need(page.code == 0, "A page needs more than Blood: ${page.err}")?
     need(there(text(parsed(page.out)?, "exports.0.artifact")?), "The page is missing")?
 }

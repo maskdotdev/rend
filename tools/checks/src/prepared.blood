@@ -118,6 +118,10 @@ priv fn easel_cache(b: Bench, one: str, two: str) needs { std.sys.Fs, std.sys.En
     moved.env.push("PATH=${b.root}:${std.sys.Env.var("PATH") ?? ""}")
     easel_packed(moved, two, "8 bytes.")?
     same(easel_runs(b)?, before, "Two games and a changed launcher path reuse the same art")?
+    let unrelated = "${b.root}/tools/export/projects/src/other_command.blood"
+    write(unrelated, "namespace projects\n// A change outside the packer.\n")?
+    easel_packed(b, one, "8 bytes.")?
+    same(easel_runs(b)?, before, "Changing an unrelated command leaves the painter cached")?
 
     easel_input(folder, easel_block(2, "new text"))?
     easel_packed(b, one, "new text")?

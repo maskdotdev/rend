@@ -10,7 +10,7 @@ priv fn devices_told(args: [str]) -> str {
 
 test "devices: the arguments say what plays where" {
     assert devices_told([]) == " on  0  draw 10 at :0 false false"
-    assert devices_told(["quiver", "--on", "native,chrome", "--ticks=2000", "moth", "--json"]) == "quiver+moth on native+chrome 2000  draw 10 at :0 true false"
+    assert devices_told(["foxfire", "--on", "native,chrome", "--ticks=2000", "moth", "--json"]) == "foxfire+moth on native+chrome 2000  draw 10 at :0 true false"
     assert devices_told(["a", "--recording", "run.a", "--recording=/b/c.a", "--draw", "10,0,1"]) == "a on  0 /here/run.a+/b/c.a draw 10+0+1 at :0 false false"
     assert devices_told(["--host", "10.0.0.1", "--port", "80", "--", "--on"]) == "--on on  0  draw 10 at 10.0.0.1:80 false false"
     assert devices_told(["--help", "--nonsense"]).ends_with("true")

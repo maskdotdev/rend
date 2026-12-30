@@ -42,20 +42,20 @@ priv fn witness_open(root: str, project: std.json.Value, tape: Recording) -> Pic
     PictureWitness { run: witness_run(root, project, tape)?, easel: move easel_new(root, project, .None) }
 }
 
-priv fn witness_close(move w: PictureWitness) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+priv fn witness_close(move w: PictureWitness) needs { std.sys.Fs, std.sys.Process } {
     let PictureWitness { easel, .. } = move w
     easel_leave(move easel, true)
 }
 
 /// Compare the complete world from a page, every draw command, then every pixel. A Mac window keeps BGRA surfaces.
 priv fn witness_check(mut w: PictureWitness, tape: Recording, tick: u64, alpha: u64, world: [u8], pixels: [u8], packets: [u8], label: str, mac: bool) -> f64
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     witness_seek(mut w.run, tape, tick)?
     if !mac {
         let part = w.run.reel.seat.room.world
         if w.run.reel.seat.machine.memory[part.at..part.at + 4 * part.words] != world { fail Invalid { message: "$label reached another world" } }
     }
-    let frame = picture_drawn(w.run.module, mut w.run.reel, alpha)?
+    let frame = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, alpha)?
     if !w.easel.shown {
         if mac { for i in 0..frame.len() / 4 {
             let r = frame[4 * i]
@@ -67,10 +67,7 @@ priv fn witness_check(mut w: PictureWitness, tape: Recording, tick: u64, alpha: 
     }
     // Sprite and stage games draw into a fixed-capacity buffer. Only its used commands travel to the presenter.
     witness_commands(mut frame, packets, label)?
-    // The browser's reference is the presenter in its own empty page. Built-in quads on Metal have a CPU reference.
-    if w.easel.browsers.is_empty() && w.easel.hosts.is_empty() && (!mac || !w.easel.quads) {
-        easel_open(mut w.easel, .Web)?
-    }
+    // The painter draws every shader on the processor, so it is a reference for a page and for Metal alike.
     let frames: Vec<Vec<u8>> = [move frame]
     let made = easel_develop(mut w.easel, move frames)?
     witness_colors(made[0], pixels, label, mac)?
@@ -108,14 +105,13 @@ priv fn witness_colors(expected: [u8], shown: [u8], label: str, mac: bool) -> f6
     mean
 }
 
-/// Pace asks the CPU to draw at the size of the measured screen, which can differ from the game's stage. A browser
-/// fallback would compare the graphics card with itself.
+/// Pace asks the painter to draw at the size of the measured screen, which can differ from the game's stage.
 priv fn witness_compare(root: str, project: std.json.Value, width: u64, height: u64, list: [u8], pixels: [u8]) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     if !single_quads(project) || list.len() < 160 || module_word(list, 0, 0) != 5 { fail Invalid { message: "Incomplete quad list" } }
     let e = easel_new(root, project, .None)
     errdefer easel_leave(move e, false)
-    easel_open(mut e, .Cpu)?
+    e.open()?
     e.project = assess_with(assess_with(project, "width", std.json.Value.from_u64(width)), "height", std.json.Value.from_u64(height))
     let frames: Vec<Vec<u8>> = [list.to_vec()]
     let made = easel_develop(mut e, move frames)?

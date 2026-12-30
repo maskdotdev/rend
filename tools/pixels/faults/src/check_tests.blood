@@ -1,0 +1,455 @@
+// Breaks two small games in one way each and expects ./rend check to find that and nothing else. A whole check takes a while,
+// so run them with ./tools/check-faults, or one part of it with its word, such as ./tools/check-faults flash.
+namespace faults
+
+@tag("faults")
+test "sound: a typed game is clear in every way" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([], [])?
+        let report = g.passes()?
+        assert those(report, "clear", false) == ""
+        let drawn = lines(part(report, "flash"), "tried")
+        assert drawn.contains("frames drawn") && drawn.contains("Its quads were drawn on the CPU")
+    }
+}
+
+@tag("faults")
+test "sound: a game with its own pixels is clear in every way" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        g.change([], [])?
+        assert those(g.passes()?, "clear", false) == ""
+    }
+}
+
+@tag("faults")
+test "sound: without policies a run can still be repeated, drawn and mashed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        // Nobody knows who won.
+        g.change([], [Edit { from: r#""policies": ["steady", "hasty"],"#, to: r#""policies": [],"# }, Edit { from: r#""metrics": { "caught": "sum" }"#, to: r#""metrics": {}"# }])?
+        assert those(g.passes()?, "clear") == "same flash trap"
+    }
+}
+
+@tag("faults")
+test "ends: a world that changes after the run" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "if w.outcome != 0 { return }\n", to: "if w.outcome != 0 { w.passed += 1; return }\n" }], [])?
+        let problem = text((member(part(g.finds(Fault { id: "end", says: "still changes the world after the run is over. World.passed " })?, "end"), "findings").at(0) ?? .Null), "problem")
+        assert problem.contains("It kept changing")
+    }
+}
+
+@tag("faults")
+test "ends: a run that waits for a key" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        // Lights stop falling until a key was pressed.
+        let waits = [Edit { from: "        w.tick += 1\n", to: "        if w.tick == 0 && input.keys == 0 { return }\n        w.tick += 1\n" }, Edit { from: "if policy == 1 { return 0 }", to: "if policy == 0 { return LEFT }" }]
+        g.change(waits, [])?
+        let _ = g.finds(Fault { id: "end", says: "100 of 100 runs never end when nobody presses anything" })?
+        g.change(waits, [more(r#""waits": "The moth sleeps until you wake it.""#)])?
+        assert lines(part(g.passes()?, "end"), "notes").contains("sleeps until you wake it")
+    }
+}
+
+@tag("faults")
+test "ends: a run that nobody finishes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "w.outcome = 2\n", to: "w.passed = 0\n                w.lights[i].y = 0\n" }, Edit { from: "if w.tick == LONG { w.outcome = 1 }", to: "" }], [more(r#""waits": "It never ends.""#)])?
+        let report = g.finds(Fault { id: "end", says: "No policy finishes any of" })?
+        assert text(part(report, "win"), "status") == "not checked"
+    }
+}
+
+@tag("faults")
+test "wins: a game that nobody wins" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "if w.tick == LONG { w.outcome = 1 }", to: "if w.tick == LONG { w.outcome = 2 }" }], [])?
+        let _ = g.finds(Fault { id: "win", says: "Not shown to be winnable" })?
+    }
+}
+
+@tag("faults")
+test "wins: a game that doing nothing wins" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        // Only a moving moth is hit, and one that hardly moves wins too often as well.
+        g.change([Edit { from: "if apart(w.lights[i].x, w.x) < REACH {", to: "if input.keys != 0 && apart(w.lights[i].x, w.x) < REACH {" }], [])?
+        let _ = g.finds(Fault { id: "idle", says: "Doing nothing wins 100 of 100 runs", count: 2 })?
+    }
+}
+
+@tag("faults")
+test "same: something of an earlier run is left" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "    s[SPARE] = 0\n", to: "" }, Edit { from: "    s[TICK] += 1\n", to: "    s[TICK] += 1\n    s[SPARE] += 1\n" }], [])?
+        let _ = g.finds(Fault { id: "same", says: "something of an earlier run is left" })?
+    }
+}
+
+@tag("faults")
+test "same: machine code and WebAssembly differ" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "    s[SPARE] = 0\n", to: "    s[SPARE] = if std.os.target() is .Wasm { 1 } else { 0 }\n" }], [])?
+        let _ = g.finds(Fault { id: "same", says: "differs between the native build", web: true })?
+    }
+}
+
+@tag("faults")
+test "same: a world that depends on what the memory held" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "w = World { seed }\n", to: "let old = w.passed; w = World { seed, passed: old }\n" }], [])?
+        let _ = g.finds(Fault { id: "same", says: "World.passed depends on what the memory held" })?
+    }
+}
+
+/// Settings of a game whose profile has these bits, and what export.json says about them.
+fn profiles(most: str, odds: str) -> Vec<Edit> {
+    [Edit { from: r#""magic": ["MOT1"],"#, to: "\"magic\": [\"MOT1\"], \"profile\": $most," }, more("\"odds\": { $odds }")]
+}
+
+fn profile(report: std.json.Value, value: u64) -> std.json.Value {
+    let all = member(part(report, "odds"), "profiles")
+    for i in 0..all.len() {
+        let one = all.at(i) ?? .Null
+        if (member(one, "value").as_u64() ?? 0) == value { return one.clone() }
+    }
+    .Null
+}
+
+@tag("faults")
+test "odds: a profile that changes them has to be described" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        let easier = [Edit { from: "w = World { seed }\n", to: "w = World { seed, ease: profile }\n" }, Edit { from: "outcome: u32 = 0,", to: "outcome: u32 = 0, ease: u32 = 0," }, Edit { from: "w.lights[i].x, w.x) < REACH {", to: "w.lights[i].x, w.x) < REACH - 2 * w.ease.to_i32() {" }, Edit { from: "    fn outcome(w: Self)", to: "    fn profile(w: Self) -> u32 { w.ease }\n    fn outcome(w: Self)" }]
+        g.change(easier, profiles("3", ""))?
+        let _ = g.finds(Fault { id: "odds", says: " changes the odds and export.json does not say so" })?
+        // Half a description is not enough.
+        g.change(easier, profiles("3", r#""1": "A little smaller.""#))?
+        let _ = g.finds(Fault { id: "odds", says: "Profile 2 changes the odds" })?
+        g.change(easier, profiles("3", r#""3": "Each step makes the moth smaller.""#))?
+        let wins = member(profile(g.passes()?, 3), "wins")
+        assert ((wins.at(1) ?? .Null).as_u64() ?? 0) > ((wins.at(0) ?? .Null).as_u64() ?? 0)
+    }
+}
+
+@tag("faults")
+test "odds: the highest bit of a profile" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        // Both a single set bit and the profile it is compared with must stay unsigned.
+        g.change([Edit { from: "w = World { seed }\n", to: "w = World { seed, ease: profile }\n" }, Edit { from: "outcome: u32 = 0,", to: "outcome: u32 = 0, ease: u32 = 0," }, Edit { from: "w.lights[i].x, w.x) < REACH {", to: "w.lights[i].x, w.x) < REACH - 6 * (w.ease >> 31).to_i32() {" }, Edit { from: "    fn outcome(w: Self)", to: "    fn profile(w: Self) -> u32 { w.ease }\n    fn outcome(w: Self)" }], profiles("4294967295", r#""2147483648": "The top bit shrinks the moth.""#))?
+        assert (member(profile(g.passes()?, 0x80000000), "changed").as_u64() ?? 0) > 0
+    }
+}
+
+@tag("faults")
+test "odds: a description that describes nothing is refused" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        for odds in [r#""4": "Outside""#, r#""0": "Nothing""#, r#""1": """#] {
+            g.change([], profiles("3", odds))?
+            let ran = rend(g.root, ["check", g.home.clone(), "--json"])?
+            // The failure is a report too, and never one of a finished check.
+            let told = std.json.Value.parse(ran.out) ?? .Null
+            assert ran.status == 1 && ran.err.contains("odds")
+            assert member(told, "ok").as_bool() == .Some(false) && text(told, "error").contains("odds") && member(told, "checks").len() == 0
+        }
+    }
+}
+
+@tag("faults")
+test "flash: a game with its own pixels" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "let back: u32 = 0x141832", to: "let back: u32 = if s[TICK] / 6 % 2 == 0 { 0x141832 } else { 0xd0d0d0 }" }], [])?
+        let _ = g.finds(Fault { id: "flash", says: "more than three flashes in a second" })?
+        // Two and a half a second.
+        g.change([Edit { from: "let back: u32 = 0x141832", to: "let back: u32 = if s[TICK] / 12 % 2 == 0 { 0x141832 } else { 0xd0d0d0 }" }], [])?
+        let _ = g.passes()?
+    }
+}
+
+@tag("faults")
+test "flash: a game with quads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "h: 180 }, 0x141832ff)", to: "h: 180 }, if w.tick / 6 % 2 == 0 { 0x141832ff } else { 0xd0d0d0ff })" }], [])?
+        let found = (member(part(g.finds(Fault { id: "flash", says: "more than three flashes in a second" })?, "flash"), "findings").at(0) ?? .Null)
+        let command = (member(found, "commands").at(0) ?? .Null).as_str() ?? ""
+        let moments = (command.split(" --at ")[1]).split(" ")
+        assert moments[0].split(",").len() == 12 && moments[1..] == ["--sheet", "FILE.png"]
+        g.change([Edit { from: "h: 180 }, 0x141832ff)", to: "h: 180 }, if w.tick / 12 % 2 == 0 { 0x141832ff } else { 0xd0d0d0ff })" }], [])?
+        let _ = g.passes()?
+    }
+}
+
+/// The moth with a shader of its own for its packets.
+fn shaded(g: Game, code: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    g.change([], [Edit { from: r#""renderer": "quads""#, to: r#""renderer": "stage""# },
+        Edit { from: r#""id":"#, to: r#""presentation": { "fragment": ["@engine/shaders/draw.frag", "own.frag"] }, "id":"# }])?
+    g.put("own.frag", code)?
+}
+
+/// The moth with a material of its own that covers the picture.
+fn covered(g: Game, body: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    g.change([Edit { from: "0x141832ff)\n", to: "0x141832ff)\n        c.material(0, rend.area(0, 0, WIDTH, 180), 0)\n" }],
+        [more(r#""presentation": { "fragment": ["own.frag"] }"#)])?
+    g.put("own.frag", "vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    $body\n}\n")?
+}
+
+fn pulse(rate: str) -> str { "void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * $rate))), 1.0);\n}\n" }
+fn waves(rate: str) -> str { "float on = step(0.5, fract(uTime * $rate)); return vec4(vec3(on), 1.0);" }
+
+/// Only the flashing is not called clear, and this says why.
+fn undrawn(g: Game, why: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let report = g.passes()?
+    let flash = part(report, "flash")
+    if those(report, "clear", false) != "flash" || text(flash, "status") != "not checked" || !lines(flash, "unchecked").contains(why) {
+        fail bad("Expected '$why'.\n${report.encode()}")
+    }
+}
+
+@tag("faults")
+test "flash: a shader for packets" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        shaded(g, pulse("5.0"))?
+        let _ = g.finds(Fault { id: "flash", says: "more than three flashes in a second" })?
+        shaded(g, pulse("2.5"))?
+        assert lines(part(g.passes()?, "flash"), "tried").contains("Its shaders ran without a browser on the 20,736 pixels of 320 x 180")
+        // What cannot be drawn is not called clear, and the rest is still checked.
+        shaded(g, "void main() {\n    switch (vKind) { default: oColor = vColor; }\n}\n")?
+        undrawn(g, "own.frag:2: Rend cannot draw switch")?
+    }
+}
+
+@tag("faults")
+test "flash: a material for quads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        covered(g, waves("5.0"))?
+        let _ = g.finds(Fault { id: "flash", says: "more than three flashes in a second" })?
+        covered(g, waves("2.5"))?
+        assert lines(part(g.passes()?, "flash"), "tried").contains("Its quads were drawn on the CPU")
+        covered(g, "switch (which) { default: return vec4(1.0); }")?
+        undrawn(g, "own.frag:2: Rend cannot draw switch")?
+        covered(g, "return nothing;")?
+        undrawn(g, "own.frag:2:")?
+    }
+}
+
+@tag("faults")
+test "traps: a pointer that the rules cannot take" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "        w.tick += 1\n", to: "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n" }], [])?
+        let _ = g.finds(Fault { id: "trap", says: "trapped at seed", stops: true })?
+    }
+}
+
+@tag("faults")
+test "traps: a key that the project allows and the rules refuse" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = lamp(temp.path())?
+        defer { g.close() }
+        g.change([Edit { from: "(keys != 0 && keys != SPACE)", to: "(keys & ~(SPACE | 1)) != 0 || keys == SPACE | 1" }], [Edit { from: r#""keys": 8,"#, to: r#""keys": 9,"# }, Edit { from: r#""Space": 8 }"#, to: r#""Space": 8, "KeyA": 1 }"# }])?
+        let _ = g.finds(Fault { id: "trap", says: "refused its own input", stops: true })?
+    }
+}
+
+// A server says numbers that rise, and the game subtracts the last one from each. In every recording they come in their order.
+const SUBTRACTS: str = "w.grew = words[0] - w.last"
+const GUARDS: str = "if words[0] < w.last { return }\n        w.grew = words[0] - w.last"
+
+/// The moth that hears those numbers and does this with each.
+fn hears(g: Game, rule: str, draws: str = "") needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let receive = "    fn receive(mut w: Self, kind: u32, words: [u32]) {\n        if kind != 16 || words.len() != 1 { return }\n        $rule\n        w.last = words[0]\n    }\n"
+    let draw = "    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {\n"
+    g.change([Edit { from: "    fn step(mut w: Self", to: "$receive    fn step(mut w: Self" },
+        Edit { from: "pub struct World {", to: "pub struct World {\n    last: u32 = 0, grew: u32 = 0," }, Edit { from: draw.clone(), to: "$draw$draws" }],
+        [more(r#""messages": { "words": 4, "queue": 4 }"#)])?
+}
+
+/// Keeps a run with a message in every `each` ticks beside the game.
+fn record(g: Game, seed: u32 = 7, ticks: u32 = 400, each: u32 = 20) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let moves = [projects.Moved { words: if each == 0 || i % each != 0 { [] } else { [16, 1, i + 5] } } for i in 0..ticks]
+    let file = "${g.home}/run-$seed"
+    let bytes = try { projects.moves_file(g.root, g.home, seed, moves)? } catch { projects.Invalid { message } => fail bad(message) }
+    try { std.sys.Fs.write_atomic(file, bytes)? } catch { e => fail wrong(e, file) }
+    file
+}
+
+/// What check says about the order of messages.
+fn order(g: Game, files: [str]) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } { part(g.report(files)?, "order") }
+
+fn counted(order: std.json.Value) -> Vec<u64> { [member(order, name).len() for name in ["findings", "tried", "unchecked"]] }
+
+@tag("faults")
+test "order: a game that expects a late message" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        hears(g, GUARDS)?
+        assert counted(order(g, [])?)[2] == 1
+        let clear = order(g, [record(g)?])?
+        assert text(clear, "status") == "clear" && counted(clear) == [0, 1, 0]
+        let silent = order(g, [record(g, 7, 60, 0)?])?
+        assert text(silent, "status") == "not checked" && lines(silent, "unchecked") == "run-7 has no message of the game's own."
+    }
+}
+
+@tag("faults")
+test "order: a game that takes the order for granted" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        hears(g, SUBTRACTS)?
+        let broken = order(g, [record(g)?, record(g, 99)?])?
+        assert text(broken, "status") == "broken" && counted(broken)[0] == 2
+        // What is kept of each stops at the same place when it is played again.
+        let findings = member(broken, "findings")
+        for i in 0..2u64 {
+            let one = findings.at(i)?
+            let problem = text(one, "problem")
+            let words = ((member(one, "commands").at(0)?).as_str() ?? "").split(" ")
+            assert words[..2] == ["./rend", "replay"] && words.len() == 4
+            let again = g.again(words[3])?
+            assert again.seed == (if problem.contains("run-99") { 99 } else { 7 })
+            assert again.stopped.contains("stopped in rend_advance") && problem.contains("input ${again.length - 1}.")
+        }
+    }
+}
+
+@tag("faults")
+test "order: a picture that fails in a single tick" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        // It is found whether that tick is even or odd.
+        for half in [0u32, 1] {
+            hears(g, GUARDS, "        if w.last == 25 && w.tick % 2 == $half && w.grew != 20 { c.page(99) }\n")?
+            assert text(order(g, [record(g)?])?, "status") == "broken"
+        }
+    }
+}
+
+@tag("faults")
+test "players: the module presses what machine code presses" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-faults")?
+        defer { temp.close() ?? () }
+        let g = moth(temp.path())?
+        defer { g.close() }
+        g.change([], [])?
+        // worker_tests.blood expects the same hash in machine code, so a change to the players must change both on purpose.
+        let asks: Vec<projects.Asked> = []
+        for (keys, width, height) in [(1u32, 1u32, 1u32), (0x25u32, 320u32, 180u32), (0x7fffffffu32, 3u32, 7u32), (0xffffffffu32, 4096u32, 4095u32)] {
+            for player in [0u32, 0x1fffffff, 0x20000000, 0x20000001, 0x40000000, 0x40000001, 0x80000000, 0x80000005, 0xffffffff] {
+                for seed in [0u32, 1, 2, 3, 4, 5, 0x7fffffff, 0x80000000, 0xffffffff] {
+                    for tick in [0u32, 1, 31, 32, 33, 63, 64, 4095, 216000, 0x7fffffff, 0x80000000, 0xffffffff] {
+                        asks.push(projects.Asked { player, seed, tick, keys, width, height })
+                    }
+                }
+            }
+        }
+        let own = 0u64
+        let hash: u32 = 2166136261
+        for one in projects.moves_presses(g.root, g.home, asks)? {
+            if one[0] == 0 { own += 1 }
+            for word in one { hash = (hash ^ word).wrapping_mul(16777619) }
+        }
+        assert hash == 3680525754 && own == 1496
+    }
+}
+
+@tag("faults")
+test "command: a game of this repository passes and mistakes are refused" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let ran = rend(root, ["check", "foxfire", "--json"])?
+        let report = std.json.Value.parse(ran.out)?
+        assert ran.status == 0 && (member(report, "passed").as_bool() ?? false) && text(report, "game") == "foxfire" && (member(report, "format").as_u64() ?? 0) == 1
+        assert member(report, "score").is_null() && text(report, "meaning").contains("does not mean the game is good")
+        let wrong: [Vec<str>; 4] = [["check"], ["check", "foxfire", "--trials", "3"], ["check", "nothing"], ["check", "foxfire", "file"]]
+        for args in wrong {
+            let refused = rend(root, args)?
+            assert refused.status != 0 && refused.out == "" && refused.err.starts_with("rend: ")
+        }
+    }
+}

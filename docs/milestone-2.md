@@ -1,6 +1,8 @@
 # Milestone 2 · One Blood game on seven clients
 
-[Play Wispwake](preview.md) · [Host protocol](preview-protocol.md) · [Verification](verification.md) · [Roadmap](roadmap.md)
+> This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+
+[Current preview](preview.md) · [Host protocol](preview-protocol.md) · [Verification](verification.md) · [Roadmap](roadmap.md)
 
 **December 23, 2026.** `./rend dev` opens Wispwake in a native window and a browser tab. Each client runs the Blood game, owns its clock and reports the revision it presented. Change rules, HUD, effects, textures, materials or shaders while playing. The preview service runs on the development machine.
 
@@ -32,7 +34,7 @@ The macOS, Windows and mobile clients ran together with each browser in turn. Af
 - **Broken edits.** The live checks reject invalid Blood and GLSL, a zero point reward, a different checkpoint schema, an oversized packet count, a bad material and a stale action. The previous game remains usable. A valid but dark desktop shader deliberately fails on WebGL and GLES. The test requires the browser's refusal and compares screenshots before and after rollback.
 - **Presentation and input.** The 200 preview tests passed on macOS. Live checks compare pixels after real material, image and shader changes, keep the original browser canvas alive, and recover its pixels and checkpoint after WebGL context loss. They exercise resizing, overlapping help, key presses, pointer input, touch and a virtual gamepad. Synthetic clock tests cover 13 refresh rates including 59.94 and 119.88 Hz.
 - **Property tests.** `./tools/check --full` passed all 282 Blood tests on macOS and Linux. The six generated properties ran with 256 seeds each. They cover pointer routing, game invariants, splitting portable sessions, draw streams, independent player expectations and equivalence of drawn and headless actions. The 276 non-tape tests also passed with release allocation guards. Separate AddressSanitizer and UndefinedBehaviorSanitizer runs passed on macOS.
-- **Model checks.** Blood's [pointer model](../engine/src/verification_tests.blood) covers 3 states and 18 transitions. Its [paused reload model](../examples/wispwake/src/reload_model_tests.blood) covers 22 states and 482 transitions. Five planted reload defects each produce a two-action witness. The [preview coordinator model](../tests/preview-model.mjs) runs the real queue against simulated clients across 109 states and 2,196 transitions. It catches three planted failures. These results apply within the models' bounds.
+- **Model checks.** Blood's [pointer model](../engine/src/verification_tests.blood) covers 3 states and 18 transitions. Its [paused reload model](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/src/reload_model_tests.blood) covers 22 states and 482 transitions. Five planted reload defects each produce a two-action witness. The [preview coordinator model](../tests/preview-model.mjs) runs the real queue against simulated clients across 109 states and 2,196 transitions. It catches three planted failures. These results apply within the models' bounds.
 - **Portable replay.** `./tools/check-wasm --all-cursors` matched 27 Targets cases, 7,332 events and 7,359 restores. The Wispwake native ABI test checks `rend_step` against `rend_frame` over 4,096 contacts and rejected requests. `./tools/check-preview --interpreter` exercises the scalar interpreter in a desktop test process.
 
 ## Performance on this workstation

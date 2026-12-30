@@ -1,19 +1,16 @@
 import { arcadeAssets, compileArcade } from "./cartridges.mjs"
 import { browserMachine } from "../tools/pixels/build.mjs"
 import { hostedRiftfall } from "./hosted.mjs"
-import { forkExample } from "./fork.mjs"
-import { packages, trial } from "./delivery.mjs"
 import { createServer } from "node:http"
 import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
-import { join, extname, relative } from "node:path"
-import { existsSync, readFileSync, mkdirSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { join, extname } from "node:path"
+import { existsSync, readFileSync, mkdirSync, readdirSync, mkdtempSync, rmSync } from "node:fs"
 import { readProject } from "../tools/export/project.mjs"
 import { wasm, artwork } from "../tools/pixels/build.mjs"
 import { tapeFormat } from "../tools/pixels/tape.mjs"
 import { playTrials } from "../tools/pixels/worker.mjs"
-import { createHash } from "node:crypto"
 import { gzipSync, inflateSync } from "node:zlib"
 
 const run = promisify(execFile)
@@ -24,7 +21,7 @@ mkdirSync(output, { recursive: true })
 const read = (path) => readFileSync(path, "utf8")
 // Inline exhibits pass the raster directly to ImageData. The full player
 // below selects the default presenter independently.
-const games = { riftfall: readProject("riftfall", { renderer: "pixels" }), quiver: readProject("quiver") }
+const games = { riftfall: readProject("riftfall", { renderer: "pixels" }) }
 const allowed = new Map()
 const file = (url, path) => allowed.set(url, () => readFileSync(path))
 const value = (url, bytes) => allowed.set(url, () => bytes)
@@ -53,9 +50,6 @@ file("/renderer.mjs", "platform/web/renderer.mjs")
 file("/game.mjs", "platform/web/game.mjs")
 file("/buttons.mjs", "platform/web/buttons.mjs")
 file("/sound.mjs", "platform/web/sound.mjs")
-for (const name of ["clash", "scene"]) file("/" + name + ".blood", "examples/clash/src/" + name + ".blood")
-
-file("/art/atlas.png", "examples/wispwake/assets/atlas.png")
 for (const name of ["stage.vert", "stage.frag"]) file("/art/" + name, "engine/shaders/" + name)
 for (const name of ["night", "day"]) file("/art/" + name + ".webp", "site/public/" + name + ".webp")
 const mac = process.platform === "darwin" && process.arch === "arm64"
@@ -64,14 +58,6 @@ json("/tools.json", {
   mac,
 })
 await arcadeAssets(file, value)
-const clashDir = mkdtempSync(join(output, "clash-"))
-try {
-  const module = join(clashDir, "clash.wasm")
-  execFileSync("./tools/build-wasm", ["clash.frame", module])
-  value("/clash.wasm", readFileSync(module))
-} finally {
-  rmSync(clashDir, { recursive: true, force: true })
-}
 
 file("/siege-player.mjs", "platform/web/siege.mjs")
 file("/tape.mjs", "platform/web/pixel-tape.mjs")
@@ -122,15 +108,6 @@ const battle = packagedGame ||
   value("/field.rpk", section("field"))
   value("/Grand-Siege.html", html)
 }
-const editable = ["quiver.blood", "view.blood"]
-const sources = Object.fromEntries(
-  ["package.blood", "export.json", ...editable.map((f) => "src/" + f)].map((f) => [
-    f,
-    read("examples/quiver/" + f),
-  ]),
-)
-json("/source.json", sources)
-json("/fork.json", await forkExample())
 const limits = [100, 1000, 5000]
 const policies = games.riftfall.policies.filter((p) => !["eclipse", "breach"].includes(p))
 async function compare({ a, b, count, seed }, signal) {
@@ -160,52 +137,6 @@ async function compare({ a, b, count, seed }, signal) {
   return result
 }
 json("/baseline.json", await compare({ a: "rush", b: "duelist", count: 1000, seed: 1 }))
-// Remember the last few successful edits in this server process only.
-const builds = new Map()
-async function compile(body, target = "preview") {
-  if (target === "macos" && !mac) throw Error("A Mac export needs an Apple silicon build host.")
-  const source = { ...sources }
-  for (const name of editable) {
-    const src = body["src/" + name]
-    if (typeof src !== "string" || !src.trim() || src.length > 64000)
-      throw Error("Both Blood files are required and must fit in 64,000 characters each.")
-    source["src/" + name] = src
-  }
-  const sourceHash = createHash("sha256").update(JSON.stringify(source)).digest("hex")
-  const key = target + sourceHash
-  if (builds.has(key)) return builds.get(key)
-  const home = relative(root, mkdtempSync(join(root, output, "preview-")))
-  try {
-    mkdirSync(join(home, "src"))
-    for (const [name, text] of Object.entries(source)) writeFileSync(join(home, name), text)
-    try {
-      await run(process.execPath, ["site/compile.mjs", home, target], {
-        timeout: target === "preview" ? 30000 : 90000,
-        maxBuffer: 512 * 1024,
-      })
-    } catch (e) {
-      const lines = ([e.stdout, e.stderr].filter(Boolean).join("\n") || e.message)
-        .replaceAll(home + "/src/", "")
-        .replaceAll(root, "")
-        .split("file://")[0]
-        .trim()
-      throw Error(lines.slice(0, 1900) || "Build failed. Check the two Blood files and try again.")
-    }
-    const receipt = target === "preview" ? null : JSON.parse(read(join(home, "receipt.json")))
-    const bytes = readFileSync(join(home, receipt?.file ?? "game.wasm"))
-    const build = { bytes, sourceHash, receipt }
-    if (
-      receipt &&
-      (receipt.target !== target || createHash("sha256").update(bytes).digest("hex") !== receipt.sha256)
-    )
-      throw Error("The packaged game differs from the build receipt.")
-    if (builds.size >= 12) builds.delete(builds.keys().next().value)
-    builds.set(key, build)
-    return build
-  } finally {
-    rmSync(home, { recursive: true, force: true })
-  }
-}
 // A failing assertion is the expected result from this deliberately faulty
 // rule. Other process failures must never be presented as a successful search.
 async function diagnose() {
@@ -243,14 +174,6 @@ async function diagnose() {
 const port = Number(process.env.PORT || 4317)
 const local = new Set(["127.0.0.1:" + port, "localhost:" + port])
 const active = new Set()
-let stock
-function packaged() {
-  stock ??= packages().catch((error) => {
-    stock = null
-    throw error
-  })
-  return stock
-}
 createServer(async (req, res) => {
   const end = (status, body, type = "text/plain") => {
     res.setHeader("Content-Type", type)
@@ -276,18 +199,6 @@ createServer(async (req, res) => {
   const host = req.headers.host
   if (!local.has(host)) return end(403, "Local access only")
   const path = req.url.split("?")[0]
-  if (req.method === "GET" && ["/platforms.json", "/Quiver.zip", "/Quiver.html"].includes(path)) {
-    try {
-      const { report, files } = await packaged()
-      if (path === "/platforms.json") return end(200, JSON.stringify(report), "application/json")
-      const payload = files.get(path.endsWith("zip") ? "macos" : "web")
-      if (!payload) return end(404, "This host has no Mac build.")
-      res.setHeader("Content-Disposition", "attachment; filename=" + path.slice(1))
-      return end(200, payload, "application/octet-stream")
-    } catch (e) {
-      return end(500, e.message.slice(0, 400))
-    }
-  }
   if (req.method === "GET" && allowed.has(path)) {
     if (path === "/Grand-Siege.html")
       res.setHeader("Content-Disposition", 'attachment; filename="Grand-Siege.html"')
@@ -299,7 +210,7 @@ createServer(async (req, res) => {
   }
   if (
     req.method !== "POST" ||
-    !["/compare", "/compile-game", "/compile", "/offline", "/mac", "/trial", "/diagnose"].includes(path)
+    !["/compare", "/compile-game", "/diagnose"].includes(path)
   )
     return end(404, "Not found")
   if (
@@ -319,23 +230,11 @@ createServer(async (req, res) => {
     }
     const body = JSON.parse(text)
     if (path === "/diagnose") return end(200, JSON.stringify(await diagnose()), "application/json")
-    if (path === "/offline" || path === "/mac") {
-      const { bytes, sourceHash, receipt } = await compile(body, path === "/mac" ? "macos" : "web")
-      res.setHeader("X-Rend-Source", sourceHash)
-      res.setHeader("X-Rend-Receipt", encodeURIComponent(JSON.stringify(receipt)))
-      return end(200, bytes, "application/octet-stream")
-    }
-    if (path === "/trial") {
-      const base = (await packaged()).files.get("web")
-      const { bytes: revision } = await compile(body, "web")
-      return end(200, JSON.stringify(await trial("quiver", base, revision)), "application/json")
-    }
     if (path === "/compile-game") {
       const { module, world } = await compileArcade(body.name, body.files)
       res.setHeader("X-Rend-World", world)
       return end(200, module, "application/wasm")
     }
-    if (path === "/compile") return end(200, (await compile(body)).bytes, "application/wasm")
     const abort = new AbortController()
     res.on("close", () => abort.abort())
     return end(200, JSON.stringify(await compare(body, abort.signal)), "application/json")

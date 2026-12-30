@@ -1,4 +1,4 @@
-// Test only. tests/live.mjs --pace includes this in its scratch copy of platform/desktop/main.c.
+// Test only. ./tools/check-fractara --live --pace includes this in its scratch copy of platform/desktop/main.c.
 // Keeps the time of each successful swap in memory from a resume command to the next pause command,
 // then writes pace.log in the host's working directory. Its first line is "count width height". The
 // times follow in ns, one per line. The first is the resume and the last is the pause's own swap.

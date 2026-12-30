@@ -1,5 +1,7 @@
 # Offline games on desktop, web and mobile
 
+> This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+
 [Quickstart](../README.md) · [Build targets](delivery.md) · [Playtesting](playtesting.md) · [Budgets](roadmap.md#proposed-budgets-to-test)
 
 This milestone reproduces the original compact downloads. [Current game sessions](games.md) support recordings, live controls and playtesting on every renderer. Keep the two formats in separate release versions.
@@ -50,7 +52,7 @@ The Android test key stays under `.rend/export/keys/`. Keep it private and use a
 
 ## Make another game
 
-Use the [Sunskip project](../examples/sunskip) as a starting point. Keep the game and engine in Blood. Each target hosts the same portable module. The [default native player](../platform/export/main.c) uses SDL and the Wasm interpreter. The [web player](../platform/export/player.mjs) uses the browser's Wasm engine. The hosts supply input, pacing, graphics and checkpoint storage.
+Use the [Sunskip project](https://github.com/maskdotdev/rend/tree/78d04ad1/examples/sunskip) as a starting point. Keep the game and engine in Blood. Each target hosts the same portable module. The [default native player](../platform/export/main.c) uses SDL and the Wasm interpreter. The [web player](../platform/export/player.mjs) uses the browser's Wasm engine. The hosts supply input, pacing, graphics and checkpoint storage.
 
 The format below is frozen with Sunskip. **Start a new game as [a typed world](worlds.md).** Use this only to study or repeat the smallest download.
 
@@ -58,9 +60,9 @@ The format below is frozen with Sunskip. **Start a new game as [a typed world](w
 2. Set `export.json` to `{"title":"Cove","id":"org.example.cove","renderer":"sprites","controls":"button"}`. Keep the ID unique and stable. It selects the save. The title names the executable. Use letters and digits, beginning with a letter.
 3. Edit the rules and tests, then run `./rend export cove --player cartridge` and `./rend export check cove`. A new game gets a frame and fast-step comparison. Add a game-specific playthrough to [the corpus](../tools/export/projects/src/cartridge_corpus.blood) to enable `--runs`.
 
-The [arcade loop](../examples/sunskip/src/arcade.blood) owns the title, restart timing, button capture, suspension, score and best score. Implement `start`, `press`, `tick`, `draw`, `save` and `load`. The game gets eight private words inside a 32-word checkpoint. Put every value that determines the next action there. Time advances in 60 Hz ticks. Draw on a 320 × 180 canvas in back-to-front order with a 512 × 256 atlas. The renderer scales those coordinates to a 960 × 540 stage.
+The [arcade loop](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/arcade.blood) owns the title, restart timing, button capture, suspension, score and best score. Implement `start`, `press`, `tick`, `draw`, `save` and `load`. The game gets eight private words inside a 32-word checkpoint. Put every value that determines the next action there. Time advances in 60 Hz ticks. Draw on a 320 × 180 canvas in back-to-front order with a 512 × 256 atlas. The renderer scales those coordinates to a 960 × 540 stage.
 
-The [game file](../examples/sunskip/src/sunskip.blood) uses eight names of that loop, including `sprite` and `finish`. The 100 lines include comments, blank lines, both entry points and save validation. Tests and the [pixel-art generator](../examples/sunskip/art/src/main.blood) live separately. Build the generator with `./rend blood build sunskip_art.main --release -o .rend/sunskip-art`. Run `.rend/sunskip-art --check` to compare pixels or `.rend/sunskip-art` to regenerate changed pictures. Wispwake uses `stage` and `pair` with a 1024 × 512 atlas, a lake texture and a material. Its effects and lake are absent from Sunskip's package.
+The [game file](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/sunskip.blood) uses eight names of that loop, including `sprite` and `finish`. The 100 lines include comments, blank lines, both entry points and save validation. Tests and the [pixel-art generator](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/art/src/main.blood) live separately. Build the generator with `./rend blood build sunskip_art.main --release -o .rend/sunskip-art`. Run `.rend/sunskip-art --check` to compare pixels or `.rend/sunskip-art` to regenerate changed pictures. Wispwake uses `stage` and `pair` with a 1024 × 512 atlas, a lake texture and a material. Its effects and lake are absent from Sunskip's package.
 
 The [native interpreter](../platform/portable/interpreter.c) and [web player](../platform/web/game.mjs) accept a `game.wasm` of up to **8 MiB unpacked**. The exporter checks this when building and reopening a package. The separate 8 MiB compressed content budget covers the game and assets together on every target.
 
@@ -79,7 +81,7 @@ The first two commands use scratch output. Install [the preview test prerequisit
 
 **What a pass means.** The checker opens each ZIP, APK or page, remeasures it, verifies hashes and compares art and shaders. It checks the native CPU and binary type, the Apple bundle’s declared platform, and the web page’s game ID, title, controls and version. It runs the extracted module through the complete frame and simulation-only paths, checks expected outcomes, restores progress, and compares results across packages. A receipt detects changes relative to that local record. It provides no publisher authentication. A successful module replay alone says nothing about the device's input, graphics, window or lifecycle.
 
-**Failure controls.** The suite changes scoring in an otherwise valid game, damages a download, substitutes a receipt, exceeds a content limit and tests interrupted saves. Invalid recordings and checkpoints must be rejected. The [Blood model](../examples/sunskip/src/arcade_tests.blood) explores the complete finite model of the arcade loop. It catches a held finger lost after two steps and a forgotten best score after four. The [Sunskip properties](../examples/sunskip/src/sunskip_tests.blood) generate 40 plays of 300 actions. The full suite also tries 256 seeds of 48 actions with a restore at each step.
+**Failure controls.** The suite changes scoring in an otherwise valid game, damages a download, substitutes a receipt, exceeds a content limit and tests interrupted saves. Invalid recordings and checkpoints must be rejected. The [Blood model](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/arcade_tests.blood) explores the complete finite model of the arcade loop. It catches a held finger lost after two steps and a forgotten best score after four. The [Sunskip properties](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/sunskip_tests.blood) generate 40 plays of 300 actions. The full suite also tries 256 seeds of 48 actions with a restore at each step.
 
 ### Virtual phones
 
@@ -114,7 +116,7 @@ benchmarks/perspective/build.sh
 node tests/export-depth.mjs .rend/perspective .rend/qa/runs/depth
 ~~~
 
-Open `.rend/perspective/Sunskip-Depth.html`. The [alternative renderer](../benchmarks/perspective/renderer.mjs) builds a perspective beach from the same atlas. A textured mesh writes depth. The live sandpiper, crabs and shadows test against it, and the HUD stays flat. The test turns depth testing off, observes the distant sea cover the beach, turns it back on, compares the score lettering with the 2D page and makes a jump. The builder makes the ordinary page before and after this experiment and requires identical bytes. This is a WebGL 2 demonstration specific to Sunskip.
+Open `.rend/perspective/Sunskip-Depth.html`. The [alternative renderer](https://github.com/maskdotdev/rend/blob/78d04ad1/benchmarks/perspective/renderer.mjs) builds a perspective beach from the same atlas. A textured mesh writes depth. The live sandpiper, crabs and shadows test against it, and the HUD stays flat. The test turns depth testing off, observes the distant sea cover the beach, turns it back on, compares the score lettering with the 2D page and makes a jump. The builder makes the ordinary page before and after this experiment and requires identical bytes. This is a WebGL 2 demonstration specific to Sunskip.
 
 ## What the builds showed
 
@@ -139,7 +141,7 @@ Figures in the two size columns are complete **version 2 downloads in KiB** (1,0
 
 **The small game.** Sunskip’s complete page was 61,964 bytes, or 35,199 bytes with gzip. That includes 14,121 compressed bytes for the web player. Its desktop ZIPs were all below 810 KiB. The largest native player among these builds was 1,760,344 bytes in Sunskip’s Android APK. All players came in under the [1 MiB web and 8 MiB native budgets](roadmap.md#proposed-budgets-to-test). All game payloads fit the separate 8 MiB content budget.
 
-The [isolation test](../tests/export-cli.mjs) builds Sunskip again from a two-package Blood workspace without Fractara, networking, maps, Wispwake, OTA or the stage renderer. The player and art stay byte-identical, the game code stays within the regression allowance, and the run has the same result. Blood can encode a slightly different module in another workspace. The web game modules measured 9,952 bytes for Sunskip and 40,419 bytes for Wispwake in the full workspace. Wispwake’s lake accounts for most of the download difference. The textures occupy 512 KiB for Sunskip and about 8 MiB for Wispwake in RGBA8, before driver overhead.
+The [isolation test](https://github.com/maskdotdev/rend/blob/78d04ad1/tests/export-cli.mjs) builds Sunskip again from a two-package Blood workspace without Fractara, networking, maps, Wispwake, OTA or the stage renderer. The player and art stay byte-identical, the game code stays within the regression allowance, and the run has the same result. Blood can encode a slightly different module in another workspace. The web game modules measured 9,952 bytes for Sunskip and 40,419 bytes for Wispwake in the full workspace. Wispwake’s lake accounts for most of the download difference. The textures occupy 512 KiB for Sunskip and about 8 MiB for Wispwake in RGBA8, before driver overhead.
 
 The optional depth example was 66,373 bytes, or 37,289 bytes with gzip. Switching back restored every byte of the 2D page. In both browsers, the 24-bit depth test kept more than 82,000 sampled beach pixels visible. Disabling it left fewer than 1,500. The counter lettering matched in both scenes.
 

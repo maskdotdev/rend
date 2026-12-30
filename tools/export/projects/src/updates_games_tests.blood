@@ -11,22 +11,7 @@ priv struct RealGame { name: str, save: Option<u64>, code: RealEdit, art: RealEd
 priv const REAL_SHADER: [str; 3] = ["shader", "compile", "stage.frag"]
 
 priv fn real_game(name: str) -> RealGame {
-    let stops = "    if s[1] > 8 { return 0 }\n    let op: u32 ="
     match name {
-        "sunskip" => RealGame {
-            name: name.clone(), save: .Some(4),
-            code: RealEdit { file: "src/sunskip.blood", from: "192, 40, 64, 23", to: "192, 40, 32, 23" },
-            art: RealEdit { file: "../../engine/shaders/sprites.frag", from: "oColor = vColor;", to: "oColor = vColor * vec4(1.0, 0.5, 0.7, 1.0);" },
-            badCode: RealEdit { file: "session.blood", from: "    let op: u32 =", to: stops, why: ["rend_advance returned 0"] },
-            badArt: RealEdit { file: "../../engine/shaders/sprites.frag", from: "uniform sampler2D uAtlas;", to: "#error broken sprite shader", why: REAL_SHADER.to_vec() },
-        },
-        "clash" => RealGame {
-            name: name.clone(), save: .Some(2),
-            code: RealEdit { file: "src/scene.blood", from: "551, 426, 34", to: "450, 310, 130" },
-            art: RealEdit { file: "../../engine/shaders/stage.frag", from: "color * uMaterial.z", to: "color * 0.5 * uMaterial.z" },
-            badCode: RealEdit { file: "src/session.blood", from: "    let op: u32 =", to: stops, why: ["rend_advance returned 0"] },
-            badArt: RealEdit { file: "../../engine/shaders/stage.frag", from: "uniform sampler2D uLake;", to: "#error broken stage shader", why: REAL_SHADER.to_vec() },
-        },
         // A typed world. Its run waits for a press, so only a picture can fail a trial.
         "foxfire" => RealGame {
             name: name.clone(), save: .Some(4200),
@@ -41,20 +26,6 @@ priv fn real_game(name: str) -> RealGame {
             },
             badArt: RealEdit {
                 file: "forest.frag", from: "vec4 lantern(vec2 uv){", to: "#error broken forest shader\nvec4 lantern(vec2 uv){", why: REAL_SHADER.to_vec(),
-            },
-        },
-        // Draws its art in Blood and has no save.
-        "quiver" => RealGame {
-            name: name.clone(), save: .None,
-            code: RealEdit { file: "src/quiver.blood", from: "const RING: i32 = 13", to: "const RING: i32 = 16" },
-            art: RealEdit { file: "src/view.blood", from: "const NIGHT: u32 = 0x1d1a45", to: "const NIGHT: u32 = 0x45201a" },
-            badCode: RealEdit {
-                file: "src/quiver.blood", from: "(keys != 0 && keys != SPACE) { return 0 }",
-                to: "(keys != 0 && keys != SPACE) { return 0 }\n    if s[AGE] > 8 { return 0 }", why: ["rend_advance returned 0"],
-            },
-            badArt: RealEdit {
-                file: "src/view.blood", from: "    hud(s, mut pixels)\n",
-                to: "    hud(s, mut pixels)\n    rend.rect(mut pixels, WIDTH, 0, 0, 320, 180, rend.pixels.color(INK), 255)\n", why: ["drew nothing"],
             },
         },
         // The save is a bank of 219 shards. Its art edits change the page behind the title and damage the table of prepared sprites.
@@ -263,27 +234,16 @@ priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
 
 @tag("browser")
 @timeout(ms: 600000)
-test "real updates: sunskip in a browser" { provide { std.sys.Host } { assert real_said("sunskip", "web") == "" } }
-
-@tag("browser")
-@timeout(ms: 600000)
-test "real updates: clash in a browser" { provide { std.sys.Host } { assert real_said("clash", "web") == "" } }
-
-@tag("browser")
-@timeout(ms: 600000)
-test "real updates: foxfire in a browser" { provide { std.sys.Host } { assert real_said("foxfire", "web") == "" } }
-
-@tag("browser")
-@timeout(ms: 600000)
 test "real updates: riftfall in a browser" { provide { std.sys.Host } { assert real_said("riftfall", "web") == "" } }
 
 /// After its six releases this one also loses its updater in the middle of a trial.
 @tag("browser")
 @timeout(ms: 600000)
-test "real updates: quiver in a browser, also when the updater is killed" {
+test "real updates: foxfire in a browser, also when the updater is killed" {
     provide { std.sys.Host } {
-        let it = real_play("quiver", "web")?
+        let it = real_play("foxfire", "web")?
         defer real_end(move it)
+        let save = lab_number(it.game.save)
         real_sign(it, 7)?
         // TRIAL_SHELL sends commands on descriptor 3 and connects stdin to /dev/null.
         // Record the first command without answering. The pipe closes with the updater.
@@ -292,7 +252,7 @@ test "real updates: quiver in a browser, also when the updater is killed" {
 exec cat -u <&3 >"$0.in"
 "#)?
         let command = std.sys.command("${it.tree}/rend")
-        for arg in ["ota", "game", "activate", "quiver"] { std.sys.arg(mut command, arg) }
+        for arg in ["ota", "game", "activate", "foxfire"] { std.sys.arg(mut command, arg) }
         std.sys.in_dir(mut command, it.tree)
         let vars: Vec<str> = ["REND_BROWSER=$program"]
         for (key, value) in std.sys.Env.vars() { if key != "REND_BROWSER" { vars.push("$key=$value") } }
@@ -313,33 +273,18 @@ exec cat -u <&3 >"$0.in"
         let _ = child.wait_within(10 * SERVE_SECOND)?
 
         let (status, _) = real_rend(it, ["status"])?
-        assert real_word(field(status, "installed"), 0) == "0  6/7 -"
+        assert real_word(field(status, "installed"), 0) == "0  6/7 $save"
         let (again, code) = real_rend(it, ["activate"])?
-        assert real_word(again, code) == "1 blocked 6/7 -"
+        assert real_word(again, code) == "1 blocked 6/7 $save"
         real_sign(it, 8)?
-        let _ = real_works(it, "0 updated 8/8 -")?
+        let _ = real_works(it, "0 updated 8/8 $save")?
     }
 }
 
 @tag("app")
 @target(os: "macos")
 @timeout(ms: 600000)
-test "real updates: sunskip on a Mac" { provide { std.sys.Host } { assert real_said("sunskip", "macos") == "" } }
-
-@tag("app")
-@target(os: "macos")
-@timeout(ms: 600000)
-test "real updates: clash on a Mac" { provide { std.sys.Host } { assert real_said("clash", "macos") == "" } }
-
-@tag("app")
-@target(os: "macos")
-@timeout(ms: 600000)
 test "real updates: foxfire on a Mac" { provide { std.sys.Host } { assert real_said("foxfire", "macos") == "" } }
-
-@tag("app")
-@target(os: "macos")
-@timeout(ms: 600000)
-test "real updates: quiver on a Mac" { provide { std.sys.Host } { assert real_said("quiver", "macos") == "" } }
 
 @tag("app")
 @target(os: "macos")

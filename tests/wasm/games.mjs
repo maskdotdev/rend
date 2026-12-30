@@ -19,7 +19,7 @@ const run = (file, args, input) => new Promise(done => {
 })
 // Words, structs, quads, packets and pixels. The guestbook, market and harbor wait for a server, and walk for pictures.
 const small = ["arena", "bell", "compass", "guestbook", "harbor", "market", "relay", "satchel", "walk"]
-const names = process.argv.length > 2 ? process.argv.slice(2) : ["quiver", "clash", "sunskip", "targets", "wispwake", "driftline", "foxfire", "riftfall", ...small]
+const names = process.argv.length > 2 ? process.argv.slice(2) : ["foxfire", "riftfall", ...small]
 try {
   projects("catalog")
   const own = (await run(join(root, "rend"), ["projects-path"])).trim(), waiting = []
@@ -27,7 +27,7 @@ try {
     let place = name
     // The compiler keeps what a package below a folder with the name tests exports to itself.
     if (small.includes(name)) cpSync(join(root, "tests/games", name), place = join(dir, name), { recursive: true })
-    for (const portable of name === "quiver" || name === "riftfall" ? [false, true] : [false]) waiting.push({ name, place, portable })
+    for (const portable of name === "foxfire" || name === "riftfall" ? [false, true] : [false]) waiting.push({ name, place, portable })
   }
   let played = 0, refused = 0
   await Promise.all([1, 2, 3].map(async () => {

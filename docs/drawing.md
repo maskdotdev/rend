@@ -338,7 +338,7 @@ pond.surface(mut c, rend.area(0, 230 * 256, 640 * 256, 130 * 256), 0x9fe0dcff)
 
 A piece with a `turn` keeps it in the mirror. It is drawn as one sprite at every tier and is not cut at the shore, so draw the bank or the hull after it. A piece with `add` is never a material. `flash` does not count in the mirror. Give `surface` all of the water and not only what the camera sees, because the crests keep their place in the area. A camera with a `turn` tilts the whole pond and is not supported.
 
-Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface. [Duskmere](../examples/duskmere) mirrored each tree next to the tree at first and needed 53 draw calls for a picture. One pass for all reflections made it 9.
+Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface. The retired Duskmere example mirrored each tree next to the tree at first and needed 53 draw calls for a picture. One pass for all reflections made it 9.
 
 `water.frag` defines `material` with the numbers 0 and 1. To add shaders of your own, list your file after it, put `#define REND_OWN_MATERIAL` in a file before it, and call `water(which, uv, data, effects)` from your `material`. `first` moves the two numbers.
 
@@ -682,7 +682,7 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 
 **Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
 
-**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. The CPU reference cannot run it. [tools/shade](../tools/shade) can.
+**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 

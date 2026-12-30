@@ -374,7 +374,7 @@ static void step(Game *game, uint32_t ticks, uint32_t op, uint32_t x) {
     save();
 }
 
-// Taps both spirits in turn for ten seconds of game time.
+// Alternates between two positions for ten seconds of game time.
 static uint32_t play(Game *game) {
     uint32_t hash = 0;
     boot();
@@ -430,9 +430,10 @@ static void test_game(const char *path) {
     in[0] = 3;
     refused(active, "ABI version 3");
     in[0] = 2;
+    uint32_t schema = in[8];
     in[8] = 7;
     refused(active, "schema 7");
-    in[8] = 1;
+    in[8] = schema;
     CHECK(game_frame(active, in, out, err)); // Still usable after every rejection.
     CHECK(play(active) == hash);
     game_destroy(active);

@@ -130,23 +130,23 @@ test "a guarded test does not guard the compiler that it starts" {
 test "a build stages the game, its packages and what the target needs" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let plain = player_files(player_sample(root, "driftline", "web", "")?)?
-        assert plain.at == "examples/driftline"
+        let plain = player_files(player_sample(root, "foxfire", "web", "")?)?
+        assert plain.at == "examples/foxfire"
         assert plain.files.contains("engine/src/play.blood") && !plain.files.contains(PLAYER_PRESS)
-        let manifest = plain.files.lookup("examples/driftline/package.blood") ?? ""
-        assert manifest.contains("entry: \"driftline.rend_open\", ffi: Ffi { symbols: [\"rend_*\"] }")
+        let manifest = plain.files.lookup("examples/foxfire/package.blood") ?? ""
+        assert manifest.contains("entry: \"foxfire.rend_open\", ffi: Ffi { symbols: [\"rend_*\"] }")
         assert !manifest.contains("trials")
         // The checks and the headless tools press like the campaign worker.
-        let press = player_files(player_sample(root, "driftline", "web", "press")?)?
+        let press = player_files(player_sample(root, "foxfire", "web", "press")?)?
         assert press.files.contains(PLAYER_PRESS) && (press.files.lookup("workspace.blood") ?? "").contains("\"$STAGE_WORKER\"")
         // A page and the portable player get their pictures from the host. A native player decodes them itself.
         let pictures = std.json.Value.parse(r#"{"places":3,"kind":4}"#)?
         for target in ["web", "portable"] {
-            let hosted = player_files(player_changed(root, "driftline", target, "", ("pictures", pictures.clone()))?)?
+            let hosted = player_files(player_changed(root, "foxfire", target, "", ("pictures", pictures.clone()))?)?
             assert !hosted.files.contains("$STREAM_HOME/package.blood")
         }
         for target in ["native", "ios-arm64"] {
-            let app = player_files(player_changed(root, "driftline", target, "", ("pictures", pictures.clone()))?)?
+            let app = player_files(player_changed(root, "foxfire", target, "", ("pictures", pictures.clone()))?)?
             assert app.files.contains("$STREAM_HOME/src/decode.blood") && !app.files.contains("$STREAM_HOME/src/residency.blood")
             assert (app.files.lookup("$STREAM_HOME/src/packet_rows.blood") ?? "").contains("namespace image_stream\n")
         }
@@ -156,18 +156,18 @@ test "a build stages the game, its packages and what the target needs" {
 test "a build says what it cannot stage" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert player_told(player_sample(root, "driftline", "toaster", "")?) == "Cannot compile a session for 'toaster'"
-        assert player_told(player_sample(root, "driftline", "windows-x64", "")?) == "staged"
-        assert player_told(player_changed(root, "driftline", "web", "", ("edits", std.json.Value.parse(r#"{"examples/driftline/src/road.blood":"namespace driftline"}"#)?))?) == "staged"
+        assert player_told(player_sample(root, "foxfire", "toaster", "")?) == "Cannot compile a session for 'toaster'"
+        assert player_told(player_sample(root, "foxfire", "windows-x64", "")?) == "staged"
+        assert player_told(player_changed(root, "foxfire", "web", "", ("edits", std.json.Value.parse(r#"{"examples/foxfire/src/trail.blood":"namespace foxfire"}"#)?))?) == "staged"
     }
 }
 
 test "edited text takes the place of a file" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let edits = std.json.Value.parse(r#"{"examples/driftline/src/road.blood":"// edited","nowhere.blood":"// lost"}"#)?
-        let stage = player_files(player_changed(root, "driftline", "web", "", ("edits", edits))?)?
-        assert (stage.files.lookup("examples/driftline/src/road.blood") ?? "") == "// edited"
+        let edits = std.json.Value.parse(r#"{"examples/foxfire/src/trail.blood":"// edited","nowhere.blood":"// lost"}"#)?
+        let stage = player_files(player_changed(root, "foxfire", "web", "", ("edits", edits))?)?
+        assert (stage.files.lookup("examples/foxfire/src/trail.blood") ?? "") == "// edited"
         assert !stage.files.contains("nowhere.blood")
     }
 }
@@ -175,21 +175,21 @@ test "edited text takes the place of a file" {
 test "a game of words names each function that it has no use for by leaving it out" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let job = player_sample(root, "clash", "web", "")?
+        let job = player_sample(root, "fractara", "web", "")?
         assert !job.typed
         let all = player_required(job)
         for name in ["reset", "tick"] { assert core_among(all, name) }
         assert !core_among(all, "start_profile")
         let quiet = player_text(job, all)?
-        assert quiet.starts_with("namespace clash\n") && !quiet.contains("rend_press") && !quiet.contains("rend_outcome") && !quiet.contains("rend_window_draw")
+        assert quiet.starts_with("namespace fractara\n") && !quiet.contains("rend_press") && !quiet.contains("rend_outcome") && !quiet.contains("rend_window_draw")
         assert !single_left(quiet)
-        let press = player_text(player_sample(root, "clash", "web", "press")?, all)?
+        let press = player_text(player_sample(root, "fractara", "web", "press")?, all)?
         assert press.contains("@export(\"rend_press\")") && press.contains("@export(\"rend_outcome\")")
-        let mac = player_text(player_sample(root, "clash", "native", "")?, all)?
+        let mac = player_text(player_sample(root, "fractara", "native", "")?, all)?
         assert mac.contains("@export(\"rend_window_draw\")") && !mac.contains("rend_press")
-        let told = try { player_text(player_changed(root, "clash", "web", "", ("words", .Null))?, all)? } catch { Invalid { message } => message }
-        assert told == "clash needs words from 0 to 67108864, got nothing"
-        let none = try { player_text(player_changed(root, "clash", "web", "", ("words", std.json.Value.from_u64(0)))?, all)? } catch { Invalid { message } => message }
-        assert none == "clash needs words, width and height above 0"
+        let told = try { player_text(player_changed(root, "fractara", "web", "", ("words", .Null))?, all)? } catch { Invalid { message } => message }
+        assert told == "fractara needs words from 0 to 67108864, got nothing"
+        let none = try { player_text(player_changed(root, "fractara", "web", "", ("words", std.json.Value.from_u64(0)))?, all)? } catch { Invalid { message } => message }
+        assert none == "fractara needs words, width and height above 0"
     }
 }

@@ -1,7 +1,0 @@
-Package { name: "driftline_recipe", entry: "driftline_recipe.main",
-    caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
-    deps: [
-        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
-        Dep { name: "brush", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
-        Dep { name: "fonts", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
-    ] }

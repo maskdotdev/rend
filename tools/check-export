@@ -1,50 +1,25 @@
 #!/bin/sh
-# All generated games go into a scratch folder. Existing downloads and saves stay untouched.
+# Exercise session downloads in private folders and check the old cartridge formats with fixtures.
 set -eu
-usage() {
-    echo 'Usage: ./tools/check-export [--live [--browser chromium|webkit] [--evidence DIR]]'
-}
-
-live=false
-case ${1:-} in
-    --live) live=true; shift ;;
-    -h|--help) usage; exit 0 ;;
-    '') ;;
+usage() { echo 'Usage: ./tools/check-export [--live]'; }
+case "$#:${1:-}" in
+    0:|1:--live) ;;
+    1:--help|1:-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 pkg-config --exists sdl3 || { echo 'Install SDL3 development headers and pkg-config.' >&2; exit 1; }
-mkdir -p .rend
-out=$(mktemp -d "$PWD/.rend/check-export.XXXXXX")
-trap 'rm -rf "$out"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-
-for project in engine examples/sunskip examples/wispwake; do
-    BLOOD_NO_VERDICT_CACHE=1 ./rend blood test "$project" --format=compact
-done
-for game in sunskip wispwake; do
-    ./rend export "$game" --player cartridge --out "$out"
-    ./rend export check "$game" --out "$out" --runs 100
-    # The fault tests exercise the module extracted from this page, with no second build.
-    python3 tools/export/measure.py web "$out/$game/v1/web/index.html" --with-wasm > "$out/page.json"
-    python3 -c 'import sys, base64, json; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["wasm"]))' \
-        < "$out/page.json" > "$out/$game.wasm"
-done
+./rend blood test tools/export/projects/src/cartridge_tests.blood --format=compact
 sh tests/native-player.sh
 sh tests/light-link.sh
-python3 tests/export_sizes.py
-python3 tests/export_player.py
-python3 tests/export_footprint.py
-python3 tests/export_memory.py
-python3 tests/export_light.py
-python3 benchmarks/export/footprint.py "$out"
-SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
-    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-cli.mjs tests/export-pace.mjs \
-        tests/export-light.mjs tests/light-proof.mjs tests/light-report.mjs
-
-if "$live"; then
-    for game in sunskip wispwake; do ./rend export "$game" --player cartridge --version 2 --out "$out"; done
-    node tests/export-web.mjs --root "$out" "$@"
+python3 -B tests/export_sizes.py
+python3 -B tests/export_player.py
+python3 -B tests/export_footprint.py
+python3 -B tests/export_memory.py
+python3 -B tests/export_light.py
+node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-pace.mjs tests/light-proof.mjs tests/light-report.mjs
+if [ "${1:-}" = --live ]; then
+    ./tools/checks/run portable foxfire riftfall
+else
+    ./tools/checks/run portable foxfire riftfall --packages web
 fi

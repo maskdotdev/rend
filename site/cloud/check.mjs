@@ -34,7 +34,7 @@ async function verify(name) {
   if (/\.(?:frag|vert|blood)$/.test(name)) assert.match(res.headers.get("content-type") || "", /text\/plain/)
   if (name.endsWith(".mp3")) assert.match(res.headers.get("content-type") || "", /audio\/mpeg/)
   if (name.endsWith(".wasm")) assert.match(res.headers.get("content-type") || "", /^application\/wasm/)
-  if (["Grand-Siege.html", "Quiver.zip", "Quiver.html", "Rend-Studio.zip"].includes(name))
+  if (["Grand-Siege.html", "Rend-Studio.zip"].includes(name))
     assert.match(res.headers.get("content-disposition") || "", /attachment/)
   if (!name || name === "field.html") {
     assert.match(res.headers.get("content-security-policy") || "", /frame-ancestors 'self'/)

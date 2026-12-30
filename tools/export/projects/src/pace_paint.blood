@@ -30,10 +30,10 @@ priv fn pace_survey(job: PaceJob) -> std.json.Value
     let moments = [tick for tick in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if tick > 0]
     for tick in moments {
         witness_seek(mut run, tape, tick)?
-        let end = picture_drawn(run.module, mut run.reel, PICTURE_FULL)?
+        let end = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL)?
         paint_add(end, mut sums)
         if plain && picture_outlined(end) { plain = false }
-        let middle = picture_drawn(run.module, mut run.reel, PICTURE_FULL / 2)?
+        let middle = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL / 2)?
         if !pace_moves(end, middle) { rests += 1 }
         else if module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
     }

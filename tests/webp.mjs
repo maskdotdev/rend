@@ -8,11 +8,11 @@ import { test } from "node:test"
 import { decodeWebP } from "../tools/export/resolver.mjs"
 import { encodePng } from "../tools/lib/png.mjs"
 
-const read = file => readFileSync(new URL("../examples/" + file, import.meta.url))
+const read = file => readFileSync(new URL("../" + file, import.meta.url))
 const sets = [
-  ["riftfall/assets/chambers/1.webp", 480, 270, "0afb58397443d45ab88b9596cd835eabbfbd41b297fac2dea785309e302947a8"],
-  ["driftline/assets/coast.webp", 1672, 941, "56208333f61b4e57c26a9c0655aa6f762631e0d89ccff5e07f83cba74811782e"],
-  ["foxfire/assets/shrine.webp", 1672, 941, "e6febc142240714fde0c915838532453819d2ce9c1e98c9e95f79cce43fa3087"]
+  ["examples/riftfall/assets/chambers/1.webp", 480, 270, "0afb58397443d45ab88b9596cd835eabbfbd41b297fac2dea785309e302947a8"],
+  ["tests/fixtures/stage/coast.webp", 1672, 941, "56208333f61b4e57c26a9c0655aa6f762631e0d89ccff5e07f83cba74811782e"],
+  ["examples/foxfire/assets/shrine.webp", 1672, 941, "e6febc142240714fde0c915838532453819d2ce9c1e98c9e95f79cce43fa3087"]
 ]
 for (const [file, w, h, expected] of sets) test("VP8 straight RGBA " + file, () => {
   const { width, height, data } = decodeWebP(read(file))

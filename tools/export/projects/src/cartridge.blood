@@ -162,7 +162,7 @@ priv fn export_cartridge(job: ExportJob, target: ExportTarget, stage: str, temp:
     export_joined(move out, (move more).finish())
 }
 
-/// One page of a cartridge with another program than the usual one, for benchmarks/perspective.
+/// Build a cartridge page with a caller-supplied program.
 priv fn cart_request(root: str, cwd: str, args: [str]) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     if args.len() != 3 { fail Invalid { message: "Expected a game, a file and its program" } }

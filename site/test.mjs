@@ -2,7 +2,6 @@
 import { chromium, webkit } from "playwright"
 import { execFileSync } from "node:child_process"
 import { readFileSync, mkdtempSync } from "node:fs"
-import { unzipSync, strFromU8 } from "fflate"
 import assert from "node:assert/strict"
 import { fileURLToPath } from "node:url"
 process.chdir(fileURLToPath(new URL("../", import.meta.url)))
@@ -52,10 +51,10 @@ for (const [engine, width, height] of [
     for (const pillar of [
       "coding agent",
       "same blood files",
-      "10,000",
+      "five jump settings",
       "fork",
       "100,000",
-      "roll back",
+      "download sizes",
       "web & desktop",
       "mobile",
       "steam",
@@ -63,9 +62,6 @@ for (const [engine, width, height] of [
     ])
       assert.ok(goals.includes(pillar), pillar)
     await p.waitForFunction(() => /[0-9]/.test(document.querySelector("#worldRate").textContent))
-    await p.waitForFunction(() => /[0-9]/.test(document.querySelector("#realSize").textContent), null, {
-      timeout: 120000,
-    })
     await grab("goals")
     await p.click("#noJump")
     await p.waitForSelector('#lastHeart[data-branch="lost"]')
@@ -73,23 +69,6 @@ for (const [engine, width, height] of [
     await p.click("#jump")
     await p.waitForSelector('#lastHeart[data-branch="saved"]')
     assert.match(await p.innerText("#heartCount"), /1/)
-    await p.click("#terminalExample > summary")
-    await p.waitForSelector("#playFork:enabled")
-    for (const [button, outcome] of [
-      ["#getLoss", "loss"],
-      ["#getWin", "win"],
-    ]) {
-      const row = JSON.parse(execFileSync("./rend", ["replay", "quiver", await download(button)]))
-      assert(row.verified && row.outcome === outcome && row.seed === 2)
-    }
-    await p.locator("#forkTime").press("Home")
-    assert.equal(await p.textContent("#forkTick"), "Tick 0")
-    await p.click("#playFork")
-    await p.waitForFunction(() => document.querySelector("#forkTime").valueAsNumber > 57)
-    await p.click("#playFork")
-    await p.click("#protocol summary")
-    assert.match(await p.textContent("#agentTask"), /\.\/rend fork quiver .+ --at 57/)
-    await p.click("#protocol summary")
     await p.click("#platforms")
     await p.waitForSelector('#guide[open] [data-doc="ship"][aria-pressed="true"]')
     const coverage = await p.innerText("#lesson")
@@ -112,11 +91,6 @@ for (const [engine, width, height] of [
     await primary.click()
     await p.waitForFunction(() => location.hash === "#build")
     await p.waitForSelector("#applyCart:enabled")
-    await p.click("#advancedStudio")
-    await p.waitForSelector("#compile:enabled")
-    const editor = await p.locator(".workbench").boundingBox()
-    const tests = await p.locator(".journey").boundingBox()
-    assert(editor.y + editor.height <= tests.y)
     await p.locator("#home").click()
     await p.waitForFunction(() => location.hash === "#top")
     await p.click("#challenge")
@@ -129,9 +103,6 @@ for (const [engine, width, height] of [
     await p.waitForSelector("#challenge:enabled")
     assert.equal(await p.getAttribute("html", "data-theme"), "dark")
     await grab("night")
-    await p.click("#strike")
-    await p.waitForSelector("#fx:visible")
-    await p.click("#fxClose")
     await p.click("#challenge")
     assert.equal(await p.textContent("#health"), "5 HP")
     await grab("playing")
@@ -148,7 +119,7 @@ for (const [engine, width, height] of [
       await p.keyboard.press("Escape")
       assert(!(await p.isVisible("nav")))
     }
-    console.log(width, "saved theme, sword, scrubber and thumbnail passed")
+    console.log(width, "saved theme, scrubber and thumbnail passed")
     await p.click("#watch")
     await p.waitForSelector("#end:visible")
     assert.equal(await p.textContent("#status"), "Defeat")
@@ -298,10 +269,7 @@ for (const [engine, width, height] of [
     }
     await scrubSamples()
     await grab("lab")
-    await p.click('[data-game="quiver"]')
-    await p.waitForSelector("#saveBench:enabled")
-    await scrubSamples()
-    for (const title of ["foxfire", "driftline"]) {
+    for (const title of ["foxfire"]) {
       await p.click('[data-game="' + title + '"]')
       await p.waitForSelector("#saveBench:enabled")
       await p.waitForSelector("#packetSample canvas:visible")
@@ -322,48 +290,9 @@ for (const [engine, width, height] of [
       await grab(title + "-benchmark")
     }
     const readings = JSON.parse(readFileSync(await download("#saveBench")))
-    for (const key of ["riftfall", "quiver", "foxfire", "driftline"])
+    for (const key of ["riftfall", "foxfire"])
       assert(readings[key].ticks > 0 && readings[key].timesMs.length === 120)
-    console.log(width, "four benchmarks and frame inspections passed")
-    await go("build")
-    await p.click("#advancedStudio")
-    await p.waitForSelector("#compile:enabled")
-    const linesFit = () =>
-      p
-        .locator("#editor .cm-scroller")
-        .evaluate((e) => e.scrollLeft === 0 && e.scrollWidth <= e.clientWidth + 1)
-    assert(await linesFit(), "Code should wrap inside the editor")
-    if (width < 620)
-      assert((await p.locator("#quiver").boundingBox()).y < (await p.locator("#editor").boundingBox()).y)
-    // CodeMirror virtualizes its visible DOM. Compare the actual source files.
-    const source = async () => unzipSync(readFileSync(await download("#project")))
-    const beforeTheme = await source()
-    await p.click("#theme")
-    await p.waitForSelector('html[data-theme="light"]')
-    assert.deepEqual(await source(), beforeTheme)
-    const pixels = () => p.locator("#quiver").evaluate((c) => c.toDataURL())
-    const before = await pixels()
-    await p.click("#blue")
-    await p.waitForSelector("#compile:enabled", { timeout: 35000 })
-    assert.equal(await p.textContent("#buildError"), "")
-    const changed = await pixels()
-    assert.notEqual(before, changed)
-    await p.click("#testAgents")
-    await p.waitForFunction(() => document.querySelector("#summary").textContent.includes("/100"))
-    await grab("editor")
-    const entries = unzipSync(readFileSync(await download("#project")))
-    assert.match(strFromU8(entries["quiver/src/view.blood"]), /0x061837/)
-    await p.locator("#editor .cm-content").click()
-    await p.keyboard.press("Meta+Home")
-    await p.keyboard.insertText("!!!invalid!!!")
-    await p.click("#compile")
-    await p.waitForSelector("#compile:enabled", { timeout: 35000 })
-    assert((await p.textContent("#buildError")).length > 0)
-    assert.equal(await pixels(), changed)
-    assert(await linesFit(), "An invalid edit should not hide the beginning of a line")
-    await p.click("#pilot")
-    await p.waitForFunction(() => document.querySelector("#quiverState").textContent.includes("1 shot"))
-    console.log(width, "source compile, tests, download, build recovery and play passed")
+    console.log(width, "two benchmarks and frame inspections passed")
     assert.deepEqual(errors, [])
   } catch (e) {
     await grab("failure")

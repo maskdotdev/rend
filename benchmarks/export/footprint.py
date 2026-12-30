@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report what the exported sample games cost to download, install, draw and update.
+"""Report what archived cartridge releases cost to download, install, draw and update.
 
   python3 benchmarks/export/footprint.py EXPORT_ROOT [--version 2] [--json]
 
@@ -67,7 +67,7 @@ def agrees(field, size, receipt):
 
 
 def read_package(game, version, folder):
-    project = json.loads((ROOT / "examples" / game / "export.json").read_bytes())
+    project = json.loads((ROOT / "benchmarks/export/receipts" / f"{game}.json").read_bytes())
     title = project.pop("title")
     web = folder.name == "web"
     player = PLAYERS.get(folder.name)
@@ -123,7 +123,7 @@ def report(root, version):
                 package["previous"] = {"version": older, "installedBytes": installed}
                 package["stagingBytes"] = installed + package["downloadBytes"] + unpacked
             packages.append(package)
-    require(packages, f"no sunskip or wispwake v{version} in {root}. Run ./rend export sunskip --version {version} first.")
+    require(packages, f"no sunskip or wispwake v{version} in {root}. Pass the folder containing the saved downloads.")
     missing = [game for game in GAMES if all(package["game"] != game for package in packages)]
     return {"format": "rend.footprint.1", "version": version, "missing": missing, "packages": packages}
 

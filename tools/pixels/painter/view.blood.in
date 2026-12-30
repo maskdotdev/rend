@@ -3,8 +3,9 @@
 // the same session as the Mac player. Nothing here knows the game: its library is linked by name and the host sends the rest
 // as words, the least byte first:
 //
-//   16 words     the fields of Order below
+//   18 words     the fields of Order below
 //   art words    the artwork that the game reads itself
+//   columns rows the pixels that a measurement reads, or none for whole pictures
 //   moments      ticks in their order, each once
 //   3 * length   the keys and the pointer of every input
 //
@@ -17,9 +18,10 @@ namespace view
 struct Order {
     seed: u32, profile: u32, version: u32, length: u64, words: u64, past: u64, source: u32, kept: u64,
     pixels: u64, wall: u64, art: u64, names: u64, moments: u64, between: u64, fill: bool, judged: bool,
+    columns: u64, rows: u64,
 }
 
-const HEAD: u64 = 16
+const HEAD: u64 = 18
 const SMOOTH: u32 = 16
 const FULL: u64 = 256
 
@@ -38,7 +40,7 @@ struct Refused { message: str }
 
 struct Play {
     order: Order, art: Vec<u32>, wall: Vec<u32>, world: Vec<u32>, past: Vec<u32>, before: Vec<u32>, answer: Vec<u32>, screen: Vec<u32>,
-    metrics: Vec<u32>,
+    metrics: Vec<u32>, spots: Vec<u64>,
 }
 
 fn word(bytes: [u8], i: u64) -> u32 { std.bytes.load_u32_le(bytes, 4 * i) }
@@ -80,8 +82,10 @@ fn Play.stands(mut g: Play, kind: u32, tick: u32, part: u32, whole: u32) needs {
 fn Play.picture(mut g: Play, tick: u64, part: u64, whole: bool, alpha: u64) needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     must(Session.draw(g.world, g.past, g.before, g.art, mut g.wall, alpha.to_u32(), mut g.screen, mut g.answer) == 1, "rend_draw")?
     g.stands(1, tick.to_u32(), part.to_u32(), if whole { 1 } else { 0 })?
-    let bytes = Vec.filled(4 * g.screen.len(), 0u8)
-    for i in 0..g.screen.len() { bytes.put_u32_le(4 * i, red_first(g.screen[i])) }
+    let all = g.spots.is_empty()
+    let count = if all { g.screen.len() } else { g.spots.len() }
+    let bytes = Vec.filled(4 * count, 0u8)
+    for i in 0..count { bytes.put_u32_le(4 * i, red_first(g.screen[if all { i } else { g.spots[i] }])) }
     std.sys.Stdio.write_out(bytes)?
 }
 
@@ -134,13 +138,22 @@ fn serve() needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     let order = Order {
         seed: word(bytes, 0), profile: word(bytes, 1), version: word(bytes, 2), length: at[3], words: at[4], past: at[5], source: word(bytes, 6), kept: at[7],
         pixels: at[8], wall: at[9], art: at[10], names: at[11], moments: at[12], between: at[13],
-        fill: at[14] != 0, judged: at[15] != 0,
+        fill: at[14] != 0, judged: at[15] != 0, columns: at[16], rows: at[17],
     }
     let art = HEAD
-    let moments = art + order.art
+    let columns = art + order.art
+    let rows = columns + order.columns
+    let moments = rows + order.rows
     let presses = moments + order.moments
     if bytes.len() != 4 * (presses + 3 * order.length) { fail Refused { message: "Incomplete order" } }
+    let spots: Vec<u64> = []
+    if order.rows > 0 {
+        // A row comes as the place of its first pixel.
+        for r in 0..order.rows { for c in 0..order.columns { spots.push(word(bytes, rows + r).to_u64() + word(bytes, columns + c).to_u64()) } }
+        for one in spots { if one >= order.pixels { fail Refused { message: "A pixel lies outside the picture" } } }
+    }
     let g = Play {
+        spots,
         art: words(bytes, art, order.art), wall: Vec.filled(order.wall, 0u32), world: Vec.filled(order.words, 0u32), past: Vec.filled(order.past, 0u32),
         before: Vec.filled(order.words, 0u32), answer: Vec.filled(16, 0u32), screen: Vec.filled(order.pixels, 0u32),
         metrics: Vec.filled(order.names, 0u32), order,

@@ -149,7 +149,7 @@ export async function practice() {
   await assert.rejects(open(project, wrong.encode(fresh.s), { at: 0 }), /diverged/)
   await assert.rejects(open(project, run.bytes, { at: run.inputs }), /input index/)
   await assert.rejects(open(project, run.bytes), /input to start from/)
-  await assert.rejects(open(readGame("quiver"), run.bytes, { at }), /needs a typed world/)
+  await assert.rejects(open(readGame("riftfall"), run.bytes, { at }), /needs a typed world/)
 }
 
 /** The command, with the files that it must leave alone. */

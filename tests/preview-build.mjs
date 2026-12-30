@@ -1,11 +1,10 @@
 // node --test tests/preview-build.mjs
-// Set REND_REAL_BUILD=1 to also build this checkout with Blood and print timings.
+// check-preview supplies a private build tree with public stage fixtures.
 import assert from "node:assert/strict"
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
 import { test } from "node:test"
-import { fileURLToPath } from "node:url"
 import { buildDesktop, createBuilder } from "../tools/preview/build.mjs"
 
 const library = process.platform === "darwin" ? ".dylib" : ".so"
@@ -310,17 +309,17 @@ test("uses libpng only when pkg-config has its version and flags", async (t) => 
   assert.deepEqual(await p.runs(), [])
 })
 
-test("builds this checkout with Blood", { skip: !process.env.REND_REAL_BUILD }, async (t) => {
+test("builds this checkout with Blood", { skip: !process.env.REND_PREVIEW_TREE }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "rend real "))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const root = fileURLToPath(new URL("..", import.meta.url))
+  const root = process.env.REND_PREVIEW_TREE
   const timed = async (name, work) => {
     const start = performance.now()
     const result = await work()
     t.diagnostic(`${name}: ${(performance.now() - start).toFixed(1)} ms`)
     return result
   }
-  const build = createBuilder({ root, dir, native: true, web: true })
+  const build = createBuilder({ root, dir, native: true, web: true, game: "fractara" })
   const first = await timed("game build", build)
   assert.deepEqual(await timed("unchanged", build), first)
   const wasm = new WebAssembly.Module(await readFile(join(dir, `${first.game}.wasm`)))

@@ -12,9 +12,9 @@ const HELP = `Usage  ./rend ota game COMMAND GAME [options]
        ./rend ota COMMAND [options]
 
 Use ./rend ota game help for any game listed by ./rend games.
-  ./rend ota game create quiver
-  ./rend ota game sign quiver --targets web,macos
-  ./rend ota game activate quiver --target web
+  ./rend ota game create foxfire
+  ./rend ota game sign foxfire --targets web,macos
+  ./rend ota game activate foxfire --target web
 
 The commands below run the Wispwake update lab on this computer. The feed, keys and shells are for
 internal testing on 127.0.0.1 only. Nothing here can publish to players or stores.

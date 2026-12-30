@@ -16,8 +16,9 @@ priv const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : do
 priv const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
 
 /// Opens an address as somebody who was never there, and waits until its game can start.
-priv fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false, sharp: u64 = 1) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
+    if sharp != 1 { c.size(tab, size, sharp)? }
     c.go(tab, url)?
     c.until(tab, PAGE_READY, "ready")?
     tab
@@ -28,7 +29,7 @@ priv fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process 
 }
 
 /// The picture that the page shows, in RGBA.
-priv fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     html_unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail Invalid { message: "The page shows nothing" }
 }
 
@@ -37,22 +38,24 @@ priv fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process 
 priv const PAGE_SEED: u64 = 5
 priv const PAGE_WIDE: [u64; 2] = [960, 540]
 
-/// The world that Duskmere has after so many ticks to the right.
+/// The world of the pier after holding the pull button for this many ticks.
 priv fn page_world(p: Pond, ticks: u64) -> u32 fails { Invalid } {
-    let reel = picture_reel(p.module, p.bytes, p.project, [], pond_seed(PAGE_SEED), true)?
-    for _ in 0..ticks { runs_step(p.module, mut reel.seat, Press { keys: 2, x: 0, y: 0, start: 0, end: 0 }, [])? }
+    let tape = pond_tape(PAGE_WIDE)
+    tape.seed = PAGE_SEED.to_u32()
+    let reel = picture_reel(p.module, p.bytes, p.project, [], tape, true)?
+    for _ in 0..ticks { runs_step(p.module, mut reel.seat, Press { keys: 1, x: 0, y: 0, start: 0, end: 0 }, [])? }
     runs_hash(reel.seat)
 }
 
 /// The words that a list expression of the page gives, as bytes.
-priv fn Chrome.words(mut c: Chrome, tab: str, text: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+fn Chrome.words(mut c: Chrome, tab: str, text: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     let list = c.ask(tab, "Array.from($text)")?
     let words: Vec<u32> = [(explain_item(list, i).as_u64() ?? 0).to_u32() for i in 0..list.len()]
     picture_bytes(words)
 }
 
 /// Moves one of the settings as its slider or its switch would.
-priv fn Chrome.choose(mut c: Chrome, tab: str, name: str, value: str) needs { std.sys.Process } fails { Invalid } {
+fn Chrome.choose(mut c: Chrome, tab: str, name: str, value: str) needs { std.sys.Process } fails { Invalid } {
     let found = "[...settings.querySelectorAll(\"label\")].find(one => one.textContent === \"$name\").querySelector(\"input\")"
     let _ = c.ask(tab, "(input => { input[input.type === \"checkbox\" ? \"checked\" : \"value\"] = $value; input.dispatchEvent(new Event(\"input\")) })($found)")?
 }
@@ -71,14 +74,14 @@ priv fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Cl
     c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
 }
 
-/// Plays Duskmere on one tier, chosen in the middle of the run, and returns what it shows in the end.
+/// Plays the pier on one tier, chosen in the middle of the run, and returns what it shows in the end.
 priv fn page_tier(mut c: Chrome, url: str, tier: u64, world: u32) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let name = POND_TIERS[tier]
     let tab = c.visit(url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     c.settings(tab, ["Detail=100", "Less motion=false"], "the settings of a new player")?
     if c.ask(tab, "document.getElementById(\"settings\").checkVisibility()")?.as_bool() != .Some(true) { fail Invalid { message: "The settings are out of sight before a run" } }
-    c.hold(tab, "ArrowRight")?
+    c.hold(tab, "Space")?
     let _ = c.ask(tab, "advance(100)")?
     c.choose(tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(100)")?
@@ -113,7 +116,7 @@ priv fn page_tier(mut c: Chrome, url: str, tier: u64, world: u32) -> Vec<u8> nee
 }
 
 priv fn page_detail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let p = pond_game(root, "duskmere")?
+    let p = pond_build(root)?
     let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
     let world = page_world(p, 200)?
     let shown: Vec<Vec<u8>> = []

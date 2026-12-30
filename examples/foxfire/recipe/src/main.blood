@@ -27,7 +27,7 @@ priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { projects.Inval
     let bough = brush.load(branch)?
     let letters = repaint(mut atlas, bough, font)?
     let inputs: Vec<str> = [base, branch, font]
-    std.sys.Fs.write("$out/atlas.png", brush.png(atlas))?
+    std.sys.Fs.write("$out/atlas.png", projects.png_file(atlas)?)?
     std.sys.Fs.write("$out/letters.blood", std.bytes.of_str("$letters\n"))?
     std.sys.Fs.write("$out/inputs.json", std.bytes.of_str(std.json.encode<Vec<str>>(inputs)))?
 }

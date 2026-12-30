@@ -1,8 +1,8 @@
 namespace micro
 
-// Compile Sunskip and the search together. Only the experimental command needs both exports.
+// Compile the fixture and the search together. Only the experimental command needs both exports.
 @export("rend_frame")
-pub fn frame(input: [u32], mut output: [u32]) -> u32 { sunskip.arcade_frame<sunskip.Run>(input, mut output) }
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { arcade_probe.arcade_frame<arcade_probe.Run>(input, mut output) }
 
 const END: u32 = 300
 const WORDS: u64 = 32
@@ -15,7 +15,7 @@ fn Branch.send(mut b: Branch, ticks: u32, op: u32, pointer: u32) -> bool {
     b.request[2] = op
     b.request[5] = pointer
     let header: [u32; 40] = [0; 40]
-    if sunskip.arcade_step<sunskip.Run>(b.request, mut header) != 1 { return false }
+    if arcade_probe.arcade_step<arcade_probe.Run>(b.request, mut header) != 1 { return false }
     for i in 0..WORDS { b.request[8 + i] = header[i] }
     true
 }

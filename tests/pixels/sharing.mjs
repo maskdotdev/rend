@@ -2,7 +2,7 @@
 import { execFile, spawn } from "node:child_process"
 import { createHmac } from "node:crypto"
 import { once } from "node:events"
-import { cpSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { cpSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -10,14 +10,11 @@ import { promisify } from "node:util"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), call = promisify(execFile)
 
-/** Copies Quiver to a folder outside the examples, where it needs a name of its own. A test can edit that one. */
-export function archery(folder, name = "archery") {
-  const game = join(folder, name), source = join(game, "src/quiver.blood")
-  cpSync(join(root, "examples/quiver"), game, { recursive: true, filter: from => !from.endsWith("/.blood") })
-  for (const file of ["package.blood", ...readdirSync(join(game, "src")).map(file => "src/" + file)]) {
-    writeFileSync(join(game, file), readFileSync(join(game, file), "utf8").replace(/\bquiver\b/g, name))
-  }
-  return { game, name, source, original: readFileSync(source, "utf8") }
+/** Copy the counter so a test can edit it without affecting the other checks. */
+export function counter(folder) {
+  const game = join(folder, "counter"), source = join(game, "src/counter.blood")
+  cpSync(join(root, "tests/fixtures/counter"), game, { recursive: true, filter: from => !from.endsWith("/.blood") })
+  return { game, source, original: readFileSync(source, "utf8") }
 }
 
 /** What ./rend share says when it does not start with these arguments. */

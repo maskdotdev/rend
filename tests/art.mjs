@@ -7,11 +7,12 @@ import { createRequire } from "node:module"
 import { delimiter, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { crc32, inflateSync } from "node:zlib"
-import { encodePng } from "../tools/lib/png.mjs"
+import { crc32, deflateSync, inflateSync } from "node:zlib"
+import { decodePng, encodePng } from "../tools/lib/png.mjs"
 import { packRecipe, readPictureCells } from "../tools/export/resolver.mjs"
 import { pack } from "../tools/art/pack.mjs"
 import { canvasCells, packCanvas } from "./canvas-art.mjs"
+import { painting } from "./shade/scenes.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 
@@ -116,7 +117,7 @@ test("the canvas reference installs the locked packages, but only for a valid re
 })
 
 test("native packing uses bitmap fonts and smoothing without installing canvas", () => {
-  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const png = readFileSync(join(root, "tests/fixtures/sprites/favicon.png"))
   const project = game({ sprites: [{ file: "a.png", width: 128, height: 128, scaled: [59, 61], smooth: true }],
     fonts: [{ family: "cinzel", size: 19 }, { family: "fira-sans", size: 16 }] }, { "a.png": png })
   const { run, log } = packBare(project)
@@ -258,7 +259,7 @@ test("quad adapters get the same trimmed sprite rows and glyphs directly from Bl
 })
 
 test("Blood resolves filter half ties at original size and handles resized PNG cells", drawing, async () => {
-  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const png = readFileSync(join(root, "tests/fixtures/sprites/favicon.png"))
   const project = game({ sprites: [{ file: "cell.png", width: 128, height: 128, smooth: true }] }, { "cell.png": png })
   for (const scaled of [[128, 128], [63, 60], [161, 158]]) {
     writeFileSync(join(project.home, "assets/pack.json"), JSON.stringify({
@@ -407,7 +408,7 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
   const project = game(recipe, { "click.wav": wav(tone(400)) }, audio(1))
   const { home } = project
   const name = "atlas_" + scratch.split("-").at(-1).toLowerCase()
-  const config = JSON.parse(readFileSync(join(root, "examples/quiver/export.json")))
+  const config = JSON.parse(readFileSync(join(root, "tests/fixtures/counter/export.json")))
   writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, art: true, audio: { rate: 11025 } }))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [] }`)
   mkdirSync(join(home, "src"))
@@ -440,7 +441,7 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     sheet.width = 256
     sheet.height = 128
     project.height = 256
-    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, height: 256, art: true, audio: { rate: 11025 } }))
+    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, width: 256, height: 256, art: true, audio: { rate: 11025 } }))
     const data = Buffer.alloc(256 * 256 * 4)
     for (let i = 0; i < 65536; i++) data.writeUInt32BE((i % 256) * 0x1010100 + (i >> 8), 4 * i)
     writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
@@ -551,4 +552,30 @@ test("a 16-bit source painting can still be imported for a mural", drawing, () =
     return inflateSync(readFileSync(output))
   }
   assert.deepEqual(mural(png), mural(normal))
+})
+
+test("a PNG comes back as it was, whatever its filters and kind", () => {
+  const { width, height, data } = painting(37, 21, true)
+  assert.deepEqual(decodePng(encodePng({ width, height, data })), { width, height, data })
+  // The same picture with each of the five filters in turn.
+  const chunk = (type, body) => { const all = Buffer.alloc(body.length + 12); all.writeUInt32BE(body.length); all.write(type, 4, "latin1"); body.copy(all, 8); all.writeUInt32BE(crc32(all.subarray(4, body.length + 8)), body.length + 8); return all }
+  const file = (head, raw, ...more) => Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", Buffer.from([0, 0, 0, head[0], 0, 0, 0, head[1], head[2], head[3], 0, 0, head[4] ?? 0])), ...more, chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
+  const rows = Array.from({ length: height }, (_, y) => {
+    const row = Buffer.alloc(4 * width + 1), at = (x, y) => x < 0 || y < 0 ? 0 : data[4 * width * y + x], kind = y % 5
+    row[0] = kind
+    for (let x = 0; x < 4 * width; x++) {
+      const a = at(x - 4, y) * (x > 3), b = at(x, y - 1), c = at(x - 4, y - 1) * (x > 3), p = a + b - c
+      const near = [a, b, c].reduce((best, one) => Math.abs(p - one) < Math.abs(p - best) ? one : best)
+      row[x + 1] = at(x, y) - [0, a, b, a + b >> 1, near][kind]
+    }
+    return row
+  })
+  assert.deepEqual(decodePng(file([width, height, 8, 6], Buffer.concat(rows))).data, data)
+  const palette = file([3, 1, 2, 3], Buffer.from([0, 0b00011000]), chunk("PLTE", Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9])), chunk("tRNS", Buffer.from([255, 9])))
+  assert.deepEqual([...decodePng(palette).data], [1, 2, 3, 255, 4, 5, 6, 9, 7, 8, 9, 255])
+  assert.deepEqual([...decodePng(file([1, 1, 8, 0], Buffer.from([0, 50]))).data], [50, 50, 50, 255])
+  assert.throws(() => decodePng(file([1, 1, 8, 0, 1], Buffer.from([0, 50])), "It"), /It must have 8 bits a channel and no interlacing/)
+  const cut = encodePng({ width, height, data })
+  cut[60] ^= 1
+  assert.throws(() => decodePng(cut), /damaged/)
 })

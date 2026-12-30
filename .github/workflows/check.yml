@@ -24,10 +24,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Clang
+      # The checks build a page with music, which ffmpeg encodes.
+      - name: Install Clang and ffmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 lld-19
+          sudo apt-get install -y clang-19 lld-19 ffmpeg
       # Both scripts run game checks, which need Node and the canvas of tools/art.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -38,4 +39,7 @@ jobs:
         with:
           path: .rend/toolchain
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/bootstrap') }}
-      - run: ./tools/${{ matrix.script }}
+      - if: matrix.script == 'check'
+        run: ./tools/check --ci
+      - if: matrix.script == 'check-pixels'
+        run: ./tools/check-pixels

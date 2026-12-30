@@ -24,7 +24,6 @@ for (const name of [
   "game",
   "buttons",
   "foxfire-sound",
-  "driftline-sound",
 ])
   writeFileSync(modules + "/" + name + ".mjs", await (await fetch(origin + "/" + name + ".mjs")).text())
 writeFileSync(
@@ -34,7 +33,7 @@ writeFileSync(
 const { cartridge, games, session, timeline } = await import(resolve(modules, "arcade.mjs"))
 const { ACTION, ALTERNATE } = await import(resolve(modules, "buttons.mjs"))
 const links = JSON.parse(readFileSync("site/old-links.json", "utf8"))
-const names = ["foxfire", "driftline"]
+const names = ["foxfire"]
 for (const name of names) {
   const spec = games[name]
   const wasm = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
@@ -60,7 +59,7 @@ for (const name of names) {
     assert.equal(world.outcome, bot ? 2 : 1)
     assert.equal(world.hearts, bot ? 3 : 0)
     if (bot) {
-      assert(name === "foxfire" ? world.points === 4518 : world.points > 20000, "the bot scores")
+      assert(world.points === 4518, "the bot scores")
       assert.equal(world.distance, spec.length, "the page knows where the finish is")
     }
     assert(spec.ended(world).title && !/undefined|NaN/.test(JSON.stringify(spec.ended(world))))
@@ -198,18 +197,18 @@ async function returning(browser) {
     const context = await b.newContext()
     for (; release <= 2; release++) {
       const p = await context.newPage()
-      await p.goto("http://127.0.0.1:" + host.address().port + "/play.html?game=driftline")
+      await p.goto("http://127.0.0.1:" + host.address().port + "/play.html?game=foxfire")
       await p.waitForSelector('[data-mode="ready"]')
       await p.close()
     }
     const second = sent.filter(([release]) => release === 2)
-    for (const file of ["stage.vert", "driftline.frag", "driftline.png", "driftline.wasm"])
+    for (const file of ["stage.vert", "foxfire.frag", "foxfire.png", "foxfire.wasm"])
       assert(
         second.some(([, url]) => url === "/art/" + file),
         browser.name() + " used an old " + file + " without asking",
       )
     assert(
-      second.some(([, url, fresh]) => url === "/art/driftline.frag" && fresh),
+      second.some(([, url, fresh]) => url === "/art/foxfire.frag" && fresh),
       "the new shader arrives",
     )
     console.log(browser.name(), "a returning player gets the new release")
@@ -249,60 +248,6 @@ for (const [browser, width, height] of [
         )
     const tick = async (n) =>
       p.waitForFunction((n) => Number(document.querySelector("#game").dataset.tick) >= n, n)
-    // Driftline's road alone, drawn at two moments a tick apart. The dashes move. The asphalt between
-    // them must not flicker, by day, under the headlights or where the packed distance starts over.
-    await p.goto(origin + "/play.html?game=driftline")
-    await wait("ready")
-    const roads = await p.evaluate(async () => {
-      const canvas = Object.assign(document.createElement("canvas"), { width: 960, height: 540 })
-      const { createRenderer } = await import("/renderer.mjs")
-      const renderer = createRenderer(canvas, { largeAtlas: true })
-      const art = "/art/driftline"
-      const urls = { vert: "/art/stage.vert", frag: art + ".frag", atlas: art + ".png", lake: art + ".webp" }
-      const lakeImage = Object.assign(new Image(), { src: urls.lake })
-      await lakeImage.decode()
-      ;(await renderer.prepare({ ...urls, material: [0, 1, 1, 0] }, { lakeImage })).commit()
-      const gl = canvas.getContext("webgl2")
-      const view = (distance, hour) => {
-        const out = new Uint32Array(40 + 12)
-        out[32] = 1
-        const word = ((distance % 12936) << 18) | (256 << 9) | hour
-        out.set([2, 4096, 4096, 960, 540, 0, 0, 0, 0, word, 500, 500], 40)
-        renderer.draw(out)
-        const pixels = new Uint8Array(960 * 540 * 4)
-        gl.readPixels(0, 0, 960, 540, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-        return pixels
-      }
-      // The mean change of a pixel, from `left` to `right` on the road and from far to near.
-      const change = (a, b, left, right) => {
-        let sum = 0,
-          count = 0
-        for (let y = 285; y < 400; y++) {
-          const q = (y - 248) / 240
-          for (let x = Math.ceil(480 + left * q); x < 480 + right * q; x++, count++)
-            for (let c = 0; c < 3; c++) {
-              const at = ((539 - y) * 960 + x) * 4 + c
-              sum += Math.abs(a[at] - b[at]) / 3
-            }
-        }
-        return sum / count
-      }
-      const result = [
-        [3000, 1],
-        [12930, 26],
-        [38000, 76],
-      ].map(([d, hour]) => {
-        const [a, b] = [view(d, hour), view(d + 15, hour)]
-        return { d, asphalt: change(a, b, -120, 120), dashes: change(a, b, 143, 155) }
-      })
-      renderer.destroy()
-      return result
-    })
-    console.log("road", JSON.stringify(roads))
-    for (const { d, asphalt, dashes } of roads) {
-      assert(dashes > 10, "the dashes move at " + d)
-      assert(asphalt < 2, "the asphalt flickers at " + d + " by " + asphalt)
-    }
     await p.goto(origin + "/#games")
     await p.waitForSelector("[data-cartridge=foxfire][data-loaded=true]")
     assert.equal(await p.getAttribute("#previewMotion", "aria-pressed"), "false")
@@ -334,15 +279,13 @@ for (const [browser, width, height] of [
       }
     }
     for (const name of names) {
-      const fox = name === "foxfire"
       const pads = Object.keys(games[name].pads)
-      if (!fox) await p.goto(origin + "/#games")
       const card = p.locator("[data-cartridge=" + name + "]")
       await card.scrollIntoViewIfNeeded()
       await p.waitForSelector("[data-cartridge=" + name + "][data-loaded=true]")
       await card.click()
       await wait("ready")
-      assert.equal(await p.textContent("h1"), fox ? "Foxfire" : "Driftline")
+      assert.equal(await p.textContent("h1"), "Foxfire")
       assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth))
       await p.evaluate(() => document.fonts.ready)
       await snap(name + "-ready")
@@ -352,9 +295,8 @@ for (const [browser, width, height] of [
       await p.waitForSelector('#expand[aria-label="Exit full screen"]')
       await p.click("#pilotStart")
       await tick(4)
-      assert.match(await p.innerText("#watching"), fox ? /jump/i : /steer/i)
+      assert.match(await p.innerText("#watching"), /jump/i)
       // The page's buttons, the pad and the dials must not cover each other.
-      if (!fox) await apart(["speed", "widePause", "health", "watching", ...(touch ? pads : [])])
       await p.click("#widePause")
       await wait("paused")
       const pausedAt = (await numbers()).tick
@@ -381,11 +323,11 @@ for (const [browser, width, height] of [
       await wait("ready")
       if (touch) {
         await p.tap("#start")
-        await p.tap(fox ? "#right" : "#left")
-        if (fox) await p.tap("#right")
+        await p.tap("#right")
+        await p.tap("#right")
       } else {
         await p.click("#start")
-        await p.keyboard.press(fox ? "Space" : "ArrowLeft")
+        await p.keyboard.press("Space")
       }
       await wait("playing")
       await tick(5)
@@ -408,7 +350,7 @@ for (const [browser, width, height] of [
       await p.click("#engine summary")
       await p.click("#restart")
       if (!touch) {
-        // A clicked button must not keep the next Space. It drifts or jumps, and leaves full screen alone.
+        // A clicked button must not keep the next Space. The fox jumps and full screen stays open.
         await p.click("#expand")
         await p.waitForSelector('#expand[aria-label="Exit full screen"]')
         await p.keyboard.press("Space")
@@ -432,7 +374,7 @@ for (const [browser, width, height] of [
       assert.equal(saved.hearts, 3)
       await p.click("#toggle")
       if (touch) await p.tap("#right")
-      else await p.keyboard.press(fox ? "ArrowUp" : "KeyD")
+      else await p.keyboard.press("ArrowUp")
       await tick(saved.tick + 9)
       await p.click("#toggle")
       await p.click("#engine summary")

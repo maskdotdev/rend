@@ -4,11 +4,6 @@ import "./atmosphere.mjs"
 import "./fight.mjs"
 import "./mission.mjs"
 import { $, near } from "./common.mjs"
-// The signed update demonstration also needs the current Studio build
-// when the first page opened is a direct link to Lab.
-import("./build.mjs")
-  .then(({ init }) => init())
-  .catch((e) => (document.getElementById("buildError").textContent = e.message))
 for (const id of ["agents", "lab"])
   near(
     id,

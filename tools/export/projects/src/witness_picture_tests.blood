@@ -62,10 +62,12 @@ test "witness: a full sprite buffer is compared only up to the last command" {
 test "witness: independent stops match the whole world and reject wrong hashes, worlds, pictures and times" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let project = launch_game(root, "quiver")?
+        // A raw pixel frame and a complete world, without the private artwork of a game.
+        let fixture = "tests/fixtures/counter"
+        let project = resolve_game(root, find_game(root, root, fixture)?, .None, false, true)?.project.clone()
         let format = tape_format(project)
         let sample = FlowTape {}
-        let game = witness(root, "quiver")?
+        let game = witness(root, fixture)?
         game.open(7, 0)?
         game.step(8)?
         let first = runs_hash(game.seat)
@@ -86,8 +88,14 @@ test "witness: independent stops match the whole world and reject wrong hashes, 
         let world = picture_bytes(game.world())
         assert (try witness_check(mut w, tape, 2, 256, [], [], [], "page", false)) is .Err(_)
         assert (try witness_check(mut w, tape, 2, 256, world, [], [], "page", false)) is .Err(_)
-        let frame = picture_drawn(w.run.module, mut w.run.reel, 256)?
+        let frame = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, 256)?
         assert witness_check(mut w, tape, 2, 256, world, frame, [], "page", false)? == 0.0
+        let other = world.clone()
+        other[other.len() - 1] ^= 1
+        assert (try witness_check(mut w, tape, 2, 256, other, frame, [], "page", false)) is .Err(_)
+        let changed = frame.clone()
+        changed[changed.len() - 4] ^= 1
+        assert (try witness_check(mut w, tape, 2, 256, world, changed, [], "page", false)) is .Err(_)
         assert (try witness_check(mut w, tape, 1, 256, world, frame, [], "page", false)) is .Err(_)
         tape.final_hash ^= 1
         assert (try witness_check(mut w, tape, 2, 256, world, frame, [], "page", false)) is .Err(_)
@@ -107,7 +115,7 @@ test "witness: pace redraws a typed game's list at the device size and detects a
         let w = witness_open(root, project, tape)?
         defer witness_close(move w)
         witness_seek(mut w.run, tape, 1)?
-        let list = picture_drawn(w.run.module, mut w.run.reel, 256)?
+        let list = picture_drawn(w.run.module, mut w.run.reel.seat, w.run.reel.view, 256)?
         let frames: Vec<Vec<u8>> = [list.clone()]
         let made = easel_develop(mut w.easel, move frames)?
         assert made[0].len() == 4 * 320 * 180

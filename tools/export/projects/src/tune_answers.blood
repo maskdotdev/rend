@@ -36,7 +36,7 @@ priv fn tune_answer_finish(move out: std.json.ObjectBuilder, move laps: TuneLaps
 /// Looks for values of a few constants that make the game as hard as its author asked, for the players the author
 /// named. It aims at nothing else, reports what else moved and never edits the game.
 priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str], knobs: [str], seed: u64, seconds: u64) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     let begun = std.sys.Clock.now()
     let laps = TuneLaps { started: begun, since: begun, out: std.json.object() }
     let name = field(project, "name").as_str() ?? ""
@@ -316,7 +316,7 @@ priv fn tune_answer_tried(s: TuneSearch) -> std.json.Value {
 
 /// Builds each answer from source, plays everyone on it and checks it.
 priv fn tune_answer_all(task: TuneTask, s: TuneSearch, met: [u64], exe: str, mut now: Map<str, Vec<std.json.Value>>) -> Vec<std.json.Value>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     for policy in task.everyone {
         if core_among(task.players, policy) { continue }
         let played = tune_answer_batch(exe, task.project, policy, task.fresh, TUNE_ANSWER_OTHERS)?
@@ -375,7 +375,7 @@ priv fn tune_answer_problems(checked: std.json.Value) -> Vec<TuneProblem> {
 
 /// The author's own source with other numbers in it. `now` holds everyone's runs under the current rules.
 priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<str, Vec<std.json.Value>>) -> TuneAnswer
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     let patch = "${task.folder}/$number.patch"
     let file = "${task.root}/$patch"
     assess_write(file, tune_patch(task.root, task.project, task.knobs, spot.values, false)?)?

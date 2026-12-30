@@ -1,5 +1,7 @@
 # Build order and acceptance tests
 
+> The milestones below include historical targets and examples. See [the game catalog](games.md) for current projects and [the engineering plan](engineering-plan.md) for ongoing work.
+
 For the next supported release, see the [engineering plan](engineering-plan.md). The milestones below preserve the original build order and acceptance tests.
 
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)

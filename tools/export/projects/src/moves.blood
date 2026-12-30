@@ -1,0 +1,65 @@
+// Plays given inputs in the WebAssembly module of a game, for tests of other packages that need a run no bot would play.
+namespace projects
+
+/// One tick. `words` are messages as a host delivers them.
+pub struct Moved { pub keys: u32 = 0, pub x: u32 = 0, pub y: u32 = 0, pub words: Vec<u32> = [] }
+
+/// What repeating a recording showed. `stopped` is empty if it reached its end in the recorded world.
+pub struct Repeated { pub seed: u32, pub length: u32, pub stopped: str }
+
+priv fn moves_kit(root: str, home: str) -> SampleKit
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let found = find_game(root, root, home)?
+    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let (kit, _) = sample_kit(root, project)?
+    kit
+}
+
+/// The recording of a run with these inputs.
+pub fn moves_file(root: str, home: str, seed: u32, moves: [Moved]) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let kit = moves_kit(root, home)?
+    let seat = runs_seat(kit.module, kit.bytes, kit.project, [])?
+    let opening = seat.game.initial.clone()
+    let note = tape_note(kit.format, opening)
+    runs_open(kit.module, mut seat, seed, 0, kit.format.magics.len(), opening)?
+    for one in moves {
+        let press = Press { keys: one.keys, x: one.x, y: one.y, start: 0, end: 0 }
+        note.add(press, one.words)?
+        runs_step(kit.module, mut seat, press, one.words)?
+    }
+    note.file(kit.magic[kit.magic.len() - 1], seed, 0, runs_hash(seat))
+}
+
+/// Repeats a recording in a fresh module.
+pub fn moves_again(root: str, home: str, file: [u8]) -> Repeated
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let kit = moves_kit(root, home)?
+    let tape = tape_open(kit.format, file)?
+    let seat = runs_seat(kit.module, kit.bytes, kit.project, [])?
+    let stopped = try {
+        if sample_repeat(kit, mut seat, tape)? == tape.final_hash { "" } else { "It ended in another world" }
+    } catch { Invalid { message } => message }
+    Repeated { seed: tape.seed, length: tape.length, stopped }
+}
+
+/// A question to the players of tools/pixels/worker/src/press.blood.
+pub struct Asked { pub player: u32, pub seed: u32, pub tick: u32, pub keys: u32, pub width: u32, pub height: u32 }
+
+/// What they press in the module of this game: 1, the keys and the pointer, or four zeros where the game decides itself.
+pub fn moves_presses(root: str, home: str, asks: [Asked]) -> Vec<[u32; 4]>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let kit = moves_kit(root, home)?
+    let seat = runs_seat(kit.module, kit.bytes, kit.project, [])?
+    let at = picture_room(kit.module, mut seat.machine, 3)?.at
+    let out: Vec<[u32; 4]> = []
+    for a in asks {
+        let order: [u64; 8] = [a.player.to_u64(), a.seed.to_u64(), a.tick.to_u64(), a.keys.to_u64(), a.width.to_u64(), a.height.to_u64(), at, 3]
+        let words: [u32; 4] = [0; 4]
+        if runs_call(kit.module, mut seat.machine, "rend_press", kit.press, order)? & 0xffff_ffff != 0 {
+            words = [1, module_word(seat.machine.memory, at, 0).to_u32(), module_word(seat.machine.memory, at, 1).to_u32(), module_word(seat.machine.memory, at, 2).to_u32()]
+        }
+        out.push(words)
+    }
+    out
+}

@@ -1,10 +1,12 @@
 # Preview contract
 
+> The frame contract still applies to Fractara. The Wispwake and Driftline examples document older modules. See [the session guide](games.md) for current games.
+
 The development host owns the clock, device input, GL resources and active revision. Blood owns the game, UI, hit testing, effects, draw order and save format. Wispwake uses a fixed 960 × 540 stage. [Fractara](milestone-3.md) switches between landscape and portrait. Fit the stage inside the window preserving aspect ratio, black bars outside. Top left is (0, 0). In Wispwake the pixel art background covers the entire stage. The two targets are luminous hovering fox spirits above the lake, teal on the left, coral on the right. Activate them in the five-colour order shown above them. Play with a touch, a pointer, or two keys. Keep all instructions and UI inside the scene.
 
 ## Module
 
-Build `wispwake.frame` or `fractara.frame` with Blood 0.0.26 as a native cdylib or a no-import wasm32 cdylib. The exported function is `uint32_t rend_frame(const uint32_t *input, size_t input_len, uint32_t *output, size_t output_len)`. Lengths count little-endian 32-bit words. Use separate arrays. No retained pointers. The native ABI uses the Blood thread and trap API. Web hosts use the exported Blood allocator once per instance. Only status 1 means success. Code 0 is a trap, 2 a bad buffer or ABI, 3 an incompatible state requiring a restart, 4 an invalid checkpoint, 5 stale input and 6 an invalid request. Check every frame before replacing anything.
+Build `fractara.frame` with Blood 0.0.26 as a native cdylib or a no-import wasm32 cdylib. The exported function is `uint32_t rend_frame(const uint32_t *input, size_t input_len, uint32_t *output, size_t output_len)`. Lengths count little-endian 32-bit words. Use separate arrays. No retained pointers. The native ABI uses the Blood thread and trap API. Web hosts use the exported Blood allocator once per instance. Only status 1 means success. Code 0 is a trap, 2 a bad buffer or ABI, 3 an incompatible state requiring a restart, 4 an invalid checkpoint, 5 stale input and 6 an invalid request. Check every frame before replacing anything.
 
 Input has exactly 40 words. Its first eight are ABI 2, ticks to advance (0–8 at 60 Hz), operation, x, y, pointer, expected tick (0xffffffff for unrestricted), paused (0 or 1). Operations are 0 render or advance, 1 down, 2 up, 3 cancel, 4 new game, 5 toggle help, 6 suspend, 7 resume. Pointer is positive for contacts. Offstage coordinates may be 0xffffffff. The expected tick is compared with the state before advance. While paused, an explicit step advances the requested 1 to 8 ticks. Pausing is a host function. A render with no input and zero ticks must leave the supplied state unchanged. A newly loaded module must validate and render the old state exactly before being allowed to play.
 
@@ -41,7 +43,7 @@ In [duo mode](milestone-4.md), hero handles 4 and 5 mean Rowan and Briar togethe
 
 Schema 4 is schema 3 with events. Header words 38 and 39 hold up to eight of them, one per byte from the lowest, as `id * 8 + level`. Ids are 1 to 31, levels 0 to 7, no id repeats and the first zero byte ends the list. They describe what happened during this call, so a render with no ticks and no operation has none. They are not in the checkpoint, and restoring one repeats nothing. A game calls [`Events.emit`](../engine/src/events.blood). A web host calls `readEvents` in [the adapter](../platform/web/game.mjs) and decides how each id sounds. A schema 4 backdrop may also set effect and extra for the game's own backdrop material. Only the web host accepts schema 4. The desktop, mobile and Windows players refuse it.
 
-[Turntable](../engine/src/turntable.blood) draws a solid thing that was painted from many angles, without 3D in the game. `Pose.of` finds the paintings around an angle, and `Canvas.turned` draws the nearer one stretched to the size between them. [Driftline](../examples/driftline/recipe/src) shows how to render, pack and place such a set.
+[Turntable](../engine/src/turntable.blood) draws a solid thing that was painted from many angles, without 3D in the game. `Pose.of` finds the paintings around an angle, and `Canvas.turned` draws the nearer one stretched to the size between them. [The archived Driftline recipe](https://github.com/maskdotdev/rend/tree/78d04ad1/examples/driftline/recipe/src) shows how to render, pack and place such a set.
 
 [Chance](../engine/src/chance.blood) has no state of its own. `roll`, `below` and `deal` derive every value from a seed and an index, so a checkpoint and a recording need only the seed. The two stage games on the site keep it in [their World](worlds.md).
 
@@ -55,7 +57,7 @@ In Wispwake, A or left arrow taps (345,290). D or right arrow taps (615,290). Sp
 
 ## Simulate an action without drawing
 
-The optional `rend_step` export has the same signature, input and status codes as `rend_frame`. Its output is exactly 40 words. Word 32 is zero. All other words must match the full frame for the same request. Both exports call the same Blood step in [Wispwake](../examples/wispwake/src/frame.blood) and [Fractara](../examples/fractara/src/frame.blood). A rejected call leaves the output header untouched. Only a full successful frame can replace a displayed frame.
+The optional `rend_step` export has the same signature, input and status codes as `rend_frame`. Its output is exactly 40 words. Word 32 is zero. All other words must match the full frame for the same request. Both exports call the same Blood step in [Wispwake](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/src/frame.blood) and [Fractara](../examples/fractara/src/frame.blood). A rejected call leaves the output header untouched. Only a full successful frame can replace a displayed frame.
 
 In an offline batch with `"draw":"last"`, the fork uses this entry for intermediate actions, then requests a full frame for the last action. A final rewind restores the saved frame. Modules without this entry draw every action. A failed batch leaves the fork at its starting checkpoint. Use the default mode to check every draw.
 

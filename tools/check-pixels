@@ -1,7 +1,8 @@
 #!/bin/sh
-# Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
+# Exercise the public interface with Riftfall, Foxfire and independent test fixtures.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+. ./tools/lib/checks.sh
 . ./tools/lib/check-time.sh
 usage='Usage: ./tools/check-pixels [--live | --opening]
   --opening  Check adaptive web startup and replay in Chromium and WebKit.
@@ -32,11 +33,9 @@ case "$*" in
 esac
 
 check_phase 'Tools and game tests'
-node --test tests/tools.mjs
 export BLOOD_NO_VERDICT_CACHE=1
-./rend test quiver --format=compact
+./rend blood test tests/commands -k "tools:" --engine native --format=compact
 ./rend test riftfall --format=compact
-./rend test driftline --format=compact
 ./rend test foxfire --format=compact
 check_phase 'Project and worker builds'
 node tests/pixels/sources.mjs
@@ -45,13 +44,11 @@ node tests/pixels/compare.mjs
 check_phase 'Tapes, keys and agents'
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
-node tests/pixels/agent.mjs --players quiver riftfall
-node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
+node tests/pixels/agent.mjs --players foxfire riftfall
 check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
 check_phase 'Shaders, devices and renderer tests'
-node tests/shade/native.mjs
-node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/samples.mjs
+node --test tests/shade/metal.mjs
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/bundle/check.mjs
 node --test tests/wasm/check.mjs
@@ -64,32 +61,34 @@ if [ ! -d tools/art/noto/node_modules ]; then
 else
     python3 tests/font_memory.py --full
     node --test tests/pixels/squares.mjs
-    if [ "${1:-}" = --live ]; then ./tools/checks/run squares --browser
-    else ./tools/checks/run squares
+    if [ "${1:-}" = --live ]; then run_check squares --browser
+    else run_check squares
     fi
 fi
 node tests/pixels/quads.mjs cpu
 check_phase 'Fault detection'
-if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
-else node tests/pixels/check.mjs
-fi
+./tools/check-faults
 check_phase 'Commands: devices, inspection, shared runs, a bad connection and tuning'
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
-./tools/checks/run tune-refusals
+run_check tune-refusals
 check_phase 'Art and codecs'
+./rend blood test tools/export/projects/src/recipe_tests.blood tools/export/projects/src/webp_tests.blood \
+    tools/export/projects/src/pages_tests.blood tools/export/projects/src/painting_tests.blood \
+    tools/export/projects/src/palette_tests.blood tools/export/projects/src/distance_tests.blood tools/checks/artwork --format=compact
+absent=none
+if [ ! -d tools/art/node_modules/@fontsource ]; then absent=$absent,fontsource; fi
+if [ ! -d tools/art/noto/node_modules ]; then absent=$absent,noto; fi
+./rend blood test tools/art/fonts --skip-tag "$absent" --format=compact
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
-./tools/checks/run prepared
+run_check prepared
 node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/riftfall/art.mjs
-check_phase 'Quiver'
-node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
     check_phase 'Live preview and GPU'
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
-    node tests/pixels/samples-web.mjs
     node tests/pixels/gpu.mjs --browser
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
@@ -105,7 +104,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
-    node tests/games/pictures.mjs
+    ./tools/check-pictures
     node tests/pixels/reader.mjs
     node tests/pixels/packets.mjs
     node tests/pixels/practice-mac.mjs

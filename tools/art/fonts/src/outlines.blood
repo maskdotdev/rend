@@ -1,0 +1,24 @@
+namespace fonts
+
+// The outlines of a font for programs that draw letters of any size: ASCII and what the file has of Latin-1.
+// The file is RFO1 and, compressed, the number of letters, their codes and what projects.glyph_batch writes for them.
+priv fn outlines(root: str, obj: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    let family = family_name(obj,"")?
+    let weight = number(obj,"weight",700)?
+    let face = read_face("$root/tools/art/node_modules/@fontsource/$family/files/$family-latin-$weight-normal.woff2")?
+    let map = coverage(face)?
+    let codes: Vec<u64> = []
+    for code in 32..256 {
+        if (code < 127 || code > 160) && projects.tt_id(map,code)? != 0 { codes.push(code) }
+    }
+    let batch = std.bytes.Bytes.new()
+    for n in [3u64,64] { batch.push_u32_le(n.to_u32()) }
+    group(mut batch,face,codes,true)
+    let plain = std.bytes.Bytes.new()
+    plain.push_u32_le(codes.len().to_u32())
+    for code in codes.view_of() { plain.push_u32_le(code.to_u32()) }
+    plain.push_bytes(projects.glyph_batch(batch.view_of())?)
+    let out: Vec<u8> = [82,70,79,49]
+    std.compress.deflate.deflate_zlib_level_into(plain.view_of(),9,mut out)
+    out
+}

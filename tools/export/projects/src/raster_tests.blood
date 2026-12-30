@@ -1,21 +1,22 @@
 namespace projects
 
-test "the native rasterizer follows the fragment source and refuses a changed projection" {
+test "the native rasterizer follows the source of both shaders and refuses inputs that a packet does not have" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let raw = std.json.Value.parse(r#"{"home":"examples/wispwake","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0]}}"#)?
-        let (stage, smooth, _) = raster_program(root, raw)?
-        assert stage.contains("fn shade_square(") && !smooth
+        let raw = std.json.Value.parse(r#"{"home":"examples/foxfire","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0]}}"#)?
+        let stage = raster_program(root, raw)?
+        assert stage.code.contains("fn shade_square(") && !stage.code.contains("fn vertex_") && !stage.smooth && !stage.own
         let shaders = std.json.Value.parse(r#"{"material":[0,1,1,0],"fragment":["@engine/shaders/draw.frag","@engine/shaders/plain.frag"]}"#)?
         let other = assess_with(raw, "presentation", shaders)
-        let (plain, _, _) = raster_program(root, other)?
-        assert plain != stage
+        assert raster_program(root, other)?.code != stage.code
+        let own = raster_program(root, assess_with(raw, "presentation", assess_with(shaders, "vertex", string_value("@examples/fractara/shaders/stage.vert"))))?
+        assert own.own && own.smooth && own.code.contains("fn vertex_main(")
         let vertex = assess_with(shaders, "vertex", string_value("@engine/shaders/quads.vert"))
         let refused = try {
             let _ = raster_program(root, assess_with(raw, "presentation", vertex))?
             ""
         } catch { Invalid { message } => message }
-        assert refused.starts_with("engine/shaders/quads.vert:1:")
+        assert refused.starts_with("engine/shaders/quads.vert:")
     }
 }
 

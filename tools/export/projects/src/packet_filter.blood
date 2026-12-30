@@ -36,3 +36,39 @@ pub fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
     }
     rows
 }
+
+/// A PNG file of a picture with plain colors.
+pub fn png_file(image: Texture) -> Vec<u8> fails { Invalid } {
+    // png_rows would take a picture that lacks a quarter of its pixels for one without alpha.
+    if image.width == 0 || image.height == 0 || image.width > 0x7fffffff || image.height > 0x7fffffff ||
+        image.pixels.len() != image.width * image.height { fail packet_invalid("Expected a complete RGBA image") }
+    // A work surface can exceed the game's texture limit. PNG permits unfiltered rows.
+    if image.width > TEXTURE_SIDE || image.height > TEXTURE_SIDE {
+        let rows = std.bytes.Bytes.new()
+        for y in 0..image.height {
+            rows.push_byte(0)
+            for x in 0..image.width { rows.push_u32_le(image.pixels[y * image.width + x]) }
+        }
+        return sheet_rows(image.width, image.height, rows.view_of(), 4)
+    }
+    let raw = std.bytes.Bytes.with_capacity(8+4*image.pixels.len())
+    for n in [image.width,image.height] { raw.push_u32_le(n.to_u32()) }
+    for p in image.pixels.view_of() { raw.push_u32_le(p) }
+    sheet_rows(image.width, image.height, png_rows(raw.view_of())?, 4)
+}
+
+/// A PNG from rows prefixed with their filter number, as png_rows makes them.
+pub fn sheet_rows(width: u64, height: u64, rows: [u8], channels: u64) -> Vec<u8> {
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(rows, 9, mut packed)
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8, if channels == 4 { 6 } else { 2 }, 0, 0, 0])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    packet_chunk("IHDR", head.view_of(), mut out)
+    packet_chunk("IDAT", packed, mut out)
+    packet_chunk("IEND", [], mut out)
+    std.bytes.Bytes.into_vec(move out)
+}

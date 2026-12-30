@@ -1,18 +1,17 @@
-// Browser input and presentation only. Every rule, move of the bot, score and draw packet comes from the two Blood games.
-// They run in the same session as every other Rend game, and their state is the struct World.
+// Browser input and presentation only. Every rule, move of the bot, score and draw packet comes from Foxfire.
+// It runs in the same session as every other Rend game, and its state is the struct World.
 import { createRenderer } from "./renderer.mjs"
 import { checkOutput, frameHash } from "./game.mjs"
 import { connect } from "./machine.mjs"
 import { pixelTape } from "./tape.mjs"
 import { secondFormat } from "./old-links.mjs"
-import { LEFT, RIGHT, ACTION, ALTERNATE } from "./buttons.mjs"
+import { ACTION, ALTERNATE } from "./buttons.mjs"
 // The sounds belong to the games. The server sends examples/NAME/sound.mjs under these names.
-import * as driftline from "./driftline-sound.mjs"
 import * as foxfire from "./foxfire-sound.mjs"
 
 // `keys`, `pads` and `touch` say which button of the game a key, an on-screen button or a finger holds
 // down. `touch` gets the place on the picture, 0 at the left edge and 1 at the right.
-// `cues` and `voice` come from the game. `voice`, `speed` and `ended` read the fields of its World by name.
+// `cues` and `voice` come from the game. `voice` and `ended` read the fields of its World by name.
 // `length` is the distance to the finish. `reads` lists the fields that only this game's page needs.
 // Pairs of text are for touch first and then for keys. `ended` words the result of a run. `routes`
 // names what a new seed changes, for a game that has more than one.
@@ -61,58 +60,6 @@ export const games = {
             title: "Lost on " + name,
             detail: Math.floor((fox.distance / this.length) * 100) + "% of the way with " + tails,
           }
-    },
-  },
-  driftline: {
-    title: "Driftline",
-    verb: "Drift",
-    help: "Beat the clock. Pass close and drift the bends to score and earn boost.",
-    controls: [
-      "Steer with your left thumb. Hold Drift through bends, Boost on the straights.",
-      "← → steer · Space drift · ↑ boost",
-    ],
-    takeover: ["Tap either side to steer", "← → to steer"],
-    parameter: "Steering speed",
-    values: ["8", "10", "12", "14", "16"],
-    unit: "units/tick",
-    score: "points",
-    length: 60000,
-    reads: ["speed", "slide", "burning", "close", "best", "rank"],
-    routes: "Route",
-    preview: 330,
-    keys: {
-      ArrowLeft: LEFT,
-      KeyA: LEFT,
-      ArrowRight: RIGHT,
-      KeyD: RIGHT,
-      Space: ALTERNATE,
-      ArrowDown: ALTERNATE,
-      KeyS: ALTERNATE,
-      ArrowUp: ACTION,
-      KeyW: ACTION,
-    },
-    pads: {
-      left: [LEFT, "←"],
-      right: [RIGHT, "→"],
-      alternate: [ALTERNATE, "Drift"],
-      action: [ACTION, "Boost"],
-    },
-    touch: (x) => (x < 0.5 ? LEFT : RIGHT),
-    speed: (car) => Math.round(car.speed / 10),
-    chime: 10,
-    cues: driftline.cues,
-    voice: driftline.voice,
-    ended(car) {
-      const won = car.outcome === WON
-      return {
-        title: won ? "Grade " + "DCBAS"[car.rank - 1] : car.hearts ? "Out of time" : "Wrecked",
-        detail:
-          (won ? (car.tick / 60).toFixed(1) + " s" : "Stage " + (1 + Math.floor(car.distance / 12000)) + " of 5") +
-          " · " +
-          car.close +
-          " close passes · longest chain " +
-          car.best,
-      }
     },
   },
 }

@@ -184,6 +184,9 @@ test "inspect: 64 KiB of every type for two minutes neither flood the output nor
         let (run, file) = (played(mut w, "MOT1", 1, [], 0, false)?, "${m.home}/one")
         assert run.keys.len() == 7200 && run.worlds[0].len() > 16000
         write(file, run.bytes)?
+        // On a clean checkout the first command compiles the project tool.
+        // Finish that build before timing the eight recording queries.
+        let _ = told(root, ["projects-path"])?
         let began = std.sys.Clock.now()
         let found = ask(m, file, ["--at", "100"])?
         let world = at(found, "at.world")
@@ -342,14 +345,14 @@ test "inspect: a planted fault in a world of words is named by its number" {
         let root = home()?
         let dir = scratch(root, "inspect-words")?
         defer { remove([dir.clone()]) }
-        let project = std.json.Value.parse(read("$root/examples/quiver/export.json")?)?
+        let project = std.json.Value.parse(read("$root/$COUNTER/export.json")?)?
         let (magics, policies) = (list(at(project, "tape.magic")), list(at(project, "policies")))
         let policy = 0u64
-        while policies[policy] != "snap" { policy += 1 }
+        while policies[policy] != "pulse" { policy += 1 }
         let controls = at(project, "controls")
         let name = names(controls)[0].clone()
         let key = whole(plain(named(controls, name)))?.to_u32()
-        planted(root, dir, "quiver", magics[magics.len() - 1], 2, policy.to_u32(), key, name, true)?
+        planted(root, dir, COUNTER, magics[magics.len() - 1], 2, policy.to_u32(), key, name, true)?
     }
 }
 
@@ -493,13 +496,13 @@ test "inspect: among many recordings a bad one neither hides nor stops the other
 }
 
 @timeout(ms: 600000)
-test "inspect: both games of the site answer through the public command" {
+test "inspect: two runs of Foxfire answer through the public command" {
     provide { std.sys.Host } {
         let root = home()?
         let dir = scratch(root, "inspect-games")?
         defer { remove([dir.clone()]) }
-        for (game, policy, field) in [("driftline", "dodger", "speed"), ("foxfire", "survivor", "height")] {
-            let file = "$dir/$game"
+        for (game, policy, field) in [("foxfire", "pilot", "distance"), ("foxfire", "survivor", "height")] {
+            let file = "$dir/$policy"
             let saved = report(root, ["playtest", game.clone(), "--policy", policy.clone(), "--seed", "5", "--save", file.clone()])?
             let (before, inputs) = (bytes(file)?, whole(text(saved, "inputs"))?)
             let (keys, middle) = (pressed(before), inputs / 2)
@@ -525,27 +528,27 @@ test "inspect: both games of the site answer through the public command" {
             for name in text(half, "at.input.names").split("+") { if name != "none" { sum += whole(plain(named(controls, name)))? } }
             assert text(half, "at.input.keys") == "$sum" && sum == keys[middle].to_u64()
         }
-        let file = "$dir/driftline"
+        let file = "$dir/survivor"
         assert refused(root, ["inspect", "riftfall", file.clone()])?.contains("riftfall keeps its world in numbered words without names. Use ./rend replay riftfall FILE --at N")
-        let questions: Vec<(Vec<str>, str)> = [(["--when", "heart < 3"], "Did you mean hearts?"), (["--why"], "Choose --policy from"), (["--policy", "daring"], "--policy and --seconds go with --why"),
-            (["--why", "--policy", "daring"], "this one was won"), (["--track", "x", "--fields", "x"], "--fields goes with --at or --against")]
+        let questions: Vec<(Vec<str>, str)> = [(["--when", "heart < 3"], "Did you mean hearts?"), (["--why"], "Choose --policy from"), (["--policy", "pilot"], "--policy and --seconds go with --why"),
+            (["--why", "--policy", "pilot"], "this one was won"), (["--track", "x", "--fields", "x"], "--fields goes with --at or --against")]
         for (question, says) in questions {
-            assert refused(root, joined(["inspect", "driftline", file.clone()], question))?.contains(says)
+            assert refused(root, joined(["inspect", "foxfire", file.clone()], question))?.contains(says)
         }
-        assert refused(root, ["inspect", "driftline"])?.contains("Check the arguments")
+        assert refused(root, ["inspect", "foxfire"])?.contains("Check the arguments")
     }
 }
 
 /// The moments `from..to` of a recording where one other key would still win with this policy.
-fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, from: u64, to: u64) -> Vec<str> fails { projects.Invalid } {
+fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, mask: u32, from: u64, to: u64) -> Vec<str> fails { projects.Invalid } {
     let w = player.clone()
     let found: Vec<str> = []
     w.open(seed, 0)?
     for tick in 0..to {
         if tick >= from {
             let here = w.save()
-            for key in 0..16u32 {
-                if key == keys[tick] { continue }
+            for key in 0..mask + 1 {
+                if key & mask != key || key == keys[tick] { continue }
                 w.back(here)
                 w.step(key)?
                 while w.outcome()? == "running" { let next = w.keys(policy)?; w.step(next)? }
@@ -564,35 +567,42 @@ test "inspect: the command that --why prints wins, and no single change after it
         let root = home()?
         let dir = scratch(root, "inspect-why")?
         defer { remove([dir.clone()]) }
-        let (file, seed) = ("$dir/lost", 73u32)
-        // Choose another seed if daring survives this one after an edit to the rules.
-        assert text(report(root, ["playtest", "driftline", "--policy", "daring", "--seed", "$seed", "--save", file.clone()])?, "outcome") == "loss"
-        let keys = pressed(bytes(file)?)
-        let policies = list(at(std.json.Value.parse(read("$root/examples/driftline/export.json")?)?, "policies"))
-        let player = projects.witness(root, "driftline")?
-        for policy in ["daring", "hands"] {
+        // The still policy needs a changed input. In Foxfire a better policy can also take over unchanged.
+        let m = moth(root, [("const LONG: u32 = 1800", "const LONG: u32 = 320")])?
+        defer { m.gone() }
+        for (game, source, seed, recorded, policy, magic) in [
+            (m.home.clone(), m.home.clone(), 3u32, "still", "still", "MOT1"),
+            ("foxfire", "$root/examples/foxfire", 5, "idle", "survivor", "FOX2"),
+        ] {
+            let file = "$dir/$recorded"
+            assert text(report(root, ["playtest", game.clone(), "--policy", recorded.clone(), "--seed", "$seed", "--save", file.clone()])?, "outcome") == "loss"
+            let keys = pressed(bytes(file)?)
+            let manifest = std.json.Value.parse(read("$source/export.json")?)?
+            let policies = list(at(manifest, "policies"))
+            let mask = whole(text(manifest, "keys"))?.to_u32()
+            let player = projects.witness(root, game)?
             let index = 0u32
             while policies[index.to_u64()] != policy { index += 1 }
-            let question: Vec<str> = ["inspect", "driftline", file.clone(), "--why", "--policy", policy.clone(), "--seconds", "60"]
+            let question: Vec<str> = ["inspect", game.clone(), file.clone(), "--why", "--policy", policy.clone(), "--seconds", "60"]
             let (why, shown) = (at(report(root, joined(question, ["--json"]))?, "why"), told(root, question)?)
             let (tries, moment, over) = (whole(text(why, "tries"))?, whole(text(why, "change.at"))?, whole(text(why, "over"))?)
             assert text(why, "finished") == "true" && tries > 1
             let branch = report(root, between(shown, "./rend ", "\n")?.split(" "))?
             assert text(branch, "outcome") == "win" && text(branch, "at.tick") == "$moment" && text(branch, "hash") == text(why, "change.fork.hash")
             assert moment > over - 128 // the search tries each of these moments
-            assert wins(player, seed, keys, index, moment, moment + 1)? != [] // the same search does find the printed change
+            assert wins(player, seed, keys, index, mask, moment, moment + 1)? != [] // the same search does find the printed change
             // Four stretches at once, each with a player of its own.
             let stretch = (over - moment + 2) / 4
             let found = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1, { i =>
                 let from = std.num.min(moment + 1 + i * stretch, over)
-                try { wins(player, seed, keys, index, from, std.num.min(from + stretch, over))? }
+                try { wins(player, seed, keys, index, mask, from, std.num.min(from + stretch, over))? }
             })
             for one in found { assert one is .Ok(none) && none == [] }
             assert shown.contains("evidence from $tries tries with $policy") && shown.contains("not proof")
             // The recorded input again, so that the policy takes over one moment later.
-            if policy == "daring" { assert text(why, "open.at") == "null"; continue } // this bot made the recording, so it loses again from any moment
+            if policy == recorded { assert text(why, "open.at") == "null"; continue } // this bot made the recording, so it loses again from any moment
             let open = whole(text(why, "open.at"))?
-            assert played(mut player, "DRF2", seed, keys[..open], index, false)?.outcome == "win"
+            assert played(mut player, magic, seed, keys[..open], index, false)?.outcome == "win"
         }
     }
 }

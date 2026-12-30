@@ -138,6 +138,7 @@ test "diagnose: a missing tool is checked with the starter unless the starter wo
     for (message, next) in [
         ("./tools/export/native failed with 1: export: install CMake 3.21 or newer", "Install CMake, then run the same command again"),
         ("WebAssembly builds need wasm-ld, but wasm-ld is missing. Run: brew install llvm lld, or set BLOOD_WASM_LD to its path.", "Install the missing tool, then check with ./rend tools starter"),
+        ("WebAssembly builds need wasm-ld, but /nowhere/wasm-ld is missing. On Ubuntu 24.04 run: sudo apt-get install clang-19 lld-19.", "Install the missing tool, then check with ./rend tools starter"),
         ("Install ffmpeg to build a web page with music.", "Install the missing tool, then check with ./rend tools starter"),
     ] {
         provide { std.sys.MemFs } { assert diagnose("/repo", "/games", "export", "", message).next == next }

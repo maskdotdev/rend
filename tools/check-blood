@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build both native CLIs from source with no JavaScript files, runtime or cached CLI.
 set -eu
-CDPATH='' cd -- "$(dirname -- "$0")/.."
+CDPATH='' cd -P -- "$(dirname -- "$0")/.."
 
 BLOOD=$(./rend blood-path --prepare)
 compiler=$(./rend tools native)
@@ -18,7 +18,7 @@ trap 'exit 143' TERM HUP
 
 # Blood resolves the whole workspace even when building just driver.main.
 mkdir "$dir/src" "$dir/bin"
-find engine examples tools platform benchmarks tests/commands \
+find engine examples tools platform benchmarks tests/commands tests/fixtures \
     \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
     -type f \( -name '*.blood' -o -name entry.blood.in -o -name '*.[chm]' \) -print0 > "$dir/files"
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
@@ -40,18 +40,15 @@ mkdir -p "$dir/catalog/platform"
 cp -R "$dir/src/platform/quads" "$dir/src/platform/agents" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
 cp -R templates "$dir/catalog/"
-cp -R "$dir/src/examples/sunskip" "$dir/catalog/examples/"
-cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
-mkdir -p "$dir/catalog/examples/sunskip/assets"
-cp examples/sunskip/assets/*.png "$dir/catalog/examples/sunskip/assets/"
 mkdir "$dir/drawn"
+cp tests/fixtures/sprites/atlas.png tests/fixtures/sprites/favicon.png "$dir/drawn/"
 mkdir -p "$dir/catalog/tools/art/strikes"
 cp tools/art/strikes/*.rfs "$dir/catalog/tools/art/strikes/"
 cp examples/riftfall/assets/skitter.webp "$dir/skitter.webp"
 cp examples/riftfall/assets/chambers/1.webp "$dir/chamber.webp"
 cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
-cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
-cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
+cp -R "$dir/src/tests/fixtures/counter" "$dir/catalog/examples/"
+cp tests/fixtures/counter/export.json "$dir/catalog/examples/counter/"
 # The multiplayer commands must resolve and compile without a game server,
 # a database, private art, JavaScript sources or either JavaScript runtime.
 cp -R "$dir/src/examples/fractara" "$dir/catalog/examples/"
@@ -106,11 +103,10 @@ done
     echo 'Blood-only texture residency passed'
     ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
     "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"
-    ./rend blood build sunskip_art.main --release -o "$dir/sunskip-art"
-    "$dir/sunskip-art" --check "$dir/catalog/examples/sunskip/assets"
-    "$dir/sunskip-art" "$dir/drawn"
-    "$dir/sunskip-art" --check "$dir/drawn"
     (cd "$dir/catalog"
+        # Nothing here may need WebAssembly, whatever this computer has.
+        BLOOD_WASM_LD=$dir/none
+        export BLOOD_WASM_LD
         # Two cold readers must see a complete binary. Then remove compiler access.
         ./rend games --json > games &
         reader=$!
@@ -216,25 +212,32 @@ done
         ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
         grep -qF '"runs":4' campaign
         grep -qF '"jobs":2' campaign
-        # Quiver keeps its state in numbered words. Release an arrow one tick
-        # sooner, then hand over to Lead. Pin the parent and winning worlds.
-        ./rend playtest quiver --seed 2 --policy snap --save miss > loss
-        grep -qF '"hash":4121437477' loss
-        ./rend fork quiver miss --at 57 --keys none --policy lead --save hit > win
-        grep -qF '"parent":4121437477' win
-        ./rend replay quiver hit > verified
+        # A numbered world. Press once at tick zero and hand control to the
+        # steady policy. Pin both worlds so a fork cannot change its parent.
+        ./rend playtest counter --seed 1 --policy pulse --save miss > loss
+        grep -qF '"hash":2735670162' loss
+        ./rend fork counter miss --at 0 --keys primary --policy steady --save hit > win
+        grep -qF '"parent":2735670162' win
+        ./rend replay counter hit > verified
         grep -qF '"outcome":"win"' verified
-        grep -qF '"hash":502492073' verified
-        ./rend replay quiver miss > verified
+        grep -qF '"hash":1752915289' verified
+        ./rend replay counter miss > verified
         grep -qF '"outcome":"loss"' verified
-        grep -qF '"hash":4121437477' verified
-        # A real search, independent source rebuild and answer replay, with
-        # neither Node nor any JavaScript present. The original loss survives.
-        ./rend check quiver --json > checked
+        grep -qF '"hash":2735670162' verified
+        # Random input always beats a simple threshold. Require the diagnosis,
+        # then make a precise press count matter and run the same probe again.
+        if ./rend check counter --json > checked; then exit 1; fi
+        grep -qF '"passed":false' checked
+        grep -qF 'Pressing at random wins 200 of 200 runs.' checked
+        rules=examples/counter/src/counter.blood
+        cp "$rules" counter-original
+        sed 's/s\[PRESSED\] >= GOAL/& \&\& s[PRESSED] <= 6/' counter-original > "$rules"
+        ./rend check counter --json > checked
+        mv counter-original "$rules"
         grep -qF '"passed":true' checked
         grep -qF 'WebAssembly was unavailable' checked
         grep -qF 'native tick' checked
-        grep -qF '4,386 frames drawn by the native recorder' checked
+        grep -qF '2,631 frames drawn by the native recorder' checked
         # The measured worker can open a PNG without a JS image or canvas library.
         printf '%b' "\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\010\000\000\000\010\010\006\000\000\000\304\017\276\213\000\000\000\017\111\104\101\124\170\332\143\150\040\000\030\106\206\002\000\004\346\200\001\252\342\070\216\000\000\000\000\111\105\116\104\256\102\140\202" > examples/lantern/page.png
         sed 's/"quads": 2048/"quads": 2048, "atlas": "page.png"/' examples/lantern/export.json > presented
@@ -253,22 +256,35 @@ done
         grep -qF 'Its quads were drawn on the CPU' checked
         mv original-manifest examples/lantern/export.json
         rm examples/lantern/page.png
-        ./rend check sunskip --native --json > shaded
+        # Stage packets use whole pixels. Exercise a fragment shader in the
+        # native recorder without a window, then put the quads back.
+        cp examples/lantern/src/lantern.blood lantern-original
+        cp examples/lantern/export.json original-manifest
+        sed 's/w\.show(before, blend, mut c)/c.solid(rend.area(0, 0, 640, 360), 0x06202eff)/' lantern-original > examples/lantern/src/lantern.blood
+        sed 's/"renderer": "quads"/"renderer": "stage"/;s|"quads": 2048|"fragment": ["@engine/shaders/draw.frag", "own.frag"]|' original-manifest > examples/lantern/export.json
+        printf '%s\n' 'void main() {' '    oColor = vec4(vec3(step(0.5, fract(uTime * 2.5))), 1.0);' '}' > examples/lantern/own.frag
+        ./rend check lantern --native --json > shaded
+        mv lantern-original examples/lantern/src/lantern.blood
+        mv original-manifest examples/lantern/export.json
+        rm examples/lantern/own.frag
+        grep -qF '"passed":true' shaded
         grep -qF 'Its shaders ran without a browser' shaded
         grep -qF 'frames drawn by the native recorder' shaded
-        printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
-        ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
+        # Only GOAL=4 meets the target on the independent set of 1,000 seeds.
+        printf '%s\n' '{"goals":{"pulse wins":"35..45%"},"knobs":{"GOAL":"1..5"}}' > goal.json
+        ./rend tune counter --plan goal.json --seconds 1 --json > tuned
         grep -qF '"status":"found"' tuned
-        grep -qF '"values":{"GOAL":2}' tuned
+        grep -qF '"values":{"GOAL":4}' tuned
+        grep -qF '"value":0.4,' tuned
         grep -qF '"runs":1000' tuned
-        set -- .rend/tune/quiver/*/1.patch
+        set -- .rend/tune/counter/*/1.patch
         answer=${1%/*}
-        ./rend replay quiver "$answer/1-loss.qvr" --patch "$1" > verified
+        ./rend replay counter "$answer/1-loss.cnt" --patch "$1" > verified
         grep -qF '"verified":true' verified
-        grep -qF '"seed":1000331,"inputs":691,"outcome":"loss"' verified
-        grep -qF '"hash":111530715' verified
-        ./rend replay quiver miss > verified
-        grep -qF '"hash":4121437477' verified
+        grep -qF '"seed":1000501,"inputs":96,"outcome":"loss"' verified
+        grep -qF '"hash":1733142942' verified
+        ./rend replay counter miss > verified
+        grep -qF '"hash":2735670162' verified
         # Swarm's 100,000 birds have no default initializer. Compare the entire
         # six-tick recording to the independent WebAssembly player's bytes.
         ./rend playtest ./swarm --policy leader --ticks 6 --save flight > large
@@ -356,52 +372,52 @@ done
         cmp by-name rebuilt
         mv original-help "$src/assessment_command.blood"
         [ "$(./rend projects-path)" = "$original_cli" ]
-        # Use only the generated PNG and an original local sound effect.
-        mkdir -p examples/quiver/assets
-        cp "$dir/drawn/favicon.png" examples/quiver/assets/cell.png
-        cp "$dir/effect.wav" examples/quiver/assets/effect.wav
-        sed '1s/^{/{ "art": true, "audio": { "rate": 22050 },/' examples/quiver/export.json > art-config
-        mv art-config examples/quiver/export.json
-        printf '%s\n' '{"sprites":[{"file":"cell.png","width":128,"height":128}],"sounds":["effect.wav"]}' > examples/quiver/assets/pack.json
-        artwork=$(./rend pack quiver)
+        # Make room for the sprite and font strikes in the packing scratch frame.
+        mkdir -p examples/counter/assets
+        cp "$dir/drawn/favicon.png" examples/counter/assets/cell.png
+        cp "$dir/effect.wav" examples/counter/assets/effect.wav
+        sed '1s/^{/{ "art": true, "audio": { "rate": 22050 },/;s/"width": 64/"width": 640/;s/"height": 48/"height": 360/' examples/counter/export.json > art-config
+        mv art-config examples/counter/export.json
+        printf '%s\n' '{"sprites":[{"file":"cell.png","width":128,"height":128}],"sounds":["effect.wav"]}' > examples/counter/assets/pack.json
+        artwork=$(./rend pack counter)
         test -s "$artwork"
-        test "$(./rend pack quiver)" = "$artwork"
-        recipe=examples/quiver/assets/pack.json
+        test "$(./rend pack counter)" = "$artwork"
+        recipe=examples/counter/assets/pack.json
         cp "$recipe" valid-recipe
         # Refuse invalid geometry before opening a decoder, even for missing files.
         sed 's/cell.png/missing.webp/;s/"width":128/"scaled":[0,128],"width":128/' valid-recipe > "$recipe"
-        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        if ./rend pack counter > invalid 2> reason; then exit 1; fi
         grep -qF 'sprites[0].scaled must be a whole number from 1 to 4096' reason
         sed 's/"height":128/"smooth":true,"height":32,"count":1/' valid-recipe > "$recipe"
-        test -s "$(./rend pack quiver)"
+        test -s "$(./rend pack counter)"
         sed 's/"width":128/"smooth":true,"scaled":[64,64],"width":128/' valid-recipe > "$recipe"
-        test -s "$(./rend pack quiver)"
+        test -s "$(./rend pack counter)"
         sed 's/"sprites"/"fonts":[{"family":"cinzel","size":19},{"family":"fira-sans","size":12}],"sprites"/' valid-recipe > "$recipe"
-        lettered=$(./rend pack quiver)
+        lettered=$(./rend pack counter)
         test -s "$lettered"
         test "$lettered" != "$artwork"
         mv tools/art/strikes/cinzel.rfs original-font
         printf 'RFS1' > tools/art/strikes/cinzel.rfs
-        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        if ./rend pack counter > invalid 2> reason; then exit 1; fi
         grep -qF 'Invalid bitmap font header' reason
         mv original-font tools/art/strikes/cinzel.rfs
-        test "$(./rend pack quiver)" = "$lettered"
+        test "$(./rend pack counter)" = "$lettered"
         # Decode from source with neither a WebP tool nor prebuilt cache.
-        cp "$dir/chamber.webp" examples/quiver/assets/cell.webp
+        cp "$dir/chamber.webp" examples/counter/assets/cell.webp
         printf '%s\n' '{"sprites":[{"file":"cell.webp","width":480,"height":270,"scaled":[120,68]}],"sounds":["effect.wav"]}' > "$recipe"
-        test -s "$(./rend pack quiver)"
-        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+        test -s "$(./rend pack counter)"
+        cp "$dir/skitter.webp" examples/counter/assets/cell.webp
         printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
-        decoded=$(./rend pack quiver)
+        decoded=$(./rend pack counter)
         test -s "$decoded"
-        printf 'broken' >> examples/quiver/assets/cell.webp
-        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        printf 'broken' >> examples/counter/assets/cell.webp
+        if ./rend pack counter > invalid 2> reason; then exit 1; fi
         grep -qF 'not a WebP image' reason
-        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
-        test "$(./rend pack quiver)" = "$decoded"
+        cp "$dir/skitter.webp" examples/counter/assets/cell.webp
+        test "$(./rend pack counter)" = "$decoded"
         mv valid-recipe "$recipe"
-        test "$(./rend pack quiver)" = "$artwork"
-        ./rend test quiver --format=compact > tested
+        test "$(./rend pack counter)" = "$artwork"
+        ./rend test riftfall --format=compact > tested
         grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
         (cd examples/lantern && ../../rend test . --format=compact) > tested
         grep -qE '^ok .* failed=0 ' tested
@@ -423,6 +439,10 @@ done
         grep -qF "examples/lantern/export.json" reason
         grep -qF "line 1 column" reason
     )
+    # Historical cartridges still have to reject malformed modules, actions,
+    # pictures, budgets and receipts even without a game from that era.
+    ./rend blood test tools/export/projects/src/cartridge_tests.blood --format=compact > tested
+    grep -qF 'executed=24 passed=24 failed=0 skipped=0 refused=0' tested
     ./rend blood test tools/bundle --format=compact > tested
     grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
     mkdir page
@@ -462,7 +482,7 @@ printf '\377\351\250\377' > "$dir/eye.rgba"
 for x in 28 140 252; do
     dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
 done
-cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
+cmp tools/cli/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 
 # A page holds a player for the browser in JavaScript. An export reads that as data and runs none of it. From here on
 # the tree has these files, but still no tool in JavaScript.
@@ -477,7 +497,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp tools/export/help.txt "$dir/src/tools/export/"
     cp platform/export/*.mjs "$dir/src/platform/export/"
     cp tools/build-wasm "$dir/src/tools/"
-    cp -R examples/sunskip examples/wispwake "$dir/src/examples/"
+    cp -R examples/foxfire "$dir/src/examples/"
     cp platform/native/macos/pixels.plist platform/native/macos/pixel_cover.metal "$dir/src/platform/native/macos/"
     # This stands in for the program that opens a page or an app, and keeps what it was given.
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
@@ -520,6 +540,11 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         content=$(sed -n 's/.*"content":"\([0-9a-f]\{64\}\)".*/\1/p' exported)
         [ -n "$content" ]
         grep -F '"schema":"rend.devices.1"' .rend/proof/moth/*.json | grep -qF "\"content\":\"$content\""
+        # The module and machine code play the same runs, and the module's pictures go to the flash meter.
+        ./rend check ../moth --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'runs ended in the same world in the native build, in Wasm and' checked
+        if grep -qF 'WebAssembly was unavailable' checked; then exit 1; fi
         # Serve the game, send back a run as its page would, and replay it.
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR
@@ -642,16 +667,16 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
             grep -qF "Next: Correct $dir/moth/src/lantern.blood:$line" reason
         done
         cp kept ../moth/src/lantern.blood
-        # The unqualified preview and update shortcuts share the Wispwake session.
+        # The unqualified preview and update shortcuts share the Foxfire session.
         ./rend dev --stop --json > said
-        grep -qF '"game":"wispwake","stopped":false' said
+        grep -qF '"game":"foxfire","stopped":false' said
         ./rend ota init --json > said
         grep -qF '"sequence":1' said
         ./rend ota publish --json > said
         grep -qF '"sequence":2' said
         ./rend ota rollback 1 --json > said
         grep -qF '"sequence":3,"action":"withdraw"' said
-        ./rend ota game status wispwake --json > said
+        ./rend ota game status foxfire --json > said
         grep -qF '"sequence":3' said
         # The page as a signed update. An installation refuses it with one other byte, and tries it in a browser if one is here.
         ota() { ./rend ota game "$@" --json; }
@@ -685,43 +710,37 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --version 2 2> reason; then exit 1; fi
         grep -qF 'Refusing to overwrite unrelated files' reason
         cmp kept "$page"
-        # The compact downloads of the two oldest games.
-        for game in sunskip wispwake; do
-            ./rend export "$game" --player cartridge --version 3 --json > exported
-            grep -qF '"target":"web"' exported
-            ./rend export check "$game" --version 3 --runs 3 --json > checked
-        done
-        grep -qF '"actions":49,"ticks":' checked
-        page=.rend/exports/wispwake/v3/web/index.html
-        printf ' ' >> "$page"
-        if ./rend export check wispwake --version 3 2> reason; then exit 1; fi
-        grep -qF 'Download changed after export' reason
-        if ./rend export check wispwake --version 3 --json > failed 2> reason; then exit 1; fi
-        grep -qF "\"feature\":\"export\",\"target\":\"$dir/src/examples/wispwake\",\"ok\":false,\"error\":\"Download changed after export at " failed
+        if ./rend export check ../moth --version 2 --json > failed 2> reason; then exit 1; fi
+        grep -qF "\"feature\":\"export\",\"target\":\"$dir/moth\",\"ok\":false,\"error\":\"Download changed after export at " failed
         grep -qF '"next":"./rend ' failed
         grep -qF 'rend export: Download changed after export' reason
-        # A game with one broken rule. The play has to say in which action it went wrong. The last one is only wrong
-        # in the entry without drawing.
-        breaks() { # GAME FILE FROM TO REASON
-            cp "examples/$1/src/$2" kept
-            sed "s/$3/$4/" kept > "examples/$1/src/$2"
-            if cmp -s kept "examples/$1/src/$2"; then echo "Nothing in $2 reads $3" >&2; exit 1; fi
-            ./rend export "$1" --player cartridge --version 4 > said
-            cp kept "examples/$1/src/$2"
-            if ./rend export check "$1" --version 4 2> reason; then echo "Accepted $1 with $4" >&2; exit 1; fi
-            grep -qE "^rend export: $1 corpus, action [0-9]+ \([a-z ]+ at tick [0-9]+\): $5\$" reason || { cat reason >&2; exit 1; }
+        # A valid receipt alone cannot prove that two downloads play alike.
+        # Keep the clean online package, change only the offline one, then
+        # restore the source before the check so only shipped bytes can tell.
+        breaks() { # FILE EDIT
+            source=../moth/src/$1.blood
+            cp "$source" original
+            sed "$2" original > "$source"
+            if cmp -s original "$source"; then echo "No change to $source for $2" >&2; exit 1; fi
+            ./rend export ../moth --version 2 --out faults > said
+            mv original "$source"
+            if ./rend export check ../moth --version 2 --out faults --runs 1 > said 2> reason; then
+                echo "Accepted $1 with $2" >&2; exit 1
+            fi
+            grep -qF 'diverged from online by tick 240 of seed 1, pilot' reason || { cat reason >&2; exit 1; }
         }
-        breaks sunskip sunskip.blood 'a\.score += 1 ' 'a.score += 2 ' 'score is 2, expected 1'
-        breaks sunskip arcade.blood 'best: a\.best, ' '' 'best is 0, expected 1'
-        breaks sunskip arcade.blood '3 => { if .*$' '3 => {},' 'held is 1, expected 0'
-        breaks sunskip arcade.blood 'a\.record(pressed, 0, mut output)' '&; if a.score == 1 { output[7] += 1 }' \
-            'rend_step returned [0-9]+ in word 7, expected [0-9]+'
-        breaks wispwake rules.blood 'if b\.help { return }' '' 'tick is 20, expected 12'
-        breaks wispwake rules.blood 'b\.streak = 0' '&; b.best = 0' 'best is 0, expected 5'
+        mkdir -p faults/moth/v2
+        cp -R .rend/exports/moth/v2/online faults/moth/v2/
+        breaks lantern 's/w\.tick += 1/w.tick += 2/'
+        breaks lantern 's/w\.cues = 0/w.cues = 1/'
+        breaks lantern 's/w\.trail.mark(w.tick,/w.trail.mark(w.tick + 1,/'
+        breaks lantern 's/w\.best = std.num.max(w.best, w.score)/w.best = 1/'
+        breaks lantern 's/w\.moth.fly(input.keys)/w.moth.fly(0)/'
+        breaks scene 's/0x06202eff/0x06202fff/'
     )
     updated='A signed update of it was made, but not tried, because no browser is installed.'
     if [ -e "$dir/updated" ]; then updated='It was installed, updated and rolled back in a browser.'; fi
-    pages='A new game became a page and a site that passed their checks. '"$updated"' The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command. Both compact games were packed and played, and six broken rules were found.'
+    pages='A new game became a page and a site that passed their checks. '"$updated"' The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command. Six altered downloads were caught by replay.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi

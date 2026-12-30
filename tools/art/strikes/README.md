@@ -27,3 +27,11 @@ Apple silicon macOS and run `node tests/font-strikes.mjs --write` at the
 repository root. Run it without the flag to compare against the reference.
 Keep the font licenses current and check both atlas digests and displayed
 text when changing glyphs. No canvas library is needed to use these files.
+
+## Outlines
+
+The two `.rfo` files store the weight 700 Latin outlines and kerning from
+the same locked fonts. To regenerate one, run
+`./rend font outlines tools/art/strikes/cinzel.rfo '{"family":"cinzel"}'`.
+Use `fira-sans` in both places for the other family. The font tests compare
+both files byte for byte with a fresh export.

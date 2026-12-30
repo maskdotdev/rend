@@ -21,10 +21,10 @@ It downloads the pinned Blood compiler if needed, looks for the rest and says ho
 | `new`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check --native` | Blood and Clang |
 | a `--sheet`, and `dev`, `run`, a recording in a player and `export` for the web | also `wasm-ld` |
 | `run`, a recording in a player and `export --target macos` as a Mac app | Apple silicon and the Xcode Command Line Tools |
-| the optional WebAssembly comparison in `check` | also `wasm-ld` and Node.js |
+| the WebAssembly comparison in `check` | also `wasm-ld` |
 | `replay --evidence`, `pace` | `wasm-ld` and the [players you choose](games.md#measure-how-smoothly-it-runs) |
 
-Without Node.js, `check` compares native runs only and says so. On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
+Use `check --native` to skip the WebAssembly comparison. On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
 
 ## Create and play
 
@@ -164,7 +164,7 @@ Choose a build when you create the project. The default uses built-in glows. The
 ./rend replay ../my-pond first.lantern --sheet pond.png
 ```
 
-The shader sheet needs an installed Chrome, Chromium, Edge or Brave. For the pond, `./rend check` uses the same WebGL presenter in headless Chromium when the CPU cannot render the material. Read the flash row for the renderer and sample count. If Chromium is missing or the shader fails, the row says **not checked** and gives the reason. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
+Blood draws shader sheets and checks for flashing without a browser. Read the flash row for the renderer and sample count. If the painter refuses a material, the row says **not checked** and gives the reason. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
 
 ### Measured offline builds
 
@@ -178,10 +178,10 @@ All three examples used the project name `lantern` and produced a byte-identical
 
 The area estimate comes from `./rend replay ../my-game FILE --paint`, which adds the rectangles drawn at moments all over a recording, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
 
-In one check of the shader project on an M5 Pro, Chromium 151 drew 5,472 frames for seed 1 and sampled 20,736 pixels per frame. The software run took 676 seconds and the Metal run took 31 seconds. Both cleared all seven checks. Other tests were running, so treat these as observed check times only. The Mac sampler now requests Metal first. This choice affects the developer tool only.
+In an earlier browser-based check of the shader project on an M5 Pro, Chromium 151 drew 5,472 frames for seed 1 and sampled 20,736 pixels per frame. The software run took 676 seconds and the Metal run took 31 seconds. Both cleared all seven checks. Other tests were running, so treat these as observed check times only. These timings describe the old browser sampler.
 
 For one Mac comparison, `./rend pace ../my-game --on mac --seconds 10` ran the pilot on an M5 Pro at 3024 × 1701 and 120 Hz while other tests ran. The light build averaged 2.06 ms of GPU time per frame, standard 3.24 ms and shader 3.62 ms. Light and standard each submitted 1,201 pictures without a late interval. Shader submitted 1,198 and missed three intervals, with a longest gap of 25 ms. Repeat on your target hardware before choosing a default for older devices.
 
 ## Repeat the checks
 
-`./tools/checks/run starter` follows this page outside the repository. It breaks the game in each way described here, creates all three builds, compares the recording bytes and checks the export sizes. Add `--browser` to replay the shader version in Chromium and to play the export there: a loss, another try and the best score after the browser was closed. The check is [written in Blood](../tools/checks/src/starter.blood) and runs without Node. With `--browser` it drives an installed Chromium or Chrome itself, and only the replay of the shader version, which `./rend replay --evidence` witnesses, still needs Node and Playwright.
+`./tools/checks/run starter` follows this page outside the repository. It breaks the game in each way described here, creates all three builds, compares the recording bytes and checks the export sizes. Add `--browser` to replay the shader version in Chromium and to play the export there: a loss, another try and the best score after the browser was closed. The check is [written in Blood](../tools/checks/src/starter.blood) and runs without Node. With `--browser` it drives an installed Chromium or Chrome itself. The shader replay uses `./rend replay --evidence`.

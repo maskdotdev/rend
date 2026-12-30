@@ -7,9 +7,10 @@
 #   ./rend games           list projects and their recording formats
 #   ./rend render GAME     render packet frames on stdin to RGBA on stdout
 #   ./rend pack GAME       pack a file-based presentation and print its path
+#   ./rend plate PAINTING OUT.mrl   make a full-screen backdrop from a painting
 #   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend studio          edit, play and export a scene in the native Blood app
-#   ./rend dev             preview Wispwake with hot reload
+#   ./rend dev             preview Foxfire with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
 #   ./rend --renderer quads run GAME   select a second presentation declared by the game
@@ -29,9 +30,9 @@
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play the siege on Mac and web, search it or pack it to share
-#   ./rend live ARGS...    control Wispwake or a named game
+#   ./rend live ARGS...    control Foxfire or a named game
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
-#   ./rend ota ARGS...     try signed local updates of Wispwake
+#   ./rend ota ARGS...     try signed local updates of Foxfire
 #   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
@@ -69,9 +70,7 @@ case " $* " in *" --json "*) json_command=${1:-}; exec 3>&1 ;; esac
 die() {
     if [ -n "$json_command" ]; then
         next="./rend help $json_command"
-        # The starter needs no Node.js, so its check says nothing about it.
         case $* in
-            *Node.js*) next='Install Node.js, then run the same command again' ;;
             *nstall*) next='Install the missing tool, then check with ./rend tools starter' ;;
         esac
         cause=$(printf '%s' "$*" | sed 's/\\/\\\\/g; s/"/\\"/g')
@@ -194,7 +193,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/art|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/plate|help/art|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 case ${1:-}/${2:-} in
     studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
@@ -314,7 +313,7 @@ fingerprint() (
 
 # Sets cli to a binary built from the current sources, or exits.
 select_cli() {
-    key=$(fingerprint engine examples/targets tools/cli) || die 'could not read the sources. Try again.'
+    key=$(fingerprint engine tools/cli) || die 'could not read the sources. Try again.'
     cli=$state/bin/$key/rend
 }
 
@@ -391,7 +390,8 @@ test_game() {
 # Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
 projects_key() (
     export LC_ALL=C
-    cd "$1" || exit 1
+    # select_tool reports this failure once, including on shells that diagnose cd.
+    cd "$1" 2>/dev/null || exit 1
     set -- package.blood
     for file in src/*.blood; do
         case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
@@ -506,7 +506,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|playtest|export|proof|projects-path)
+    new|games|pack|plate|playtest|export|proof|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood

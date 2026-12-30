@@ -1,30 +1,29 @@
 # Make a pixel game
 
-See [one game session for every renderer](games.md) for the full catalog, scripted inputs, live controls and the sprite and stage alternatives. A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). The example here draws its own pixels.
+See [one game session for every renderer](games.md) for the full catalog, scripted inputs, live controls and the sprite and stage alternatives. A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). The starter project below draws its own pixels. The first walkthrough uses Foxfire’s stage to show how the same recording tools work across renderers.
 
-[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. It defaults to Quads. `./rend --renderer pixels run riftfall` selects its CPU painter. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
+[Riftfall](../examples/riftfall/) uses 16,384 words, an atlas, sound, saved progress and a practice history. It defaults to Quads. `./rend --renderer pixels run riftfall` selects its CPU painter. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
-## Change one shot
+## Change one jump
 
-From the project root, use a new directory for each attempt. The recorder refuses to overwrite a file.
+In [Foxfire](../examples/foxfire/), hold Space for a longer jump or press Right to dash. Start by recording a run without touching either control. Use a new directory for each attempt. The recorder refuses to overwrite a file.
 
 ```sh
-mkdir -p .rend/runs
-run=$(mktemp -d .rend/runs/shot.XXXXXXXX)
-./rend playtest quiver --seed 2 --policy snap --save "$run/missed.qvr"
-./rend replay quiver "$run/missed.qvr" --at 57 --frame "$run/before.png"
-./rend fork quiver "$run/missed.qvr" --at 57 --keys none --policy lead --save "$run/early.qvr"
-./rend replay quiver "$run/early.qvr" --target both
+run=$(mktemp -d)
+./rend playtest foxfire --seed 9 --policy idle --save "$run/idle.fox"
+./rend replay foxfire "$run/idle.fox" --at 264 --frame "$run/before.png"
+./rend fork foxfire "$run/idle.fox" --at 264 --keys Space --policy pilot --save "$run/leap.fox"
+./rend replay foxfire "$run/leap.fox" --target web
 ```
 
-On this seed, Snap hits one ring. At input 57 the bow is still drawn. The fork releases it one tick early, then Lead aims ahead of each moving ring. The branch hits all three. Input numbers start at zero. Replay verifies the entire parent before a fork replays its prefix and checks the world hash at the selected input. Neither command loads a player's profile.
+On seed 9, the idle fox loses after 275 inputs with 23 points. The fork jumps at input 264 with one heart left. The `pilot` agent takes over and wins with 4,644 points. Input numbers start at zero. A fork verifies the original run and restores the world just before the chosen input. Neither run loads a player's profile.
 
-The PNG shows the world **before** input 57. Omit `--at` for the final picture. A corrupt or divergent recording produces no image. To change a different input, pass a key such as `--keys Space`, a combination such as `--keys ArrowLeft+KeyX` in Riftfall, or the numeric mask from the project. In Quiver, `--keys 8` holds the bow and `--keys none` releases it. Use `--point X,Y` in game pixels for pointer input. The fork keeps any input component you leave out.
+The PNG shows the world **before** input 264. Omit `--at` for the final picture. A corrupt or divergent recording produces no image. To change a different input, pass a key such as `--keys Space`, a combination such as `--keys ArrowLeft+KeyX` in Riftfall, or the numeric mask from the project. In Foxfire, `--keys 4` holds jump and `--keys none` releases it. Use `--point X,Y` in game pixels for pointer input. The fork keeps any input component you leave out.
 
-Use `--target web` to watch in a browser alone. Omit the target to verify the recording without opening a window. To try many seeds without recording, use the native Blood worker.
+Use `--target both` on Apple silicon to open the Mac player too. Omit the target to verify the recording without opening a window. To try many seeds without recording, use the native Blood worker.
 
 ```sh
-./rend playtest quiver --seed 1 --policy lead --trials 100 --jobs 4
+./rend playtest foxfire --seed 1 --policy pilot --trials 100 --jobs 4
 ./rend playtest riftfall --seed 1 --policy scout --trials 100 --jobs 4
 ./rend replay riftfall tests/riftfall/cases/46-loss.rfr
 ```
@@ -38,8 +37,8 @@ Each job reuses a world. The worker skips the display, art, sound, practice hist
 ## See a whole run at once
 
 ```sh
-./rend replay quiver "$run/missed.qvr" --sheet "$run/sheet.png"
-./rend replay quiver "$run/missed.qvr" --at 40,57,90 --sheet "$run/shot.png"
+./rend replay foxfire "$run/idle.fox" --sheet "$run/sheet.png"
+./rend replay foxfire "$run/idle.fox" --at 95,203,264 --sheet "$run/jump.png"
 ```
 
 A sheet is one PNG with a few moments of a recording. Under each stand the input number, the time, the keys pressed next and the metrics. It is at most 1,568 pixels wide, so an AI can read it without shrinking it. The command also prints the moments as JSON.
@@ -47,7 +46,7 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 | Choice | Moments |
 | --- | --- |
 | Nothing | Five over the whole run, then 2 s, 1 s and half a second before the end, and the end |
-| `--at 40,57,90` | These inputs. The length of the recording means its end |
+| `--at 95,203,264` | These inputs. The length of the recording means its end |
 | `--count 12` | Twelve at equal distances, the start and the end included |
 | `--when 'hearts changed'` | Where a [condition](worlds.md#find-out-why) starts to hold, the first 12 times or `--count`. Typed worlds only |
 
@@ -68,12 +67,12 @@ A swing that is drawn after its hit has landed passes every test. Look at it tic
 
 - **`--at FROM-TO`** takes every tick of a range, and `FROM-TO/STEP` every one of so many. Ranges and single inputs mix, as in `0,298-310/2`.
 - **`--crop X,Y,WIDTH,HEIGHT`** shows only this part of the stage, in game pixels. A sheet then holds as many moments as fit into 1,568 x 3,136 pixels and says how many that are. It never shrinks them.
-- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in a browser. Other games have no more pixels, so each is repeated.
+- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels. Other games have no more pixels, so each is repeated.
 - **`--between N`** gives N pictures for each tick, as a display with N times 60 pictures a second shows them. `302.25` is a quarter of the way from tick 302 to 303. Where players show a tick only as a whole, there is one picture and the label says `whole`. That happens when the clock of [`describe`](worlds.md#what-each-function-does) stands still or skips.
 - **`--against RULES`** puts the same moments of an earlier build below these. Every report of a sheet names its `build`, so make one before an edit and pass its name afterwards. Both builds must reach the final world of the recording, which holds as long as only the drawing changed. Otherwise `./rend inspect --against` finds the first difference. Only the Blood code is the earlier one. Both rows use today's artwork and shader.
 - **A name that ends in `.mp4`** makes a silent video of one range, or of the whole recording, with up to 3,600 pictures. `--slow N` makes it up to 16 times as slow. It needs an installed `ffmpeg`. With `--against` the two builds stand side by side.
 
-A game with quads and its own `fragment` shader is drawn by a browser here too, on a Mac with the graphics card. That needs Chrome, Chromium, Edge or Brave, and nothing else. Rend opens it without a window and with an empty profile. `REND_BROWSER=/path/to/browser` chooses another one. `drawnBy` in the report names the graphics card. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
+The game's own shaders are compiled to Blood and drawn on the processor, so no picture needs a browser or a graphics card, and two computers make the same one. Slopes from `dFdx`, `dFdy` and `fwidth` are those of a square of 2 x 2 pixels, as in Chromium without a graphics card. Many cards take finer ones, so a thin line that a shader draws with them can look a little different there. A game with packets may have a vertex shader of its own that moves a packet, grows it or fills what the fragment shader reads. One that turns or bends a packet is refused, and so is anything else that cannot be drawn faithfully, with its file and line.
 
 The first picture after an edit builds the game and its shaders once. A large world, such as Grand Siege, then gets a program of its own for its pictures, which takes about five seconds. Later sheets reuse it.
 
@@ -107,37 +106,39 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 ## Pack and draw with Blood
 
-Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. For games with `"art": true`, Blood reads `assets/pack.json`. It accepts plain PNG sprite grids with optional `count`, nearest-neighbor `scaled` sizes and `diamond`, MRL backdrops and mono PCM16 WAV cues. An empty recipe produces the version-six header. Blood decodes still WebP sprite sheets directly, including lossy VP8 with raw or compressed alpha and lossless VP8L. Images are limited to 4096 × 4096 and lossless streams to 1024 entropy groups. Browser packages retain the original backgrounds. Blood smooths PNG and WebP sheets with a Mitchell filter at original or scaled sizes. It samples across neighboring cells and clamps at the sheet boundary. The two bundled bitmap fonts, `cinzel` and `fira-sans`, support sizes 4 through 128. Blood reads the requested sizes from [the font data](../tools/art/strikes/README.md) and includes only the selected glyphs and metrics. Both paths use the same Blood sprite, backdrop and sound encoders.
+Run `./rend pack foxfire` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. For games with `"art": true`, Blood reads `assets/pack.json`. It accepts plain PNG sprite grids with optional `count`, nearest-neighbor `scaled` sizes and `diamond`, MRL backdrops and mono PCM16 WAV cues. An empty recipe produces the version-six header. Blood decodes still WebP sprite sheets directly, including lossy VP8 with raw or compressed alpha and lossless VP8L. Images are limited to 4096 × 4096 and lossless streams to 1024 entropy groups. Browser packages retain the original backgrounds. Blood smooths PNG and WebP sheets with a Mitchell filter at original or scaled sizes. It samples across neighboring cells and clamps at the sheet boundary. The two bundled bitmap fonts, `cinzel` and `fira-sans`, support sizes 4 through 128. Blood reads the requested sizes from [the font data](../tools/art/strikes/README.md) and includes only the selected glyphs and metrics. Both paths use the same Blood sprite, backdrop and sound encoders.
+
+Use `./rend plate painting.png assets/sky.mrl --size 960x540 --quality 76` to make a backdrop. The size and quality shown are the defaults. The command reads PNG (including interlaced and 16-bit files) and WebP. A painting can have up to 100 million pixels and 16,384 pixels on either side. A plate can be up to 4096 × 4096, with quality from 7 to 100. Only the finished plate belongs in the game.
 
 For a project font put a TrueType file inside `assets/` and use `"fonts": [{"file": "face.ttf", "size": 24}]` in the recipe. Blood rasterizes printable ASCII at build time with nonzero winding and four-bit coverage. It reads Unicode cmap 4 or 12 and quadratic glyf outlines, including composites. It ignores hinting and uses the default outlines of variable fonts. WOFF2 and CFF containers are unsupported here. The player receives only the masks and advances. Keep a bundled family for exact historical pixels.
 
-Every build uses the same packer, also after running an artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. `./rend art NAME [--renderer pixels|quads|stage]` runs the game's Blood recipe in a private directory, prints the output path and leaves source files untouched. The game must declare the requested renderer. [Riftfall](milestone-10.md#refresh-the-artwork) has two presentations. [Driftline and Foxfire](worlds.md#refresh-a-stage-atlas) use this command to regenerate checked-in artwork for review.
+Every build uses the same packer, also after running an artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. `./rend art NAME [--renderer pixels|quads|stage]` runs the game's Blood recipe in a private directory, prints the output path and leaves source files untouched. The game must declare the requested renderer. [Riftfall](milestone-10.md#refresh-the-artwork) has two presentations. [Foxfire](worlds.md#refresh-a-stage-atlas) uses this command to regenerate checked-in artwork for review.
 
 For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
 
 ```sh
-./rend render sunskip < packets.bin > frames.rgba
-./rend check sunskip --native
+./rend render foxfire < packets.bin > frames.rgba
+./rend check foxfire --native
 ```
 
 Use `./rend render GAME --stream` for a long-running tool. Prefix each batch with a single unsigned byte holding the number of frames (1–64). Read exactly that many complete pictures in input order before sending another batch. There is no output header. Close stdin at a batch boundary to finish. The worker loads textures once, so restart it after an artwork or shader edit.
 
-The native renderer compiles the fragment program into the recorder. It recognizes the stock sprite and stage vertex projections and reads PNG textures and single WebP backgrounds. A change to the fragment program rebuilds the measured worker. A changed picture is read on the next launch. Use the browser or the reference host for custom vertex projections, multiple background pages and generated artwork. The replay sheet command still uses the reference host. The raw renderer refuses unsupported input and the native check reports missing coverage.
+The native renderer compiles the fragment program into the recorder. It takes the stock vertex projections, or one of the game's own that keeps packets upright, and reads PNG textures and single WebP backgrounds. A change to the fragment program rebuilds the measured worker. A changed picture is read on the next launch. The raw renderer refuses unsupported input and the native check reports missing coverage.
 
 ## Check that it is not broken
 
 ```sh
-./rend check quiver
-./rend check quiver --native
+./rend check foxfire
+./rend check foxfire --native
 ./rend check riftfall --full
 ./rend check GAME run.tape another.tape   # for a game that hears from a server
 ```
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
-Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. Dynamic screens, custom quad materials and artwork recipes still need host support. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. The default command also builds the game's WebAssembly module and plays it in [Blood's own machine](engineering-plan.md#blood-self-sufficiency), so machine code and the module check each other. That pass draws every other renderer too, including dynamic screens and quads with a material of their own. Only the selected pixels go to the flash meter. No part of it needs Node or a browser.
 
-Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
+Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. Run the default command before claiming cross-target agreement.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -156,7 +157,7 @@ Each line gives its sample size, and what could not be checked is listed as **no
 
 Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
 
-For custom quad materials the CPU cannot draw, Chromium runs the game's WebGL presenter. The check reads up to eight frames together, keeping the same sample positions and frame order. Larger frames are read in smaller groups or one at a time. A missing browser, shader error or failed read leaves flashing **not checked**. The report names the renderer that ran.
+A material that the painter refuses leaves flashing **not checked**, with the file and line that it refused.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 
@@ -173,38 +174,26 @@ Two settings in `export.json` answer what no bot can know. The report repeats th
 Say who should find the game how hard, and name a few constants that may change. `./rend tune` looks for values that get there. **It aims at your target and at nothing else.** It cannot tell whether the game got better, and it never edits the game.
 
 ```sh
-./rend tune driftline --goal 'hands wins 40..60%' --knob CRUISE:2200..2900 --knob CLOCK:900..1500
+./rend tune foxfire --goal 'survivor wins 40..60%' --knob GRAVITY:5..10 --knob GLIDE:30..50
 ```
 
-For a short native search, try `./rend tune quiver --native --goal 'snap wins 38..55%' --knob GOAL:1..5 --seconds 1`. Blood builds one search worker and reuses each distinct setting. The time limit applies to search. Verification and the build from source take additional time. The default command also replays the answer in Wasm when the host is available.
+For a short native search, try `./rend tune foxfire --native --goal 'survivor wins 40..60%' --knob GRAVITY:5..10 --seconds 1`. Blood builds one search worker and reuses each distinct setting. The time limit applies to search. Verification and the build from source take additional time. The default command also replays the answer in Wasm when the host is available.
 
-Part of the first of three answers for Driftline.
-
-```text
-1. CRUISE 2500 -> 2340, CLOCK stays 1260
-  meets 'hands wins 40..60%' with 50%, 95% range 46.9% to 53.1%
-  What else moved, per run
-    hands, 1000 runs. wins 73.2% to 50% ± 3.89, points 13,327 to 10,961 ± 535, drifted 1,745 to 1,683 ± 37.5, ...
-    dodger, 200 runs. seconds 80.5 to 85.2 ± 0.07, points 10,478 to 6,207 ± 215, close 10.7 to 6.91 ± 0.32, ...
-  ./rend check finds nothing broken.
-  Play     ./rend run driftline --patch .rend/tune/driftline/89ff720b/1.patch
-```
-
-The third answer meets the same goal with a faster car and less time. There `hands` gets only 40,349 far on average instead of 54,718, because many runs end in the first stage. The goal did not ask about that, so read what else moved and play each answer. Watch the typical loss that comes with it, and apply a patch with `git apply` only if you like the game better.
+Two settings can meet the same goal and play differently. Compare distance and hearts as well as wins. Watch the typical loss that comes with it, and apply a patch with `git apply` only if you like the game better.
 
 | Goal | Meaning |
 | --- | --- |
-| `hands wins 40..60%`, `hands loses ..10%` | The share of runs. Leave out one end for at least or at most |
-| `hands lasts 30s 80%..` | The share that wins or is still going after 30 seconds |
-| `hands reaches distance 36000 50..70%` | The share that ends with at least this much of a metric |
-| `dodger distance ..20000` | The average of a metric |
+| `survivor wins 40..60%`, `survivor loses ..10%` | The share of runs. Leave out one end for at least or at most |
+| `survivor lasts 30s 80%..` | The share that wins or is still going after 30 seconds |
+| `survivor reaches distance 36000 50..70%` | The share that ends with at least this much of a metric |
+| `pilot distance ..20000` | The average of a metric |
 
 Repeat `--goal` for more. A curve fits better in a file, used with `--plan curve.json`.
 
 ```json
 {
-  "goals": { "hands reaches distance": { "12000": "90%..", "36000": "50..70%" }, "dodger wins": "80%.." },
-  "knobs": { "CRUISE": "2200..2900", "CLOCK": "900..1500/10" }
+  "goals": { "survivor reaches distance": { "12000": "90%..", "36000": "50..70%" }, "pilot wins": "80%.." },
+  "knobs": { "GRAVITY": "5..10", "GLIDE": "30..50/10" }
 }
 ```
 
@@ -274,7 +263,7 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
 
 Run `./rend dev yourname --target web` and hold **Space**. The screen turns amber. Change `0xffb070` to another color, save the file and press Space again. Use `./rend run yourname` to play without watching for edits. It opens a native window on Apple silicon or the web player elsewhere and needs no Node.js. An open page keeps its address and its save when you build it again.
 
-`reset` must initialize every word, including when handed a previous run's state. At 60 ticks per second, `tick` receives held keys and pointer coordinates in game pixels. To detect release, store the previous key mask in the world. [Quiver's rules](../examples/quiver/src/quiver.blood) do this for the bow.
+`reset` must initialize every word, including when handed a previous run's state. At 60 ticks per second, `tick` receives held keys and pointer coordinates in game pixels. To detect release, store the previous key mask in the world.
 
 ## Draw a frame
 
@@ -321,7 +310,7 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 
 - **Policies** use names in `policies` array order. Supply `pub fn agent(s: [u32], policy: u32) -> u32` for the next key mask, `pub fn start_profile(policy: u32) -> u32` for the disposable starting profile and `pub fn outcome(s: [u32]) -> u32` for running (0), won (1) or lost (2). The single-run tool and the batch worker use these same functions.
 - **Observations** use `metrics` in declaration order. Each value selects `sum`, `max` or `last`. Supply `pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32`. Return the number written, or zero on an unsupported version or capacity. The `observations` version defaults to 1. Change it when the meaning or order of fields changes.
-- **Recordings** store the seed, initial profile, input runs, final world hash and checksum. Without `tape`, the format is `RND1`, the file extension is `.tape` and the profile mask is zero. Without `metrics`, a playtest reports an empty metrics object. To version the rules, set `tape` as in [Quiver's project](../examples/quiver/export.json). List four-character identifiers oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour.
+- **Recordings** store the seed, initial profile, input runs, final world hash and checksum. Without `tape`, the format is `RND1`, the file extension is `.tape` and the profile mask is zero. Without `metrics`, a playtest reports an empty metrics object. To version the rules, set `tape` as in [Foxfire's project](../examples/foxfire/export.json). List four-character identifiers oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour.
 - **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/export/projects/src/packet_parts.blood) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
 - **Custom art** can use a single prepared block in place of the asset list. For example, put `{"prepared":{"from":"field","art":"scene.rpk","icon":"Scene.icns"}}` in `assets/pack.json`. The builder compiles `examples/field/recipe/package.blood` and calls `field_recipe.main` with the checkout root, output directory, renderer and requested name. The recipe writes the named files there plus `inputs.json`, a nonempty array of absolute paths to every file it read. The cache follows both the source code and those inputs. A variant can share the [Siege recipe](../examples/siege/recipe/src) with a [recipe.json](../examples/legions/recipe.json) in its own folder. The block starts with a little-endian 32-bit length in bytes or words, followed by one zlib stream of whole words. Blood receives the inflated words in `prepare`. The icon is optional and requires `icon: true`.
 - **Demos** use the first policy and restart on a win or loss by default. A game can supply `spectator(s)` to choose other inputs or return `rend.pixels.AGAIN`. With no policies, set `"demo": true` to use that callback. Set `"demo": false` to opt out.
@@ -334,11 +323,11 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 ## Build and verify
 
 ```sh
-./rend test quiver --format=compact
-./rend export quiver --version 1 --targets macos,web
-./rend export check quiver --version 1 --runs 100
-node tests/pixels/agent.mjs quiver riftfall
-node tests/pixels/quiver.mjs --live
+./rend test foxfire --format=compact
+./rend export foxfire --version 1 --targets macos,web
+./rend export check foxfire --version 1 --runs 100
+node tests/pixels/agent.mjs riftfall
+./tools/check-pixels --live
 ```
 
 Put Blood tests next to the rules in `src/game_tests.blood`. Run `./rend test yourname` with Blood options such as `--tag`, `--seeds` or `--replay`. Rend keeps the test workspace and cached results under `.rend/tests/`. Test dependencies must be in the root lockfile. To update snapshots in the original files, include the package in `workspace.blood` and use `./rend blood test examples/yourname --update`.
@@ -353,11 +342,11 @@ The export check reads the downloads, verifies their receipts, runs the packaged
 
 ## Compare the players
 
-Blood drives each player directly and checks its recording against the original. To try [the Quiver shot](#change-one-shot) with just an installed Chromium browser, run the first command. The second also checks the Mac player and WebKit.
+Blood drives each player directly and checks its recording against the original. To try [the Foxfire jump](#change-one-jump) with just an installed Chromium browser, run the first command. The second also checks the Mac player and WebKit.
 
 ```sh
-./rend replay quiver "$run/early.qvr" --target web --browser chromium --evidence .rend/qa/runs
-./rend replay quiver "$run/early.qvr" --target both --evidence .rend/qa/runs
+./rend replay foxfire "$run/leap.fox" --target web --browser chromium --evidence .rend/qa/runs
+./rend replay foxfire "$run/leap.fox" --target both --evidence .rend/qa/runs
 ```
 
 The witness runs without Node.js. Set `REND_BROWSER=/path/to/browser` to select a Chromium executable. WebKit needs the browser that `npx playwright install webkit` downloads. The Mac player needs an unlocked Apple silicon Mac.
@@ -367,17 +356,17 @@ Each successful run writes a new folder with the original recording, the players
 ## Edit a running game
 
 ```sh
-./rend dev quiver --seed 41 --target both
+./rend dev foxfire --seed 41 --target both
 ```
 
-Use `--target web` for just the browser or `--target macos` for just the Mac. The command stays open until you press Ctrl-C. Each player starts with the same seed and its own disposable session. For example, change the line that adds 1 to `s[DRAW]` in [Quiver](../examples/quiver/src/quiver.blood) to add 3. The next shot charges three times as fast. Changing `EARTH` in [the view](../examples/quiver/src/view.blood) repaints the ground.
+Use `--target web` for just the browser or `--target macos` for just the Mac. The command stays open until you press Ctrl-C. Each player starts with the same seed and its own disposable session. For example, change `GRAVITY` from 7 to 5 in [Foxfire’s rules](../examples/foxfire/src/trail.blood) and try the next jump.
 
 Rend watches the game and the packages it depends on, including the engine. Each client tries the new rules and art on a copy of its own world, previous tick and history, checks the profile, draws and runs up to 60 quiet ticks. The terminal prints the revision each player accepted or the reason it kept playing the old one. A compiler error leaves both players alone. A successful swap ends the current recording because one tape cannot describe two sets of rules.
 
 Restart after changing the controls, storage keys, buffer sizes or meaning of any world fields. A successful trial cannot detect every change to a word's meaning. A [typed world](worlds.md) refuses any change to its fields. The Mac keeps loaded libraries mapped until exit. Restart to release them. Exported players omit the reload hooks.
 
 ```sh
-node tests/pixels/preview.mjs both quiver riftfall
+node tests/pixels/preview.mjs both counter riftfall
 ```
 
 This check needs Chromium through Playwright and a visible Mac window. It edits a scratch copy and checks both the world and samples from the displayed picture. Pass `web` for a browser alone.
@@ -406,25 +395,25 @@ The host owns the storage and keeps it alive for the entire call. State, history
 This opt-in workflow installs complete builds on the developer's computer. It is written in Blood and needs no Node.js. A web trial opens Chrome, Chromium, Edge or Brave, and `REND_BROWSER=/path/to/browser` chooses another one. A Mac trial needs Apple silicon and an unlocked screen that no other app fills. For web alone, remove `,macos` and the Mac activation step. The older `ota pixels` spelling still works.
 
 ```sh
-./rend ota game create quiver
-./rend ota game sign quiver --targets web,macos
-./rend ota game activate quiver --target web
-./rend ota game activate quiver --target macos
-./rend ota game status quiver --target web
-./rend ota game play quiver --target web
+./rend ota game create foxfire
+./rend ota game sign foxfire --targets web,macos
+./rend ota game activate foxfire --target web
+./rend ota game activate foxfire --target macos
+./rend ota game status foxfire --target web
+./rend ota game play foxfire --target web
 ```
 
 Create the keys once. Keep `.rend/updates/GAME/publisher` private. They sign with Blood's own Ed25519, which nobody has audited. That is fine for trying updates on your own computer and [not for a public release](delivery.md#player-update-and-recovery). Each target has its own installation and save under `.rend/updates/GAME/installed`. The Mac trial uses a separate bundle identifier. A normal `./rend export` contains no installer or signing key.
 
-To sign a page that you already exported and tested, use `./rend ota game sign quiver --page Quiver.html`.
+To sign a page that you already exported and tested, use `./rend ota game sign foxfire --page Foxfire.html`.
 
 With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
 
 Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
 
 ```sh
-./rend ota game rollback quiver 1
-./rend ota game activate quiver --target web
+./rend ota game rollback foxfire 1
+./rend ota game activate foxfire --target web
 ```
 
 An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
@@ -433,17 +422,17 @@ An interrupted download leaves the installed game and its save alone. The next a
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
-`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Five games each go through six releases, two of them broken on purpose, and one updater is killed during a trial. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The tests with `--browser webkit` need the WebKit that `npx playwright install webkit` downloads.
+`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Foxfire and Riftfall each go through six releases, two broken on purpose. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The WebKit tests need the browser that `npx playwright install webkit` downloads.
 
-### Try an update in Wispwake
+### Try an update in Foxfire
 
-`./rend ota` uses the same local installer for Wispwake. These commands assume a fresh installation in `.rend/updates/wispwake`, so the first release is number 1. For a separate installation, add the same `--dir DIR` to every command. Keep this terminal running.
+`./rend ota` uses the same local installer for Foxfire. These commands assume a fresh installation in `.rend/updates/foxfire`, so the first release is number 1. For a separate installation, add the same `--dir DIR` to every command. Keep this terminal running.
 
 ```sh
 ./rend ota start
 ```
 
-In another terminal, change `points_per_hit` in [rules.blood](../examples/wispwake/src/rules.blood) from 100 to 250 and save. Publish the edit, then wait for `status` to show that the installed sequence has caught up with the offer.
+In another terminal, change `GRAVITY` in [trail.blood](../examples/foxfire/src/trail.blood) from 7 to 5 and save. Publish the edit, then wait for `status` to show that the installed sequence has caught up with the offer.
 
 ```sh
 ./rend ota publish

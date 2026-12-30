@@ -1,0 +1,56 @@
+namespace counter
+
+// A numbered world for checking recording, pixel output and deliberate device faults.
+// A run may stay open for an hour. The two automated inputs always finish on tick 96.
+const TICKS: u64 = 0
+const PRESSED: u64 = 1
+const CHANGES: u64 = 2
+const HELD: u64 = 3
+const SEED: u64 = 4
+const RESULT: u64 = 5
+const GOAL: u32 = 3
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != 6 || profile != 0 { return 0 }
+    for word in mut s { word = 0 }
+    s[SEED] = seed
+    1
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != 6 || (keys != 0 && keys != 8) { return 0 }
+    if s[RESULT] != 0 { return 1 }
+    s[TICKS] += 1
+    if keys != 0 {
+        s[PRESSED] += 1
+    }
+    if keys != s[HELD] {
+        s[CHANGES] += 1
+        if keys == 0 && s[TICKS] >= 96 { s[RESULT] = if s[PRESSED] >= GOAL { 1 } else { 2 } }
+    }
+    s[HELD] = keys
+    1
+}
+
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    let count = if policy == 0 { 1 + s[SEED] % 5 } else { 5 }
+    if s[TICKS] >= 95 - count && s[TICKS] < 95 { 8 } else { 0 }
+}
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn outcome(s: [u32]) -> u32 { s[RESULT] }
+pub fn observe(version: u32, s: [u32], mut metrics: [u32]) -> u32 {
+    if version != 1 || metrics.len() != 3 { return 0 }
+    metrics[0] = s[PRESSED]
+    metrics[1] = s[TICKS]
+    metrics[2] = s[CHANGES]
+    3
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    let background = rend.pixels.opaque(0x2468ac)
+    for pixel in mut pixels { pixel = background }
+    pixels[(s[TICKS] % 64).to_u64()] = rend.pixels.opaque(0xffffff)
+    pixels[64 + (s[PRESSED] % 64).to_u64()] = rend.pixels.opaque(0x22ff22)
+    1
+}

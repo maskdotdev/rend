@@ -125,7 +125,7 @@ priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Op
         }
     }
     let runs = export_whole(given.lookup("runs") ?? "1", 999999) ?? fail Invalid { message: "--runs must be an integer from 1 to 999999" }
-    if words.len() != 1 { fail Invalid { message: "Choose one game. Try ./rend export sunskip" } }
+    if words.len() != 1 { fail Invalid { message: "Choose one game. Try ./rend export foxfire" } }
     if given.contains("target") && given.contains("targets") { fail Invalid { message: "Use --target or --targets once" } }
     let arch = given.lookup("arch") ?? ""
     if given.contains("arch") && !core_among(["arm64", "x64"], arch) { fail Invalid { message: "--arch accepts arm64 or x64" } }

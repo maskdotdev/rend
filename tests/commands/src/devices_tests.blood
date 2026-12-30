@@ -41,13 +41,13 @@ fn devices(root: str, on: [str], args: [str]) -> (std.json.Value, bool) needs { 
 test "devices: two unchanged games agree everywhere, on a course that is the same every time" {
     provide { std.sys.Host } {
         let (root, on) = (home()?, chosen(false))
-        let (said, content) = devices(root, on, ["quiver", "foxfire", "--ticks", "3000"])?
+        let (said, content) = devices(root, on, [COUNTER, "foxfire", "--ticks", "3000"])?
         assert content && count(said, "broken") == 0 && count(said, "results") == 2 * on.len()
         for i in 0..2 * on.len() { assert text(said, "results.$i.same") == "true" }
         // The usual length holds more runs than the game has policies.
         let (whole, _) = devices(root, on[..1], ["foxfire"])?
         assert text(whole, "ticks") == "10000" && count(whole, "games.0.legs") > 3
-        let (again, _) = devices(root, on[..1], ["quiver", "foxfire", "--ticks", "3000"])?
+        let (again, _) = devices(root, on[..1], [COUNTER, "foxfire", "--ticks", "3000"])?
         assert text(again, "games") == text(said, "games")
     }
 }
@@ -60,8 +60,8 @@ test "devices: one wrong number is found, with its tick, its field and its input
         let root = home()?
         let dir = scratch(root, "devices-number")?
         defer { remove([dir.clone()]) }
-        let words = copy(root, dir, "examples/quiver", "arrow", ["quiver", "view", "quiver_tests"])?
-        edit("$words/src/quiver.blood", "s[AGE] += 1\n", "s[AGE] += if rend.pixels.bgra() && s[AGE] == 40 { 2 } else { 1 }\n")?
+        let words = copy(root, dir, COUNTER, "offset", ["counter"])?
+        edit("$words/src/counter.blood", "s[TICKS] += 1\n", "s[TICKS] += if rend.pixels.bgra() && s[TICKS] == 40 { 2 } else { 1 }\n")?
         let typed = copy(root, dir, "examples/foxfire", "ember", ["trail", "scene", "trail_tests", "world_tests"])?
         let clamp = "w.points = std.num.min(w.points, MOST)\n"
         edit("$typed/src/trail.blood", clamp, "$clamp        if rend.pixels.bgra() && w.distance > 5000 && w.points < MOST { w.points += 1 }\n")?
@@ -70,7 +70,7 @@ test "devices: one wrong number is found, with its tick, its field and its input
         for i in 0..2 * on.len() {
             let one = at(said, "results.$i")
             assert text(one, "same") == "false" && text(one, "differs.parts").contains("world")
-            if text(one, "game") == "arrow" {
+            if text(one, "game") == "offset" {
                 assert text(one, "first.tick") == "41" && text(one, "input.tick") == "40" && text(one, "first.there") == "42" && text(one, "first.here") == "41"
                 assert text(one, "command") == "./rend devices $words --on ${text(one, "device")} --ticks 1000"
             } else { assert among(["points", "record"], text(one, "first.field")) }
@@ -86,10 +86,10 @@ test "devices: a wrong picture is found although the world is right, and a game 
         let root = home()?
         let dir = scratch(root, "devices-picture")?
         defer { remove([dir.clone()]) }
-        let picture = copy(root, dir, "examples/quiver", "smear", ["quiver", "view", "quiver_tests"])?
-        edit("$picture/src/view.blood", "    hud(s, mut pixels)\n", "    hud(s, mut pixels)\n    if rend.pixels.bgra() { pixels[7] = pixels[7] ^ 0x80000000 }\n")?
-        let stops = copy(root, dir, "examples/quiver", "halt", ["quiver", "view", "quiver_tests"])?
-        edit("$stops/src/quiver.blood", "s[AGE] += 1\n", "s[AGE] += if rend.pixels.bgra() && s[AGE] == 40 { 1 / (s[AGE] - 40) } else { 1 }\n")?
+        let picture = copy(root, dir, COUNTER, "smear", ["counter"])?
+        edit("$picture/src/counter.blood", "    for pixel in mut pixels { pixel = background }\n", "    for pixel in mut pixels { pixel = background }\n    if rend.pixels.bgra() { pixels[200] = pixels[200] ^ 0x80000000 }\n")?
+        let stops = copy(root, dir, COUNTER, "halt", ["counter"])?
+        edit("$stops/src/counter.blood", "s[TICKS] += 1\n", "s[TICKS] += if rend.pixels.bgra() && s[TICKS] == 40 { 1 / (s[TICKS] - 40) } else { 1 }\n")?
         let (said, content) = devices(root, on, [picture, stops, "--ticks", "1000"])?
         assert !content && count(said, "results") == 2 * on.len()
         for i in 0..2 * on.len() {

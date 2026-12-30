@@ -4,9 +4,16 @@
 
 One person plays 23 variants of five existing games on three days, without knowing what was changed, and rates each one every day. Then we test whether three predictions, fixed before the first rating, say anything about those ratings. They can fail. See [the quality gate](../../docs/frontier.md#the-quality-gate) and [the test of these ideas](../../docs/fun.md#the-test-of-these-ideas).
 
-The experiment is paused and belongs to the games as they were at commit `742541f`. Run these there, for example in `git worktree add ../judge 742541f`. The rules of two of the games have another form since, so the kit no longer builds from later sources.
+The experiment is paused. Its games, kit, bot definitions and checks are preserved together at commit `742541f`. Some of those games have since been retired. Changing the lineup would require a new study and new ratings.
+
+## Reproduce the original study
+
+Run the commands below from the repository root. The historical kit needs Bun. The kit, the measurements and the last test build Blood for WebAssembly.
 
 ```sh
+git worktree add --detach ../judge 742541f
+cd ../judge
+npm ci --prefix tools/art
 node benchmarks/judge/kit.mjs                    # build the page, the games and the key in .rend/ranking
 node benchmarks/judge/measure.mjs --quiet        # let the bots play, about 26 minutes on seven cores
 node benchmarks/judge/verdict.mjs RATINGS.json   # compare the downloaded ratings with the measurements
@@ -15,7 +22,7 @@ node --test benchmarks/judge/test-bots.mjs       # check the bots and prediction
 node --test benchmarks/judge/test-games.mjs      # check on the real games that the bots see no further than a player
 ```
 
-The kit, the measurements and the last test build Blood for WebAssembly. Riftfall's art needs `npm ci --prefix tools/art`.
+All file names below refer to that checkout. Keep the files from a given run together when evaluating saved ratings.
 
 ## The rating
 
@@ -31,17 +38,17 @@ The kit opens from disk and needs no server. Use Chrome, since Foxfire and Drift
 
 ## The bots
 
-A newcomer, a regular and an expert follow [the specification](../../docs/research/3-humanlike-bots.md#6-specification-hands-and-eyes-bot-60-hz) as far as a game's few public functions allow. The table `HUMAN` in [`bots.mjs`](bots.mjs) holds every value with its source, or says "judgement".
+A newcomer, a regular and an expert follow [the specification](../../docs/research/3-humanlike-bots.md#6-specification-hands-and-eyes-bot-60-hz) as far as a game's few public functions allow. The table `HUMAN` in `bots.mjs` holds every value with its source, or says "judgement".
 
 - **Hands.** Keys follow the picture 0.33, 0.28 and 0.25 seconds late, screen and keyboard included. Decisions come every 133 ms. A press that the last plan already contained is anticipated and gets the timing error of the click model. A new one is a reaction, with a wider error that leans late. Presses of one key are 150 ms apart at least, some fast ones fail, and some hit the wrong key until the bot notices.
 - **Knowledge.** The newcomer compares 8 plans over one second, the regular 16 over 1.5 and the expert 24 over two. Each misjudges plans, the newcomer most.
-- **Sight.** No plan may use what a player could not know. [`variants.mjs`](variants.mjs) declares this per game. Quiver and Riftfall draw their unseen future again before each decision. The seed fixes the whole course of the others, so plans stop at the edge of the picture. `test-games.mjs` changes the course beyond that edge and requires the same keys until the change is on screen.
+- **Sight.** No plan may use what a player could not know. `variants.mjs` declares this per game. Quiver and Riftfall draw their unseen future again before each decision. The seed fixes the whole course of the others, so plans stop at the edge of the picture. `test-games.mjs` changes the course beyond that edge and requires the same keys until the change is on screen.
 
 Not modelled, because nothing tells a bot what is drawn where: telling similar things apart, tracking several things, crowding, contrast, gaze, misjudged speed, aiming early in a window, and learning an attack by meeting it.
 
 ## The three predictions
 
-[`predictions.mjs`](predictions.mjs) defines them. For each one, higher means more wish to play again.
+`predictions.mjs` defines them. For each one, higher means more wish to play again.
 
 1. **Tension.** The share of the run in which the regular's chance lies between 20% and 80%. At 10 moments in each of 12 runs, it plays on 24 times. Success is a win, or a score above its own median where it wins less than 20% of its runs. Counting moments would mostly measure sampling noise, so this finds the spread of true chances that best explains all the counts (nonparametric maximum likelihood) and reports the part between the lines. In Embers, Foxfire and Driftline the future it plays is the real course, which the bot cannot see but which is not drawn again.
 2. **New lessons.** What a simple player trained on the first third of runs loses in the last third against one trained there. This player remembers moments as a coarse 16 by 9 picture and what moved in it. In a new moment it recalls the 15 most similar ones from other runs and presses what did best there. The scale runs from 0 for a random key to 1 for always the best one. For the two stage games the picture is their list of draws, without the backdrop.
@@ -68,4 +75,4 @@ On invented raters, one who strongly follows a prediction confirmed it in all of
 - The newcomer, regular and expert were never compared with real players. Do not quote their win rates.
 - Do not change a definition after seeing ratings. That would need new ratings.
 
-Each variant is a few exact replacements in [`variants.mjs`](variants.mjs), applied to a private copy under `.rend/judge`. One that no longer matches stops the build. `embers/` is a deliberately dull game that serves as the control.
+Each variant is a few exact replacements in `variants.mjs`, applied to a private copy under `.rend/judge`. One that no longer matches stops the build. `embers/` is a deliberately dull game that serves as the control.

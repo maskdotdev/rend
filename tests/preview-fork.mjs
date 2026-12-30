@@ -1,7 +1,7 @@
 // Drives `./rend live fork` through the real CLI in a scratch project that has no session,
 // sources or build objects. The recordings come from the live verify command.
-// Set REND_WASM to a wispwake module to play the real game too.
-// Usage: [REND_WASM=<wispwake.wasm>] node --test tests/preview-fork.mjs
+// Real module checks live in preview-encounter-fork.mjs.
+// Usage: node --test tests/preview-fork.mjs
 import { strict as assert } from 'node:assert'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -15,7 +15,6 @@ import { drive } from '../tools/preview/commands.mjs'
 import { Target } from '../tools/preview/targets.mjs'
 
 const project = fileURLToPath(new URL('../', import.meta.url))
-const real = { skip: process.env.REND_WASM ? false : 'REND_WASM is not set' }
 const REVISION = '0123456789abcdef'
 const ANY = 0xffffffff
 const HANG = '0340 0c00 0b', TRAP = '00'
@@ -294,7 +293,7 @@ test('draw last follows holds, taps, pauses, resets and rewinds', async () => {
 })
 
 test('ten thousand actions fit in one batch', async t => {
-  const wasm = real.skip ? smallModule() : readFileSync(process.env.REND_WASM)
+  const wasm = smallModule()
   const { file } = await record(wasm)
   const actions = Array.from({ length: 10000 }, (_, i) => i % 2 ? step(8) : { op: 'tap', spirit: 1 + i % 4 / 2 })
   const time = requests => {
@@ -307,83 +306,7 @@ test('ten thousand actions fit in one batch', async t => {
   const [undrawn, quick] = time([{ op: 'batch', draw: 'last', actions }])
   assert.equal(last.tick, 1 + 5000 * 8)
   assert.deepEqual(undrawn, last)
-  t.diagnostic(`${real.skip ? 'small' : 'real'} module: ${idle.toFixed(0)} ms to start and inspect, ` +
+  t.diagnostic(`small module: ${idle.toFixed(0)} ms to start and inspect, ` +
     `${(busy - idle).toFixed(0)} ms more for 5000 taps and 5000 steps, ` +
     `${(quick - idle).toFixed(0)} ms with draw last (canStep ${createGameSync(wasm).canStep})`)
-})
-
-test('draw last plays the real game exactly like draw all', real, async t => {
-  const wasm = readFileSync(process.env.REND_WASM)
-  t.diagnostic(`canStep ${createGameSync(wasm).canStep}`) // without it both modes draw everything
-  const { file, frame } = await record(wasm)
-  const tap = spirit => ({ op: 'tap', spirit })
-  const pause = [at('down', 906, 48), at('up', 906, 48)]
-  const script = [
-    tap(2), step(8), at('down', 615, 290, 4), step(3), at('up', 615, 290, 4), // a hold across ticks
-    at('down', 345, 290), { op: 'cancel' }, at('up', 345, 290),
-    ...pause, { op: 'inspect' }, tap(1), ...pause, step(1), ...pause, // resumes, pauses, resumes
-    { op: 'help-panel' }, step(8), tap(1), tap(1),
-    at('down', 345, 290), { op: 'rewind' }, tap(2), { op: 'reset' }, tap(1), step(2), ...pause, { op: 'rewind' },
-  ]
-  // Ending after each action makes every one of them the drawn action once.
-  const replies = playBoth(file, script.map((_, i) => ({ actions: script.slice(0, i + 1) })))
-  assert.deepEqual([replies[0].score, replies[0].activated, replies[0].command], [200, 2, 2])
-  assert.deepEqual([replies[3].held, replies[3].pointer, replies[4].score], [2, 4, 300])
-  assert.deepEqual([9, 10, 13, 14, 16].map(i => replies[i].paused), [false, false, true, true, false])
-  assert.deepEqual(seen(replies.at(-1)), seen(frame))
-
-  const [stale] = playBoth(file, [{ actions: [tap(2), ...pause, { ...step(1), expected: 9 }, tap(1)] }], 1)
-  assert.match(stale.error, /^actions\[3\]: stale input/)
-})
-
-test('the real game plays exactly as it does in a live host', real, async () => {
-  const { file, frame, live } = await record(readFileSync(process.env.REND_WASM))
-  const [down, up] = [1, 2].map(op => (x, y, pointer = 1) => ({ op, x, y, pointer }))
-  // Each request, and the host calls a live client would make for it.
-  const script = [
-    [{ op: 'inspect' }, {}],
-    [{ op: 'tap', spirit: 2 }, down(615, 290), up(615, 290)],
-    [step(8), { ticks: 8, paused: 1 }],
-    [at('down', 615, 290, 4), down(615, 290, 4)],
-    [step(3), { ticks: 3, paused: 1 }],
-    [at('up', 615, 290, 4), up(615, 290, 4)],
-    [at('down', 345, 290), down(345, 290)],
-    [{ op: 'cancel' }, { op: 3 }],
-    [at('up', 345, 290), up(345, 290)],
-    // The pause button resumes, and the frame shows the new mode.
-    [at('down', 906, 48), down(906, 48)],
-    [at('up', 906, 48), up(906, 48)],
-    [{ op: 'inspect' }, {}],
-    [step(1), { ticks: 1, paused: 1 }],
-    // A tap while help is open closes help and never reaches the spirit.
-    [{ op: 'help-panel' }, { op: 5 }],
-    [step(8), { ticks: 8, paused: 1 }],
-    [{ op: 'tap', spirit: 1 }, down(345, 290), up(345, 290)],
-    [{ op: 'tap', spirit: 1 }, down(345, 290), up(345, 290)],
-  ]
-  const requests = script.map(([request]) => request)
-  const expected = script.map(([, ...calls]) => seen(calls.map(call => live.call(call)).at(-1)))
-  live.close()
-
-  const results = fork(file, [
-    ...requests, { op: 'reset' }, { op: 'tap', spirit: 1 }, { op: 'rewind' }, { op: 'batch', actions: requests },
-    { op: 'batch', actions: [step(8), { op: 'reset' }, step(2), { op: 'rewind' }] },
-  ])
-  const played = results.slice(0, script.length)
-  assert.deepEqual(played.map(seen), expected)
-  const [fresh, tapped, rewound, batched, returned] = results.slice(script.length)
-
-  assert.deepEqual([frame.state[1], frame.state[2]], [1, 100])
-  assert.deepEqual([played[1].score, played[1].activated, played[1].command, played[1].next], [200, 2, 2, 2])
-  assert.deepEqual([played[3].held, played[3].pointer, played[5].score], [2, 4, 300])
-  assert.deepEqual([played[8].score, played[8].command], [300, 0])
-  assert.deepEqual([played[9].paused, played[10].paused, played[10].activated, played[10].command], [true, false, 3, 0])
-  assert.deepEqual([played[11].paused, played[12].paused], [false, true])
-  assert.deepEqual([played[13].help, played[14].tick, played[15].help], [1, played[13].tick, 0])
-  assert.deepEqual([played[15].score, played[15].command, played[16].score], [300, 0, 400])
-
-  assert.deepEqual([fresh.tick, fresh.score, fresh.next, fresh.paused, tapped.score], [0, 0, 1, true, 100])
-  assert.deepEqual(seen(rewound), seen(frame))
-  assert.deepEqual(batched, played.at(-1))
-  assert.deepEqual(returned, rewound)
 })

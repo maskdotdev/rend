@@ -1,5 +1,0 @@
-#!/bin/sh
-# tests/live.mjs copies this client with the old multi-device service. Its
-# screenshot cases and reload protocol are independent of the session CLI.
-set -eu
-exec node "$(dirname "$0")/cli.mjs" "$@"

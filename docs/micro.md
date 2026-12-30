@@ -1,5 +1,7 @@
 # Sunskip in a terminal, a Mac window and Metal
 
+> This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+
 [Quickstart](../README.md) · [Light player](milestone-8.md) · [Build and test](../tools/check-micro) · [Measurements](../benchmarks/micro/check.py)
 
 Use the terminal build for fast local searches. Use the CPU window for the smallest standalone Mac app in this comparison. Use the Metal window to test the GPU path. These are experiments with Sunskip and its atlas compiled into a specific build. The normal `rend export` choices stay the same. Replacing game code in these experiments requires a new build.
@@ -52,7 +54,7 @@ In the measured version, first taps at ticks **117–134** and second taps at **
 - The default checks compare single taps with the packaged interpreter and every pair with an independent native replay. They decode terminal images, check input and interruption, compare the full pixel stream and enforce **less than 1,000,000 bytes** for the measured linked headless and terminal runs. The receiver and terminal host run separately.
 - `--pairs` adds five fresh processes per method for the two-tap search. All return the same 5,779,200 bytes. [The reference](../tests/micro-sweep.c) starts every trial from the title. Timings include launch, the search, pipe transfer and exit. The host compares all bytes after timing. Each process measures row computation separately from writing. The raw command prints that time on standard error. This can take several minutes.
 - `--metal` adds a real GPU test, a second pass with Metal API validation and a playable Metal bundle. `metal.json` separates CPU raster time, GPU execution and CPU time from submission through completion. The first frame is reported separately from the 302 warm frames. None measures display refresh.
-- `--live` opens three fresh instances per player in rotating order, one at a time. Leave the Mac unlocked and idle with Accessibility access for the test. Each round starts, jumps, scores, ends and saves in a temporary home. The script saves `report.json` and the raw traces before applying the [light player limits](../examples/sunskip/memory.json) to the reference. Use `node benchmarks/micro/control.mjs DIR` from the checkout to repeat that last check. The [release check](milestone-8.md#repeat-the-checks) still applies to the light export.
+- `--live` opens three fresh instances per player in rotating order, one at a time. Leave the Mac unlocked and idle with Accessibility access for the test. Each round starts, jumps, scores, ends and saves in a temporary home. The script saves `report.json` and the raw traces before applying the [light player limits](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/memory.json) to the reference. Use `node benchmarks/micro/control.mjs DIR` from the checkout to repeat that last check. The [release check](milestone-8.md#repeat-the-checks) still applies to the light export.
 
 ## What the numbers cover
 

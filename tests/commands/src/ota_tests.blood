@@ -2,7 +2,7 @@ namespace commands
 
 // One disposable publisher, read interchangeably through all three spellings. No window or browser required.
 @timeout(ms: 600000)
-test "ota: Wispwake shares its signed releases with the game command" {
+test "ota: Foxfire shares its signed releases with the game command" {
     provide { std.sys.Host } {
         let root = home()?
         let dir = scratch(root, "ota")?
@@ -19,7 +19,7 @@ test "ota: Wispwake shares its signed releases with the game command" {
         assert text(detail, "expired") == "false" && text(detail, "outcome") == "not installed"
         let back = report(root, joined(["ota", "rollback", "1"], args))?
         assert text(back, "sequence") == "3" && text(back, "action") == "withdraw"
-        let statuses: Vec<Vec<str>> = [["status"], ["game", "status", "wispwake"], ["pixels", "status", "wispwake"]]
+        let statuses: Vec<Vec<str>> = [["status"], ["game", "status", "foxfire"], ["pixels", "status", "foxfire"]]
         for command in statuses {
             let status = report(root, joined(joined(["ota"], command), args))?
             assert text(status, "offered.digest") == text(back, "digest") && text(status, "installed") == "null"
@@ -42,7 +42,7 @@ test "ota: reject lab flags before writing and leave older projects alone" {
         }
         assert files(dir)?.is_empty()
         write("$dir/origins.json", std.bytes.of_str("old lab"))?
-        let commands: Vec<Vec<str>> = [["init"], ["start"], ["publish"], ["rollback", "1"], ["stop"], ["game", "create", "wispwake"]]
+        let commands: Vec<Vec<str>> = [["init"], ["start"], ["publish"], ["rollback", "1"], ["stop"], ["game", "create", "foxfire"]]
         for command in commands {
             let why = refused(root, joined(joined(["ota"], command), ["--dir", dir.clone()]))?
             assert why.contains("read-only")

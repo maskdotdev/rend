@@ -1,4 +1,4 @@
-// Wispwake uses exactly the same feed, installation, trials and save as ./rend ota game.
+// Foxfire uses exactly the same feed, installation, trials and save as ./rend ota game.
 namespace projects
 
 priv const OTA_HELP: str = r#"Usage  ./rend ota game COMMAND GAME [options]
@@ -7,21 +7,21 @@ priv const OTA_HELP: str = r#"Usage  ./rend ota game COMMAND GAME [options]
 See ./rend ota game help for signed updates of any game on this computer.
 Nothing here publishes to players or stores.
 
-Shortcuts for Wispwake
+Shortcuts for Foxfire
   init             create the key and sign the first release, once
   publish          sign this checkout as the next release
   rollback N       offer release N again under a new sequence
   status           show the installed and offered releases
   report           also list the sizes of the signed builds and check expiry
   start            initialize if needed, try the offer and play in the foreground
-  stop             ask the selected Wispwake player to close and save
+  stop             ask the selected Foxfire player to close and save
   help             show this help
 
   --targets LIST   web (default), macos or web,macos for init and publish
   --target NAME    web (default) or macos for start, stop, status and report
   --browser NAME   chromium (default) or webkit for a web start
   --no-open        start only runs the activation trial, then exits
-  --dir DIR        project folder (default .rend/updates/wispwake)
+  --dir DIR        project folder (default .rend/updates/foxfire)
   --json           print one JSON object per line
 
 Run ./rend ota start and then ./rend ota publish in another terminal.
@@ -50,14 +50,14 @@ priv fn ota_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
     if given.values.contains("--example") {
         if name != "publish" { fail Invalid { message: "$name does not accept --example" } }
         if given.values.lookup("--example") != .Some("source") {
-            fail Invalid { message: "The prepared lab examples are retired. Edit Wispwake and run ./rend ota publish to sign this checkout" }
+            fail Invalid { message: "The prepared lab examples are retired. Edit Foxfire and run ./rend ota publish to sign this checkout" }
         }
     }
     if given.values.contains("--no-open") && name != "start" { fail Invalid { message: "$name does not accept --no-open" } }
     if given.values.lookup("--dir") is .Some(dir) {
         if dir == "" || dir.starts_with("-") { fail Invalid { message: "--dir needs a folder. For a name starting with a dash, use ./ before it" } }
     }
-    let words: Vec<str> = [command, "wispwake"]
+    let words: Vec<str> = [command, "foxfire"]
     for word in given.words[1..] { words.push(word.clone()) }
     given.words = words
     let ask = updates_parsed(given, name)?
@@ -89,7 +89,7 @@ priv fn ota_command(root: str, cwd: str, args: [str])
 priv fn ota_archive(dir: str, ask: UpdatesAsk) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
     let publisher = "$dir/publisher"
     if !path_exists("$dir/origins.json") && !path_exists("$publisher/public") && !path_exists("$publisher/history") { return false }
-    if ask.game != "wispwake" || !core_among(["status", "report"], ask.command) {
+    if !core_among(["wispwake", "foxfire"], ask.game) || !core_among(["status", "report"], ask.command) {
         fail Invalid { message: "$dir is a read-only Wispwake lab. Use ./rend ota init with a different --dir" }
     }
     let head = store_read_file("$publisher/public/head.json", RELEASE_HEAD)? ?? fail Invalid { message: "The lab has no signed offer" }
@@ -140,12 +140,12 @@ priv fn ota_status(ask: UpdatesAsk, publisher: str, installed: str, key: [u8], n
 
 // A start owns the installation lock. It watches this file until stopped and
 // saves through the normal play loop. No process id or network service is needed.
-priv const OTA_WATCH: str = "wispwake.playing"
+priv const OTA_WATCH: str = "foxfire.playing"
 priv const OTA_MARK: str = "rend ota start\n"
 
 priv fn ota_watching(file: str) -> bool needs { std.sys.Fs } fails { Invalid } {
     let mark = store_read_file(file, OTA_MARK.len())? ?? return false
-    if mark != std.bytes.of_str(OTA_MARK) { fail Invalid { message: "$file is not a Wispwake player marker" } }
+    if mark != std.bytes.of_str(OTA_MARK) { fail Invalid { message: "$file is not a Foxfire player marker" } }
     true
 }
 

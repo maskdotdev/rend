@@ -368,15 +368,16 @@ test "the repository's own shaders and games pack" {
             }
         }
         for row in [
-            ("sunskip", "sprites", r#"{"atlas":"assets/atlas.png"}"#, 1u64),
-            ("wispwake", "stage", r#"{"atlas":"assets/atlas.png","background":"assets/lake.png"}"#, 0),
+            ("sprites", "sprites", r#"{"atlas":"atlas.png"}"#, 1u64),
+            ("stage", "stage", r#"{"atlas":"assets/atlas.png","background":"assets/lake.png"}"#, 0),
         ] {
-            let project = std.json.Value.parse("{\"home\":\"examples/${row.0}\",\"renderer\":\"${row.1}\",\"width\":960,\"height\":540,\"presentation\":${row.2}}")?
+            let project = std.json.Value.parse("{\"home\":\"tests/fixtures/${row.0}\",\"renderer\":\"${row.1}\",\"width\":960,\"height\":540,\"presentation\":${row.2}}")?
             let seen = packet_seen(packet_pack(root, project, [], "")?)?
             assert seen.kind == row.3
-            assert seen.atlas == std.sys.Fs.read("${root}/examples/${row.0}/assets/atlas.png")?
+            let atlas = if row.0 == "stage" { "stage/assets" } else { "sprites" }
+            assert seen.atlas == std.sys.Fs.read("${root}/tests/fixtures/$atlas/atlas.png")?
             assert !seen.vertex.contains("//") && seen.fragment.contains("main")
-            if row.0 == "wispwake" { assert seen.lake == std.sys.Fs.read("${root}/examples/wispwake/assets/lake.png")? }
+            if row.0 == "stage" { assert seen.lake == std.sys.Fs.read("${root}/tests/fixtures/stage/assets/lake.png")? }
         }
     }
 }

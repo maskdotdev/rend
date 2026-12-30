@@ -1,7 +1,7 @@
 // Both spellings open the same foreground session. No process-wide "current game" is needed.
 namespace projects
 
-priv const PREVIEW_DEFAULT: str = "wispwake"
+priv const PREVIEW_DEFAULT: str = "foxfire"
 
 /// The command word of an unnamed live request must never become the game in a diagnostic.
 priv fn preview_asked(command: str, args: [str]) -> str {

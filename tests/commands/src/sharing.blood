@@ -5,26 +5,26 @@ namespace commands
 
 // ---- A game of its own ----
 
-struct Archery { root: str, name: str, home: str, source: str, original: str }
+struct CounterCopy { root: str, name: str, home: str, source: str, original: str }
 
-/// Copies Quiver under a name of its own, which a test can edit.
-fn archery(root: str, word: str = "archery") -> Archery needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+/// Copies the counter fixture under a name of its own, which a test can edit.
+fn counter_copy(root: str, word: str = "counter_copy") -> CounterCopy needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
     let name = "${word}_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
     let home = "$root/.rend/qa/world-$name"
     if run("/bin/mkdir", ["-p", "$home/src"])?.code != 0 { fail broken("cannot make $home") }
-    write("$home/export.json", bytes("$root/examples/quiver/export.json")?)?
-    for file in ["package.blood", "src/quiver.blood", "src/view.blood"] {
-        write("$home/$file", std.bytes.of_str(read("$root/examples/quiver/$file")?.replace("quiver", name)))?
+    write("$home/export.json", bytes("$root/$COUNTER/export.json")?)?
+    for file in ["package.blood", "src/counter.blood"] {
+        write("$home/$file", std.bytes.of_str(read("$root/$COUNTER/$file")?.replace("counter", name)))?
     }
-    let source = "$home/src/quiver.blood"
-    Archery { root: root.clone(), original: read(source)?, name, home, source }
+    let source = "$home/src/counter.blood"
+    CounterCopy { root: root.clone(), original: read(source)?, name, home, source }
 }
 /// Removes the game and what was built for it.
-fn Archery.gone(a: Archery) needs { std.sys.Process } {
+fn CounterCopy.gone(a: CounterCopy) needs { std.sys.Process } {
     remove([a.home.clone(), "${a.root}/.rend/recorders/${a.name}", "${a.root}/.rend/workers/${a.name}", "${a.root}/.rend/pixels/${a.name}"])
 }
-/// The bow draws twice as fast.
-fn harder(a: Archery) -> str fails { Broken } { changed(a.original, "s[DRAW] += 1\n", "s[DRAW] += 2\n")? }
+/// Count each held tick twice to distinguish the two builds.
+fn doubled(a: CounterCopy) -> str fails { Broken } { changed(a.original, "s[PRESSED] += 1\n", "s[PRESSED] += 2\n")? }
 
 // ---- The server ----
 

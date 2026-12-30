@@ -4,11 +4,11 @@
 
 Hunt a Phase Skitterer in a native window or browser. The Blood game draws the world, handles a crowded tap, lets you throw Bolas and shows the actual drop in Items. In solo mode each window or tab gets a disposable copy of the Fractara server. Two solo clients can roll different loot. For one shared hunt and a server fork, [use duo mode](milestone-4.md).
 
-Use `./rend dev fractara` for [offline practice](../examples/fractara/session.blood) with recorded replies. Drawing the game still requires the local artwork. To check a real server decision, use the local fixture below. Keep `fractara --server` on every solo control. Unnamed `live` commands address Wispwake.
+Use `./rend dev fractara` for [offline practice](../examples/fractara/session.blood) with recorded replies. Drawing the game still requires the local artwork. To check a real server decision, use the local fixture below. Keep `fractara --server` on every solo control. Unnamed `live` commands address Foxfire.
 
 ## Start a hunt
 
-The Blood artwork recipe, development host and multiplayer worker run without Node.js or Bun. Follow [Rend's workstation setup](preview.md#set-up-a-workstation) for Blood, Clang and `wasm-ld`. For live play you also need the following.
+The [Blood worker](../examples/fractara/server/src/pool.blood) builds and runs `./cmd/server` from the local Fractara Go checkout. It prepares disposable worlds and manages the server lifecycle. Set `REND_FRACTARA_STOCK=1` to build without the local preview optimization. The artwork recipe, development host and worker run without Node.js or Bun. Follow [Rend's workstation setup](preview.md#set-up-a-workstation) for Blood, Clang and `wasm-ld`. For live play you also need the following.
 
 - **Local checkout.** Use a trusted Fractara checkout with the Go server, authorized art under `assets/runtime-source` and `packages/client/public/sprites`, and the generated catalog at `packages/shared/src/aoi-v3/catalog.gen.ts`. Blood reads the catalog as data.
 - **Prepared map data.** The checkout's `.cache/playtest/geodata` must contain the terrain and biome manifests and the cached ranges for this encounter. The [local mirror](../examples/fractara/server/src/geodata.blood) serves only those cached files over loopback. Prepare the cache before starting Rend.

@@ -1,0 +1,18 @@
+{
+  "id": "org.rend.tests.counter",
+  "title": "Counter",
+  "display": "Counter",
+  "description": "Check a fixed number of ticks and button transitions.",
+  "renderer": "pixels",
+  "width": 64,
+  "height": 48,
+  "words": 6,
+  "keys": 8,
+  "bindings": { "Space": 8 },
+  "controls": { "primary": 8 },
+  "pad": true,
+  "waits": "Release Space after tick 95 to finish the sample.",
+  "policies": ["pulse", "steady"],
+  "metrics": { "pressed": "sum", "ticks": "sum", "changes": "sum" },
+  "tape": { "extension": "cnt", "magic": ["CNT1"], "profile": 0 }
+}

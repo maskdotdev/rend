@@ -2,6 +2,9 @@ namespace commands
 
 // Recordings by another player than the one that is tested: rules in WebAssembly, and files written and read here.
 
+/// An unregistered world of numbered words, always addressed by its directory.
+const COUNTER: str = "tests/fixtures/counter"
+
 /// A run as this package sees it. `worlds` has one more moment than inputs, or only the last.
 struct Run { seed: u32, keys: Vec<u32>, worlds: Vec<Vec<u32>>, outcome: str, hash: u32, bytes: Vec<u8> }
 

@@ -18,7 +18,12 @@ priv fn masks(root: str, family: str, weight: u64, page: [Cell], em: u64) -> Vec
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn squares(root: str, obj: std.json.Value, path: str, list: bool) needs { std.sys.Fs, std.sys.Stdio } fails { projects.Invalid, std.sys.IoError } {
+// Square letters in reading order over pages of equal cells.
+priv struct Album {
+    folder: str, family: str, weight: u64, em: u64, columns: u64, first: u64, prefix: str, cells: Vec<Cell>
+}
+
+priv fn album(root: str, obj: std.json.Value) -> Album needs { std.sys.Fs } fails { projects.Invalid } {
     let lang = text(obj,"language","")?
     if lang != "jp" && lang != "kr" && lang != "sc" && lang != "tc" { fail bad("Choose jp, kr, sc or tc for language.") }
     let family = "noto-sans-$lang"
@@ -28,48 +33,67 @@ priv fn squares(root: str, obj: std.json.Value, path: str, list: bool) needs { s
     let side = number(obj,"side",1024)?
     let first = number(obj,"first",1)?
     if em < 16 || em > 96 { fail bad("Choose an em from 16 to 96.") }
-    let cell = em+12
-    let columns = side/cell
-    if columns == 0 || side%8 != 0 || side > 2048 { fail bad("Choose a side divisible by 8, from $cell to 2048.") }
-    let per = columns*columns
-    let prefix = source_prefix(obj,std.text.ascii_upper_str(lang),"$family $weight, written by tools/art/squares.mjs.")?
+    let columns = side/(em+12)
+    if columns == 0 || side%8 != 0 || side > 2048 { fail bad("Choose a side divisible by 8, from ${em+12} to 2048.") }
+    let prefix = source_prefix(obj,std.text.ascii_upper_str(lang),"$family $weight, written by ./rend font squares.")?
     let cells = select(folder,obj,family,weight)?
-    let out = std.bytes.Bytes.new()
-    if list {
-        for c in cells.view_of() { out.push_str("${c.code} $folder/files/$family-${c.part}-$weight-normal.woff2\n") }
-        std.sys.Stdio.write_out(out.view_of())?
-        return
-    }
-    let pages = (cells.len()+per-1)/per
-    if first == 0 || first+pages > 0x40000000 { fail bad("Give the first picture a file number starting at 1.") }
-    if path != "-" { std.sys.Fs.make_dir_all(path)? }
-    let files = std.buf.new<std.json.Value>()
-    for i in 0..pages {
-        let end = std.num.min((i+1)*per,cells.len())
-        let alpha = masks(folder,family,weight,cells.view_of()[i*per..end],em)?
-        let page = projects.glyph_page(alpha,cell,columns)?
-        if path == "-" {
-            let header = std.bytes.Bytes.new()
-            header.push_u32_le(page.len().to_u32())
-            std.sys.Stdio.write_out(header.view_of())?
-            std.sys.Stdio.write_out(page)?
-        } else {
-            let file = "$path/$lang-${first+i}.webp"
-            std.sys.Fs.write_atomic(file,page)?
-            files.push(.Str { value:file })
-        }
-    }
-    if path != "-" {
-        let paths: std.json.Value = .List { items:files }
-        std.sys.Stdio.eprintln(paths.encode())
-    }
+    if first == 0 || first+(cells.len()+columns*columns-1)/(columns*columns) > 0x40000000 { fail bad("Give the first picture a file number starting at 1.") }
+    Album { folder,family,weight,em,columns,first,prefix,cells }
+}
+
+priv fn album_pages(a: Album) -> u64 { (a.cells.len()+a.columns*a.columns-1)/(a.columns*a.columns) }
+
+// One page as a lossless WebP file.
+priv fn album_page(a: Album, i: u64) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    let per = a.columns*a.columns
+    let cells: [Cell] = a.cells.view_of()[i*per..std.num.min((i+1)*per,a.cells.len())]
+    projects.glyph_page(masks(a.folder,a.family,a.weight,cells,a.em)?,a.em+12,a.columns)?
+}
+
+priv fn album_table(a: Album) -> str fails { projects.Invalid } {
+    let cells = a.cells.clone()
     cells.sort_by_key(|c| c.code)
-    if path == "-" { out.push_u32_le(0) }
-    out.push_str("$prefix: rend.Squares = rend.Squares {\n    first: $first, columns: $columns, em: $em,\n    cells: \"")
+    let out = std.bytes.Bytes.new()
+    out.push_str("${a.prefix}: rend.Squares = rend.Squares {\n    first: ${a.first}, columns: ${a.columns}, em: ${a.em},\n    cells: \"")
     for c in cells.view_of() {
         digits(mut out,c.code,3)?
         digits(mut out,c.index,3)?
     }
     out.push_str("\"\n}\n")
-    std.sys.Stdio.write_out(out.view_of())?
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+// Writes the pages into a folder and prints their table. Their paths go to standard error.
+priv fn squares(root: str, obj: std.json.Value, path: str, list: bool) needs { std.sys.Fs, std.sys.Stdio } fails { projects.Invalid, std.sys.IoError } {
+    let a = album(root,obj)?
+    if list {
+        for c in a.cells.view_of() {
+            std.sys.Stdio.write_out("${c.code} ${a.folder}/files/${a.family}-${c.part}-${a.weight}-normal.woff2\n")?
+        }
+        return
+    }
+    let source = album_table(a)?
+    if path == "-" {
+        for i in 0..album_pages(a) {
+            let page = album_page(a,i)?
+            let header = std.bytes.Bytes.new()
+            header.push_u32_le(page.len().to_u32())
+            std.sys.Stdio.write_out(header.view_of())?
+            std.sys.Stdio.write_out(page)?
+        }
+        std.sys.Stdio.write_out([0u8,0,0,0])?
+        std.sys.Stdio.write_out(source)?
+        return
+    }
+    let lang = text(obj,"language","")?
+    std.sys.Fs.make_dir_all(path)?
+    let files = std.buf.new<std.json.Value>()
+    for i in 0..album_pages(a) {
+        let file = "$path/$lang-${a.first+i}.webp"
+        std.sys.Fs.write_atomic(file,album_page(a, i)?)?
+        files.push(.Str { value:file })
+    }
+    let paths: std.json.Value = .List { items:files }
+    std.sys.Stdio.eprintln(paths.encode())
+    std.sys.Stdio.write_out(source)?
 }

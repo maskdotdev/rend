@@ -8,7 +8,7 @@ node tools/baseline.mjs --verify .rend/qa/baseline/FOLDER/report.json
 node tools/baseline.mjs --against .rend/qa/baseline/FOLDER/report.json
 ```
 
-The first command plays 1,000 seeds of Quiver and Riftfall with two policies each, once to warm up and three more times to measure, with the same number of workers. It builds each game's worker from nothing before the first run, so no cached build is measured. Then it checks the results in WebAssembly and exports Quiver as an offline web page. Choose others with `--play GAME:POLICY`, which can be repeated, `--export GAME`, `--seed`, `--trials`, `--ticks`, `--jobs` and `--repeats`. Run it with nothing else busy on the computer.
+The first command plays 1,000 seeds of Foxfire and Riftfall with two policies each, once to warm up and three more times to measure, with the same number of workers. It builds each game's worker from nothing before the first run, so no cached build is measured. Then it checks the results in WebAssembly and exports Foxfire as an offline web page. Choose others with `--play GAME:POLICY`, which can be repeated, `--export GAME`, `--seed`, `--trials`, `--ticks`, `--jobs` and `--repeats`. Run it with nothing else busy on the computer.
 
 Everything goes to a new private folder in `.rend/qa/baseline/`, or `--out DIR`. Git ignores `.rend/`. `report.json` holds paths and details of your computer, so look through it before you share it.
 

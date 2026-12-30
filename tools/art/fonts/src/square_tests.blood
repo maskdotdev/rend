@@ -1,0 +1,156 @@
+namespace fonts
+
+// They need npm --prefix tools/art/noto ci.
+
+priv struct Square { code: u64, index: u64 }
+
+priv fn square_cells(source: str) -> Vec<Square> {
+    let text = seen_field(source, "cells")
+    [Square { code: seen_number(text, 6 * i, 3), index: seen_number(text, 6 * i + 3, 3) } for i in 0..text.len() / 6]
+}
+
+priv fn square_refusal(root: str, options: str) -> Option<str> needs { std.sys.Fs } {
+    try { let _ = album(root, font_options(options))?; .None } catch { projects.Invalid { message } => .Some(message) }
+}
+
+@tag("noto")
+test "the named sets have every Hangul syllable and the rare characters of each font" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let hangul = album(root, font_options("{\"language\":\"kr\",\"set\":\"hangul\"}"))?
+        assert hangul.cells.len() == 11172
+        let seen = Vec.filled<bool>(11172, false)
+        for c in hangul.cells.view_of() { seen[c.code - 0xac00] = true }
+        for s in seen.view_of() { assert s }
+        for (lang, letter) in [("jp", "𠮷"), ("kr", "힣"), ("sc", "鹤"), ("tc", "鶴")] {
+            let all = album(root, font_options("{\"language\":\"$lang\",\"set\":\"all\"}"))?
+            for c in letter.chars() { assert all.cells.any(|cell| cell.code == c.to_u64()) }
+            assert !all.cells.any(|cell| cell.code == 65)
+        }
+    }
+}
+
+@tag("noto")
+test "a common letter comes before a rare one in whatever order they are asked for" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let settings = "\"language\":\"jp\",\"side\":112,\"first\":3,\"namespace\":\"book\""
+        let a = album(root, font_options("{\"letters\":\"丱日本あいう\",$settings}"))?
+        let b = album(root, font_options("{\"letters\":\"ういあ日本丱丱\",$settings}"))?
+        let source = album_table(a)?
+        assert source == album_table(b)?
+        assert source.contains("namespace book\n\n// noto-sans-jp 500")
+        assert source.contains("\npub const JP: rend.Squares = ") && source.contains("first: 3, columns: 2")
+        assert album_pages(a) == 2 && album_pages(b) == 2
+        for i in 0..2 { assert album_page(a, i)? == album_page(b, i)? }
+        assert album_page(a, 0)? != album_page(a, 1)?
+        // Four fill one page of two by two.
+        assert album_pages(album(root, font_options("{\"letters\":\"日本あい\",$settings}"))?) == 1
+        let cells = square_cells(source)
+        assert cells.len() == 6
+        let places = Vec.filled<bool>(6, false)
+        for i in 0..6 {
+            assert i == 0 || cells[i].code > cells[i - 1].code
+            places[cells[i].index] = true
+            // The rare one is last in the picture although its code is lower than those of 日 and 本.
+            if cells[i].code == 0x4e31 { assert cells[i].index == 5 }
+        }
+        for p in places.view_of() { assert p }
+    }
+}
+
+@tag("noto")
+test "every letter has an outline of its own with a clear rim" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (lang, letters) in [("jp", "山𠀋𠮷"), ("kr", "한글힣"), ("sc", "山海风"), ("tc", "山海風")] {
+            let a = album(root, font_options("{\"language\":\"$lang\",\"letters\":\"$letters\"}"))?
+            let source = album_table(a)?
+            assert source.contains("first: 1, columns: 19, em: 40,")
+            let cells = square_cells(source)
+            assert cells.len() == 3
+            for c in letters.chars() { assert cells.any(|cell| cell.code == c.to_u64()) }
+            let image = projects.recipe_webp(lang, album_page(a, 0)?)?
+            // Three letters need 156 by 52 pixels, and a page has multiples of eight.
+            assert image.width == 160 && image.height == 56
+            let looks: Vec<str> = []
+            for cell in cells.view_of() {
+                let alpha: Vec<u8> = []
+                let soft = false
+                let full = false
+                for y in 0..52 {
+                    for x in 0..52 {
+                        let v = image.pixels[y * 160 + cell.index * 52 + x] >> 24
+                        if x == 0 || x == 51 || y == 0 || y == 51 { assert v == 0 }
+                        if v > 128 { full = true }
+                        if v > 0 && v < 128 { soft = true }
+                        alpha.push(v.to_u8())
+                    }
+                }
+                assert soft && full
+                looks.push(std.text.to_hex(std.crypto.sha256(alpha).to_vec()))
+            }
+            assert looks[0] != looks[1] && looks[1] != looks[2] && looks[0] != looks[2]
+        }
+    }
+}
+
+@tag("noto")
+test "square letters stand upright and are not mirrored" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        // The long line of 上 is at its foot and the stem of ト on its left.
+        for (letter, more, less) in [("上", 1u64, 0u64), ("ト", 2, 3)] {
+            let a = album(root, font_options("{\"language\":\"jp\",\"letters\":\"$letter\"}"))?
+            let image = projects.recipe_webp(letter, album_page(a, 0)?)?
+            assert image.width == 56 && image.height == 56
+            let sums = [0u64; 4]
+            for y in 0..52 {
+                for x in 0..52 {
+                    let v = (image.pixels[y * 56 + x] >> 24).to_u64()
+                    if v < 128 { continue }
+                    if y < 26 { sums[0] += 1 } else { sums[1] += 1 }
+                    if x < 26 { sums[2] += 1 } else { sums[3] += 1 }
+                }
+            }
+            assert sums[more] > sums[less]
+        }
+    }
+}
+
+@tag("noto")
+test "square letters that cannot work are refused before anything is painted" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (change, words) in [
+            ("\"side\":127", "side divisible by 8"), ("\"first\":0", "starting at 1"), ("\"em\":0", "em from 16 to 96"),
+            ("\"weight\":450", "of weight 450"), ("\"language\":\"en\"", "Choose jp, kr, sc or tc"), ("\"set\":\"all\"", "Give letters or a set"),
+        ] {
+            let lang = if change.contains("language") { "" } else { "\"language\":\"jp\"," }
+            assert refused(square_refusal(root, "{$lang\"letters\":\"森\",$change}"), words)
+        }
+        assert refused(square_refusal(root, "{\"language\":\"jp\",\"letters\":\"森🙂\"}"), "no square for 🙂")
+    }
+}
+
+@tag("fontsource")
+test "a page holds exactly its cells in the order of the subsets" {
+    provide { std.sys.Host } {
+        let file = "tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2"
+        let face = read_face(std.sys.Fs.resolve(file)?)?
+        let together = square_page(face, [[65, 66, 67, 68]], 40, 2)
+        assert together is .Some(page) && std.text.from_utf8_lossy(page[8..12]) == "WEBP"
+        assert square_page(face, [[65], [66, 67, 68]], 40, 2) == together
+        assert square_page(face, [[66, 67, 68], [65]], 40, 2) != together
+        assert square_page(face, [], 40, 1).is_none()
+        assert square_page(face, [[65, 66]], 40, 1).is_none()
+        assert square_page(face, [[65]], 96, 19).is_none()
+    }
+}
+
+priv fn square_page(face: Face, sets: [Vec<u64>], em: u32, columns: u32) -> Option<Vec<u8>> {
+    let batch = std.bytes.Bytes.new()
+    for n in [1u32, em, columns] { batch.push_u32_le(n) }
+    for codes in sets { group(mut batch, face, codes, false) }
+    try { .Some(projects.glyph_batch(batch.view_of())?) } catch { projects.Invalid { .. } => .None }
+}

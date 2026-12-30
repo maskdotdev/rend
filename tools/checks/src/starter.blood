@@ -4,8 +4,6 @@
 // folder of its own and without a network: a loss, another try, and the best score after the browser was closed.
 namespace checks
 
-priv const STARTER_BARE: str = "PATH=/usr/bin:/bin"
-
 priv struct StarterPage { bytes: u64, gzip: u64, file: str }
 
 /// The first run of the bot, which everything later is compared with.
@@ -27,8 +25,9 @@ priv fn starter(root: str, browser: bool)
     same(text(played, "outcome")?, "win", "Its outcome")?
     same(count(played, "inputs")?, 1800, "Its length")?
     let first = StarterRun { tape, hash: count(played, "hash")? }
+    let bare = starter_tools(b)?
     // Building the page and the tests each wait for the compiler. The rest only plays.
-    let (page, _, paints, _, _, _) = all { download(b, ".")?, tested(b)?, recording(b, first)?, players(b)?, checked(b)?, failures(b)? }
+    let (page, _, paints, _, _, _) = all { download(b, ".")?, tested(b)?, recording(b, first)?, players(b)?, checked(b)?, failures(b, bare)? }
     need(everything(b.home)? == before, "A command wrote into the game's folder")?
     if browser {
         let (best, length) = taken_home(b, page.file)?
@@ -56,7 +55,7 @@ priv fn create(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     same(text(config, "save.web")?, "$id.best", "The save of a page")?
     same(text(config, "save.mac")?, text(config, "title")?, "The save of a Mac")?
     let before = everything(b.home)?
-    for asked in [["my game"].to_vec(), ["new", "--name", "quiver"].to_vec(), ["new", "--name", "X!"].to_vec(), ["new", "--name", "fn"].to_vec(), ["new", "--quality", "ultra"].to_vec()] {
+    for asked in [["my game"].to_vec(), ["new", "--name", "foxfire"].to_vec(), ["new", "--name", "X!"].to_vec(), ["new", "--name", "fn"].to_vec(), ["new", "--quality", "ultra"].to_vec()] {
         let args = ["new"].to_vec()
         for word in asked { args.push(word.clone()) }
         args.push("--json")

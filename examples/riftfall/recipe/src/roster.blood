@@ -25,14 +25,17 @@ priv fn roster() -> Vec<Row> {
 }
 
 // An explicitly empty root always requests the standalone cast.
-priv fn sources(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+priv fn sources(root: str, mut absent: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
     if std.sys.Env.var("FRACTARA_ROOT") is .Some(given) {
         if given.is_empty() { return "" }
         return std.path.normalize(if std.path.is_abs(given) { given.clone() } else { "$root/$given" })
     }
     let .Some(home) = std.sys.Env.var("HOME") else { return "" }
-    let local = "$home/code/games/fractara"
-    if std.sys.Fs.exists("$local/assets/runtime-source/mob-atlases") ?? false { local } else { "" }
+    let local = std.path.normalize(if std.path.is_abs(home) { "$home/code/games/fractara" } else { "$root/$home/code/games/fractara" })
+    let folder = "$local/assets/runtime-source/mob-atlases"
+    if std.sys.Fs.exists(folder) ?? false { return local }
+    absent.push(folder)
+    ""
 }
 
 priv fn fitted(row: Row, index: u64, assets: str, sprites: std.json.Value, local: str, mut inputs: Vec<str>)

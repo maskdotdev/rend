@@ -5,8 +5,8 @@
 #include <string.h>
 
 #ifdef STAND_IN
-// Not a game. A nonzero pointer (word 5) returns that status minus 100. Otherwise the frame is
-// valid, except that output word x (word 3) becomes y (word 4) when x is on the frame.
+// The default probe injects errors. INPUT_PROBE instead responds to the desktop host's
+// fixed-stage controls and changes the picture when paused, for input and GL rollback tests.
 static int entered;
 int32_t blood_thread_enter(void) { entered++; return 0; }
 void blood_thread_leave(void) { entered--; }
@@ -16,7 +16,9 @@ const char *blood_last_trap_msg(void) { return "stand-in trap"; }
 uint32_t rend_frame(const uint32_t *in, size_t in_len, uint32_t *out, size_t out_len) {
     if (in_len != 40 || out_len != 12328 || in[0] != 2) return 2;
     if (entered != 1) return 99;
+#ifndef INPUT_PROBE
     if (in[5]) return in[5] - 100;
+#endif
     memset(out, 0, out_len * sizeof *out);
     memcpy(out, in + 8, 32 * sizeof *out);
     out[0] = 1;
@@ -29,7 +31,36 @@ uint32_t rend_frame(const uint32_t *in, size_t in_len, uint32_t *out, size_t out
         4, 4100, 4100, 64, 64, 0, 0, 0, 0, 0x00ffffff, 1000, 0,
     };
     memcpy(out + 40, packets, sizeof packets);
+#ifdef INPUT_PROBE
+    uint32_t op = in[2], x = in[3], y = in[4], pointer = in[5];
+    uint32_t control = y == 48 && x == 906 ? 3 : 0;
+    if (y >= 288 && y <= 292) {
+        if (x >= 343 && x <= 347) control = 1;
+        if (x >= 613 && x <= 617) control = 2;
+    }
+    if (op == 1 && !out[5] && control) out[4] = control, out[5] = pointer;
+    if ((op == 2 || op == 3) && pointer && pointer == out[5]) {
+        if (op == 2 && control == out[4]) {
+            out[33] = control;
+            if (control == 3) out[35] = 1;
+            else {
+                out[34] = control;
+                out[2]++;
+                out[7] += control == 2;
+                out[9] = 3 - control;
+            }
+        }
+        out[4] = out[5] = 0;
+    }
+    if (op == 4) memset(out + 1, 0, 8 * sizeof *out), out[9] = 1;
+    if (op == 5) out[6] ^= 1;
+    if (op == 6 || op == 7) out[10] = op == 6;
+    out[64] = 3; // A glow changes when the host swaps material.
+    out[73] = in[7] ? 0xff0000ff : 0x00ff00ff;
+    out[74] = 0;
+#else
     if (in[3] < out_len) out[in[3]] = in[4];
+#endif
     return 1;
 }
 #else

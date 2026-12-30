@@ -6,7 +6,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
-import { quadCamera } from "./camera.mjs"
 import { pictures, checkPicture, commands, loadPlaywright } from "./pictures.mjs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -68,14 +67,6 @@ function checkRecording(project, original, folder) {
   return "same inputs"
 }
 
-/** Hands `use` a function that draws a frame without the Mac player. Built-in quads use the CPU reference.
- *  Custom materials use the WebGL presenter, just as they do for a screenshot sheet. */
-async function redrawn(project, use) {
-  if (!project.presentation?.quads || project.presentation.fragment) return pictures(project, use)
-  const draw = await quadCamera(project)
-  return use(async frame => Buffer.from(await draw(new Uint32Array(Uint8Array.from(commands(frame)).buffer), project.width, project.height)))
-}
-
 /** Replays `file` in a developer build and checks every surface it kept. `expected` is what it should record. */
 export async function playMac(project, app, folder, { file, expected = readFileSync(file), env, signal }) {
   mkdirSync(folder)
@@ -86,7 +77,7 @@ export async function playMac(project, app, folder, { file, expected = readFileS
     .map(name => name.match(/\d+/g).map(Number)).sort(([a], [b]) => a - b)
   assert.equal(shots.at(-1)?.[0], tape.length, "The Mac player kept no final surface")
   let maxMean = 0
-  await redrawn(project, async present => {
+  await pictures(project, async present => {
     for (const [input, alpha] of shots) {
       const name = `${input}-${alpha}`
       const packets = present && readFileSync(join(folder, name + ".packets"))
@@ -161,7 +152,7 @@ export async function playWeb(project, engine, signal, play) {
       const { buffer, byteOffset, byteLength } = world.s
       assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
       return checkPicture(present, world.draw(256), Buffer.from(shown.pixels, "base64"),
-        shown.packets && Buffer.from(shown.packets, "base64"), `${engine} at ${label}`)
+        shown.packets && Buffer.from(shown.packets, "base64"), `${engine} at ${label}`, false, project.presentation?.quads && !project.presentation.fragment ? project.width : 0)
     }
     /** Saves the recording as a player would, compares it and keeps a screenshot. */
     async function save(folder, expected) {

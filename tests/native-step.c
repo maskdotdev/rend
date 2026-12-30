@@ -26,8 +26,7 @@ static void compare(uint32_t code) {
 
 int main(void) {
     (void)blood_thread_enter();
-    // Repeatedly play a tune. Interrupt holds with a stale release, a panel,
-    // a second contact, a pause or a suspension, then resume at the same tick.
+    // Alternate contacts, stale releases and suspensions, then resume at the same tick.
     static const uint32_t centers[] = {345, 615, 615, 345, 615, 906, 838, 838};
     for (unsigned i = 0; i < 4096; ++i) {
         unsigned spot = i % 8;
@@ -43,7 +42,7 @@ int main(void) {
         request[6] = request[9] + 1;
         compare(5);
         request[6] = request[9];
-        request[39] = 1;
+        request[39] = 2; // Neither a valid tall flag nor a reserved zero.
         compare(4);
         request[39] = 0;
         if (i % 17 == 9) {

@@ -1,0 +1,114 @@
+// A game with packets may have a vertex shader of its own, which moves the edges of a packet or decides what the fragment
+// shader gets. This runs it for the four corners of a packet, one in each lane, and finds the pixels between them.
+//
+// The CPU draws upright rectangles only. A packet that the shader turns or bends is refused while it is drawn.
+namespace projects
+
+/// Translates a vertex shader, for the file of the fragment shader that goes with it.
+priv fn shade_vertex(parts: [(str, str)]) -> str fails { Invalid } {
+    let hosts: Vec<ShadeHost> = []
+    for one in SHADE_HOSTS { if one.way == "uniform" { hosts.push(ShadeHost { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: false }) } }
+    for name in ["aRect", "aSource", "aStyle"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: false }) }
+    let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_VertexID", shade_type(.Int, 1)), ("gl_Position", shade_type(.Float, 4))], open: true })?
+    let given = ""
+    for host in SHADE_HOSTS {
+        if host.way != "in" { continue }
+        let at = shade_find(r, host.name)
+        if at == SHADE_NONE || !r.vars[at].out { continue }
+        let v = r.vars[at].clone()
+        if shade_type_name(v.of) != host.kind || v.flat != host.flat {
+            fail Invalid { message: "${r.files[0]}: ${host.name} must be ${if host.flat { "a flat" } else { "a smooth" }} ${host.kind}" }
+        }
+        for k in 0..v.of.n {
+            let place = if v.of.n == 1 { "" } else { "[$k]" }
+            given = if host.flat { "$given    vertex_flat(c.${host.name}_$k.lane(2) == c.${host.name}_$k.lane(3))?\n    p.${host.name}$place = c.${host.name}_$k.lane(3)\n" }
+                else { "$given    let ${host.name}_$k = vertex_smooth(c.${host.name}_$k, wide, high)?\n    p.${host.name}$place = ${host.name}_$k.0\n    p.${host.name}_dx[$k] = ${host.name}_$k.1\n    p.${host.name}_dy[$k] = ${host.name}_$k.2\n" }
+        }
+    }
+    let fields = ""
+    let filled = ""
+    for v in r.vars {
+        if !v.host || !v.used || !v.fixed { continue }
+        if v.of.base == .Sampler {
+            fields = "$fields    ${v.name}: ShadePicture,\n"
+            filled = "$filled        ${v.name}: p.${v.name},\n"
+            continue
+        }
+        for k in 0..v.of.n {
+            let from = if v.name == "gl_VertexID" { "std.simd.i32x4.from_array([0, 1, 2, 3])" }
+                else if v.name.starts_with("a") { "shade_u(packet[${(if v.name == "aRect" { 0 } else if v.name == "aSource" { 4 } else { 8 }) + k}])" }
+                else { "shade_f(p.${v.name}${if v.of.n == 1 { "" } else { "[$k]" }})" }
+            fields = "$fields    ${v.name}_$k: ${shade_lane_type(v.of.base)},\n"
+            filled = "$filled        ${v.name}_$k: $from,\n"
+        }
+    }
+    if fields == "" {
+        fields = "    none: bool,\n"
+        filled = "        none: true,\n"
+    }
+    "$SHADE_VERTEX${shade_functions(r, true)}".replace("    // FIELDS\n", fields).replace("        // FILLED\n", filled).replace("    // GIVEN\n", given)
+}
+
+/// What stands around it. The corners are those of the strip: top left, top right, bottom left and bottom right.
+priv const SHADE_VERTEX: str = r#"
+// ---- The corners of a packet ----
+
+@derive(Copy)
+struct VertexLanes {
+    // FIELDS
+}
+
+/// The first pixel of a packet and the one after its last, across and down, as [left, right, top, bottom].
+fn vertex_place(packet: [u32], mut p: ShadeInputs) -> [i64; 4] fails { Refused } {
+    let c = vertex_main(VertexLanes {
+        // FILLED
+    })
+    let w = c.gl_Position_3
+    for i in 0u64..4 { if !(w.lane(i) > 0.0) { fail Refused { message: "The vertex shader puts a corner behind the screen" } } }
+    let x = (c.gl_Position_0 / w + shade_f(1.0)) * shade_f(p.uStage[0] * 0.5)
+    let y = (shade_f(1.0) - c.gl_Position_1 / w) * shade_f(p.uStage[1] * 0.5)
+    for i in 0u64..4 {
+        if !(x.lane(i).abs() < 1000000.0 && y.lane(i).abs() < 1000000.0) { fail Refused { message: "The vertex shader puts a corner too far away" } }
+    }
+    let left = vertex_cut(x.lane(0))
+    let right = vertex_cut(x.lane(1))
+    let top = vertex_cut(y.lane(0))
+    let bottom = vertex_cut(y.lane(2))
+    if vertex_cut(x.lane(2)) != left || vertex_cut(x.lane(3)) != right || vertex_cut(y.lane(1)) != top || vertex_cut(y.lane(3)) != bottom ||
+        w.lane(1) != w.lane(0) || w.lane(2) != w.lane(0) || w.lane(3) != w.lane(0) {
+        fail Refused { message: "The vertex shader turns or bends a packet. The CPU draws upright rectangles only" }
+    }
+    if left == right || top == bottom { return [0; 4] }
+    p.left = x.lane(0)
+    p.top = y.lane(0)
+    let wide = x.lane(1) - x.lane(0)
+    let high = y.lane(2) - y.lane(0)
+    // GIVEN
+    [vertex_first(std.num.min(left, right)), vertex_first(std.num.max(left, right)),
+        vertex_first(std.num.min(top, bottom)), vertex_first(std.num.max(top, bottom))]
+}
+
+/// A graphics card keeps an edge in 256ths of a pixel.
+@inline
+fn vertex_cut(at: f32) -> i64 { (at * 256.0).round_ties_even().to_i64() }
+
+/// The first pixel whose middle is not before an edge.
+@inline
+fn vertex_first(edge: i64) -> i64 { (edge + 127) >> 8 }
+
+/// A value at the first corner and how much it grows for each pixel to the right and down.
+fn vertex_smooth(at: simd<f32, 4>, wide: f32, high: f32) -> (f32, f32, f32) fails { Refused } {
+    let across = at.lane(1) - at.lane(0)
+    let down = at.lane(2) - at.lane(0)
+    let bent = at.lane(3) - at.lane(2) - across
+    if !(bent.abs() <= (across.abs() + down.abs() + at.lane(0).abs()) * 0.00001) {
+        fail Refused { message: "The vertex shader bends what a packet shows. The CPU draws it only straight" }
+    }
+    (at.lane(0), across / wide, down / high)
+}
+
+/// The two halves of a packet take a flat value from their last corners.
+fn vertex_flat(same: bool) fails { Refused } {
+    if !same { fail Refused { message: "The vertex shader gives the halves of a packet different flat values" } }
+}
+"#

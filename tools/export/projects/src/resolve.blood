@@ -38,7 +38,7 @@ priv fn common(project: std.json.Value, config: str, legacy: bool, elsewhere: bo
         fail Invalid { message: "${config} needs an alphanumeric title beginning with a letter" }
     }
     if !identifier(field(project, "id").as_str() ?? "") {
-        fail Invalid { message: "${config} needs a lowercase app id such as org.rend.sunskip" }
+        fail Invalid { message: "${config} needs a lowercase app id such as org.rend.foxfire" }
     }
     if legacy {
         let controls = field(project, "controls").as_str() ?? ""
@@ -97,7 +97,7 @@ priv fn resolve_game(root: str, game: Found, requested: Option<str>, cartridge: 
     let folder = if elsewhere { path_resolve(root, game.home) } else { game.home.clone() }
     let config = path_join(folder, "export.json")
     if !path_exists(path_resolve(root, config)) {
-        fail Invalid { message: "No offline export at ${config}. Try sunskip or wispwake." }
+        fail Invalid { message: "No offline export at ${config}. Try foxfire or riftfall." }
     }
     let raw = read_settings(root, config)?
     let usual = field(raw, "renderer").as_str() ?? ""

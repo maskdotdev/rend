@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs tests/native-input.c against a game module. From the repository root:
-#   blood build wispwake.frame --dev --emit cdylib -o game.dylib
+#   cc -DSTAND_IN -DINPUT_PROBE -shared -fPIC tests/native-module.c -o game.dylib
 #   sh tests/native-input.sh game.dylib
 set -eu
 [ $# = 1 ] || { echo 'Usage: tests/native-input.sh GAME' >&2; exit 2; }

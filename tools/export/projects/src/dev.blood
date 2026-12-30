@@ -10,7 +10,7 @@ priv const DEV_USAGE: str = "Usage: ./rend dev [GAME] [options]
 Play a game in the foreground while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
-  --game GAME     game name or folder instead of a positional GAME (default: wispwake)
+  --game GAME     game name or folder instead of a positional GAME (default: foxfire)
   --target NAME   web, macos (also native) or both (both on Apple silicon, otherwise web)
   --targets LIST  also accepts native,web for both players
   --stop          stop this game's preview

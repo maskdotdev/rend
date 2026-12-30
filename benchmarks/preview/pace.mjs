@@ -1,4 +1,4 @@
-// Rendering cadence of a running preview, for tests/live.mjs --pace.
+// Rendering cadence of a running preview, for ./tools/check-fractara --live --pace.
 // Intervals are between successful SDL_GL_SwapWindow returns, WebGL2 drawArraysInstanced calls and
 // requestAnimationFrame timestamps. None of them says when a frame reached the physical screen.
 import assert from 'node:assert/strict'

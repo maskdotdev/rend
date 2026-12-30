@@ -9,6 +9,7 @@ namespace quads
 // ONE, which leaves 8 bits below a step of the picture.
 
 const SCHEMA: u32 = 5
+const CLOCK: u64 = 1
 const COUNT: u64 = 32
 const LIGHTS: u64 = 33
 const LIT: u64 = 34
@@ -24,6 +25,7 @@ const GLOW: u32 = 3
 const RING: u32 = 4
 const ELLIPSE: u32 = 5
 const GLYPH: u32 = 6
+const MATERIAL: u32 = 128 // and all above
 const ADD: u32 = 0x100
 const FINE: u32 = 0x200
 const MIRROR: u32 = 0x400
@@ -54,8 +56,7 @@ pub fn draw(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width
 @export("rq_sample")
 pub fn sample(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     mask: [u32], mut light: [u32], mut dst: [u32]) -> u32 {
-    if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return 0 }
-    if picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst) { 1 } else { 0 }
+    if spots(list, atlas, atlas_width, back, back_width, width, height, mask, mut light, mut dst) { 1 } else { 0 }
 }
 
 /// Blood cannot call an export, so tests and other packages start here and at `render`.
@@ -99,7 +100,7 @@ fn levels(width: u64, height: u64) -> [Level; 4] {
 
 /// The picture or the light on it. `rows` has whole rows from `first`.
 @derive(Copy)
-struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool }
+struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool, clock: u32 = 0 }
 
 /// What sprites and backdrops read.
 @derive(Copy)
@@ -108,6 +109,14 @@ struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u
 pub fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     first_row: u32, mut light: [u32], mut dst: [u32]) -> bool {
     picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst)
+}
+
+/// Draws only the pixels where a marked column and a marked row meet. `mask` has a word for each column and then one for
+/// each row, and `dst` the whole picture.
+pub fn spots(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    mask: [u32], mut light: [u32], mut dst: [u32]) -> bool {
+    if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return false }
+    picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst)
 }
 
 fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
@@ -141,7 +150,7 @@ fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width:
     if at != atlas.len() || !valid(list, art[..pages]) { return false }
 
     let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
-        first, rows, light: false }
+        first, rows, light: false, clock: list[CLOCK] }
     let dim = dimmed(view)
     let dark = list[DARK]
     if dark != 0 && light.len() < dim.width * dim.rows { return false }
@@ -184,7 +193,7 @@ fn valid(list: [u32], art: [Art]) -> bool {
     }
     for i in 0..quads {
         let q = quad(list, i)
-        if q.clip > list[BOXES] || q.clip != 0 && i >= list[COUNT].to_u64() { return false }
+        if q.clip > list[BOXES] || (q.clip != 0 || q.kind >= MATERIAL) && i >= list[COUNT].to_u64() { return false }
         if q.page >= art.len() || !q.known(art[q.page]) { return false }
     }
     true
@@ -210,7 +219,14 @@ fn quad(list: [u32], i: u64) -> Quad {
 }
 
 fn Quad.known(q: Quad, art: Art) -> bool {
-    if q.kind > GLYPH || q.flags & 0xf800 != 0 || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
+    if q.flags & 0xf800 != 0 || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
+    if q.kind >= MATERIAL {
+        // One without a source names no page.
+        if !MATERIALS || q.flags & (ADD | MIRROR) != 0 { return false }
+        if q.across == 0 && q.down == 0 { return q.page == 0 && q.flags == 0 }
+        return q.across != 0 && q.down != 0 && q.left + q.across <= art.width && q.top + q.down <= art.height
+    }
+    if q.kind > GLYPH { return false }
     if q.page != 0 && q.kind != SPRITE && q.kind != GLYPH { return false }
     if q.kind == BACKDROP { return art.back.len() != 0 }
     if q.kind != SPRITE && q.kind != GLYPH { return true }
@@ -416,6 +432,7 @@ fn paint(q: Quad, boxes: [u32], pages: [Art], view: View, mask: [u32], mut dst: 
         p.bottom = std.num.min(p.bottom, edge(boxes[at + 3].to_i64(), h, view.stage_height.to_i64(), 0))
         if p.left >= p.right || p.top >= p.bottom { return }
     }
+    if q.kind >= MATERIAL { fill(q, p, view, pages, mask, mut dst); return }
     let b = brush(q, pages[q.page], view, p)
     let sides = p.sides(if q.soft() { HALF } else { 0 })
     if b.path(q, pages[q.page], p) is .Some(path) {

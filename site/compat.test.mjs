@@ -1,7 +1,7 @@
 // node site/compat.test.mjs [GAME]
-// Rules and drawings that visitors saved from the site must keep compiling and playing. This takes both games as they were
-// when they still used the cabinet package, builds them like Studio does and compares every tick and picture with the
-// games of today. A change to the rules ends that comparison: then only require that the old files build and play.
+// Rules and drawings that visitors saved from the site must keep compiling and playing. This takes Foxfire as it was
+// when it still used the cabinet package, builds it like Studio does and compares every tick and picture with the
+// current game. A change to the rules ends that comparison: then only require that the old files build and play.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync } from "node:fs"
@@ -56,6 +56,6 @@ for (const name of process.argv[2] ? [process.argv[2]] : Object.keys(cartridges)
   // The presets change files of either age.
   const edited = await compileArcade(name, variant(name, files, 3))
   assert.notDeepEqual(edited.module, built.module)
-  await assert.rejects(compileArcade(name, { ...files, rules: files.rules + "\nfn broken(" }), /road\.blood|trail\.blood/)
+  await assert.rejects(compileArcade(name, { ...files, rules: files.rules + "\nfn broken(" }), /trail\.blood/)
   console.log(name, "as visitors saved it builds and plays the same for", ticks, "ticks")
 }

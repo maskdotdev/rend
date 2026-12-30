@@ -1,7 +1,7 @@
-// Build the two stage games for the site, in the same session as every other Rend game.
+// Build the stage game for the site, in the same session as every other Rend game.
 import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
-import { existsSync, readFileSync, mkdtempSync, rmSync, copyFileSync, cpSync, writeFileSync } from "node:fs"
+import { readFileSync, mkdtempSync, rmSync, copyFileSync, cpSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { projects } from "./public/edits.mjs"
 import { readGame } from "../tools/export/project.mjs"
@@ -11,8 +11,8 @@ import { tapeFormat } from "../tools/pixels/tape.mjs"
 
 const execute = promisify(execFile)
 // The file with each game's rules. Its export.json names the art and the sounds.
-export const cartridges = { foxfire: "trail", driftline: "road" }
-/** The recordings of both games by name, for the site and its packages. */
+export const cartridges = { foxfire: "trail" }
+/** The recordings of the game by name, for the site and its packages. */
 export const recordings = () =>
   new Map(Object.keys(cartridges).flatMap((name) => Object.entries(readGame(name).sounds.recordings)))
 const read = (path) => readFileSync(path, "utf8")
@@ -60,7 +60,7 @@ export async function compileArcade(name, files) {
     copyFileSync(from + "/package.blood", join(home, "package.blood"))
     cpSync(from + "/src", join(home, "src"), {
       recursive: true,
-      filter: (path) => !path.endsWith("_tests.blood") && !(old && path.endsWith("/drivers.blood")),
+      filter: (path) => !path.endsWith("_tests.blood"),
     })
     if (old) {
       cpSync("site/compat/cabinet", join(home, "cabinet"), { recursive: true })
@@ -69,13 +69,6 @@ export async function compileArcade(name, files) {
         join(home, "package.blood"),
         `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }, Dep { name: "cabinet", source: .Path { path: "cabinet" } }] }\n`,
       )
-    }
-    // The extra drivers belong to ./rend playtest and call many of the rules by name. Here they do nothing, so an edit
-    // only has to compile with the two files on the page.
-    const drivers = join(home, "src/drivers.blood")
-    if (existsSync(drivers)) {
-      const empty = [...read(drivers).matchAll(/^(?:priv )?fn [^{\n]+-> u32 \{/gm)].map(([head]) => head + " 0 }\n")
-      writeFileSync(drivers, "namespace " + name + "\n\n" + empty.join(""))
     }
     writeFileSync(join(home, "src", projects[name].file), files.rules)
     writeFileSync(join(home, "src/scene.blood"), files.scene)

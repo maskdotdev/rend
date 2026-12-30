@@ -5,22 +5,13 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
   Cross-Origin-Resource-Policy: same-origin
-/Quiver.html
-  Content-Disposition: attachment; filename="Quiver.html"
-  X-Robots-Tag: noindex
 /Grand-Siege.html
   Content-Disposition: attachment; filename="Grand-Siege.html"
   X-Robots-Tag: noindex
-/Quiver.zip
-  Content-Disposition: attachment; filename="Quiver.zip"
 /Rend-Studio.zip
   Content-Disposition: attachment; filename="Rend-Studio.zip"
 /field.html
   X-Robots-Tag: noindex
-/clash.blood
-  Content-Type: text/plain; charset=utf-8
-/scene.blood
-  Content-Type: text/plain; charset=utf-8
 /art/stage.vert
   Content-Type: text/plain; charset=utf-8
 /art/*.blood

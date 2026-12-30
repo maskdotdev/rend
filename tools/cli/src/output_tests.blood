@@ -115,7 +115,7 @@ test "help succeeds as text and JSON" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run_cli(["--help"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend demo")
-        assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend export check sunskip --runs 100")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend export check foxfire --runs 100")
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["--help", "--json"]) == 0
         let help = std.json.decode<HelpOutput>(std.sys.Stdio.Capture.stdout_text()?.trim())?
@@ -126,8 +126,8 @@ test "help succeeds as text and JSON" {
 
 test "help distinguishes a game recording from a saved case" {
     let root = help_text(.Help)
-    for cmd in ["run quiver", "dev quiver", "test quiver", "playtest quiver", "replay quiver",
-                "fork quiver", "inspect driftline", "check quiver", "export quiver", "help playtest"] {
+    for cmd in ["run foxfire", "dev foxfire", "test foxfire", "playtest foxfire", "replay foxfire",
+                "fork foxfire", "inspect foxfire", "check foxfire", "export foxfire", "help playtest"] {
         assert root.contains("./rend ${cmd}")
     }
     let topic = help_text(.Replay)
@@ -179,7 +179,7 @@ test "play and root help share one JSON answer" {
 
 test "retry help covers defaults, your own fix and withheld replies" {
     let text = help_text(.Retry)
-    for part in ["Default working.", "Default 1.", "examples/targets/src/world.blood", "assertion_failed", "withheld"] {
+    for part in ["Default working.", "Default 1.", "tools/cli/targets/src/world.blood", "assertion_failed", "withheld"] {
         assert text.contains(part)
     }
 }

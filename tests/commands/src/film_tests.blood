@@ -1,0 +1,27 @@
+namespace commands
+
+test "replay: a missing ffmpeg names the alternative and leaves no video" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "film")?
+        defer { remove([dir.clone()]) }
+        // Prepare the launcher and the recorded build before hiding the compiler and the encoder.
+        let _ = told(root, ["projects-path"])?
+        let blood = told(root, ["blood-path"])?.trim().clone()
+        let w = projects.witness(root, COUNTER)?
+        write("$dir/run", played(mut w, "CNT1", 2, [], 0, false)?.bytes)?
+
+        // On Linux ffmpeg can share /usr/bin with uname. Give the launcher just its own tools.
+        for name in ["uname", "sha256sum", "shasum"] {
+            if std.sys.which(name, .BinaryOnly) is .Some(path) {
+                if run("/bin/ln", ["-s", path, "$dir/$name"])?.code != 0 { fail broken("cannot link $name") }
+            }
+        }
+        let video = "$dir/none.mp4"
+        let args: Vec<str> = ["replay", COUNTER, "$dir/run", "--rules", w.rules(), "--sheet", video.clone()]
+        let said = run("/usr/bin/env", started(root, args, ["PATH=$dir", "BLOOD=$blood"]), root)?
+        assert said.code == 1 && said.out == ""
+        assert said.err == "rend: Install ffmpeg to write a video, or give --sheet a name that ends in .png\n"
+        assert !(std.sys.Fs.exists(video) ?? true)
+    }
+}

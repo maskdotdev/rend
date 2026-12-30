@@ -65,6 +65,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "test" { return test_workspace(root, cwd, args[3..])? }
     if op == "art" { return art_command(root, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
+    if op == "plate" { return plate_command(cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }
@@ -101,6 +102,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
+    if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return frame_command(root, cwd, player_settings()?, args[3..])? }
     if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
     if op == "app-build" && args.len() == 3 {
         let asked = player_settings()?

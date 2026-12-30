@@ -48,7 +48,7 @@ priv fn site_game(mut b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.
     let place = b.fixture("walk")?
     copied("${b.root}/examples/foxfire/assets/jump.mp3", "$place/jump.mp3")?
     copied("${b.root}/examples/foxfire/assets/atlas.png", "$place/atlas.png")?
-    copied("${b.root}/examples/driftline/assets/atlas.png", "$place/extra.png")?
+    copied("${b.root}/tests/fixtures/stage/assets/atlas.png", "$place/extra.png")?
     write("$place/sound.mjs", "export const cues = { 1: { sound: 'jump' } }\n")?
     write("$place/adapter.mjs", "export function connect() { window.connected = true }\n")?
     edited(site_rules(place), "    fn agent", "    fn music(w: Self) -> u32 { 1 }\n    fn agent")?
@@ -122,7 +122,7 @@ priv fn site_put(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Wrong }
 
 /// A game with nothing but code is a page and that. A game without a typed world cannot be split at all.
 priv fn site_bare(b: Bench, relay: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
-    for name in ["emberfall", "sunskip"] { b.refuses(["export", name.clone(), "--target", "online"], "typed world")? }
+    for name in ["emberfall", "riftfall"] { b.refuses(["export", name.clone(), "--target", "online"], "typed world")? }
     let files = at(b.report(["export", relay.clone(), "--target", "online", "--json"])?, "exports.0.site")?
     let kinds: Vec<str> = []
     for i in 0..files.len() { kinds.push(site_ending(text(files, "$i.name")?)) }

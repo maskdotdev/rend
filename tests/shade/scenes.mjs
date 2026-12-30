@@ -1,4 +1,4 @@
-// What the tests of tools/shade draw: invented pictures, frames with every kind of packet and small materials.
+// What the tests of shaders draw: invented pictures, frames with every kind of packet and small materials.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { building } from "../../tools/export/resolver.mjs"
@@ -7,7 +7,6 @@ import { shaderParts } from "../../tools/pixels/packet-art.mjs"
 const read = file => ({ file, text: readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8") })
 // Only the vertex shader of the quad list can ask the host for a block.
 export const clipBlock = "layout(std140) uniform Clips { uvec4 uBoxes[255]; };"
-export const stage = [read("engine/shaders/stage.vert")]
 
 /** What quads.vert and quads.frag get from their host. */
 export const QUADS = { attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] }
@@ -17,9 +16,6 @@ export const metalShaders = job => building("metal-shaders", [], job)
 export const metal = ({ vertex, fragment, atlas = [] }, files) => metalShaders({ ...QUADS, clips: true,
   vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
   samplers: [...QUADS.samplers, ...atlas.slice(1).map((_, i) => "uPage" + (i + 1))] })
-
-/** stage.vert for another size than 960 x 540. The two numbers are half of each side. */
-export const staged = (width, height) => [{ file: stage[0].file, text: stage[0].text.replace("480.0", (width / 2).toFixed(1)).replace("270.0", (height / 2).toFixed(1)) }]
 
 /** An opaque or, with `holes`, partly clear picture whose texels all differ from their neighbors. */
 export function painting(width, height, holes) {
@@ -52,25 +48,21 @@ export const everything = (width, height, tick) => frameOf(width, height, tick, 
   { kind: 5, x: 250, y: 100, w: 70, h: 33, color: 0x80ff80c0 }, { kind: 5, x: width - 25, y: height - 25, w: 50, h: 50, color: 0x000000ff },
 ])
 
-/** The shader pairs in this repository, with whether the lake is read smoothly, as renderer.mjs does for uStage. */
-export function pairs() {
-  const shared = [read("engine/shaders/draw.frag")], fractara = "examples/fractara/shaders/stage"
-  return {
-    plain: { vertex: stage, fragment: [...shared, read("engine/shaders/plain.frag")] },
-    driftline: { vertex: stage, fragment: [...shared, read("examples/driftline/road.frag")] },
-    foxfire: { vertex: stage, fragment: [...shared, read("examples/foxfire/forest.frag")] },
-    stage: { vertex: stage, fragment: [read("engine/shaders/stage.frag")], material: [1, 1.2, 0.9, 0.4] },
-    sprites: { vertex: [read("engine/shaders/sprites.vert")], fragment: [read("engine/shaders/sprites.frag")] },
-    fractara: { vertex: [read(fractara + ".vert")], fragment: [read(fractara + ".frag")], material: [1, 1.1, 1, 0.2], smooth: true },
-  }
+/** The shader pairs in this repository, as the presentation of a game. */
+export const pairs = {
+  plain: { fragment: ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"] },
+  road: { fragment: ["@engine/shaders/draw.frag", "@engine/shaders/fixtures/road.frag"] },
+  foxfire: { fragment: ["@engine/shaders/draw.frag", "@examples/foxfire/forest.frag"] },
+  stage: { fragment: ["@engine/shaders/stage.frag"], material: [1, 1.2, 0.9, 0.4] },
+  fractara: { vertex: "@examples/fractara/shaders/stage.vert", fragment: ["@examples/fractara/shaders/stage.frag"], material: [1, 1.1, 1, 0.2] },
 }
 
 const head = "uniform sampler2D uLake; uniform sampler2D uAtlas; uniform float uTime; uniform vec4 uMaterial;\nin vec2 vLocal; in vec2 vTexel; flat in int vKind; flat in vec4 vColor;\nout vec4 oColor;\n"
 /** A material of its own for a test. Its first line is line 4. */
-export const material = text => [{ file: "test.frag", text: head + text }]
+const material = text => [{ file: "test.frag", text: head + text }]
 
 /** The noise that docs/drawing.md gives to games. */
-export const noise = read("docs/drawing.md").text.match(/^float noise\([^]*?^}$/m)[0]
+const noise = read("docs/drawing.md").text.match(/^float noise\([^]*?^}$/m)[0]
 
 /** One small material for each part of the language that lanes could get wrong. `p` runs from 0 to 8 over the picture. */
 export const programs = Object.fromEntries(Object.entries({
@@ -88,7 +80,7 @@ export const programs = Object.fromEntries(Object.entries({
   discards: ["void f(vec2 p){ if(fract(p.x*.5)<.4) discard; }", "f(p); if(p.y>6.) discard; c=vec3(p/8.,1.);"],
   curves: ["", "float x=p.x-4., y=p.y*.5; if(y<1.) c=vec3(sin(x*3.),cos(x*3.),tan(x*.3))*.5+.5; else if(y<2.) c=vec3(exp(x*.4)*.2,exp2(x*.5)*.25,log(p.x+.1)*.2+.5); else if(y<3.) c=vec3(pow(p.x*.12,2.5),atan(x,y-2.5)*.15+.5,atan(x)*.3+.5); else c=vec3(asin(x*.25)*.3+.5,acos(x*.25)*.3,sqrt(p.x)*.3);"],
   common: ["", "c=vec3(mod(p.x-4.,1.5)*.5,sign(p.x-4.)*.4+.5,round(p.y)*.1); if(p.x>4.) c=clamp(reflect(vec3(p*.1,.3),normalize(vec3(1.,1.,p.x))),0.,1.); if(p.y>6.) c=cross(vec3(p.x*.1,.5,.2),vec3(.1,p.y*.1,1.)); c.y+=distance(p,vec2(4.))*.02+dot(p,vec2(.01)); if(any(greaterThan(p,vec2(7.)))) c=vec3(lessThan(p.xyx,vec3(7.5))); c=mix(c,c.zxy,bvec3(p.x<1.,true,p.y<1.));"],
-  pictures: ["vec4 f(sampler2D s,vec2 q){ return texture(s,q); }", "c=p.x<4.?f(uLake,p*.3-.4).rgb:f(uAtlas,p*.2).rgb; if(p.y>4.) c=texelFetch(uAtlas,ivec2(p*8.),0).rgb*float(textureSize(uAtlas,0).x)/128.;"],
+  pictures: ["vec4 f(sampler2D s,vec2 q){ return texture(s,q); }", "c=p.x<4.?f(uLake,p*.3-.4).rgb:f(uAtlas,p*.2).rgb; if(p.y>4.) c=texelFetch(uAtlas,ivec2(p*8.),0).rgb*float(textureSize(uAtlas,0).x)/1024.;"],
 }).map(([name, [more, main]]) => [name, material(`${more}\nvoid main(){ vec2 p=vLocal*8.; vec3 c=vec3(0.); ${main} oColor=vec4(c,vKind==0?1.:.75); }`)]))
 
 /** A material for quads with time, the background and the difference to neighboring pixels. */

@@ -72,6 +72,16 @@ priv fn picture_reel(m: WasmModule, bytes: [u8], project: std.json.Value, art: [
     // An earlier build may have measured something else.
     if !names.is_empty() && !runs_measures(m, bytes, project, names)? { names = [] }
     let seat = runs_seat(m, bytes, project, names, true, live, true)?
+    let view = picture_view(m, mut seat, project, art)?
+    let initial = if tape.until > tape.first { [word for word in tape.data[tape.first..tape.until]] } else { seat.game.initial.clone() }
+    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), initial)?
+    let reel = PictureReel { seat, view }
+    picture_before(mut reel.seat)
+    reel
+}
+
+/// Gives a seat with room for the world before a tick what it needs to draw.
+priv fn picture_view(m: WasmModule, mut seat: RunsSeat, project: std.json.Value, art: [u8]) -> PictureView fails { Invalid } {
     let area = typed_whole(project, "width") * typed_whole(project, "height")
     let pixels = field(project, "frameWords").as_u64() ?? area
     let sprites = picture_room(m, mut seat.machine, art.len() / 4)?
@@ -82,25 +92,20 @@ priv fn picture_reel(m: WasmModule, bytes: [u8], project: std.json.Value, art: [
         fail Invalid { message: "Wasm refused rend_prepare" }
     }
     let size = field(project, "frameSpan").as_u64()
-    let view = PictureView { art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
+    PictureView { art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
         plain: field(field(project, "presentation"), "outlines").as_bool() == .Some(false) }
-    let initial = if tape.until > tape.first { [word for word in tape.data[tape.first..tape.until]] } else { seat.game.initial.clone() }
-    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), initial)?
-    let reel = PictureReel { seat, view }
-    picture_before(mut reel)
-    reel
 }
 
 /// Keeps the world before a tick for the pictures. A whole session does that itself.
-priv fn picture_before(mut reel: PictureReel) {
-    let room = reel.seat.room
-    if reel.seat.game.kept > 0 || room.before.words == 0 { return }
-    reel.seat.machine.memory.copy_within(room.before.at, room.world.at, 4 * room.world.words)
+priv fn picture_before(mut seat: RunsSeat) {
+    let room = seat.room
+    if seat.game.kept > 0 || room.before.words == 0 { return }
+    seat.machine.memory.copy_within(room.before.at, room.world.at, 4 * room.world.words)
 }
 
 priv fn picture_step(m: WasmModule, mut reel: PictureReel, tape: Recording) fails { Invalid } {
     let press = tape.input(reel.tick.to_u32())
-    picture_before(mut reel)
+    picture_before(mut reel.seat)
     runs_step(m, mut reel.seat, press, tape.data[press.start..press.end])?
     reel.tick += 1
 }
@@ -108,20 +113,20 @@ priv fn picture_step(m: WasmModule, mut reel: PictureReel, tape: Recording) fail
 /// What the game draws now, as bytes: packets, a list of quads or RGBA.
 priv fn picture_frame(m: WasmModule, mut reel: PictureReel, alpha: u64) -> Vec<u8> {
     if reel.trouble != "" { return [] }
-    try { picture_drawn(m, mut reel, alpha)? } catch { Invalid { message } => { reel.trouble = message; [] } }
+    try { picture_drawn(m, mut reel.seat, reel.view, alpha)? } catch { Invalid { message } => { reel.trouble = message; [] } }
 }
 
-priv fn picture_drawn(m: WasmModule, mut reel: PictureReel, alpha: u64) -> Vec<u8> fails { Invalid } {
-    let v = reel.view
-    let r = reel.seat.room
-    let span = reel.seat.game.span
-    let drawn = runs_call(m, mut reel.seat.machine, "rend_draw", v.draw, [r.world.at, span, r.past.at, r.past.words, r.before.at, span,
+priv fn picture_drawn(m: WasmModule, mut seat: RunsSeat, v: PictureView, alpha: u64) -> Vec<u8> fails { Invalid } {
+    let r = seat.room
+    let span = seat.game.span
+    let drawn = runs_call(m, mut seat.machine, "rend_draw", v.draw, [r.world.at, span, r.past.at, r.past.words, r.before.at, span,
         v.art.at, v.art.words, v.wall.at, v.wall.words, alpha, v.screen.at, v.size, r.answer.at, RUNS_ANSWER])?
-    let memory = reel.seat.machine.memory.view_of()
-    if drawn != 1 { let why = if v.list { module_word(memory, v.screen.at, 2) } else { 0 }
+    let memory = seat.machine.memory.view_of()
+    if drawn != 1 {
+        let why = if v.list { module_word(memory, v.screen.at, 2) } else { 0 }
         // Rules from before a game had detail refuse the bits of a choice.
         fail Invalid { message: if why == 0 && alpha > PICTURE_FULL { "This build offers no detail or calm. Leave out --detail and --calm to show it" } else { picture_refused(why) } }
-     }
+    }
     let used = if v.list { module_used(memory, v.screen) } else { v.screen.words }
     if used > v.screen.words { fail Invalid { message: "Invalid packet count" } }
     if v.plain && picture_outlined(memory[v.screen.at..v.screen.at + 4 * used]) {

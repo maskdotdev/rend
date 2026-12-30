@@ -246,10 +246,12 @@ priv fn updates_sign(root: str, cwd: str, ask: UpdatesAsk, project: std.json.Val
 /// Runs one command and returns its status.
 priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { Invalid, Unshown } {
+    // A read-only lab may outlive its example. Verify it before looking for game sources.
+    if ask.dir != "" && ota_archive(path_resolve(cwd, ask.dir), ask)? { return 0 }
     let found = find_game(root, cwd, ask.game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { path_resolve(cwd, ask.dir) }
-    if ota_archive(dir, ask)? { return 0 }
+    if ask.dir == "" && ota_archive(dir, ask)? { return 0 }
     let publisher = "$dir/publisher"
     let preparing = core_among(["init", "start", "trial"], ask.command)
     if ask.command == "create" || (preparing && !path_exists(publisher)) {

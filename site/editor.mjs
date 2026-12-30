@@ -26,7 +26,7 @@ export function sourceEditor(
   initial,
   changed,
   build,
-  file = "src/quiver.blood",
+  file,
   focus = "const GOAL",
 ) {
   const states = new Map()
@@ -88,7 +88,7 @@ export function sourceEditor(
     },
   }
 }
-export function archive(files, folder = "quiver") {
+export function archive(files, folder) {
   return zipSync(
     Object.fromEntries(
       Object.entries(files).map(([name, value]) => [

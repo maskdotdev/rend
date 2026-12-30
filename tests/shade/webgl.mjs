@@ -1,4 +1,4 @@
-// The same input as tools/shade/painter.mjs, drawn by WebGL 2 in Chromium. The state is that of platform/web/renderer.mjs,
+// Packets drawn by WebGL 2 in Chromium. The state is that of platform/web/renderer.mjs,
 // written again here so that the two can be told apart. Needs Playwright in .rend/qa.
 import { createRequire } from "node:module"
 import { join } from "node:path"
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), { resolve } = createRequire(import.meta.url)
 
-/** Gives `use` a function like painter() and the name of the GPU. */
+/** Gives `use` a function that takes shaders and pictures and returns one from a frame to its RGBA, and the name of the GPU. */
 export async function withChromium(use) {
   const { default: { chromium } } = await import(resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await chromium.launch()
@@ -23,12 +23,12 @@ export async function withChromium(use) {
       return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL)
     })
     const code = data => Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64")
-    async function painter({ width, height, vertex, fragment, lake, atlas, smooth = false, material = [0, 1, 1, 0] }) {
+    async function painter({ width, height, vertex, fragment, lake, atlas, material = [0, 1, 1, 0] }) {
       const join = parts => parts.map(({ text }) => text).join("\n")
       const send = ({ width, height, data }) => ({ width, height, data: code(data) })
-      const setup = { width, height, vertex: join(vertex), fragment: join(fragment), pictures: [send(lake), send(atlas)], smooth, material }
+      const setup = { width, height, vertex: join(vertex), fragment: join(fragment), pictures: [send(lake), send(atlas)], material }
       return async frame => {
-        const text = await page.evaluate(({ width, height, vertex, fragment, pictures, smooth, material, frame }) => {
+        const text = await page.evaluate(({ width, height, vertex, fragment, pictures, material, frame }) => {
           const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0))
           gl.canvas.width = width
           gl.canvas.height = height
@@ -48,7 +48,7 @@ export async function withChromium(use) {
           gl.useProgram(program)
           const words = new Uint32Array(bytes(frame).buffer), at = name => gl.getUniformLocation(program, name)
           const textures = pictures.map(({ width, height, data }, i) => {
-            const texture = gl.createTexture(), filter = smooth && !i ? gl.LINEAR : gl.NEAREST
+            const texture = gl.createTexture(), filter = at("uStage") && !i ? gl.LINEAR : gl.NEAREST
             gl.activeTexture(gl.TEXTURE0 + i)
             gl.bindTexture(gl.TEXTURE_2D, texture)
             for (const [name, value] of [["MIN_FILTER", filter], ["MAG_FILTER", filter], ["WRAP_S", gl.CLAMP_TO_EDGE], ["WRAP_T", gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl["TEXTURE_" + name], value)

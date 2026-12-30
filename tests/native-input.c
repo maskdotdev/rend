@@ -1,4 +1,4 @@
-// Drives the desktop host's own event handlers with a real game module, and checks what reaches the game.
+// Drives the desktop host's own event handlers with the fixed-stage input probe, and checks what reaches the game.
 // Build and run with tests/native-input.sh GAME.
 //
 // Gamepads are SDL virtual devices, so SDL makes their events. Keys, mouse, touch and blur are pushed
@@ -134,7 +134,7 @@ static void boot(const char *path) {
     sent[0] = '\0';
 }
 
-// Plays the tune the game asks for until a round is complete.
+// Send alternating actions until the probe has seen both controls.
 static void play_round(SDL_JoystickID id) {
     uint32_t rounds = host.frame[ROUNDS];
     for (int i = 0; host.frame[ROUNDS] == rounds; i++) {
