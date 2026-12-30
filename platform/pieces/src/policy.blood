@@ -174,9 +174,11 @@ fn Entry.source(e: Entry) -> u32 {
 fn State.older(mut s: State, entry: u64) -> u32 {
     let e = s.entries[entry]
     let best = ENTRIES
-    for i in 0..ENTRIES {
+    for owner in s.owner {
+        if owner == 0 || owner == TAKEN { continue }
+        let i = owner.to_u64() - 1
         let o = s.entries[i]
-        if o.cell == 0 || o.place != e.place || o.painter != e.painter || o.size != e.size || (o.version ^ e.version) & s.fixed != 0 { continue }
+        if o.place != e.place || o.painter != e.painter || o.size != e.size || (o.version ^ e.version) & s.fixed != 0 { continue }
         if best == ENTRIES || o.last() > s.entries[best].last() { best = i }
     }
     if best == ENTRIES { return 0 }

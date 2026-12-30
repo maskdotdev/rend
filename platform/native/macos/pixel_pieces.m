@@ -98,6 +98,7 @@ static bool work(double began, char *error) {
                 }
             }
             copy(to, act);
+            spent = CACurrentMediaTime() - began; // What a painter needs to begin comes later and does not count.
             if (!act[6]) continue;
             finish(act[0]); // The copy keeps the memory until the card has made it.
             shown = true;
@@ -105,9 +106,11 @@ static bool work(double began, char *error) {
             if (!paint(act)) rend_desk_ended(desk, 1, act[1], act[0], 1, milliseconds());
         } else break;
     }
+    if (!copies) return false;
+    const double sent = CACurrentMediaTime();
     [to endEncoding];
     [copies commit];
-    if (began) spent = CACurrentMediaTime() - began;
+    spent += CACurrentMediaTime() - sent;
     return shown;
 }
 
@@ -168,7 +171,8 @@ bool pieces_open(const void *of, char error[512]) {
     if (cells < 2) return refuse(error, "The graphics card has no memory for two pieces");
     packed = (pack[0] ? 1 : 0) | (pack[1] ? 2 : 0);
     desk = calloc(1, sizeof *desk);
-    if (!desk || !rend_desk_open(desk, 1, cells, REND_PIECES_PAINTERS, packed))
+    // Each painter has up to two pieces that wait for the card. Together they take half as much as those on it.
+    if (!desk || !rend_desk_open(desk, 1, cells, MIN(MAX(cells / 4, 1), REND_PIECES_PAINTERS), packed))
         return refuse(error, "Give pieces.memoryMiB room for at least two pieces");
     if (!painters_open(REND_PIECES_PAINTERS, files.bytes, files.length, wake)) return refuse(error, "pieces.bin is missing or damaged");
     return quads_stacks(stacks[0], stacks[1], error);

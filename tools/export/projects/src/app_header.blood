@@ -29,17 +29,8 @@ priv fn app_pieces(project: std.json.Value, prefix: str) -> str {
     if !player_pieces(project) { return "" }
     let p = field(project, "pieces")
     let text = "#define ${prefix}_PIECES_BESIDE ${app_flag(draw_truthy(field(p, "beside")))}\n"
-    for row in [("SIDE", "side"), ("MEMORY", "memoryMiB")] { text = "$text#define ${prefix}_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
-    "$text#define ${prefix}_PIECES_PAINTERS ${app_painters(p)}\n"
-}
-
-/// A native player keeps a whole piece until the card has it, up to two for each painter. Together they may take half as much as the
-/// pieces on the card, so a game with large ones and little room gets fewer painters.
-priv fn app_painters(p: std.json.Value) -> u64 {
-    let side = field(p, "side").as_u64() ?? 0
-    let halves: u64 = match (draw_truthy(field(p, "blocks")), draw_truthy(field(p, "beside"))) { (true, false) => 2, (true, true) => 3, (false, false) => 8, (false, true) => 10 }
-    let fits = ((field(p, "memoryMiB").as_u64() ?? 0) << 20) / std.num.max(1u64, 2 * side * side * halves)
-    std.num.clamp(fits, 1, field(p, "painters").as_u64() ?? 1)
+    for row in [("SIDE", "side"), ("MEMORY", "memoryMiB"), ("PAINTERS", "painters")] { text = "$text#define ${prefix}_PIECES_${row.0} ${app_number(p, row.1, 0)}\n" }
+    text
 }
 
 /// What every player knows about its game. `keys` binds the keys as the system of this player numbers them.

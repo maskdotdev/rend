@@ -349,10 +349,14 @@ bool quads_cells(Quads *q, unsigned side, unsigned cells, const uint32_t pack[2]
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+#ifdef REND_MOBILE // Some phones find room for other textures only when they are drawn, too late to ask for less.
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, pack[i] ? piece_format(pack[i]) : i ? GL_R8 : GL_RGBA8, (GLsizei)side, (GLsizei)side, (GLsizei)cells);
+#else
         if (pack[i]) {
             const GLsizei bytes = (GLsizei)(side * side / (i ? 2 : 1) * cells);
             glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, 0, piece_format(pack[i]), (GLsizei)side, (GLsizei)side, (GLsizei)cells, 0, bytes, NULL);
         } else glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, i ? GL_R8 : GL_RGBA8, (GLsizei)side, (GLsizei)side, (GLsizei)cells, 0, i ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+#endif
     }
     if (glGetError() == GL_NO_ERROR) return true;
     glDeleteTextures(2, q->pieces);

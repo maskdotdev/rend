@@ -12,7 +12,7 @@
 #define MAPPED 1 // Pages that no painter reads never leave the disk.
 #endif
 
-enum { DROP = 1, UPLOAD, PAINT, ACT = 8, JOBS = 2 * PAINTERS, SIDE = SESSION_PIECES_SIDE, ROUND = 3000000 }; // Nanoseconds.
+enum { DROP = 1, UPLOAD, PAINT, ACT = 8, JOBS = 2 * PAINTERS, SIDE = SESSION_PIECES_SIDE, ROUND = 3000000, STILL = 20000000 }; // Nanoseconds.
 
 // The memory of one stage. The job and its painter hold it, and it goes with the last. `soft` is where the second values begin.
 typedef struct { size_t soft; unsigned held; _Alignas(16) uint8_t bytes[]; } Sheet;
@@ -109,6 +109,7 @@ static bool work(Pieces *p, uint64_t began, char *error) {
             painters_stop(act[0]);
         } else if (what == UPLOAD) {
             copy(p, act);
+            p->spent = (uint32_t)((SDL_GetTicksNS() - began) / 1000); // What a painter needs to begin comes later and does not count.
             if (!act[6]) continue;
             finish(p, act[0]);
             shown = true;
@@ -116,11 +117,12 @@ static bool work(Pieces *p, uint64_t began, char *error) {
             if (!paint(p, act)) ASK(VM_DESK_ENDED, DESK, act[1], act[0], 1, milliseconds());
         } else break;
     }
-    if (began) p->spent = (uint32_t)((SDL_GetTicksNS() - began) / 1000);
     return shown;
 }
 
-static void hear(Pieces *p, char *error) {
+// Whether a painter is free again.
+static bool hear(Pieces *p, char *error) {
+    bool ended = false;
     painters_listen();
     PainterNews news;
     for (unsigned i = 0; i < SESSION_PIECES_PAINTERS; i++) {
@@ -133,7 +135,9 @@ static void hear(Pieces *p, char *error) {
         leave(p->painting[i]);
         p->painting[i] = NULL;
         ASK(VM_DESK_ENDED, DESK, i, news.ticket, news.failed != NULL, milliseconds());
+        ended = true;
     }
+    return ended;
 }
 
 static void nothing(void) {} // The loop comes by with every picture.
@@ -192,7 +196,9 @@ bool pieces_show(Pieces *p, Quads *quads, char *error) {
     const uint32_t packed = (p->pack[0] ? 1 : 0) | (p->pack[1] ? 2 : 0);
     p->last = 0;
     p->steady = false;
-    if (!p->begun) return p->begun = ASK(VM_DESK_OPEN, DESK, p->cells, SESSION_PIECES_PAINTERS, packed) || refuse(error, "Give pieces.memoryMiB room for at least two pieces");
+    // Each painter has up to two pieces that wait for the card. Together they take half as much as those on it.
+    const uint32_t painters = SDL_clamp(p->cells / 4, 1, SESSION_PIECES_PAINTERS);
+    if (!p->begun) return p->begun = ASK(VM_DESK_OPEN, DESK, p->cells, painters, packed) || refuse(error, "Give pieces.memoryMiB room for at least two pieces");
     // What was painted for the card before may have other blocks.
     for (unsigned i = 0; i < JOBS; i++) {
         if (!p->jobs[i].ticket) continue;
@@ -210,15 +216,16 @@ bool pieces_settle(Pieces *p, Slice list, char *error) {
 }
 
 bool pieces_fill(Pieces *p, bool drawn, char *error) {
-    const uint64_t now = SDL_GetTicksNS();
-    hear(p, error);
+    const uint64_t now = SDL_GetTicksNS(), since = now - p->last;
+    const bool ended = hear(p, error);
     p->steady = p->steady && drawn;
-    if (now - p->last < ROUND) { // A loop without a picture to draw comes by more often than a display.
-        work(p, 0, error);
+    if (since < (drawn ? ROUND : STILL)) { // A loop without a picture to draw comes by more often than a display.
+        if (ended) work(p, 0, error);
         return false;
     }
-    ASK(VM_DESK_BUDGET, DESK, p->spent, p->steady ? (uint32_t)((now - p->last) / 1000) : 0, 16);
+    ASK(VM_DESK_BUDGET, DESK, p->spent, p->steady ? (uint32_t)SDL_min(since / 1000, UINT32_MAX) : 0, 16);
     p->last = now;
+    p->spent = 0;
     p->steady = true;
     return work(p, now, error);
 }

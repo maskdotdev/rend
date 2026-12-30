@@ -4,6 +4,9 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 enum { FILES = 16, BAND = 65536, STACK = 8 << 20 }; // Pixels of a band, and bytes.
 
@@ -93,6 +96,8 @@ static void *work(void *given) {
     Artist *me = given;
 #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0); // Somebody waits for it, but the picture goes first.
+#elif defined(__linux__)
+    setpriority(PRIO_PROCESS, 0, 5); // Of this thread alone.
 #endif
     painter_thread_enter();
     uint64_t box = 0;
