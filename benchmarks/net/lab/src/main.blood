@@ -1,0 +1,24 @@
+namespace net_lab
+
+// The programs of the lab. `./rend blood run net_bench.main` builds and starts it in a container of its own.
+
+pub fn main() -> u8 {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        let args = std.os.args()
+        try { start(args)? } catch { Broken { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Broken } {
+    if args.is_empty() { fail Broken { why: "say what to do: measure, recover, faults or proof" } }
+    let words = args[1..]
+    match args[0] {
+        "host" => { play_host(read_job(words)?)?; 0 },
+        "guest" => { play_guest(read_job(words)?)?; 0 },
+        "trouble" => { play_trouble(read_job(words)?)?; 0 },
+        "run" => { play_run(read_job(words)?, false)?; 0 },
+        "measure" => { measure(words)?; 0 },
+        "recover" => if recover(words)? == 0 { 0 } else { 1 },
+        other => fail Broken { why: "${other} is nothing that the lab can do" }
+    }
+}

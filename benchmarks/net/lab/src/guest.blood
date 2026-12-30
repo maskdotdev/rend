@@ -143,5 +143,5 @@ fn play_guest(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.
         if rest > 0 { let _ = std.sys.Poll.wait(mut g.poller, mut events, .Some(rest)) catch { e => fail Broken { why: "${e}" } } }
     }
     save("${job.dir()}/player${job.seat + 1}", g.tape.bytes())?
-    if g.kind != "" { save("${job.dir()}/congestion", g.kind.as_bytes())? }
+    if g.kind != "" { save("${job.dir()}/congestion", std.bytes.of_str(g.kind).view_of())? }
 }

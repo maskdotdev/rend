@@ -99,3 +99,12 @@ pub fn share(sorted: Vec<u32>, thousandths: u64) -> u32 {
     if sorted.is_empty() { return 0 }
     sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
 }
+
+/// The numbers of this one run in the order of the lab's list, in milliseconds, units and KiB a second.
+pub fn Score.numbers(s: Score) -> str {
+    let (ages, errors, hits) = (s.ages.clone(), s.errors.clone(), s.hits.clone())
+    ages.sort()
+    errors.sort()
+    hits.sort()
+    "${ms(share(ages, 500))} ${ms(share(ages, 990))} ${units(share(errors, 500))} ${units(share(errors, 990))} ${ms(share(hits, 500))} ${ms(share(hits, 990))} ${s.shots} ${s.denied} ${s.unanswered} ${kib(s.up)} ${kib(s.down)} ${s.late} ${s.dials} ${s.misplaced} ${ms(s.tardy)}"
+}

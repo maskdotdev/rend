@@ -1,0 +1,187 @@
+namespace net_lab
+
+// Whole runs: one for every way, condition and seed, some of them at once.
+
+const FOLDER: str = "/tmp/runs"
+const OUT: str = "/out"
+
+fn read(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Broken } {
+    std.bytes.Bytes.from_vec(std.sys.Fs.read(path) catch { e => fail Broken { why: "${path}: ${e}" } })
+}
+
+fn folder(path: str) needs { std.sys.Fs } fails { Broken } {
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { std.sys.Fs.create_dir(path) catch { e => fail Broken { why: "${path}: ${e}" } } }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// The certificate that the room shows and the players trust. It never leaves the lab.
+fn papers() needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    folder(FOLDER)?
+    let _ = tool("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${FOLDER}/key.pem", "-out", "${FOLDER}/cert.pem", "-days", "2", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test"])?
+}
+
+fn myself(part: str, job: Job, net: str) -> std.sys.Command needs { std.sys.Process } fails { Broken } {
+    let me = std.sys.Process.self_path() catch { e => fail Broken { why: "${e}" } }
+    let c = std.sys.command(if net == "" { me } else { "ip" })
+    if net != "" { for w in ["netns", "exec", net.clone(), me] { std.sys.arg(mut c, w) } }
+    std.sys.arg(mut c, part)
+    for w in job.words() { std.sys.arg(mut c, w) }
+    c
+}
+
+/// Runs them all, `width` at once, and stops at the first that fails.
+fn together(cmds: Vec<std.sys.Command>, width: u64) needs { std.sys.Process } fails { Broken } {
+    for out in std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } } {
+        if !(out.status is .Code { code: 0 }) { fail Broken { why: "${out.stdout}${out.stderr}" } }
+    }
+}
+
+/// One run from the first cable to the last tape.
+fn play_run(job: Job, watched: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let n = job.number
+    folder(job.dir())?
+    site_close(job)
+    site_open(job)?
+    defer site_close(job)
+    let j = Job { setup: net_bench.Setup { zero: std.sys.Clock.now() + 1_500_000_000, ..job.setup }, ..job }
+    let cmds: Vec<std.sys.Command> = [
+        myself("host", j, "r${n}")?, myself("guest", Job { seat: 0, ..j }, "p${n}-1")?, myself("guest", Job { seat: 1, ..j }, "p${n}-2")?
+    ]
+    if job.trouble != net_bench.NONE { cmds.push(myself("trouble", j, "")?) }
+    if watched {
+        let seconds = j.last() / 60 + 3
+        for card in ["r1", "p1"] {
+            let c = std.sys.command("timeout")
+            for w in split("-s INT ${seconds} ip netns exec w${n} tcpdump -Z root -q -n -B 8192 -s 64 -i ${card} -w ${job.dir()}/${card}.pcap ip") { std.sys.arg(mut c, w) }
+            cmds.push(c)
+        }
+    }
+    let width = cmds.len()
+    for out in std.sys.run_batch(cmds, width) catch { e => fail Broken { why: "${e}" } } {
+        // `timeout` ends the captures and says so.
+        if !(out.status is .Code { code: 0 }) && !(watched && out.status is .Code { code: 124 }) { fail Broken { why: "${out.stdout}${out.stderr}" } }
+    }
+    let text = ""
+    wait(std.sys.Clock.now() + 300_000_000) // for the last packets
+    for q in queues(job)? {
+        if q.waiting > 0 { fail Broken { why: "${q.waiting} packets still wait at ${q.card}" } }
+        text = "${text}${q.card} ${q.packets} ${q.dropped}\n"
+    }
+    save("${job.dir()}/queues", std.bytes.of_str(text).view_of())?
+}
+
+fn tapes(job: Job) -> (std.bytes.Bytes, Vec<std.bytes.Bytes>) needs { std.sys.Fs } fails { Broken } {
+    (read("${job.dir()}/room")?, [read("${job.dir()}/player1")?, read("${job.dir()}/player2")?])
+}
+
+fn load() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/proc/loadavg") catch { _ => "?" }).trim() }
+
+fn score_of(job: Job) -> net_bench.Score needs { std.sys.Fs } fails { Broken } {
+    let (room, players) = tapes(job)?
+    net_bench.score(job.line, room.view_of(), players) catch { net_bench.Parted { at, why } => fail Broken { why: "run ${job.number}, ${at}: ${why}" } }
+}
+
+/// Every condition, way and seed that was asked for. The ways of one condition play at the same time, each time in
+/// another order, so that a busy moment of the computer never meets only one of them.
+fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    papers()?
+    folder(OUT)?
+    let quick = word(words, "quick", 0)? == 1
+    let seeds = word(words, "seeds", if quick { 2 } else { 5 })?
+    let first = word(words, "first", 1)?
+    let steps = word(words, "steps", if quick { 1200 } else { 3600 })?.to_u32()
+    let width = word(words, "width", 8)?
+    let lines: Vec<net_bench.Line> = []
+    if quick { for round in [50u32, 150] { lines.push(net_bench.Line { round, loss: 20 }) } }
+    else { for round in [50u32, 150] { for (loss, bursts) in [(0u32, false), (20, false), (50, false), (20, true), (50, true)] { lines.push(net_bench.Line { round, loss, bursts }) } } }
+    let only = word(words, "round", 0)?.to_u32()
+    let percent = word(words, "loss", 9999)?.to_u32()
+    if only > 0 { lines.retain { l => l.round == only } }
+    if percent < 9999 { lines.retain { l => l.loss == percent } }
+    let ways: [(u8, bool); 4] = [(net_bench.WEBSOCKET, false), (net_bench.QUIC, false), (net_bench.BOTH, false), (net_bench.QUIC, true)]
+    let jobs: Vec<Job> = []
+    let turn = 0u64
+    for seed in first..first + seeds { for line in lines {
+        for k in 0u64..4 {
+            let (way, repeats) = ways[(k + turn) % 4]
+            jobs.push(Job { number: jobs.len().to_u32() + 1, setup: net_bench.Setup { way, repeats, seed, steps }, line })
+        }
+        turn += 1
+    } }
+    say("${jobs.len()} runs of ${steps / 60} seconds, ${width} at once. Load before: ${load()}")
+    let cmds: Vec<std.sys.Command> = []
+    for job in jobs { cmds.push(myself("run", job, "")?) }
+    let began = std.sys.Clock.now()
+    together(cmds, width)?
+    say("played in ${(std.sys.Clock.now() - began) / 1_000_000_000} s. Load after: ${load()}")
+    let scores: Vec<net_bench.Score> = []
+    let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials misplaced tardy most_packets dropped wrongs\n"
+    let wrongs = 0u64
+    for job in jobs {
+        let s = score_of(job)?
+        let (most, dropped) = (0u64, 0u64)
+        for line in std.text.from_utf8_lossy(read("${job.dir()}/queues")?.view_of()).split("\n") {
+            let w = split(line)
+            if w.len() < 3 { continue }
+            let (sent, lost) = (std.num.parse_u64(w[1]) catch { _ => 0 }, std.num.parse_u64(w[2]) catch { _ => 0 })
+            most = std.num.max(most, sent + lost)
+            dropped += lost
+        }
+        // A queue holds 100,000. If fewer ever came, none was too many.
+        if most >= 100_000 { fail Broken { why: "run ${job.number} sent so much that a queue could have been full" } }
+        table = "${table}${job.setup.seed} ${job.setup.way} ${if job.setup.repeats { "1" } else { "0" }} ${job.line.round} ${job.line.loss} ${if job.line.bursts { "1" } else { "0" }} ${s.numbers()} ${most} ${dropped} ${s.wrongs.len()}\n"
+        for wrong in s.wrongs { wrongs += 1; say("run ${job.number}, ${net_bench.way_name(job.setup.way, job.setup.repeats)}, ${job.line.name()}, seed ${job.setup.seed}: ${wrong}") }
+        // The runs that decide stay, so that anybody can play them again.
+        if job.line == (net_bench.Line { round: 150, loss: 20 }) {
+            let to = "${OUT}/tapes-${job.setup.seed}-${job.setup.way}${if job.setup.repeats { "r" } else { "" }}"
+            folder(to)?
+            for name in ["room", "player1", "player2"] { save("${to}/${name}", read("${job.dir()}/${name}")?.view_of())? }
+        }
+        std.sys.Fs.remove_tree(job.dir()) catch { _ => () }
+        scores.push(s)
+    }
+    let text = "${net_bench.board(scores)}\n${wrongs} things were not in the right state at the end.\n"
+    for (way, repeats) in [(net_bench.QUIC, false), (net_bench.BOTH, false), (net_bench.QUIC, true)] {
+        text = "${text}\n"
+        for one in net_bench.judge(scores, way, repeats) { text = "${text}${if one.holds { "holds " } else { "MISSED" }}  ${one.said}\n" }
+    }
+    save("${OUT}/runs.txt", std.bytes.of_str(table).view_of())?
+    save("${OUT}/table.md", std.bytes.of_str(text).view_of())?
+    std.sys.Stdio.write_out(text) catch { _ => () }
+}
+
+fn troubles(words: [str]) -> Vec<Job> fails { Broken } {
+    let only = word(words, "trouble", 0)?.to_u8()
+    let jobs: Vec<Job> = []
+    for trouble in 1u8..7 {
+        for way in [net_bench.WEBSOCKET, net_bench.QUIC, net_bench.BOTH] {
+            if only != 0 && (trouble != only || way != word(words, "way", way.to_u64())?.to_u8()) { continue }
+            if trouble == net_bench.NO_UDP && way == net_bench.WEBSOCKET { continue }
+            jobs.push(Job {
+                number: 1000 + word(words, "base", 0)?.to_u32() * 100 + jobs.len().to_u32(), trouble,
+                setup: net_bench.Setup { way, seed: word(words, "seed", 1)?, steps: 1500 }, line: net_bench.Line { round: 50, loss: 20 }
+            })
+        }
+    }
+    jobs
+}
+
+/// Plays every trouble on every way, and looks at how each of them ended.
+fn recover(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { Broken } {
+    if !(std.sys.Fs.exists("${FOLDER}/cert.pem") catch { _ => false }) { papers()? }
+    let jobs = troubles(words)?
+    let cmds: Vec<std.sys.Command> = []
+    for job in jobs { cmds.push(myself("run", job, "")?) }
+    together(cmds, word(words, "width", 9)?)?
+    let wrong = 0u64
+    for job in jobs {
+        let (room, players) = tapes(job)?
+        let exam = net_bench.examine(job.trouble, room.view_of(), players) catch { net_bench.Parted { at, why } => net_bench.Exam { wrongs: ["the tape parts at ${at}: ${why}"], story: "" } }
+        let end = if exam.wrongs.is_empty() { "ends as it should" } else { "WRONG: ${std.text.join(exam.wrongs, "; ")}" }
+        std.sys.Stdio.write_out("${net_bench.TROUBLES[job.trouble.to_u64()]}, ${net_bench.way_name(job.setup.way, false)}: ${end}. ${exam.story}\n") catch { _ => () }
+        if !exam.wrongs.is_empty() { wrong += 1 }
+        std.sys.Fs.remove_tree(job.dir()) catch { _ => () }
+    }
+    wrong
+}

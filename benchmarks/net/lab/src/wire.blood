@@ -158,3 +158,10 @@ pub fn Wire.flush(mut w: Wire) needs { std.sys.Net, std.os.Libc } {
 
 /// Whether something waits here for its turn, so that whoever runs this should look again soon.
 pub fn Wire.is_waiting(w: Wire) -> bool { !w.opened || w.loose is .Some(_) || w.tx.len() > w.sent }
+
+pub fn wire_listen(here: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { Broken } {
+    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Broken { why: "${e}" } }
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true) catch { e => fail Broken { why: "${e}" } }
+    door
+}

@@ -21,9 +21,9 @@ fn Job.last(j: Job) -> u32 { j.setup.start + j.setup.steps + TAIL }
 fn Job.words(j: Job) -> Vec<str> {
     let s = j.setup
     [
-        "number=${j.number}", "way=${s.way}", "repeats=${if s.repeats { 1 } else { 0 }}", "seed=${s.seed}", "start=${s.start}",
+        "number=${j.number}", "way=${s.way}", "repeats=${if s.repeats { "1" } else { "0" }}", "seed=${s.seed}", "start=${s.start}",
         "steps=${s.steps}", "zero=${s.zero}", "round=${j.line.round}", "loss=${j.line.loss}",
-        "bursts=${if j.line.bursts { 1 } else { 0 }}", "trouble=${j.trouble}", "seat=${j.seat}"
+        "bursts=${if j.line.bursts { "1" } else { "0" }}", "trouble=${j.trouble}", "seat=${j.seat}"
     ]
 }
 
@@ -50,8 +50,7 @@ fn read_job(words: [str]) -> Job fails { Broken } {
 
 /// What one network card has counted. In a lab every player has one of its own.
 fn traffic(card: str) -> net_bench.Traffic needs { std.sys.Fs } fails { Broken } {
-    let text = std.sys.Fs.read_text("/proc/self/net/dev") catch { e => fail Broken { why: "${e}" } }
-    for line in text.split("\n") {
+    for line in std.text.from_utf8_lossy(read("/proc/self/net/dev")?.view_of()).split("\n") {
         let words = std.text.split_whitespace(line.replace(":", ": "))
         if words.len() < 11 || words[0] != "${card}:" { continue }
         let n: Vec<u64> = []

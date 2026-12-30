@@ -127,10 +127,8 @@ fn play_host(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.C
         alpn: [ALPN.clone()], transport: transport()
     }
     let here = std.sys.SocketAddr.unspecified(PORT)
-    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Broken { why: "${e}" } }
-    errdefer std.sys.Net.close_quiet(move door)
-    std.sys.Net.set_nonblocking(door, true) catch { e => fail Broken { why: "${e}" } }
     let server = quic.Server.bind(here, config) catch { e => fail Broken { why: "${e}" } }
+    let door = wire_listen(here) catch { Broken { why } => { server.close(); fail Broken { why } } }
     let h = Host { tape: net_bench.RoomTape.new(job.setup), server: move server, door: move door, wires: Vec.new_linear<Wire>() }
     defer {
         let Host { server: done, door: shut, wires, .. } = move h

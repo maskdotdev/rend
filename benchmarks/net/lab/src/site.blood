@@ -1,0 +1,119 @@
+namespace net_lab
+
+// The network of one run, in four rooms of their own inside the kernel: the server, the wire and two players. Each player
+// has a separate path, so that one never waits behind the other. Linux delays and drops on the wire, below TCP and QUIC:
+//
+//   way1 of the room  <->  r1 wire p1  <->  way of player 1
+//   way2 of the room  <->  r2 wire p2  <->  way of player 2
+
+const OFFLOADS: [str; 3] = ["tso", "gso", "gro"]
+
+fn tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Broken } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = std.sys.Process.run_status(c) catch { e => fail Broken { why: "${program}: ${e}" } }
+    if !(out.status is .Code { code: 0 }) { fail Broken { why: "${program} ${std.text.join(args, " ")}: ${out.stderr}${out.stdout}" } }
+    out.stdout
+}
+
+fn ip(line: str) needs { std.sys.Process } fails { Broken } { let _ = tool("ip", split(line))? }
+fn tc(line: str) needs { std.sys.Process } fails { Broken } { let _ = tool("tc", split(line))? }
+fn split(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+
+/// Loss for `tc`. Bursts have the same share of losses on average, four packets long in the middle.
+fn loss(l: net_bench.Line) -> str {
+    if l.loss == 0 { return "" }
+    if !l.bursts { return "loss random ${l.loss / 10}.${l.loss % 10}%" }
+    // In the bad state everything is lost, and it ends with one packet in four. So its share is p / (p + 25%).
+    let p = l.loss * 25_000 / (1000 - l.loss) // thousandths of a percent
+    let rest = p % 1000 + 1000
+    "loss gemodel ${p / 1000}.${"${rest}"[1..]}% 25% 100% 0%"
+}
+
+fn netem(job: Job, seat: u64, up: bool) -> str {
+    // Every way gets the same luck, as far as that is possible for packets that are not the same.
+    let seed = net_bench.mix(job.setup.seed, 9000 + seat, if up { 1 } else { 0 }) % 1_000_000_000
+    let half = job.line.round * 500
+    "limit 100000 delay ${half}us ${loss(job.line)} ${if job.line.loss > 0 { "seed ${seed}" } else { "" }}"
+}
+
+fn site_open(job: Job) needs { std.sys.Process } fails { Broken } {
+    let n = job.number
+    for name in ["r${n}", "w${n}", "p${n}-1", "p${n}-2"] { ip("netns add ${name}")?; ip("-n ${name} link set lo up")? }
+    for s in 1u64..3 {
+        let player = "p${n}-${s}"
+        for line in [
+            "link add way${s} netns r${n} mtu 1500 address 02:00:00:00:0${s}:01 type veth peer name r${s} netns w${n} mtu 1500 address 02:00:00:00:0${s}:02",
+            "link add p${s} netns w${n} mtu 1500 address 02:00:00:00:1${s}:01 type veth peer name way netns ${player} mtu 1500 address 02:00:00:00:1${s}:02"
+        ] { ip(line)? }
+        for (net, card) in [("r${n}", "way${s}"), ("w${n}", "r${s}"), ("w${n}", "p${s}"), (player.clone(), "way")] {
+            ip("netns exec ${net} ethtool -K ${card} tso off gso off gro off")?
+            ip("-n ${net} link set ${card} addrgenmode none up")?
+        }
+        // Nobody has to ask for anybody's address, so that such a question can never get lost.
+        for line in [
+            "-n r${n} addr add 10.77.${s}0.1/24 dev way${s}", "-n w${n} addr add 10.77.${s}0.2/24 dev r${s}",
+            "-n w${n} addr add 10.77.${s}1.1/24 dev p${s}", "-n ${player} addr add 10.77.${s}1.2/24 dev way",
+            "-n r${n} route add 10.77.${s}1.0/24 via 10.77.${s}0.2", "-n ${player} route add default via 10.77.${s}1.1",
+            "-n r${n} neigh add 10.77.${s}0.2 lladdr 02:00:00:00:0${s}:02 dev way${s} nud permanent",
+            "-n w${n} neigh add 10.77.${s}0.1 lladdr 02:00:00:00:0${s}:01 dev r${s} nud permanent",
+            "-n w${n} neigh add 10.77.${s}1.2 lladdr 02:00:00:00:1${s}:02 dev p${s} nud permanent",
+            "-n w${n} neigh add 10.77.${s}1.3 lladdr 02:00:00:00:1${s}:02 dev p${s} nud permanent",
+            "-n ${player} neigh add 10.77.${s}1.1 lladdr 02:00:00:00:1${s}:01 dev way nud permanent"
+        ] { ip(line)? }
+        tc("-n w${n} qdisc add dev p${s} root netem ${netem(job, s, false)}")?
+        tc("-n w${n} qdisc add dev r${s} root netem ${netem(job, s, true)}")?
+    }
+    if job.trouble == net_bench.NO_UDP { ip("-n w${n} rule add iif p1 ipproto udp blackhole")? }
+}
+
+fn site_close(job: Job) needs { std.sys.Process } {
+    let n = job.number
+    for name in ["r${n}", "w${n}", "p${n}-1", "p${n}-2"] { ip("netns del ${name}") catch { _ => () } }
+}
+
+/// What one queue of the wire has counted.
+struct Queue { card: str, packets: u64 = 0, dropped: u64 = 0, waiting: u64 = 0 }
+
+fn queues(job: Job) -> Vec<Queue> needs { std.sys.Process } fails { Broken } {
+    let all: Vec<Queue> = []
+    for card in ["p1", "r1", "p2", "r2"] {
+        let words = split(tool("tc", split("-n w${job.number} -s qdisc show dev ${card}"))?.replace("(", " ").replace(",", " "))
+        let q = Queue { card: card.clone() }
+        for i in 1..words.len() - 1 {
+            // Sent 1234 bytes 12 pkt (dropped 3, …) backlog 0b 0p
+            if words[i + 1] == "pkt" { q.packets = std.num.parse_u64(words[i]) catch { _ => fail Broken { why: "tc speaks another language" } } }
+            if words[i] == "dropped" { q.dropped = std.num.parse_u64(words[i + 1]) catch { _ => fail Broken { why: "tc speaks another language" } } }
+            if words[i] == "backlog" && i + 2 < words.len() { q.waiting = std.num.parse_u64(words[i + 2].replace("p", "")) catch { _ => 0 } }
+        }
+        all.push(q)
+    }
+    all
+}
+
+fn wait(until: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if until > now { std.sys.Clock.sleep(std.time.Duration { ns: (until - now).to_i64() }) }
+}
+
+/// Breaks the first player's line at the moment that the check knows, and mends it.
+fn play_trouble(job: Job) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let w = net_bench.window(job.trouble, job.setup) ?? fail Broken { why: "this play has no moment for that trouble" }
+    let n = job.number
+    if job.trouble == net_bench.NO_UDP { return }
+    wait(w.from)
+    if job.trouble == net_bench.MOVED {
+        // Nothing that is still under way to the old address arrives anywhere.
+        ip("-n p${n}-1 addr add 10.77.11.3/24 dev way")?
+        ip("-n p${n}-1 addr del 10.77.11.2/24 dev way")?
+        ip("-n p${n}-1 route replace default via 10.77.11.1")?
+        ip("-n w${n} route add blackhole 10.77.11.2/32")?
+        return
+    }
+    let up = job.trouble == net_bench.MUTE || job.trouble == net_bench.RELEASE
+    let card = if up { "r1" } else { "p1" }
+    let whole = Job { line: net_bench.Line { round: job.line.round }, ..job }
+    tc("-n w${n} qdisc change dev ${card} root netem ${netem(whole, 1, up)} loss 100%")?
+    wait(w.to)
+    tc("-n w${n} qdisc change dev ${card} root netem ${netem(job, 1, up)} ${if job.line.loss == 0 { "loss 0%" } else { "" }}")?
+}
