@@ -1,4 +1,4 @@
-// ./tools/checks/run messages [--browser] [--portable]
+// ./tools/checks/run messages [--browser] [--portable] [--mac]
 // A relay whose server is a file on its own page. What the server says reaches the rules once, in its order and at the tick at
 // which it is recorded, and after its start a page needs no new memory for that.
 namespace checks
@@ -12,7 +12,7 @@ window.allocations=0
 for(const method of ['slice','subarray']){const original=Uint32Array.prototype[method];Uint32Array.prototype[method]=function(...args){allocations++;return original.apply(this,args)}}
 window.Uint32Array=new Proxy(Uint32Array,{construct(target,args){allocations++;return Reflect.construct(target,args)}})})()"#
 
-priv fn messages(root: str, browser: bool, portable: bool)
+priv fn messages(root: str, browser: bool, portable: bool, mac: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let b = bench_open(root, "messages", browser)?
     defer bench_close(b)
@@ -27,8 +27,6 @@ priv fn messages(root: str, browser: bool, portable: bool)
     let bytes = relay_silent(b, place, silent)?
     let far = b.with(place, [("messages", r#"{ "words": 1000, "queue": 64 }"#)])?
     let plain = b.with(place, [])?
-    let wrong = b.asked(["app-build"], "{\"project\":${plain.encode()},\"options\":{}}")?
-    need(wrong.code != 0 && wrong.err.contains("native Mac player cannot"), "The Mac player took a server: ${wrong.err}")?
     let devices = ran("${b.root}/rend", ["devices", place.clone(), "--on", "native"], b.outside, b.env)?
     // Devices play messages from a recording. Without one nothing plays, and the command must not pass.
     need(devices.code == 1 && devices.out == "${text(plain, "name")?} not played, This game hears messages, and only a recording has some. Add --recording FILE.\n0 of 0 agree with the reference after 10000 ticks. 1 not played.\n",
@@ -47,6 +45,11 @@ priv fn messages(root: str, browser: bool, portable: bool)
     let (heard, _) = all {
         relay_pages(b, place, other, game, steady, long, run, browser)?,
         if portable { relay_players(b, game, run, damaged)?; relay_players(b, steady, run, damaged)? }
+    }
+    if mac {
+        need(b.darwin, "Only a Mac has the player that this checks")?
+        say(relay_mac(mut b, place, game, steady, run, damaged)?)
+        say(relay_mac_guards(b, run)?)
     }
     if heard != "" { say(heard) }
     if portable { say("Portable players with machine code and with the interpreter wrote the same recordings, waiting and continuous.") }
@@ -160,6 +163,134 @@ priv fn relay_players(b: Bench, game: std.json.Value, run: [u8], damaged: [Vec<u
             let done = ran("/bin/sh", ["-c", "exec \"$1/$2\" <\"$1/bad\"", "sh", dir.clone(), mode.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
             same(done.code, 2, "The exit status of the $mode player for the damaged recording $i")?
         }
+    }
+}
+
+// ---- In the Mac player ----
+
+/// Runs a case of tests/games/messages_qa.h in the Mac player, which opens no window for that. `home` is the folder for what it writes.
+priv fn relay_mac_case(b: Bench, app: str, home: str, what: str, args: [str], more: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
+    let env: Vec<str> = ["CASE=$what", "FIRST=$home/first", "SECOND=$home/second", "REND_SAVE_FOLDER=$home/saves"]
+    for word in more { env.push(word.clone()) }
+    limited(b, 60, app, args, env)?
+}
+
+/// A test app of the Mac player for this game, and its executable.
+priv fn relay_mac_app(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/messages_qa.h\"}}")?
+    "$app/Contents/MacOS/${text(game, "title")?}"
+}
+
+/// What stops the player, and what it says then.
+priv const RELAY_STOPS: [(str, str); 4] = [("kind", "Use a message kind of 16 or more."), ("long", "Check the message length against messages.words."),
+    ("full", "The message queue is full."), ("silent", "Register rend_on_send to handle the game's requests")]
+
+/// The queue of the Mac player, waiting and continuous, and what a room of 32 KiB each second costs.
+priv fn relay_mac(mut b: Bench, place: str, game: std.json.Value, steady: std.json.Value, run: [u8], damaged: [Vec<u8>]) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let far = b.fixture("relay")?
+    let wide = b.with(far, [("messages", r#"{ "words": 137, "queue": 4, "continuous": true }"#)])?
+    let (_, _, took) = all { relay_mac_plays(b, place, "waiting", game, run, damaged)?, relay_mac_plays(b, place, "steady", steady, run, damaged)?, relay_mac_load(b, wide)? }
+    "The Mac player waited, went on, kept its recordings, refused ${damaged.len()} damaged ones and stopped at every misuse. 32 KiB a second in every tick: $took"
+}
+
+/// What the player records has to play in WebAssembly, in the native worker and in itself.
+priv fn relay_mac_plays(b: Bench, place: str, name: str, project: std.json.Value, run: [u8], damaged: [Vec<u8>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let home = b.kept("mac-$name")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let app = relay_mac_app(b, project)?
+    let done = relay_mac_case(b, app, home, "play", ["--replay", b.kept("run")], [])?
+    need(done.code == 0, "The Mac player ended with ${done.code}, signal ${done.signal}: ${done.err}")?
+    need(bytes_of("$home/first")? == run.to_vec(), "The Mac player wrote another recording than it played")?
+    // The second recording goes on from the first, with what came before the next press.
+    let bytes = bytes_of("$home/second")?
+    let second = tape_read(project, bytes)?
+    let world = b.machine(project)?
+    world.replay(second)?
+    for i in 0..RELAYED.len() { same(second.ticks[i].mail, RELAYED[i], "The messages of tick $i after a takeover")? }
+    same(second.ticks[RELAYED.len()].mail, [17, 0], "What came before the first press")?
+    overwritten(b.kept("window-$name"), bytes)?
+    let _ = b.report(["replay", place.clone(), "window-$name"])?
+    let again = relay_mac_case(b, app, home, "play", ["--replay", b.kept("window-$name")], [])?
+    need(again.code == 0 && bytes_of("$home/first")? == bytes, "The Mac player plays its own recording in another way: ${again.err}")?
+    let limits = relay_mac_case(b, app, home, "limits", [], [])?
+    need(limits.code == 0, "The limits of a recording ended with ${limits.code}, signal ${limits.signal}: ${limits.err}")?
+    for (what, says) in RELAY_STOPS {
+        let stop = relay_mac_case(b, app, home, what, [], [])?
+        need(stop.code == 1 && stop.err.contains(says), "The case $what ended with ${stop.code}, signal ${stop.signal}: ${stop.err}")?
+    }
+    for i in 0..damaged.len() {
+        let done = relay_mac_case(b, app, home, "play", ["--replay", b.kept("damaged-$i")], [])?
+        need(done.code == 2 && done.err != "", "The Mac player ended with ${done.code} for the damaged recording $i: ${done.err}")?
+    }
+}
+
+/// Returns how long the ticks took. Each has 16.7 ms for everything.
+priv fn relay_mac_load(b: Bench, wide: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let home = b.kept("mac-load")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let done = relay_mac_case(b, relay_mac_app(b, wide)?, home, "load", [], ["WORDS=137", "TICKS=6000"])?
+    need(done.code == 0, "The load ended with ${done.code}, signal ${done.signal}: ${done.err}")?
+    let tape = tape_read(wide, bytes_of("$home/second")?)?
+    same(tape.ticks[5999].mail.len(), 139, "The words of a tick with 32 KiB a second")?
+    let world = b.machine(wide)?
+    world.replay(tape)?
+    need(number(parsed(done.out)?, "slowest1Us")? < 1000.0, "32 KiB a second cost more than a millisecond in the slowest ticks: ${done.out}")?
+    done.out.trim().clone()
+}
+
+/// A safeguard of the Mac player: what to take out of a file in platform/native/macos, and the case that has to notice, for a game that
+/// waits or one that goes on.
+priv struct Watch { name: str, file: str, from: str, to: str, finds: str, steady: bool }
+
+priv const RELAY_GUARDS: [Watch; 17] = [
+    Watch { name: "what a tick took waits no longer", file: "pixel_messages.h", from: "pending_words = pending_count = 0;", to: "pending_words = 0;", finds: "play", steady: false },
+    Watch { name: "a tick that is not recorded takes nothing", file: "pixels.m", from: "if (live && (flags & RECORD)) messages_taken();", to: "if (live) messages_taken();", finds: "play", steady: false },
+    Watch { name: "a recording hears only itself", file: "pixels.m", from: "if (live) n = messages_take(keys);", to: "n = messages_take(keys);", finds: "play", steady: false },
+    Watch { name: "a recording asks nobody", file: "pixels.m", from: "if (live && (flags & RECORD))", to: "if (flags & RECORD)", finds: "play", steady: false },
+    Watch { name: "the end of a recording asks nobody", file: "pixels.m", from: "        // The end of a recording alone must never start asking a server.\n        rend_rest(out, OUTPUTS);", to: "", finds: "play", steady: true },
+    Watch { name: "a server hears of a rest", file: "pixel_messages.h", from: "    if (on_rest) on_rest(NULL, now);", to: "", finds: "play", steady: false },
+    Watch { name: "a server hears that play goes on", file: "pixel_messages.h", from: "    report_rest();\n    if (history[SENT]) {", to: "    if (history[SENT]) {", finds: "play", steady: false },
+    Watch { name: "a world that asks for it goes on without its window", file: "pixels.m", from: "!REND_BLUR && !REND_CONTINUOUS", to: "!REND_BLUR", finds: "play", steady: true },
+    Watch { name: "the other worlds wait without their window", file: "pixels.m", from: "!REND_BLUR && !REND_CONTINUOUS", to: "!REND_BLUR && REND_CONTINUOUS", finds: "play", steady: false },
+    Watch { name: "a hidden window rests", file: "pixel_messages.h", from: "closed || display_link.paused ||", to: "closed ||", finds: "play", steady: true },
+    Watch { name: "a window that comes back says so", file: "pixels.m", from: "if (visible) report_rest();", to: "", finds: "play", steady: true },
+    Watch { name: "nothing arrives during the last alert", file: "pixel_messages.h", from: "    if (closed) return false; // An alert", to: "    // An alert", finds: "play", steady: false },
+    Watch { name: "a server hears that the player stopped", file: "pixels.m", from: "    display_link.paused = YES;\n#if TAPE_QUEUE\n    report_rest();", to: "    display_link.paused = YES;\n#if TAPE_QUEUE", finds: "kind", steady: true },
+    Watch { name: "nobody is asked before the tick that ends a rest", file: "pixel_messages.h", from: "if (on_tick && !is_resting())", to: "if (on_tick)", finds: "load", steady: false },
+    Watch { name: "an engine's kind comes from no server", file: "pixel_messages.h", from: "if (kind < 16) die", to: "if (kind < 15) die", finds: "kind", steady: false },
+    Watch { name: "a message has a greatest length", file: "pixel_messages.h", from: "if (count > TAPE_MESSAGE_WORDS || (count && !words)) die(@\"Check the message length", to: "if (count > TAPE_MESSAGE_WORDS + 1 || (count && !words)) die(@\"Check the message length", finds: "long", steady: false },
+    Watch { name: "a queue has a greatest length", file: "pixel_messages.h", from: "if (pending_count == TAPE_QUEUE)", to: "if (pending_count > TAPE_QUEUE)", finds: "full", steady: false },
+]
+
+/// What the Mac player is made from, for a private copy with other lines in it.
+priv const MAC_PARTS: [str; 10] = ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "platform/native/macos", "platform/export",
+    "platform/desktop", "tests/games"]
+
+/// Builds the Mac player without each safeguard, in private copies of what it is made from. The case named beside it has to notice.
+priv fn relay_mac_guards(b: Bench, run: [u8]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let _ = all { relay_mac_without(b, run, 0)?, relay_mac_without(b, run, 1)?, relay_mac_without(b, run, 2)? }
+    "The Mac player without each of ${RELAY_GUARDS.len()} safeguards: noticed every time."
+}
+
+/// Every third of them.
+priv fn relay_mac_without(whole: Bench, run: [u8], first: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("guards$first", MAC_PARTS, "\"engine\"")?
+    let home = whole.kept("without$first")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let mac = "${b.root}/platform/native/macos"
+    let (one, two) = (b.with(b.fixture("relay")?, [])?, b.with(b.fixture("relay")?, [("messages", r#"{ "words": 3, "queue": 4, "continuous": true }"#)])?)
+    for i in 0..RELAY_GUARDS.len() {
+        if i % 3 != first { continue }
+        let g = RELAY_GUARDS[i]
+        edited("$mac/${g.file}", g.from, g.to)?
+        let app = relay_mac_app(b, if g.steady { two.clone() } else { one.clone() })?
+        let args: Vec<str> = if g.finds == "play" { ["--replay", whole.kept("run")] } else { [] }
+        let done = relay_mac_case(b, app, home, g.finds, args, ["WORDS=1", "TICKS=200"])?
+        let sound = g.finds != "play" || done.code != 0 || bytes_of("$home/first")? == run.to_vec()
+        let right = if RELAY_STOPS.any({ s => s.0 == g.finds }) { 1u64 } else { 0u64 }
+        need(done.code != right || !sound, "Nobody notices without this: ${g.name}\n${done.out}${done.err}")?
+        copied_over("${whole.root}/platform/native/macos/${g.file}", "$mac/${g.file}")?
     }
 }
 

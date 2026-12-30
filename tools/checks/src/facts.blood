@@ -1,4 +1,4 @@
-// ./tools/checks/run facts [--browser] [--portable] [--cost]
+// ./tools/checks/run facts [--browser] [--portable] [--mac] [--cost]
 // What a game asks of a server and what it knows from it. Harbor asks in five ways within one tick and holds a list of 10,000
 // rows. This check plays the server and writes what it wants into the history by itself, from the text of engine/src/server.blood.
 namespace checks
@@ -15,7 +15,7 @@ priv fn harbor_mail(requests: str, facts: str) -> (str, str) {
     ("messages", "{ \"words\": 8, \"queue\": 4, \"continuous\": true, \"adapter\": \"server.mjs\"$asks$known }")
 }
 
-priv fn facts(root: str, browser: bool, portable: bool, cost: bool)
+priv fn facts(root: str, browser: bool, portable: bool, mac: bool, cost: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
     let b = bench_open(root, "facts", browser || cost)?
     defer bench_close(b)
@@ -66,6 +66,10 @@ priv fn facts(root: str, browser: bool, portable: bool, cost: bool)
     if portable {
         facts_portable(b, plain)?
         say("The C player asked, heard and was told the same with machine code and with the interpreter.")
+    }
+    if mac {
+        need(b.darwin, "Only a Mac has the player that this checks")?
+        say(facts_mac(b, plain)?)
     }
     if !browser { return }
     let places: Vec<str> = [b.fixture("harbor")?, b.fixture("harbor")?, b.kept(b.unique("cards")?), b.kept(b.unique("arena")?)]
@@ -510,7 +514,8 @@ priv fn facts_older(b: Bench, look: [str], here: std.json.Value) needs { std.sys
 // ---- In the portable player ----
 
 /// The C player with tests/games/facts.c as its adapter.
-priv fn facts_portable(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+/// A recording in which a server says something, and the ships that a player hears of after it.
+priv fn facts_recorded(b: Bench, game: std.json.Value) -> (Vec<u8>, Vec<Vec<u32>>) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     let world = b.machine(game)?
     let tape = tape_new(game, 7)?
     world.reset(7, [])?
@@ -520,18 +525,92 @@ priv fn facts_portable(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.s
     let second = world.tells([ships(backwards(fleet(9, 0)))], [])?
     world.tick(STEERS, 0, 0, second)?
     tape.add(STEERS, 0, 0, second)?
-    let (dir, library) = b.player_parts(game)?
-    try { std.sys.Fs.write("$dir/run", tape.encode(world.state()))? } catch { e => fail file_trouble(e) }
     let want: Vec<Vec<u32>> = []
     for n in 0..100u32 {
         let i = 99 - n
         want.push([if j == 0 { i + 1 } else if i == 77 && j == 5 { 1234567 } else { i * 7919 + j } for j in 0..8u32])
     }
+    (tape.encode(world.state()), want)
+}
+
+priv fn facts_portable(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (run, want) = facts_recorded(b, game)?
+    let world = b.machine(game)?
+    let (dir, library) = b.player_parts(game)?
+    try { std.sys.Fs.write("$dir/run", run)? } catch { e => fail file_trouble(e) }
     for mode in ["native", "interpreter"] {
         b.hosted(dir, library, mode, "tests/games/facts.c", ["-DREND_FACTS", "-DCOUNTS=${11 + count(game, "messages.server.asks")?}"])?
         let played = ran("/bin/sh", ["-c", "exec \"$1/$2\" <\"$1/run\" >\"$1/$2.run\"", "sh", dir.clone(), mode.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
         need(played.code == 0, "The $mode player ended with ${played.code}: ${played.err}")?
         world.replay(tape_read(game, bytes_of("$dir/$mode.run")?)?)?
         same_rows(world.rows("ships")?, want, "the $mode player")?
+    }
+}
+
+// ---- In the Mac player ----
+
+/// What stops the player, and what it says then.
+priv const FACTS_STOPS: [(str, str); 3] = [("many", "World asked for more in one tick than messages.requests allows."), ("fact", "Check the number of the fact against messages.facts."),
+    ("row", "A fact that is no list has one row.")]
+
+priv const FACTS_GUARDS: [Watch; 8] = [
+    Watch { name: "an answer belongs to its own run", file: "pixel_messages.h", from: "if (closed || of != runs) return false;", to: "if (closed || of > runs) return false;", finds: "play", steady: true },
+    Watch { name: "every run numbers its requests anew", file: "pixel_messages.h", from: "    runs++;\n", to: "", finds: "play", steady: true },
+    Watch { name: "another world is told everything again", file: "pixel_messages.h", from: "known && turn_before == turn ? fresh : told", to: "known ? fresh : told", finds: "play", steady: true },
+    Watch { name: "a run that waits is told nothing", file: "pixel_messages.h", from: "if (!(flags & (WON | LOST)) && (!(flags & WAITING) || (keys & ~(out[HELD] | REND_POINT | REND_BLUR)))) n = add_facts(n);", to: "(void)keys;\n    n = add_facts(n);", finds: "play", steady: true },
+    Watch { name: "a key that was held before ends no wait", file: "pixel_messages.h", from: "(keys & ~(out[HELD] | REND_POINT | REND_BLUR))", to: "(keys & ~(REND_POINT | REND_BLUR))", finds: "play", steady: true },
+    Watch { name: "too many requests stop the player with their name", file: "pixel_messages.h", from: "    if (history[ASKED] == UINT32_MAX) die", to: "    if (history[ASKED] == UINT32_MAX - 2) die", finds: "many", steady: true },
+    Watch { name: "only facts that the game has", file: "pixel_messages.h", from: "if (fact >= REND_FACTS ||", to: "if (fact > REND_FACTS ||", finds: "fact", steady: true },
+    Watch { name: "one row for a fact that is no list", file: "pixel_messages.h", from: "if (!rows_of[fact] && rows != 1)", to: "if (!rows_of[fact] && rows > 2)", finds: "row", steady: true },
+]
+
+/// The Mac player asks, hears and is told the same as the others, and a test notices each missing safeguard.
+priv fn facts_mac(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (run, want) = facts_recorded(b, game)?
+    overwritten(b.kept("told"), run)?
+    let _ = all { facts_mac_plays(b, game, run, want)?, facts_mac_without(b, game, run, 0)?, facts_mac_without(b, game, run, 1)? }
+    "The Mac player asked, heard and was told the same. Without each of ${FACTS_GUARDS.len()} safeguards: noticed every time."
+}
+
+priv fn facts_mac_app(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/facts_qa.h\"}}")?
+    "$app/Contents/MacOS/${text(game, "title")?}"
+}
+
+priv fn facts_mac_plays(b: Bench, game: std.json.Value, run: [u8], want: [Vec<u32>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let home = b.kept("mac-facts")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let app = facts_mac_app(b, game)?
+    let done = relay_mac_case(b, app, home, "play", ["--replay", b.kept("told")], [])?
+    need(done.code == 0, "The Mac player ended with ${done.code}, signal ${done.signal}: ${done.err}")?
+    need(bytes_of("$home/first")? == run.to_vec(), "The Mac player wrote another recording than it played")?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, bytes_of("$home/second")?)?)?
+    same_rows(world.rows("ships")?, want, "the Mac player")?
+    for (what, says) in FACTS_STOPS {
+        let stop = relay_mac_case(b, app, home, what, [], [])?
+        need(stop.code == 1 && stop.err.contains(says), "The case $what ended with ${stop.code}, signal ${stop.signal}: ${stop.err}")?
+    }
+}
+
+/// Every second one of them, in a private copy of what the player is made from.
+priv fn facts_mac_without(whole: Bench, game: std.json.Value, run: [u8], first: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("untold$first", MAC_PARTS, "\"engine\"")?
+    let home = whole.kept("untold-$first")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let mac = "${b.root}/platform/native/macos"
+    let place = b.fixture("harbor")?
+    let plain = b.with(place, [("renderer", "\"pixels\""), ("typing", "")])?
+    for i in 0..FACTS_GUARDS.len() {
+        if i % 2 != first { continue }
+        let g = FACTS_GUARDS[i]
+        edited("$mac/${g.file}", g.from, g.to)?
+        let app = facts_mac_app(b, plain)?
+        let args: Vec<str> = if g.finds == "play" { ["--replay", whole.kept("told")] } else { [] }
+        let done = relay_mac_case(b, app, home, g.finds, args, [])?
+        let right = if g.finds == "play" { done.code == 0 && bytes_of("$home/first")? == run.to_vec() }
+            else { done.code == 1 && FACTS_STOPS.any({ s => s.0 == g.finds && done.err.contains(s.1) }) }
+        need(!right, "Nobody notices without this: ${g.name}\n${done.out}${done.err}")?
+        copied_over("${whole.root}/platform/native/macos/${g.file}", "$mac/${g.file}")?
     }
 }
