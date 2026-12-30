@@ -1,0 +1,114 @@
+// Where everything is in the atlas.
+namespace driftline_art
+
+const WIDE: u64 = 2048
+// A browser is sure of only 2048 rows.
+priv const MOST: u64 = 2048
+priv struct Taken { x: u64, y: u64, w: u64, h: u64 }
+// The palm, the letters and the barrier.
+priv const KEPT: Taken = Taken { x: 610, y: 0, w: 414, h: 512 }
+
+/// Gives every vehicle the highest free place, the tallest first. Two clear pixels keep neighbors apart. Returns the
+/// height of the atlas.
+priv fn place(mut sprites: Vec<Sprite>) -> u64 fails { projects.Invalid } {
+    let order = [i for i in 0..sprites.len()]
+    order.sort_by_key(|i| ((4096-sprites[i].image.height)*4096+4096-sprites[i].image.width)*sprites.len()+i)
+    let taken: Vec<Taken> = [KEPT.clone()]
+    let tall = KEPT.h
+    for i in order.view_of() {
+        let w = sprites[i].image.width
+        let h = sprites[i].image.height
+        let best = Taken { x: 0, y: 0, w, h }
+        let found = free(taken, best)
+        for t in 0..taken.len() {
+            let old = taken[t].clone()
+            for (x, y) in [(old.x+old.w+2, old.y), (old.x, old.y+old.h+2), (0u64, old.y+old.h+2)] {
+                if found && (y > best.y || y == best.y && x >= best.x) { continue }
+                let spot = Taken { x, y, w, h }
+                if free(taken, spot) { best = spot; found = true }
+            }
+        }
+        if !found { fail projects.Invalid { message: "A vehicle is wider than the atlas" } }
+        sprites[i].x = best.x
+        sprites[i].y = best.y
+        tall = std.num.max(tall, best.y+h)
+        taken.push(best)
+    }
+    let rows = (tall+63)/64*64
+    if rows > MOST { fail projects.Invalid { message: "The atlas is $rows pixels tall and a browser is sure of only $MOST. Lower a density." } }
+    rows
+}
+
+priv fn free(taken: [Taken], a: Taken) -> bool {
+    if a.x+a.w > WIDE { return false }
+    for t in taken {
+        if a.x < t.x+t.w+2 && t.x < a.x+a.w+2 && a.y < t.y+t.h+2 && t.y < a.y+a.h+2 { return false }
+    }
+    true
+}
+
+priv fn atlas(sprites: [Sprite], palm: projects.Texture, tall: u64) -> projects.Texture fails { projects.Invalid } {
+    if palm.width > 276 || palm.height > KEPT.h { fail projects.Invalid { message: "The palm covers the letters" } }
+    let out = projects.Texture { width: WIDE, height: tall, pixels: Vec.filled(WIDE*tall, 0u32) }
+    copy_in(mut out, palm, KEPT.x, KEPT.y)
+    copy_in(mut out, barrier(), 888, 454)
+    for s in sprites { copy_in(mut out, s.image, s.x, s.y) }
+    out
+}
+
+priv fn copy_in(mut out: projects.Texture, image: projects.Texture, left: u64, top: u64) {
+    for y in 0..image.height {
+        for x in 0..image.width { out.pixels[(top+y)*out.width+left+x] = image.pixels[y*image.width+x] }
+    }
+}
+
+/// The tables in Blood that examples/driftline/src/scene.blood draws from.
+priv fn vehicles(sprites: [Sprite]) -> str {
+    let out = "// Written by examples/driftline/art. Every angle of every vehicle in the atlas, nose to the right.
+//
+// The marks are the left and right lamp, exhaust pipe and rear tire as x and y, in tenths of a
+// stage pixel from the vehicle's middle on the road. Past a right angle the lamps are on the nose.
+namespace driftline
+"
+    let all = looks()
+    for l in 0..all.len() {
+        let turns: Vec<str> = []
+        let marks: Vec<str> = []
+        for s in sprites {
+            if s.look != l { continue }
+            let b = s.box
+            turns.push("    rend.Turn { at: ${s.degrees*10}, x: ${s.x}, y: ${s.y}, w: ${s.image.width}, h: ${s.image.height}, left: ${b[0]}, top: ${b[1]}, right: ${b[2]}, bottom: ${b[3]} },\n")
+            marks.push("    [${std.text.join(["${m}" for m in s.marks], ", ")}],\n")
+        }
+        let name = all[l].name.clone()
+        out.push("\nconst ${name}_TURNS: [rend.Turn; ${turns.len()}] = [\n${std.text.join(turns, "")}]\n")
+        out.push("const ${name}_MARKS: [[i32; 12]; ${marks.len()}] = [\n${std.text.join(marks, "")}]\n")
+    }
+    out
+}
+
+/// A striped barrier with two lamps. Its stripes are painted on what is there already, so it needs a board of its own.
+priv fn barrier() -> projects.Texture {
+    let b = easel.Board.new(134, 56)
+    let dark = easel.flat(easel.rgb(0x1b1027))
+    for x in [22.0f64, 104.0] {
+        b.fill(easel.rect(x, 14.0, 8.0, 40.0), easel.ramp(x, 0.0, x+8.0, 0.0, [easel.rgb(0xf3d9c9), easel.rgb(0x7d5a78)]))
+        b.fill(easel.rounded(x-10.0, 51.0, 28.0, 5.0, 2.0), dark)
+    }
+    for y in [15.0f64, 33.0] {
+        b.fill(easel.rounded(1.0, y, 132.0, 14.0, 2.0), easel.flat(easel.rgb(0xfff1dc)))
+        // Its stripes end where the board does.
+        b.mode = .Atop
+        for i in 0..7 {
+            let x = -20.0+26.0*i.to_f64()
+            b.fill(easel.polygon([(x, y+14.0), (x+13.0, y+14.0), (x+27.0, y), (x+14.0, y)]), easel.flat(easel.rgb(0xff5a1f)))
+        }
+        b.fill(easel.rect(1.0, y+10.0, 132.0, 4.0), easel.flat(easel.rgb(0x3c0e3c).alpha(89)))
+        b.mode = .Over
+    }
+    for x in [26.0f64, 108.0] {
+        b.fill(easel.ellipse(x, 8.0, 7.0, 7.0), easel.flat(easel.rgb(0xffb327)))
+        b.fill(easel.ellipse(x-1.0, 6.0, 3.0, 3.0), easel.flat(easel.rgb(0xfff6cf)))
+    }
+    b.image
+}

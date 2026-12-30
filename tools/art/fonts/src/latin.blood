@@ -141,20 +141,16 @@ priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fail
     if used > h { fail bad("The letters need $used rows in an area $w wide. It has $h.") }
     let rows = classes(b,true)
     let cols = classes(b,false)
-    let prefix = source_prefix(obj,"FACE","$family $weight, written by tools/art/font.mjs. Its letters are in the atlas at $x, $y, $w by $used.")?
+    let prefix = source_prefix(obj,"FACE","$family $weight, written by ./rend font latin. Its letters are in the atlas at $x, $y, $w by $used.")?
     let out = std.bytes.Bytes.new()
     out.push_str("$prefix: rend.Font = rend.Font {\n    em: $em, rise: ${b.rise}, line: ${b.line}, kinds: ${cols.reps.len()},\n    marks: \"")
     let rgba = Vec.filled<u8>(w*h*4,0)
-    let count = 0u64
-    let texels = 0u64
     for i in 0..b.marks.len() {
         let m = b.marks[i]
         if i != 0 { out.push_byte(10) }
         digits(mut out,m.code,3)?
         for v in [x+m.left,y+m.top,m.w,m.h,m.step,m.x,m.y,rows.ids[i],cols.ids[i]] { digits(mut out,v,2)? }
         if m.w == 0 { continue }
-        count += 1
-        texels += m.w*m.h
         for j in 0..m.h {
             let dst = 4*((m.top+j)*w+m.left)
             for k in 0..m.w {
@@ -172,5 +168,5 @@ priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fail
         for j in cols.reps.view_of() { digits(mut out,pair(b.data,b.marks[i],b.marks[j]).to_u64(),1)? }
     }
     out.push_str("\"\n}\n")
-    Patch { x,y,w,h,used,count,texels,source:std.text.from_utf8_lossy(out.view_of()),rgba:move rgba }
+    Patch { x,y,w,h,source:std.text.from_utf8_lossy(out.view_of()),rgba:move rgba }
 }

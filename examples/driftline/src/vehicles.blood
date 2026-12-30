@@ -1,4 +1,4 @@
-// Written by examples/driftline/art.mjs. Every angle of every vehicle in the atlas, nose to the right.
+// Written by examples/driftline/art. Every angle of every vehicle in the atlas, nose to the right.
 //
 // The marks are the left and right lamp, exhaust pipe and rear tire as x and y, in tenths of a
 // stage pixel from the vehicle's middle on the road. Past a right angle the lamps are on the nose.

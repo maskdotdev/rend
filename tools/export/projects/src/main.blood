@@ -136,12 +136,6 @@ priv fn run(args: [str]) -> u8
     // Before the command stands `game`, or `pixels` in the older spelling.
     if args.len() >= 4 && args[2] == "ota" { return updates_command(args[0], args[1], args[4..]) }
     try {
-        if args.len() == 3 && core_among(["palette-png","png-rows"],args[2]) {
-            let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
-            if args[2] == "png-rows" { std.sys.Stdio.write_out(png_rows(input)?)? }
-            else { std.sys.Stdio.write_out(palette_png(input)?)? }
-            return 0
-        }
         if args.len() == 3 && args[2] == "wasm-calls" {
             let input = std.sys.Stdio.read_all_bytes(256 << 20)?
             std.sys.Stdio.write_out(wasm_batch(input)?)?
@@ -151,11 +145,6 @@ priv fn run(args: [str]) -> u8
             let input = std.sys.Stdio.read_all_bytes(64 << 20)?
             let text = module_replay(input, build_number(args[3]), build_number(args[4]))?
             std.sys.Stdio.write_out(text)?
-            return 0
-        }
-        if args.len() == 3 && args[2] == "font-glyphs" {
-            let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            std.sys.Stdio.write_out(glyph_batch(input)?)?
             return 0
         }
         if args.len() > 3 && args[2] == "page-convert" {

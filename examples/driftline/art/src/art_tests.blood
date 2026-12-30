@@ -1,0 +1,271 @@
+// The packer with frames made here, because the rendered vehicles are not in the repository. The expected values follow
+// from the camera, from the geometry or from a second, slower way to the answer.
+namespace driftline_art
+
+const FRAME: u64 = 128
+const RED: u32 = 0xff0000c8
+const BLUE: u32 = 0xffc80000
+const SKY: u32 = 0xff40ff40
+
+priv fn blank(w: u64, h: u64) -> projects.Texture { projects.Texture { width: w, height: h, pixels: Vec.filled(w*h, 0u32) } }
+
+// A vehicle whose left half is red and right half blue, in front of a green sky. Its matte ends in one column that is
+// half covered, on both sides.
+priv fn render() -> projects.Texture {
+    let out = blank(FRAME, FRAME)
+    for y in 0..FRAME { for x in 0..FRAME {
+        out.pixels[y*FRAME+x] = if y < 80 || y >= 112 || x <= 32 || x >= 95 { SKY } else if x < 64 { RED } else { BLUE }
+    } }
+    out
+}
+priv fn matte() -> projects.Texture {
+    let out = blank(FRAME, FRAME)
+    for y in 80..112 { for x in 32..96 {
+        out.pixels[y*FRAME+x] = 0xff000000 | (if x == 32 || x == 95 { 128u32 } else { 255 })
+    } }
+    out
+}
+priv fn channel(p: u32, c: u32) -> u32 { (p >> (8*c)) & 255 }
+priv fn dot(image: projects.Texture, x: u64, y: u64) -> u32 { image.pixels[y*image.width+x] }
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a-b).abs() <= by }
+priv fn why(w: u64, h: u64) -> str {
+    let sprites: Vec<Sprite> = [block(0, 0, w, h)]
+    try { "${place(mut sprites)?}" } catch { projects.Invalid { message } => message }
+}
+priv fn paint(mut out: Vec<u32>, x: u64, y: u64, image: projects.Texture) {
+    for j in 0..image.height { for i in 0..image.width { out[(y+j)*2048+x+i] = image.pixels[0] } }
+}
+// A vehicle that is only as large as this.
+priv fn block(look: u64, degrees: u64, w: u64, h: u64) -> Sprite {
+    Sprite { look, degrees, image: projects.Texture { width: w, height: h, pixels: Vec.filled(w*h, 0xff000000u32 | (degrees*1000+look+1).to_u32()) },
+        box: [-10, -20, 30, 4], marks: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -12] }
+}
+
+test "a point on a vehicle is where the camera sees it" {
+    let all = looks()
+    let look = all[0]
+    // Straight behind the vehicle the camera is 15.73 m from its tail and 2.824 m above the road.
+    let (x, y) = project(look, 0, [1.0, 0.0, 2.1])
+    assert near(x, 1337.0/15.73, 1e-9) && near(y, 1337.0*2.824/15.73-240.0, 1e-9)
+    // A right angle later the right side is the far or the near one, and the length lies across the picture.
+    let (across, _) = project(look, 90, [0.0, 0.0, 2.1])
+    assert near(across, -2.1*1337.0/17.83, 1e-9)
+    let (_, side) = project(look, 90, [1.0, 2.824, 0.0])
+    assert near(side, -240.0, 1e-9)
+    // Further to the right side is closer to the camera now, so it is lower in the picture.
+    let (_, right) = project(look, 90, [1.0, 0.0, 0.0])
+    let (_, left) = project(look, 90, [-1.0, 0.0, 0.0])
+    assert right > left
+}
+
+test "tenths round half up on both sides of zero" {
+    for (v, expected) in [(1.25f64, 13i64), (1.24, 12), (-1.25, -12), (-1.26, -13), (0.0, 0)] { assert tenths(v) == expected }
+}
+
+test "the edge of a vehicle has its own color and not the sky's" {
+    let car = cut_out(render(), matte())?
+    for y in 80..112 {
+        // Multiplied with its alpha of 128, 200 is 100.
+        assert car.pixels[y*FRAME+32] == 0x80000064
+        assert car.pixels[y*FRAME+95] == 0x80640000
+        assert car.pixels[y*FRAME+33] == RED && car.pixels[y*FRAME+94] == BLUE
+    }
+    assert car.pixels[79*FRAME+50] == 0 && car.pixels[112*FRAME+50] == 0 && car.pixels[90*FRAME+31] == 0
+    // A thin part has nothing solid beside it and keeps what was rendered.
+    let thin = matte()
+    for i in 0..thin.pixels.len() { thin.pixels[i] = if i == 90*FRAME+32 { 0xff000080 } else { 0 } }
+    assert cut_out(render(), thin)?.pixels[90*FRAME+32] == 0x80208020
+    for (w, h) in [(FRAME, FRAME-2), (FRAME-2, FRAME)] {
+        let said = try { let _ = cut_out(render(), blank(w, h))?; "" } catch { projects.Invalid { message } => message }
+        assert said == "A frame and its matte must be squares of the same even size"
+    }
+}
+
+test "a vehicle is mirrored, stands on its shadow and knows its box" {
+    let look = Look { name: "TOY", step: 3, sharp: 0.25, spin: 0.125, lamp: [0.57, 0.665, 2.08] }
+    // 150 pixels wide, so a rendered pixel is 150/128 of one. The vehicle covers 37.5 to 112.5 and 93.75 to 131.25, and
+    // the ground is at 75 + 240/4 = 135.
+    let s = sprite(look, Frame { look: 2, index: 0 }, render(), matte())?
+    assert s.look == 2 && s.degrees == 0
+    let left = 75.0+s.box[0].to_f64()/40.0
+    let top = 75.0+60.0+s.box[1].to_f64()/40.0
+    assert near(s.image.width.to_f64(), (s.box[2]-s.box[0]).to_f64()/40.0, 0.06)
+    assert near(s.image.height.to_f64(), (s.box[3]-s.box[1]).to_f64()/40.0, 0.06)
+    // The filter reaches two rendered pixels further.
+    assert near(top, 93.75, 2.4)
+    let (dx, dy) = (left.round_ties_even().to_u64(), top.round_ties_even().to_u64())
+    assert dot(s.image, 50-dx, 110-dy) == BLUE && dot(s.image, 100-dx, 110-dy) == RED
+    // Behind the vehicle its dark shadow ends softly where the tail stands on the road, a quarter of 238 below 75.
+    for (y, least, most) in [(133u64, 180u32, 230u32), (134, 90, 150), (135, 10, 60)] {
+        let under = dot(s.image, 60-dx, y-dy)
+        assert under >> 24 >= least && under >> 24 <= most
+        assert channel(under, 0) < 12 && channel(under, 1) < 6 && channel(under, 2) < 22
+    }
+    assert s.image.pixels[0] >> 24 < 30
+    // The marks are the camera's, left before right.
+    let (lamp, high) = project(look, 0, look.lamp)
+    assert s.marks[2] == tenths(lamp) && s.marks[0] == tenths(-lamp) && s.marks[1] == tenths(high) && s.marks[3] == tenths(high)
+    let (tire, low) = project(look, 0, look.tire)
+    assert s.marks[10] == tenths(tire) && s.marks[8] == tenths(-tire) && s.marks[11] == tenths(low)
+}
+
+test "a vehicle that spins is smaller and shows the lamps on its nose" {
+    let look = Look { name: "TOY", step: 3, sharp: 0.25, spin: 0.125, lamp: [0.57, 0.665, 2.08] }
+    let slide = sprite(look, Frame { look: 0, index: 16 }, render(), matte())?
+    let spin = sprite(look, Frame { look: 0, index: 17 }, render(), matte())?
+    assert slide.degrees == 48 && spin.degrees == 51
+    assert spin.image.width*10 < slide.image.width*6
+    // The boxes are in stage pixels, whatever the density.
+    assert near((spin.box[2]-spin.box[0]).to_f64(), (slide.box[2]-slide.box[0]).to_f64(), 220.0)
+    let across = sprite(look, Frame { look: 0, index: 30 }, render(), matte())?
+    let past = sprite(look, Frame { look: 0, index: 31 }, render(), matte())?
+    assert across.marks[2] == tenths(project(look, 90, look.lamp).0) && past.marks[2] == tenths(project(look, 93, NOSE).0)
+    assert past.marks[6] == tenths(project(look, 93, look.pipe).0)
+}
+
+test "a fine pattern is averaged before it is made smaller" {
+    let car = render()
+    for y in 80..112 { for x in 32..96 { car.pixels[y*FRAME+x] = if x%2 == 0 { RED } else { 0xff000000 } } }
+    let look = Look { name: "TOY", step: 3, sharp: 0.25, lamp: [0.57, 0.665, 2.08] }
+    let s = sprite(look, Frame { look: 0, index: 0 }, car, matte())?
+    let y = s.image.height/2
+    for x in s.image.width/4..s.image.width*3/4 { assert channel(dot(s.image, x, y), 0) >= 98 && channel(dot(s.image, x, y), 0) <= 102 }
+}
+
+test "a pixel over another keeps its share" {
+    assert over(0xff123456, 0xffffffff) == 0xff123456
+    assert over(0, 0x80402010) == 0x80402010
+    assert over(0x80000040, 0) == 0x80000040
+    // Half of the lower one shows through: 64 + 200*127/255 and 128 + 255*127/255.
+    assert over(0x80000040, 0xff0000c8) == 0xff0000a4
+}
+
+test "every vehicle has a place of its own, the highest that is free" {
+    let sprites: Vec<Sprite> = []
+    for i in 0u64..60 {
+        let word = std.rand.splitmix_word(7, i)
+        sprites.push(block(i%4, i, 150+word%300, 60+(word >> 20)%90))
+    }
+    let tall = place(mut sprites)?
+    assert tall%64 == 0 && tall >= 512 && tall <= 2048
+    for i in 0..sprites.len() {
+        let a = Taken { x: sprites[i].x, y: sprites[i].y, w: sprites[i].image.width, h: sprites[i].image.height }
+        assert a.x+a.w <= 2048 && a.y+a.h <= tall
+        // Neither the palm, the letters nor the barrier, and two clear pixels to every neighbor.
+        assert a.x+a.w+2 <= 610 || a.x >= 1026 || a.y >= 514
+        for j in 0..i {
+            let b = sprites[j].image
+            let (x, y) = (sprites[j].x, sprites[j].y)
+            assert a.x+a.w+2 <= x || x+b.width+2 <= a.x || a.y+a.h+2 <= y || y+b.height+2 <= a.y
+        }
+    }
+    // The first two are the tallest and the wider of two equals.
+    let few: Vec<Sprite> = [block(0, 0, 100, 50), block(0, 1, 200, 80), block(0, 2, 300, 80), block(0, 3, 310, 40)]
+    assert place(mut few)? == 512
+    assert few[2].x == 0 && few[2].y == 0 && few[1].x == 302 && few[1].y == 0
+    assert few[0].x == 504 && few[0].y == 0 && few[3].x == 1026 && few[3].y == 0
+}
+
+test "two clear pixels are the least between neighbors" {
+    let old: Vec<Taken> = [Taken { x: 100, y: 100, w: 50, h: 40 }]
+    for (x, y) in [(152u64, 100u64), (78, 100), (100, 142), (100, 88)] { assert free(old, Taken { x, y, w: 20, h: 10 }) }
+    for (x, y) in [(151u64, 100u64), (79, 100), (100, 141), (100, 89)] { assert !free(old, Taken { x, y, w: 20, h: 10 }) }
+    assert free(old, Taken { x: 2028, y: 0, w: 20, h: 10 }) && !free(old, Taken { x: 2029, y: 0, w: 20, h: 10 })
+}
+
+test "vehicles that do not fit are refused" {
+    assert why(2049, 10) == "A vehicle is wider than the atlas"
+    assert why(2048, 1534) == "2048"
+    let said = why(2048, 1535)
+    assert said == "The atlas is 2112 pixels tall and a browser is sure of only 2048. Lower a density."
+}
+
+test "the atlas holds every picture where the tables say" {
+    let sprites: Vec<Sprite> = [block(0, 1, 70, 30), block(1, 2, 500, 40), block(3, 4, 421, 700)]
+    // This one touches the barrier's right end, where its stripes would go on.
+    let tall = place(mut sprites)?
+    sprites.push(block(2, 9, 90, 60))
+    sprites[3].x = 1026
+    sprites[3].y = 452
+    let palm = projects.Texture { width: 276, height: 512, pixels: Vec.filled(276*512, 0xff00aa00u32) }
+    let image = atlas(sprites, palm, tall)?
+    assert image.width == 2048 && image.height == tall
+    let expected: Vec<u32> = Vec.filled(image.pixels.len(), 0u32)
+    paint(mut expected, 610, 0, palm)
+    for s in sprites.view_of() { paint(mut expected, s.x, s.y, s.image) }
+    let striped = 0u64
+    for y in 0..tall { for x in 0..2048u64 {
+        let p = image.pixels[y*2048+x]
+        if x >= 888 && x < 1022 && y >= 454 && y < 510 { if p != 0 { striped += 1 }; continue }
+        assert p == expected[y*2048+x]
+    } }
+    assert striped > 134*20
+    let wide = projects.Texture { width: 277, height: 2, pixels: Vec.filled(554, 0u32) }
+    let said = try { let _ = atlas(sprites, wide, tall)?; "" } catch { projects.Invalid { message } => message }
+    assert said == "The palm covers the letters"
+}
+
+test "the barrier has striped boards, feet and lamps" {
+    let b = barrier()
+    assert b.width == 134 && b.height == 56
+    let cream = 0xffdcf1ffu32
+    let orange = 0xff1f5affu32
+    // A stripe is 13 wide, begins every 26 and leans one pixel for each row.
+    for top in [15u64, 33] {
+        for i in 0..4u64 {
+            for (row, from) in [(9u64, 10u64), (3, 16)] {
+                assert dot(b, 26*i+from-1, top+row) == cream && dot(b, 26*i+from+1, top+row) == orange
+                assert dot(b, 26*i+from+12, top+row) == orange && dot(b, 26*i+from+14, top+row) == cream
+            }
+        }
+        // The lower part is in shade, and the ends are clear.
+        let shade = dot(b, 27, top+12)
+        assert channel(shade, 0) < 230 && channel(shade, 0) > 160 && shade >> 24 == 255
+        for y in top..top+14 { assert dot(b, 0, y) == 0 && dot(b, 133, y) == 0 }
+    }
+    for x in [26u64, 108] {
+        assert dot(b, x+4, 9) == 0xff27b3ff && dot(b, x-1, 6) == 0xffcff6ff
+        assert dot(b, x, 53) == 0xff27101b
+    }
+    assert dot(b, 67, 5) == 0 && dot(b, 67, 31) == 0 && dot(b, 67, 53) == 0
+}
+
+test "the tables are Blood that the game reads" {
+    let sprites: Vec<Sprite> = [block(0, 0, 40, 30), block(0, 3, 41, 31), block(3, 4, 50, 20)]
+    sprites[1].x = 77
+    sprites[1].y = 88
+    let table = vehicles(sprites)
+    assert table.starts_with("// Written by examples/driftline/art.")
+    assert table.contains("\nnamespace driftline\n")
+    assert table.contains("const PLAYER_TURNS: [rend.Turn; 2] = [\n    rend.Turn { at: 0, x: 0, y: 0, w: 40, h: 30, left: -10, top: -20, right: 30, bottom: 4 },\n    rend.Turn { at: 30, x: 77, y: 88, w: 41, h: 31, left: -10, top: -20, right: 30, bottom: 4 },\n]\n")
+    assert table.contains("const PLAYER_MARKS: [[i32; 12]; 2] = [\n    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -12],\n")
+    assert table.contains("const LIGHT_TURNS: [rend.Turn; 0] = [\n]\n") && table.contains("const TRUCK_MARKS: [[i32; 12]; 1]")
+    // The one that the game has was written the same way.
+    let kept = provide { std.sys.Host } { std.text.from_utf8_lossy(std.sys.Fs.read("examples/driftline/src/vehicles.blood")?) }
+    let lead = table[0..table.find("const PLAYER") ?? 0]
+    assert kept.starts_with(lead)
+    for look in looks() { assert kept.contains("const ${look.name}_TURNS: [rend.Turn; ") && kept.contains("const ${look.name}_MARKS: [[i32; 12]; ") }
+}
+
+test "frames are found by their number and not by their matte" {
+    for (name, number) in [("f0.png", 0i64), ("f12.png", 12), ("f12_matte.png", -1), ("f.png", -1), ("g3.png", -1), ("f3.jpg", -1), ("f-3.png", -1)] {
+        assert (if frame_number(name) is .Some(n) { n.to_i64() } else { -1 }) == number
+    }
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let nothing = try { let _ = open("cars")?; "" } catch { projects.Invalid { message } => message }
+        assert nothing == "Render the vehicles first with tools/art/bloodshot/bake-driftline.sh"
+        for i in 0..4 { std.sys.Fs.make_dir_all("cars/$i")? }
+        let empty = try { let _ = open("cars")?; "" } catch { projects.Invalid { message } => message }
+        assert empty == "There are no frames for PLAYER in cars/0"
+        let car = projects.png_file(render())?
+        let edge = projects.png_file(matte())?
+        for i in 0..4 { std.sys.Fs.write("cars/$i/f0.png", car)?; std.sys.Fs.write("cars/$i/f0_matte.png", edge)? }
+        // Ten comes after two.
+        for n in [10u64, 2] { std.sys.Fs.write("cars/0/f$n.png", car)?; std.sys.Fs.write("cars/0/f${n}_matte.png", edge)? }
+        let sprites = open("cars")?
+        assert ["${s.look}:${s.degrees}" for s in sprites] == ["0:0", "0:6", "0:30", "1:0", "2:0", "3:0"]
+        std.sys.Fs.remove("cars/2/f0_matte.png")?
+        let missing = try { let _ = open("cars")?; "" } catch { projects.Invalid { message } => message }
+        assert missing.starts_with("Cannot read cars/2/f0_matte.png: ")
+    }
+}

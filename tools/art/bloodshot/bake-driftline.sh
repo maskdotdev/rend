@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renders Driftline's vehicles with Bloodshot, for examples/driftline/art.mjs to pack.
+# Renders Driftline's vehicles with Bloodshot, for examples/driftline/art to pack.
 #
 #   tools/art/bloodshot/bake-driftline.sh BLOODSHOT_CHECKOUT [paths per pixel]
 #
@@ -14,7 +14,7 @@ cp "$root/tools/art/bloodshot/driftline_cars.blood" "$shot/src/examples/flagship
 cd "$shot"
 ./scripts/bloodshot build driftline_cars
 rm -rf "$out"
-# look, degrees between frames, then the frames. art.mjs packs every frame it finds here.
+# look, degrees between frames, then the frames. examples/driftline/art packs every frame it finds here.
 render() {
     local dir="$out/$1" picks
     mkdir -p "$dir/matte"

@@ -65,9 +65,8 @@ if [ ! -d tools/art/noto/node_modules ]; then
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
 else
     python3 tests/font_memory.py --full
-    node --test tests/pixels/squares.mjs
-    if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
-    else node tests/games/squares.mjs
+    if [ "${1:-}" = --live ]; then ./tools/checks/run squares --browser
+    else ./tools/checks/run squares
     fi
 fi
 node tests/pixels/quads.mjs cpu
@@ -80,18 +79,20 @@ node tests/pixels/tune.mjs
 check_phase 'Replay inspection'
 node tests/pixels/inspect.mjs
 check_phase 'Art and codecs'
-NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs
 node --test tests/pixels/packet-pack.mjs tests/art.mjs
 ./rend blood test examples/riftfall/art --format=compact
 ./rend blood test examples/foxfire/art --format=compact
+./rend blood test examples/driftline/art --format=compact
 ./rend blood test examples/fractara/art --skip-tag fractara --format=compact
 ./rend blood test tools/art/easel --format=compact
-if [ -d tools/art/node_modules/@fontsource ]; then ./rend blood test tools/art/fonts --format=compact
-else
-    ./rend blood test tools/art/fonts --skip-tag fontsource --format=compact
-    echo 'Skipped the outlines of the locked fonts. They need npm --prefix tools/art ci.'
+absent=none
+if [ ! -d tools/art/node_modules/@fontsource ]; then
+    absent=$absent,fontsource
+    echo 'Skipped the letters of the locked fonts. They need npm --prefix tools/art ci.'
 fi
+if [ ! -d tools/art/noto/node_modules ]; then absent=$absent,noto; fi
+./rend blood test tools/art/fonts --skip-tag "$absent" --format=compact
 check_phase 'Quiver'
 node tests/pixels/quiver.mjs "$@"
 

@@ -41,7 +41,7 @@ In [duo mode](milestone-4.md), hero handles 4 and 5 mean Rowan and Briar togethe
 
 Schema 4 is schema 3 with events. Header words 38 and 39 hold up to eight of them, one per byte from the lowest, as `id * 8 + level`. Ids are 1 to 31, levels 0 to 7, no id repeats and the first zero byte ends the list. They describe what happened during this call, so a render with no ticks and no operation has none. They are not in the checkpoint, and restoring one repeats nothing. A game calls [`Events.emit`](../engine/src/events.blood). A web host calls `readEvents` in [the adapter](../platform/web/game.mjs) and decides how each id sounds. A schema 4 backdrop may also set effect and extra for the game's own backdrop material. Only the web host accepts schema 4. The desktop, mobile and Windows players refuse it.
 
-[Turntable](../engine/src/turntable.blood) draws a solid thing that was painted from many angles, without 3D in the game. `Pose.of` finds the paintings around an angle, and `Canvas.turned` draws the nearer one stretched to the size between them. [Driftline](../examples/driftline/art.mjs) shows how to render, pack and place such a set.
+[Turntable](../engine/src/turntable.blood) draws a solid thing that was painted from many angles, without 3D in the game. `Pose.of` finds the paintings around an angle, and `Canvas.turned` draws the nearer one stretched to the size between them. [Driftline](../examples/driftline/art/src/main.blood) shows how to render, pack and place such a set.
 
 [Chance](../engine/src/chance.blood) has no state of its own. `roll`, `below` and `deal` derive every value from a seed and an index, so a checkpoint and a recording need only the seed. The two stage games on the site keep it in [their World](worlds.md).
 

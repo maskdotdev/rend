@@ -210,3 +210,14 @@ test "a damaged font is refused" {
         assert refused(long)
     }
 }
+
+test "a rounded rectangle loses only its corners" {
+    // Four corners of a square, less a circle of the same size.
+    assert close(sum(painted(rounded(4.0, 6.0, 40.0, 20.0, 8.0))), 800.0-(4.0-std.f64.PI)*64.0, 1.0)
+    let b = painted(rounded(4.0, 6.0, 40.0, 20.0, 8.0))
+    for (x, y) in [(4u64, 6u64), (43, 6), (4, 25), (43, 25)] { assert alpha(b, x, y) == 0 }
+    for (x, y) in [(12u64, 6u64), (35, 6), (12, 25), (35, 25), (4, 14), (4, 17), (43, 14), (43, 17)] { assert alpha(b, x, y) > 250 }
+    // A radius larger than the rectangle makes round ends, and none leaves the rectangle.
+    assert close(sum(painted(rounded(4.0, 6.0, 40.0, 20.0, 99.0))), 400.0+std.f64.PI*100.0, 1.0)
+    assert close(sum(painted(rounded(4.0, 6.0, 40.0, 20.0, 0.0))), 800.0, 0.001)
+}

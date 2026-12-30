@@ -276,7 +276,7 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 | Simplified Chinese | 162,690 | 186,947 |
 | Traditional Chinese | 172,357 | 197,986 |
 
-A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
+A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tools/checks/src/squares.blood).
 
 ## Light and dark
 

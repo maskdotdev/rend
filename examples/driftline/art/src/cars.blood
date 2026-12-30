@@ -1,0 +1,183 @@
+// The rendered vehicles, cut out and laid on their shadows.
+namespace driftline_art
+
+// The camera of tools/art/bloodshot/driftline_cars.blood, in meters and stage pixels.
+priv const LENS: f64 = 1337.0
+priv const BACK: f64 = 15.73
+priv const HIGH: f64 = 2.824
+priv const SIDE: f64 = 600.0
+priv const GROUND: f64 = 240.0
+
+// `step` is degrees between two frames, and `long` and `wide` half the size of the vehicle. `sharp` is atlas pixels for
+// each stage pixel at the player's axle and `spin` the same past 48 degrees. The slide stays sharp on a dense screen. A
+// spin passes too quickly to see, and the rivals are mostly further away. The rest are the marks on the right side.
+priv struct Look {
+    name: str, step: u64, long: f64 = 2.1, wide: f64 = 1.0, sharp: f64 = 1.4, spin: f64 = 1.4,
+    lamp: [f64; 3], pipe: [f64; 3] = [0.63, 0.265, 2.12], tire: [f64; 3] = [0.945, 0.0, 1.27],
+}
+// Past a right angle the lamps are the ones on the nose.
+priv const NOSE: [f64; 3] = [0.6, 0.405, -2.13]
+
+// In the order of their folders.
+priv fn looks() -> Vec<Look> {
+    [
+        Look { name: "PLAYER", step: 3, sharp: 1.65, spin: 0.95, lamp: [0.57, 0.665, 2.08] },
+        Look { name: "LIGHT", step: 4, lamp: [0.58, 0.665, 2.06] },
+        Look { name: "DARK", step: 4, lamp: [0.57, 0.665, 2.08] },
+        Look { name: "TRUCK", step: 4, long: 2.9, wide: 1.35, sharp: 0.85, spin: 0.85,
+            lamp: [1.1, 0.64, 2.94], pipe: [1.1, 0.4, 2.8], tire: [1.1, 0.0, 2.05] },
+    ]
+}
+
+/// A vehicle at one angle. `box` and `marks` are in tenths of a stage pixel, `x` and `y` its place in the atlas.
+priv struct Sprite {
+    look: u64, degrees: u64, image: projects.Texture, box: [i64; 4], marks: [i64; 12], x: u64 = 0, y: u64 = 0,
+}
+
+priv struct Frame { look: u64, index: u64 }
+
+/// Opens every frame in the folders of the looks.
+priv fn open(folder: str) -> Vec<Sprite> needs { std.tasks.Tasks, std.sys.Fs } fails { projects.Invalid } {
+    let all = looks()
+    let frames: Vec<Frame> = []
+    for i in 0..all.len() {
+        let names = try { std.sys.Fs.list("$folder/$i")? } catch {
+            _ => fail projects.Invalid { message: "Render the vehicles first with tools/art/bloodshot/bake-driftline.sh" }
+        }
+        let own: Vec<u64> = []
+        for entry in names.view_of() { if frame_number(entry.name) is .Some(n) { own.push(n) } }
+        if own.is_empty() { fail projects.Invalid { message: "There are no frames for ${all[i].name} in $folder/$i" } }
+        own.sort()
+        for index in own.view_of() { frames.push(Frame { look: i, index }) }
+    }
+    let sprites: Vec<Sprite> = []
+    let made = std.tasks.par_map_dynamic(frames, 1, { f => opened(all[f.look], f, "$folder/${f.look}/f${f.index}") })
+    while made.try_remove(0) is .Some(one) {
+        match move one { .Ready { sprite } => sprites.push(sprite), .Broken { why } => fail projects.Invalid { message: why } }
+    }
+    sprites
+}
+
+// The number in f12.png.
+priv fn frame_number(name: str) -> Option<u64> {
+    if !name.starts_with("f") || !name.ends_with(".png") { return .None }
+    .Some(std.num.parse_u64(name[1..name.len()-4]) ?? return .None)
+}
+
+priv enum Opened { Ready { sprite: Sprite }, Broken { why: str } }
+
+priv fn opened(look: Look, f: Frame, path: str) -> Opened needs { std.sys.Fs } {
+    try {
+        let render = projects.texture_png(read("$path.png")?, "$path.png")?
+        let matte = projects.texture_png(read("${path}_matte.png")?, "${path}_matte.png")?
+        .Ready { sprite: sprite(look, f, render, matte)? }
+    } catch { projects.Invalid { message } => .Broken { why: message } }
+}
+
+/// Stage pixels right of and below the vehicle's middle on the ground line, nose turned right.
+priv fn project(look: Look, degrees: u64, p: [f64; 3]) -> (f64, f64) {
+    let a = degrees.to_f64()*std.f64.PI/180.0
+    let depth = BACK+look.long-(p[2]*a.cos()+p[0]*a.sin())
+    (LENS*(p[0]*a.cos()-p[2]*a.sin())/depth, LENS*(HIGH-p[1])/depth-GROUND)
+}
+
+priv fn tenths(v: f64) -> i64 { (v*10.0+0.5).floor().to_i64() }
+
+/// The render with the red of its matte as alpha. The colors at its edge are mixed with its sky, so they come from just
+/// inside instead. The result is multiplied with its alpha.
+priv fn cut_out(render: projects.Texture, matte: projects.Texture) -> projects.Texture fails { projects.Invalid } {
+    let w = render.width
+    let h = render.height
+    if matte.width != w || matte.height != h || w != h || w%2 != 0 {
+        fail projects.Invalid { message: "A frame and its matte must be squares of the same even size" }
+    }
+    let out = Vec.with_capacity<u32>(w*h)
+    for y in 0..h {
+        for x in 0..w {
+            let a = matte.pixels[y*w+x] & 255
+            if a == 0 { out.push(0); continue }
+            let color = render.pixels[y*w+x]
+            if a < 250 { color = inside(render, matte, x, y) ?? color }
+            let pixel = a << 24
+            for shift in [0u32, 8, 16] { pixel |= (((color >> shift) & 255)*a+127)/255 << shift }
+            out.push(pixel)
+        }
+    }
+    projects.Texture { width: w, height: h, pixels: out }
+}
+
+// The mean of the solid pixels up to two away.
+priv fn inside(render: projects.Texture, matte: projects.Texture, x: u64, y: u64) -> Option<u32> {
+    let sums = [0u32; 3]
+    let n = 0u32
+    for j in std.num.max(y, 2)-2..std.num.min(y+3, render.height) {
+        for i in std.num.max(x, 2)-2..std.num.min(x+3, render.width) {
+            if matte.pixels[j*render.width+i] & 255 < 250 { continue }
+            let p = render.pixels[j*render.width+i]
+            for c in 0..3 { sums[c] += (p >> (8*c).to_u32()) & 255 }
+            n += 1
+        }
+    }
+    if n == 0 { return .None }
+    let mean = 0u32
+    for c in 0..3 { mean |= (sums[c].to_f64()/n.to_f64()).round_ties_even().to_u32() << (8*c).to_u32() }
+    .Some(mean)
+}
+
+/// Mirrors a frame, so that a positive angle turns the nose to the right, and lays its shadow under it.
+priv fn sprite(look: Look, f: Frame, render: projects.Texture, matte: projects.Texture) -> Sprite fails { projects.Invalid } {
+    let degrees = f.index*look.step
+    let k = if degrees <= 48 { look.sharp } else { look.spin }
+    let side = (SIDE*k).ceil().to_u64()
+    let cx = side.to_f64()/2.0
+    let cy = cx+GROUND*k
+
+    let board = easel.Board.new(side, side)
+    let back = look.long-0.12
+    let ground: Vec<(f64, f64)> = []
+    for (x, z) in [(-look.wide, -back), (look.wide, -back), (look.wide, back), (-look.wide, back)] {
+        let (px, py) = project(look, degrees, [x, 0.0, z])
+        ground.push((cx+px*k, cy+py*k))
+    }
+    // Only the soft copy of the shape is seen.
+    let none = easel.flat(easel.rgb(0).alpha(0))
+    board.cast(easel.polygon(ground), none, easel.Shade { color: easel.rgb(0x090312).alpha(230), blur: 6.4*k })
+
+    let size = render.width
+    let car = cut_out(render, matte)?
+    // Halving first averages every rendered pixel.
+    if k <= 1.5 { car = projects.smooth_draw(car, [0, 0, size, size], size/2, size/2, size/2, size/2)? }
+    let small = projects.smooth_draw(car, [0, 0, car.width, car.height], side, side, side, side)?
+    let image = board.image
+    for y in 0..side { for x in 0..side { image.pixels[y*side+x] = over(small.pixels[y*side+side-1-x], image.pixels[y*side+x]) } }
+
+    let box = easel.trim(image, 7)?
+    let marks = [0i64; 12]
+    let spots = [if degrees > 90 { NOSE } else { look.lamp }, look.pipe, look.tire]
+    for i in 0..6 {
+        let spot = spots[i/2]
+        let (px, py) = project(look, degrees, [if i%2 == 0 { -spot[0] } else { spot[0] }, spot[1], spot[2]])
+        marks[2*i] = tenths(px)
+        marks[2*i+1] = tenths(py)
+    }
+    let left = box[0].to_f64()-cx
+    let top = box[1].to_f64()-cy
+    Sprite {
+        look: f.look, degrees, image: cropped(image, box), marks,
+        box: [tenths(left/k), tenths(top/k), tenths((left+box[2].to_f64())/k), tenths((top+box[3].to_f64())/k)],
+    }
+}
+
+priv fn over(top: u32, under: u32) -> u32 {
+    let rest = 255-(top >> 24)
+    if rest == 0 || under == 0 { return top }
+    let out = 0u32
+    for shift in [0u32, 8, 16, 24] { out |= ((top >> shift) & 255)+(((under >> shift) & 255)*rest+127)/255 << shift }
+    out
+}
+
+priv fn cropped(image: projects.Texture, box: [u64; 4]) -> projects.Texture {
+    let pixels = Vec.with_capacity<u32>(box[2]*box[3])
+    for y in box[1]..box[1]+box[3] { for x in box[0]..box[0]+box[2] { pixels.push(image.pixels[y*image.width+x]) } }
+    projects.Texture { width: box[2], height: box[3], pixels }
+}

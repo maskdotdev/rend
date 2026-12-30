@@ -100,6 +100,17 @@ pub fn ellipse(x: f64, y: f64, rx: f64, ry: f64) -> Shape {
     s
 }
 
+/// A rectangle whose corners are quarters of a circle.
+pub fn rounded(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Shape {
+    let r = std.num.min(radius, std.num.min(w, h)/2.0)
+    let s = Shape.new()
+    for (cx, cy, from) in [(x+w-r, y+r, -0.5f64), (x+w-r, y+h-r, 0.0), (x+r, y+h-r, 0.5), (x+r, y+r, 1.0)] {
+        s.arc(cx, cy, r, r, from*std.f64.PI, (from+0.5)*std.f64.PI)
+    }
+    s.close()
+    s
+}
+
 priv fn Shape.end(s: Shape) -> (f64, f64) {
     if s.parts.is_empty() { return (0.0, 0.0) }
     let points = s.parts[s.parts.len()-1].points.view_of()

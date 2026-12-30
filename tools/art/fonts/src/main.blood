@@ -49,8 +49,7 @@ priv fn family_name(obj: std.json.Value, fallback: str) -> str fails { projects.
     family
 }
 priv struct Patch {
-    x: u64, y: u64, w: u64, h: u64, used: u64 = 0, count: u64 = 0, texels: u64 = 0,
-    source: str, rgba: Vec<u8>
+    x: u64, y: u64, w: u64, h: u64, source: str, rgba: Vec<u8>
 }
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(std.sys.Fs.resolve(path)?)? } catch { std.sys.IoError { .. } => false }
@@ -59,10 +58,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     try {
         if args.len() != 4 { fail bad("Usage: ./rend font latin|letters ATLAS.png OPTIONS, ./rend font squares DIR OPTIONS or ./rend font outlines FILE OPTIONS") }
         let obj = std.json.Value.parse(args[3]) ?? fail bad("Invalid font options JSON")
-        if args[1] == "squares" || args[1] == "list" {
-            squares(args[0],obj,args[2],args[1] == "list")?
-            return 0
-        }
+        if args[1] == "squares" { squares(args[0],obj,args[2])?; return 0 }
         if args[1] == "outlines" {
             std.sys.Fs.write_atomic(args[2],outlines(args[0],obj)?)?
             return 0
@@ -70,19 +66,9 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if args[1] != "latin" && args[1] != "letters" { fail bad("Unknown font command") }
         let grow = args[1] == "latin"
         let patch = if grow { latin(args[0],obj)? } else { letters(args[0],obj)? }
-        if args[2] != "-" {
-            if atlas(args[2],patch,grow)? is .Some(png) { std.sys.Fs.write_atomic(args[2],png)? }
-            std.sys.Stdio.write_out(patch.source)?
-            if !grow { std.sys.Stdio.write_out("\n")? }
-            return 0
-        }
-        let header = std.bytes.Bytes.new()
-        for n in [patch.x,patch.y,patch.w,patch.h,patch.used,patch.count,patch.texels,patch.source.len()] {
-            header.push_u32_le(n.to_u32())
-        }
-        std.sys.Stdio.write_out(header.view_of())?
+        if atlas(args[2],patch,grow)? is .Some(png) { std.sys.Fs.write_atomic(args[2],png)? }
         std.sys.Stdio.write_out(patch.source)?
-        std.sys.Stdio.write_out(patch.rgba)?
+        if !grow { std.sys.Stdio.write_out("\n")? }
         0
     } catch {
         projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },

@@ -72,7 +72,7 @@ def check(binary, label, options, budget, repeats, pages):
     require(len(hashes) == 1, f"{label} output changed across runs")
     require(min(peaks) > 0 and max(peaks) <= budget * MIB, f"{label} missing RSS or over budget")
     if pages == 31:
-        require(hashes == {"34b8ef8ac6da5e2e77f34c072fd7ee3833b46f33b51dd0003fde63770ee3e5a3"},
+        require(hashes == {"58504b601d21ff9406d3055e5609e394f57cede9d2f124c2ed5544184b302ca5"},
                 "Hangul table or page bytes changed")
 
 
