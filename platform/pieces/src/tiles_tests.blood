@@ -21,7 +21,7 @@ priv fn wide_order(mut o: rend.Order, place: u32, version: u32) {
 priv struct Sim { wide: bool, misses: u32, given: Vec<(u32, u32)>, s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
 
 priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
-    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, news: 0, blinds: 0, pauses: 0, now: 0, ended: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
+    let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, news: 0, blinds: 0, pauses: 0, now: 0, idle: 0, due: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
         chains: [0; 256], slots: [Slot {}; 1024], needs: [Need {}; 512], wished: [[rend.TileKey { source: 0, z: 0, x: 0, y: 0 }; 32]; 512] }]
     assert t[0].open([most], limit)
     let s = states(cells, 2)
@@ -111,6 +111,8 @@ priv fn Sim.sound(w: Sim) {
         if o.state == LOADING { loading += 1 }
         assert o.refs.to_u32() == refs[i] && o.wishes.to_u32() == wishes[i]
         assert (o.state == ABSENT) == (o.ticket == 0)
+        // Whatever nobody needs is looked at in time.
+        if o.state == LOADING && refs[i] == 0 && wishes[i] == 0 { assert w.t[0].idle != 0 && !early(o.until(o.again), w.t[0].due) }
     }
     // Those that no piece names are all in one row.
     let free = 0u64
@@ -840,4 +842,119 @@ test "tiles: a slow server gets there although the camera leaves before every an
     // Six at first, and they ended twice before they were given the time.
     assert done != 0 && done < 20_000 && w.fetched == 24 && w.way.len() == 0
     for o in w.t[0].slots { assert o.ends == 0 }
+}
+
+/// The view and a place far away in turn, for `near` and `away` milliseconds, while an answer takes `late`. The last 100 ms
+/// away show `fresh` pieces that nobody saw before, after the others may have ended. Says when the place was finished, or 0, and how often anything was fetched.
+priv fn Sim.swing(mut w: Sim, near: u32, away: u32, late: u32, fresh: u32) -> (u32, u64) fails { std.NotFound } {
+    let now = 0u32
+    for turn in 0..18u32 {
+        for (from, count, long) in [(100u32, 4u32, near), (1000, 0, away - 100), (1000 + turn * 40, fresh, 100)] {
+            let end = now + long
+            while now < end {
+                w.stay(from, count, now, now + 16)?
+                now += 16
+                let i = 0u64
+                while i < w.way.len() { let (_, _, since) = w.way[i]; if since + late.to_u64() <= now.to_u64() { let _ = w.came(i, 1000, CAME, now)? } else { i += 1 } }
+                if count == 4 && from == 100 && w.s[0].unfinished() == 0 { return (now, w.fetched) }
+            }
+        }
+    }
+    (0, w.fetched)
+}
+
+test "tiles: a camera that sees something new each time it is away keeps what it learned about a slow way" {
+    // With nothing new the tiles end once, and then have two seconds. A few new ones change nothing about that.
+    let alone = sim(64, 4096)
+    let (done, fetched) = alone.swing(1200, 1200, 3500, 0)?
+    assert done != 0 && done <= 6400 && fetched == 12
+    // Eight need so many places that some of the others have to go at once, and those come one turn later.
+    for (fresh, more) in [(1u32, 0u32), (4, 0), (8, 2400)] {
+        let w = sim(64, 4096)
+        let (at, _) = w.swing(1200, 1200, 3500, fresh)?
+        assert at == done + more
+    }
+}
+
+test "tiles: what a slow way taught lasts when every slot was used before" {
+    let w = sim(64, 65_536)
+    let now = 0u32
+    for from in 0..320u32 {
+        for _ in 0..3u32 {
+            w.stay(5000 + from * 4, 4, now, now + 16)?
+            now += 16
+            while w.way.len() != 0 { let _ = w.came(0, 100, CAME, now)? }
+        }
+    }
+    for o in w.t[0].slots { assert o.state == THERE }
+    // From here one tile that is there has to leave for each new one.
+    w.stay(100, 1, now, now + 16)?
+    w.stay(9000, 0, now + 16, now + 1100)?
+    assert w.way.len() == 0
+    for step in 0..40u32 { w.stay(9000 + step * 40, 4, now + 1100 + step * 16, now + 1116 + step * 16)? }
+    let slot = w.t[0].find(rend.TileKey { z: 3, x: 100, y: 0 })
+    assert slot != SLOTS && w.t[0].slots[slot].state == ABSENT && w.t[0].slots[slot].ends == 1
+}
+
+test "tiles: an order that finds no slots gives nothing on its way more time" {
+    let w = sim(64, 4096)
+    w.stay(100, 1, 0, 16)?
+    let key = rend.TileKey { z: 3, x: 100, y: 0 }
+    w.stay(100, 0, 16, 32)?
+    let slot = w.t[0].find(key)
+    let since = w.t[0].slots[slot].again
+    // Everything else has a use. The pieces that need it are only counted, as if they had come before.
+    let others: Vec<u64> = []
+    for i in 0..SLOTS { if i != slot { others.push(i); w.t[0].name(i, false) } }
+    let list = row_list(300, 1, 0)
+    assert w.s[0].settle(mut list, 300)
+    for valid in [true, false] {
+        w.t[0].frame()
+        w.t[0].prune(mut w.s[0])
+        let entry = w.t[0].unasked(w.s[0])
+        assert entry != ENTRIES
+        w.o[0].begin(rend.Piece { place: 300, width: 256, height: 256 })
+        if valid { w.o[0].final([key, rend.TileKey { z: 9, x: 1, y: 1 }]) } else { w.o[0].final([key]); w.o[0].optional([rend.TileKey { source: 7, z: 9, x: 1, y: 1 }]) }
+        assert w.t[0].take(mut w.s[0], entry, w.o[0]) == valid
+        let o = w.t[0].slots[slot]
+        assert o.state == LOADING && o.refs == 0 && o.wishes == 0 && o.again == since && w.t[0].now == 300 && since < 300
+    }
+    for i in others { w.t[0].unname(i, false) }
+    w.sound()
+}
+
+test "tiles: each one on its way for nobody has its own time" {
+    let w = flown()?
+    // These ended twice before, so they have four seconds.
+    for i in 0..SLOTS { if w.t[0].slots[i].state == LOADING { w.t[0].slots[i].ends = 2 } }
+    w.stay(0, 4, 64, 112)?
+    w.stay(200, 1, 112, 128)?
+    assert w.way.len() == 9
+    w.stay(0, 4, 128, 1120)?
+    assert w.way.len() == 9
+    w.stay(0, 4, 1120, 1152)?
+    assert w.way.len() == 6
+    w.stay(0, 4, 1152, 4048)?
+    assert w.way.len() == 6
+    w.stay(0, 4, 4048, 4080)?
+    assert w.way.len() == 0
+}
+
+test "tiles: one that ended is remembered although it is wanted for a moment and never fetched" {
+    let w = sim(64, 4096)
+    w.stay(100, 1, 0, 16)?
+    w.stay(100, 0, 16, 1050)?
+    assert w.way.len() == 0
+    let key = rend.TileKey { z: 3, x: 100, y: 0 }
+    // Everything that may be on its way at once is needed, so it waits, and then nobody wants it any more.
+    w.stay(200, 16, 1050, 1066)?
+    let list = row_list(200, 16, 0)
+    assert w.way.len() == 16 && w.s[0].settle(mut list, 1066)
+    w.s[0].expect(1, 100, 0, BOTH_SIDES, 5000)
+    w.frame(1066)?
+    let slot = w.t[0].find(key)
+    assert w.t[0].slots[slot].refs == 1 && w.t[0].slots[slot].state == ABSENT
+    w.stay(200, 16, 1082, 1098)?
+    w.stay(300, 16, 1098, 1114)?
+    assert w.t[0].find(key) == slot && w.t[0].slots[slot].ends == 1
 }
