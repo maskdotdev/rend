@@ -1,0 +1,107 @@
+namespace encounter_host
+
+test "forge: asset and revision hashes still match saved cases" {
+    assert forge_asset([97, 115, 115, 101, 116, 0, 239, 187, 191]) == "a93fedd50863fe39"
+    let names = [std.text.repeat("$i", 16) for i in 0..5u64]
+    let material = forge_material("material.json", r#"{"hue":-3.142,"water":0,"glow":2.25,"exposure":0.2,"water":1.0}"#)?
+    assert material.encode() == "[1,2.25,0.2,-3.142]"
+    assert forge_revision(names, material) == "43892b0fb1c63775"
+    for text in ["null", "[]", "{}", r#"{"water":0,"glow":0,"exposure":0.19,"hue":0}"#,
+        r#"{"water":0,"glow":true,"exposure":1,"hue":0}"#, r#"{"water":0,"glow":0,"exposure":1,"hue":0,"other":1}"#] {
+        assert (try forge_material("material.json", text)).is_err()
+    }
+}
+
+test "forge: a partial image and the wrong atlas size never reach the players" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(0x89504e470d0a1a0a)
+    bytes.push_u64_be(0x0000000d49484452)
+    bytes.push_u32_be(1024)
+    bytes.push_u32_be(512)
+    bytes.push_bytes(Vec.filled<u8>(13, 0))
+    bytes.push_u64_be(0x49454e44ae426082)
+    forge_image("atlas.png", bytes, true)?
+    assert (try forge_image("atlas.png", bytes.view_of()[..44], true)).is_err()
+    let changed = bytes.view_of().to_vec()
+    changed[18] = 8
+    forge_image("lake.png", changed, false)?
+    assert (try forge_image("atlas.png", changed, true)).is_err()
+    changed[18] = 17
+    assert (try forge_image("lake.png", changed, false)).is_err()
+}
+
+test "forge: snapshots see a new rule and a deleted rule, skip tests and leave compiler caches alone" {
+    provide { std.sys.MemFs } {
+        for tree in FORGE_TREES { std.sys.Fs.make_dir_all("/r/$tree")? }
+        for path in FORGE_ASSETS {
+            std.sys.Fs.make_dir_all(std.path.parent("/r/$path")?)?
+            std.sys.write_text("/r/$path", "asset")?
+        }
+        for path in ["workspace.blood", "package.lock", "engine/package.blood", "examples/fractara/package.blood"] {
+            std.sys.write_text("/r/$path", "package")?
+        }
+        let stamp = forge_stamp("/r")
+        assert !stamp.starts_with("missing")
+        std.sys.write_text("/r/engine/src/new_tests.blood", "test")?
+        std.sys.write_text("/r/engine/src/.temporary.blood", "writing")?
+        assert forge_stamp("/r") == stamp
+        std.sys.Fs.make_dir_all("/r/engine/src/rules")?
+        std.sys.write_text("/r/engine/src/rules/one.blood", "new")?
+        let files = forge_snapshot("/r", false)?
+        assert forge_stamp("/r") != stamp
+        let hash = std.crypto.Sha256.new()
+        let sources = forge_load("/r", files[FORGE_ASSETS.len()..], mut hash)?
+        forge_sync("/work", sources)?
+        assert std.sys.Fs.read_text("/work/workspace.blood")? == FORGE_WORKSPACE
+        assert std.sys.Fs.read_text("/work/engine/src/rules/one.blood")? == "new"
+        std.sys.write_text("/work/.cache", "keep")?
+        std.sys.Fs.remove("/r/engine/src/rules/one.blood")?
+        assert forge_changed("/r", false, files)
+        forge_sync("/work", forge_load("/r", forge_snapshot("/r", false)?[FORGE_ASSETS.len()..], mut hash)?)?
+        assert !std.sys.Fs.exists("/work/engine/src/rules/one.blood")?
+        assert std.sys.Fs.read_text("/work/.cache")? == "keep"
+    }
+}
+
+test "forge: prune only old regular objects outside the pinned manifests" {
+    provide { std.sys.Stdio.Capture } { provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/objects")?
+        let pinned = "0000000000000000"
+        std.sys.write_text("/objects/$pinned.png", "pinned")?
+        for i in 10..36 { std.sys.write_text("/objects/00000000000000$i.png", "old")? }
+        std.sys.write_text("/objects/keep.png", "mine")?
+        std.sys.Fs.symlink("/objects/keep.png", "/objects/eeeeeeeeeeeeeeee.png")?
+        std.sys.Fs.make_dir_all("/objects/ffffffffffffffff.png")?
+        let manifest = std.json.Value.parse(r#"{"atlas":"0000000000000000"}"#)?
+        forge_prune("/objects", [manifest])
+        let n = std.sys.Fs.list("/objects")?.len()
+        assert n == 15 || n == 16
+        assert std.sys.Fs.read_text("/objects/$pinned.png")? == "pinned"
+        assert std.sys.Fs.read_text("/objects/keep.png")? == "mine"
+        assert std.sys.Fs.exists("/objects/eeeeeeeeeeeeeeee.png")?
+        assert std.sys.Fs.exists("/objects/ffffffffffffffff.png")?
+    } }
+}
+
+test "forge: compiler flags with escaped spaces remain one argument" {
+    assert forge_flags("-I/a\\ b/音\t-lpng16  -L/lib\n") == ["-I/a b/音", "-lpng16", "-L/lib"]
+}
+
+test "forge: a loaded file is immutable and an evicted image is a cache miss" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/objects/stage")?
+        let name = "0123456789abcdef"
+        let file = "$name.png"
+        std.sys.write_text("/objects/stage/$file", "first")?
+        forge_publish("/objects/stage", "/objects", [file.clone()])?
+        std.sys.Fs.remove("/objects/stage/$file")?
+        std.sys.write_text("/objects/stage/$file", "second")?
+        forge_publish("/objects/stage", "/objects", [file.clone()])?
+        assert std.sys.Fs.read_text("/objects/$file")? == "first"
+        std.sys.write_text("/objects/note", "${name}stamp")?
+        assert (forge_cached("/objects", "/objects/note", "stamp") ?? "") == name
+        assert forge_cached("/objects", "/objects/note", "other").is_none()
+        std.sys.Fs.remove("/objects/$file")?
+        assert forge_cached("/objects", "/objects/note", "stamp").is_none()
+    }
+}

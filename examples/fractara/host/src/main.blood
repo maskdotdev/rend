@@ -1,0 +1,152 @@
+namespace encounter_host
+
+priv const DEV_HELP: str = "Usage: ./rend dev fractara --server [--targets native,web] [--paused] [--no-open]
+       ./rend dev fractara --duo [--paused] [--no-open]
+       ./rend dev --server --stop
+
+Use --port N for a loopback port, --restart for a fresh world and --json for a machine-readable reply.
+Use ./rend live fractara --server --help for the controls."
+
+priv fn host_has(args: [str], name: str) -> bool {
+    for arg in args { if arg == name { return true } }
+    false
+}
+
+priv fn dev_options(args: [str]) -> std.json.Value fails { projects.Invalid } {
+    let duo = host_has(args, "--duo")
+    let stop = host_has(args, "--stop")
+    let targets = "native,web"
+    let explicit = false
+    let port = 0u64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--stop" || arg == "--json" { continue }
+        if stop { fail invalid("--stop cannot be combined with $arg") }
+        if host_has(["--no-open", "--paused", "--duo", "--restart"], arg) { continue }
+        let at = arg.find("=") ?? arg.len()
+        let name = arg[..at].clone()
+        if name != "--targets" && name != "--target" && name != "--port" { fail invalid("Unknown option '$arg'. $DEV_HELP") }
+        let value = ""
+        if at < arg.len() { value = arg[at + 1..].clone() }
+        else {
+            if i >= args.len() { fail invalid("$name needs a value.") }
+            value = args[i].clone()
+            i += 1
+        }
+        if name == "--port" { port = control_integer(value, "--port", 0, 65535)? }
+        else { targets = value; explicit = true }
+    }
+    let names = targets.split(",")
+    for name in names { if name != "native" && name != "web" { fail invalid("Choose --targets from native, web. Got '$targets'") } }
+    let native = host_has(names, "native")
+    let web = host_has(names, "web")
+    if !native && !web { fail invalid("Choose at least one of native and web.") }
+    if duo && !(native && web) { fail invalid("Two players need exactly native and web.") }
+    obj([("native", host_bool(native)), ("web", host_bool(web)), ("duo", host_bool(duo)), ("port", number(port)),
+        ("explicit", host_bool(explicit)), ("paused", host_bool(host_has(args, "--paused")))])
+}
+
+priv fn host_api(session: std.json.Value, op: str, target: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let req = obj([("op", string_value(op)), ("target", string_value(target))])
+    let answer = request_api(session, req, 90000)?
+    if !flag(answer, "ok") { fail invalid(txt(answer, "error")) }
+    answer
+}
+
+priv fn dev(root: str, args: [str]) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let opts = dev_options(args)?
+    let dir = "$root/.rend/preview"
+    let s = session_at(dir)?
+    if host_has(args, "--stop") { return host_stop(dir, s)? }
+    let restart = host_has(args, "--restart")
+    if restart { let _ = host_stop(dir, s)? }
+    let reply = if s.is_null() || restart { host_start(root, opts)? } else {
+        if txt(s, "game") == "" {
+            fail invalid("A previous Fractara preview is still running. Use ./rend live fractara --server status to inspect it, or --restart to replace its disposable world with a fresh Blood preview.")
+        }
+        if flag(s, "duo") != flag(opts, "duo") { fail invalid("Use --restart to change between solo and duo play.") }
+        if flag(opts, "explicit") {
+            for name in ["native", "web"] {
+                if flag(opts, name) && !flag(s, name) { fail invalid("Use --restart to add $name to this preview.") }
+            }
+        }
+        if flag(opts, "paused") { let _ = host_api(s, "pause", "all")? }
+        if flag(s, "native") && flag(opts, "native") { let _ = host_api(s, "reopen", "native")? }
+        put(host_api(s, "status", "all")?, "pid", field(s, "pid"))
+    }
+    if !host_has(args, "--no-open") && flag(opts, "web") && (restart || s.is_null() || flag(s, "web")) {
+        let open = if (std.sys.Env.var("REND_OS") ?? "") == "darwin" { "open" } else { "xdg-open" }
+        if (try forge_run(open, [txt(reply, "url")], root)) is .Err(_) {
+            std.sys.Stdio.eprintln("Open ${txt(reply, "url")} in a browser.")
+        }
+    }
+    reply
+}
+
+priv fn live(root: str, req: std.json.Value, duo: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let op = txt(req, "op")
+    let file = txt(req, "file")
+    if op == "replay" || op == "retry" {
+        if file.ends_with(".rendcase") { return replay_case_options(file, req)? }
+        return obj([("ok", host_bool(true)), ("frames", host_list([replay_evidence(file)?]))])
+    }
+    let dir = "$root/.rend/preview"
+    let session = session_at(dir)?
+    if session.is_null() { fail invalid("Start the preview with ./rend dev fractara ${if duo { "--duo" } else { "--server" }}.") }
+    if duo && !flag(session, "duo") { fail invalid("Expected fractara in duo mode. Use ./rend dev fractara --duo --restart.") }
+    if op == "stop" { return host_stop(dir, session)? }
+    request_api(session, req, control_timeout(req))?
+}
+
+priv fn host_command(args: [str]) -> u8 needs { HostIo } fails { projects.Invalid } {
+    if args.len() < 3 || (args[2] != "live" && args[2] != "dev") { fail invalid(DEV_HELP) }
+    let rest = args[3..]
+    let start = args[2] == "dev"
+    if host_has(rest, "--help") || host_has(rest, "-h") {
+        host_print(if start { DEV_HELP } else { control_help() })
+        return 0
+    }
+    let duo = host_has(rest, "--duo")
+    let req = if start { obj([("op", string_value(if host_has(rest, "--stop") { "stop" } else { "status" }))]) }
+        else { control([arg.clone() for arg in rest if arg != "--duo"], duo)? }
+    if txt(req, "op") == "fork" { return if fork_evidence(txt(req, "file"))? { 0 } else { 1 } }
+    let reply = if start { dev(args[0], rest)? } else { live(args[0], req, duo)? }
+    if host_has(rest, "--json") { host_print(reply.encode()) }
+    else { host_print(control_text(req, reply)) }
+    if !flag(reply, "ok") {
+        if txt(reply, "error") != "" { std.sys.Stdio.eprintln(txt(reply, "error")) }
+        return 1
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        std.sys.Process.ignore_sigpipe()
+        let args = std.os.args()
+        if args.len() == 4 && args[0] == "--serve" {
+            if !door_hex(args[3], 32) { return 2 }
+            let opts = std.json.Value.parse(args[2]) ?? return 2
+            let ready = "${args[1]}/.rend/preview/started-${args[3]}"
+            try { host_daemon(args[1], opts, ready)?; 0u8 } catch {
+                projects.Invalid { message } => {
+                    std.sys.Stdio.eprintln(message)
+                    host_write(ready, host_error(message)) ?? ()
+                    1u8
+                }
+            }
+        } else {
+            try { host_command(args)? } catch {
+                projects.Invalid { message } => {
+                    if host_has(args, "--json") { host_print(host_error(message).encode()) }
+                    std.sys.Stdio.eprintln(message)
+                    1u8
+                }
+            }
+        }
+    }
+}
+
+priv fn host_print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }

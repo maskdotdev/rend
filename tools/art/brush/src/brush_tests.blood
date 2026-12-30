@@ -1,0 +1,105 @@
+namespace brush
+
+test "brush: straight RGBA survives clipping, layering and a PNG round trip" {
+    let dst = sheet(3,2)
+    let src = sheet(2,2)
+    rect(mut src,0,0,2,2,rgba(0xff0000,128))
+    rect(mut dst,-1,-1,2,2,rgba(0x0000ff,128))
+    draw(mut dst,src,-1,0)
+    // Red contributes 128/255, blue 128*127/255², opacity rounds to 192.
+    assert dst.pixels == [0xc05500aau32, 0, 0, 0x800000ff, 0, 0]
+    assert projects.texture_png(png(dst),"example.png")?.pixels == dst.pixels
+    tint(mut dst,rgb(0xff8040))
+    assert dst.pixels == [0xc04080ffu32, 0, 0, 0x804080ff, 0, 0]
+}
+
+test "brush: trim includes the threshold and fitting keeps transparent padding" {
+    let src = sheet(5,5)
+    src.pixels[0] = rgba(0xffffff,11)
+    src.pixels[8] = rgba(0xffffff,12)
+    src.pixels[11] = rgb(0xffcc00)
+    assert trim(src,12)? == (1u64,1u64,3u64,2u64)
+    let cell = crop(src,3,1,3,2)
+    assert cell.pixels == [0x0cffffffu32,0,0,0,0,0]
+    let refused = try { let _ = trim(cell,13)?; false } catch { projects.Invalid { .. } => true }
+    assert refused
+    let dst = sheet(8,7)
+    fit(mut dst,cell,1,1,6,5,1,12)?
+    assert trim(dst,1)? == (3u64,2u64,3u64,3u64)
+}
+
+test "brush: transparent colors do not bleed into a filtered silhouette" {
+    let src = sheet(2,1)
+    src.pixels[0] = rgba(0xff0000,0)
+    src.pixels[1] = rgb(0x0000ff)
+    let result = resized(src,0,0,2,1,5,1)
+    assert result.pixels[2] & 0xffffff == 0xff0000
+    assert result.pixels[2] >> 24 >= 127 && result.pixels[2] >> 24 <= 128
+    for p in result.pixels { assert p & 0xffff == 0 }
+}
+
+test "brush: gradients sample pixel centers and extend their end colors" {
+    let dst = sheet(4,1)
+    let stops = [(0.0f64,rgb(0x000000)),(0.5,rgb(0xff0000)),(1.0,rgb(0xffffff))]
+    fill(mut dst,0,0,4,1,linear(0.5,0.5,2.5,0.5,stops))
+    assert dst.pixels == [0xff000000u32,0xff0000ff,0xffffffff,0xffffffff]
+    let halo = oval(3.0,4.0,2.0,4.0,stops)
+    assert sample(halo,2.0,4.0) == sample(halo,3.0,6.0)
+    assert sample(halo,3.0,2.0) == rgb(0xff0000)
+}
+
+test "brush: subpixel coverage, closed miters and open ends" {
+    let dst = sheet(8,8)
+    let ink = solid(rgb(0xabcdef))
+    polygon(mut dst, [(-1.0,0.0),(1.0,0.0),(0.0,1.0),(-1.0,1.0)], ink)
+    assert dst.pixels[0] == 0x80efcdab
+    stroke(mut dst, [(2.0,2.0),(6.0,2.0),(6.0,6.0),(2.0,6.0)], 2.0, true, ink)
+    let count = 0u64
+    for p in dst.pixels { if p == rgb(0xabcdef) { count += 1 } }
+    assert count == 32 && dst.pixels[3*8+3] == 0 && dst.pixels[6*8+6] == rgb(0xabcdef)
+    stroke(mut dst, [(3.0,3.5),(4.0,3.5)], 1.0, false, ink)
+    assert dst.pixels[3*8+3] == rgb(0xabcdef) && dst.pixels[3*8+4] == 0
+}
+
+test "brush: a Gaussian shadow falls outside the source" {
+    let dot = sheet(1,1)
+    dot.pixels[0] = rgb(0xffffff)
+    let dst = sheet(7,7)
+    shadow(mut dst,dot,3,3,2.0,rgb(0x203040))
+    // Sample exp(-(x²+y²)/2) on the 7x7 grid, normalize and round
+    // each coverage to a byte. Independent rounding leaves a sum of 249.
+    let expected = [0u32,0,0,0,0,0,0,
+                    0,1,3,5,3,1,0,
+                    0,3,15,25,15,3,0,
+                    0,5,25,41,25,5,0,
+                    0,3,15,25,15,3,0,
+                    0,1,3,5,3,1,0,
+                    0,0,0,0,0,0,0]
+    for i in 0..49 { assert dst.pixels[i] >> 24 == expected[i] }
+}
+
+test "brush: turning a tile preserves registration and samples past its edge" {
+    let tile = sheet(2,1)
+    tile.pixels[0] = rgb(0xff0000)
+    tile.pixels[1] = rgb(0x0000ff)
+    let dst = sheet(3,3)
+    turned(mut dst,tile,1.0,0.0,0.0,0.0,0.0,false)
+    turned(mut dst,tile,2.0,1.0,0.0,0.0,0.0,true)
+    turned(mut dst,tile,0.5,2.0,0.0,0.0,0.0,false)
+    assert dst.pixels == [0u32,0xff0000ff,0xffff0000,0xffff0000,0xff0000ff,0,0x800000ff,0xff800080,0x80ff0000]
+}
+
+test "brush: full arcs close cleanly and Bezier segments share their endpoint" {
+    let dst = sheet(12,12)
+    let ink = solid(rgb(0x00ff00))
+    let circle = arc(6.0,6.0,4.0,4.0,0.0,TAU)
+    stroke(mut dst,circle,2.0,true,ink)
+    assert dst.pixels[6*12+6] == 0
+    for i in [6u64*12+9,6*12+2,9*12+6,2*12+6] { assert dst.pixels[i] >> 24 > 240 }
+    let path: Vec<(f64,f64)> = [(0.0,6.0)]
+    quadratic(mut path,(6.0,-2.0),(12.0,6.0))
+    assert path[path.len()-1] == (12.0,6.0)
+    cubic(mut path,(12.0,10.0),(0.0,10.0),(0.0,6.0))
+    polygon(mut dst,path,ink)
+    assert dst.pixels[6*12+6] == rgb(0x00ff00) && dst.pixels[11*12+6] == 0
+}

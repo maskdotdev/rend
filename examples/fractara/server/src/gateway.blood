@@ -1,0 +1,199 @@
+namespace fixture
+
+// One fresh Phoenix V2 session per seat. The encounter submits one request at
+// a time, but a heartbeat can overlap it. Both waits run the same event pump.
+struct Gateway {
+    socket: GatewaySocket = GatewaySocket {},
+    failure: str = "", mismatch: bool = false,
+    last_ref: u64 = 0, event_count: u64 = 0, last_sequence: u64 = 0,
+    heartbeat: str = "", next_beat: u64 = 0,
+    mob_id: str = "", topic: str = "", join_ref: str = "",
+    session: std.json.Value = .Null, zone_id: str = "", catalog_hash: str = "", schema: u64 = 0
+}
+
+fn Gateway.close(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    g.socket.finish()
+    if g.failure == "" { g.failure = "gateway connection is closed" }
+}
+
+fn Gateway.lost(mut g: Gateway, message: str) -> Fault needs { std.sys.Net } {
+    g.socket.drop_socket()
+    if g.failure == "" { g.failure = message.clone() }
+    Fault { message: g.failure.clone() }
+}
+
+fn Gateway.post(mut g: Gateway, join_ref: str, topic: str, event: str, payload: std.json.Value, until: u64) -> str
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if g.failure != "" { fail Fault { message: g.failure.clone() } }
+    g.last_ref += 1
+    let reference = "${g.last_ref}"
+    let join: std.json.Value = if event == "phx_join" { string_value(reference) }
+        else if join_ref == "" { .Null } else { string_value(join_ref) }
+    let frame: Vec<std.json.Value> = [join, string_value(reference), string_value(topic), string_value(event), payload.clone()]
+    let text = std.json.encode(frame)
+    g.socket.write(1, text, until) catch { Fault { message } => fail g.lost(message) }
+    reference
+}
+
+fn Gateway.beat(mut g: Gateway) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let now = gateway_time()
+    if now < g.next_beat { return }
+    if g.heartbeat != "" { fail g.lost("gateway did not answer heartbeat on phoenix within 10000 ms") }
+    g.next_beat = now + 10000
+    g.heartbeat = g.post("", "phoenix", "heartbeat", std.json.object().finish(), g.next_beat)?
+}
+
+// Ignore late and unrelated replies. Stop exactly at the requested ACK, even
+// if the following event arrived in the same read. This keeps the receipt's
+// event count in agreement with the world the player saw at that instant.
+fn Gateway.drain(mut g: Gateway, mut p: Projection, reference: str, topic: str) -> Option<std.json.Value>
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if g.failure != "" { fail Fault { message: g.failure.clone() } }
+    for _ in 0..256 {
+        let .Some(data) = g.socket.message()? else { break }
+        let event = gateway_decode(data)?
+        if event.name == "phx_reply" {
+            if event.topic == "phoenix" && event.reference == g.heartbeat { g.heartbeat = "" }
+            if reference != "" && event.reference == reference && topic == event.topic { return .Some(event.payload) }
+            continue
+        }
+        g.event_count += 1
+        p.receive(event.topic, event.name, event.payload) catch {
+            Fault { message } => { g.mismatch = true; fail Fault { message } }
+        }
+        if event.name == "phx_error" || event.name == "phx_close" {
+            fail Fault { message: "gateway ended ${event.topic} (${event.name})" }
+        }
+    }
+    g.beat()?
+    .None
+}
+
+fn Gateway.pump(mut g: Gateway, mut p: Projection) needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let _ = g.drain(mut p, "", "") catch { Fault { message } => fail g.lost(message) }
+}
+
+struct GatewayReply { reference: str, status: str, response: std.json.Value }
+
+fn Gateway.request(mut g: Gateway, mut p: Projection, join_ref: str, topic: str, event: str, payload: std.json.Value) -> GatewayReply
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let until = gateway_time() + 20000
+    let reference = g.post(join_ref, topic, event, payload, until)?
+    loop {
+        let reply = g.drain(mut p, reference, topic) catch { Fault { message } => fail g.lost(message) }
+        if reply is .Some(answer) {
+            return GatewayReply { reference, status: text_field(answer, "status"), response: field(answer, "response") }
+        }
+        if gateway_time() >= until { fail Fault { message: "gateway did not answer ${event} on ${topic} within 20000 ms" } }
+        gateway_wait(until)?
+    }
+}
+
+// A loading zone may explicitly ask for another join. Commands never retry.
+fn Gateway.join_scope(mut g: Gateway, mut p: Projection, topic: str, payload: std.json.Value) -> GatewayReply
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let deadline = gateway_time() + 20000
+    let delay = 20u64
+    loop {
+        let reply = g.request(mut p, "", topic, "phx_join", payload)?
+        if reply.status == "ok" { return reply }
+        let reason = field(reply.response, "reason")
+        let until = gateway_time() + delay
+        if field(reason, "retryable").as_bool() != .Some(true) || until > deadline {
+            fail Fault { message: "${topic} join failed: ${gateway_problem(reason)}" }
+        }
+        while gateway_time() < until {
+            if stopping() { fail Fault { message: "gateway stopped" } }
+            g.pump(mut p)?
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        delay = std.num.min(delay * 2, 250)
+    }
+}
+
+fn Gateway.sync_sequence(mut g: Gateway, sequence: u64) {
+    if sequence > g.last_sequence && sequence <= 9007199254740991 { g.last_sequence = sequence }
+}
+
+fn Gateway.connect(mut g: Gateway, world: World, mut p: Projection)
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let port = gateway_validate(world)?
+    g.close()
+    g = Gateway { mob_id: text_field(world.mob, "id") }
+    let compatibility = gateway_compatibility(gateway_config(port)?)?
+    g.socket.raw = std.os.into_raw(gateway_upgrade(port, world.origin, world.token, mut g.socket.incoming)?)
+    errdefer g.close()
+    g.next_beat = gateway_time() + 10000
+    let bootstrap = g.request(mut p, "", BOOTSTRAP_TOPIC, "phx_join", std.json.object().finish())?
+    if bootstrap.status != "ok" {
+        let problem = gateway_problem(field(bootstrap.response, "reason"))
+        fail Fault { message: "session join failed: ${problem}" }
+    }
+    let id = gateway_id("rend-connect-")?
+    let character = text_field(world.character, "id")
+    let envelope = gateway_envelope(id, "session.connect", 0, character, compatibility)
+    let ack = g.request(mut p, bootstrap.reference, BOOTSTRAP_TOPIC, "client_command", envelope)?.response
+    gateway_ack(ack, id)?
+    let status = text_field(ack, "status")
+    if status != "accepted" {
+        let problem = gateway_problem(field(ack, "error"))
+        fail Fault { message: "session.connect ${status}: ${problem}" }
+    }
+    let result = field(ack, "result")
+    let session_id = text_field(result, "session_id")
+    if session_id == "" || text_field(result, "character_id") != character {
+        fail Fault { message: "session.connect returned another session" }
+    }
+    let session = std.json.object()
+    session.push("session_id", string_value(session_id))
+    session.push("character_id", string_value(character))
+    session.push("connected_at", string_value(text_field(result, "connected_at")))
+    g.session = session.finish()
+    let scope = std.json.object()
+    scope.push("session_id", string_value(session_id))
+    let _ = g.join_scope(mut p, "character:${character}", scope.clone().finish())?
+    let zone = text_field(world.character, "zone_id")
+    let topic = "overworld:${zone}"
+    let capabilities: Vec<std.json.Value> = [string_value("aoi_interest_v3")]
+    scope.push("capabilities", .List { items: (move capabilities).items })
+    let reply = g.join_scope(mut p, topic, scope.finish())?
+    let aoi = field(reply.response, "aoi_v3")
+    g.topic = topic
+    g.join_ref = reply.reference
+    g.zone_id = text_field(reply.response, "zone_id")
+    g.schema = uint_field(aoi, "schema_version")
+    g.catalog_hash = text_field(aoi, "catalog_hash")
+    g.sync_sequence(uint_field(reply.response, "last_actor_action_seq"))
+}
+
+fn Gateway.receipt(mut g: Gateway, id: str, sequence: u64, ack: std.json.Value) -> std.json.Value fails { Fault } {
+    gateway_ack(ack, id)?
+    g.sync_sequence(uint_field(field(ack, "result"), "actor_action_seq"))
+    g.sync_sequence(uint_field(field(field(ack, "error"), "details"), "last_actor_action_seq"))
+    let projection = std.json.object()
+    projection.push("topic", string_value(g.topic))
+    projection.push("zone_id", string_value(g.zone_id))
+    projection.push("catalog_hash", string_value(g.catalog_hash))
+    projection.push("schema_version", number(g.schema))
+    projection.push("events_before_ack", number(g.event_count))
+    let receipt = std.json.object()
+    receipt.push("ack", ack)
+    receipt.push("command_id", string_value(id))
+    receipt.push("actor_action_seq", number(sequence))
+    receipt.push("session", g.session)
+    receipt.push("projection", projection.finish())
+    receipt.finish()
+}
+
+fn Gateway.send(mut g: Gateway, command: str, payload: std.json.Value, mut p: Projection) -> std.json.Value
+    needs { Stop, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    gateway_command(g.mob_id, command, payload)?
+    let id = gateway_id("rend-")?
+    g.last_sequence += 1
+    let sequence = g.last_sequence
+    let envelope = gateway_envelope(id, command, sequence, "", payload)
+    let topic = g.topic.clone()
+    let join_ref = g.join_ref.clone()
+    let reply = g.request(mut p, join_ref, topic, "client_command", envelope)?
+    g.receipt(id, sequence, reply.response)?
+}

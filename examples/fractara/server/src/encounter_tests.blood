@@ -1,0 +1,316 @@
+namespace fixture
+
+// Unit checks on the public wire values. No database, gateway or game loop.
+priv fn encounter_view() -> Snapshot {
+    Snapshot {
+        character: CharacterView { character_id: "hero", level: 20.0, health: 90.0, max_health: 100.0, gold: 7.0,
+            position: Geo { known: true, lng: 179.9999 } },
+        mob: MobView { mob_id: "geomob|a", level: 20.0, health: 0.1, max_health: 236.0, in_view: true,
+            position: Geo { known: true, lng: -179.9999 } },
+        inventory: InventoryView { synced: true, bolas: 3, rift_motes: 0 },
+        view: ViewStatus { synced: true, catalog_matched: true },
+    }
+}
+
+priv fn changed_facts(mut seen: Shown, v: Snapshot, now: u64, joining: bool, hero: u64, win: u64) -> Vec<Notice> {
+    let out: Vec<Notice> = []
+    for fact in facts_of(v, now, hero, win) {
+        if show_fact(mut seen, fact, joining, hero != 1) { out.push(fact) }
+    }
+    out
+}
+
+test "encounter: a join needs a complete view and only changes repeat" {
+    let v = encounter_view()
+    assert settled(v, 0)
+    let seen = Shown {}
+    let initial = changed_facts(mut seen, v, 0, true, 1, 0)
+    assert initial.len() == 6
+    for i in 0..6u64 { assert initial[i].tag == i + 2 }
+    assert initial[0] == Notice { tag: 2, value: 1, aux: 20 }
+    assert initial[2] == Notice { tag: 4, value: 3, aux: 7 }
+    assert initial[4] == Notice { tag: 6, value: 1, aux: 236 }
+    assert initial[5] == Notice { tag: 7, value: 22 }
+    v.character.position.lng = 0.0
+    assert changed_facts(mut seen, v, 10, false, 1, 0).len() == 0
+    v.character.health = 4.2
+    let changed = changed_facts(mut seen, v, 20, false, 1, 0)
+    assert changed.len() == 1 && changed[0] == Notice { tag: 3, value: 5, aux: 100 }
+    v.inventory.synced = false
+    assert !settled(v, 0)
+    assert facts_of(v, 0, 1, 0).len() == 7
+    v.inventory.synced = true
+    v.character.gold = -1.0
+    assert !settled(v, 0)
+    v.character.gold = 7.0
+    v.mob.in_view = false
+    assert !settled(v, 0) && settled(v, 1)
+}
+
+test "encounter: deadlines stay absolute until delivery and clear once on rejoin" {
+    let v = encounter_view()
+    let seen = Shown {}
+    let _ = changed_facts(mut seen, v, 0, true, 1, 0)
+    v.stun.expires_at_ms = 1001
+    let active = changed_facts(mut seen, v, 1, false, 1, 0)
+    assert active.len() == 1 && active[0] == Notice { tag: 8, value: 2, aux: 1001 }
+    let wire = notice_json(active[0], 1)
+    assert uint_field(wire, "aux") == 60 && uint_field(wire, "expiresAtMs") == 1001
+    assert remaining_ticks(1001, 1000) == 1 && remaining_ticks(1001, 1002) == 0
+    assert changed_facts(mut seen, v, 1000, false, 1, 0).is_empty()
+    v.stun.expires_at_ms = 3000
+    assert changed_facts(mut seen, v, 1001, false, 1, 0)[0].aux == 3000
+    let reconnect = changed_facts(mut seen, v, 3000, true, 1, 0)
+    assert reconnect.len() == 7 && reconnect[6] == Notice { tag: 8, value: 2 }
+    assert field(notice_json(reconnect[6], 3000), "expiresAtMs").is_null()
+    assert changed_facts(mut seen, v, 3001, true, 1, 0).len() == 6
+    assert changed_facts(mut seen, v, 3100, false, 1, 0).is_empty()
+}
+
+test "encounter: the other player's reward is only a stage and blocks the respawn" {
+    let v = encounter_view()
+    let seen = Shown {}
+    let _ = changed_facts(mut seen, v, 0, true, 6, 0)
+    let paired = changed_facts(mut seen, v, 1, false, 4, 0)
+    assert paired.len() == 1 && paired[0] == Notice { tag: 2, value: 4, aux: 20 }
+    v.rift_motes.push(Mote { world_item_id: "theirs", quantity: 23.0, dropped_by_character_id: "partner" })
+    assert resolve_handle(3, v, 4, 1) == "" && resolve_handle(2, v, 4, 1) == ""
+    let shared = changed_facts(mut seen, v, 1, false, 4, 1)
+    assert shared.len() == 2 && shared[0] == Notice { tag: 6, aux: 236 } && shared[1] == Notice { tag: 14, value: 1 }
+    let next = changed_facts(mut seen, v, 1, false, 4, 2)
+    assert next.len() == 1 && next[0] == Notice { tag: 14, value: 2 }
+    let observation = observed_view(v, 2, 1)
+    assert field(observation, "foe").is_null() && field(observation, "ground").is_null()
+    assert !observation.encode().contains("theirs")
+    v.rift_motes.push(Mote { world_item_id: "mine", quantity: 13.0, dropped_by_character_id: "hero" })
+    let owned = facts_of(v, 1, 4, 2)
+    assert owned[owned.len() - 1] == Notice { tag: 9, value: 3, aux: 13 }
+    assert resolve_handle(3, v, 4, 2) == "mine"
+    v.inventory.rift_motes = 13
+    assert field(observed_view(v, 2, 1), "ground").is_null()
+    assert facts_of(v, 1, 4, 2)[6] == Notice { tag: 10, value: 13 }
+}
+
+test "encounter: a removed drop clears without a pickup and a kill requires its own drop" {
+    let v = encounter_view()
+    let seen = Shown {}
+    let _ = changed_facts(mut seen, v, 0, true, 1, 0)
+    v.kill.event_id = "hit"
+    assert !witnessed(.Kill, v, false, 0, 0)
+    v.rift_motes.push(Mote { world_item_id: "loot", dropped_by_character_id: "hero", quantity: 23.0 })
+    assert witnessed(.Kill, v, false, 0, 0)
+    let drop = changed_facts(mut seen, v, 0, false, 1, 0)
+    assert drop.len() == 2 && drop[1] == Notice { tag: 9, value: 3, aux: 23 }
+    v.rift_motes.clear()
+    let gone = changed_facts(mut seen, v, 0, false, 1, 0)
+    assert gone.len() == 1 && gone[0] == Notice { tag: 9 }
+    assert !witnessed(.Credit(23), v, false, 0, 0)
+    v.inventory.rift_motes = 23
+    v.inventory.synced = false
+    assert !witnessed(.Credit(23), v, false, 0, 0)
+    v.inventory.synced = true
+    assert witnessed(.Credit(23), v, false, 0, 0)
+}
+
+test "encounter: a solo throw needs a newer stun, a shared throw can meet a partner's kill" {
+    let v = encounter_view()
+    v.stun.expires_at_ms = 500
+    assert !witnessed(.Throw(500), v, false, 0, 400)
+    assert witnessed(.Throw(0), v, true, 0, 400)
+    assert !witnessed(.Throw(0), v, true, 0, 501)
+    assert witnessed(.Throw(0), v, true, 1, 501)
+    assert !witnessed(.SavedStun, v, true, 1, 501)
+}
+
+test "encounter: refused handles and replies preserve the selected, sent and acknowledged ids" {
+    let v = encounter_view()
+    let r = RequestRecord { serial: 8, pending: 2 }
+    let invalid = try encounter_command(mut r, v, 1, 1, 0)
+    assert invalid.is_err() && r.selected == "hero" && r.sent == ""
+    let call = encounter_command(mut r, v, 2, 1, 0)?
+    assert call.name == "combat.attack_mob" && text_field(call.payload, "mob_id") == "geomob|a"
+    let other = std.json.Value.parse(r#"{"status":"accepted","result":{"result_type":"combat.mob.attacked","mob_id":"geomob|b","requested_mob_id":"geomob|a","killed":true}}"#)?
+    let mismatch = try check_receipt(mut r, other, "hero")
+    assert mismatch is .Err(EncounterProblem { code: 4, .. })
+    let row = request_json(r)
+    assert text_field(row, "selectedId") == "geomob|a" && text_field(row, "sentId") == "geomob|a"
+    assert text_field(row, "serverId") == "geomob|b"
+    let survived = std.json.Value.parse(other.encode().replace("geomob|b", "geomob|a").replace("true", "false"))?
+    let refusal = try check_receipt(mut r, survived, "hero")
+    assert refusal is .Err(EncounterProblem { code: 9, .. })
+    assert field(request_json(r), "killed").as_bool() == .Some(false)
+}
+
+test "encounter: a pickup receipt must name the player, item, quantity and zero remainder" {
+    let ok = r#"{"status":"accepted","result":{"result_type":"inventory.world_item.picked_up","world_item_id":"ground","character_id":"hero","item_id":"rift_mote","quantity":23,"remaining_quantity":0}}"#
+    let r = RequestRecord { serial: 1, pending: 3, sent: "ground" }
+    check_receipt(mut r, std.json.Value.parse(ok)?, "hero")?
+    assert r.quantity == 23 && r.server == "ground"
+    for (a,b) in [("hero","ally"), ("rift_mote","bolas"), ("23","0"), ("23","2.5"), ("ground","theirs"), ("remaining_quantity","missing")] {
+        let ack = std.json.Value.parse(ok.replace(a,b))?
+        let refused = try check_receipt(mut r, ack, "hero")
+        assert refused is .Err(EncounterProblem { code: 4, .. })
+    }
+}
+
+test "encounter: inspection errors disclose neither addresses nor tokens" {
+    assert encounter_message("a\n  b ws://127.0.0.1:9/x 127.0.0.1:80 short-token", "short-token") == "a b [address] [address] [redacted]"
+    assert encounter_message("Refused postgres://postgres:pw@127.0.0.1:5432/x with seeded-guest-token-0123456789-abcdefghijk", "") == "Refused [address] with [redacted]"
+    assert receipt_id("geomob|123-a.b:c_d") == "geomob|123-a.b:c_d" && receipt_id("bad id") == ""
+    let text = ""
+    for _ in 0..500 { text.push("x ") }
+    assert encounter_message(text, "").len() == 240
+}
+
+test "encounter: bounded inspections include pending work but checkpoints never do" {
+    let game = Encounter {}
+    let offline = try game.checkpoint()
+    assert offline.is_err()
+    game.live = true
+    game.connections = 3
+    for i in 1..=40u64 {
+        assert game.accept_serial(i)
+        let record = RequestRecord { serial: i, pending: 4, status: "accepted" }
+        game.finish_request(record)
+    }
+    assert !game.accept_serial(1) && !game.accept_serial(40) && !game.accept_serial(9007199254740992)
+    let checkpoint = game.checkpoint()?
+    assert uint_field(checkpoint, "connections") == 3 && uint_field(checkpoint, "lastSerial") == 40
+    let rows = field(checkpoint, "requests")
+    assert rows.len() == 32 && uint_field(rows.at(0) ?? .Null, "serial") == 9
+    assert game.accept_serial(41)
+    let pending = RequestRecord { serial: 41, pending: 1, selected: "mob", sent: "mob" }
+    let busy = game.busy_report(request_json(pending))
+    let report = field(busy, "requests")
+    assert field(busy, "stored").is_null() && report.len() == 32
+    assert uint_field(report.at(0) ?? .Null, "serial") == 10
+    let last = report.at(31) ?? .Null
+    assert uint_field(last, "serial") == 41 && text_field(last, "status") == "pending" && field(last, "serverId").is_null()
+    let refused = try game.checkpoint()
+    assert refused.is_err()
+    let branch = Encounter { live: true }
+    restore_requests(mut branch, checkpoint)
+    assert branch.checkpoint()?.encode() == checkpoint.encode()
+    assert branch.accept_serial(41)
+    branch.finish_request(RequestRecord { serial: 41, pending: 2, status: "rejected" })
+    assert text_field(field(checkpoint, "requests").at(31) ?? .Null, "command") == "reconnect"
+    assert uint_field(branch.checkpoint()?, "lastSerial") == 41
+}
+
+test "encounter: an accepted throw can still be resisted, and a refusal is distinct from a mismatch" {
+    let r = RequestRecord { serial: 1, pending: 1, sent: "mob" }
+    let ok = r#"{"status":"accepted","result":{"result_type":"combat.bolas.thrown","mob_id":"mob","resisted":false,"immobilize_duration_ms":1400}}"#
+    check_receipt(mut r, std.json.Value.parse(ok)?, "hero")?
+    assert uint_field(request_json(r), "stunMs") == 1400
+    let resisted = std.json.Value.parse(ok.replace("false", "true"))?
+    let failed = try check_receipt(mut r, resisted, "hero")
+    assert failed is .Err(EncounterProblem { code: 8, .. })
+    let denied = std.json.Value.parse(r#"{"status":"rejected","error":{"code":"combat.out_of_range"}}"#)?
+    let rejected = try check_receipt(mut r, denied, "hero")
+    assert rejected is .Err(EncounterProblem { code: 7, .. })
+}
+
+priv layer EncounterRunning: Stop { fn requested() -> bool { false } }
+
+test "encounter: an invalid world goes offline without adopting a prefix or sending a command" {
+    provide { std.sys.Host, EncounterRunning, Unobserved } {
+        let game = Encounter { hero: 4 }
+        let prefix = std.json.Value.parse(r#"{"requests":[],"connections":3,"lastSerial":9}"#)?
+        game.shared_start(World {}, prefix)?
+        assert !game.live && game.connections == 0 && game.last_serial == 0
+        assert game.notices.len() == 3 && uint_field(game.notices[0], "tag") == 1 && uint_field(game.notices[1], "tag") == 13
+        assert uint_field(game.notices[2], "tag") == 11 && uint_field(game.notices[2], "value") == 2
+        assert (try game.shared_start(World {}, prefix)).is_err()
+        assert (try game.adopt(prefix)).is_err()
+        assert (try game.observation()).is_err()
+        let inspection = game.solo_inspect()?
+        assert field(inspection, "stored").is_null() && !text_field(inspection, "error").contains("127.0.0.1")
+        game.shared_act(2, 2, 1, "")?
+        game.shared_act(2, 2, 1, "")?
+        assert game.requests.len() == 1 && text_field(game.requests[0], "status") == "failed"
+        assert field(game.requests[0], "sentId").is_null()
+        game.shared_act(4, 0, 2, "")?
+        assert game.requests.len() == 2 && text_field(game.requests[1], "command") == "reconnect"
+        game.shared_close()?
+        game.shared_act(1, 2, 3, "")?
+        assert game.requests.len() == 2
+    }
+}
+
+test "encounter: a stale gesture after the partner wins consumes its serial without a gateway command" {
+    provide { std.sys.Host, EncounterRunning, Unobserved } {
+        let game = Encounter { live: true, hero: 5, partner_win: 1 }
+        game.shared_act(2, 2, 9, "")?
+        game.shared_act(1, 2, 9, "")?
+        assert game.live && game.error == "" && game.requests.len() == 1 && game.notices.len() == 1
+        assert uint_field(game.notices[0], "tag") == 12 && uint_field(game.notices[0], "value") == 6
+        assert field(game.requests[0], "sentId").is_null() && text_field(game.requests[0], "status") == "rejected"
+        game.shared_act(5, 0, 10, "Return to the original first")?
+        assert game.last_serial == 10 && game.live && text_field(game.requests[1], "status") == "rejected"
+        assert text_field(game.requests[1], "error") == "Return to the original first"
+        assert uint_field(game.notices[game.notices.len() - 1], "value") == 7
+    }
+}
+
+test "encounter: a refused early reset consumes its serial and reconnect retries opening" {
+    provide { std.sys.Host, EncounterRunning, Unobserved } {
+        // A shared pool refuses a solo open before any database or network I/O.
+        let pool = Pool { duo: true }
+        let game = Encounter {}
+        game.solo_act(mut pool, 5, 0, 7)?
+        assert !game.live && !game.opened && game.connections == 0
+        assert game.notices.len() == 3 && uint_field(game.notices[2], "tag") == 11 && uint_field(game.notices[2], "value") == 1
+        assert text_field(game.requests[0], "status") == "failed" && text_field(game.requests[0], "command") == "reset"
+        game.solo_act(mut pool, 5, 0, 7)?
+        assert game.notices.len() == 3 && game.requests.len() == 1
+        game.solo_act(mut pool, 4, 0, 8)?
+        assert game.notices.len() == 6 && uint_field(game.notices[3], "tag") == 1 && uint_field(game.notices[4], "tag") == 13
+        assert uint_field(game.notices[5], "value") == 1 && text_field(game.requests[1], "command") == "reconnect"
+        game.solo_close()?
+    }
+}
+
+priv struct EncounterDelivery { serial: u64 = 0, tags: Vec<u64> = [] }
+
+priv layer EncounterAwaiting(m: view std.sync.Mutex<EncounterDelivery>): InFlight {
+    fn begin(key: str, world: str, partner: bool) {}
+    fn show(report: std.json.Value) {
+        let rows = field(report, "requests")
+        let row = rows.at(rows.len() - 1) ?? .Null
+        assert text_field(row, "status") == "pending"
+        m.with { mut seen => seen.serial = uint_field(row, "serial") }
+    }
+    fn notice(notice: std.json.Value) -> bool {
+        m.with { mut seen =>
+            assert seen.serial > 0
+            seen.tags.push(uint_field(notice, "tag"))
+        }
+        true
+    }
+    fn send(reply: std.json.Value) -> bool { false }
+    fn finish() {}
+}
+
+test "encounter: inspection precedes solo connection notices and direct delivery never repeats from the queue" {
+    let m = std.sync.Mutex.new(EncounterDelivery {})
+    defer { let _ = std.sync.Mutex.into_inner(move m) }
+    provide { std.sys.Host, EncounterRunning, EncounterAwaiting(m) } {
+        let pool = Pool { duo: true }
+        let game = Encounter {}
+        game.solo_act(mut pool, 5, 0, 7)?
+        assert game.notices.len() == 1 && uint_field(game.notices[0], "tag") == 11
+        game.opened = true
+        game.solo_act(mut pool, 4, 0, 8)?
+        assert game.notices.len() == 2 && uint_field(game.notices[1], "tag") == 11
+        game.busy = true
+        game.signal(8, 2)
+        assert game.notices.len() == 2
+        game.hero = 4
+        game.signal(13, 0)
+        assert game.notices.len() == 3 && uint_field(game.notices[2], "tag") == 13
+    }
+    m.with { mut sent =>
+        let expected: Vec<u64> = [1, 13, 13, 8]
+        assert sent.serial == 8 && sent.tags == expected
+    }
+}

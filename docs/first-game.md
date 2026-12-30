@@ -21,7 +21,8 @@ It downloads the pinned Blood compiler if needed, looks for the rest and says ho
 | `new`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check --native` | Blood and Clang |
 | a `--sheet`, and `dev`, `run`, a recording in a player and `export` for the web | also `wasm-ld` |
 | `run`, a recording in a player and `export --target macos` as a Mac app | Apple silicon and the Xcode Command Line Tools |
-| the WebAssembly comparison in `check`, `replay --evidence`, `pace` | also `wasm-ld` and Node.js |
+| the optional WebAssembly comparison in `check` | also `wasm-ld` and Node.js |
+| `replay --evidence`, `pace` | `wasm-ld` and the [players you choose](games.md#measure-how-smoothly-it-runs) |
 
 Without Node.js, `check` compares native runs only and says so. On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
 

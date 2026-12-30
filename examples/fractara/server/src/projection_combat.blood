@@ -1,0 +1,109 @@
+namespace fixture
+
+// Keep ended stuns too. Replaying a row or an event must not revive one.
+struct SeenStun { stun: Stun, ended: bool = false, in_row: bool = false }
+
+fn Projection.end_stuns(mut p: Projection) {
+    for i in 0..p.stuns.len() { p.stuns[i].ended = true }
+}
+
+fn Projection.row_dead(p: Projection) -> bool {
+    let code = aoi_int(p.target.value("combat_state")) ?? -1
+    text_field(p.catalog.states, "$code") == "dead"
+}
+
+fn Projection.combat_event(mut p: Projection, body: std.json.Value) {
+    let id = text_field(body, "event_id")
+    if id == "" || text_field(body, "target_id") != p.mob_id { return }
+    for past in p.combat_events.view_of() { if past == id { return } }
+    p.combat_events.push(id.clone())
+    let hp = field(body, "new_health")
+    if p.target.id != "" && hp.as_f64().is_some() {
+        p.target.fields.insert("hp_abs", hp.clone())
+        if p.present && p.find_row(p.target.handle) is .Some(i) { p.rows[i].fields.insert("hp_abs", hp) }
+    }
+    if field(body, "killed").as_bool() != .Some(true) { return }
+    if p.kill.event_id == "" { p.kill = Kill { mob_id: p.mob_id.clone(), event_id: id, attacker_id: text_field(body, "attacker_id") } }
+    p.end_stuns()
+    p.killed = !p.view.catalog_matched || (p.present && !p.row_dead())
+}
+
+fn Projection.tick_time(p: Projection, tick: i64) -> i64 {
+    if tick <= 0 || p.base < 0 { 0 } else { p.base + tick * 100 }
+}
+
+priv fn effect_time(text: str) -> i64 { (std.time.parse_rfc3339(text) ?? return 0).ns / 1000000 }
+
+// Events carry precise times. Rows round each endpoint to within one tick.
+priv fn same_stun(a: Stun, b: Stun) -> bool {
+    (a.started_at_ms == 0 || b.started_at_ms == 0 || (a.started_at_ms - b.started_at_ms).abs() < 100) &&
+        (a.expires_at_ms - b.expires_at_ms).abs() < 100
+}
+
+fn Projection.on_effect(mut p: Projection, body: std.json.Value, removed: bool) {
+    if text_field(body, "target_type") != "mob" || text_field(body, "target_id") != p.mob_id || text_field(body, "effect_type") != "stun" { return }
+    let raw = body.get("effect_id") ?? string_value("undefined")
+    let id = raw.as_str() ?? raw.encode()
+    let n = p.stuns.len()
+    let known = n
+    for i in 0..n { if p.stuns[i].stun.effect_id == id { known = i } }
+    if removed && known < n { p.stuns[known].ended = true }
+    let started = effect_time(text_field(body, "started_at"))
+    let expires = effect_time(text_field(body, "expires_at"))
+    if expires == 0 { return }
+    if known < n {
+        let age = started - p.stuns[known].stun.started_at_ms
+        if age < 0 || (age == 0 && p.stuns[known].ended) { return }
+    }
+    let next = Stun { effect_id: id, source_id: text_field(body, "source_id"), started_at_ms: started, expires_at_ms: expires }
+    let held = n
+    for i in 0..n {
+        let stun = p.stuns[i].stun
+        if (i == known || stun.effect_id == "") && same_stun(stun, next) { held = i; break }
+    }
+    if known < n && held != known { p.stuns[known].ended = true }
+    let ended = removed || p.killed
+    if held == n { p.stuns.push(SeenStun { stun: next, ended }); return }
+    if next.source_id == "" { next.source_id = p.stuns[held].stun.source_id.clone() }
+    p.stuns[held].stun = next
+    if ended { p.stuns[held].ended = true }
+}
+
+// A row shows the longest stun. A shorter or empty row ends later stuns it once showed, never a newer event.
+fn Projection.read_row_stun(mut p: Projection) {
+    if !p.present { p.killed = false; return }
+    if p.row_dead() { p.killed = false; p.end_stuns(); return }
+    let effects = p.target.value("effects").as_str() ?? return
+    if p.base < 0 || p.effects == .Some(effects.clone()) { return }
+    p.effects = .Some(effects.clone())
+    let next = p.decode_stun(effects)
+    let held = false
+    for i in 0..p.stuns.len() {
+        if p.stuns[i].in_row && (next.expires_at_ms == 0 || p.stuns[i].stun.expires_at_ms >= next.expires_at_ms + 100) {
+            p.stuns[i].ended = true
+        }
+        if next.expires_at_ms > 0 && same_stun(p.stuns[i].stun, next) { p.stuns[i].in_row = true; held = true }
+    }
+    if !held && next.expires_at_ms > 0 { p.stuns.push(SeenStun { stun: next, in_row: true, ended: p.killed }) }
+}
+
+priv fn effect_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    true
+}
+
+fn Projection.decode_stun(mut p: Projection, effects: str) -> Stun {
+    for entry in effects.split(",") {
+        let parts = entry.split(".")
+        if parts.len() != 4 || parts[0] != p.catalog.stun_code || parts[1].len() > 10 || parts[2].len() > 10 { continue }
+        if !effect_digits(parts[1]) || !effect_digits(parts[2]) || !effect_digits(parts[3]) { continue }
+        let expires = p.tick_time(std.num.parse_i64(parts[1]) ?? 0)
+        if expires == 0 { return Stun {} }
+        let started = p.tick_time(std.num.parse_i64(parts[2]) ?? 0)
+        let visual = std.num.parse_i64(parts[3]) ?? -1
+        let source = match visual { 0 => "", 1 => "bolas", 2 => "rift_snare", _ => { p.view.unknown("stun_visual:$visual"); "" } }
+        return Stun { source_id: source, started_at_ms: started, expires_at_ms: expires }
+    }
+    Stun {}
+}

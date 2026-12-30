@@ -56,9 +56,7 @@ priv fn next_steps(b: Bench, folder: str, loss: str) needs { std.sys.Fs, std.sys
     let asleep = b.explained(["live", folder.clone(), "status", "--json"], [])?
     same(text(asleep, "next")?, "./rend dev '$folder' --paused", "The next step without a preview")?
     let local = text(b.explained(["dev", folder.clone(), "--server", "--json"], [])?, "next")?
-    // Node still runs a game's server, and whoever lacks it hears of that first.
-    let node = ran("/bin/sh", ["-c", "command -v node"], b.outside, [])?.code == 0
-    same(local, if node { "./rend dev '$folder'" } else { "Install Node.js, then run the same command again" }, "The next step without a server")?
+    same(local, "./rend dev '$folder'", "The next step without a server")?
     let unmade = text(b.explained(["export", "check", folder.clone(), "--version", "7", "--json"], [])?, "next")?
     same(unmade, "./rend export '$folder' --version 7", "The next step without an export")?
 }

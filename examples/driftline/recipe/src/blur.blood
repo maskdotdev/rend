@@ -1,0 +1,54 @@
+namespace driftline_recipe
+
+// The silhouette's faint edge sets the frame size. Match the three box
+// filters of the canvas blur, including the wider third box for even d.
+// Transpose on the way out, so the same pass runs on the other axis.
+priv fn blur_rows(source: [u32], w: u64, h: u64, d: u64) -> Vec<u32> {
+    let last = d + 1 - d % 2
+    let pad = (2*d + last - 3) / 2
+    let area = (d * d * last).to_u32()
+    let dst = Vec.filled<u32>(w*h, 0)
+    let a = Vec.filled<u32>(d, 0)
+    let b = Vec.filled<u32>(d, 0)
+    let c = Vec.filled<u32>(last, 0)
+    for y in 0..h {
+        let sum_a = 0u32
+        let sum_b = 0u32
+        let sum_c = 0u32
+        for x in 0..w + pad {
+            let n = if x < w { source[y*w+x] } else { 0u32 }
+            if x >= d { sum_a -= a[x%d]; sum_b -= b[x%d] }
+            if x >= last { sum_c -= c[x%last] }
+            a[x%d] = n
+            sum_a += n
+            b[x%d] = sum_a
+            sum_b += sum_a
+            c[x%last] = sum_b
+            sum_c += sum_b
+            if x >= pad { dst[(x-pad)*h+y] = (sum_c + area / 2) / area }
+        }
+    }
+    dst
+}
+
+priv fn blur(mut dst: projects.Texture, src: projects.Texture, x: i64, y: i64, sigma: f64) {
+    // The SVG approximation rounds 3 * sqrt(2π) * sigma / 4 to the nearest pixel.
+    let d = std.num.max(1u64, (sigma * 1.87997120597325 + 0.5).to_u64())
+    let pad = (3*d - 2 - d%2) / 2
+    let w = src.width + 2*pad
+    let h = src.height + 2*pad
+    let mask = Vec.filled<u32>(w*h, 0)
+    for j in 0..src.height {
+        for i in 0..src.width { mask[(pad+j)*w+pad+i] = src.pixels[j*src.width+i] >> 24 }
+    }
+    let across = blur_rows(mask, w, h, d)
+    let down = blur_rows(across, h, w, d)
+    for j in 0..h {
+        for i in 0..w {
+            let alpha = down[j*w+i]
+            if alpha > 0 {
+                brush.blend(mut dst, x+i.to_i64()-pad.to_i64(), y+j.to_i64()-pad.to_i64(), brush.rgba(0x090312, alpha))
+            }
+        }
+    }
+}

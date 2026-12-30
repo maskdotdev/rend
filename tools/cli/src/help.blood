@@ -239,6 +239,7 @@ pub fn help_text(topic: Verb) -> str {
     out.push("  ./rend inspect driftline lost.dft --why --policy daring\n\n")
     out.push("Ask whether a game is broken\n  ./rend check quiver\n\n")
     out.push("Play 1,000 runs of Riftfall\n  ./rend playtest riftfall --policy duelist --trials 1000\n\n")
+    out.push("Build an artwork recipe without editing the game\n  ./rend art riftfall --renderer quads\n\n")
     out.push("Control any game while editing\n  ./rend dev sunskip --target web --paused\n  ./rend live sunskip step 30 --keys Space\n  ./rend live sunskip verify\n\n")
     out.push("Debug a shared encounter with the local server\n  ./rend dev fractara --duo\n  ./rend live fractara --duo status\n\n")
     out.push("Play Wispwake with hot reload (use another terminal for controls)\n  ./rend dev --paused\n  ./rend live verify\n  ./rend dev --stop\n\n")

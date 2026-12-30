@@ -1,0 +1,242 @@
+// ./tools/checks/run prepared
+// Build a tiny painter in a private checkout. Every request starts a new
+// process, just as two games and separate commands on the same machine do.
+namespace checks
+
+priv const EASEL: str = r#"namespace easel_recipe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4 { return 1 }
+        let root = args[0]
+        let out = args[1]
+        let home = std.os.env("FRACTARA_ROOT") ?? return 1
+        let input = "$home/field"
+        let stage = out.split("/")
+        std.sys.write_text("$root/runs/${stage[stage.len()-1]}", "${args[2]} ${args[3]}") ?? return 1
+        std.sys.Fs.copy_file(input, "$out/$OUTPUT") ?? {
+            std.sys.Stdio.eprintln("Missing $input")
+            return 1
+        }
+        std.sys.write_text("$out/Game.icns", "\0\0\0\0icon") ?? return 1
+        // Two variants deliberately return bad input lists.
+        let items = std.buf.new<std.json.Value>()
+        if args[3] != "empty" { items.push(.Str { value: if args[3] == "relative" { "field" } else { input.clone() } }) }
+        let sources: std.json.Value = .List { items }
+        std.sys.write_text("$out/inputs.json", sources.encode()) ?? return 1
+        0
+    }
+}
+"#
+
+priv const EASEL_PACK: str = r#"{"prepared":{"from":"easel","art":"field.rpk","icon":"Game.icns"}}"#
+
+priv fn easel_game(b: Bench, name: str, recipe: str = EASEL_PACK) -> str needs { std.sys.Fs } fails { Wrong } {
+    write("${b.root}/examples/$name/assets/pack.json", recipe)?
+    "{\"name\":\"$name\",\"title\":\"$name\",\"home\":\"examples/$name\",\"width\":32,\"height\":18,\"renderer\":\"pixels\",\"art\":true}"
+}
+
+// A stored zlib block. Recompressing the data must not pass as copying it.
+priv fn easel_block(length: u32, text: str, tail: str = "") -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(length)
+    out.push_bytes([0x78, 0x01, 1])
+    out.push_u16_le(text.len().to_u16())
+    out.push_u16_le(65535 - text.len().to_u16())
+    out.push_str(text)
+    out.push_u32_be(std.compress.deflate.adler32(std.bytes.of_str(text)))
+    out.push_str(tail)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn easel_input(folder: str, bytes: [u8]) needs { std.sys.Fs } fails { Wrong } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/field", bytes.to_vec())?
+    } catch { e => fail file_trouble(e) }
+}
+
+priv fn easel_runs(b: Bench) -> u64 needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.list("${b.root}/runs")?.len() } catch { e => fail file_trouble(e) }
+}
+
+priv fn easel_packed(b: Bench, project: str, text: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let file = b.ask(["art-build"], project)?
+    need(bytes_of(file)? == easel_block(text.len().to_u32(), text), "Expected the byte length and original stream for '$text' in $file")?
+}
+
+priv fn easel_refuses(b: Bench, project: str, reason: str, detail: str = "")
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let done = b.asked(["art-build"], project)?
+    let expected: Vec<str> = [reason.clone()]
+    if detail != "" { expected.push(detail.clone()) }
+    need(done.code != 0 && in_order(done.err, expected), "Expected ${spoken(expected)} for $project. Got ${done.out}${done.err}")?
+}
+
+priv fn easel_clean(b: Bench) needs { std.sys.Fs } fails { Wrong } {
+    for folder in ["art", "pixels/race/art"] {
+        for (name, _) in everything("${b.root}/.rend/$folder")? {
+            need(!name.contains(".build-"), "Left an unfinished build at $folder/$name")?
+        }
+    }
+}
+
+// Start every request before waiting for the first answer. Each caller
+// checks what its own process published, even when another won the rename.
+priv fn easel_parallel(b: Bench, tool: str, project: str, remaining: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for item in b.env { std.sys.arg(mut cmd, item) }
+    for arg in [tool.clone(), b.root.clone(), b.root.clone(), "art-build"] { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, b.root)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { e => fail file_trouble(e) }
+    try {
+        child.write_all(project)?
+        child.close_stdin()
+        if remaining > 1 { easel_parallel(b, tool, project, remaining-1)? }
+    } catch {
+        std.sys.IoError { kind, path } => { child.abort(); fail file_trouble(std.sys.io(kind, path)) },
+        Wrong { message } => { child.abort(); fail Wrong { message } },
+    }
+    let done = try { child.close()? } catch { e => fail file_trouble(e) }
+    need(done.status == (.Code { code: 0 }), "Concurrent build failed: ${done.stderr}")?
+    need(bytes_of(done.stdout.trim())? == easel_block(8, "together"), "Concurrent builds disagree")?
+}
+
+priv fn easel_cache(b: Bench, one: str, two: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let folder = "${b.root}/paints"
+    for length in [2u32, 8] {
+        easel_input(folder, easel_block(length, "8 bytes."))?
+        easel_packed(b, one, "8 bytes.")?
+    }
+    let before = easel_runs(b)?
+    same(before, 2, "Each distinct input runs the painter")?
+    easel_packed(b, one, "8 bytes.")?
+    easel_packed(b, two, "8 bytes.")?
+    let moved = b.clone()
+    moved.env.push("PATH=${b.root}:${std.sys.Env.var("PATH") ?? ""}")
+    easel_packed(moved, two, "8 bytes.")?
+    same(easel_runs(b)?, before, "Two games and a changed launcher path reuse the same art")?
+
+    easel_input(folder, easel_block(2, "new text"))?
+    easel_packed(b, one, "new text")?
+    same(easel_runs(b)?, before+1, "Changing an input runs the painter")?
+    edited("${b.root}/examples/easel/recipe/src/name.blood", "const OUTPUT", "// edited\nconst OUTPUT")?
+    easel_packed(b, one, "new text")?
+    same(easel_runs(b)?, before+2, "Changing another source of the painter runs it")?
+
+    let other = b.clone()
+    other.env.push("FRACTARA_ROOT=${b.root}/other")
+    easel_input("${b.root}/other", easel_block(2, "elsewher"))?
+    easel_packed(other, one, "elsewher")?
+    easel_packed(other, one, "elsewher")?
+    easel_packed(b, one, "new text")?
+    same(easel_runs(b)?, before+3, "Both source folders stay cached")?
+    easel_packed(b, one.replace("pixels", "quads"), "new text")?
+    easel_packed(b, one, "new text")?
+    same(easel_runs(b)?, before+4, "Each renderer has its own cache")?
+    let out = b.rend(["art", "easel"])?.trim().clone()
+    need(bytes_of("$out/field.rpk")? == easel_block(2, "new text"), "A fresh build changed the painter's output")?
+    same(easel_runs(b)?, before+5, "The explicit art command runs the painter again")?
+
+    easel_input(folder, easel_block(2, "together"))?
+    easel_parallel(b, b.rend(["projects-path"])?.trim(), easel_game(b, "race")?, 4)?
+    easel_clean(b)?
+    let count = easel_runs(b)?
+    need(bytes_of(b.ask(["art-icon"], one)?)? == std.bytes.of_str("\0\0\0\0icon"), "The icon of the same run")?
+    for pack in [EASEL_PACK.replace(",\"icon\":\"Game.icns\"", ""), "{}"] {
+        let plain = easel_game(b, "plain", pack)?
+        same(b.ask(["art-icon"], plain)?, "${b.root}/examples/plain/assets/icon.icns", "The default icon")?
+    }
+    same(b.ask(["art-build"], one.replace("true", "false"))?, "", "A game without art gets no file")?
+    same(easel_runs(b)?, count, "The icon reuses the build")?
+}
+
+priv fn easel_failures(b: Bench, one: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let folder = "${b.root}/paints"
+    let good = easel_block(2, "8 bytes.")
+    let corrupt = good.clone()
+    corrupt[corrupt.len()-1] ^= 1
+    let broken: Vec<(Vec<u8>, str)> = [
+        (easel_block(3, "8 bytes."), "its length is wrong"),
+        (easel_block(1, "7 bytes"), "its length is wrong"),
+        (easel_block(0, ""), "its length is wrong"),
+        (easel_block(2, "8 bytes.", "more"), "it has data after the art"),
+        (good[..9].to_vec(), "invalid or oversized compressed artwork"),
+        (std.bytes.of_str("no"), "its length is wrong"),
+        (corrupt, "invalid or oversized compressed artwork"),
+    ]
+    for (bytes, reason) in broken {
+        easel_input(folder, bytes)?
+        easel_refuses(b, one, "Cannot read ", "field.rpk: $reason")?
+    }
+    try { std.sys.Fs.remove("$folder/field")? } catch { e => fail file_trouble(e) }
+    easel_refuses(b, one, "examples/easel/recipe could not make the art for one.", "Missing $folder/field")?
+    easel_input(folder, good)?
+    easel_refuses(b, easel_game(b, "absent", EASEL_PACK.replace("field.rpk", "other.rpk"))?, "made no other.rpk")?
+
+    // These use the same package. The recipe must hear the requested variant.
+    for (variant, cause) in [("empty", "needs the files the recipe read"), ("relative", "needs absolute input paths")] {
+        write("${b.root}/examples/$variant/recipe.json", r#"{"package":"easel"}"#)?
+        let project = easel_game(b, variant, EASEL_PACK.replace("easel", variant))?
+        easel_refuses(b, project, "inputs.json", cause)?
+    }
+    let source = "${b.root}/examples/easel/recipe/src/main.blood"
+    let save = r#"std.sys.write_text("$out/inputs.json", sources.encode())"#
+    edited(source, save, "std.sys.write_text(input, \"edited\") ?? return 1\n        $save")?
+    easel_refuses(b, one, "$folder/field changed while examples/easel/recipe was reading it")?
+    write(source, EASEL)?
+    easel_input(folder, good)?
+    easel_packed(b, one, "8 bytes.")?
+    easel_clean(b)?
+}
+
+priv fn easel_invalid(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let before = easel_runs(b)?
+    let examples = "${b.root}/examples"
+    try {
+        std.sys.Fs.make_dir_all("$examples/linked/recipe")?
+        std.sys.Fs.symlink("../../easel/recipe/package.blood", "$examples/linked/recipe/package.blood")?
+        std.sys.Fs.symlink("easel", "$examples/alias")?
+    } catch { e => fail file_trouble(e) }
+    for value in ["\"../easel\"", "\"easel/../easel\"", "\"/tmp/easel\"", "\"easel; true\"", "\"$(true)\"", "\"Easel\"", "\"\"", "7", "[\"easel\"]", "null"] {
+        let pack = EASEL_PACK.replace("\"easel\"", value)
+        easel_refuses(b, easel_game(b, "invalid", pack)?, "prepared.from must be the name of a folder")?
+    }
+    for name in ["missing", "linked", "alias"] {
+        let pack = EASEL_PACK.replace("easel", name)
+        easel_refuses(b, easel_game(b, "invalid", pack)?, "examples/$name/recipe/package.blood in this checkout, without links")?
+    }
+    let cases: Vec<(str, str)> = [
+        (EASEL_PACK.replace("field.rpk", "../field.rpk"), "art must be a plain .rpk file name"),
+        (EASEL_PACK.replace("field.rpk", "field.png"), "art must be a plain .rpk file name"),
+        (EASEL_PACK.replace("Game.icns", "a/Game.icns"), "icon must be a plain .icns file name"),
+        (EASEL_PACK.replace("\"icon\":\"Game.icns\"", "\"cues\":13"), "cues must be a whole number"),
+        (EASEL_PACK.replace("\"icon\"", "\"command\""), "unknown field \"command\""),
+        (r#"{"prepared":{"from":"easel"}}"#, "needs \"art\""),
+        (r#"{"prepared":null}"#, "must be an object"),
+        (EASEL_PACK.replace("\"prepared\"", "\"sounds\":[],\"prepared\""), "unknown field \"sounds\""),
+    ]
+    for (pack, reason) in cases { easel_refuses(b, easel_game(b, "invalid", pack)?, reason)? }
+    same(easel_runs(b)?, before, "No invalid recipe may start the painter")?
+}
+
+priv fn prepared(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "prepared", false)?
+    defer bench_close(whole)
+    whole.home = root.clone()
+    let b = whole.checkout("checkout", ["rend", "package.lock", "tools/export/projects"], "\"tools/export/projects\"")?
+    b.env.push("FRACTARA_ROOT=${b.root}/paints")
+    let recipe = "${b.root}/examples/easel/recipe"
+    write("$recipe/package.blood", r#"Package { name: "easel_recipe", entry: "easel_recipe.main", caps: [.Env, .Fs, .Stdio] }"#)?
+    write("$recipe/src/main.blood", EASEL)?
+    write("$recipe/src/name.blood", "namespace easel_recipe\nconst OUTPUT: str = \"field.rpk\"\n")?
+    try { std.sys.Fs.make_dir_all("${b.root}/runs")? } catch { e => fail file_trouble(e) }
+    let one = easel_game(b, "one")?
+    easel_cache(b, one, easel_game(b, "two")?)?
+    say("Prepared art • original streams, shared inputs, four concurrent builds and icons OK")
+    easel_failures(b, one)?
+    easel_invalid(b)?
+    say("Prepared art • damaged streams, failed and edited inputs, recovery and invalid recipes OK")
+}

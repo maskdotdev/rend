@@ -5,6 +5,10 @@ priv const PREVIEW_DEFAULT: str = "wispwake"
 
 /// The command word of an unnamed live request must never become the game in a diagnostic.
 priv fn preview_asked(command: str, args: [str]) -> str {
+    if core_among(args, "--server") || core_among(args, "--duo") {
+        let (asked, _) = server_arguments(args) ?? return ""
+        return asked
+    }
     let given = if command == "dev" { preview_dev(args) ?? return "" } else { preview_live(args) ?? return "" }
     if given.words.is_empty() { "" } else { given.words[0].clone() }
 }

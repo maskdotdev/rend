@@ -66,7 +66,7 @@ priv fn real_game(name: str) -> RealGame {
                 file: "src/run.blood", from: "!state_valid(s) { return 0 }", to: "!state_valid(s) { return 0 }\n    if s[AGE] > 8 { return 0 }",
                 why: ["rend_advance returned 0"],
             },
-            badArt: RealEdit { file: "art/src/banks.blood", from: "0x32714652", to: "0x00000000", why: ["rend_prepare returned 0"] },
+            badArt: RealEdit { file: "art/painter/src/banks.blood", from: "0x32714652", to: "0x00000000", why: ["rend_prepare returned 0"] },
         },
     }
 }

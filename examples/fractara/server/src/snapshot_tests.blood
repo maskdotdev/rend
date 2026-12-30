@@ -1,0 +1,29 @@
+namespace fixture
+
+test "snapshot: only generated names in the private cluster" {
+    let db = "fractara_playtest_0123456789abcdef_browser_proof"
+    assert hunt_database(db)
+    assert !hunt_database("fractara") && !hunt_database("${db}_copy")
+    assert !hunt_database(db.replace("0", "x"))
+    let data = "/tmp/rend-fractara-pg-0123456789abcdef/data"
+    assert snapshot_directory(data)
+    for other in ["/usr/local/var/postgres", "$data/sub", data.replace("tmp", "a'b"), data.replace("pg-", "wrong-")] {
+        assert !snapshot_directory(other)
+    }
+}
+
+test "snapshot: one complete PostgreSQL reply per statement, even for zero rows" {
+    let copy = pg.QueryResult { rows: [], fields: [], command_tag: "COPY 0", rows_affected: 0 }
+    let other = pg.QueryResult { rows: [], fields: [], command_tag: "COPY 31", rows_affected: 31 }
+    assert snapshot_counts("COPY", 2, [copy.clone(), other.clone()])? == [0u64, 31]
+    assert (try snapshot_counts("COPY", 2, [other.clone()])) is .Err(_)
+    assert (try snapshot_counts("COPY", 1, [other.clone(), copy.clone()])) is .Err(_)
+    assert (try snapshot_counts("DELETE", 1, [other.clone()])) is .Err(_)
+    for tag in ["", "COPY", "COPY 10", "COPY -1", "SELECT 0"] {
+        copy.command_tag = tag.clone()
+        assert (try snapshot_counts("COPY", 1, [copy.clone()])) is .Err(_)
+    }
+    copy.rows_affected = -1
+    copy.command_tag = "COPY -1"
+    assert (try snapshot_counts("COPY", 1, [copy.clone()])) is .Err(_)
+}

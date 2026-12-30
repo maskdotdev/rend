@@ -1,0 +1,172 @@
+// A proof describes one committed moment of the hunt. Nobody may be between
+// the death of a mob and the grant of its rewards at that moment.
+namespace fixture
+
+@derive(std.Json)
+priv struct HuntSeat { id: str, bag: u64, bolas: u64, ground: u64 }
+
+@derive(std.Json)
+priv struct HuntMob { hp: u64, stun_until: u64 }
+
+@derive(std.Json)
+priv struct HuntReceipt { name: str, value: str }
+
+@derive(std.Json)
+priv struct HuntRecords {
+    local_db: bool, settled: bool, granted: bool, complete: bool, strays: bool,
+    seats: Vec<HuntSeat>, mob: Option<HuntMob>, kills: u64, ground: u64, receipts: Vec<HuntReceipt>,
+}
+
+priv fn proof_fault(problem: str) -> Fault { Fault { message: "No trustworthy proof: $problem" } }
+
+/// Keep the order of the original proof format. In UTF-16, supplementary
+/// characters sort before U+E000..U+FFFF. These are the only two UTF-8 lead
+/// bytes that need to move, and no continuation byte can have either value.
+priv fn proof_order(a: str, b: str) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x != y {
+            let last_x = x == 0xee || x == 0xef
+            let last_y = y == 0xee || y == 0xef
+            if last_x != last_y { return if last_x { .Greater } else { .Less } }
+            return x.cmp(y)
+        }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Lengths are counts of UTF-8 bytes. Reordering a query makes no difference,
+/// but two equal receipts both count.
+priv fn hunt_digest(receipts: Vec<HuntReceipt>) -> str {
+    let framed: Vec<str> = ["${r.name.len()}:${r.name}${r.value.len()}:${r.value}" for r in receipts]
+    framed.sort_by(|a,b| proof_order(a, b))
+    let hash = std.crypto.Sha256.new()
+    for row in framed { hash.update(row) }
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn hunt_totals(seat: HuntSeat, kills: u64) -> std.json.Value {
+    let totals = std.json.object()
+    totals.push("kills", number(kills))
+    totals.push("ground", number(seat.ground))
+    totals.push("bag", number(seat.bag))
+    totals.push("bolas", number(seat.bolas))
+    (move totals).finish()
+}
+
+priv fn hunt_judge(records: HuntRecords, host: str, peer: str) -> std.json.Value fails { Fault } {
+    if !records.local_db { fail proof_fault("not a local playtest database") }
+    if !records.settled { fail proof_fault("a kill is not settled") }
+    if !records.granted { fail proof_fault("a reward is not granted") }
+    if !records.complete { fail proof_fault("a command is still in progress") }
+    if records.strays { fail proof_fault("another mob was killed") }
+    let rows = records.seats
+    let first = if rows.len() > 0 && rows[0].id == host { 0u64 } else { 1u64 }
+    let second = 1 - first
+    if rows.len() != 2 || host == peer || rows[first].id != host || rows[second].id != peer {
+        fail proof_fault("the database does not hold exactly these two characters")
+    }
+    let mob = records.mob ?? fail proof_fault("the mob is missing")
+    if mob.hp > 9007199254740991 || mob.stun_until > 9007199254740991 { fail proof_fault("the mob state is not a whole number") }
+    if records.ground != rows[0].ground + rows[1].ground { fail proof_fault("a drop belongs to neither player") }
+
+    let native_holds = rows[first].ground + rows[first].bag > 0
+    let web_holds = rows[second].ground + rows[second].bag > 0
+    let owner: std.json.Value = .Null
+    let phase = if records.kills == 0 {
+        if mob.hp == 0 { fail proof_fault("the mob died without a stored kill") }
+        if native_holds || web_holds { fail proof_fault("there are Motes without a kill") }
+        if mob.stun_until > 0 { "stunned" } else { "ready" }
+    } else {
+        if native_holds == web_holds { fail proof_fault("the Motes do not have exactly one owner") }
+        owner = string_value(if native_holds { "native" } else { "web" })
+        if records.ground > 0 { "dropped" } else { "collected" }
+    }
+    let seats = std.json.object()
+    seats.push("native", hunt_totals(rows[first], records.kills))
+    seats.push("web", hunt_totals(rows[second], records.kills))
+    let proof = std.json.object()
+    proof.push("phase", string_value(phase))
+    proof.push("seats", (move seats).finish())
+    proof.push("kills", number(records.kills))
+    proof.push("owner", owner)
+    proof.push("receipts", number(records.receipts.len()))
+    proof.push("digest", string_value(hunt_digest(records.receipts)))
+    proof.push("stunUntil", number(mob.stun_until))
+    proof.push("hp", number(mob.hp))
+    (move proof).finish()
+}
+
+/// Ignore sessions, expiry sweeps and changes that only track delivery or retries.
+/// Set the time zone and byte format before turning receipt bodies into text.
+fn read_proof(db: Database, characters: std.json.Value, mob: std.json.Value) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if !hunt_database(db.name) { fail proof_fault("not a local playtest database") }
+    let host = text_field(characters.at(0) ?? .Null, "id")
+    let peer = text_field(characters.at(1) ?? .Null, "id")
+    let target = sql_literal(text_field(mob, "id"))
+    let zone = sql_literal(text_field(mob, "world_zone_id"))
+    let query = """
+        BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SET LOCAL TimeZone = 'UTC';
+        SET LOCAL bytea_output = 'hex';
+        WITH seats AS (
+          SELECT c.id,
+            (SELECT coalesce(sum(quantity), 0)::int FROM character_inventory_items
+              WHERE character_id = c.id AND base_item_id = 'rift_mote') AS bag,
+            (SELECT coalesce(sum(quantity), 0)::int FROM character_inventory_items
+              WHERE character_id = c.id AND base_item_id = 'bolas') AS bolas,
+            (SELECT coalesce(sum(quantity), 0)::int FROM world_items
+              WHERE dropped_by_character_id = c.id AND base_item_id = 'rift_mote') AS ground
+          FROM characters c
+        ), receipts AS (
+          SELECT 'overworld_command' AS name, to_jsonb(r) AS body FROM overworld_command_results r
+            WHERE command_type NOT LIKE 'session.%'
+          UNION ALL SELECT 'character_command', to_jsonb(r) FROM character_command_results r
+            WHERE command_type NOT LIKE 'session.%'
+          UNION ALL SELECT 'kill', to_jsonb(r) FROM combat_kill_events r
+          UNION ALL SELECT 'reward', to_jsonb(r) FROM combat_reward_events r
+          UNION ALL SELECT 'recipient', to_jsonb(r) FROM combat_reward_recipients r
+          UNION ALL SELECT 'item', to_jsonb(r) FROM world_item_events r
+            WHERE source_type IS DISTINCT FROM 'world_item.despawn'
+        )
+        SELECT json_build_object(
+          'local_db', current_database() = ${sql_literal(db.name)} AND host(inet_server_addr()) IS NOT DISTINCT FROM '127.0.0.1',
+          'settled', NOT EXISTS (SELECT FROM pending_kill_rewards)
+            AND NOT EXISTS (SELECT FROM combat_kill_events WHERE status <> 'finalized'),
+          'granted', NOT EXISTS (SELECT FROM combat_reward_recipients WHERE status <> 'granted'),
+          'complete', NOT EXISTS (SELECT FROM character_command_results
+            WHERE committed_at IS NULL AND command_type NOT LIKE 'session.%'),
+          'strays', EXISTS (SELECT FROM combat_kill_events WHERE mob_id <> $target),
+          'seats', coalesce((SELECT json_agg(s) FROM seats s), '[]'),
+          'mob', (SELECT json_build_object('hp', m.health, 'stun_until',
+            (SELECT coalesce(floor(extract(epoch FROM max(expires_at)) * 1000), 0)::bigint FROM combat_public_effects
+               WHERE scope_type = 'overworld' AND scope_id = m.zone_id AND target_type = 'mob' AND target_id = m.mob_id
+                 AND effect_type = 'stun' AND status = 'active' AND expires_at > now()))
+            FROM overworld_mob_state m WHERE mob_id = $target AND zone_id = $zone),
+          'kills', (SELECT count(*)::int FROM combat_kill_events),
+          'ground', (SELECT coalesce(sum(quantity), 0)::int FROM world_items WHERE base_item_id = 'rift_mote'),
+          'receipts', coalesce((SELECT json_agg(json_build_object('name', name, 'value',
+            (body - '{updated_at,delivered_at,attempts,last_error}'::text[])::text)) FROM receipts), '[]')
+        )::text;
+        COMMIT;
+        """
+    let result = sql(db, query)?
+    let records = std.json.decode<HuntRecords>(result) ?? fail proof_fault("invalid stored gameplay records")
+    hunt_judge(records, host, peer)?
+}
+
+/// A stun can expire and health can regenerate while neither player acts.
+fn same_progress(a: std.json.Value, b: std.json.Value) -> bool {
+    for key in ["kills", "owner", "receipts", "digest"] {
+        if field(a, key) != field(b, key) { return false }
+    }
+    for player in ["native", "web"] {
+        let x = field(field(a, "seats"), player)
+        let y = field(field(b, "seats"), player)
+        for key in ["kills", "ground", "bag", "bolas"] {
+            if field(x, key) != field(y, key) { return false }
+        }
+    }
+    true
+}

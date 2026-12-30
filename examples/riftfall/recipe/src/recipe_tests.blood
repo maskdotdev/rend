@@ -1,0 +1,73 @@
+namespace riftfall_recipe
+
+priv fn digest(bytes: [u8]) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(bytes), 32)
+    hex
+}
+
+// Retain the old recipe's unpacked words, independent of the final zlib writer.
+// Both paths run even on a machine with local Fractara artwork.
+test "Riftfall standalone cast and guardian banks match both original renderers" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for renderer in ["quads", "pixels"] {
+            let atlas = build(root, "riftfall", renderer == "quads", "")?
+            let raw = std.compress.deflate.inflate_zlib(atlas.bank.view_of()[4..], std.compress.deflate.Options { max_out: 1720000 })?
+            assert raw.len() == std.bytes.load_u32_le(atlas.bank,0).to_u64()
+            assert atlas.inputs.contains("$root/examples/riftfall/assets/classic.json")
+            assert atlas.inputs.contains("$root/tools/art/strikes/cinzel.rfs")
+            for input in atlas.inputs { assert input.starts_with("$root/") }
+            if renderer == "quads" {
+                assert digest(raw) == "865e56a133e7a69a612f97ea7eeaf2aa5290138637faab681c120a9274ea0c73"
+                assert atlas.inputs.len() == 22
+                for input in atlas.inputs { assert !input.ends_with(".mrl") }
+                let image = projects.texture_png(atlas.cast, "cast.png")?
+                let rgba = std.bytes.Bytes.new()
+                for pixel in image.pixels { rgba.push_u32_le(pixel) }
+                assert digest(rgba.view_of()) == "9347ace1d82650dfe8453369b424bd83f3b51f3cb0d2b8755ce4cd8e7cf2f69f"
+            } else {
+                assert digest(raw) == "55799a807e801ed03042f08e05caa2904b7f1071e6359005ccf8ce72de81ef8f"
+                assert atlas.cast.is_empty()
+                assert atlas.inputs.len() == 34
+                assert atlas.bank.len() < 690000
+                for i in 1..12 { assert atlas.inputs.contains("$root/examples/riftfall/assets/chambers/$i.mrl") }
+            }
+        }
+    }
+}
+
+test "Riftfall classic six-plate recipe still packs as a standard atlas" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let assets = "$root/examples/riftfall/assets"
+        let path = "$assets/classic.json"
+        let classic = std.json.Value.parse_bytes(projects.recipe_read(path)?)?
+        let game = std.json.Value.parse(r#"{"width":960,"height":540,"audio":{"rate":22050,"count":12,"table":24}}"#)?
+        let inputs: Vec<str> = []
+        let raw = projects.recipe_data(root, assets, path, classic, game, [], false, mut inputs)?
+        assert digest(projects.packet_compress(raw)) == "4c17f743e10a2ae42bd15e84057438f25f893a61fb071ad38984646294b55ef5"
+    }
+}
+
+test "Riftfall local portraits follow the map and face left" {
+    provide { std.sys.MemFs } {
+        let approved = "/local/assets/runtime-source/mob-atlases/source/approved/dungeon"
+        std.sys.Fs.make_dir_all(approved)?
+        std.sys.Fs.make_dir_all("/local/other")?
+        let portrait = projects.sheet_rows(2, 2, [0,255,0,0,0,0,255, 0,255,0,0,0,0,255], 3)
+        std.sys.Fs.write("$approved/scout.png", portrait)?
+        std.sys.Fs.write("/local/other/guard.png", portrait)?
+        let row = Row { width: 4, height: 4, fallback: 0, names: ["scout", "other/guard.png"] }
+        let inputs: Vec<str> = []
+        let sheet = fitted(row, 0, "/game", .Null, "/local", mut inputs)?
+        assert inputs == ["$approved/scout.png", "/local/other/guard.png"]
+        // The source has red on the left and blue on the right.
+        for x in [1u64, 5] {
+            let left = sheet.image.pixels[8+x]
+            let right = sheet.image.pixels[8+x+1]
+            assert ((left >> 16) & 255) > (left & 255)
+            assert (right & 255) > ((right >> 16) & 255)
+        }
+    }
+}

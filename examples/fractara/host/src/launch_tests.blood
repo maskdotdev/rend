@@ -1,0 +1,24 @@
+namespace encounter_host
+
+test "launch: choose a pair or either player, never a partial duo" {
+    let both = dev_options(["--duo", "--paused", "--port", "65001", "--no-open", "--json"])?
+    assert flag(both, "native") && flag(both, "web") && flag(both, "duo") && flag(both, "paused")
+    assert num(both, "port") == 65001
+    let tab = dev_options(["--targets=web"])?
+    assert flag(tab, "web") && !flag(tab, "native")
+    let window = dev_options(["--target", "native"])?
+    assert flag(window, "native") && !flag(window, "web")
+    for text in ["--duo --targets web", "--port 65536", "--targets web,android", "--targets", "--stop --restart", "--stop --paused", "--extra"] {
+        assert (try dev_options(text.split(" "))).is_err()
+    }
+}
+
+test "control: accept a complete streamed response and reject ambiguous, trailing and truncated bodies" {
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+    let chunks = "6\r\n{\"ok\":\r\n5\r\ntrue}\r\n0\r\n\r\n"
+    assert flag(control_read("$head\r\n$chunks")?, "ok")
+    for raw in ["$head\r\n${chunks}x", "$head\r\nzz\r\n", "$head\r\n8\r\nshort\r\n", "$head\r\nb\r\n{\"ok\":true}\r\n",
+        "${head}Content-Length: ${chunks.len()}\r\n\r\n$chunks", "${head}Transfer-Encoding: chunked\r\n\r\n$chunks"] {
+        assert (try control_read(raw)).is_err()
+    }
+}

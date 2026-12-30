@@ -1,0 +1,39 @@
+// Gameplay stays in the game. The host passes checked calls, receipts and
+// captures between two presenters and the checkout-local fixture.
+namespace encounter_host
+
+bundle HostIo = { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Poll }
+
+fn invalid(message: str) -> projects.Invalid { projects.Invalid { message: message.clone() } }
+fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+fn txt(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+fn num(v: std.json.Value, key: str) -> u64 { field(v, key).as_u64() ?? 0 }
+fn flag(v: std.json.Value, key: str) -> bool { field(v, key).as_bool() ?? false }
+fn word(v: std.json.Value, i: u64) -> u64 { ((v.get_view("state") ?? .Null).at(i) ?? .Null).as_u64() ?? 0 }
+fn string_value(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn number(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn obj(fields: [(str, std.json.Value)]) -> std.json.Value {
+    let result = std.json.object()
+    for (key, value) in fields { result.push(key, value) }
+    result.finish()
+}
+fn put(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != key { out.push(keys.get(i), values.get(i)) } }
+    }
+    out.push(key, value)
+    out.finish()
+}
+
+fn idle() -> std.json.Value {
+    obj([("ticks", number(0)), ("op", number(0)), ("x", number(0)), ("y", number(0)), ("pointer", number(0)),
+        ("expected", number(0xffffffff)), ("paused", number(2)), ("capture", number(0))])
+}
+
+fn host_list(items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.clone().items } }
+fn host_bool(value: bool) -> std.json.Value { .Bool { value } }
+fn host_error(message: str) -> std.json.Value { obj([("ok", host_bool(false)), ("error", string_value(message))]) }
+fn host_secret(n: u64) -> str needs { std.sys.Random } fails { projects.Invalid } {
+    std.enc.hex_str(std.sys.Random.bytes(n) ?? fail invalid("Could not draw a private session key."))
+}

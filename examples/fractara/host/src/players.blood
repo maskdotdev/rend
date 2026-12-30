@@ -1,0 +1,201 @@
+// A line belongs to one child. Read just what is available so a browser
+// acknowledgement, a local input and a gateway notice can all make progress.
+namespace encounter_host
+
+struct HostPipe {
+    child: std.sys.IoChild, title: str, bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    cursor: u64 = 0, ended: bool = false
+}
+
+fn host_pipe(exe: str, args: [str], cwd: str, title: str, env: Vec<str>) -> HostPipe
+    needs { std.sys.Process } fails { projects.Invalid } {
+    let cmd = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, cwd)
+    cmd.env = .Some(env.clone())
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    }) ?? fail invalid("Cannot start $title at $exe")
+    HostPipe { child: move child, title: title.clone() }
+}
+
+fn HostPipe.post(mut pipe: HostPipe, line: str) fails { projects.Invalid } {
+    if pipe.ended { fail invalid("${pipe.title} stopped.") }
+    pipe.child.write_all("$line\n") ?? fail invalid("Could not write to ${pipe.title}.")
+}
+
+fn HostPipe.hear(mut pipe: HostPipe) -> Option<std.json.Value> fails { projects.Invalid } {
+    if pipe.ended { return .None }
+    let end = pipe.cursor
+    loop {
+        let held = pipe.bytes.view_of()
+        while end < held.len() && held[end] != 10 { end += 1 }
+        if end < held.len() {
+            let value = std.json.Value.parse_bytes(held[pipe.cursor..end]) ?? fail invalid("Unexpected output from ${pipe.title}.")
+            pipe.cursor = end + 1
+            return .Some(value)
+        }
+        if end - pipe.cursor > 16 << 20 { fail invalid("An answer from ${pipe.title} is too large.") }
+        if pipe.cursor > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(held[pipe.cursor..])
+            pipe.bytes = rest
+            pipe.cursor = 0
+            end = pipe.bytes.len()
+        }
+        let count = try { pipe.child.read_stdout_within(mut pipe.bytes, 0)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .None
+            std.sys.IoError { .. } => 0
+        }
+        if count == 0 { pipe.ended = true; return .None }
+    }
+}
+
+fn host_pipe_close(move pipe: HostPipe, worker: bool) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let HostPipe { child, .. } = move pipe
+    if !worker { let _ = child.write_all("STOP\n") ?? () }
+    child.close_stdin()
+    // The worker owns the cluster. EOF requests full cleanup. Do not let a
+    // final burst on its stdout block the teardown behind a full pipe.
+    let until = std.sys.Clock.now() + if worker { 60000000000u64 } else { 3000000000u64 }
+    while std.sys.Clock.now() < until {
+        if (child.wait_within(2000000) ?? .None).is_some() { return (child.close_exit() ?? .Unknown) == .Code(0) }
+        let rest = std.bytes.Bytes.new()
+        let _ = child.read_stdout_within(mut rest, 10000000) ?? 0
+    }
+    if worker {
+        let _ = std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? ()
+        if (child.wait_within(15000000000) ?? .None).is_some() { return (child.close_exit() ?? .Unknown) == .Code(0) }
+    }
+    child.abort()
+    false
+}
+
+struct Seat {
+    name: str, key: str, latest: std.json.Value = .Null, serial: u64 = 0, receipt: u64 = 0,
+    world: str = "", history: History = .{}, pickup: std.json.Value = .Null, restoring: bool = false,
+    stalled: bool = false, closed: bool = false, lane: u64 = 0, error: str = "", started: bool = false,
+    sequence: u64 = 0, last: u64 = 0, waiting: u64 = 0, wanted: str = "", call: std.json.Value = .Null,
+    answer: std.json.Value = .Null, refused: str = ""
+}
+
+struct Fact { key: str, world: str, lane: u64, tag: u64, expires: u64, call: std.json.Value }
+struct ResetTurn { key: str, world: str, serial: u64 }
+
+linear struct Host {
+    root: str, objects: str, duo: bool, native: bool, web: bool, paused: bool,
+    door: Door, driver: HostPipe, desktop: Vec<HostPipe> = Vec.new_linear<HostPipe>(),
+    seats: Vec<Seat> = [], branches: Branches = .{}, manifest: std.json.Value = .Null,
+    events: Vec<DoorEvent> = [], facts: Vec<Fact> = [], resets: Vec<ResetTurn> = [],
+    next: u64 = 0, result: std.json.Value = .Null, failed: str = "", starting: bool = true,
+    window: str = "", opened: bool = false, error: str = "", stop: u64 = 0,
+    generation: u64 = 0, build_ms: u64 = 0, present_ms: u64 = 0, stamp: str = "", look: u64 = 0
+}
+
+fn Host.index(h: Host, key: str) -> u64 fails { projects.Invalid } {
+    for i in 0..h.seats.len() { if h.seats[i].key == key && !h.seats[i].closed { return i } }
+    fail invalid("That player disconnected.")
+}
+
+fn Host.leave(mut h: Host, key: str) {
+    let i = h.index(key) ?? return
+    h.seats[i].closed = true
+    if h.seats[i].started && h.failed == "" {
+        let _ = h.driver.post(obj([("op", string_value("close")), ("key", string_value(key))]).encode()) ?? ()
+    }
+}
+
+// A user's input has no pending call id. Only a matching id may complete an
+// outstanding presentation. An older serial can never overwrite a newer input.
+fn Host.frame(mut h: Host, key: str, msg: std.json.Value) fails { projects.Invalid } {
+    let i = h.index(key) ?? return
+    let id = field(msg, "id").as_u64() ?? return
+    let solicited = id != 0 && id == h.seats[i].waiting && h.seats[i].answer.is_null() && h.seats[i].refused == ""
+    if id != 0 && !solicited { return }
+    let revision = txt(msg, "revision")
+    if !solicited && revision != txt(h.seats[i].latest, "revision") { return }
+    if !receipt_valid(msg) {
+        if solicited {
+            let err = txt(msg, "error")
+            h.seats[i].refused = if err == "" { "Invalid frame receipt." } else { err[..err.floor_char_boundary(std.num.min(err.len(), 2048))].clone() }
+        }
+        return
+    }
+    if solicited && h.seats[i].wanted != "" && revision != h.seats[i].wanted {
+        h.seats[i].refused = "The presented revision did not match the requested build."
+        return
+    }
+    let frame = receipt_frame(h.seats[i].name, msg)
+    if solicited { h.seats[i].answer = msg.clone() }
+    let serial = field(msg, "serial")
+    let gap = false
+    if !serial.is_null() {
+        let n = serial.as_u64() ?? return
+        if n <= h.seats[i].last { return }
+        gap = h.seats[i].last != 0 && n != h.seats[i].last + 1
+        h.seats[i].last = n
+    }
+    h.seats[i].latest = frame.clone()
+    if word(frame, 0) != 3 || h.seats[i].restoring { return }
+    let call: std.json.Value = if !gap && solicited { h.seats[i].call.clone() } else { .Null }
+    let inputs = field(msg, "inputs")
+    if inputs.is_null() && msg.get_view("input").is_some() { inputs = host_list([field(msg, "input")]) }
+    if gap || solicited { inputs = .Null }
+    h.seats[i].history.accept(frame, call, inputs)
+    if !h.seats[i].started {
+        h.seats[i].started = true
+        h.seats[i].receipt = word(frame, 22)
+        h.seats[i].serial = word(frame, 21)
+        if h.failed == "" {
+            h.driver.post(obj([("op", string_value("start")), ("key", string_value(key)),
+                ("name", string_value(h.seats[i].name)), ("serial", number(word(frame, 21)))]).encode())?
+        } else { h.problem(i, h.failed.clone()) }
+    }
+    let pending = word(frame, 8)
+    let seq = word(frame, 21)
+    if pending == 0 || seq <= h.seats[i].serial { return }
+    h.seats[i].serial = seq
+    h.seats[i].error = ""
+    if pending >= 4 { h.seats[i].stalled = false }
+    if h.failed != "" { h.problem(i, h.failed.clone()); return }
+    let world = h.seats[i].world.clone()
+    if h.duo && pending == 5 {
+        h.resets.push(ResetTurn { key: key.clone(), world, serial: seq })
+    } else {
+        h.driver.post(obj([("op", string_value("act")), ("key", string_value(key)), ("pending", number(pending)),
+            ("target", number(word(frame, 9))), ("serial", number(seq)), ("world", string_value(world))]).encode())?
+    }
+}
+
+fn Host.present(mut h: Host, key: str, kind: str, body: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let i = h.index(key)?
+    let name = h.seats[i].name.clone()
+    if h.seats[i].waiting != 0 { fail invalid("$name is busy.") }
+    h.seats[i].sequence += 1
+    let id = h.seats[i].sequence
+    let msg = put(put(body, "type", string_value(kind)), "id", number(id))
+    let first = name == "native" && kind == "load" && h.seats[i].latest.is_null()
+    h.seats[i].wanted = if kind == "load" || kind == "restore" { txt(body, "revision") } else { txt(h.seats[i].latest, "revision") }
+    h.seats[i].waiting = id
+    h.seats[i].call = if kind == "call" { body.clone() } else if kind == "hold" { idle() } else { .Null }
+    h.seats[i].refused = ""
+    h.seats[i].answer = .Null
+    defer { h.seats[i].waiting = 0; h.seats[i].answer = .Null }
+    if name == "native" {
+        if h.desktop.is_empty() { fail invalid("Native window closed.") }
+        h.desktop[0].post(desktop_line(msg))?
+    } else { h.door.send(key, msg) }
+    let until = std.sys.Clock.now() + if first { 60000000000u64 } else { 15000000000u64 }
+    while h.seats[i].answer.is_null() {
+        if h.seats[i].refused != "" { fail invalid(h.seats[i].refused) }
+        if h.seats[i].closed { fail invalid("$name disconnected.") }
+        if std.sys.Clock.now() > until { fail invalid("$name took too long to present.") }
+        h.pump(1000)?
+    }
+    let answer = h.seats[i].answer.clone()
+    let frame = put(receipt_frame(name, answer), "id", number(id))
+    if kind == "call" && num(body, "capture") == 1 {
+        frame = put(frame, "file", string_value(host_screenshot(h.objects, name, answer)?))
+    }
+    frame
+}

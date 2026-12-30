@@ -1,0 +1,58 @@
+namespace riftfall_recipe
+
+// Columns follow the map. A standalone build takes the first pose of the
+// corresponding classic sheet and fits it to every column in that row.
+priv struct Row { width: u64, height: u64, fallback: u64, names: Vec<str> }
+
+priv fn dragon(name: str) -> str { "apps/fractara-marketing/public/images/claim/boss/$name.webp" }
+priv fn bloom(name: str) -> str { "packages/client/public/sprites/mobs/bloom/$name-v1.png" }
+priv fn roster() -> Vec<Row> {
+    [
+        Row { width: 54, height: 50, fallback: 1, names: [
+            "pit_guardian", "dire_rat", "skeletal_warrior", "phase_lord", "dryad", "dire_beast", "deep_one",
+            dragon("wyrmling"), "anchor_sentinel", bloom("sproutling")] },
+        Row { width: 74, height: 72, fallback: 3, names: [
+            "ancestor_shaman", "sludge_golem", "spectral_guardian", "rift_aberration", "treant", "chimera",
+            "assets/runtime-source/mobs/siren-v1/siren-idle-alpha-master-v1.png",
+            dragon("cinder_drake"), "riftforged_construct", bloom("rose-knight")] },
+        Row { width: 134, height: 120, fallback: 4, names: [
+            "krogar", "the_rat_king", "grandmaster_shin", "phase_lord", "mother_tree_guardian", "chimera_king",
+            "leviathans_avatar", dragon("ancient_dragon"), "aethyron",
+            "assets/runtime-source/bosses/bloom-queen-v1/bloom-queen-open-sun.png"] },
+        Row { width: 84, height: 80, fallback: 3, names: ["fractured_smith", "living_keystone", bloom("thorn-seneschal")] },
+        Row { width: 52, height: 42, fallback: 2, names: [bloom("pollen-moth")] },
+    ]
+}
+
+// An explicitly empty root always requests the standalone cast.
+priv fn sources(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("FRACTARA_ROOT") is .Some(given) {
+        if given.is_empty() { return "" }
+        return std.path.normalize(if std.path.is_abs(given) { given.clone() } else { "$root/$given" })
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return "" }
+    let local = "$home/code/games/fractara"
+    if std.sys.Fs.exists("$local/assets/runtime-source/mob-atlases") ?? false { local } else { "" }
+}
+
+priv fn fitted(row: Row, index: u64, assets: str, sprites: std.json.Value, local: str, mut inputs: Vec<str>)
+    -> projects.RecipeRow needs { std.sys.Fs } fails { projects.Invalid } {
+    let files: Vec<str> = []
+    let fit = projects.FitRow { width: row.width, height: row.height, count: row.names.len() }
+    if local.is_empty() {
+        let sprite = sprites.at(row.fallback) ?? .Null
+        let (path, w, h) = projects.recipe_cell(assets, sprite, "classic.json: sprites[${row.fallback}]")?
+        fit.cell_w = w
+        fit.cell_h = h
+        fit.percent = 90
+        files.push(move path)
+    } else {
+        fit.mirror = true
+        for name in row.names {
+            let file = if name.contains("/") { name.clone() } else { "assets/runtime-source/mob-atlases/source/approved/dungeon/$name.png" }
+            files.push("$local/$file")
+        }
+    }
+    inputs.append_cloned(files)
+    projects.recipe_fit("roster-$index", fit, files)?
+}

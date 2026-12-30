@@ -1,0 +1,191 @@
+// A private world always starts with the real browser seeder, followed by a
+// fresh copy of its sealed database and a loopback-only gateway.
+namespace fixture
+
+struct World {
+    url: str = ""
+    origin: str = ""
+    token: str = ""
+    character: std.json.Value = .Null
+    mob: std.json.Value = .Null
+    lease: Lease = Lease {}
+    shared: bool = false
+}
+
+struct LootState { kills: u64, ground: u64, bag: u64 }
+struct Host { url: str = "", lease: Lease = Lease {}, seed: Seed = Seed {}, roll: str = "" }
+
+fn read_manifest(text: str, name: str) -> std.json.Value fails { Fault } {
+    let wrong = Fault { message: "Unexpected Fractara fixture manifest" }
+    let manifest = std.json.Value.parse(text) ?? fail wrong
+    if text_field(manifest, "database") != name || text_field(field(manifest, "mob"), "species") != "phase_skitterer" { fail wrong }
+    for key in ["character", "mob"] {
+        let place = field(manifest, key)
+        if text_field(place, "id") == "" { fail wrong }
+        for position in ["lat", "lng"] {
+            let coord = field(place, position).as_f64() ?? fail wrong
+            if !coord.is_finite() { fail wrong }
+        }
+    }
+    manifest
+}
+
+fn prepare_seed(pool: Pool, cluster: Cluster, mut builds: Vec<GoBuild>) -> Seed needs { FixtureIo } fails { Fault } {
+    let password = random_hex(32)?
+    let runtime = random_hex(32)?
+    let name = database_name()?
+    let db = Database { bin: cluster.bin.clone(), port: cluster.start(pool.registry, password)?, password, name }
+    finish_builds(mut builds, pool.server)?
+    let _ = sql(db.admin(), "CREATE DATABASE ${db.name}")?
+    let until = now_ms() + 600_000
+    let count = if pool.duo { 2u64 } else { 1u64 }
+    let tokens: Vec<str> = []
+    for _ in 0..count {
+        let bytes = std.sys.Random.bytes(32) ?? fail Fault { message: "Cannot generate a fixture session" }
+        tokens.push(std.enc.base64_str(bytes, .UrlNoPad))
+    }
+    let env = pool.geo.clone()
+    env.push("FRACTARA_DATABASE_URL=${db.url("postgres", db.password)}")
+    env.push("FRACTARA_DEV_FIXTURES=browser_journey_v1")
+    let args: Vec<str> = ["--new-playtest", "--confirm-database", db.name.clone(), "--players", "$count"]
+    if !pool.duo { args.push("--loot-bonus") }
+    let secrets = tokens.clone()
+    secrets.push(db.password.clone())
+    let cmd = local_command("${pool.bin}/browserjourneyseed", args, pool.server, env)
+    let text = local_exec(cmd, std.text.join(tokens, "\n"), secrets, true)?
+    let manifest = if pool.duo { prepare_duo(db, text)? } else { read_manifest(text, db.name)? }
+    let characters = if pool.duo { field(manifest, "characters") }
+        else { let list: Vec<std.json.Value> = [field(manifest, "character")]; std.json.Value.List { items: (move list).items } }
+    if characters.len() != count { fail Fault { message: "Unexpected number of seeded characters" } }
+    db.provision(runtime)?
+    db.seal()?
+    Seed { db, runtime, tokens, until, characters, mob: field(manifest, "mob") }
+}
+
+fn World.close(mut world: World) needs { FixtureIo } fails { Fault } {
+    let old = std.mem.replace(mut world, World {})
+    if !old.shared { old.lease.close()? }
+}
+
+fn World.loot_state(world: World) -> LootState needs { FixtureIo } fails { Fault } {
+    world.lease.check()?
+    let id = sql_literal(text_field(world.character, "id"))
+    let totals = sql(world.lease.db, r#"SELECT
+        (SELECT coalesce(sum(quantity),0)::int FROM character_inventory_items
+          WHERE character_id=@player AND base_item_id='rift_mote'),
+        (SELECT coalesce(sum(quantity),0)::int FROM world_items
+          WHERE dropped_by_character_id=@player AND base_item_id='rift_mote'),
+        (SELECT count(*)::int FROM combat_kill_events)"#.replace("@player", id))?
+    let cells = totals.split("|")
+    let wrong = Fault { message: "Cannot read the stored loot totals" }
+    if cells.len() != 3 { fail wrong }
+    LootState { bag: std.num.parse_u64(cells[0]) ?? fail wrong, ground: std.num.parse_u64(cells[1]) ?? fail wrong,
+        kills: std.num.parse_u64(cells[2]) ?? fail wrong }
+}
+
+priv fn healthy(port: u16) -> bool needs { FixtureIo } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) ?? return false
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? return false
+    std.sys.Net.send(fd, "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n") ?? return false
+    let bytes = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while bytes.len() < 128 && std.sys.Clock.now() < until && !stopping() {
+        match try { std.sys.Net.recv_upto(fd, mut bytes, 128)? } {
+            .Ok(0) => return false,
+            .Ok(_) => {
+                let head = std.text.from_utf8_lossy(bytes.view_of())
+                if head.contains("\r\n") { return head.starts_with("HTTP/1.1 2") || head.starts_with("HTTP/1.0 2") }
+            },
+            .Err(e) => {
+                if e.kind != .WouldBlock && !e.is_interrupted() { return false }
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+        }
+    }
+    false
+}
+
+fn stop_gateway(handle: u64) needs { std.sys.Process } {
+    let .Some(child) = std.hot.try_box_into_inner<std.sys.IoChild>(handle) else { return }
+    if (std.sys.IoChild.try_wait(mut child) ?? .None).is_none() {
+        std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), std.os.SIGTERM) ?? ()
+        let _ = std.sys.IoChild.wait_within(mut child, 5_000_000_000) ?? .None
+    }
+    std.sys.IoChild.abort(move child)
+}
+
+// Redirect to a private file so a long-running gateway can never block on
+// an unread pipe. The shell receives fixed text and two positional arguments.
+priv fn start_gateway(pool: Pool, lease: Lease, runtime: str, roll: str, port: u16) -> str needs { FixtureIo } fails { Fault } {
+    let addr = "127.0.0.1:$port"
+    let url = "http://$addr"
+    let ops = random_hex(32)?
+    let secret = random_hex(32)?
+    let env = pool.geo.clone()
+    for value in ["FRACTARA_OPS_BEARER_TOKEN=$ops", "FRACTARA_SECRET=$secret", "FRACTARA_ROLL_SECRET=$roll",
+        "FRACTARA_ADDR=$addr", "FRACTARA_OPS_ADDR=127.0.0.1:0", "FRACTARA_CORS_ORIGINS=$url",
+        "FRACTARA_DATABASE_URL=${lease.db.url("fractara_gateway", runtime)}", "FRACTARA_LOG_LEVEL=warn",
+        "FRACTARA_DEV_BETA_ECONOMY=true", "FRACTARA_MAGE_ENABLED=true", "FRACTARA_TAVERN_TABLE=true",
+        "FRACTARA_CHRISTMAS_RAID_ENABLED=false", "FRACTARA_CLERK_ISSUER=https://clerk.fractara.invalid",
+        "FRACTARA_CLERK_JWKS_URL=https://clerk.fractara.invalid/.well-known/jwks.json", "CLERK_AUTHORIZED_PARTIES=$url"] {
+        env.push(value.clone())
+    }
+    let log = "${pool.bin}/gateway-$port.log"
+    defer std.sys.Fs.remove(log) ?? ()
+    let cmd = local_command("/bin/sh", ["-c", r#"exec "$1" >"$2" 2>&1"#, "gateway", "${pool.bin}/gateway", log.clone()], pool.server, env)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) ?? fail Fault { message: "Cannot start the local gateway" }
+    let until = std.sys.Clock.now() + 180_000_000_000
+    let delay = 15i64
+    let ready = false
+    loop {
+        if stopping() || std.sys.Clock.now() > until {
+            std.sys.IoChild.abort(move child)
+            fail Fault { message: if stopping() { "The world pool is closed" } else { "Timed out waiting for the gateway" } }
+        }
+        if !(try { std.sys.IoChild.try_wait(mut child)? } is .Ok(.None)) {
+            std.sys.IoChild.abort(move child)
+            let detail = local_tail(std.sys.Fs.read_text(log) ?? "", [runtime.clone(), ops, secret, roll.clone()])
+            fail Fault { message: "The gateway exited early: $detail" }
+        }
+        if ready { break }
+        ready = healthy(port)
+        if !ready { std.sys.Clock.sleep(std.time.millis(delay)); delay = std.num.min(100i64, delay * 2) }
+    }
+    let handle = match std.hot.try_box_new_shared(move child) {
+        .Ok(h) => h,
+        .Err(c) => { std.sys.IoChild.abort(move c); fail Fault { message: "Cannot keep the local gateway" } }
+    }
+    errdefer stop_gateway(handle)
+    lease.attach(handle)?
+    url
+}
+
+fn serve_copy(pool: Pool, seed: Seed, source: str, parent: str, roll: str) -> Host needs { FixtureIo } fails { Fault } {
+    let lease = reserve_copy(pool.registry, seed, parent)?
+    errdefer lease.close() ?? ()
+    lease.db.duplicate(source)?
+    for attempt in 0..3 {
+        let port = free_port(pool.registry)?
+        try {
+            let url = start_gateway(pool, lease, seed.runtime, roll, port)?
+            return Host { url, lease: lease.clone(), seed: seed.clone(), roll: roll.clone() }
+        } catch { Fault { message } => {
+            if attempt == 2 || !message.lower().contains("address already in use") { fail Fault { message } }
+        } }
+    }
+    fail Fault { message: "No free gateway port" }
+}
+
+fn Host.seat(host: Host, index: u64) -> World {
+    World { url: host.url.clone(), origin: host.url.clone(), token: host.seed.tokens[index].clone(),
+        character: host.seed.characters.at(index) ?? .Null, mob: host.seed.mob.clone(), lease: host.lease.clone(),
+        shared: host.seed.tokens.len() == 2 }
+}
+
+fn Pool.open(mut pool: Pool) -> World needs { FixtureIo } fails { Fault } {
+    if pool.duo { fail Fault { message: "A shared pool needs two seats" } }
+    pool.fresh()?
+    serve_copy(pool, pool.current, pool.current.db.name, "", random_hex(32)?)?.seat(0)
+}

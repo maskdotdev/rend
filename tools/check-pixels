@@ -79,7 +79,8 @@ BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --
 check_phase 'Art and codecs'
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
-node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
+./tools/checks/run prepared
+node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/riftfall/art.mjs
 check_phase 'Quiver'
 node tests/pixels/quiver.mjs "$@"
 

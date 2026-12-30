@@ -1,0 +1,195 @@
+namespace fixture
+
+struct AoiEntity {
+    handle: i64 = -1, id: str = "", kind: str = "", position: Geo = Geo {}, tick: i64 = -1, seq: i64 = -1,
+    fields: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+}
+fn AoiEntity.value(row: AoiEntity, key: str) -> std.json.Value { row.fields.get(key) ?? .Null }
+struct EarlyFrame { kind: str, frame: std.json.Value }
+struct AoiPage { index: i64, frame: std.json.Value }
+struct AoiPages { epoch: i64 = -1, revision: i64 = -1, parts: Vec<AoiPage> = [] }
+
+fn aoi_int(v: std.json.Value) -> Option<i64> {
+    let n = v.as_f64() ?? return .None
+    if n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0 { .Some(n.to_i64()) } else { .None }
+}
+
+fn aoi_cell(row: std.json.Value, i: u64) -> std.json.Value { row.at(i) ?? .Null }
+
+fn ViewStatus.unknown(mut state: ViewStatus, key: str) {
+    for seen in state.undecoded.view_of() { if seen == key { return } }
+    state.undecoded.push(key.clone())
+}
+
+fn aoi_name(mut state: ViewStatus, column: str, names: std.json.Value, v: std.json.Value) -> str {
+    let code = aoi_int(v) ?? return ""
+    let name = text_field(names, "$code")
+    if name == "" { state.unknown("$column:$code") }
+    name
+}
+
+// Another key abandons an unfinished frame. Duplicate pages replace, never count twice.
+fn AoiPages.add(mut pages: AoiPages, epoch: i64, revision: i64, frame: std.json.Value) -> Vec<AoiPage> {
+    if pages.epoch != epoch || pages.revision != revision {
+        pages.parts.clear()
+        pages.epoch = epoch
+        pages.revision = revision
+    }
+    let page = field(frame, "p")
+    let index = aoi_int(aoi_cell(page, 0)) ?? 0
+    let count = aoi_int(aoi_cell(page, 1)) ?? 1
+    for i in 0..pages.parts.len() { if pages.parts[i].index == index { let _ = pages.parts.remove(i) ?? break; break } }
+    pages.parts.push(AoiPage { index, frame: frame.clone() })
+    if pages.parts.len().to_i64() < count { return [] }
+    pages.parts.sort_by({ (a: AoiPage, b: AoiPage) -> Ordering => a.index.cmp(b.index) })
+    std.mem.take(mut pages.parts)
+}
+
+fn Projection.drop_view(mut p: Projection) {
+    p.rows.clear()
+    p.present = false
+    p.base = -1
+    p.view = ViewStatus { undecoded: std.mem.take(mut p.view.undecoded) }
+}
+
+fn Projection.replacement(mut p: Projection, body: std.json.Value) fails { Fault } {
+    let hash = text_field(body, "catalog_hash")
+    if hash == "" || hash != p.catalog.hash {
+        p.drop_view()
+        fail Fault { message: "AOI catalog mismatch: server $hash, supplied ${p.catalog.hash}" }
+    }
+    let epoch = aoi_int(field(body, "scope_epoch")) ?? return
+    let revision = aoi_int(field(body, "view_revision")) ?? return
+    let origin = field(body, "origin")
+    let lat = aoi_int(field(origin, "origin_lat_e7")) ?? return
+    let lng = aoi_int(field(origin, "origin_lng_e7")) ?? return
+    if p.view.catalog_matched && p.view.epoch == epoch {
+        if revision < p.view.revision || (revision == p.view.revision && p.view.resync_reason == "") { return }
+    }
+    let pages = p.replacements.add(epoch, revision, body)
+    if pages.is_empty() { return }
+    p.origin = Geo { lat: aoi_i32(lat, "originLatE7")? / 1e7, lng: aoi_i32(lng, "originLngE7")? / 1e7, known: true }
+    p.base = aoi_int(field(body, "tick_base_ms")) ?? -1
+    p.rows.clear()
+    p.present = false
+    p.view = ViewStatus { epoch, revision, catalog_matched: true, catalog_hash: hash }
+    for page in pages.view_of() { p.apply_rows(page.frame, "a", -1)? }
+    p.effects = .None
+    p.read_row_stun()
+    let early = std.mem.take(mut p.early_aoi)
+    for pending in early.view_of() { p.on_aoi(pending.kind, pending.frame)? }
+}
+
+fn Projection.queue_aoi(mut p: Projection, kind: str, frame: std.json.Value) {
+    if p.early_aoi.len() == 16 { let _ = p.early_aoi.remove(0) ?? return }
+    p.early_aoi.push(EarlyFrame { kind: kind.clone(), frame: frame.clone() })
+}
+
+fn Projection.on_aoi(mut p: Projection, kind: str, frame: std.json.Value) fails { Fault } {
+    let epoch = aoi_int(field(frame, "e")) ?? return
+    let tick = aoi_int(field(frame, "t")) ?? -1
+    if !p.view.catalog_matched || epoch > p.view.epoch { p.queue_aoi(kind, frame); return }
+    if epoch < p.view.epoch { return }
+    if kind == "aoi.motion" { p.apply_rows(frame, "m", tick)?; return }
+    let revision = aoi_int(field(frame, "r")) ?? return
+    if revision <= p.view.revision { return }
+    if revision > p.view.revision + 1 && p.view.resync_reason == "" { p.view.resync_reason = "revision_gap" }
+    if p.view.resync_reason != "" { p.queue_aoi(kind, frame); return }
+    let pages = p.deltas.add(epoch, revision, frame)
+    if pages.is_empty() { return }
+    // The phases span all pages. A respawn may already have appeared when the old handle is removed.
+    for op in ["a", "u", "x"] { for page in pages.view_of() { p.apply_rows(page.frame, op, tick)? } }
+    p.read_row_stun()
+    p.view.revision = revision
+}
+
+fn Projection.apply_rows(mut p: Projection, frame: std.json.Value, op: str, tick: i64) fails { Fault } {
+    let rows = field(frame, op)
+    let .List { items } = rows else { return }
+    for k in 0..items.len() {
+        let row = items[k]
+        if !row.is_array() { continue }
+        if op == "a" { p.add_row(row, tick)?; continue }
+        let handle = aoi_int(aoi_cell(row, 0)) ?? continue
+        let i = p.find_row(handle) ?? continue
+        let selected = p.present && p.target.handle == handle
+        if op == "x" {
+            let old = p.rows.remove(i) ?? continue
+            if old.kind == "mob" && old.id == p.mob_id {
+                let reason = aoi_name(mut p.view, "reason", p.catalog.reasons, aoi_cell(row, 1))
+                p.killed = false
+                if reason == "death" { p.end_stuns() }
+                if selected { p.present = false; p.removal_reason = reason }
+            }
+            continue
+        }
+        if op == "m" {
+            let seq = aoi_int(aoi_cell(row, 1)) ?? continue
+            let position = aoi_place(p.origin, row, 2)?
+            if !position.known || tick < p.rows[i].tick || (tick == p.rows[i].tick && seq <= p.rows[i].seq) { continue }
+            p.rows[i].position = position
+            p.rows[i].seq = seq
+            p.rows[i].tick = tick
+            p.follow_self(i)
+        } else { aoi_update(mut p.rows[i], mut p.view, p.catalog, row) }
+        if selected { p.target = p.rows[i].clone() }
+    }
+}
+
+fn Projection.find_row(p: Projection, handle: i64) -> Option<u64> {
+    for i in 0..p.rows.len() { if p.rows[i].handle == handle { return .Some(i) } }
+    .None
+}
+
+fn Projection.follow_self(mut p: Projection, i: u64) {
+    let row = p.rows[i]
+    if row.kind == "player" && row.id == p.character_id && row.position.known { p.position = row.position }
+}
+
+fn Projection.add_row(mut p: Projection, row: std.json.Value, tick: i64) fails { Fault } {
+    let kind = aoi_name(mut p.view, "kind", p.catalog.kinds, aoi_cell(row, 1))
+    let handle = aoi_int(aoi_cell(row, 0)) ?? return
+    let id = aoi_cell(row, 2).as_str() ?? return
+    if kind == "" || id == "" { return }
+    let entity = AoiEntity { handle, id, kind, tick, position: aoi_place(p.origin, row, 3)? }
+    for layout in p.catalog.layouts.view_of() {
+        if layout.kind != entity.kind { continue }
+        for i in 0..layout.add.len() { entity.fields.insert(layout.add[i].clone(), aoi_cell(row, 5 + i)) }
+        break
+    }
+    if p.present && p.target.handle == handle { p.present = false }
+    if entity.kind == "mob" && entity.id == p.mob_id {
+        p.target = entity.clone()
+        p.present = true
+        p.removal_reason = ""
+    }
+    let i = p.find_row(handle) ?? p.rows.len()
+    if i == p.rows.len() { p.rows.push(entity) } else { p.rows[i] = entity }
+    p.follow_self(i)
+}
+
+// Inspect the whole mask before consuming a value. One unknown column could shift everything that follows.
+fn aoi_update(mut entity: AoiEntity, mut state: ViewStatus, catalog: Catalog, row: std.json.Value) {
+    let mask = aoi_int(aoi_cell(row, 1)) ?? return
+    for layout in catalog.layouts.view_of() {
+        if layout.kind != entity.kind { continue }
+        if (layout.bits & mask) != mask { break }
+        let next = 2u64
+        let hp = false
+        for change in layout.changes.view_of() {
+            if (change.bit & mask) == 0 { continue }
+            if change.name == "hp_permille" { hp = true }
+            for column in change.columns.view_of() {
+                entity.fields.insert(column.clone(), aoi_cell(row, next))
+                next += 1
+            }
+        }
+        if hp {
+            let permille = entity.value("hp_permille").as_f64() ?? return
+            let max = entity.value("max_hp_abs").as_f64() ?? return
+            entity.fields.insert("hp_abs", std.json.Value.from_f64((permille / 1000.0 * max + 0.5).floor()))
+        }
+        return
+    }
+    if mask != 0 { state.unknown("update:${entity.kind}:$mask") }
+}

@@ -1,0 +1,308 @@
+namespace fixture
+
+priv layer GatewayRunning: Stop { fn requested() -> bool { false } }
+
+test "gateway: only the seeded guest on loopback, never a path or another host" {
+    let world = World { url: "http://127.0.0.1:5480", origin: "http://localhost", token: "test-token-0123456789",
+        character: std.json.Value.parse(r#"{"id":"character-1","zone_id":"overworld"}"#)?,
+        mob: std.json.Value.parse(r#"{"id":"geomob|123"}"#)? }
+    assert gateway_validate(world)? == 5480
+    for url in ["https://127.0.0.1:4000", "http://localhost:4000", "http://127.0.0.1:4000/", "http://127.0.0.1:70000",
+        "http://127.0.0.1:80@example.com", "http://127.0.0.1:4000\n", "http://127.0.0.1:0400", "http://127.0.0.1:0"] {
+        let changed = world.clone()
+        changed.url = url.clone()
+        assert (try gateway_validate(changed)).is_err()
+    }
+    for origin in ["https://example.com", "http://localhost:4000\r\nX: y", "http://127.0.0.1:3030/"] {
+        assert !gateway_origin(origin)
+    }
+    for token in ["short", "invalid token-0123456789", "invalid-token-0123456789\n"] {
+        let changed = world.clone()
+        changed.token = token.clone()
+        let refusal = try { let _ = gateway_validate(changed)?; "" } catch { Fault { message } => message }
+        assert refusal != "" && !refusal.contains(token)
+    }
+    world.mob = std.json.Value.parse(r#"{"id":"a b"}"#)?
+    assert (try gateway_validate(world)).is_err()
+}
+
+test "gateway: allow only the three actions and the seeded mob" {
+    let right = std.json.Value.parse(r#"{"mob_id":"geomob|123"}"#)?
+    for command in ["combat.throw_bolas", "combat.attack_mob"] {
+        gateway_command("geomob|123", command, right)?
+        assert (try gateway_command("other", command, right)).is_err()
+        assert (try gateway_command("geomob|123", command, .Null)).is_err()
+    }
+    for command in ["toString", "movement.start", "inventory.pickup_world_item"] {
+        assert (try gateway_command("geomob|123", command, right)).is_err()
+    }
+    gateway_command("geomob|123", "inventory.pickup_world_item", std.json.Value.parse(r#"{"world_item_id":"loot"}"#)?)?
+}
+
+test "gateway: check both compatibility revisions and the announced AOI range" {
+    let config = r#"{"client_compatibility_revision":2,"recovery_protocol_revision":1,"aoi_schema_version":122,"aoi_min_compatible_schema_version":117}"#
+    let compatibility = gateway_compatibility(std.json.Value.parse(config)?)?
+    assert uint_field(compatibility, "client_aoi_schema_version") == 122
+    assert uint_field(compatibility, "client_aoi_min_schema_version") == 117
+    for change in [config.replace(":2,", ":3,"), config.replace(":1,", ":0,"), config.replace(":122,", ":0,"), config.replace(":117}", ":null}")] {
+        let invalid = std.json.Value.parse(change)?
+        assert (try gateway_compatibility(invalid)).is_err()
+    }
+}
+
+test "gateway: discard bootstrap credentials and refuse malformed Phoenix events" {
+    let data = r#"[null,null,"session:bootstrap","snapshot",{"payload":{"session_id":"one","resume_token":"secret","scope_token":"secret"}}]"#
+    let event = gateway_decode(data)?
+    let inner = field(event.payload, "payload")
+    assert text_field(inner, "session_id") == "one" && !event.payload.encode().contains("secret")
+    assert text_field(inner, "scope_token") == "[redacted]" && text_field(inner, "resume_token") == "[redacted]"
+    for bad in ["not json", "[]", "{}", "[null,null,1,2,{}]", "[null,null,null,null]"] {
+        assert (try gateway_decode(bad)).is_err()
+    }
+}
+
+test "gateway: a rejected ACK advances the sequence, a stray ACK cannot change it" {
+    let g = Gateway { event_count: 3, last_sequence: 8 }
+    let ack = std.json.Value.parse(r#"{"type":"command_ack","status":"rejected","command_id":"abc","error":{"details":{"last_actor_action_seq":40}}}"#)?
+    assert (try g.receipt("def", 8, ack)).is_err()
+    assert g.last_sequence == 8
+    let receipt = g.receipt("abc", 8, ack)?
+    assert field(receipt, "ack") == ack && uint_field(receipt, "actor_action_seq") == 8
+    assert uint_field(field(receipt, "projection"), "events_before_ack") == 3 && g.last_sequence == 40
+    let blank = std.json.Value.parse(r#"{"type":"command_ack","status":"rejected","command_id":""}"#)?
+    gateway_ack(blank, "def")?
+    for bad in [r#"{"type":"command_ack","status":"accepted","command_id":""}"#, r#"{"type":"command_ack","status":"rejected"}"#, "{}"] {
+        let invalid = std.json.Value.parse(bad)?
+        assert (try gateway_ack(invalid, "def")).is_err()
+    }
+}
+
+test "gateway: WebSocket handshake, masking and incomplete extended lengths" {
+    assert gateway_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let masked = gateway_mask(1, "Hello", [0x37, 0xfa, 0x21, 0x3d])
+    assert masked.len() == 11 && masked.byte(0) == 129 && masked.byte(1) == 133
+    assert masked.byte(6) == 0x7f && masked.byte(7) == 0x9f && masked.byte(10) == 0x58
+    assert (try gateway_frame(mut masked)).is_err()
+    for n in [126u64, 65535, 65536] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_byte(129)
+        if n < 65536 { bytes.push_byte(126); bytes.push_u16_be(n.to_u16()) }
+        else { bytes.push_byte(127); bytes.push_u64_be(n) }
+        bytes.push_str(std.text.repeat("x", n - 1))
+        assert gateway_frame(mut bytes)?.is_none()
+        bytes.push_byte(120)
+        let .Some(frame) = gateway_frame(mut bytes)? else { assert false; continue }
+        assert frame.data.len() == n && frame.last && frame.op == 1 && bytes.is_empty()
+    }
+}
+
+priv fn gateway_test_frame(mut bytes: std.bytes.Bytes, op: u8, data: str) {
+    assert data.len() < 65536
+    bytes.push_byte(op)
+    if data.len() < 126 { bytes.push_byte(data.len().to_u8()) }
+    else { bytes.push_byte(126); bytes.push_u16_be(data.len().to_u16()) }
+    bytes.push_str(data)
+}
+
+test "gateway: a fragmented event and heartbeat before an ACK, a channel loss after it" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live, std.sys.Random.Live, GatewayRunning } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let fd = gateway_dial(std.sys.Net.local_port(door)?, 1)?
+        let g = Gateway { socket: GatewaySocket { raw: std.os.into_raw(move fd) }, heartbeat: "1", last_ref: 1 }
+        defer g.socket.drop_socket()
+        let peer = std.sys.Net.accept(door)?
+        defer std.sys.Net.close_quiet(move peer)
+        let p = Projection {}
+        let bytes = std.bytes.Bytes.new()
+        gateway_test_frame(mut bytes, 1, r#"[null,null,"zone","#)
+        gateway_test_frame(mut bytes, 137, "ping")
+        gateway_test_frame(mut bytes, 128, r#""notice",{}]"#)
+        gateway_test_frame(mut bytes, 129, r#"[null,"1","phoenix","phx_reply",{}]"#)
+        gateway_test_frame(mut bytes, 129, r#"[null,"2","another","phx_reply",{}]"#)
+        gateway_test_frame(mut bytes, 129, r#"[null,"2","zone","phx_reply",{"status":"ok","response":{"result":17}}]"#)
+        gateway_test_frame(mut bytes, 129, r#"[null,null,"zone","phx_error",{}]"#)
+        std.sys.Net.send(peer, bytes)?
+        g.next_beat = gateway_time() + 10000
+        let reply = g.request(mut p, "1", "zone", "client_command", .Null)?
+        assert reply.status == "ok" && uint_field(reply.response, "result") == 17
+        assert g.heartbeat == "" && g.event_count == 1
+        assert (try g.pump(mut p)).is_err()
+        assert g.failure.contains("phx_error") && g.event_count == 2 && g.socket.raw == -1
+        g.close()
+        g.close()
+        assert (try g.pump(mut p)).is_err() && g.failure.contains("phx_error")
+    }
+}
+
+test "gateway: an idle heartbeat needs its own reply within ten seconds" {
+    provide { std.sys.Net.Live, std.sys.Clock.Test, std.sys.Random.Live, GatewayRunning } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        let fd = gateway_dial(std.sys.Net.local_port(door)?, 1)?
+        let g = Gateway { socket: GatewaySocket { raw: std.os.into_raw(move fd) }, next_beat: gateway_time() + 10000 }
+        defer g.socket.drop_socket()
+        let p = Projection {}
+        g.pump(mut p)?
+        assert g.heartbeat == ""
+        std.sys.Clock.Test.advance(std.time.millis(10000))
+        g.pump(mut p)?
+        assert g.heartbeat == "1"
+        std.sys.Clock.Test.advance(std.time.millis(10000))
+        assert (try g.pump(mut p)).is_err()
+        assert g.failure.contains("heartbeat") && g.socket.raw == -1
+    }
+}
+
+// The peer checks the wire protocol only. It has no account or game rules.
+priv fn gateway_test_header(door: std.os.Fd, upgrade: bool, session: bool) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let until = gateway_time() + 3000
+    while gateway_time() < until {
+        let fd = std.sys.Net.accept_nonblocking(door) ?? { std.sys.Clock.sleep(std.time.millis(1)); continue }
+        defer std.sys.Net.close_quiet(move fd)
+        let bytes = std.bytes.Bytes.new()
+        while gateway_time() < until && bytes.len() < 16384 {
+            let n = std.sys.Net.recv_upto(fd, mut bytes, 16384) ?? { std.sys.Clock.sleep(std.time.millis(1)); continue }
+            if n == 0 { return false }
+            let head = bytes.to_str() ?? return false
+            if !head.ends_with("\r\n\r\n") { continue }
+            if !upgrade {
+                if !head.starts_with("GET /api/config HTTP/1.1\r\n") || head.contains("fractara.token.") { return false }
+                let answer = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n{\"config\":\r\n8\r\n{\"v\":2}}\r\n0\r\n\r\n"
+                if session {
+                    let config = r#"{"config":{"client_compatibility_revision":2,"recovery_protocol_revision":1,"aoi_schema_version":122,"aoi_min_compatible_schema_version":117}}"#
+                    std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Length: ${config.len()}\r\n\r\n$config") ?? return false
+                } else { std.sys.Net.send(fd, answer) ?? return false }
+                return true
+            }
+            if !head.starts_with("GET /socket/websocket?vsn=2.0.0 HTTP/1.1\r\n") ||
+                !head.contains("\r\nOrigin: http://localhost:5480\r\n") ||
+                !head.contains("\r\nSec-WebSocket-Protocol: fractara.v1, fractara.token.dGVzdC10b2tlbi0wMTIzNDU2Nzg5\r\n") { return false }
+            let key = ""
+            for line in head.split("\r\n") { if line.starts_with("Sec-WebSocket-Key: ") { key = line[19..].clone() } }
+            if key.len() != 24 { return false }
+            let answer = std.bytes.Bytes.new()
+            answer.push_str("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: WebSocket\r\n")
+            answer.push_str("Sec-WebSocket-Protocol: fractara.v1\r\nSec-WebSocket-Accept: ${gateway_accept(key)}\r\n\r\n")
+            if !session { gateway_test_frame(mut answer, 129, "early") }
+            std.sys.Net.send(fd, answer) ?? return false
+            return !session || gateway_test_session(fd, until)
+        }
+    }
+    false
+}
+
+test "gateway: read a chunked config and upgrade with the token only on the socket" {
+    provide { std.sys.Host, std.tasks.PoolTasks, GatewayRunning } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        std.sys.Net.set_nonblocking(door, true)?
+        let port = std.sys.Net.local_port(door)?
+        scope {
+            let server = fork { gateway_test_header(door, false, false) && gateway_test_header(door, true, false) }
+            defer { assert std.tasks.Task.join_ok(move server) }
+            assert uint_field(gateway_config(port)?, "v") == 2
+            let s = GatewaySocket {}
+            s.raw = std.os.into_raw(gateway_upgrade(port, "http://localhost:5480", "test-token-0123456789", mut s.incoming)?)
+            defer s.drop_socket()
+            let until = gateway_time() + 3000
+            loop {
+                if s.message()? is .Some(first) { assert first.to_str()? == "early"; break }
+                gateway_wait(until)?
+            }
+        }
+    }
+}
+
+// Independent reader for the small masked messages emitted by this client.
+// At every step the client must wait for the reply before it can continue.
+priv fn gateway_test_read(fd: std.os.Fd, until: u64) -> Option<std.json.Value> needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    while gateway_time() < until && bytes.len() < 8192 {
+        let n = std.sys.Net.recv_upto(fd, mut bytes, 8192) ?? { std.sys.Clock.sleep(std.time.millis(1)); continue }
+        if n == 0 { return .None }
+        if bytes.len() < 4 { continue }
+        if bytes.byte(1) < 128 || bytes.byte(1) == 255 { return .None }
+        let long = bytes.byte(1) == 254
+        let size = if long { std.bytes.load_u16_be(bytes, 2).to_u64() } else { bytes.byte(1).to_u64() - 128 }
+        let mask = if long { 4u64 } else { 2u64 }
+        if bytes.len() < mask + 4 + size { continue }
+        if bytes.len() != mask + 4 + size { return .None }
+        let plain = std.bytes.Bytes.new()
+        for i in 0..size { plain.push_byte(bytes.byte(mask + 4 + i) ^ bytes.byte(mask + i % 4)) }
+        if bytes.byte(0) == 136 {
+            if size < 2 || std.bytes.load_u16_be(plain, 0) != 1000 { return .None }
+            return .Some(.Null)
+        }
+        if bytes.byte(0) != 129 { return .None }
+        return .Some(std.json.Value.parse_bytes(plain) ?? return .None)
+    }
+    .None
+}
+
+priv fn gateway_test_session(fd: std.os.Fd, until: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let bootstrap = "session:bootstrap"
+    let zone = "overworld:overworld"
+    let topics: Vec<str> = [bootstrap.clone(), bootstrap, "character:one", zone.clone(), zone.clone(), zone]
+    for i in 0..topics.len() {
+        let frame = gateway_test_read(fd, until) ?? return false
+        let reference = "${i + 1}"
+        let join = if i == 1 { "1" } else if i == 5 { "5" } else { reference.clone() }
+        let event = if i == 1 || i == 5 { "client_command" } else { "phx_join" }
+        if frame.len() != 5 || (frame.at(0) ?? .Null).as_str() != .Some(join.clone()) ||
+            (frame.at(1) ?? .Null).as_str() != .Some(reference.clone()) ||
+            (frame.at(2) ?? .Null).as_str() != .Some(topics[i].clone()) ||
+            (frame.at(3) ?? .Null).as_str() != .Some(event) { return false }
+        let payload = frame.at(4) ?? return false
+        let command = text_field(payload, "command_type")
+        let id = text_field(payload, "command_id")
+        let response = "{}"
+        if i == 1 {
+            if command != "session.connect" || !id.starts_with("rend-connect-") || text_field(payload, "character_id") != "one" ||
+                uint_field(field(payload, "payload"), "client_aoi_schema_version") != 122 { return false }
+            response = r#"{"type":"command_ack","status":"accepted","command_id":"@id","result":{"session_id":"test","character_id":"one","resume_token":"private"}}"#.replace("@id", id)
+        } else if i == 2 {
+            if payload.encode() != r#"{"session_id":"test"}"# { return false }
+        } else if i == 3 || i == 4 {
+            if payload.encode() != r#"{"session_id":"test","capabilities":["aoi_interest_v3"]}"# { return false }
+            response = if i == 3 { r#"{"reason":{"retryable":true}}"# } else { r#"{"zone_id":"overworld","last_actor_action_seq":7}"# }
+        } else if i == 5 {
+            if command != "combat.attack_mob" || !id.starts_with("rend-") || uint_field(payload, "actor_action_seq") != 8 ||
+                text_field(field(payload, "payload"), "mob_id") != "geomob|123" { return false }
+            response = r#"{"type":"command_ack","status":"rejected","command_id":"@id"}"#.replace("@id", id)
+        }
+        let status = if i == 3 || i == 5 { "error" } else { "ok" }
+        let answer = std.bytes.Bytes.new()
+        gateway_test_frame(mut answer, 129, "[\"$join\",\"$reference\",\"${topics[i]}\",\"phx_reply\",{\"status\":\"$status\",\"response\":$response}]")
+        std.sys.Net.send(fd, answer) ?? return false
+    }
+    if gateway_test_read(fd, until) != .Some(.Null) { return false }
+    std.sys.Net.send(fd, [136u8, 2, 3, 232]) ?? return false
+    true
+}
+
+test "gateway: join in order, retry only the loading zone, surface a refusal and close once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, GatewayRunning } {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        std.sys.Net.set_nonblocking(door, true)?
+        let port = std.sys.Net.local_port(door)?
+        let w = World { url: "http://127.0.0.1:$port", origin: "http://localhost:5480", token: "test-token-0123456789",
+            character: std.json.Value.parse(r#"{"id":"one","zone_id":"overworld"}"#)?, mob: std.json.Value.parse(r#"{"id":"geomob|123"}"#)? }
+        scope {
+            let server = fork { gateway_test_header(door, false, true) && gateway_test_header(door, true, true) }
+            defer { assert std.tasks.Task.join_ok(move server) }
+            let g = Gateway {}
+            defer g.close()
+            let p = Projection {}
+            g.connect(w, mut p)?
+            let payload = std.json.Value.parse(r#"{"mob_id":"geomob|123"}"#)?
+            assert (try g.send("movement.start", payload, mut p)).is_err()
+            let receipt = g.send("combat.attack_mob", payload, mut p)?
+            assert text_field(field(receipt, "ack"), "status") == "rejected"
+            assert uint_field(receipt, "actor_action_seq") == 8 && !receipt.encode().contains("private")
+            g.close()
+            assert (try g.send("combat.attack_mob", payload, mut p)).is_err()
+        }
+    }
+}

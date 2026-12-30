@@ -2,7 +2,7 @@ namespace projects
 
 // File recipes and the canvas reference in tests/canvas-art.mjs share the same atlas writer. A recipe never
 // executes a module or follows a path out of the project's assets directory.
-priv fn recipe_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+pub fn recipe_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
 }
 
@@ -89,11 +89,22 @@ priv fn recipe_pack(root: str, folder: str, game: std.json.Value, pictures_only:
 }
 
 priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    recipe_content(root, parts, game, [], pictures_only, false)?
+}
+
+priv fn recipe_content(root: str, parts: RecipeParts, game: std.json.Value, rows: [RecipeRow], pictures_only: bool, raw_only: bool)
+    -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let config = parts.path.clone()
     if parts.prepared { fail packet_invalid("$config needs its prepared art") }
     let tiles = std.bytes.Bytes.new()
     let count = 0u64
     for sheet in parts.sprites { count += recipe_tiles(parts.assets, sheet, mut tiles)? }
+    for row in rows {
+        let w = row.width
+        let h = row.height
+        let sheet = RecipeSheet { where: row.name.clone(), file: row.name.clone(), width: w, height: h, w, h, count: 0, smooth: false, frame: 0, radius: 0 }
+        count += recipe_frames(sheet, row.image, false, mut tiles)?
+    }
     let glyphs = 95*parts.fonts.len()
     let data = std.bytes.Bytes.new()
     // Quad presenters place the same trimmed cells in their own atlas. Send
@@ -117,7 +128,7 @@ priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictur
     recipe_fonts(root, parts, mut data)?
     for name in parts.sounds { recipe_sound(mut data, recipe_read(path_join(parts.assets, name))?, parts.rate, name)? }
     let reader = CellInput { data: move data }
-    try { cell_pack(mut reader)? } catch {
+    try { cell_write(mut reader, raw_only)? } catch {
         Invalid { message } => {
             for i in 0..parts.sounds.len() {
                 let prefix = "Clip $i "
@@ -134,15 +145,20 @@ priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictur
 
 /// Adds the frames of a sheet and says how many it has.
 priv fn recipe_tiles(assets: str, sheet: RecipeSheet, mut tiles: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Invalid } {
-    let where = sheet.where.clone()
     let name = sheet.file.clone()
-    let w = sheet.width
-    let h = sheet.height
     let webp = name.ends_with(".webp")
     let bytes = recipe_read(path_join(assets, name))?
     let image = if webp { recipe_webp(name, bytes)? } else {
         try { texture_png(bytes, name)? } catch { Invalid { message } => fail packet_invalid("Cannot read $name: $message") }
     }
+    recipe_frames(sheet, image, webp, mut tiles)?
+}
+
+priv fn recipe_frames(sheet: RecipeSheet, image: Texture, webp: bool, mut tiles: std.bytes.Bytes) -> u64 fails { Invalid } {
+    let where = sheet.where.clone()
+    let name = sheet.file.clone()
+    let w = sheet.width
+    let h = sheet.height
     if image.width % w != 0 || image.height % h != 0 {
         fail packet_invalid("$where has $w × $h frames, which do not divide the ${image.width} × ${image.height} sheet $name")
     }

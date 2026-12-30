@@ -1,0 +1,171 @@
+namespace siege_recipe
+
+// The four rows contain 30 champion poses, 72 miniatures, 16 pennants
+// and two pools of light. The player addresses every cell in this order.
+priv fn place_cell(mut field: projects.Texture, index: u64, image: projects.Texture) {
+    brush.draw(mut field, image, (index%30*32).to_i64(), (864+index/30*32).to_i64())
+}
+
+priv fn shade(mut cell: projects.Texture, x: f64, y: f64, rx: f64, ry: f64) {
+    let paint = brush.oval(x, y, rx, ry, [
+        (0.0, brush.rgba(0x090714, 0xcc)), (0.64, brush.rgba(0x0c071c, 0x66)), (1.0, brush.rgba(0x0c071c, 0))])
+    brush.fill(mut cell, 0, 0, 32, 32, paint)
+}
+
+// Sample the pose about its centre. Odd widths put the two edges halfway
+// through a pixel. The rim test below uses these unmodified alpha values.
+priv fn miniature(source: projects.Texture, pose: u64, size: u64) -> projects.Texture {
+    let tiny = brush.sheet(16, 16)
+    let scale = 32.0f32/size.to_f32()
+    let inset = (16.0f32-size.to_f32())*0.5
+    let first = (16-size)/2
+    for y in first..16-first {
+        let v = (y.to_f32()+0.5-inset)*scale
+        let ty = projects.filter_sample(v, source.height)
+        for x in first..16-first {
+            let u = (x.to_f32()+0.5-inset)*scale+(pose*32).to_f32()
+            let tx = projects.filter_sample(u, source.width)
+            let p = projects.filter_cover(source, tx, ty, false, 1.0)
+            let a = p >> 24
+            if a == 0 { continue }
+            let ink = a << 24
+            for shift in [0u32, 8, 16] {
+                let v = ((p >> shift)&255).to_f64()*255.0/a.to_f64()
+                ink |= v.round_ties_even().to_u32() << shift
+            }
+            tiny.pixels[y*16+x] = ink
+        }
+    }
+    tiny
+}
+
+priv fn tinted_rank(base: projects.Texture, kind: u64, style: u64) -> projects.Texture {
+    let tints = [0x199ef1u32, 0x2bd3dd, 0x888dff, 0xca3e7a, 0xf36421, 0xcf301a]
+    let colors = [tints[kind], 0xfff5c9, 0x46ddff, if kind < 3 { 0xffce45 } else { 0xe066ff }]
+    let mixes = [0.38f64, 0.84, 0.71, 0.68]
+    let tint = brush.rgb(colors[style])
+    let mix = mixes[style]
+    let out = brush.sheet(16, 16)
+    for i in 0..256 {
+        let p = base.pixels[i]
+        let a = p >> 24
+        if a < 32 { continue }
+        // Brighten the exposed rim of each helm against the grass.
+        let rim = if i >= 16 && base.pixels[i-16] >> 24 < 62 && a > 142 { 52.0f64 } else { 0.0 }
+        let color = if a > 188 { 0xff000000u32 } else { a << 24 }
+        for shift in [0u32, 8, 16] {
+            let ink = (((p >> shift)&255).to_f64()-75.0)*1.55+73.0
+            let value = ink*(1.0-mix)+((tint >> shift)&255).to_f64()*mix+rim
+            color |= std.num.clamp(value, 0.0, 255.0).round_ties_even().to_u32() << shift
+        }
+        out.pixels[i] = color
+    }
+    let cell = brush.sheet(32, 32)
+    shade(mut cell, 15.0, 20.0, 5.0, 2.0)
+    brush.draw(mut cell, brush.resized(out, 0, 0, 16, 16, 16, 16), 8, 8)
+    cell
+}
+
+priv fn wave(x: f64, frame: u64) -> f64 {
+    std.f64.sin(x*0.37-frame.to_f64()*FIELD_PI/4.0)*(1.0+x/18.0)
+}
+
+// HSL at fixed hue and saturation (354°, 82% or 200°, 94%).
+priv fn silk(red: bool, light: f64) -> u32 {
+    let l = (if red { light } else { light-4.0 })/100.0
+    let d = std.f64.min(l, 1.0-l)*(if red { 0.82 } else { 0.94 })
+    let rgb = if red { [l+d, l-d, l-0.8*d] } else { [l-d, l+d/3.0, l+d] }
+    let result = 0xff000000u32
+    for k in 0..3 { result |= (rgb[k]*255.0+0.5).to_u32() << (8*k).to_u32() }
+    result
+}
+
+// A strip covers each edge pixel by the exact area of the overlap.
+// Sampling just a few heights makes a thin moving edge jump between rows.
+priv fn thread(mut c: projects.Texture, x: f64, y: f64, w: f64, h: f64, ink: u32) {
+    if h <= 0.0 || w <= 0.0 { return }
+    for j in y.floor().to_i64()..(y+h).ceil().to_i64() {
+        let dy = std.f64.min(y+h,j.to_f64()+1.0)-std.f64.max(y,j.to_f64())
+        for i in x.floor().to_i64()..(x+w).ceil().to_i64() {
+            let dx = std.f64.min(x+w,i.to_f64()+1.0)-std.f64.max(x,i.to_f64())
+            let a = (dx*dy*(ink >> 24).to_f64()+0.5).to_u32()
+            brush.blend(mut c,i,j,(ink&0xffffff)|(a<<24))
+        }
+    }
+}
+
+priv fn pennant(red: bool, frame: u64) -> projects.Texture {
+    let c = brush.sheet(32, 32)
+    brush.rect(mut c, 4, 3, 4, 28, brush.rgb(0x241827))
+    thread(mut c, 5.0, 2.0, 1.5, 28.0, brush.rgb(0xffdb78))
+    // The swallowtail and crest travel with each fold.
+    for i in 0..21 {
+        let x = i.to_f64()
+        let top = 5.0+wave(x, frame)
+        let ink = silk(red, (37.5+wave(x+3.0, frame)*8.0).floor())
+        let bite = std.f64.max(0.0, x-12.0)*0.64
+        thread(mut c, 6.0+x, top-1.0, 1.0, 16.0, brush.rgb(0x261929))
+        for edge in 0..2 {
+            let y = top+edge.to_f64()*(7.0+bite)
+            thread(mut c, 6.0+x, y, 1.0, 7.0-bite, brush.rgb(0xe1a750))
+            thread(mut c, 6.0+x, y+(1.0-edge.to_f64()), 1.0, 6.0-bite, ink)
+        }
+        let crest = 4.0-(7.0-x).abs()
+        if crest > 0.0 { thread(mut c, 6.0+x, top+7.0-crest, 1.0, 2.0*crest, brush.rgb(0xffe299)) }
+        if crest > 2.0 { thread(mut c, 6.0+x, top+9.0-crest, 1.0, 2.0*crest-4.0, ink) }
+    }
+    let a = 0.1*2.0f64.sqrt()+1.0
+    let r = 3.5/2.0f64.sqrt()
+    brush.polygon(mut c, [(6.0,a), (6.0+r,a+r), (6.0,a+2.0*r), (6.0-r,a+r)], brush.solid(brush.rgb(0xffdc8e)))
+    if !red {
+        for y in 0..32 {
+            for x in 0..16 {
+                let j = 32*y+x
+                let k = 32*y+31-x
+                let p = c.pixels[j]
+                c.pixels[j] = c.pixels[k]
+                c.pixels[k] = p
+            }
+        }
+    }
+    c
+}
+
+priv fn pool(red: bool) -> projects.Texture {
+    let c = brush.sheet(32, 32)
+    let tint = if red { 0xff540eu32 } else { 0x10d6fc }
+    let center = if red { 0xffcb45u32 } else { 0xa3efff }
+    let paint = brush.radial(16.0, 16.0, 16.0, [
+        (0.0, brush.rgb(0xfff7cc)), (0.12, brush.rgba(center, 0xfa)), (0.27, brush.rgba(tint, 0xa0)),
+        (0.62, brush.rgba(tint, 0x25)), (1.0, brush.rgba(tint, 0))])
+    brush.fill(mut c, 0, 0, 32, 32, paint)
+    c
+}
+
+priv fn paint_legions(mut c: projects.Texture) {
+    spell_art(mut c)
+    // Sample the first row before adding the close-up occlusion behind it.
+    let source = brush.crop(c, 0, 864, 960, 32)
+    let shadow = brush.sheet(32, 32)
+    shade(mut shadow, 12.0, 27.0, 12.0, 4.0)
+    for id in 0..30 {
+        for i in 0..1024 {
+            let at = (864+i/32)*c.width+id*32+i%32
+            c.pixels[at] = brush.over(shadow.pixels[i], c.pixels[at])
+        }
+    }
+    let sizes = [12u64, 11, 12, 11, 12, 14]
+    let poses = [0u64, 1, 3]
+    for kind in 0..6 {
+        for frame in 0..3 {
+            let base = miniature(source, kind*5+poses[frame], sizes[kind])
+            for style in 0..4 {
+                place_cell(mut c, 30+style*18+kind*3+frame, tinted_rank(base, kind, style))
+            }
+        }
+    }
+    for side in 0..2 {
+        for frame in 0..8 { place_cell(mut c, 102+side*8+frame, pennant(side == 1, frame)) }
+        place_cell(mut c, 118+side, pool(side == 1))
+    }
+}

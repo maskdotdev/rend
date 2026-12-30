@@ -127,16 +127,15 @@ test "diagnose: the game is found behind the options of a command" {
     assert diagnose_asked(["--colour", "red", "../moth"]) == "" && diagnose_asked(["--target"]) == ""
 }
 
-test "diagnose: a JavaScript art recipe names its missing runtime" {
+test "diagnose: an unavailable development host points back to local practice" {
     provide { std.sys.MemFs } {
-        let found = diagnose("/repo", "/games", "pack", "", "examples/siege/art.mjs needs Node.js 20 or newer on PATH to make the art for Emberfall")
-        assert found.next == "Install Node.js, then run the same command again" && found.place.is_none()
+        let found = diagnose("/repo", "/games", "dev", "moth", "Moth has no development server.\nTry ./rend dev moth")
+        assert found.next == "./rend dev moth" && found.place.is_none()
     }
 }
 
 test "diagnose: a missing tool is checked with the starter unless the starter works without it" {
     for (message, next) in [
-        ("Only web, online and Apple silicon exports of a session work without Node.js. Install version 22.16 or newer for this one.", "Install Node.js, then run the same command again"),
         ("./tools/export/native failed with 1: export: install CMake 3.21 or newer", "Install CMake, then run the same command again"),
         ("WebAssembly builds need wasm-ld, but wasm-ld is missing. Run: brew install llvm lld, or set BLOOD_WASM_LD to its path.", "Install the missing tool, then check with ./rend tools starter"),
         ("Install ffmpeg to build a web page with music.", "Install the missing tool, then check with ./rend tools starter"),

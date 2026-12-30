@@ -62,19 +62,39 @@ priv const BEACON_SETTINGS: str = r#"{ "id": "games.test.beacon", "title": "Beac
   "save": { "mac": "Signal", "web": "org.example.signal" }, "tape": { "extension": "bcn", "magic": ["BCN1"], "profile": 255 },
   "metrics": { "count": "sum" }, "downloadLimit": 5000000, "server": { "seats": ["north", "south"] }, "renderer": "RENDERER" }"#
 
-/// A local server and a recipe are JavaScript that a game brings along.
-priv const BEACON_SERVER: str = r#"export function start(game, args) {
-  console.log(JSON.stringify([game.renderer, game.server.seats, args]))
-}
-export function control(game, args) {
-  console.log(JSON.stringify([game.name, game.server.seats, args]))
+/// Echo what the game's local server receives from dev and live.
+priv const BEACON_SERVER: str = r#"namespace beacon_host
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 || !args[0].starts_with("/") { return 1 }
+        let game = std.json.Value.parse(args[1]) ?? return 1
+        let key = match args[2] { "dev" => "renderer", "live" => "name", _ => return 1 }
+        let value = game.get(key) ?? return 1
+        let server = game.get("server") ?? return 1
+        let seats = server.get("seats") ?? return 1
+        let rest = [std.json.Value.Str { value: word.clone() } for word in args[3..]]
+        let fields: Vec<std.json.Value> = [value, seats, .List { items: (move rest).items }]
+        let reply: std.json.Value = .List { items: (move fields).items }
+        std.sys.Stdio.write_out("${reply.encode()}\n") ?? return 1
+        0
+    }
 }
 "#
-priv const BEACON_ART: str = r#"import { copyFileSync } from "node:fs"
-import { join } from "node:path"
-export function packArt(out) {
-  copyFileSync("custom", join(out, "game.rpk"))
-  return ["custom"]
+priv const BEACON_ART: str = r#"namespace beacon_recipe
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 4 || args[3] != "beacon" { return 1 }
+        let source = "${args[0]}/custom"
+        std.sys.Fs.copy_file(source, "${args[1]}/game.rpk") ?? return 1
+        let paths: Vec<std.json.Value> = [.Str { value: source }]
+        let inputs: std.json.Value = .List { items: (move paths).items }
+        std.sys.write_text("${args[1]}/inputs.json", inputs.encode()) ?? return 1
+        0
+    }
 }
 "#
 
@@ -83,14 +103,12 @@ priv fn renderers(root: str, live: bool)
     let whole = bench_open(root, "switch", false)?
     defer bench_close(whole)
     whole.home = root.clone()
-    let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
-        "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates", "platform/quads"]
+    let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle",
+        "platform/web", "platform/updates", "platform/quads"]
     if live {
-        // The evidence of the browser looks for Playwright in its own checkout. A copy, so that removing the checkout never reaches this one.
-        need(there("$root/.rend/qa/node_modules/playwright"), "--live needs Playwright in .rend/qa")?
-        for path in ["platform/native/macos", "platform/desktop", ".rend/qa/node_modules/playwright", ".rend/qa/node_modules/playwright-core"] {
-            paths.push(path.clone())
-        }
+        // Replay and update trials drive the installed browsers directly.
+        paths.push("platform/native/macos")
+        paths.push("platform/desktop")
     }
     let b = whole.checkout("checkout", paths, r#""engine", "platform/quads""#)?
     let home = "${b.root}/examples/beacon"
@@ -99,9 +117,11 @@ priv fn renderers(root: str, live: bool)
     beacon_refuses(b, ["games", "--json"], "needs export.json")?
     write("$home/export.json", BEACON_SETTINGS.replace("RENDERER", "pixels"))?
     beacon_refuses(b, ["games", "--json"], "needs a local server")?
-    write("$home/server/preview.mjs", BEACON_SERVER)?
+    write("$home/host/package.blood", r#"Package { name: "beacon_host", entry: "beacon_host.main", caps: [.Env, .Stdio] }"#)?
+    write("$home/host/src/main.blood", BEACON_SERVER)?
     write("$home/assets/pack.json", r#"{"prepared":{"from":"beacon","art":"game.rpk"}}"#)?
-    write("$home/art.mjs", BEACON_ART)?
+    write("$home/recipe/package.blood", r#"Package { name: "beacon_recipe", entry: "beacon_recipe.main", caps: [.Env, .Fs] }"#)?
+    write("$home/recipe/src/main.blood", BEACON_ART)?
     write("${b.root}/buttons.json", r#"[{"keys":"Space","ticks":5},{"keys":"none","ticks":3},{"keys":1}]"#)?
     // The size, then the words 16 and 42 in a zlib stream that only stores them.
     let packed: Vec<u8> = [2, 0, 0, 0, 0x78, 0x01, 1, 8, 0, 0xf7, 0xff, 16, 0, 0, 0, 42, 0, 0, 0, 0x01, 0x30, 0x00, 0x3b]

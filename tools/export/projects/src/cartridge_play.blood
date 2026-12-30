@@ -48,8 +48,8 @@ priv fn cart_function(m: WasmModule, name: str, takes: u64) -> u64 fails { Inval
 }
 
 /// Starts a copy with its two buffers.
-priv fn cart_start(game: CartGame) -> Cart fails { Invalid } {
-    let machine = wasm_open(game.m, game.bytes)?
+priv fn cart_start(game: CartGame, fuel: u64 = WASM_FUEL) -> Cart fails { Invalid } {
+    let machine = wasm_open_with_fuel(game.m, game.bytes, fuel)?
     if wasm_function(game.m, "__wasm_call_ctors").is_some() { let _ = wasm_call(game.m, mut machine, "__wasm_call_ctors", [])? }
     let input = wasm_call(game.m, mut machine, "blood_alloc", [CART_INPUT * 4, 16])? & 0xffff_ffff
     let output = wasm_call(game.m, mut machine, "blood_alloc", [CART_OUTPUT * 4, 16])? & 0xffff_ffff
@@ -65,7 +65,7 @@ priv fn cart_start(game: CartGame) -> Cart fails { Invalid } {
 
 /// One call of the game. A step does the same as a frame without drawing.
 priv fn cart_call(game: CartGame, mut cart: Cart, input: [u32], stepping: bool) fails { Invalid } {
-    if cart.trapped { cart = cart_start(game)? }
+    if cart.trapped { cart = cart_start(game, cart.machine.fuel)? }
     let entry = if stepping { game.step ?? fail cart_wrong("game does not export rend_step") } else { game.frame }
     for i in 0..CART_INPUT { std.bytes.store_u32_le_slice(mut cart.machine.memory, cart.input + 4 * i, input[i]) }
     // Both entries share one buffer, and a step must never start a draw in it. A game that writes nothing would

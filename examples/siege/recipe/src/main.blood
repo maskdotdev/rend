@@ -1,0 +1,145 @@
+namespace siege_recipe
+
+// Only the field and the local Mac icon ship. Keep a list of the source files
+// so a change to a guard, a spell or a typeface invalidates the cached field.
+priv struct Emblems {
+    title: brush.Typeface, body: brush.Typeface,
+    guards: projects.Texture, beasts: projects.Texture, tower: projects.Texture,
+    skull: projects.Texture, banner: projects.Texture, fire: projects.Texture, ice: projects.Texture
+}
+
+priv fn tracked(mut inputs: Vec<str>, path: str) -> str {
+    inputs.push(path.clone())
+    path.clone()
+}
+
+// A single sample from a 560 pixel source loses the thin blades. Reduce by
+// steps of two and keep the registration of all four frames of a swing.
+priv fn reduce(src: projects.Texture, x: u64, y: u64, w: u64, h: u64, size: u64) -> projects.Texture {
+    let longest = std.num.max(w, h)
+    let width = std.num.max(1u64, (w*size + longest/2)/longest)
+    let height = std.num.max(1u64, (h*size + longest/2)/longest)
+    let scale = 1u64
+    while scale*size*2 <= longest { scale *= 2 }
+    let result = brush.resized(src, x, y, w, h, width*scale, height*scale)
+    while scale > 1 {
+        scale /= 2
+        result = brush.resized(result, 0, 0, result.width, result.height, width*scale, height*scale)
+    }
+    result
+}
+
+priv fn sprite(src: projects.Texture, size: u64) -> projects.Texture fails { projects.Invalid } {
+    let (x, y, w, h) = brush.trim(src, 24)?
+    reduce(src, x, y, w, h, size)
+}
+
+priv fn emblem(mut inputs: Vec<str>, path: str, size: u64) -> projects.Texture
+    needs { std.sys.Fs } fails { projects.Invalid } {
+    sprite(brush.load(tracked(mut inputs, path))?, size)?
+}
+
+// ICNS uses big-endian chunk lengths, including the eight bytes of the header.
+priv fn icon_chunk(mut out: std.bytes.Bytes, kind: str, bytes: [u8]) {
+    out.push_str(kind)
+    out.push_u32_be(bytes.len().to_u32()+8)
+    out.push_bytes(bytes)
+}
+
+priv fn icon(tower: projects.Texture) -> Vec<u8> fails { projects.Invalid } {
+    let entries = std.bytes.Bytes.new()
+    for (kind, size) in [("icp5", 32u64), ("icp6", 64), ("ic07", 128), ("ic08", 256)] {
+        let image = brush.sheet(size, size)
+        let building = sprite(tower, size)?
+        brush.draw(mut image, building, ((size-building.width)/2).to_i64(), ((size-building.height)/2).to_i64())
+        icon_chunk(mut entries, kind, brush.png(image))
+    }
+    let result = std.bytes.Bytes.new()
+    icon_chunk(mut result, "icns", entries.view_of())
+    std.bytes.Bytes.into_vec(move result)
+}
+
+priv fn premultiply(mut sheet: projects.Texture) {
+    for i in 0..sheet.pixels.len() {
+        let p = sheet.pixels[i]
+        let a = p >> 24
+        if a == 255 { continue }
+        let value = a << 24
+        for shift in [0u32, 8, 16] { value |= ((((p >> shift)&255)*a+127)/255) << shift }
+        sheet.pixels[i] = value
+    }
+}
+
+// The first game and the shared recipe both name the original field.
+priv fn legion_field(from: str) -> bool fails { projects.Invalid } {
+    match from {
+        "siege" | "emberfall" => false,
+        "legions" | "grand_siege" => true,
+        _ => fail projects.Invalid { message: "Unknown siege roster $from" },
+    }
+}
+
+// Leave the premultiplied sheet available to the independent reader in tests/siege.
+pub fn paint_field(root: str, from: str, mut inputs: Vec<str>) -> (projects.Texture, projects.Texture)
+    needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let legion = legion_field(from)?
+    let grand = from == "grand_siege"
+    let folder = std.os.env("FRACTARA_ROOT") ?? ""
+    if folder == "" { folder = "${std.os.env("HOME") ?? ""}/code/games/fractara" }
+    let home = std.sys.Fs.resolve(folder) ?? ""
+    if home == "" || !(std.sys.Fs.exists("$home/assets/runtime-source") ?? false) {
+        fail projects.Invalid { message: "Set FRACTARA_ROOT to a prepared local Fractara checkout. Missing $folder/assets/runtime-source" }
+    }
+    let source = "$home/assets/runtime-source"
+    let client = "$home/packages/client/public"
+    let faces = "$root/tools/art/strikes"
+    let c = brush.sheet(1536, 1888)
+    let ground = brush.load(tracked(mut inputs, "$root/examples/siege/assets/emberfall.png"))?
+    brush.draw(mut c, brush.resized(ground, 0, 0, ground.width, ground.height, 1536, 864), 0, 0)
+    let (guards, beasts) = army(mut c, mut inputs, source, legion)?
+    projectiles(mut c)
+    if !legion {
+        aura(mut c, 152.0, 150.0, 0x95ffa0, 0x439b43)
+        aura(mut c, 456.0, 105.0, 0xffcc63, 0xff4400)
+        aura(mut c, 760.0, 140.0, 0xa4fbff, 0x177cff)
+    }
+    let tower = brush.load(tracked(mut inputs, "$source/structures/citadel-structures/citadel-core-stone-arch-v2.webp"))?
+    let images = Emblems {
+        title: brush.typeface(tracked(mut inputs, "$faces/cinzel-latin-700-normal.woff2"))?,
+        body: brush.typeface(tracked(mut inputs, "$faces/fira-sans-latin-700-normal.woff2"))?,
+        guards, beasts, tower: sprite(tower, 74)?,
+        skull: emblem(mut inputs, "$client/assets/skill-art/mark-v1.png", 53)?,
+        banner: emblem(mut inputs, "$client/assets/skill-art/war-banner-v1.png", 67)?,
+        fire: emblem(mut inputs, "$client/assets/pet-skill-art/dragon-fire-v1.png", 67)?,
+        ice: emblem(mut inputs, "$client/sprites/items/approved/tidal-core-v1.png", 67)?
+    }
+    paint_interface(mut c, images, legion, grand)
+    if legion { paint_legions(mut c) }
+    premultiply(mut c)
+    (c, tower)
+}
+
+priv fn make_field(root: str, out: str, from: str) needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid, std.sys.IoError } {
+    let inputs: Vec<str> = []
+    let (c, tower) = paint_field(root, from, mut inputs)?
+    let legion = legion_field(from)?
+    let field = pack_field(c.pixels, legion, legion)?
+    inputs.sort()
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.Fs.write_atomic("$out/Citadel.icns", icon(tower)?)?
+    std.sys.Fs.write_atomic("$out/field.rpk", field)?
+    std.sys.Fs.write_atomic("$out/inputs.json", std.json.encode<Vec<str>>(inputs))?
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    try {
+        if args.len() != 4 { fail projects.Invalid { message: "Expected ROOT OUTPUT RENDERER ROSTER" } }
+        make_field(std.sys.Fs.resolve(args[0])?, args[1], args[3])?
+        0
+    } catch {
+        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } { run(std.os.args()) }

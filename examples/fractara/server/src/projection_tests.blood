@@ -1,0 +1,303 @@
+namespace fixture
+
+// Invented codes, mask bits and column order. The projection must follow the catalog, not a particular build.
+priv fn journey() -> Projection fails { std.json.Bad, Fault } {
+    let add = std.json.Value.parse(r#"{
+        "mob":[{"name":"species"},{"name":"combat_state"},{"name":"hp_abs"},{"name":"max_hp_abs"},{"name":"level"},{"name":"effects"}],
+        "world_item":[{"name":"item_id"},{"name":"quantity"},{"name":"expires_at"},{"name":"dropped_by_character_id"}]
+    }"#)?
+    let masks = std.json.Value.parse(r#"{"mob":{"level":8,"hp_permille":1,"combat_state":2,"special":4,"effects":512}}"#)?
+    let groups = std.json.Value.parse(r#"{"mob":{"special":["special_a","special_b"]}}"#)?
+    projection("hero", "mob-1", Catalog {
+        hash: "test", stun_code: "25",
+        kinds: std.json.Value.parse(r#"{"0":"player","1":"mob","5":"world_item"}"#)?,
+        species: std.json.Value.parse(r#"{"23":"phase_skitterer"}"#)?,
+        states: std.json.Value.parse(r#"{"1":"roaming","2":"combat","5":"dead"}"#)?,
+        reasons: std.json.Value.parse(r#"{"0":"out_of_view","1":"death"}"#)?,
+        layouts: catalog_layouts(add, masks, groups)?
+    })
+}
+
+priv fn push_frame(mut p: Projection, name: str, body: str, snapshot: bool = false) fails { Fault, std.json.Bad } {
+    let envelope = std.json.object()
+    envelope.push(if snapshot { "snapshot_type" } else { "update_type" }, string_value(name))
+    envelope.push("payload", std.json.Value.parse(body)?)
+    p.receive("overworld:here", if snapshot { "snapshot" } else { "state_update" }, envelope.finish())?
+}
+
+priv const TEST_MOB_ROW: str = r#"[9,1,"mob-1",0,0,23,1,80,100,8,""]"#
+priv const TEST_STUN_ROW: str = r#"[9,1,"mob-1",0,0,23,1,80,100,8,"3.70,125.9.9.1,25.52.1.1,31.90.80.1"]"#
+priv const TEST_DROP_ROW: str = r#"[12,5,"loot",1110,2220,"rift_mote",24,50,"hero"]"#
+priv const TEST_EFFECT: str = r#"{"effect_id":"e","target_type":"mob","target_id":"mob-1","effect_type":"stun","source_id":"bolas","started_at":"2026-07-29T12:00:00.123456Z","expires_at":"2026-07-29T12:00:05.123456Z"}"#
+
+priv fn test_view(mut p: Projection, rows: str = TEST_MOB_ROW, revision: i64 = 1, page: str = "[0,1]", epoch: i64 = 41, base: i64 = 1785326400000) fails { Fault, std.json.Bad } {
+    let body = "{\"catalog_hash\":\"test\",\"scope_epoch\":$epoch,\"view_revision\":$revision,\"p\":$page,\"tick_base_ms\":$base,\"origin\":{\"origin_lat_e7\":0,\"origin_lng_e7\":0},\"a\":[$rows]}"
+    push_frame(mut p, "overworld.state.v3", body, true)?
+}
+
+test "projection: a command names the selected id under the right key" {
+    for (action, name, key) in [("bolas", "combat.throw_bolas", "mob_id"), ("attack", "combat.attack_mob", "mob_id"), ("pickup", "inventory.pickup_world_item", "world_item_id")] {
+        let call = projection_command(action, "i-1")?
+        assert call.name == name && text_field(call.payload, key) == "i-1"
+    }
+    assert (try { projection_command("pickup", "")? }) is .Err(_)
+}
+
+test "projection: a late runtime fills gaps and an old move cannot rewind position" {
+    let p = journey()?
+    assert p.snapshot().character.health == -1.0
+    push_frame(mut p, "character.progression.updated", r#"{"economy":{"gold":75},"progression":{"level":10}}"#)?
+    push_frame(mut p, "character.position.updated", r#"{"world":{"lat":3,"lng":4,"last_move_seq":5}}"#)?
+    push_frame(mut p, "character.runtime", r#"{"world":{"lat":1,"lng":2,"last_move_seq":4},"health":{"current":90,"max":100,"combat_state":"idle"},"economy":{"gold":50},"progression":{"level":9}}"#, true)?
+    push_frame(mut p, "character.combat_state.updated", r#"{"health":{"current":60}}"#)?
+    push_frame(mut p, "character.position.updated", r#"{"world":{"lat":9,"lng":9,"last_move_seq":5}}"#)?
+    let hero = p.snapshot().character
+    assert hero.health == 60.0 && hero.max_health == 100.0 && hero.combat_state == "idle"
+    assert hero.gold == 75.0 && hero.level == 10.0 && hero.position.lat == 3.0 && hero.position.lng == 4.0
+}
+
+test "projection: only inventory frames credit a drop, once per revision" {
+    let p = journey()?
+    let delta = r#"{"base_revision":8,"revision":9,"removed_item_ids":["i-1"],"items":[{"instance_id":"i-2","item_id":"rift_mote","quantity":24}],"item_count":1}"#
+    push_frame(mut p, "character.inventory.delta", delta)?
+    assert !p.snapshot().inventory.synced
+    push_frame(mut p, "character.inventory", r#"{"revision":8,"items":[{"instance_id":"i-1","item_id":"bolas","quantity":2}]}"#, true)?
+    push_frame(mut p, "character.inventory.delta", delta)?
+    push_frame(mut p, "character.inventory", r#"{"revision":8,"items":[]}"#, true)?
+    let items = p.snapshot().inventory
+    assert items.synced && items.revision == 9 && items.bolas == 0 && items.rift_motes == 24
+}
+
+test "projection: a refused inventory revision keeps the last bag untrusted until a full list catches up" {
+    for (wrong, reason) in [(r#"{"base_revision":8,"revision":9,"item_count":3}"#, "item_count"), (r#"{"base_revision":7,"revision":9,"item_count":1}"#, "base_revision")] {
+        let p = journey()?
+        let init = r#"{"revision":8,"items":[{"instance_id":"a","item_id":"bolas","quantity":5}]}"#
+        push_frame(mut p, "character.inventory", init, true)?
+        push_frame(mut p, "character.inventory.delta", wrong)?
+        let old = p.snapshot().inventory
+        assert !old.synced && old.bolas == 5 && old.revision == 8 && old.error == reason
+        push_frame(mut p, "character.inventory", init, true)?
+        assert !p.snapshot().inventory.synced
+        push_frame(mut p, "character.inventory.updated", r#"{"revision":9,"items":[]}"#)?
+        assert p.snapshot().inventory.synced
+    }
+}
+
+test "projection: a replayed hit cannot undo a kill, and only the bag can credit the loot" {
+    let p = journey()?
+    test_view(mut p, TEST_STUN_ROW)?
+    push_frame(mut p, "character.inventory", r#"{"revision":1,"items":[]}"#, true)?
+    push_frame(mut p, "combat.event", r#"{"event_id":"hit","target_id":"mob-1","new_health":50}"#)?
+    push_frame(mut p, "combat.event", r#"{"event_id":"kill","target_id":"mob-1","new_health":0,"killed":true,"attacker_id":"hero"}"#)?
+    push_frame(mut p, "combat.event", r#"{"event_id":"hit","target_id":"mob-1","new_health":50}"#)?
+    push_frame(mut p, "aoi.delta", "{\"e\":41,\"r\":2,\"x\":[[9,1]],\"a\":[$TEST_DROP_ROW]}")?
+    let now = p.snapshot()
+    assert now.mob.species == "phase_skitterer" && now.mob.health == 0.0 && !now.mob.in_view && now.mob.removal_reason == "death"
+    assert now.kill.attacker_id == "hero" && now.kill.event_id == "kill" && now.stun.expires_at_ms == 0
+    assert now.rift_motes.len() == 1 && now.inventory.rift_motes == 0
+    let drop = now.rift_motes[0]
+    assert drop.world_item_id == "loot" && drop.dropped_by_character_id == "hero" && drop.quantity == 24.0 && drop.expires_at_ms == 1785326405000
+    assert drop.position.known && (drop.position.lat - 0.0002).abs() < 1e-12 && (drop.position.lng - 0.0001).abs() < 1e-12
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"x":[[12,0]]}"#)?
+    assert p.snapshot().rift_motes.is_empty() && p.snapshot().inventory.rift_motes == 0
+}
+
+test "projection: a stun from a row and an event is one stun, in either order" {
+    for first in [true, false] {
+        let p = journey()?
+        if first { push_frame(mut p, "combat.effect.updated", TEST_EFFECT)? }
+        test_view(mut p, TEST_STUN_ROW)?
+        if !first {
+            let row = p.snapshot().stun
+            assert row.effect_id == "" && row.source_id == "bolas" && row.started_at_ms == 1785326400100 && row.expires_at_ms == 1785326405200
+            push_frame(mut p, "combat.effect.updated", TEST_EFFECT)?
+        }
+        let seen = p.snapshot().stun
+        assert seen.effect_id == "e" && seen.started_at_ms == 1785326400123 && seen.expires_at_ms == 1785326405123
+        push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"u":[[9,512,""]]}"#)?
+        push_frame(mut p, "combat.effect.updated", TEST_EFFECT)?
+        push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"u":[[9,512,"25.52.1.1"]]}"#)?
+        assert p.snapshot().stun.expires_at_ms == 0
+    }
+}
+
+test "projection: a refreshed stun survives an older row and cannot return after removal" {
+    let p = journey()?
+    test_view(mut p, TEST_STUN_ROW)?
+    push_frame(mut p, "combat.effect.updated", TEST_EFFECT)?
+    let refreshed = TEST_EFFECT.replace("00.123456Z", "03Z").replace("05.123456Z", "08Z")
+    push_frame(mut p, "combat.effect.updated", refreshed)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"u":[[9,512,"25.52.1.1"]]}"#)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"u":[[9,512,""]]}"#)?
+    assert p.snapshot().stun.expires_at_ms == 1785326408000
+    push_frame(mut p, "combat.effect.removed", refreshed)?
+    push_frame(mut p, "combat.effect.updated", TEST_EFFECT)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":4,"u":[[9,512,"25.52.1.1"]]}"#)?
+    assert p.snapshot().stun.expires_at_ms == 0
+}
+
+test "projection: a removal before join survives a different tick base and only a new stun appears" {
+    let p = journey()?
+    push_frame(mut p, "combat.effect.removed", TEST_EFFECT)?
+    test_view(mut p, TEST_STUN_ROW)?
+    assert p.snapshot().stun.expires_at_ms == 0
+    test_view(mut p, TEST_STUN_ROW.replace("25.52.1.1", "25.62.11.1"), 1, "[0,1]", 42, 1785326399000)?
+    assert p.snapshot().stun.expires_at_ms == 0
+    push_frame(mut p, "aoi.delta", r#"{"e":42,"r":2,"u":[[9,512,"25.102.11.2"]]}"#)?
+    assert p.snapshot().stun.expires_at_ms == 1785326409200 && p.snapshot().stun.source_id == "rift_snare"
+}
+
+test "projection: rows match the exact stun code and an absent code uses the literal name" {
+    let p = journey()?
+    p.catalog.stun_code = "=stun"
+    test_view(mut p, TEST_STUN_ROW)?
+    assert p.snapshot().stun.expires_at_ms == 0
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"u":[[9,512,"=stunned.52.1.1,=stun.52.1.1"]]}"#)?
+    assert p.snapshot().stun.source_id == "bolas"
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"u":[[9,512,"=stun.92.11.0"]]}"#)?
+    assert p.snapshot().stun.source_id == "" && p.snapshot().stun.expires_at_ms == 1785326409200
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":4,"u":[[9,512,"=stun.52.1.1"]]}"#)?
+    assert p.snapshot().stun.source_id == "bolas"
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":5,"u":[[9,512,""]]}"#)?
+    assert p.snapshot().stun.expires_at_ms == 0
+}
+
+test "projection: a death row ends every stun, and a new handle in the same delta is a respawn" {
+    for death in [r#"{"e":41,"r":2,"x":[[9,1]]}"#, r#"{"e":41,"r":2,"u":[[9,2,5]]}"#] {
+        let p = journey()?
+        test_view(mut p, TEST_STUN_ROW)?
+        push_frame(mut p, "combat.effect.updated", TEST_EFFECT.replace("05.123456Z", "09Z"))?
+        push_frame(mut p, "aoi.delta", death)?
+        assert p.snapshot().stun.expires_at_ms == 0
+    }
+    let p = journey()?
+    test_view(mut p)?
+    push_frame(mut p, "combat.event", r#"{"event_id":"win","target_id":"mob-1","killed":true,"new_health":0}"#)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"u":[[9,512,"25.52.1.1"]]}"#)?
+    assert p.snapshot().stun.expires_at_ms == 0
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"x":[[9,1]],"a":[[10,1,"mob-1",0,0,23,1,80,100,8,"25.142.91.1"]]}"#)?
+    let after = p.snapshot()
+    assert after.mob.in_view && after.mob.removal_reason == "" && after.stun.started_at_ms == 1785326409100
+}
+
+test "projection: other combat and an ordinary departure do not imply a kill" {
+    let p = journey()?
+    test_view(mut p)?
+    push_frame(mut p, "combat.effect.updated", TEST_EFFECT.replace("mob-1", "mob-2"))?
+    push_frame(mut p, "combat.effect.updated", TEST_EFFECT.replace("stun", "contagion"))?
+    push_frame(mut p, "combat.event", r#"{"target_id":"mob-2","event_id":"other","new_health":0,"killed":true}"#)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"x":[[9,0]]}"#)?
+    let view = p.snapshot()
+    assert view.mob.health == 80.0 && !view.mob.in_view && view.mob.removal_reason == "out_of_view"
+    assert view.stun.expires_at_ms == 0 && view.kill.event_id == ""
+}
+
+test "projection: a catalog mismatch drops the old view and refuses to decode the next one" {
+    for body in [r#"{"catalog_hash":"different"}"#, "{}"] {
+        let p = journey()?
+        test_view(mut p, TEST_DROP_ROW)?
+        assert p.snapshot().rift_motes.len() == 1
+        let refused = try { push_frame(mut p, "overworld.state.v3", body, true)?; "" }
+            catch { Fault { message } => message, _ => "invalid JSON" }
+        let view = p.snapshot()
+        assert refused.contains("catalog mismatch") && !view.view.synced && !view.view.catalog_matched && view.rift_motes.is_empty()
+    }
+}
+
+test "projection: every page arrives before the change, duplicate pages and deltas count once" {
+    let p = journey()?
+    test_view(mut p, TEST_MOB_ROW, 1, "[0,2]")?
+    test_view(mut p, TEST_MOB_ROW, 1, "[0,2]")?
+    assert !p.snapshot().view.synced
+    test_view(mut p, TEST_DROP_ROW, 1, "[1,2]")?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"p":[1,2],"a":[[7,5,"second",0,0,"rift_mote",2,10,"hero"]]}"#)?
+    assert p.snapshot().view.revision == 1
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"p":[0,2]}"#)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"x":[[9,1]]}"#)?
+    let now = p.snapshot()
+    assert now.mob.in_view && now.view.synced && now.view.revision == 2 && now.rift_motes.len() == 2
+    assert now.rift_motes[0].world_item_id == "loot" && now.rift_motes[1].world_item_id == "second"
+}
+
+test "projection: a revision gap freezes membership and replays the held frame after replacement" {
+    let p = journey()?
+    test_view(mut p)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"x":[[9,1]]}"#)?
+    let gap = p.snapshot()
+    assert gap.mob.in_view && !gap.view.synced && gap.view.resync_reason == "revision_gap" && gap.view.revision == 1
+    test_view(mut p, TEST_MOB_ROW, 2)?
+    assert p.snapshot().view.synced && p.snapshot().view.revision == 3 && !p.snapshot().mob.in_view
+    push_frame(mut p, "aoi.resync_required", r#"{"reason":"changed"}"#)?
+    assert p.snapshot().view.resync_reason == "changed"
+    test_view(mut p, TEST_MOB_ROW, 3)?
+    assert p.snapshot().mob.in_view && p.snapshot().view.synced
+}
+
+test "projection: motion waits for its epoch and follows tick then sequence" {
+    let p = journey()?
+    push_frame(mut p, "aoi.motion", r#"{"e":41,"t":5,"m":[[9,1,11100000,0]]}"#)?
+    test_view(mut p)?
+    assert p.snapshot().mob.position.lng == 1.0
+    push_frame(mut p, "aoi.motion", r#"{"e":41,"t":6,"m":[[9,2,22200000,0],[9,2,99999999,0]]}"#)?
+    push_frame(mut p, "aoi.motion", r#"{"e":41,"t":5,"m":[[9,9,99999999,0]]}"#)?
+    push_frame(mut p, "aoi.motion", r#"{"e":40,"t":9,"m":[[9,9,99999999,0]]}"#)?
+    assert p.snapshot().mob.position.lng == 2.0
+}
+
+test "projection: grouped masks consume every field and an unknown bit skips the entire row" {
+    let p = journey()?
+    test_view(mut p)?
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":2,"u":[[9,13,560,"a","b",11]]}"#)?
+    let mob = p.snapshot().mob
+    assert mob.health == 56.0 && mob.level == 11.0 && mob.combat_state == "roaming"
+    push_frame(mut p, "aoi.delta", r#"{"e":41,"r":3,"u":[[9,18,2,"unknown"]]}"#)?
+    let after = p.snapshot()
+    assert after.mob.combat_state == "roaming" && after.view.undecoded.len() == 1 && after.view.undecoded[0] == "update:mob:18"
+}
+
+test "projection: a closed channel stops vouching for its state" {
+    let p = journey()?
+    test_view(mut p)?
+    push_frame(mut p, "character.inventory", r#"{"revision":1,"items":[]}"#, true)?
+    p.receive("overworld:zone", "phx_close", .Null)?
+    p.receive("character:hero", "phx_error", .Null)?
+    let after = p.snapshot()
+    assert !after.view.synced && !after.mob.in_view && !after.inventory.synced && after.inventory.error == "channel_down"
+}
+
+test "projection: AOI east and north offsets cross the date line and respect the polar frame" {
+    let row = std.json.Value.parse("[11100000,0]")?
+    let point = aoi_place(Geo { lat: 0.0, lng: 179.5 }, row, 0)?
+    assert point.lat == 0.0 && point.lng == -179.5
+    let polar = aoi_place(Geo { lat: 90.0, lng: -90.0 }, row, 0)?
+    assert (polar.lng - 90.0).abs() < 1e-9 && (polar.lat - 89.0017530174302).abs() < 1e-8
+    let too_far = std.json.Value.parse("[2147483648,0]")?
+    assert (try { aoi_place(Geo {}, too_far, 0)? }) is .Err(_)
+}
+
+test "projection: an invalid or overlapping field mask cannot describe a row" {
+    let add = std.json.Value.parse(r#"{"mob":[]}"#)?
+    for text in [r#"{"mob":{"hp":1,"level":1}}"#, r#"{"mob":{"hp":3}}"#, r#"{"mob":{"hp":0}}"#] {
+        let masks = std.json.Value.parse(text)?
+        assert (try { catalog_layouts(add, masks, .Null)? }) is .Err(_)
+    }
+}
+
+test "projection: an overflowing early queue leaves a visible gap, and a future epoch waits" {
+    let p = journey()?
+    for revision in 2..19 {
+        push_frame(mut p, "aoi.delta", "{\"e\":41,\"r\":$revision}")?
+        push_frame(mut p, "character.inventory.delta", "{\"revision\":$revision,\"base_revision\":${revision - 1},\"item_count\":0}")?
+    }
+    test_view(mut p)?
+    push_frame(mut p, "character.inventory", r#"{"revision":1,"items":[]}"#, true)?
+    let gap = p.snapshot()
+    assert gap.view.resync_reason == "revision_gap" && gap.inventory.error == "base_revision"
+    test_view(mut p, TEST_MOB_ROW, 2)?
+    assert p.snapshot().view.revision == 18 && p.snapshot().view.synced
+    push_frame(mut p, "aoi.motion", r#"{"e":43,"t":5,"m":[[9,1,11100000,0]]}"#)?
+    test_view(mut p, TEST_MOB_ROW, 1, "[0,1]", 42)?
+    assert p.snapshot().mob.position.lng == 0.0
+    test_view(mut p, TEST_MOB_ROW, 1, "[0,1]", 43)?
+    assert p.snapshot().mob.position.lng == 1.0
+}

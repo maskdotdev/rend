@@ -1,0 +1,194 @@
+namespace siege_recipe
+
+// Every 16 by 16 patch gets sixteen colors and 256 four-bit indices. Find the split that removes
+// the most squared error, then refine by nearest color. Only the palette and indices reach the player.
+@derive(Copy)
+priv struct TerrainColor { r: i64 = 0, g: i64 = 0, b: i64 = 0 }
+@derive(Copy)
+priv struct TerrainSum { r: i64 = 0, g: i64 = 0, b: i64 = 0, mass: i64 = 0 }
+@derive(Copy)
+priv struct TerrainCut { gain: f64 = 0.0, axis: u64 = 0, at: u64 = 0 }
+priv struct TerrainTile {
+    pixels: [TerrainColor; 256] = [TerrainColor {}; 256],
+    weights: [i64; 256] = [0; 256],
+    axes: [[u64; 256]; 4] = [[0; 256]; 4],
+    group: [u64; 256] = [0; 256],
+    colors: [TerrainColor; 16] = [TerrainColor {}; 16]
+}
+
+@inline(always)
+priv fn TerrainSum.add(mut sum: TerrainSum, p: TerrainColor, weight: i64) {
+    sum.r += p.r * weight
+    sum.g += p.g * weight
+    sum.b += p.b * weight
+    sum.mass += weight
+}
+
+// The largest weighted channel sum is 256 * 255 * 10. Even its squared energy fits exactly in a double.
+@inline(always)
+priv fn terrain_energy(r: i64, g: i64, b: i64) -> i64 {
+    let light = r + 2 * g + b
+    12 * (r * r + g * g + b * b) + light * light
+}
+
+priv fn TerrainSum.energy(sum: TerrainSum) -> f64 {
+    terrain_energy(sum.r, sum.g, sum.b).to_f64() / sum.mass.to_f64()
+}
+
+// Try each threshold on each axis in a single histogram sweep. The same bins can serve the next
+// sweep as soon as all the mass has been accounted for. A tie keeps the earlier axis and threshold.
+priv fn terrain_plan(tile: TerrainTile, color: u64, mut bins: [TerrainSum]) -> TerrainCut {
+    let members = [0u64; 256]
+    let size = 0u64
+    let all = TerrainSum {}
+    for i in 0..256u64 {
+        if tile.group[i] != color { continue }
+        members[size] = i
+        size += 1
+        all.add(tile.pixels[i], tile.weights[i])
+    }
+    let best = TerrainCut {}
+    if size < 2 { return best }
+    let before = all.energy()
+    for axis in 0..4u64 {
+        let low = 255u64
+        let high = 0u64
+        for k in 0..size {
+            let i = members[k]
+            let at = tile.axes[axis][i]
+            low = std.num.min(low, at)
+            high = std.num.max(high, at)
+            bins[at].add(tile.pixels[i], tile.weights[i])
+        }
+        let left = TerrainSum {}
+        for at in low..high + 1 {
+            if bins[at].mass == 0 { continue }
+            left.r += bins[at].r
+            left.g += bins[at].g
+            left.b += bins[at].b
+            left.mass += bins[at].mass
+            bins[at] = TerrainSum {}
+            if left.mass == all.mass { break }
+            let right = TerrainSum { r: all.r - left.r, g: all.g - left.g, b: all.b - left.b, mass: all.mass - left.mass }
+            let gain = left.energy() + right.energy() - before
+            if gain > best.gain { best = TerrainCut { gain, axis, at } }
+        }
+    }
+    best
+}
+
+priv fn terrain_channel(sum: i64, scale: i64, step: i64) -> i64 {
+    std.num.min(255, step * ((sum + scale / 2) / scale))
+}
+
+priv fn terrain_fit(mut tile: TerrainTile) {
+    let bins = [TerrainSum {}; 256]
+    let cuts = [TerrainCut {}; 16]
+    tile.group = [0u64; 256]
+    cuts[0] = terrain_plan(tile, 0, mut bins)
+    let size = 1u64
+    while size < 16 {
+        let best = 0u64
+        for i in 1..size { if cuts[i].gain > cuts[best].gain { best = i } }
+        let cut = cuts[best]
+        if cut.gain == 0.0 { break }
+        for i in 0..256u64 {
+            if tile.group[i] == best && tile.axes[cut.axis][i] > cut.at { tile.group[i] = size }
+        }
+        cuts[best] = terrain_plan(tile, best, mut bins)
+        cuts[size] = terrain_plan(tile, size, mut bins)
+        size += 1
+    }
+    // Only a tile that still benefits from splitting needs approximation. Round that palette
+    // to even steps for smaller deltas, leaving an exact tile alone, including odd channels.
+    let step = 1i64
+    if size == 16 { for cut in cuts { if cut.gain > 0.0 { step = 2 } } }
+    for _ in 0..10 {
+        for i in 0..256u64 { bins[tile.group[i]].add(tile.pixels[i], tile.weights[i]) }
+        for k in 0..size {
+            let sum = bins[k]
+            if sum.mass == 0 { continue }
+            let scale = sum.mass * step
+            tile.colors[k] = TerrainColor {
+                r: terrain_channel(sum.r, scale, step), g: terrain_channel(sum.g, scale, step),
+                b: terrain_channel(sum.b, scale, step)
+            }
+            bins[k] = TerrainSum {}
+        }
+        let changed = false
+        for i in 0..256u64 {
+            let p = tile.pixels[i]
+            let best = 0u64
+            let error = std.i64.MAX
+            for k in 0..size {
+                let q = tile.colors[k]
+                let cost = terrain_energy(p.r - q.r, p.g - q.g, p.b - q.b)
+                if cost < error { best = k; error = cost }
+            }
+            if tile.group[i] != best { tile.group[i] = best; changed = true }
+        }
+        if !changed { break }
+    }
+    for k in size..16u64 { tile.colors[k] = tile.colors[0] }
+}
+
+priv fn terrain_luma(c: u32) -> i64 {
+    ((77 * (c & 255) + 150 * ((c >> 8) & 255) + 29 * ((c >> 16) & 255)) >> 8).to_i64()
+}
+
+priv fn terrain_order(tile: TerrainTile, mut out: [u32]) {
+    // Sort by tone and then original group. A fixed order also settles ties between unused slots.
+    let keys = [0u64; 16]
+    for k in 0..16u64 {
+        let c = tile.colors[k]
+        let key = (3 * c.r + 6 * c.g + c.b).to_u64() * 16 + k
+        let i = k
+        while i > 0 && keys[i - 1] > key { keys[i] = keys[i - 1]; i -= 1 }
+        keys[i] = key
+    }
+    let slots = [0u32; 16]
+    for i in 0..16u64 {
+        let k = keys[i] & 15
+        slots[k] = i.to_u32()
+        let c = tile.colors[k]
+        out[i] = 0xff000000 | (c.b.to_u32() << 16) | (c.g.to_u32() << 8) | c.r.to_u32()
+    }
+    for i in 0..256u64 { out[16 + i / 8] |= slots[tile.group[i]] << (4 * (i % 8).to_u32()) }
+}
+
+priv fn encode_terrain(pixels: [u32], width: u64, height: u64) -> Vec<u32> fails { projects.Invalid } {
+    if width == 0 || height == 0 || width % 16 != 0 || height % 16 != 0 ||
+        pixels.len() / width != height || pixels.len() % width != 0 {
+        fail projects.Invalid { message: "Terrain needs complete 16 by 16 tiles" }
+    }
+    let out = Vec.filled<u32>(pixels.len() / 256 * 48, 0)
+    let tile = TerrainTile {}
+    for t in 0..pixels.len() / 256 {
+        let left = t % (width / 16) * 16
+        let top = t / (width / 16) * 16
+        for i in 0..256u64 {
+            let x = left + i % 16
+            let y = top + i / 16
+            let at = y * width + x
+            let c = pixels[at]
+            if c >> 24 != 255 { fail projects.Invalid { message: "Terrain must be opaque" } }
+            let p = TerrainColor { r: (c & 255).to_i64(), g: ((c >> 8) & 255).to_i64(), b: ((c >> 16) & 255).to_i64() }
+            let light = terrain_luma(c)
+            tile.pixels[i] = p
+            tile.axes[0][i] = light.to_u64()
+            tile.axes[1][i] = p.g.to_u64()
+            tile.axes[2][i] = p.r.to_u64()
+            tile.axes[3][i] = p.b.to_u64()
+            // Smooth regions get a stronger vote. Neighbors can belong to a different tile.
+            let activity = 0i64
+            if x > 0 { activity += (light - terrain_luma(pixels[at - 1])).abs() }
+            if x + 1 < width { activity += (light - terrain_luma(pixels[at + 1])).abs() }
+            if y > 0 { activity += (light - terrain_luma(pixels[at - width])).abs() }
+            if y + 1 < height { activity += (light - terrain_luma(pixels[at + width])).abs() }
+            tile.weights[i] = if activity < 16 { 10 } else if activity < 32 { 6 } else if activity < 80 { 5 } else { 4 }
+        }
+        terrain_fit(mut tile)
+        terrain_order(tile, mut out[t * 48..t * 48 + 48])
+    }
+    out
+}

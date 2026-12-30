@@ -57,7 +57,7 @@ Each result reports the battle tick, gate HP, kills, losses, casts, phase and tw
 - **Web** opens directly from `.rend/exports/emberfall/v1/web/index.html`. The single file embeds WebAssembly and compressed art.
 - **Agent** needs a C compiler and the pinned Blood compiler, which the launcher prepares. An agent that uses `playtest`, `search`, `session` and `replay` needs no Node.js, graphics, browser, Wasm or Fractara assets. The web build also needs Clang with Wasm support and `wasm-ld`.
 
-The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. It uses npm to install the locked image and font dependencies under `tools/art` if needed. Only the terrain and the code to pack the art are here. The [packer](../examples/siege/art.mjs) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
+The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. Blood draws the interface with the [bundled fonts](../tools/art/strikes/README.md). Run `./rend art emberfall` for a fresh field and app icon. The shared recipe name `./rend art siege` produces the same files. The [packer](../examples/siege/recipe/src) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
 
 The original shortcuts `./rend siege`, `./rend siege native` and `./rend siege web` open the same players with seed 1234 by default. `./rend siege build --target both` prints the cached player paths. Use `./rend dev emberfall` to preview edits. Press **V** during play to save a recording.
 

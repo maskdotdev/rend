@@ -1,0 +1,79 @@
+namespace fixture
+
+test "worker: inspection replies keep request ids and world control has no seat key" {
+    let inspect = std.json.Value.parse(r#"{"op":"inspect","id":31,"key":"seat"}"#)?
+    assert worker_answer(inspect, .Null) == std.json.Value.parse(r#"{"key":"seat","id":31,"result":null}"#)?
+    let control = std.json.Value.parse(r#"{"op":"world","id":32,"action":"commit"}"#)?
+    assert worker_answer(control, number(1)) == std.json.Value.parse(r#"{"id":32,"result":1}"#)?
+    let fact = std.json.Value.parse(r#"{"tag":8,"value":2,"aux":2,"expiresAtMs":200}"#)?
+    assert worker_notice("seat", fact, "hunt") == std.json.Value.parse(
+        r#"{"key":"seat","world":"hunt","notice":{"tag":8,"value":2,"aux":2,"expiresAtMs":200}}"#)?
+    assert worker_notice("seat", fact).get_view("world").is_none()
+}
+
+test "worker: a shared seat cannot be stolen and a reset skips a replacement" {
+    let keys = DriverKeys {}
+    keys.attach("web", "a")?
+    keys.attach("native", "b")?
+    assert (try keys.attach("web", "c")) is .Err(_)
+    assert (try keys.attach("native", "a")) is .Err(_)
+    assert (try keys.attach("unknown", "c")) is .Err(_)
+    assert keys.player("") == ""
+    let items = std.json.Value.parse(r#"[{"key":"a","serial":2},{"key":"b","serial":5},{"key":"a","serial":4}]"#)?
+    assert keys.batch(items) == std.json.Value.parse(r#"{"native":5,"web":4}"#)?
+    keys.detach("web")
+    keys.attach("web", "c")?
+    assert keys.batch(items) == std.json.Value.parse(r#"{"native":5}"#)?
+}
+
+test "worker: an early close or first reset avoids opening a redundant solo world" {
+    let close = std.json.Value.parse(r#"{"op":"close","key":"a"}"#)?
+    let reset = std.json.Value.parse(r#"{"op":"act","key":"a","pending":5}"#)?
+    let throw = std.json.Value.parse(r#"{"op":"act","key":"a","pending":1}"#)?
+    assert worker_opening("a", [reset.clone()]) is .Reset
+    assert worker_opening("a", [throw.clone(), reset.clone()]) is .Start
+    assert worker_opening("a", [throw.clone(), close.clone()]) is .Closed
+    assert worker_opening("a", [reset.clone(), close.clone()]) is .Closed
+    assert worker_opening("b", [reset, close]) is .Start
+}
+
+test "worker: a failed batch goes to each key without inventing a request id" {
+    provide { std.sys.Stdio.Capture } {
+        let batch = std.json.Value.parse(r#"{"op":"reset","requests":[{"key":"a"},{"key":"b"}]}"#)?
+        assert worker_error(batch, "reset failed")
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"key\":\"a\",\"error\":\"reset failed\"}\n{\"key\":\"b\",\"error\":\"reset failed\"}\n"
+    }
+}
+
+test "worker: inspect sees the active request only during its turn" {
+    let m = std.sync.Mutex.new(PendingInspection {})
+    defer { let _ = std.sync.Mutex.into_inner(move m) }
+    let stop = std.sync.Atomic.new(false)
+    provide { std.sys.Stdio.Capture, Observed(m, 0, stop) } {
+        let ask = std.json.Value.parse(r#"{"op":"inspect","key":"a","id":8}"#)?
+        assert inspect_during_turn(m, ask).is_none()
+        InFlight.begin("a", "one", true)
+        InFlight.show(std.json.Value.parse(r#"{"requests":[{"status":"pending"}]}"#)?)
+        assert inspect_during_turn(m, std.json.Value.parse(r#"{"key":"b"}"#)?).is_none()
+        assert inspect_during_turn(m, ask) == .Some(true)
+        InFlight.finish()
+        assert inspect_during_turn(m, ask).is_none()
+        let report = field(std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?, "result")
+        assert report == std.json.Value.parse(r#"{"requests":[{"status":"pending"}],"world":"one","partner":true}"#)?
+    }
+}
+
+test "worker: the first start owns a solo key until close even if a duplicate names another player" {
+    let lanes: Map<str, bool> = Map.new()
+    let native = std.json.Value.parse(r#"{"op":"start","key":"a","name":"native"}"#)?
+    let web = std.json.Value.parse(r#"{"op":"start","key":"a","name":"web"}"#)?
+    let close = std.json.Value.parse(r#"{"op":"close","key":"a"}"#)?
+    assert !worker_native_key(mut lanes, web)
+    assert !worker_native_key(mut lanes, native)
+    assert !worker_native_key(mut lanes, close)
+    assert lanes.is_empty()
+    assert worker_native_key(mut lanes, native)
+    assert worker_native_key(mut lanes, web)
+    assert worker_native_key(mut lanes, close)
+    assert lanes.is_empty()
+}

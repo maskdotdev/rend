@@ -1,0 +1,138 @@
+// A disposable copy of verified evidence. Accept only player actions here.
+// A batch commits once, after every action and the final drawing succeeded.
+namespace encounter_host
+
+priv struct EvidenceFork {
+    game: projects.Cartridge, revision: str, saved: CaseFrame, current: CaseFrame,
+}
+
+@derive(Copy) priv struct ForkAction { words: [u32; 6], expected: u32, rewind: bool }
+
+priv fn fork_open(path: str) -> EvidenceFork needs { std.sys.Fs } fails { projects.Invalid } {
+    let (v, game) = proof_open(path)?
+    let frame = case_frame(v, "saved")?
+    frame.header[36] = num(field(v, "proof"), "width").to_u32()
+    frame.header[37] = num(field(v, "proof"), "height").to_u32()
+    EvidenceFork { game, revision: txt(v, "revision"), saved: frame, current: frame }
+}
+
+priv fn fork_describe(f: EvidenceFork) -> std.json.Value {
+    let h = f.current.header
+    let out = std.json.object()
+    out.push("ok", .Bool { value: true })
+    for i in 0..32u64 { out.push(ENCOUNTER_WORDS[i], number(h[i].to_u64())) }
+    out.push("width", number(h[36].to_u64()))
+    out.push("height", number(h[37].to_u64()))
+    out.push("server", string_value("none"))
+    if h[8] == 0 { out.push("request", .Null) }
+    else {
+        let kind = match h[8] { 1 => "bolas", 2 => "attack", 3 => "pickup", 4 => "reconnect", 5 => "reset", _ => "unknown" }
+        let source = if h[21] > f.saved.header[21] { "fork" } else { "recording" }
+        out.push("request", obj([("kind", string_value(kind)), ("target", number(h[9].to_u64())),
+            ("serial", number(h[21].to_u64())), ("from", string_value(source))]))
+    }
+    out.push("revision", string_value(f.revision))
+    let frame = case_checkpoint(f.current)
+    for key in ["paused", "activated", "command", "draws", "hash", "state"] { out.push(key, field(frame, key)) }
+    (move out).finish()
+}
+
+priv fn fork_fields(req: std.json.Value, op: str, allowed: [str]) fails { projects.Invalid } {
+    if req is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            let known = key == "op" || key == "expected"
+            for name in allowed { if key == name { known = true } }
+            if !known { fail invalid("$op does not accept '$key'") }
+        }
+    }
+}
+
+priv fn fork_action(req: std.json.Value) -> ForkAction fails { projects.Invalid } {
+    let op = txt(req, "op")
+    match op {
+        "down" | "up" => fork_fields(req, op, ["pointer", "x", "y"])?,
+        "cancel" => fork_fields(req, op, ["pointer"])?,
+        "step" => fork_fields(req, op, ["ticks"])?,
+        "key" => fork_fields(req, op, ["key"])?,
+        "reset" | "inspect" | "rewind" | "help-panel" => fork_fields(req, op, [])?,
+        _ => fail invalid("op must be inspect, down, up, cancel, help-panel, step, reset, rewind, key, or batch outside a batch. A fork has no server and accepts no server results"),
+    }
+    let rewind = op == "rewind"
+    let call = if rewind { host_call(put(req, "op", string_value("inspect")))? } else { host_call(req)? }
+    let words = [0u32; 6]
+    for i in 0..6u64 { words[i] = num(call, CASE_FIELDS[i]).to_u32() }
+    ForkAction { words, expected: num(call, "expected").to_u32(), rewind }
+}
+
+priv fn fork_plan(req: std.json.Value) -> (Vec<ForkAction>, bool) fails { projects.Invalid } {
+    if txt(req, "op") != "batch" { return ([fork_action(req)?], false) }
+    fork_fields(req, "batch", ["actions", "draw"])?
+    let draw = if req.get_view("draw").is_none() { "all" } else { txt(req, "draw") }
+    if draw != "last" && draw != "all" { fail invalid("draw must be all or last") }
+    let actions = field(req, "actions")
+    if !actions.is_array() || actions.len() < 1 || actions.len() > 10000 { fail invalid("actions must be a list of 1 to 10000 requests") }
+    let guard = obj([("op", string_value("inspect"))])
+    if req.get_view("expected").is_some() { guard = put(guard, "expected", field(req, "expected")) }
+    let plan: Vec<ForkAction> = [fork_action(guard)?]
+    for i in 0..actions.len() {
+        let action = try { fork_action(actions.at(i) ?? .Null)? } catch {
+            projects.Invalid { message } => fail invalid("actions[$i]: $message")
+        }
+        plan.push(action)
+    }
+    (plan, draw == "last")
+}
+
+priv fn fork_answer(mut f: EvidenceFork, line: [u8]) -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+    let deadline = std.sys.Clock.now() + 10000000000
+    let req = std.json.Value.parse_bytes(line) ?? fail invalid("Expected a JSON request.")
+    let (plan, last) = fork_plan(req)?
+    let next = f.current
+    for i in 0..plan.len() {
+        if std.sys.Clock.now() > deadline { fail invalid("The fork did not answer in 10 seconds.") }
+        let words = plan[i].words
+        if words[5] == 2 { words[5] = if next.paused { 1u32 } else { 0 } }
+        next = try { case_call(mut f.game, next, words, last && i + 1 < plan.len(), plan[i].expected)? } catch {
+            projects.Invalid { message } => {
+                let error = if i == 0 { message.clone() } else { "actions[${i - 1}]: $message" }
+                return obj([("ok", .Bool { value: false }), ("error", string_value(error)), ("tick", number(f.current.header[1].to_u64()))])
+            }
+        }
+        if plan[i].rewind { next = f.saved }
+    }
+    f.current = next
+    fork_describe(f)
+}
+
+priv fn fork_reply(mut f: EvidenceFork, line: [u8]) -> bool needs { std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    let result = try { fork_answer(mut f, line)? } catch {
+        projects.Invalid { message } => obj([("ok", .Bool { value: false }), ("error", string_value(message))])
+    }
+    std.sys.Stdio.write_out_no_sigpipe("${result.encode()}\n") ?? fail invalid("Could not write the fork response.")
+    flag(result, "ok")
+}
+
+fn fork_evidence(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    let f = fork_open(path)?
+    let input = std.bytes.Bytes.new()
+    let scanned = 0u64
+    let ok = true
+    loop {
+        let read = std.sys.Stdio.read_in_max(mut input, 65536) ?? fail invalid("Could not read the fork request.")
+        let start = 0u64
+        loop {
+            let end = input.view_of().find_byte(scanned, input.len(), '\n')
+            if end - start > CASE_SIZE { fail invalid("A fork request must fit in $CASE_SIZE bytes.") }
+            if end == input.len() { break }
+            if !fork_reply(mut f, input.view_of()[start..end])? { ok = false }
+            start = end + 1
+            scanned = start
+        }
+        input.consume(start)
+        scanned = input.len()
+        if read == 0 { break }
+    }
+    if !input.is_empty() && !fork_reply(mut f, input)? { ok = false }
+    ok
+}

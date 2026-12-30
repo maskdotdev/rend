@@ -2,15 +2,18 @@
 # The fast pass works without a Fractara checkout, game art or any running services.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
-case ${1:-} in
+case "$*" in
     "") ;;
-    --live) shift; exec node tests/encounter-live.mjs "$@" ;;
-    *) echo 'Usage: ./tools/check-fractara [--live [--duo [--resets PAIRS]] [--browser chromium|webkit] [--pace SECONDS] [--evidence DIR]]' >&2; exit 2 ;;
+    --native) ;;
+    --live|--live\ *) shift; exec node tests/encounter-live.mjs "$@" ;;
+    *) echo 'Usage: ./tools/check-fractara [--native | --live [--duo [--resets PAIRS]] [--browser chromium|webkit] [--pace SECONDS] [--evidence DIR]]' >&2; exit 2 ;;
 esac
-command -v bun >/dev/null || { echo 'Install Bun for the isolated protocol tests.' >&2; exit 1; }
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood test fractara --format=compact
-bun --no-env-file test examples/fractara/server
+./tools/check-fractara-worker
+./rend blood test examples/fractara/host examples/fractara/recipe --engine native --format=compact
+if [ "${1:-}" = --native ]; then exit 0; fi
+# Keep the independent WebAssembly and preview comparisons.
 mkdir -p .rend
 out=$(mktemp -d "$PWD/.rend/check-fractara.XXXXXX")
 trap 'rm -rf "$out"' EXIT

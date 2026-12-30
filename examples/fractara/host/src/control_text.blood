@@ -1,0 +1,180 @@
+namespace encounter_host
+
+priv const CONTROL_STATUS: [str; 4] = ["connecting", "online", "offline", "error"]
+priv const CONTROL_PHASE: [str; 4] = ["ready", "stunned", "defeated", "collected"]
+priv const CONTROL_PANEL: [str; 7] = ["map", "chooser", "target", "drop", "bag", "profile", "guide"]
+priv const CONTROL_REQUEST: [str; 6] = ["none", "bolas", "attack", "pickup", "reconnect", "reset"]
+
+priv fn control_code(names: [str], index: u64) -> str { if index < names.len() { names[index].clone() } else { "$index" } }
+priv fn control_label(v: std.json.Value, key: str, names: [str]) -> str {
+    let value = field(v, key)
+    if value is .Number { .. } { return control_code(names, num(v, key)) }
+    value.as_str() ?? "unknown"
+}
+priv fn control_value(v: std.json.Value, key: str, absent: str = "?") -> str {
+    let item = field(v, key)
+    if item.is_null() { return absent.clone() }
+    item.as_str() ?? item.encode()
+}
+priv fn control_pad(s: str, width: u64 = 8) -> str {
+    let padded = s.clone()
+    while padded.len() < width { padded.push(" ") }
+    padded
+}
+priv fn control_seats(v: std.json.Value) -> str {
+    let targets = field(v, "targets")
+    if targets.is_null() { return "unknown" }
+    std.text.join([(targets.at(i) ?? .Null).as_str() ?? "?" for i in 0..targets.len()], ", ")
+}
+
+priv fn control_frame(f: std.json.Value) -> str {
+    let parts: Vec<str> = [control_pad(txt(f, "name"))]
+    // Checkpoint schema 3. These indices are shared with the live frame protocol.
+    if word(f, 0) == 3 {
+        parts.push("tick ${word(f, 1)}")
+        parts.push(control_code(CONTROL_STATUS, word(f, 11)))
+        parts.push("phase ${control_code(CONTROL_PHASE, word(f, 28))}")
+        parts.push("panel ${control_code(CONTROL_PANEL, word(f, 6))}")
+        let selected = word(f, 7)
+        if selected != 0 {
+            let which = if selected == word(f, 23) { "hero" } else if selected == word(f, 12) { "foe" }
+                else if selected == word(f, 13) { "loot" } else { "$selected" }
+            parts.push("selected $which")
+        }
+        if word(f, 18) > 0 { parts.push("life ${word(f, 17)}/${word(f, 18)}") }
+        if word(f, 15) > 0 { parts.push("foe ${word(f, 14)}/${word(f, 15)}") }
+        if word(f, 16) > 0 { parts.push("stun ${word(f, 16)} ticks") }
+        for (key, k) in [("bag", 2u64), ("ground", 3), ("bolas", 19), ("gold", 20)] { parts.push("$key ${word(f, k)}") }
+        if word(f, 8) > 0 { parts.push("waiting for ${control_code(CONTROL_REQUEST, word(f, 8))}") }
+        if word(f, 29) > 0 { parts.push("error ${word(f, 29)}") }
+        if word(f, 4) > 0 { parts.push("held ${word(f, 4)}") }
+        if word(f, 10) > 0 { parts.push("suspended") }
+        if word(f, 31) > 0 { parts.push("tall") }
+    }
+    if flag(f, "paused") { parts.push("paused") }
+    for key in ["revision", "hash"] { if !field(f, key).is_null() { parts.push("$key ${control_value(f, key)}") } }
+    let text = std.text.join(parts, "  ")
+    let proof = field(f, "proof")
+    if !proof.is_null() {
+        text.push("\n  proof ${if flag(proof, "ok") { "passed" } else { "FAILED" }}")
+        for key in ["tick", "draws", "hash", "revision"] { text.push("  $key ${control_value(proof, key)}") }
+    }
+    if txt(f, "file") != "" { text.push("\n  screenshot ${txt(f, "file")}") }
+    text
+}
+
+priv fn control_status(v: std.json.Value) -> str {
+    let lines: Vec<str> = ["Preview  ${txt(v, "url")}${if flag(v, "paused") { "  paused" } else { "" }}", "Game     ${txt(v, "game")}"]
+    if flag(v, "duo") { lines.push("Players  2 in one world") }
+    lines.push("Targets  ${control_seats(v)}")
+    let rev = control_value(v, "revision", "unknown")
+    let what = "Revision $rev"
+    for mark in ["build", "present"] {
+        if !field(v, "${mark}Ms").is_null() { what.push("  $mark ${control_value(v, "${mark}Ms")} ms") }
+    }
+    lines.push(what)
+    let clients = field(v, "clients")
+    if clients.len() == 0 { lines.push("No client is connected yet.") }
+    for i in 0..clients.len() { lines.push(control_frame(clients.at(i) ?? .Null)) }
+    if txt(v, "error") != "" { lines.push("Last edit failed. Revision $rev is still running."); lines.push(txt(v, "error")) }
+    std.text.join(lines, "\n")
+}
+
+priv fn control_encounter(v: std.json.Value) -> str {
+    let shown = "${control_pad(txt(v, "name"))}  ${control_label(v, "status", CONTROL_STATUS)}  phase ${control_label(v, "phase", CONTROL_PHASE)}"
+    let selected = control_value(v, "selected", "none")
+    shown.push("  selected $selected  bag ${control_value(v, "bag")}  ground ${control_value(v, "ground")}\n  stored  ")
+    let saved = field(v, "stored")
+    if saved.is_null() { shown.push("unknown") }
+    else { shown.push("bag ${control_value(saved, "bag")}  ground ${control_value(saved, "ground")}  kills ${control_value(saved, "kills")}") }
+    shown
+}
+
+priv fn control_play(mut lines: Vec<str>, v: std.json.Value) {
+    let actions = field(v, "actions")
+    let count = if actions.len() == 1 { "1 key" } else { "${actions.len()} keys" }
+    lines.push("Played $count on ${control_seats(v)} in ${num(v, "ms")} ms. Ready after ${num(v, "setupMs")} ms.")
+    let width = 5u64
+    for i in 0..actions.len() { width = std.num.max(width, txt(actions.at(i) ?? .Null, "key").len()) }
+    for i in 0..actions.len() {
+        let action = actions.at(i) ?? .Null
+        let row = "  ${control_pad(txt(action, "key"), width)}  ${num(action, "ms")} ms"
+        let clients = field(action, "clients")
+        for j in 0..clients.len() {
+            let c = clients.at(j) ?? .Null
+            if txt(c, "command") != "" { row.push("  ${txt(c, "name")} ${txt(c, "command")} accepted") }
+        }
+        lines.push(row)
+    }
+}
+
+// Show the whole batch in milliseconds and a single simulation in microseconds.
+priv fn control_duration(speed: std.json.Value, key: str) -> str {
+    let ms = field(speed, key).as_f64() ?? 0.0
+    if key == "totalMs" {
+        let n = (ms * 100.0 + 0.5).to_u64()
+        return "${n / 100}.${n / 10 % 10}${n % 10} ms"
+    }
+    let n = (ms * 10000.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10} µs"
+}
+
+priv fn control_replay(v: std.json.Value) -> str {
+    let lines: Vec<str> = []
+    let checks = field(v, "checks")
+    if flag(v, "needsServer") {
+        lines.push("Request changed at step ${num(v, "step")}. Withheld ${num(v, "withheld")} recorded server inputs. Run a fresh world.")
+    } else {
+        let verdict = if checks.len() == 0 { "no assertions" } else if flag(v, "passed") { "assertions passed" } else { "assertions failed" }
+        lines.push("${txt(v, "mode")}  ${num(v, "steps")} steps  bag ${num(v, "bag")}  ground ${num(v, "ground")}  $verdict")
+    }
+    let actions = field(field(v, "case"), "requests")
+    if actions.len() > 0 {
+        let recent = if actions.len() > 8 { "Recorded steps  …" } else { "Recorded steps" }
+        for i in std.num.max(8u64, actions.len()) - 8..actions.len() {
+            let a = actions.at(i) ?? .Null
+            recent.push("  ${num(a, "step")} ${txt(a, "command")}")
+        }
+        lines.push(recent)
+    }
+    let diff = field(v, "divergence")
+    if !diff.is_null() {
+        lines.push("First change at step ${num(diff, "step")}  ${txt(diff, "field")}  recorded ${control_value(diff, "recorded")}  retry ${control_value(diff, "proposed")}")
+    }
+    for i in 0..checks.len() {
+        let check = checks.at(i) ?? .Null
+        if field(check, "actual") != field(check, "expected") {
+            lines.push("Expected ${txt(check, "name")} ${control_value(check, "expected")}  saw ${control_value(check, "actual")}")
+        }
+    }
+    let speed = field(v, "benchmark")
+    if !speed.is_null() {
+        lines.push("${num(speed, "runs")} simulations in ${control_duration(speed, "totalMs")}  p50 ${control_duration(speed, "p50Ms")}  p95 ${control_duration(speed, "p95Ms")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+fn control_text(req: std.json.Value, answer: std.json.Value) -> str needs { std.sys.Clock } {
+    let op = txt(req, "op")
+    if op == "stop" { return "Preview stopped." }
+    if op == "status" || op == "reload" { return control_status(answer) }
+    if op == "branch" || op == "return" || op == "worlds" || op == "checkpoint" {
+        return control_worlds(op, answer, (std.sys.Clock.wall().ns / 1000000).to_u64())
+    }
+    if txt(req, "file").ends_with(".rendcase") { return control_replay(answer) }
+    let lines: Vec<str> = []
+    if op == "play" { control_play(mut lines, answer) }
+    let encounters = field(answer, "encounters")
+    for i in 0..encounters.len() { lines.push(control_encounter(encounters.at(i) ?? .Null)) }
+    let cases = field(answer, "cases")
+    for i in 0..cases.len() {
+        let c = cases.at(i) ?? .Null
+        let name = txt(c, "name")
+        if op == "play" { lines.push("${control_pad(name)}  case ${txt(c, "file")}"); lines.push("  screenshot ${txt(c, "image")}") }
+        else { lines.push("$name  ${num(c, "steps")} steps since ${txt(c, "boundary")}  ${txt(c, "file")}") }
+    }
+    let frames = field(answer, "frames")
+    for i in 0..frames.len() { lines.push(control_frame(frames.at(i) ?? .Null)) }
+    if op == "replay" { lines.push("  screenshot checksum passed (no pixel comparison)") }
+    std.text.join(lines, "\n")
+}

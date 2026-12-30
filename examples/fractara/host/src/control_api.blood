@@ -1,0 +1,202 @@
+namespace encounter_host
+
+/// Only ever send the private session header directly to a loopback socket. No DNS or redirects.
+priv fn control_address(url: str) -> std.sys.SocketAddr fails { projects.Invalid } {
+    let problem = invalid("The preview session needs a local HTTP address.")
+    if !url.starts_with("http://") { fail problem }
+    let end = if url.len() > 7 && url.ends_with("/") { url.len() - 1 } else { url.len() }
+    let name = url[7..end]
+    let at = std.sys.SocketAddr.parse(name) ?? fail problem
+    let port = at.port()
+    if port == 0 || (at != std.sys.SocketAddr.localhost(port) && at != std.sys.SocketAddr.localhost_v6(port)) { fail problem }
+    at
+}
+
+priv fn control_post(at: std.sys.SocketAddr, token: str, req: std.json.Value) -> std.bytes.Bytes fails { projects.Invalid } {
+    if token.is_empty() || token.len() > 1024 { fail invalid("Invalid preview session.") }
+    for i in 0..token.len() {
+        if token.byte(i) < 33 || token.byte(i) > 126 { fail invalid("Invalid preview session.") }
+    }
+    let body = req.encode()
+    if body.len() > 4096 { fail invalid("The preview command is too large.") }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("POST /api HTTP/1.1\r\nHost: ${at.text()}\r\nAuthorization: Bearer $token\r\n")
+    bytes.push_str("Content-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
+    bytes
+}
+
+/// One connection and one deadline. Never resend an action, even if its reply is lost.
+priv fn control_exchange(at: std.sys.SocketAddr, request: std.bytes.Bytes, ms: u64) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, projects.Invalid } {
+    let deadline = std.sys.Clock.now() + ms * 1000000
+    let limit = std.os.Timespec { sec: (ms / 1000).to_i64(), nsec: (ms % 1000).to_i64() * 1000000 }
+    let fd = std.sys.Net.connect(at, .Some(limit))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poll = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poll) ?? () }
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Writable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let sent = 0u64
+    let answer = std.bytes.Bytes.new()
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: at.text() } }
+        if std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))? == 0 { continue }
+        let writing = sent < request.len()
+        let n = try {
+            if writing { std.sys.Net.send_from(fd, request, sent)? }
+            else { std.sys.Net.recv_upto(fd, mut answer, 65536)? }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let e = std.sys.IoError { kind, path }
+                if kind == .WouldBlock || e.is_interrupted() { continue }
+                fail e
+            }
+        }
+        if n == 0 { break }
+        if writing {
+            sent += n
+            if sent == request.len() { std.sys.Poll.modify_fd(mut poll, fd.borrow(), token, std.sys.Interest.of(.Readable))? }
+        }
+        if answer.len() > 16 << 20 { fail invalid("The preview reply was too large.") }
+    }
+    answer.to_str() ?? fail invalid("The preview reply was not UTF-8.")
+}
+
+priv fn control_public(v: std.json.Value) -> std.json.Value {
+    if v is .Object { keys, values } {
+        let out = std.json.object()
+        for i in 0..keys.len() { if keys.get(i) != "token" { out.push(keys.get(i), control_public(values.get(i))) } }
+        return out.finish()
+    }
+    if v is .List { items } {
+        let out = std.buf.new<std.json.Value>()
+        for i in 0..items.len() { out.push(control_public(items.get(i))) }
+        return .List { items: out }
+    }
+    v.clone()
+}
+
+// An already running service may stream its response. Require a complete
+// sequence of chunks, just as a fixed-size reply must match its length.
+priv fn control_chunks(text: str) -> str fails { projects.Invalid } {
+    let bad = invalid("Incomplete preview reply.")
+    let bytes = std.bytes.of_str(text)
+    let body = std.bytes.Bytes.new()
+    let at = 0u64
+    loop {
+        let end = std.bytes.find(bytes, at, bytes.len(), "\r\n")
+        if end == at || end - at > 8 || end == bytes.len() { fail bad }
+        let n = 0u64
+        for i in at..end {
+            let digit = bytes[i]
+            let value = if digit >= '0' && digit <= '9' { digit - '0' }
+                else if digit >= 'a' && digit <= 'f' { digit - 'a' + 10 }
+                else if digit >= 'A' && digit <= 'F' { digit - 'A' + 10 }
+                else { fail bad }
+            n = n * 16 + value.to_u64()
+        }
+        at = end + 2
+        if at + n + 2 > bytes.len() || bytes[at+n] != 13 || bytes[at+n+1] != 10 { fail bad }
+        if n == 0 {
+            if at + 2 != bytes.len() { fail bad }
+            return body.to_str() ?? fail bad
+        }
+        body.push_bytes(bytes[at..at+n])
+        at += n + 2
+    }
+}
+
+priv fn control_read(text: str) -> std.json.Value fails { projects.Invalid } {
+    let wrong = invalid("This address is not the running preview for this checkout.")
+    let end = text.find("\r\n\r\n") ?? fail wrong
+    let head = text[..end].clone()
+    let headers = head.split("\r\n")
+    if !headers[0].starts_with("HTTP/1.1 ") { fail wrong }
+    let status = headers[0].split(" ")
+    if status.len() < 2 || status[1] == "401" || status[1] == "403" { fail wrong }
+    let raw = text[end + 4..]
+    let length = false
+    let chunks = false
+    for line in headers {
+        let lower = std.text.ascii_lower_str(line)
+        if lower.starts_with("transfer-encoding:") {
+            if chunks || lower[18..].trim() != "chunked" { fail wrong }
+            chunks = true
+        } else if lower.starts_with("content-length:") {
+            if length || (std.num.parse_u64(line[15..].trim()) ?? std.u64.MAX) != raw.len() { fail invalid("Incomplete preview reply.") }
+            length = true
+        }
+    }
+    if chunks == length { fail wrong }
+    let reply = std.json.Value.parse(if chunks { control_chunks(raw)? } else { raw.clone() }) ?? fail wrong
+    if field(reply, "ok").as_bool().is_none() { fail wrong }
+    if status[1] != "200" && flag(reply, "ok") { fail wrong }
+    control_public(reply)
+}
+
+priv fn control_failure(answer: std.json.Value, why: str) -> std.json.Value {
+    put(put(answer, "ok", .Bool { value: false }), "error", string_value(why))
+}
+
+priv fn control_result(req: std.json.Value, answer: std.json.Value) -> std.json.Value {
+    let op = txt(req, "op")
+    if !flag(answer, "ok") {
+        if txt(answer, "error") == "" { return control_failure(answer, "The preview refused '$op'") }
+        return answer.clone()
+    }
+    let target = txt(req, "target")
+    let who = if target == "" || target == "all" { "" } else { "$target " }
+    // On reuse, dev may reopen the window or pause before the first tab joins.
+    if op == "reopen" || (op == "pause" && who == "" && req.get_view("expected").is_none() && field(answer, "frames").is_array()) {
+        return answer.clone()
+    }
+    if op == "status" || op == "reload" {
+        if op == "reload" && txt(answer, "error") != "" { return put(answer, "ok", .Bool { value: false }) }
+        if who == "" { return answer.clone() }
+        let clients = field(answer, "clients")
+        let items = std.buf.new<std.json.Value>()
+        for i in 0..clients.len() {
+            let client = clients.at(i) ?? .Null
+            if txt(client, "name").starts_with(target) { items.push(client) }
+        }
+        return put(answer, "clients", .List { items })
+    }
+    if op == "branch" || op == "return" {
+        let worlds = field(answer, "worlds")
+        let reasons: Vec<str> = []
+        for key in ["matched", "originalUnchanged", "prefixMatched"] {
+            if op == "return" && key != "originalUnchanged" { continue }
+            if !flag(worlds, key) {
+                let why = if field(worlds, key).as_bool() == .Some(false) { "false" } else { "missing" }
+                reasons.push("$key is $why")
+            }
+        }
+        if !reasons.is_empty() { return control_failure(answer, "$op failed its record check: ${std.text.join(reasons, ", ")}") }
+    } else if op == "encounter" || op == "redeliver" {
+        if field(answer, "encounters").len() == 0 { return control_failure(answer, "No ${who}client has an encounter. Check ./rend live fractara --server status") }
+    } else if op != "play" && op != "stop" && op != "save" && op != "worlds" && op != "checkpoint" {
+        let frames = field(answer, "frames")
+        if frames.len() == 0 { return control_failure(answer, "No ${who}client answered. Check ./rend live fractara --server status") }
+        if op == "verify" {
+            for i in 0..frames.len() {
+                if !flag(field(frames.at(i) ?? .Null, "proof"), "ok") { return control_failure(answer, "Frame verification failed.") }
+            }
+        }
+    }
+    answer.clone()
+}
+
+fn request_api(session: std.json.Value, req: std.json.Value, timeout_ms: u64) -> std.json.Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { projects.Invalid } {
+    let at = control_address(txt(session, "url"))?
+    let request = control_post(at, txt(session, "token"), req)?
+    let op = txt(req, "op")
+    let text = try { control_exchange(at, request, timeout_ms)? } catch {
+        projects.Invalid { message } => fail invalid(message),
+        std.sys.IoError { kind: .TimedOut, .. } => fail invalid("The preview did not answer '$op' within $timeout_ms ms. See .rend/preview/server.log"),
+        std.sys.IoError { kind, .. } => fail invalid("Could not reach the preview during '$op'. ${kind.message()}. See .rend/preview/server.log"),
+    }
+    control_result(req, control_read(text)?)
+}

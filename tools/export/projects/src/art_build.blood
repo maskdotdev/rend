@@ -16,20 +16,30 @@ priv fn art_build(root: str, project: std.json.Value) -> str
     let files: Vec<str> = []
     let parts: Option<RecipeParts> = .None
     let prepared = ""
+    let atlas = ""
+    let picture = field(presentation, "atlas")
     if own {
-        let recipe = recipe_parts(folder, project)?
+        let source = media_recipe(folder)?
+        let recipe = recipe_checked(source, project)?
         if path_exists(recipe.path) { files.push(recipe.path.clone()) }
         if recipe.prepared {
-            prepared = art_prepared(root, folder, project, "art")?
+            let bank = field(source.value, "prepared")
+            let from = explain_text(bank, "from")
+            let made = art_made(root, project, from)?
+            prepared = art_file(made, explain_text(bank, "art"))?
             files.push(prepared.clone())
+            // The bank and its atlas must come from one revision, even
+            // when an artist saves new inputs while packaging the game.
+            if picture.is_object() && explain_text(picture, "from") == from {
+                atlas = path_relative(root, art_file(made, explain_text(picture, "art"))?)
+            }
         } else { files.append_cloned(recipe_inputs(root, recipe)) }
         parts = .Some(recipe)
     }
-    let atlas = ""
     if shown {
-        let made = field(presentation, "atlas")
-        if made.is_object() {
-            atlas = path_relative(root, art_file(art_made(root, project, explain_text(made, "from"))?, explain_text(made, "art"))?)
+        if picture.is_object() && atlas == "" {
+            let made = art_made(root, project, explain_text(picture, "from"))?
+            atlas = path_relative(root, art_file(made, explain_text(picture, "art"))?)
         }
         for file in packet_inputs(root, project, atlas)? { files.push("$root/$file") }
     }
@@ -54,18 +64,14 @@ priv fn art_build(root: str, project: std.json.Value) -> str
     "$dir/game.rpk"
 }
 
-/// The file that the recipe of the game in `folder` names as its `art` or its `icon`.
-priv fn art_prepared(root: str, folder: str, project: std.json.Value, name: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let recipe = field(media_recipe(folder)?.value, "prepared")
-    art_file(art_made(root, project, explain_text(recipe, "from"))?, explain_text(recipe, name))?
-}
-
 /// The icon of a game for its apps. A recipe can make it, and otherwise it lies beside the artwork.
 priv fn art_icon(root: str, project: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let folder = path_resolve(root, explain_text(project, "home"))
-    if has(field(media_recipe(folder)?.value, "prepared"), "icon") { return art_prepared(root, folder, project, "icon")? }
+    let recipe = field(media_recipe(folder)?.value, "prepared")
+    if has(recipe, "icon") {
+        return art_file(art_made(root, project, explain_text(recipe, "from"))?, explain_text(recipe, "icon"))?
+    }
     "$folder/assets/icon.icns"
 }
 

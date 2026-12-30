@@ -92,7 +92,7 @@ The [earlier preview](milestone-2.md) paired a screenshot with a `.png.json` fil
 
 ## Set up a workstation
 
-The launcher selects Blood 0.0.26. See [compiler setup](../README.md) to use a local copy. The session preview runs in Blood without Node.js or Bun. A game can still require Node to build its own artwork, as [Riftfall](../examples/riftfall/art.mjs) does. Use Clang 19 or newer and `wasm-ld` even for a Mac-only session, since verification uses WebAssembly. A linker in `.rend/llvm/bin/wasm-ld` also works. The browser needs WebGL 2. The Mac player needs Apple silicon and Xcode Command Line Tools.
+The launcher selects Blood 0.0.26. See [compiler setup](../README.md) to use a local copy. The session preview runs in Blood without Node.js or Bun. Blood also builds [Riftfall’s artwork](milestone-10.md#refresh-the-artwork) and runs the [Fractara multiplayer host](milestone-3.md#start-a-hunt). Use Clang 19 or newer and `wasm-ld` even for a Mac-only session, since verification uses WebAssembly. A linker in `.rend/llvm/bin/wasm-ld` also works. The browser needs WebGL 2. The Mac player needs Apple silicon and Xcode Command Line Tools.
 
 These Clang versions were tested on x86-64 Linux with Blood 0.0.19. LLVM 19 was the first to accept an instruction that Blood writes for WebAssembly.
 

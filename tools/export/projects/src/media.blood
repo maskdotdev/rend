@@ -210,8 +210,8 @@ priv fn media_list(move items: Vec<std.json.Value>) -> std.json.Value { .List { 
 
 priv fn media_server(server: std.json.Value, config: str, root: str, home: str) -> std.json.Value
     needs { std.sys.Fs } fails { Invalid } {
-    if !local_file(root, home, "server/preview.mjs") {
-        fail media_invalid(config, "needs a local server/preview.mjs without links for its development server")
+    if !local_file(root, home, "host/package.blood") {
+        fail media_invalid(config, "needs a local server in host/package.blood without links")
     }
     core_record(server, "server setting", ["seats"], config)?
     let seats = server.get("seats") ?? .Null

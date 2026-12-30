@@ -1,0 +1,85 @@
+// Seats borrow the same gateway. Closing a seat leaves the other player
+// online. Closing the host releases its images and their branches first.
+namespace fixture
+
+struct SharedWorld {
+    id: str = ""
+    native: World = World {}
+    web: World = World {}
+    host: Host = Host {}
+}
+
+struct Checkpoint {
+    id: str = ""
+    proof: std.json.Value = .Null
+    tables: u64 = 0
+    rows: u64 = 0
+    at_ms: u64 = 0
+    lease: Lease = Lease {}
+    seed: Seed = Seed {}
+    roll: str = ""
+}
+
+priv fn public_id() -> str needs { std.sys.Random } fails { Fault } {
+    let id = std.Uuid.v4() ?? fail Fault { message: "Cannot generate a world identifier" }
+    "$id"
+}
+
+priv fn share_host(move host: Host) -> SharedWorld needs { FixtureIo } fails { Fault } {
+    let id = try { public_id()? } catch { e => { host.lease.close() ?? (); fail e } }
+    SharedWorld { id, native: host.seat(0), web: host.seat(1), host }
+}
+
+fn Pool.open_spare(mut pool: Pool) -> SharedWorld needs { FixtureIo } fails { Fault } {
+    if !pool.duo || now_ms() >= pool.current.until { fail Fault { message: "No fresh two-player template" } }
+    share_host(serve_copy(pool, pool.current, pool.current.db.name, "", random_hex(32)?)?)?
+}
+
+fn Pool.open_shared(mut pool: Pool) -> SharedWorld needs { FixtureIo } fails { Fault } {
+    pool.fresh()?
+    pool.open_spare()?
+}
+
+fn SharedWorld.proof(world: SharedWorld) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    world.host.lease.check()?
+    read_proof(world.host.lease.db, world.host.seed.characters, world.host.seed.mob)?
+}
+
+fn SharedWorld.close(mut world: SharedWorld) needs { FixtureIo } fails { Fault } {
+    let old = std.mem.replace(mut world, SharedWorld {})
+    old.host.lease.close()?
+}
+
+fn SharedWorld.checkpoint(world: SharedWorld, mut pool: Pool) -> Checkpoint needs { FixtureIo } fails { Fault } {
+    let seed = world.host.seed
+    let lease = reserve_copy(pool.registry, seed, world.host.lease.db.name)?
+    errdefer lease.close() ?? ()
+    lease.db.duplicate(seed.db.name)?
+    let before = world.proof()?
+    let counts = copy_snapshot(world.host.lease.db, lease.db)?
+    let stored = read_proof(lease.db, seed.characters, seed.mob)?
+    // A copy still names the source's gateway. Mirror a clean shutdown so
+    // the branch can claim authority without touching the original lease.
+    let released = sql(lease.db, r#"UPDATE gateway_authority
+        SET owner_id=NULL, owner_host=NULL, owner_revision=NULL, lease_until=NULL,
+            handover_requested_by=NULL, handover_requested_at=NULL, released_by=owner_id, released_at=clock_timestamp()
+        WHERE id=1 RETURNING id"#)?
+    if released != "1" { fail Fault { message: "The copied world has no gateway authority row" } }
+    let after = world.proof()?
+    if !same_progress(before, stored) || !same_progress(stored, after) {
+        fail Fault { message: "The shared world changed during the checkpoint. Retry once it has settled" }
+    }
+    lease.db.seal()?
+    Checkpoint { id: public_id()?, proof: stored, tables: uint_field(counts, "tables"), rows: uint_field(counts, "rows"),
+        at_ms: uint_field(counts, "atMs"), lease: lease.clone(), seed: seed.clone(), roll: world.host.roll.clone() }
+}
+
+fn Checkpoint.fork(image: Checkpoint, mut pool: Pool) -> SharedWorld needs { FixtureIo } fails { Fault } {
+    image.lease.check()?
+    share_host(serve_copy(pool, image.seed, image.lease.db.name, image.lease.db.name, image.roll)?)?
+}
+
+fn Checkpoint.close(mut image: Checkpoint) needs { FixtureIo } fails { Fault } {
+    let old = std.mem.replace(mut image, Checkpoint {})
+    old.lease.close()?
+}

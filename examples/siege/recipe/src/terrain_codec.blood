@@ -1,0 +1,135 @@
+namespace siege_recipe
+
+// The player in src/art.blood reads these three runs of RGB channel deltas per tile. The first
+// color of a tile is relative to the first color of the preceding tile.
+priv fn terrain_colors(tiles: [u32], mut out: std.bytes.Bytes) {
+    for t in 0..tiles.len() / 48 {
+        let base = t * 48
+        for shift in [0u32, 8, 16] {
+            let previous = if t == 0 { 0u8 } else { ((tiles[base - 48] >> shift) & 255).to_u8() }
+            for i in 0..16u64 {
+                let value = ((tiles[base + i] >> shift) & 255).to_u8()
+                out.push_byte(value.wrapping_sub(previous))
+                previous = value
+            }
+        }
+    }
+}
+
+// FLD5 and FLD6. Store the residual of a local gradient predictor modulo 16 in each nibble.
+priv fn terrain_indices(tiles: [u32], mut out: std.bytes.Bytes) {
+    let above = [0i32; 16]
+    for t in 0..tiles.len() / 48 {
+        for y in 0..16u64 {
+            let left = 0i32
+            let corner = 0i32
+            for half in 0..2u64 {
+                let code = tiles[t * 48 + 16 + 2 * y + half]
+                let packed = 0u32
+                for k in 0..8u64 {
+                    let x = half * 8 + k
+                    let gradient = (6 * left + 5 * above[x] - 3 * corner + 4) >> 3
+                    let prediction = if y == 0 { left } else if x == 0 { above[x] } else { std.num.clamp(gradient, 0, 15) }
+                    corner = above[x]
+                    let shift = 4 * k.to_u32()
+                    left = ((code >> shift) & 15).to_i32()
+                    above[x] = left
+                    packed |= ((left + 16 - prediction) & 15).to_u32() << shift
+                }
+                out.push_u32_le(packed)
+            }
+        }
+    }
+}
+
+// FLD7. Static rANS over the original indices, using only earlier pixels of this tile.
+// The decoder in src/terrain_codec.blood uses the same 8 texture bands and 16 predicted levels.
+priv const TERRAIN_BANDS: [u64; 17] = [0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6, 6, 7]
+priv const TERRAIN_SYMBOLS: u64 = 8 * 16 * 16
+priv const TERRAIN_HEADER: u64 = 4 + TERRAIN_SYMBOLS // in 16-bit words
+
+priv fn terrain_scan(tiles: [u32], mut counts: [u64]) -> Vec<u16> {
+    let symbols = Vec.with_capacity<u16>(tiles.len() / 48 * 256)
+    let above = [0i32; 16]
+    for t in 0..tiles.len() / 48 {
+        let error = 0i32
+        for y in 0..16u64 {
+            let left = 0i32
+            let corner = 0i32
+            for x in 0..16u64 {
+                let top = above[x]
+                let prediction = 7i32
+                let roughness = 9i32
+                if x > 0 && y > 0 {
+                    let next = above[std.num.min(15, x + 1)]
+                    prediction = std.num.clamp((12 * left + 6 * top - 5 * corner + 3 * next + 8) >> 4, 0, 15)
+                    roughness = (top - corner).abs() + (left - corner).abs() + (next - top).abs() + error
+                } else if x > 0 { prediction = left } else if y > 0 { prediction = top }
+                let band = TERRAIN_BANDS[std.num.min(16, roughness).to_u64()]
+                let code = tiles[t * 48 + 16 + y * 2 + x / 8]
+                let level = ((code >> (4 * (x % 8).to_u32())) & 15).to_i32()
+                let symbol = band * 256 + prediction.to_u64() * 16 + level.to_u64()
+                counts[symbol] += 1
+                symbols.push(symbol.to_u16())
+                error = (level - prediction).abs()
+                corner = top
+                left = level
+                above[x] = level
+            }
+        }
+    }
+    symbols
+}
+
+// Give each observed level at least one slot. Put any rounding remainder with the most common
+// level. For an unused context, level zero gets all 4096 slots.
+priv fn terrain_frequencies(counts: [u64], mut freq: [u16], mut starts: [u64]) {
+    for context in 0..128u64 {
+        let row = context * 16
+        let total = 0u64
+        let best = row
+        for i in row..row + 16 {
+            total += counts[i]
+            if counts[i] > counts[best] { best = i }
+        }
+        let rest = 4096u16
+        for i in row..row + 16 {
+            if counts[i] > 0 { freq[i] = std.num.max(1, counts[i] * (4096 - 16) / total).to_u16() }
+            rest -= freq[i]
+        }
+        freq[best] += rest
+        for i in row + 1..row + 16 { starts[i] = starts[i - 1] + freq[i - 1].to_u64() }
+    }
+}
+
+// Write from the far end of the ordinary index region. The player expands the stream in place.
+// Fall back to FLD6 if even one decoded word would overwrite a still unread part of the stream.
+priv fn compact_indices(tiles: [u32]) -> Vec<u16> fails { projects.Invalid } {
+    if tiles.len() != 96 * 54 * 48 { fail projects.Invalid { message: "Unexpected terrain tile count" } }
+    let counts = [0u64; 2048]
+    let starts = [0u64; 2048]
+    let symbols = terrain_scan(tiles, mut counts)
+    let halves = Vec.filled<u16>(symbols.len() / 4, 0)
+    terrain_frequencies(counts, mut halves[4..TERRAIN_HEADER], mut starts)
+    let pos = halves.len()
+    let state = 65536u64
+    let n = symbols.len()
+    while n > 0 {
+        if n % 8 == 0 && pos < n / 4 { return [] }
+        n -= 1
+        let symbol = symbols[n].to_u64()
+        let frequency = halves[4 + symbol].to_u64()
+        if state >= frequency * 1048576 {
+            if pos <= TERRAIN_HEADER { return [] }
+            pos -= 1
+            halves[pos] = (state & 65535).to_u16()
+            state >>= 16
+        }
+        state = (state / frequency) * 4096 + state % frequency + starts[symbol]
+    }
+    halves[0] = (pos & 65535).to_u16()
+    halves[1] = (pos >> 16).to_u16()
+    halves[2] = (state & 65535).to_u16()
+    halves[3] = (state >> 16).to_u16()
+    halves
+}

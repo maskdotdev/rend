@@ -719,6 +719,29 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 
 Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
 
+### Refresh a stage atlas
+
+Foxfire and Driftline play from the `assets/atlas.png` in each game's folder. To change one, run its Blood recipe from the repository root. `./rend art` prints a private folder under `.rend/art/` and leaves the game files untouched. The folder includes `inputs.json`, a list of the files the recipe read.
+
+**Foxfire.** Start with the painted 1024 × 512 atlas and [342 × 190 bough](../examples/foxfire/assets/bough.png). The [recipe](../examples/foxfire/recipe/src/main.blood) uses the [painter](../examples/foxfire/art/painter/src) to replace the hanging branch and three crow poses, then stamps the capitals. It keeps the other sprites from the original atlas.
+
+```sh
+fox=$(./rend art foxfire)
+ls "$fox"
+```
+
+Inspect `$fox/atlas.png`. To use it, copy it to `examples/foxfire/assets/atlas.png`. If the letter widths changed, replace the value of `FACE` in [Foxfire's scene](../examples/foxfire/src/scene.blood) with the expression in `$fox/letters.blood`.
+
+**Driftline.** The [recipe](../examples/driftline/recipe/src/main.blood) needs the vehicle renders and their coverage masks in `.rend/driftline-cars/`. To make them on a Mac, run `./scripts/bloodshot setup` in a [Bloodshot checkout](https://github.com/anomalyco/bloodshot), then run the [bake script](../tools/art/bloodshot/bake-driftline.sh) from Rend. It copies the [vehicle model](../tools/art/bloodshot/driftline_cars.blood) into that checkout and replaces the previous renders. Skip the first command if the renders are already current.
+
+```sh
+tools/art/bloodshot/bake-driftline.sh /path/to/bloodshot
+cars=$(./rend art driftline)
+ls "$cars"
+```
+
+Inspect `$cars/atlas.png` and `$cars/vehicles.blood` together. The table locates every view of each car in that atlas and places its lamps, exhausts and tires. To use the pair, copy the picture to `examples/driftline/assets/atlas.png` and the table to `examples/driftline/src/vehicles.blood`. Check `$cars/letters.blood` against `FACE` in [Driftline's scene](../examples/driftline/src/scene.blood) as well. Play the updated game with `./rend run driftline` or `./rend run foxfire`.
+
 ### Ask for a picture
 
 A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use a web or [online](games.md#put-a-game-on-a-site) export, or export for macOS, Windows, Linux, iOS or Android. For a game with `pictures`, native exports select the SDL player automatically, including on Apple silicon. The separate Metal preview still lacks this feature.

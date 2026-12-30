@@ -1,0 +1,115 @@
+// Keep names compatible with saved rend-live-case files. Every part is prefixed by its length in bytes.
+namespace encounter_host
+
+fn forge_hash(name: str) -> bool {
+    if name.len() != 16 { return false }
+    for i in 0..16u64 {
+        let c = name.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn forge_part(mut hash: std.crypto.Sha256, bytes: [u8]) {
+    hash.update("${bytes.len()}:")
+    hash.update(bytes)
+}
+
+priv fn forge_digest(mut hash: std.crypto.Sha256) -> str { std.enc.hex_32(hash.finish())[..16].clone() }
+
+fn forge_asset(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    forge_part(mut hash, bytes)
+    forge_digest(mut hash)
+}
+
+fn forge_revision(names: [str], material: std.json.Value) -> str {
+    let hash = std.crypto.Sha256.new()
+    forge_part(mut hash, "revision")
+    for name in names { forge_part(mut hash, name) }
+    forge_part(mut hash, material.encode())
+    forge_digest(mut hash)
+}
+
+priv fn forge_manifest(names: [str], material: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("revision", string_value(forge_revision(names, material)))
+    let keys = ["game", "vert", "frag", "lake", "atlas"]
+    for i in 0..keys.len() { out.push(keys[i], string_value(names[i])) }
+    out.push("material", material)
+    (move out).finish()
+}
+
+priv fn forge_material(path: str, data: [u8]) -> std.json.Value fails { projects.Invalid } {
+    let object = try { std.json.Value.parse_bytes(data)? } catch { bad => fail invalid("$path: ${bad.format()}") }
+    let .Object { keys, values } = object else { fail invalid("$path must be an object") }
+    let map = Map.new<str, std.json.Value>()
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if key != "water" && key != "glow" && key != "exposure" && key != "hue" {
+            fail invalid("$path: unknown key ${std.json.encode(key)}")
+        }
+        map.insert(key.clone(), values.get(i).clone())
+    }
+    let out = std.buf.new<std.json.Value>()
+    let ranges: Vec<(str, f64, f64, str)> = [("water", 0.0, 4.0, "0 to 4"), ("glow", 0.0, 4.0, "0 to 4"),
+        ("exposure", 0.2, 2.0, "0.2 to 2"), ("hue", -3.142, 3.142, "-3.142 to 3.142")]
+    for (key, low, high, range) in ranges {
+        let bad = invalid("$path: $key must be a number from $range")
+        let value = (map.lookup(key) ?? .Null).as_f64() ?? fail bad
+        if !(value >= low && value <= high) { fail bad }
+        out.push(if value.floor() == value { std.json.Value.from_i64(value.to_i64()) } else { std.json.Value.from_f64(value) })
+    }
+    .List { items: out }
+}
+
+// Refuse a partly written image before either player sees it.
+priv fn forge_image(path: str, data: [u8], atlas: bool) fails { projects.Invalid } {
+    let n = data.len()
+    if n < 45 || std.bytes.load_u64_be(data, 0) != 0x89504e470d0a1a0a || std.bytes.load_u64_be(data, 8) != 0x0000000d49484452 ||
+        std.bytes.load_u32_be(data, n - 12) != 0 || std.bytes.load_u64_be(data, n - 8) != 0x49454e44ae426082 {
+        fail invalid("$path is not a complete PNG")
+    }
+    let w = std.bytes.load_u32_be(data, 16)
+    let h = std.bytes.load_u32_be(data, 20)
+    let fits = if atlas { w == 1024 && h == 512 } else { w > 0 && h > 0 && w <= 4096 && h <= 4096 }
+    if !fits {
+        let expected = if atlas { "1024x512" } else { "at most 4096x4096" }
+        fail invalid("$path is ${w}x$h, expected $expected")
+    }
+}
+
+// A shader or rule edit need not read the lake and atlas again. Keep just their most recent
+// names, and fall back to the source if the note is missing, incomplete or names an evicted file.
+priv fn forge_cached(objects: str, note: str, stamp: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(note, 512) ?? return .None
+    let text = bytes.to_str() ?? return .None
+    if text.len() != stamp.len() + 16 || !text.ends_with(stamp) { return .None }
+    let hash = text[..16].clone()
+    if forge_hash(hash) && forge_exists("$objects/$hash.png") { .Some(hash) } else { .None }
+}
+
+priv fn forge_art(root: str, objects: str, stage: str, input: ForgeInput, index: u64, mut files: Vec<str>) -> str
+    needs { std.sys.Fs } fails { projects.Invalid } {
+    let image = index >= 2
+    let note = "$objects/.fractara/image-$index"
+    if image {
+        if forge_cached(objects, note, input.stamp) is .Some(name) { return name }
+    }
+    let bytes = forge_read(root, input, if image { 16 << 20 } else { 128 << 10 })?
+    if image { forge_image(input.path, bytes, index == 3)? }
+    let hash = forge_asset(bytes)
+    let suffix = match index { 0 => "vert", 1 => "frag", _ => "png" }
+    let name = "$hash.$suffix"
+    if !files.contains(name) && !forge_exists("$objects/$name") {
+        std.sys.Fs.write("$stage/$name", bytes) ?? fail invalid("Cannot stage ${input.path}")
+        files.push(name)
+    }
+    if image {
+        let fresh = "$stage/image-$index"
+        if (try std.sys.Fs.make_dir_all("$objects/.fractara")).is_ok() && (try std.sys.write_text(fresh, "$hash${input.stamp}")).is_ok() {
+            std.sys.Fs.rename(fresh, note) ?? ()
+        }
+    }
+    hash
+}

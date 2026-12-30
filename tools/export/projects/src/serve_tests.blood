@@ -277,3 +277,77 @@ test "serve: patience ends, and a full house opens again" {
         }
     }
 }
+
+test "serve: authorization belongs to one request" {
+    let r = ServeReader { most: 0 }
+    r.held.push_str("POST / HTTP/1.1\r\nHost: a\r\nAuThORiZation: Bearer test\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert (serve_read(mut r)? ?? ServeRequest {}).authorization == .Some("Bearer test")
+    assert (serve_read(mut r)? ?? ServeRequest {}).authorization.is_none()
+    serve_same("POST / HTTP/1.1\r\nHost: a\r\nAuthorization:\r\nAuthorization: a\r\n\r\n", ["400 A request has one authorization."])
+}
+
+fn serve_subscribe(mut s: Serve, fd: std.os.Fd) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    serve_tell(fd, "GET /events HTTP/1.1\r\nHost: a\r\n\r\n")?
+    for _ in 0..12 {
+        for q in serve_turn(mut s, .Some(2000000))? {
+            serve_events(mut s, q.link, [("Cache-Control", "no-cache")])
+            return q.link
+        }
+    }
+    0
+}
+
+test "serve: an idle event stream stays open, sends complete chunks and closes after its last event" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Test } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        let a = serve_dial(s)?
+        defer std.sys.Net.close_quiet(move a)
+        let id = serve_subscribe(mut s, a)?
+        assert serve_listening(s, id)
+        serve_event(mut s, id, "data: αβγδ\n\n", false)
+        assert serve_sending(s) && serve_later(mut s, 0)? == 1
+        let head = serve_got(a)
+        assert head.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n")
+        assert head.ends_with("Cache-Control: no-cache\r\n\r\n10\r\ndata: αβγδ\n\n\r\n")
+        assert !serve_sending(s) && serve_later(mut s, 65)? == 1
+        serve_event(mut s, id, ": keepalive\n\n", false)
+        serve_event(mut s, id, "data: last\n\n", true)
+        serve_event(mut s, id, "too late", false)
+        assert !serve_listening(s, id)
+        let _ = serve_later(mut s, 0)?
+        assert serve_got(a) == "d\r\n: keepalive\n\n\r\nc\r\ndata: last\n\n\r\n0\r\n\r\n(end)"
+    } }
+}
+
+test "serve: a departed or backlogged event reader releases its connection" {
+    provide { std.sys.Host } {
+        let s = serve_open(std.sys.SocketAddr.localhost(0), 100)?
+        defer serve_shut(move s)
+        for backlogged in [false, true] {
+            let a = serve_dial(s)?
+            defer std.sys.Net.close_quiet(move a)
+            let id = serve_subscribe(mut s, a)?
+            assert serve_run(mut s, false)?.is_empty() && serve_listening(s, id)
+            if backlogged {
+                serve_event(mut s, id, std.text.repeat("z", SERVE_BACKLOG), false)
+                serve_event(mut s, id, "next", false)
+                assert !serve_listening(s, id)
+            }
+            std.sys.Net.shutdown_write(a)?
+            assert serve_run(mut s, false)?.is_empty() && !serve_listening(s, id) && s.links.len() == 0
+        }
+    }
+}
+
+test "serve: the upload allowance stays on its path even across requests and chunks" {
+    for next in ["POST /other", "GET /large/path", "POST /large"] {
+        for body in ["Content-Length: 3\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\n"] {
+            let r = ServeReader { most: 2, upload: ServeUpload { prefix: "/large/", most: 4 } }
+            r.held.push_str("POST /large/path HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\n1234$next HTTP/1.1\r\nHost: a\r\n$body")
+            assert (serve_read(mut r)? ?? ServeRequest {}).body.len() == 4
+            let status = try { let _ = serve_read(mut r)?; 0u64 } catch { ServeBad { status, .. } => status }
+            assert status == 413
+        }
+    }
+}

@@ -1,0 +1,129 @@
+namespace fixture
+
+test "world: manifests must match the seeded database, placement and target" {
+    let text = r#"{"database":"seed","character":{"id":"a","lat":1,"lng":2},"mob":{"id":"mob","lat":3,"lng":4,"species":"phase_skitterer"}}"#
+    assert read_manifest(text, "seed")? == std.json.Value.parse(text)?
+    assert (try read_manifest(text, "other")).is_err()
+    for wrong in [text.replace("phase_skitterer", "wolf"), text.replace("\"lat\":1", "\"lat\":null"),
+        text.replace("\"lng\":4", "\"lng\":\"4\""), text.replace("\"id\":\"mob\"", "\"id\":\"\""), "{}"] {
+        assert (try read_manifest(wrong, "seed")).is_err()
+    }
+}
+
+test "world: redact all copies before truncating a child diagnostic" {
+    assert redact("key/token/key", ["key", "token", ""]) == "[redacted]/[redacted]/[redacted]"
+    let message = "diagnostic: partial-private-value"
+    for _ in 0..4092 { message.push("x") }
+    let tail = local_tail(message, ["partial-private-value"])
+    assert tail.len() <= 4096 && !tail.contains("value")
+    assert sql_literal("O'Neil") == "'O''Neil'"
+}
+
+test "world: a checkpoint and its branches close with the source, never with another hunt" {
+    let r = Registry {}
+    for (name, parent) in [("original", ""), ("unrelated", ""), ("image", "original"), ("branch", "image"), ("next", "branch")] {
+        r.leases.push(Lease { db: Database { name: name.clone() }, parent: parent.clone() })
+    }
+    let removed = Registry.release(mut r, "image")
+    assert removed.len() == 3 && removed[0].db.name == "image" && removed[2].db.name == "next"
+    assert Registry.release(mut r, "image").is_empty()
+    assert Registry.release(mut r, "original").len() == 1
+    assert r.leases.len() == 1 && r.leases[0].db.name == "unrelated"
+}
+
+test "world: a retired template waits for its last world and any pending drops" {
+    let r = Registry {}
+    r.templates.push(Template { cluster: Cluster { dir: "old" }, port: 11, retired: true })
+    r.templates.push(Template { cluster: Cluster { dir: "current" }, port: 12 })
+    r.leases.push(Lease { db: Database { port: 11, name: "old-world" } })
+    assert Registry.unused(mut r, 12).dir == "" && Registry.unused(mut r, 11).dir == ""
+    r.closing.push(11)
+    assert Registry.release(mut r, "old-world").len() == 1
+    assert Registry.unused(mut r, 11).dir == ""
+    r.closing.clear()
+    assert Registry.unused(mut r, 11).dir == "old" && Registry.unused(mut r, 11).dir == ""
+    assert r.templates.len() == 1 && r.templates[0].port == 12
+}
+
+test "world: a closed pool rejects new ports and an issued port is never recycled" {
+    provide { std.sys.Clock.Test } {
+        let key = std.hot.box_new_shared(Registry {})
+        assert take_port(key, 12)?
+        assert !take_port(key, 12)?
+        assert take_port(key, 13)?
+        assert std.hot.try_box_drop<Registry>(key)
+        assert (try take_port(key, 12)).is_err()
+    }
+}
+
+test "world: only Go sees Go caches and no child inherits database or login settings" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([
+        ("PATH", "/bin"), ("GOCACHE", "/go"), ("PGPASSWORD", "secret"), ("FRACTARA_DATABASE_URL", "elsewhere"),
+        ("FRACTARA_SECRET", "secret"), ("GOFLAGS", "-tags mystery"), ("GOMODCACHE", "/modules")
+    ])?) } {
+        let seeder = local_environment(false)
+        let go = local_environment(true)
+        assert seeder.len() == 1 && seeder[0] == "PATH=/bin"
+        assert go.len() == 3 && go.contains("PATH=/bin") && go.contains("GOCACHE=/go") && go.contains("GOMODCACHE=/modules")
+    }
+}
+
+test "world: an unreviewed layout is always built from the untouched checkout" {
+    provide { std.sys.MemFs } {
+        let folder = "/server/internal/world/dungeons/layout"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.make_dir_all("/bin")?
+        let source = "import (\n)\nvar processRegistry = mustPrecompute()\n"
+        std.sys.write_text("$folder/precompute.go", source)?
+        assert preview_flags("/server", "/bin", false)?.is_empty()
+        assert preview_flags("/server", "/bin", true)?.is_empty()
+        assert std.sys.Fs.read_text("$folder/precompute.go")? == source
+        assert std.sys.Fs.list("/bin")?.is_empty()
+    }
+}
+
+priv layer WorldRunning: Stop { fn requested() -> bool { false } }
+
+// Stand in for the Go linker. Test only its publication step, never a game
+// checkout, network connection, compiler cache or installed PostgreSQL.
+priv fn publish_stub(dir: str, name: str, text: str, success: bool) needs { FixtureIo } fails { Fault } {
+    let output = "$dir/$name"
+    let saved = "$dir/saved"
+    let reuse = pin_file(saved, "$output.saved")
+    std.sys.write_text(output, text) ?? fail Fault { message: "Cannot create the stub build" }
+    let cmd = local_command("/bin/sh", ["-c", if success { "exit 0" } else { "echo broken >&2; exit 1" }], dir, [])
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) ?? fail Fault { message: "Cannot start the build stub" }
+    publish_build(GoBuild { child: move child, output, saved, reuse }, dir)?
+}
+
+test "world: identical builds reuse the inode and later builds leave running tools alone" {
+    provide { std.sys.Host, WorldRunning, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-build-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        publish_stub(dir, "first", "one", true)?
+        publish_stub(dir, "same", "one", true)?
+        let first = std.sys.Fs.stat("$dir/first")?.inode
+        assert first == std.sys.Fs.stat("$dir/same")?.inode
+        assert first == std.sys.Fs.stat("$dir/saved")?.inode
+        publish_stub(dir, "changed", "two", true)?
+        assert first != std.sys.Fs.stat("$dir/saved")?.inode
+        assert std.sys.Fs.read_text("$dir/first")? == "one"
+        assert (try publish_stub(dir, "failed", "broken", false)).is_err()
+        assert std.sys.Fs.read_text("$dir/saved")? == "two"
+    }
+}
+
+test "world: cluster refusal before initdb still removes the private directory" {
+    provide { std.sys.Host, WorldRunning, Unobserved } {
+        let parent = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-pg-")?
+        defer std.sys.Fs.remove_tree(parent) ?? ()
+        let c = Cluster { bin: parent.clone(), dir: private_folder(parent, "rend-fractara-pg-")? }
+        std.sys.write_text("$parent/initdb", "#!/bin/sh\necho 'initdb (PostgreSQL) 15.2'\n")?
+        let _ = local_exec(local_command("/bin/chmod", ["700", "$parent/initdb"], parent, []), "", [], false)?
+        let refusal = try { let _ = c.start(0, "unused")?; "" } catch { Fault { message } => message }
+        assert refusal.contains("PostgreSQL 16")
+        c.shutdown()?
+        assert !std.sys.Fs.exists(c.dir)?
+    }
+}

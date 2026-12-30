@@ -326,7 +326,7 @@ priv fn web_lossless(payload: [u8]) -> Texture fails { Invalid } {
     Texture { width, height, pixels: move pixels }
 }
 
-priv fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
+pub fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
     let unused: Vec<Vec<u8>> = []
     web_chunks(name,bytes,false,mut unused)?
 }

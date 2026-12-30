@@ -1,0 +1,75 @@
+namespace fonts
+
+// One distance field per character can paint every size of label in a
+// recipe. Keep the original advances in font units until the last step.
+const EM: u64 = 64
+pub struct Print {
+    priv glyphs: Vec<Mark>, priv data: Vec<u8>,
+    priv units: f64, pub middle: f64
+}
+
+pub fn print_face(path: str) -> Print needs { std.sys.Fs } fails { projects.Invalid } {
+    let face = read_face(path)?
+    let batch = std.bytes.Bytes.new()
+    batch.push_u32_le(0)
+    batch.push_u32_le(EM.to_u32())
+    let codes = [i for i in 32..127]
+    codes.push(183) // middle dot
+    group(mut batch,face,codes,true)
+    let data = projects.glyph_batch(batch.view_of())?
+    let units = word(data,0).to_f64()
+    let middle = (word(data,4).to_f64()+word(data,8).to_f64()-65536.0)/(2.0*units)
+    let at = 0u64
+    let glyphs: Vec<Mark> = []
+    read_marks(data,codes,mut at,mut glyphs)
+    Print { glyphs:move glyphs, data:move data, units, middle }
+}
+
+priv fn index(code: u64) -> u64 {
+    if code == 183 { return 95 }
+    if code < 32 || code > 126 { return 63-32 } // question mark
+    code-32
+}
+
+pub fn advance(face: Print, code: u64, size: f64) -> f64 {
+    face.glyphs[index(code)].step.to_f64()*size/face.units
+}
+
+pub fn kern(face: Print, a: u64, b: u64, size: f64) -> f64 {
+    let step = pair(face.data,face.glyphs[index(a)],face.glyphs[index(b)])
+    (step.to_f64()-48.0)*size/100.0
+}
+
+// The origin is on the baseline. The distance map stores eight texels
+// from fully clear to fully inked, centered on the contour. Interpolate
+// before resolving to pixel coverage, even when the glyph is squeezed.
+pub struct Stamp {
+    pub left: f64, pub top: f64, pub w: f64, pub h: f64,
+    priv sx: f64, priv sy: f64, priv width: u64, priv height: u64, priv at: u64
+}
+pub fn stamp(face: Print, code: u64, x: f64, y: f64, size: f64, squeeze: f64) -> Stamp {
+    let g = face.glyphs[index(code)]
+    let sy = size/EM.to_f64()
+    let sx = sy*squeeze
+    let w = sx*g.w.to_f64()
+    let h = sy*g.h.to_f64()
+    let left = x+size*squeeze*(g.x.to_f64()-2048.0)/1000.0-w*0.5
+    let top = y+size*(g.y.to_f64()-2048.0)/1000.0-h*0.5
+    Stamp { left,top,w,h,sx,sy,width:g.w,height:g.h,at:g.alpha }
+}
+
+pub fn coverage_at(face: Print, mark: Stamp, x: f64, y: f64, soft: f64) -> f64 {
+    let u = (x-mark.left)/mark.sx-0.5
+    let v = (y-mark.top)/mark.sy-0.5
+    if u < 0.0 || v < 0.0 || u+1.0 >= mark.width.to_f64() || v+1.0 >= mark.height.to_f64() { return 0.0 }
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let dx = u-i.to_f64()
+    let dy = v-j.to_f64()
+    let a = mark.at+j*mark.width+i
+    let b = a+mark.width
+    let above = (1.0-dx)*face.data[a].to_f64()+dx*face.data[a+1].to_f64()
+    let below = (1.0-dx)*face.data[b].to_f64()+dx*face.data[b+1].to_f64()
+    let d = ((above+(below-above)*dy)/255.0-0.5)*8.0
+    std.num.clamp(0.5+d*(mark.sx+mark.sy)*0.5/(1.0+soft),0.0,1.0)
+}

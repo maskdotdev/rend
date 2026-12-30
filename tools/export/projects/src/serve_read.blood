@@ -7,16 +7,17 @@ priv const SERVE_SIZE: u64 = 1024 // bytes of a line that says how long a chunk 
 priv const SERVE_TIDY: u64 = 65536 // bytes read before the rest moves to the front
 
 /// One request. `link` names the connection that gets the answer.
-priv struct ServeRequest {
-    link: u64 = 0,
-    method: str = "",
-    path: str = "", // as sent, without what follows a question mark
-    query: str = "",
-    host: str = "",
-    origin: Option<str> = .None,
-    kind: str = "", // the type of the body
-    agent: str = "", // how the browser calls itself, or anything else that the other side wrote
-    body: std.bytes.Bytes = std.bytes.Bytes.new()
+pub struct ServeRequest {
+    pub link: u64 = 0,
+    pub method: str = "",
+    pub path: str = "", // as sent, without what follows a question mark
+    pub query: str = "",
+    pub host: str = "",
+    pub authorization: Option<str> = .None,
+    pub origin: Option<str> = .None,
+    pub kind: str = "", // the type of the body
+    pub agent: str = "", // how the browser calls itself, or anything else that the other side wrote
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 /// Why a request ends its connection.
@@ -27,8 +28,13 @@ priv struct ServeBad { status: u64, reason: str }
 
 @derive(std.Eq, Copy) priv enum ServePart { Start, Headers, Body, Size, Chunk, Gap, Trailer }
 
+/// An optional body limit for POSTs below one path, checked before accepting any part of a large upload.
+pub struct ServeUpload { pub prefix: str = "", pub most: u64 = 0 }
+
 priv struct ServeReader {
     most: u64, // bytes of a body
+    upload: ServeUpload = ServeUpload {},
+    limit: u64 = 0, // for the request being read
     held: std.bytes.Bytes = std.bytes.Bytes.new(), // what has arrived
     at: u64 = 0, // the first byte of it that nobody has read
     seen: u64 = 0, // up to here there is no end of a line
@@ -126,12 +132,16 @@ priv fn serve_header(mut r: ServeReader, line: ServeLine) fails { ServeBad } {
     if end == line.start || end == line.end || r.held.byte(end) != ':' { fail serve_bad(400, "A header has no name.") }
     let name = std.text.ascii_lower_str(serve_text(r, line.start, end)?)
     // The others do not matter here, and may have been written by some other server on the same computer.
-    if !core_among(["host", "origin", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent"], name) { return }
+    if !core_among(["host", "origin", "authorization", "content-type", "content-length", "transfer-encoding", "connection", "expect", "user-agent"], name) { return }
     let value = std.text.trim(serve_text(r, end + 1, line.end)?).clone()
     match name {
         "host" => {
             if r.request.host != "" || value == "" { fail serve_bad(400, "A request needs one host.") }
             r.request.host = value
+        },
+        "authorization" => {
+            if r.request.authorization.is_some() { fail serve_bad(400, "A request has one authorization.") }
+            r.request.authorization = .Some(value)
         },
         "origin" => {
             if r.request.origin.is_some() { fail serve_bad(400, "A request has one origin.") }
@@ -167,7 +177,10 @@ priv fn serve_body(mut r: ServeReader) fails { ServeBad } {
     if r.request.host == "" { fail serve_bad(400, "A request needs one host.") }
     if r.chunked && (r.old || r.length.is_some()) { fail serve_bad(400, "A body is sent in one way.") }
     let length = r.length ?? 0
-    if length > r.most { fail serve_bad(413, "Too large.") }
+    r.limit = if r.upload.prefix != "" && r.request.method == "POST" && r.request.path.starts_with(r.upload.prefix) {
+        r.upload.most
+    } else { r.most }
+    if length > r.limit { fail serve_bad(413, "Too large.") }
     r.left = length
     r.spent = 0
     r.asks = r.asks && (r.chunked || length > 0)
@@ -187,7 +200,7 @@ priv fn serve_chunk(mut r: ServeReader, line: ServeLine) fails { ServeBad } {
     while rest < line.end && (r.held.byte(rest) == ' ' || r.held.byte(rest) == '\t') { rest += 1 }
     // Whatever stands behind a semicolon says nothing to this server.
     if i == line.start || (rest < line.end && r.held.byte(rest) != ';') { fail serve_bad(400, "A chunk has no length.") }
-    if size > r.most - r.request.body.len() { fail serve_bad(413, "Too large.") }
+    if size > r.limit - r.request.body.len() { fail serve_bad(413, "Too large.") }
     r.left = size
     r.part = if size == 0 { .Trailer } else { .Chunk }
 }

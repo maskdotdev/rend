@@ -12,11 +12,11 @@ priv const SERVE_SLOW: u64 = 15 * SERVE_SECOND // how long a head may take
 priv const SERVE_STILL: u64 = 30 * SERVE_SECOND // how long nothing may move in a body or an answer
 priv const SERVE_FADE: u64 = 5 * SERVE_SECOND // how long what comes after the last answer is thrown away
 
-priv struct ServeReply {
-    status: u64 = 200,
-    kind: str = "text/plain",
-    headers: Vec<(str, str)> = [],
-    body: std.bytes.Bytes = std.bytes.Bytes.new()
+pub struct ServeReply {
+    pub status: u64 = 200,
+    pub kind: str = "text/plain",
+    pub headers: Vec<(str, str)> = [],
+    pub body: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 priv linear struct ServeLink {
@@ -26,6 +26,7 @@ priv linear struct ServeLink {
     out: std.bytes.Bytes = std.bytes.Bytes.new(),
     sent: u64 = 0, // of `out`
     full: bool = false, // the socket takes nothing right now
+    streaming: bool = false, // an event stream has taken the connection until it closes
     asked: bool = false, // the caller has a request and has not answered it
     bare: bool = false, // that request wants no body
     ends: bool = false, // the connection ends with the next answer
@@ -36,10 +37,12 @@ priv linear struct ServeLink {
     wants: std.sys.Interest = std.sys.Interest.empty()
 }
 
-priv linear struct Serve {
+pub linear struct Serve {
     door: std.os.Fd,
     poller: std.sys.Poller,
-    most: u64, // bytes of a body
+    most: u64, // ordinary bytes of a body
+    upload: ServeUpload,
+    pub too_large: Option<ServeReply> = .None, // some callers also need their own format for this refusal
     room: u64 = SERVE_LINKS,
     links: Vec<ServeLink> = Vec.new_linear<ServeLink>(),
     events: Vec<std.sys.PollEvent> = [],
@@ -56,7 +59,7 @@ priv fn serve_text_reply(status: u64, text: str) -> ServeReply {
 
 priv fn serve_reason(status: u64) -> str {
     match status {
-        200 => "OK", 302 => "Found", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        200 => "OK", 302 => "Found", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
         409 => "Conflict", 413 => "Content Too Large", 415 => "Unsupported Media Type", 417 => "Expectation Failed",
         431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 501 => "Not Implemented",
         503 => "Service Unavailable", 505 => "HTTP Version Not Supported", _ => "Status"
@@ -76,15 +79,16 @@ priv fn serve_bytes(reply: ServeReply, bare: bool, ends: bool) -> std.bytes.Byte
 
 priv fn serve_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
 
-priv fn serve_open(at: std.sys.SocketAddr, most: u64) -> Serve needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+pub fn serve_open(at: std.sys.SocketAddr, most: u64, upload: ServeUpload = ServeUpload {}) -> Serve
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let door = std.sys.Net.listen(at, std.sys.ListenOptions {})?
     errdefer std.sys.Net.close_quiet(move door)
     std.sys.Net.set_nonblocking(door, true)?
     let poller = std.sys.Poll.open()?
-    Serve { door: move door, poller, most }
+    Serve { door: move door, poller, most, upload: upload.clone() }
 }
 
-priv fn serve_shut(move s: Serve) needs { std.sys.Net, std.sys.Poll } {
+pub fn serve_shut(move s: Serve) needs { std.sys.Net, std.sys.Poll } {
     let Serve { door, poller, links, .. } = move s
     links.drain_with { move link =>
         let ServeLink { fd, .. } = move link
@@ -101,10 +105,10 @@ priv fn serve_hear(mut link: ServeLink, room: bool, now: u64) needs { std.sys.Ne
     let count = try { std.sys.Net.recv_upto(link.fd, mut bytes, SERVE_PULL)? } catch {
         std.sys.IoError { kind, path } => { link.over = !serve_waits(std.sys.IoError { kind, path }); return }
     }
-    if count == 0 { link.over = true; return }
+    if count == 0 || link.streaming { link.over = true; return }
     if link.fades { return }
     if !room {
-        serve_refuse(mut link, serve_bad(503, "Too much at once. Try again."))
+        serve_refuse(mut link, serve_text_reply(503, "Too much at once. Try again."))
         return
     }
     link.reader.held.push_bytes(bytes.view_of())
@@ -113,9 +117,9 @@ priv fn serve_hear(mut link: ServeLink, room: bool, now: u64) needs { std.sys.Ne
     link.begun = true
 }
 
-priv fn serve_refuse(mut link: ServeLink, bad: ServeBad) {
+priv fn serve_refuse(mut link: ServeLink, reply: ServeReply) {
     link.ends = true
-    link.out = serve_bytes(serve_text_reply(bad.status, bad.reason), false, true)
+    link.out = serve_bytes(reply, false, true)
     link.sent = 0
 }
 
@@ -139,7 +143,7 @@ priv fn serve_say(mut link: ServeLink, now: u64) -> bool needs { std.sys.Net } {
 }
 
 /// Moves one connection on as far as it goes. A request that is complete joins `ready`.
-priv fn serve_move(mut link: ServeLink, mut ready: Vec<ServeRequest>, now: u64) needs { std.sys.Net } {
+priv fn serve_move(mut link: ServeLink, mut ready: Vec<ServeRequest>, now: u64, too_large: Option<ServeReply>) needs { std.sys.Net } {
     while !link.over && !link.asked && !link.fades {
         if !link.out.is_empty() {
             if !serve_say(mut link, now) { return }
@@ -151,9 +155,11 @@ priv fn serve_move(mut link: ServeLink, mut ready: Vec<ServeRequest>, now: u64) 
                 std.sys.Net.shutdown_write(link.fd) ?? { link.over = true }
                 return
             }
+            if link.streaming { link.until = 0; return }
             link.begun = serve_begun(link.reader)
             link.until = now + (if link.begun { SERVE_SLOW } else { SERVE_IDLE })
         }
+        if link.streaming { return }
         let head = serve_heads(link.reader)
         try {
             if serve_read(mut link.reader)? is .Some(request) {
@@ -165,7 +171,11 @@ priv fn serve_move(mut link: ServeLink, mut ready: Vec<ServeRequest>, now: u64) 
                 ready.push(request)
                 return
             }
-        } catch { ServeBad { status, reason } => { serve_refuse(mut link, ServeBad { status, reason }); continue } }
+        } catch { ServeBad { status, reason } => {
+            if status == 413 && too_large is .Some(reply) { serve_refuse(mut link, reply) }
+            else { serve_refuse(mut link, serve_text_reply(status, reason)) }
+            continue
+        } }
         if head && !serve_heads(link.reader) { link.until = now + SERVE_STILL }
         if !link.reader.asks || serve_heads(link.reader) { return }
         link.reader.asks = false
@@ -202,7 +212,7 @@ priv fn serve_accept(mut s: Serve, now: u64) needs { std.sys.Net } {
                 return
             }
         }
-        s.links.push_linear(ServeLink { id: s.next, fd: move fd, reader: ServeReader { most: s.most }, until: now + SERVE_IDLE })
+        s.links.push_linear(ServeLink { id: s.next, fd: move fd, reader: ServeReader { most: s.most, upload: s.upload.clone() }, until: now + SERVE_IDLE })
         s.next += 1
     }
 }
@@ -211,7 +221,7 @@ priv fn serve_accept(mut s: Serve, now: u64) needs { std.sys.Net } {
 priv fn serve_settle(mut s: Serve, mut ready: Vec<ServeRequest>, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let at = 0u64
     while at < s.links.len() {
-        serve_move(mut s.links[at], mut ready, now)
+        serve_move(mut s.links[at], mut ready, now, s.too_large)
         if s.links[at].until > 0 && now >= s.links[at].until { s.links[at].over = true }
         if s.links[at].over {
             let link = s.links.swap_remove(at) ?? return
@@ -237,8 +247,8 @@ priv fn serve_rest(s: Serve, now: u64, most: Option<u64>) -> Option<u64> {
 }
 
 /// Waits for the next thing to happen, at most `most` nanoseconds, and gives the requests that are complete. Each of
-/// them needs one `serve_answer`, now or in a later turn.
-priv fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
+/// them needs one `serve_answer` or `serve_events`, now or in a later turn.
+pub fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let ready: Vec<ServeRequest> = []
     let now = std.sys.Clock.now()
@@ -258,7 +268,8 @@ priv fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
         if at == s.links.len() { continue }
         if event.writable { s.links[at].full = false }
         // Leave room for one whole upload even when the caller accepts pictures larger than the shared budget.
-        if s.links[at].out.is_empty() { serve_hear(mut s.links[at], held < std.num.max(SERVE_HELD, s.most + SERVE_TIDY + SERVE_PULL), now) }
+        let limit = std.num.max(SERVE_HELD, std.num.max(s.most, s.upload.most) + SERVE_TIDY + SERVE_PULL)
+        if s.links[at].out.is_empty() { serve_hear(mut s.links[at], held < limit, now) }
         else if event.error { s.links[at].over = true }
     }
     serve_settle(mut s, mut ready, now)?
@@ -266,7 +277,7 @@ priv fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
 }
 
 /// Answers the request of one connection. Whoever has hung up in the meantime misses it.
-priv fn serve_answer(mut s: Serve, link: u64, reply: ServeReply) {
+pub fn serve_answer(mut s: Serve, link: u64, reply: ServeReply) {
     let at = 0u64
     while at < s.links.len() && s.links[at].id != link { at += 1 }
     if at == s.links.len() || !s.links[at].asked { return }

@@ -1,0 +1,116 @@
+// A development server lives beyond the terminal that started it. The lock
+// belongs to the server process. A startup reply belongs to one invocation.
+namespace encounter_host
+
+priv fn running(pid: u64) -> bool needs { std.sys.Process } {
+    if pid < 2 || pid > 0x7fffffff { return false }
+    try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }
+}
+
+priv fn session_at(dir: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let file = "$dir/session.json"
+    if !forge_exists(file) { return .Null }
+    let raw = std.sys.Fs.read_text(file) ?? fail invalid("Cannot read $file.")
+    let v = std.json.Value.parse(raw) ?? fail invalid("Cannot read $file.")
+    if !running(num(v, "pid")) { return .Null }
+    // Before session files named the game, only the running service knew it.
+    // Verify its identity before any mutation. Never replace its private file.
+    if txt(v, "game") == "" {
+        let identity = host_api(v, "status", "all")?
+        if txt(identity, "game") != "fractara" { fail invalid("This checkout has another preview running. Close it first.") }
+        return put(v, "duo", host_bool(flag(identity, "duo")))
+    }
+    if txt(v, "game") != "fractara" { fail invalid("This checkout has another preview running. Close it first.") }
+    v
+}
+
+priv fn host_write(file: str, v: std.json.Value) needs { std.sys.Fs } fails { projects.Invalid } {
+    std.sys.Fs.write_atomic(file, v.encode()) ?? fail invalid("Cannot write $file.")
+}
+
+priv fn host_daemon(root: str, opts: std.json.Value, ready: str)
+    needs { HostIo, std.sys.Signals } fails { projects.Invalid } {
+    let dir = "$root/.rend/preview"
+    let objects = "$dir/objects"
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$dir/lock"), .ReadWriteCreateNoFollow, 384)
+        ?? fail invalid("Cannot open the preview lock.")
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? fail invalid("A preview is already starting in this checkout.")
+    if !session_at(dir)?.is_null() { fail invalid("A preview is already running in this checkout.") }
+    host_dir(objects)?
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? fail invalid("Cannot watch for a shutdown request.")
+    defer { std.sys.Signals.close(move signals) ?? () }
+    let pid = number(std.sys.Process.pid().to_u64())
+    host_write("$dir/owner", pid)?
+    defer { std.sys.Fs.remove("$dir/owner") ?? () }
+    defer { std.sys.Fs.remove("$dir/session.json") ?? () }
+    let native = flag(opts, "native")
+    let web = flag(opts, "web")
+    let duo = flag(opts, "duo")
+    let token = host_secret(32)?
+    let door = door_open(root, objects, token, num(opts, "port"), web)?
+    let driver = try { start_fixture(root, duo)? } catch {
+        projects.Invalid { message } => { door_shut(move door); fail invalid(message) }
+    }
+    let h = Host { root: root.clone(), objects, native, web, duo, paused: flag(opts, "paused"),
+        door: move door, driver: move driver }
+    let result = try {
+        if native { h.open_native()? }
+        h.reload()?
+        if native && !h.opened { fail invalid("Native window closed before its first frame.") }
+        if h.failed != "" { fail invalid(h.failed) }
+        let public = put(h.status(), "pid", pid)
+        let session = obj([("game", string_value("fractara")), ("url", string_value(h.door.url)), ("token", string_value(token)),
+            ("pid", pid), ("duo", host_bool(duo)), ("native", host_bool(native)), ("web", host_bool(web))])
+        host_write("$dir/session.json", session)?
+        host_write(ready, public)?
+        h.serve(signals)?
+    }
+    let cleaned = host_close(move h)
+    result?
+    if !cleaned { fail invalid("The local fixture did not shut down cleanly.") }
+}
+
+priv fn host_start(root: str, opts: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let dir = "$root/.rend/preview"
+    host_dir(dir)?
+    let exe = std.sys.Process.self_path() ?? fail invalid("Cannot locate the preview program.")
+    let nonce = host_secret(16)?
+    let ready = "$dir/started-$nonce"
+    defer { std.sys.Fs.remove(ready) ?? () }
+    // The launcher keeps the JSON output pipe on descriptor 3. Close it too,
+    // or a caller waiting for EOF will never receive the startup result.
+    let script = r#"umask 077
+nohup "$1" --serve "$2" "$3" "$4" 3>&- </dev/null >>"$2/.rend/preview/server.log" 2>&1 &
+echo $!"#
+    let reply = forge_run("/bin/sh", ["-c", script, "rend", exe.clone(), root.clone(), opts.encode(), nonce], root)?
+    let pid = std.num.parse_u64(reply.trim()) ?? fail invalid("Cannot start the preview.")
+    let until = std.sys.Clock.now() + 240000000000
+    loop {
+        let ready_text: Option<str> = try std.sys.Fs.read_text(ready)
+        if ready_text is .Some(text) {
+            let v = std.json.Value.parse(text) ?? fail invalid("Invalid preview startup reply.")
+            if !flag(v, "ok") { fail invalid(txt(v, "error")) }
+            return v
+        }
+        if !running(pid) { fail invalid("The preview stopped during startup. See $dir/server.log.") }
+        if std.sys.Clock.now() > until {
+            std.sys.Process.kill(pid, std.os.SIGTERM) ?? ()
+            fail invalid("The preview did not start in four minutes. See $dir/server.log.")
+        }
+        std.sys.Clock.sleep(std.time.millis(40))
+    }
+}
+
+priv fn host_stop(dir: str, session: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    if !session.is_null() {
+        let answer = request_api(session, obj([("op", string_value("stop"))]), 120000)?
+        if !flag(answer, "ok") { fail invalid(txt(answer, "error")) }
+        let until = std.sys.Clock.now() + 5000000000
+        while forge_exists("$dir/owner") {
+            if std.sys.Clock.now() > until { fail invalid("The preview has not released its files. See $dir/server.log.") }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+    obj([("ok", host_bool(true)), ("stopped", host_bool(!session.is_null()))])
+}

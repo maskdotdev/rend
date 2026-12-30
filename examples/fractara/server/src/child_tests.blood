@@ -1,0 +1,161 @@
+// Control only our own children. A marker is written after each trap is
+// installed, so even a heavily loaded runner interrupts a live process.
+namespace fixture
+
+priv layer ChildCancellation(marker: str): Stop needs { std.sys.Fs } {
+    fn requested() -> bool { std.sys.Fs.exists(marker) ?? false }
+}
+
+priv fn child_command(dir: str, name: str) -> std.sys.Command needs { std.sys.Env } {
+    let script = r#"
+        trap 'echo INT > "$1.done"; exit 0' INT
+        trap 'echo TERM > "$1.done"; exit 0' TERM
+        echo $$ > "$1.pid"
+        i=0
+        while [ "$i" -lt 400 ]; do
+            sleep 0.025
+            i=$((i + 1))
+        done
+        exit 42
+    "#
+    local_command("/bin/sh", ["-c", script, "child", name.clone()], dir, [])
+}
+
+priv fn child_spawn(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { Fault } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    std.sys.spawn_io(cmd, options) ?? fail Fault { message: "Cannot start the child test" }
+}
+
+priv fn child_reaped(dir: str, name: str, signal: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.num.parse_u64((std.sys.Fs.read_text("$dir/$name.pid") ?? "").trim()) ?? return false
+    if pid == 0 || (std.sys.Fs.read_text("$dir/$name.done") ?? "").trim() != signal { return false }
+    (try std.sys.Process.kill(pid, 0)).is_err()
+}
+
+test "worker: stopping during an interruptible tool reaps it and refuses to start another one" {
+    provide { std.sys.Host, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-interrupt-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        provide { ChildCancellation("$dir/tool.pid") } {
+            for name in ["tool", "late"] {
+                let reason = try { local_exec(child_command(dir, name), "", [], true)? } catch { Fault { message } => message }
+                assert reason == "The world pool is closed"
+            }
+            assert child_reaped(dir, "tool", "INT")
+            assert !std.sys.Fs.exists("$dir/late.pid")?
+        }
+    }
+}
+
+test "worker: closing a live gateway sends TERM, reaps its child and consumes the handle once" {
+    provide { std.sys.Host } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-gateway-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        let child = child_spawn(child_command(dir, "gateway"))?
+        let handle = match std.hot.try_box_new_shared(move child) {
+            .Ok(h) => h,
+            .Err(c) => { std.sys.IoChild.abort(move c); fail Fault { message: "Cannot box the gateway child" } }
+        }
+        let deadline = std.sys.Clock.now() + 3_000_000_000
+        while !(std.sys.Fs.exists("$dir/gateway.pid") ?? false) && std.sys.Clock.now() < deadline {
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        stop_gateway(handle)
+        assert child_reaped(dir, "gateway", "TERM")
+        stop_gateway(handle)
+    }
+}
+
+// Exercise the same prepare_seed and cleanup calls as the worker. Neither
+// compiler nor database is installed by the test. Only our private pg_ctl
+// stand-in sees the data folder and its empty postmaster.pid marker.
+priv fn child_pool(dir: str, broken: bool) needs { FixtureIo } fails { Fault } {
+    let pool = Pool { server: dir.clone(), postgres: dir.clone(), registry: std.hot.box_new_shared(Registry {}) }
+    defer pool.close() ?? ()
+    let builds: Vec<GoBuild> = []
+    defer cancel_builds(move builds)
+    for name in ["seed", "gateway"] {
+        let cmd = if broken && name == "gateway" {
+            let script = r#"
+                i=0
+                while [ ! -s seed.pid ] && [ "$i" -lt 200 ]; do sleep 0.025; i=$((i + 1)); done
+                echo broken >&2
+                exit 1
+            "#
+            local_command("/bin/sh", ["-c", script], dir, [])
+        } else { child_command(dir, name) }
+        let child = child_spawn(cmd)?
+        builds.push_linear(GoBuild { child: move child, output: "$dir/$name", saved: "$dir/$name.saved", reuse: false })
+    }
+    let cluster = Cluster { bin: dir.clone(), dir: private_folder("$dir/tmp", "rend-fractara-pg-")? }
+    defer cluster.shutdown()?
+    let _ = prepare_seed(pool, cluster, mut builds)?
+}
+
+priv fn child_startup(dir: str, broken: bool) needs { FixtureIo } fails { Fault } {
+    let init = r#"#!/bin/sh
+        if [ "$1" = --version ]; then echo 'initdb (PostgreSQL) 16.8'; else mkdir "$2"; fi
+    "#
+    let ctl = r#"#!/bin/sh
+        root=${0%/*}
+        for last; do :; done
+        case "$last" in
+            start)
+                touch "$2/postmaster.pid"
+                echo start >> "$root/calls";;
+            stop)
+                echo "stop $5" >> "$root/calls"
+                if [ -f "$root/refuse-fast" ] && [ "$5" = fast ]; then exit 1; fi
+                rm "$2/postmaster.pid";;
+            *) exit 1;;
+        esac
+    "#
+    std.sys.write_text("$dir/initdb", init) ?? fail Fault { message: "Cannot prepare initdb" }
+    std.sys.write_text("$dir/pg_ctl", ctl) ?? fail Fault { message: "Cannot prepare pg_ctl" }
+    let _ = local_exec(local_command("/bin/chmod", ["700", "initdb", "pg_ctl"], dir, []), "", [], false)?
+    child_pool(dir, broken)?
+}
+
+priv layer ChildPoolStop(dir: str): Stop needs { std.sys.Fs } {
+    fn requested() -> bool {
+        (std.sys.Fs.exists("$dir/calls") ?? false) && (std.sys.Fs.exists("$dir/seed.pid") ?? false) &&
+            (std.sys.Fs.exists("$dir/gateway.pid") ?? false)
+    }
+}
+
+priv fn child_outcome(dir: str, broken: bool) -> str needs { FixtureIo } {
+    try { child_startup(dir, broken)?; "" } catch { Fault { message } => message }
+}
+
+test "worker: cancelling startup reaps both active builds and still runs cluster cleanup" {
+    provide { std.sys.Host, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-cancel-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all("$dir/tmp")?
+        let env = std.sys.EnvMap.from([("PATH", "/usr/bin:/bin"), ("TMPDIR", "$dir/tmp")])?
+        provide { std.sys.Env.Fixed(env), ChildPoolStop(dir) } {
+            assert child_outcome(dir, false) == "The world pool is closed"
+            assert child_reaped(dir, "seed", "INT")
+            assert child_reaped(dir, "gateway", "INT")
+            assert std.sys.Fs.read_text("$dir/calls")? == "start\nstop fast\n"
+            assert std.sys.Fs.list("$dir/tmp")?.is_empty()
+        }
+    }
+}
+
+test "worker: one failed build cancels its sibling even if fast cluster shutdown fails" {
+    provide { std.sys.Host, Unobserved } {
+        let dir = private_folder(std.os.env("TMPDIR") ?? "/tmp", "rend-test-failure-")?
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all("$dir/tmp")?
+        std.sys.write_text("$dir/refuse-fast", "")?
+        let env = std.sys.EnvMap.from([("PATH", "/usr/bin:/bin"), ("TMPDIR", "$dir/tmp")])?
+        provide { std.sys.Env.Fixed(env), ChildPoolStop(dir) } {
+            let reason = child_outcome(dir, true)
+            assert reason.contains("go build failed") && reason.contains("broken")
+            assert child_reaped(dir, "seed", "INT")
+            assert std.sys.Fs.read_text("$dir/calls")? == "start\nstop fast\nstop immediate\n"
+            assert std.sys.Fs.list("$dir/tmp")?.is_empty()
+        }
+    }
+}

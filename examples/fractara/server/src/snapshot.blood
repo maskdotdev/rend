@@ -1,0 +1,215 @@
+// Clone the contents of a running world without disconnecting its gateway.
+// PostgreSQL moves the rows through private binary files. Only the catalog,
+// row counts, sequence positions and the server's time cross into Blood.
+namespace fixture
+
+@derive(std.Json)
+priv struct SnapshotPlace { db: str, address: Option<str>, data: str, busy: bool }
+
+@derive(std.Json, Eq)
+priv struct SnapshotRelation { oid: str, kind: str, name: str, columns: str, types: str, unsupported: bool }
+
+@derive(std.Json)
+priv struct SnapshotMoment { at_ms: u64, large_objects: bool }
+
+@derive(std.Json)
+priv struct SnapshotSequence { last: i64, called: bool }
+
+priv struct SnapshotTable { name: str, columns: str, file: str, rows: u64 = 0 }
+
+priv struct SnapshotData {
+    at_ms: u64, layout: Vec<SnapshotRelation>, tables: Vec<SnapshotTable> = [], sequences: Vec<str> = [],
+}
+
+priv fn hunt_query(mut conn: pg.Conn, query: str) -> Vec<pg.QueryResult> needs { FixtureIo } fails { Fault } {
+    try { pg.Conn.simple_query(mut conn, query)? } catch { e => fail sql_fault(e) }
+}
+
+priv fn hunt_cell(mut conn: pg.Conn, query: str) -> str needs { FixtureIo } fails { Fault } {
+    let results = hunt_query(mut conn, query)?
+    let problem = Fault { message: "Expected one PostgreSQL value" }
+    if results.len() != 1 || results[0].rows.len() != 1 || results[0].rows[0].len() != 1 { fail problem }
+    let bytes = results[0].rows[0][0].clone() ?? fail problem
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The last path component before data is from our private cluster builder.
+/// Refuse SQL metacharacters even though every path is quoted separately.
+priv fn snapshot_directory(data: str) -> bool {
+    if !data.starts_with("/") || !data.ends_with("/data") || data.contains("'") || data.contains("\\") { return false }
+    let parts = data.split("/")
+    let name = parts[parts.len() - 2]
+    let prefix = "rend-fractara-pg-"
+    if !name.starts_with(prefix) { return false }
+    let suffix = name[prefix.len()..]
+    suffix.len() == 16 && hunt_hex(suffix)
+}
+
+priv fn snapshot_place(mut conn: pg.Conn, name: str) -> SnapshotPlace needs { FixtureIo } fails { Fault } {
+    let query = """
+        SELECT json_build_object(
+          'db', current_database(), 'address', host(inet_server_addr()), 'data', current_setting('data_directory'),
+          'busy', EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+            AND backend_type = 'client backend' AND usename <> current_user))::text
+        """
+    let place = std.json.decode<SnapshotPlace>(hunt_cell(mut conn, query)?) ?? fail snapshot_place_fault()
+    snapshot_check_place(place, name)?
+    place
+}
+
+priv fn snapshot_place_fault() -> Fault {
+    Fault { message: "Snapshots require generated Fractara playtest databases in a private loopback cluster" }
+}
+
+priv fn snapshot_check_place(place: SnapshotPlace, name: str) fails { Fault } {
+    if place.db != name || !hunt_database(place.db) || place.address != .Some("127.0.0.1") || !snapshot_directory(place.data) {
+        fail snapshot_place_fault()
+    }
+}
+
+priv fn snapshot_check_pair(a: SnapshotPlace, b: SnapshotPlace) fails { Fault } {
+    if a.data != b.data { fail Fault { message: "The snapshot source and destination are in different clusters" } }
+    if a.db == b.db { fail Fault { message: "The snapshot source and destination are the same database" } }
+    if b.busy { fail Fault { message: "The snapshot destination is already in use" } }
+}
+
+/// Binary COPY embeds type OIDs. Both databases must still have their shared
+/// template's layout, including the OIDs and the order of writable columns.
+/// Partition parents hold no rows. ALWAYS and REPLICA triggers would fire on load.
+priv fn snapshot_layout(mut conn: pg.Conn) -> Vec<SnapshotRelation> needs { FixtureIo } fails { Fault } {
+    let query = """
+        SELECT coalesce(json_agg(layout ORDER BY layout.oid::oid), '[]')::text FROM (
+          SELECT c.oid::text AS oid, c.relkind::text AS kind, format('%I.%I', n.nspname, c.relname) AS name,
+            a.columns, a.types, c.relkind IN ('m', 'f') OR EXISTS (SELECT FROM pg_trigger t
+              WHERE t.tgrelid = c.oid AND t.tgenabled IN ('A', 'R')) AS unsupported
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL (SELECT coalesce(string_agg(format('%I', attname), ', ' ORDER BY attnum), '') AS columns,
+              coalesce(string_agg(format('%s:%s', atttypid, atttypmod), ',' ORDER BY attnum), '') AS types
+            FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped AND attgenerated = '') a
+          WHERE c.relkind IN ('r', 'S', 'm', 'f') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        ) layout
+        """
+    std.json.decode<Vec<SnapshotRelation>>(hunt_cell(mut conn, query)?) ?? fail Fault { message: "Cannot read the snapshot catalog" }
+}
+
+/// An unrecognized reply can carry a zero count. Check the complete tag too.
+priv fn snapshot_counts(command: str, expected: u64, replies: Vec<pg.QueryResult>) -> Vec<u64> fails { Fault } {
+    if replies.len() != expected {
+        fail Fault { message: "PostgreSQL sent ${replies.len()} receipts for $expected $command statements" }
+    }
+    let counts: Vec<u64> = []
+    for result in replies {
+        if result.rows_affected < 0 || result.command_tag != "$command ${result.rows_affected}" {
+            fail Fault { message: "PostgreSQL did not report a $command row count" }
+        }
+        counts.push(result.rows_affected.to_u64())
+    }
+    counts
+}
+
+priv fn snapshot_run(mut conn: pg.Conn, command: str, statements: Vec<str>) -> Vec<u64> needs { FixtureIo } fails { Fault } {
+    let counts: Vec<u64> = []
+    let start = 0u64
+    while start < statements.len() {
+        let end = std.num.min(start + 64, statements.len())
+        let batch: Vec<str> = [statements[i].clone() for i in start..end]
+        let replies = hunt_query(mut conn, std.text.join(batch, ";\n"))?
+        for count in snapshot_counts(command, end - start, replies)? { counts.push(count) }
+        start = end
+    }
+    counts
+}
+
+priv fn snapshot_plan(mut image: SnapshotData, dir: str) -> Vec<str> fails { Fault } {
+    let statements: Vec<str> = []
+    for relation in image.layout {
+        if relation.unsupported { fail Fault { message: "Snapshots do not support ${relation.name}" } }
+        if relation.kind != "r" { continue }
+        let file = sql_literal("$dir/${image.tables.len()}.copy")
+        let columns = if relation.columns == "" { "" } else { " (${relation.columns})" }
+        statements.push("COPY ${relation.name}$columns TO $file (FORMAT binary)")
+        image.tables.push(SnapshotTable { name: relation.name.clone(), columns, file })
+    }
+    statements
+}
+
+priv fn snapshot_capture(mut conn: pg.Conn, dir: str) -> SnapshotData needs { FixtureIo } fails { Fault } {
+    let _ = hunt_query(mut conn, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")?
+    // The snapshot is fixed before reading the server clock.
+    let clock = """
+        SELECT json_build_object('at_ms', ceil(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
+          'large_objects', EXISTS (SELECT FROM pg_largeobject_metadata))::text
+        """
+    let moment = std.json.decode<SnapshotMoment>(hunt_cell(mut conn, clock)?) ?? fail Fault { message: "Cannot read the snapshot time" }
+    if moment.large_objects { fail Fault { message: "Snapshots do not support large objects" } }
+    let image = SnapshotData { at_ms: moment.at_ms, layout: snapshot_layout(mut conn)? }
+    let statements = snapshot_plan(mut image, dir)?
+    let copied = snapshot_run(mut conn, "COPY", statements)?
+    for i in 0..image.tables.len() { image.tables[i].rows = copied[i] }
+
+    // Sequences ignore snapshots. Read last, they cannot trail the copied rows.
+    for relation in image.layout {
+        if relation.kind != "S" { continue }
+        let query = "SELECT json_build_object('last', last_value, 'called', is_called)::text FROM ${relation.name}"
+        let state = std.json.decode<SnapshotSequence>(hunt_cell(mut conn, query)?) ?? fail Fault { message: "Cannot read ${relation.name}" }
+        image.sequences.push("SELECT setval(${sql_literal(relation.name)}::regclass, '${state.last}'::bigint, ${state.called})")
+    }
+    let _ = hunt_query(mut conn, "COMMIT")?
+    image
+}
+
+priv fn snapshot_loaded(filled: [SnapshotTable], loaded: [u64]) fails { Fault } {
+    if filled.len() != loaded.len() { fail Fault { message: "Missing or extra snapshot row counts" } }
+    for i in 0..filled.len() {
+        if loaded[i] != filled[i].rows {
+            fail Fault { message: "Loaded ${loaded[i]} of ${filled[i].rows} rows into ${filled[i].name}" }
+        }
+    }
+}
+
+priv fn snapshot_deletes(image: SnapshotData, destination: Vec<SnapshotRelation>) -> Vec<str> fails { Fault } {
+    if destination != image.layout { fail Fault { message: "The snapshot source and destination have different schemas" } }
+    ["DELETE FROM ONLY ${t.name}" for t in image.tables]
+}
+
+priv fn snapshot_restore(mut conn: pg.Conn, image: SnapshotData) needs { FixtureIo } fails { Fault } {
+    let _ = hunt_query(mut conn, "BEGIN")?
+    let deletes = snapshot_deletes(image, snapshot_layout(mut conn)?)?
+    // Ordinary triggers and foreign keys are already reflected in the stored rows.
+    let _ = hunt_query(mut conn, "SET LOCAL session_replication_role = replica")?
+    let _ = snapshot_run(mut conn, "DELETE", deletes)?
+    let filled = [t.clone() for t in image.tables if t.rows > 0]
+    let loaded = snapshot_run(mut conn, "COPY", ["COPY ${t.name}${t.columns} FROM ${t.file} (FORMAT binary)" for t in filled])?
+    snapshot_loaded(filled, loaded)?
+    for statement in image.sequences { let _ = hunt_query(mut conn, statement)? }
+    let _ = hunt_query(mut conn, "COMMIT")?
+}
+
+/// Closing either connection rolls back its unfinished transaction. The caller
+/// must discard a failed clone because sequence changes can survive a rollback.
+fn copy_snapshot(source: Database, destination: Database) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if !hunt_database(source.name) || !hunt_database(destination.name) {
+        fail snapshot_place_fault()
+    }
+    let original = open_database(source)?
+    defer pg.Conn.close(move original)
+    let copy = open_database(destination)?
+    defer pg.Conn.close(move copy)
+    let a = snapshot_place(mut original, source.name)?
+    let b = snapshot_place(mut copy, destination.name)?
+    snapshot_check_pair(a, b)?
+
+    let cluster = std.path.parent(a.data) ?? fail Fault { message: "Missing snapshot cluster" }
+    let dir = private_folder(cluster, "snapshot-")?
+    errdefer std.sys.Fs.remove_tree(dir) ?? ()
+    let image = snapshot_capture(mut original, dir)?
+    snapshot_restore(mut copy, image)?
+    std.sys.Fs.remove_tree(dir) ?? fail Fault { message: "Cannot remove the private snapshot folder" }
+    let rows = 0u64
+    for table in image.tables { rows += table.rows }
+    let result = std.json.object()
+    result.push("tables", number(image.tables.len()))
+    result.push("rows", number(rows))
+    result.push("atMs", number(image.at_ms))
+    (move result).finish()
+}

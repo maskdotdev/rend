@@ -30,6 +30,11 @@ priv fn cell_image(mut header: Vec<u8>, index: u64, offset: u64, w: u64, h: u64,
     header.put_u32_le(at+12, advance.to_u32())
 }
 priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
+    cell_write(mut r, false)?
+}
+
+// Recipes that extend this bank can take it before compression.
+priv fn cell_write(mut r: CellInput, raw_only: bool) -> Vec<u8> fails { Invalid } {
     let w = r.word()?
     let h = r.word()?
     let plates = r.word()?
@@ -97,6 +102,10 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
     if r.pos != r.data.len() { fail packet_invalid("Unexpected data after the artwork") }
     if header.len()+body.len() > 6291456 { fail packet_invalid("Artwork exceeds the player's limit of 6291456 bytes") }
     header.put_u32_le(4, (base+body.len()/4).to_u32())
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(header)
+    raw.push_bytes(body.view_of())
+    if raw_only { return std.bytes.Bytes.into_vec(move raw) }
     let out = std.bytes.Bytes.new()
     let start = 0u64
     for end in [rooms, sprites, letters, body.len()] {
@@ -104,14 +113,12 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
         out.push_u32_le(if start == end { 0u32 } else { std.compress.deflate.deflate_zlib_level(body.view_of()[start..end], 9).len().to_u32() })
         start = end
     }
-    let raw = std.bytes.Bytes.new()
-    raw.push_bytes(header)
-    raw.push_bytes(body.view_of())
     out.push_bytes(packet_compress(raw.view_of()))
     out.view_of().to_vec()
 }
 
-priv fn cell_plate(packed: [u8], w: u64, h: u64, i: u64) -> Vec<u8> fails { Invalid } {
+pub fn cell_plate(packed: [u8], w: u64, h: u64, i: u64) -> Vec<u8> fails { Invalid } {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 { fail packet_invalid("Invalid plate dimensions") }
     let max_size = 512 + ((w+15)/16) * ((h+15)/16) * 6 * 193 + 3
     let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: max_size }) ?? fail packet_invalid("Backdrop $i has invalid compressed data")
     try { packet_plate(raw, w, h)? } catch {

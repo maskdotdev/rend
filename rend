@@ -194,7 +194,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/art|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 case ${1:-}/${2:-} in
     studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
@@ -208,23 +208,9 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share|riftfall|siege|devices|pace|ota) recording_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share|riftfall|siege|devices|pace|ota|art) recording_command=1 ;;
     proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
-    dev|live)
-        # Only an explicitly requested server runs the game's own JavaScript adapter.
-        # The session preview (including Wispwake with no name) always runs in Blood.
-        case " $* " in
-            *" --server "*|*" --duo "*)
-                command -v node >/dev/null 2>&1 || die 'The development server of a game requires Node.js 20 or newer.'
-                # This service owns one disposable world for the whole checkout. Stopping
-                # it is separate from closing any of the named session previews.
-                if [ "$1" = dev ] && [ "${2:-}" = --server ] && [ "${3:-}" = --stop ]; then
-                    shift 2
-                    exec node "$root/tools/preview/cli.mjs" dev "$@"
-                fi
-                exec node "$root/tools/pixels/server.mjs" "$@" ;;
-        esac
-        recording_command=1 ;;
+    dev|live) recording_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) if [ ! -f "${2:-}" ] && is_game "${2:-}"; then recording_command=1; fi ;;
 esac
@@ -481,7 +467,7 @@ build_fonts() {
     prepare_packages
     built=$key
     mkdir -p "$state/fonts/$built"
-    (cd "$root" && "$blood" build fonts.main --release -o "$state/fonts/$built/new") </dev/null >&2 || die 'font tool build failed'
+    (cd "$root" && "$blood" build fonts_cli.main --release -o "$state/fonts/$built/new") </dev/null >&2 || die 'font tool build failed'
     select_fonts
     [ "$key" = "$built" ] || die 'font sources changed during the build. Try again.'
     mv -f "$state/fonts/$key/new" "$fonts"

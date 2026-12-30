@@ -1,0 +1,53 @@
+namespace brush
+
+test "stock faces retain fractional digit advances and fit a clipped cell" {
+    provide { std.sys.Host } {
+        for (family, widths) in [
+            ("fira-sans",[585u64,464,517,520,565,536,564,468,581,560]),
+            ("cinzel",[653u64,393,617,563,619,554,630,545,603,630])
+        ] {
+            let face = typeface("tools/art/strikes/$family-latin-700-normal.woff2")?
+            let row = sheet(320,42)
+            for i in 0..10 {
+                assert advance(face,48+i,33.0) == (widths[i]*33).to_f64()/1000.0
+                glyph(mut row,face,48+i,33.0,i*32,1,32,40,31,16)
+                let ink = 0u64
+                let edge = 0u64
+                for y in 0..42 {
+                    for x in 0..32 {
+                        let p = row.pixels[y*320+i*32+x]
+                        if y == 0 || y == 41 || x > 23 { assert p == 0 }
+                        if p == 0xffffffff { ink += 1 }
+                        else if p != 0 { edge += 1 }
+                    }
+                }
+                assert ink > 10 && edge > 10
+            }
+        }
+    }
+}
+
+test "centered labels keep the middle dot and clip their shadow at the edge" {
+    provide { std.sys.Host } {
+        let face = typeface("tools/art/strikes/fira-sans-latin-700-normal.woff2")?
+        let original = sheet(96,40)
+        let clipped = sheet(48,20)
+        for pass in 0..2 {
+            let image = sheet(96/(pass+1),40/(pass+1))
+            label(mut image,face,"A · V",48.0,20.0,22.0,solid(rgb(0xffffff)),true,2.0,rgba(0,160),1.5,0.5)
+            if pass == 0 { original = move image }
+            else { clipped = move image }
+        }
+        let middle = 0u64
+        let shadows = 0u64
+        for j in 0..40 {
+            for i in 0..96 {
+                let p = original.pixels[j*96+i]
+                if j < 20 && i < 48 { assert clipped.pixels[j*48+i] == p }
+                if i > 41 && i < 54 && p == 0xffffffff { middle += 1 }
+                if p != 0 && (p&0xffffff) == 0 { shadows += 1 }
+            }
+        }
+        assert middle > 0 && shadows > 0
+    }
+}

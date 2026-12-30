@@ -8,10 +8,10 @@ const DRAW_MATERIAL: str = "needs four finite material values"
 /// Two games, one with the usual pictures and one with none.
 priv fn draw_seed() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/r/games/full/assets")?
-    std.sys.Fs.make_dir_all("/r/games/bare/server")?
+    std.sys.Fs.make_dir_all("/r/games/bare/host")?
     std.sys.write_text("/r/games/full/assets/atlas.png", "a")?
     std.sys.write_text("/r/games/full/assets/lake.png", "b")?
-    std.sys.write_text("/r/games/bare/server/preview.mjs", "c")?
+    std.sys.write_text("/r/games/bare/host/package.blood", "c")?
 }
 
 /// The renderers, then what was selected, or the message.
@@ -181,12 +181,12 @@ test "local files are regular and reached without links" {
     provide { std.sys.MemFs } {
         draw_seed()?
         std.sys.Fs.symlink("/r/games/full/assets/atlas.png", "/r/games/bare/link.png")?
-        std.sys.Fs.symlink("/r/games/bare/server", "/r/games/bare/linked")?
+        std.sys.Fs.symlink("/r/games/bare/host", "/r/games/bare/linked")?
         std.sys.Fs.symlink("/r/games/bare", "/r/games/alias")?
-        assert local_file("/r/", "games/bare", "server/preview.mjs")
-        assert local_file("/r/work", "../games/bare", "server/preview.mjs")
-        assert local_file("/r", "games/alias", "server/preview.mjs")
-        for file in ["server", "server/none.mjs", "link.png", "linked/preview.mjs", "../full/assets/atlas.png", "", "/server/preview.mjs"] {
+        assert local_file("/r/", "games/bare", "host/package.blood")
+        assert local_file("/r/work", "../games/bare", "host/package.blood")
+        assert local_file("/r", "games/alias", "host/package.blood")
+        for file in ["host", "host/none.blood", "link.png", "linked/package.blood", "../full/assets/atlas.png", "", "/host/package.blood"] {
             let found = local_file("/r", "games/bare", file)
             assert "${file} ${found}" == "${file} false"
         }
@@ -199,14 +199,14 @@ test "links on a real disk are treated the same" {
         let root = temp.path().clone()
         let seen = try {
             std.sys.Fs.make_dir_all("${root}/game/assets")?
-            std.sys.write_text("${root}/game/a.mjs", "a")?
-            std.sys.Fs.symlink("${root}/game/a.mjs", "${root}/game/assets/atlas.png")?
+            std.sys.write_text("${root}/game/a.blood", "a")?
+            std.sys.Fs.symlink("${root}/game/a.blood", "${root}/game/assets/atlas.png")?
             std.sys.Fs.symlink("${root}/none.png", "${root}/game/assets/lake.png")?
             std.sys.Fs.symlink("${root}/game/assets", "${root}/game/linked")?
             std.sys.Fs.symlink("${root}/game", "${root}/alias")?
             let views = presentations(std.json.Value.parse(r#"{"renderer":"sprites"}"#)?, "g.json", Location { root: root.clone(), home: "alias" }, "sprites")?
             let quads = presentations(std.json.Value.parse(r#"{"renderer":"quads"}"#)?, "g.json", Location { root: root.clone(), home: "game" }, "quads")?
-            "${local_file(root, "game", "a.mjs")} ${local_file(root, "alias", "a.mjs")} ${local_file(root, "game", "assets/atlas.png")} ${local_file(root, "game", "linked/atlas.png")} ${views.selected.encode()} ${quads.selected.encode()}"
+            "${local_file(root, "game", "a.blood")} ${local_file(root, "alias", "a.blood")} ${local_file(root, "game", "assets/atlas.png")} ${local_file(root, "game", "linked/atlas.png")} ${views.selected.encode()} ${quads.selected.encode()}"
         } catch { std.sys.IoError { .. } => "io", std.json.Bad { .. } => "json", Invalid { message } => message }
         temp.close()?
         assert seen == r#"true true false false {"frameWords":12328,"presentation":{"atlas":"assets/atlas.png"}} {"frameWords":8232,"frameSpan":1,"presentation":{"atlas":"assets/atlas.png","quads":1024}}"#

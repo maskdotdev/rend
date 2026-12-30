@@ -1,8 +1,5 @@
-// The runtime has one Rend atlas. This build-time adapter never writes copies of
-// Fractara's creature art in the repo. A standalone checkout uses the original cast.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { dirname, extname, join } from "node:path"
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
 import { artGenerator, fitRow, packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
@@ -11,38 +8,30 @@ import { fontInputs, pack } from "../../tools/art/pack.mjs"
 import { palettePng } from "../../tools/art/palette.mjs"
 
 const assets = fileURLToPath(new URL("./assets/", import.meta.url))
-const local = join(homedir(), "code/games/fractara")
-const root = process.env.FRACTARA_ROOT ?? (existsSync(join(local, "assets/runtime-source/mob-atlases")) ? local : "")
-const approved = "assets/runtime-source/mob-atlases/source/approved/dungeon/"
-const dragon = name => "apps/fractara-marketing/public/images/claim/boss/" + name + ".webp"
-const bloom = name => "packages/client/public/sprites/mobs/bloom/" + name + "-v1.png"
 
 // Each row is a Rend sprite sheet. Columns follow the map's order.
-// The fourth scout uses the animated original in combat.
 const sheets = [
   [54, 50, ["pit_guardian", "dire_rat", "skeletal_warrior", "phase_lord", "dryad",
-    "dire_beast", "deep_one", dragon("wyrmling"), "anchor_sentinel", bloom("sproutling")]],
+    "dire_beast", "deep_one", "wyrmling", "anchor_sentinel", "sproutling"]],
   [74, 72, ["ancestor_shaman", "sludge_golem", "spectral_guardian", "rift_aberration", "treant",
-    "chimera", "assets/runtime-source/mobs/siren-v1/siren-idle-alpha-master-v1.png",
-    dragon("cinder_drake"), "riftforged_construct", bloom("rose-knight")]],
+    "chimera", "siren",
+    "cinder_drake", "riftforged_construct", "rose-knight"]],
   [134, 120, ["krogar", "the_rat_king", "grandmaster_shin", "phase_lord", "mother_tree_guardian",
-    "chimera_king", "leviathans_avatar", dragon("ancient_dragon"), "aethyron",
-    "assets/runtime-source/bosses/bloom-queen-v1/bloom-queen-open-sun.png"]],
-  [84, 80, ["fractured_smith", "living_keystone", bloom("thorn-seneschal")]],
-  [52, 42, [bloom("pollen-moth")]],
+    "chimera_king", "leviathans_avatar", "ancient_dragon", "aethyron",
+    "bloom-queen"]],
+  [84, 80, ["fractured_smith", "living_keystone", "thorn-seneschal"]],
+  [52, 42, ["pollen-moth"]],
 ]
 
 // Trim transparent source padding before fitting each silhouette to its role.
 // The player draws from the center of a frame, including during a turn.
-function roster(out, recipe, inputs, sources) {
+function roster(out, recipe, inputs) {
   for (const [row, [width, height, names]] of sheets.entries()) {
     const file = "roster-" + row + ".png"
     const fallback = recipe.sprites[[1, 3, 4, 3, 2][row]]
-    const paths = sources
-      ? names.map(name => join(sources, extname(name) ? name : approved + name + ".png"))
-      : [join(assets, fallback.file)]
+    const paths = [join(assets, fallback.file)]
     inputs.push(...paths)
-    const frames = sources ? { mirror: true } : { cellWidth: fallback.width, cellHeight: fallback.height, percent: 90 }
+    const frames = { cellWidth: fallback.width, cellHeight: fallback.height, percent: 90 }
     const data = fitRow(paths.map(path => readFileSync(path)), { width, height, count: names.length, ...frames })
     writeFileSync(join(out, file), encodePng({ width: width * names.length, height, data }))
     if (row !== 2) recipe.sprites.push({ file, width, height })
@@ -97,7 +86,7 @@ async function addChambers({ bytes, report }, inputs, guardians) {
   return { bytes: Buffer.concat([word(raw.length), compress(raw)]), report }
 }
 
-export async function buildAtlas(out, sources = root, classic = false, quads = false) {
+export async function buildAtlas(out, classic = false, quads = false) {
   const input = join(assets, "classic.json")
   const inputs = [input]
   const recipe = JSON.parse(readFileSync(input))
@@ -110,7 +99,7 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
     copyFileSync(join(assets, file), join(dest, file))
   }
   if (!classic) {
-    roster(dest, recipe, inputs, sources)
+    roster(dest, recipe, inputs)
     inputs.push(join(assets, "landmarks.png"))
     copyFileSync(join(assets, "landmarks.png"), join(dest, "landmarks.png"))
     recipe.sprites.push({ file: "landmarks.png", width: 44, height: 50 })
@@ -126,11 +115,4 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
   writeFileSync(join(dest, "pack.json"), JSON.stringify(recipe))
   const packed = await pack(project)
   return { ...(classic ? packed : await addChambers(packed, inputs, guardians)), inputs }
-}
-
-export async function packArt(out, { renderer } = {}) {
-  const { bytes, inputs } = await buildAtlas(out, root, false, renderer === "quads")
-  writeFileSync(join(out, "riftfall.rpk"), bytes)
-  rmSync(join(out, "assets"), { recursive: true })
-  return inputs
 }

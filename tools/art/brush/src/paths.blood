@@ -1,0 +1,166 @@
+namespace brush
+
+// Intersect eight horizontal lines per pixel with the edges of a path.
+// Along each line measure the exact length inside the winding, including
+// the fractions at either end. Composite only once at a shared corner.
+priv const LINES: u64 = 8
+
+priv fn crossings(mut hits: Vec<(f64,i64)>, points: [(f64,f64)], y: f64) {
+    hits.clear()
+    let (ax,ay) = points[points.len()-1]
+    for (bx,by) in points {
+        if (ay <= y) != (by <= y) {
+            let x = ax+(bx-ax)*(y-ay)/(by-ay)
+            let sign = if ay < by { 1i64 } else { -1i64 }
+            let pos = hits.len()
+            hits.push((x,sign))
+            while pos > 0 {
+                let (before,direction) = hits[pos-1]
+                if before <= x { break }
+                hits[pos] = (before,direction)
+                pos -= 1
+            }
+            hits[pos] = (x,sign)
+        }
+        ax = bx
+        ay = by
+    }
+}
+
+pub fn polygon(mut dst: projects.Texture, points: [(f64,f64)], paint: Paint) {
+    if points.len() < 3 { return }
+    let (left,top) = points[0]
+    let (right,bottom) = (left,top)
+    for (x,y) in points {
+        left = std.f64.min(left,x)
+        right = std.f64.max(right,x)
+        top = std.f64.min(top,y)
+        bottom = std.f64.max(bottom,y)
+    }
+    let x0 = clipped(left.floor().to_i64(),dst.width)
+    let x1 = clipped(right.ceil().to_i64(),dst.width)
+    let y0 = clipped(top.floor().to_i64(),dst.height)
+    let y1 = clipped(bottom.ceil().to_i64(),dst.height)
+    if x1 <= x0 || y1 <= y0 { return }
+    let area = Vec.filled(x1-x0,0.0f64)
+    let hits: Vec<(f64,i64)> = []
+    for j in y0..y1 {
+        for row in 0..LINES {
+            let y = j.to_f64()+(row.to_f64()+0.5)/LINES.to_f64()
+            crossings(mut hits,points,y)
+            let winding = 0i64
+            let begin = 0.0f64
+            for (end,sign) in hits {
+                if winding == 0 { begin = end }
+                winding += sign
+                if winding != 0 || end <= begin { continue }
+                let first = std.num.max(x0,clipped(begin.floor().to_i64(),dst.width))
+                let last = std.num.min(x1,clipped(end.ceil().to_i64(),dst.width))
+                for i in first..last {
+                    let x = i.to_f64()
+                    area[i-x0] += std.f64.min(x+1.0,end)-std.f64.max(x,begin)
+                }
+            }
+        }
+        for i in x0..x1 {
+            let amount = area[i-x0]
+            if amount <= 0.0 { continue }
+            area[i-x0] = 0.0
+            let p = sample(paint,i.to_f64()+0.5,j.to_f64()+0.5)
+            let a = ((p >> 24).to_f64()*amount/LINES.to_f64()+0.5).to_u32()
+            let at = j*dst.width+i
+            dst.pixels[at] = over(dst.pixels[at],(p&0xffffff)|(a << 24))
+        }
+    }
+}
+
+priv fn normal(a: (f64,f64), b: (f64,f64)) -> (f64,f64) {
+    let (x0,y0) = a
+    let (x1,y1) = b
+    let dx = x1-x0
+    let dy = y1-y0
+    let length = std.f64.sqrt(dx*dx+dy*dy)
+    if length == 0.0 { return (0.0,0.0) }
+    (-dy/length,dx/length)
+}
+
+/// Offset both sides in one outline. The two connecting edges of a
+/// closed stroke coincide in reverse order and cancel in the winding.
+pub fn stroke(mut dst: projects.Texture, points: [(f64,f64)], width: f64, closed: bool, paint: Paint) {
+    if points.len() < 2 || width <= 0.0 { return }
+    let n = points.len()
+    if closed && points[0] == points[n-1] { n -= 1 }
+    if n < 2 { return }
+    let end = if closed { n+1 } else { n }
+    let edge: Vec<(f64,f64)> = []
+    for side in [1.0f64,-1.0] {
+        let r = width*0.5*side
+        for k in 0..end {
+            let i = if side > 0.0 { k%n } else { (end-k-1)%n }
+            let (x,y) = points[i]
+            let (ax,ay) = normal(points[(i+n-1)%n],points[i])
+            let (bx,by) = normal(points[i],points[(i+1)%n])
+            if !closed && i == 0 { edge.push((x+bx*r,y+by*r)); continue }
+            if !closed && i+1 == n { edge.push((x+ax*r,y+ay*r)); continue }
+            let dot = 1.0+ax*bx+ay*by
+            if dot < 0.02 {
+                // A miter over ten half-widths becomes a bevel.
+                if side > 0.0 { edge.push((x+ax*r,y+ay*r)); edge.push((x+bx*r,y+by*r)) }
+                else { edge.push((x+bx*r,y+by*r)); edge.push((x+ax*r,y+ay*r)) }
+            } else {
+                edge.push((x+(ax+bx)*r/dot,y+(ay+by)*r/dot))
+            }
+        }
+    }
+    polygon(mut dst,edge,paint)
+}
+
+priv const TAU: f64 = 6.283185307179586
+
+pub fn arc(cx: f64, cy: f64, rx: f64, ry: f64, start: f64, end: f64) -> Vec<(f64,f64)> {
+    // For a circle the chord error is at most radius * angle² / 8.
+    let angle = end-start
+    let radius = std.f64.max(std.f64.abs(rx),std.f64.abs(ry))
+    let count = std.num.max(2u64,(std.f64.abs(angle)*std.f64.sqrt(radius*8.0)).ceil().to_u64())
+    let out: Vec<(f64,f64)> = []
+    let limit = if std.f64.abs(angle) == TAU { count } else { count+1 }
+    for i in 0..limit {
+        let a = start+angle*i.to_f64()/count.to_f64()
+        out.push((cx+rx*std.f64.cos(a),cy+ry*std.f64.sin(a)))
+    }
+    out
+}
+
+pub fn ellipse(mut dst: projects.Texture, cx: f64, cy: f64, rx: f64, ry: f64, angle: f64, paint: Paint) {
+    let co = std.f64.cos(angle)
+    let si = std.f64.sin(angle)
+    let path: Vec<(f64,f64)> = []
+    for (x,y) in arc(0.0,0.0,rx,ry,0.0,TAU) { path.push((cx+x*co-y*si,cy+x*si+y*co)) }
+    polygon(mut dst,path,paint)
+}
+
+/// Append a Bezier segment, choosing enough steps to keep the interpolation
+/// error below 1/16 pixel from a bound on the second derivative.
+pub fn cubic(mut path: Vec<(f64,f64)>, control1: (f64,f64), control2: (f64,f64), end: (f64,f64)) {
+    let (x,y) = path[path.len()-1]
+    let (ax,ay) = control1
+    let (bx,by) = control2
+    let (ex,ey) = end
+    let dx = std.f64.max(std.f64.abs(x-2.0*ax+bx),std.f64.abs(ax-2.0*bx+ex))
+    let dy = std.f64.max(std.f64.abs(y-2.0*ay+by),std.f64.abs(ay-2.0*by+ey))
+    let count = std.num.max(1u64,std.f64.sqrt(12.0*(dx+dy)).ceil().to_u64())
+    for i in 1..count {
+        let t = i.to_f64()/count.to_f64()
+        let u = 1.0-t
+        path.push((x*u*u*u+3.0*ax*u*u*t+3.0*bx*u*t*t+ex*t*t*t,
+                   y*u*u*u+3.0*ay*u*u*t+3.0*by*u*t*t+ey*t*t*t))
+    }
+    path.push(end)
+}
+
+pub fn quadratic(mut path: Vec<(f64,f64)>, control: (f64,f64), end: (f64,f64)) {
+    let (x,y) = path[path.len()-1]
+    let (a,b) = control
+    let (ex,ey) = end
+    cubic(mut path,((x+2.0*a)/3.0,(y+2.0*b)/3.0),((ex+2.0*a)/3.0,(ey+2.0*b)/3.0),end)
+}
