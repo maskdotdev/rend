@@ -1,7 +1,8 @@
 namespace net_lab
 
 // One end of a WebSocket. The first byte of every message is its channel. A message that may get lost waits here while the
-// line is slow, and a newer one takes its place, so the line never fills up with old movement.
+// line is slow, and a newer one takes its place, so the line never fills up with old movement. The players of this lab just
+// go. A browser says goodbye with a code and a reason, and hears the same.
 
 pub struct Heard { pub id: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
 
@@ -16,6 +17,9 @@ pub linear struct Wire {
     priv client: bool,
     pub opened: bool = false, // the WebSocket is there
     pub dead: bool = false,
+    pub path: str = "", // that a client asked for
+    priv goodbye: Option<(u16, str)> = .None, // the other end's
+    priv leaving: bool = false, // this end has said its own
     priv rx: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv tx: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv sent: u64 = 0,
@@ -89,12 +93,36 @@ pub fn Wire.hear(mut w: Wire, mut all: Vec<Heard>) needs { std.sys.Net } {
         if decoded is .Incomplete { break }
         let .Frame { frame, consumed } = decoded else { w.dead = true; break }
         at += consumed
+        if frame.opcode == http.WS_OPCODE_CLOSE && frame.masked != w.client {
+            let said = frame.payload.view_of()
+            w.goodbye = .Some(if said.len >= 2 { ((said[0].to_u16() << 8) | said[1].to_u16(), std.text.from_utf8_lossy(said[2..])) } else { (1005u16, "") })
+            // Whoever began has nothing to answer.
+            if w.leaving { w.dead = true } else { w.part(said) }
+            break
+        }
         if frame.opcode != http.WS_OPCODE_BINARY || frame.payload.len() == 0 || frame.masked == w.client { w.dead = true; break }
         let bytes = std.bytes.Bytes.new()
         bytes.push_bytes(frame.payload.view_of()[1..])
         all.push(Heard { id: w.id, channel: frame.payload[0], bytes })
     }
     w.rx.consume(at)
+}
+
+/// Says goodbye. The other end answers, and then the line is dead.
+pub fn Wire.leave(mut w: Wire, code: u16, reason: str) {
+    if w.leaving { return }
+    let said = std.bytes.Bytes.new()
+    said.push_byte((code >> 8).to_u8())
+    said.push_byte((code & 255).to_u8())
+    said.push_str(reason)
+    w.part(said.view_of())
+}
+
+fn Wire.part(mut w: Wire, said: [u8]) { w.leaving = true; w.frame_of(http.WS_OPCODE_CLOSE, said) }
+
+/// How a dead line ended, in words.
+pub fn Wire.ended(w: Wire) -> str {
+    if w.goodbye is .Some(said) { "closed in order, ${said.0} ${said.1}" } else { "broke" }
 }
 
 /// Reads the HTTP part at the beginning. Returns whether the WebSocket is there.
@@ -105,6 +133,8 @@ fn Wire.upgrade(mut w: Wire) -> bool {
     if w.client {
         if !head.starts_with("HTTP/1.1 101 ") || !head.contains(http.websocket_accept_key(KEY)) { w.dead = true; return false }
     } else {
+        let words = split(head)
+        if words.len() > 1 { w.path = words[1].clone() }
         let mark = "Sec-WebSocket-Key: "
         let from = (head.find(mark) ?? { w.dead = true; return false }) + mark.len()
         let key = head[from..std.num.min(from + 24, head.len())].clone()
@@ -119,9 +149,13 @@ fn Wire.frame(mut w: Wire, channel: u8, bytes: [u8]) {
     let whole = std.bytes.Bytes.new()
     whole.push_byte(channel)
     whole.push_bytes(bytes)
+    w.frame_of(http.WS_OPCODE_BINARY, whole.view_of())
+}
+
+fn Wire.frame_of(mut w: Wire, opcode: u8, whole: [u8]) {
     let n = w.masks.next()
     let mask: Option<[u8; 4]> = if w.client { .Some([(n & 255).to_u8(), ((n >> 8) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 24) & 255).to_u8()]) } else { .None }
-    http.ws_encode_frame_into(mut w.tx, true, http.WS_OPCODE_BINARY, whole.view_of(), mask)
+    http.ws_encode_frame_into(mut w.tx, true, opcode, whole, mask)
 }
 
 /// Whether everything has left this computer at least once.
@@ -154,6 +188,7 @@ pub fn Wire.flush(mut w: Wire) needs { std.sys.Net, std.os.Libc } {
     }
     w.tx.clear()
     w.sent = 0
+    if w.leaving && w.goodbye is .Some(_) { w.dead = true } // the answer to the other end's goodbye is out
 }
 
 /// Whether something waits here for its turn, so that whoever runs this should look again soon.
