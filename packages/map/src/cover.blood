@@ -1,0 +1,369 @@
+namespace map
+
+// How much of each pixel a shape covers, in whole numbers, so every device paints the same bytes.
+//
+// An edge of a shape tells each row that it crosses how the cover changes from one pixel to the next. Added up from the
+// left, those changes give the cover itself. Between two marked pixels nothing changes, and a whole stretch is painted at
+// once. All shapes of one color go in together. Where two houses share a wall their edges cancel out, so no line shows
+// between them.
+//
+// Places have 8 bits behind the point. A picture is painted in bands of rows, which keeps what is worked on in the cache.
+
+const PIXEL: u32 = 256
+const FULL: i32 = 131072 // the sum of a pixel that is covered: 256 of its height by twice 256 of its width
+const LARGEST: u64 = 4096 // so that one word can say which words of a row have marks
+const BAND: u64 = 262144 // pixels of a band, which take 1 MiB
+
+struct Cover {
+    side: u64, across: u64, words: u64,
+    high: u64, // the rows of a full band
+    deep: u64, // and of this one
+    sums: Vec<i32>, marks: Vec<u64>, rows: Vec<u64>,
+    top: u64, bottom: u64 // the rows that have marks
+}
+
+fn cover(side: u64) -> Cover {
+    let across = side + 2 // the change after the last pixel has a place too, but no mark, since nobody asks for it
+    let words = (side + 63) / 64
+    let high = std.num.min(side, std.num.clamp(BAND / side, 64, 256))
+    Cover { side, across, words, high, deep: high, sums: Vec.filled(across * high, 0), marks: Vec.filled(words * high, 0),
+        rows: Vec.filled(high, 0), top: high, bottom: 0 }
+}
+
+/// Adds an edge from a to b. A shape has to come back to where it began, or its cover runs on to the right.
+@inline
+@overflow(wrap)
+fn Cover.edge(mut c: Cover, ax: i64, ay: i64, bx: i64, by: i64) {
+    if ay < by { c.falls(ax, ay, bx, by, 1) } else if by < ay { c.falls(bx, by, ax, ay, 0 - 1) }
+}
+
+@overflow(wrap)
+fn Cover.falls(mut c: Cover, ax: i64, ay: i64, bx: i64, by: i64, sign: i32) {
+    let far = c.side.to_i64() * 256
+    let low = c.deep.to_i64() * 256
+    if by <= 0 || ay >= low || ax >= far && bx >= far { return }
+    let top = (std.num.max(ay, 0) >> 8).to_u64()
+    let bottom = ((std.num.min(by, low) - 1) >> 8).to_u64() + 1
+    c.top = std.num.min(c.top, top)
+    c.bottom = std.num.max(c.bottom, bottom)
+    let size = Size { side: c.side.to_i32(), across: c.across, words: c.words, low }
+    follow(mut c.sums.items.slice_mut(0, c.across * c.high), mut c.marks.items.slice_mut(0, c.words * c.high),
+        mut c.rows.items.slice_mut(0, c.high), size, top, ax, ay, bx, by, sign)
+}
+
+@derive(Copy)
+struct Size { side: i32, across: u64, words: u64, low: i64 }
+
+/// The last pixel of a row.
+@inline
+@overflow(wrap)
+fn Size.last(s: Size) -> u64 { (s.side - 1).to_u64() }
+
+/// Follows an edge down, row by row. Where it crosses the border between two rows is worked out from its two ends, also
+/// when the picture shows only a part of it. So the pieces of a tile fit together to the last bit, and so do the bands.
+@overflow(wrap)
+fn follow(mut sums: [i32], mut marks: [u64], mut rows: [u64], s: Size, first: u64, ax: i64, ay: i64, bx: i64, by: i64, sign: i32) {
+    let y = std.num.max(ay, 0)
+    let end = std.num.min(by, s.low)
+    let row = first
+    let tall = by - ay
+    let wide = bx - ax
+    if ax <= 0 && bx <= 0 || wide == 0 {
+        // Straight down. All that lies to the left covers whole rows.
+        let at = std.num.max(ax, 0).to_i32()
+        if ax <= 0 { at = 0 }
+        while y < end {
+            let to = std.num.min((y | 255) + 1, end)
+            slice(mut sums, mut marks, mut rows, s, row, at, at, (to - y).to_i32(), sign)
+            y = to
+            row += 1
+        }
+        return
+    }
+    // Rounded down, and `rest` is what that leaves out, in parts of `tall`.
+    let from = if y == ay { ax } else { ax + floored(wide * (y - ay), tall) }
+    let to = (y | 255) + 1
+    if to >= by { return slice(mut sums, mut marks, mut rows, s, row, from.to_i32(), bx.to_i32(), (by - y).to_i32(), sign) }
+    let way = wide * (to - ay)
+    let x = floored(way, tall)
+    let rest = way - x * tall
+    x += ax
+    slice(mut sums, mut marks, mut rows, s, row, from.to_i32(), x.to_i32(), (to - y).to_i32(), sign)
+    if to >= end { return }
+    let step = floored(wide * 256, tall)
+    let more = wide * 256 - step * tall
+    while to < end {
+        y = to
+        to += 256
+        row += 1
+        from = x
+        if to >= by { return slice(mut sums, mut marks, mut rows, s, row, from.to_i32(), bx.to_i32(), (by - y).to_i32(), sign) }
+        x += step
+        rest += more
+        if rest >= tall {
+            rest -= tall
+            x += 1
+        }
+        slice(mut sums, mut marks, mut rows, s, row, from.to_i32(), x.to_i32(), 256, sign)
+    }
+}
+
+@inline
+@overflow(wrap)
+fn floored(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if q * b > a { q - 1 } else { q }
+}
+
+/// The part of an edge in one row, which goes from `a` to `b` and `high` down. Nearly all of them cross one or two pixels.
+@inline(always)
+@overflow(wrap)
+fn slice(mut sums: [i32], mut marks: [u64], mut rows: [u64], s: Size, row: u64, a: i32, b: i32, high: i32, sign: i32) {
+    let from = std.num.min(a, b)
+    let to = std.num.max(a, b)
+    let first = from >> 8
+    let last = to >> 8
+    if from < 0 || last > first + 1 || last >= s.side { return share_out(mut sums, mut marks, mut rows, s, row, from, to, high, sign) }
+    let near = from & 255
+    let end = to & 255
+    let x = first.to_u64()
+    let at = row * s.across + x
+    let bit = x & 63
+    let word = row * s.words + (x >> 6)
+    if first == last {
+        let area = high * (near + end)
+        sums[at] += (high * 512 - area) * sign
+        sums[at + 1] += area * sign
+        if bit < 63 { marks[word] |= 3u64 << bit } else { mark(mut marks, row * s.words, x, std.num.min(x + 1, s.last())) }
+    } else {
+        let done = (high.to_u32() * (256 - near).to_u32() / (to - from).to_u32()).to_i32()
+        let tail = (high - done) * end
+        sums[at] += done * (256 - near) * sign
+        sums[at + 1] += (done * (near + 256) + (high - done) * 512 - tail) * sign
+        sums[at + 2] += tail * sign
+        if bit < 62 { marks[word] |= 7u64 << bit } else { mark(mut marks, row * s.words, x, std.num.min(x + 2, s.last())) }
+    }
+    rows[row] |= 1u64 << (x >> 6) | 1u64 << (std.num.min(x + 2, s.last()) >> 6)
+}
+
+/// Marks the pixels from `first` to `last` of a row whose words begin at `at`.
+@overflow(wrap)
+fn mark(mut marks: [u64], at: u64, first: u64, last: u64) {
+    let from = std.u64.MAX << (first & 63)
+    let to = std.u64.MAX >> (63 - (last & 63))
+    let a = at + (first >> 6)
+    let b = at + (last >> 6)
+    if a == b {
+        marks[a] |= from & to
+        return
+    }
+    marks[a] |= from
+    marks[b] |= to
+    for i in a + 1..b { marks[i] = std.u64.MAX }
+}
+
+/// Shares the height of an edge out among all the pixels that it crosses in a row, by how far it has come at the end of each.
+@inline(never)
+@overflow(wrap)
+fn share_out(mut sums: [i32], mut marks: [u64], mut rows: [u64], s: Size, row: u64, from: i32, to: i32, tall: i32, sign: i32) {
+    if from >= s.side * 256 { return }
+    let at = row * s.across
+    let left = row * s.words
+    if to <= 0 {
+        sums[at] += tall * 512 * sign
+        marks[left] |= 1
+        rows[row] |= 1
+        return
+    }
+    let high = tall.to_i64()
+    let wide = to.to_i64() - from.to_i64()
+    let first = from >> 8
+    let last = to >> 8
+    let begin = std.num.max(first, 0).to_u64()
+    let close = std.num.min(last, s.side).to_u64()
+    let marked = std.num.min(close + 1, s.last())
+    mark(mut marks, left, begin, marked)
+    rows[row] |= (std.u64.MAX << (begin >> 6)) & (std.u64.MAX >> (63 - (marked >> 6)))
+    let done = 0i64
+    let cell = first
+    if first >= 0 {
+        let near = (from & 255).to_i64()
+        done = high * (256 - near) / wide
+        let area = (done * (near + 256)).to_i32() * sign
+        sums[at + begin] += done.to_i32() * 512 * sign - area
+        sums[at + begin + 1] += area
+    } else {
+        // What lies before the picture covers the row from its left end.
+        done = high * (0 - from.to_i64()) / wide
+        sums[at] += done.to_i32() * 512 * sign
+        cell = 0 - 1
+    }
+    let stop = std.num.min(last, s.side)
+    if cell + 1 < stop {
+        let rest = high * ((cell.to_i64() + 1) * 256 - from.to_i64()) - done * wide
+        let step = high * 256 / wide
+        let more = high * 256 - step * wide
+        for i in at + (cell + 1).to_u64()..at + stop.to_u64() {
+            let part = step
+            rest += more
+            if rest >= wide {
+                rest -= wide
+                part += 1
+            }
+            done += part
+            let each = (part * 256).to_i32() * sign
+            sums[i] += each
+            sums[i + 1] += each
+        }
+    }
+    if last < s.side {
+        let tail = ((high - done) * (to & 255).to_i64()).to_i32() * sign
+        sums[at + close] += (high - done).to_i32() * 512 * sign - tail
+        sums[at + close + 1] += tail
+    }
+}
+
+/// From 0 for a pixel that is free to 256 for one that is covered.
+@inline
+@overflow(wrap)
+fn share(sum: i32) -> u32 { (std.num.min(if sum < 0 { 0 - sum } else { sum }, FULL) >> 9).to_u32() }
+
+/// Paints what was added onto a band and is empty again.
+@inline(never)
+fn Cover.paint(mut c: Cover, ink: Ink, mut out: [u32]) {
+    let side = c.side
+    for row in c.top..c.bottom {
+        let words = c.rows[row]
+        if words == 0 { continue }
+        c.rows[row] = 0
+        let start = row * c.across
+        let left = row * c.words
+        sweep(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// The first pixel of a row that anything in the band can touch.
+fn Cover.begins(c: Cover) -> u64 {
+    let words = 0u64
+    for row in c.top..c.bottom { words |= c.rows[row] }
+    if words == 0 { c.side } else { words.trailing_zeros() * 64 }
+}
+
+/// The same with a picture over the color. The band begins at `left` and `top` in the world.
+@inline(never)
+fn Cover.paint_picture(mut c: Cover, ink: Ink, d: Drape, left: u64, top: u64, ways: [u32], mut loom: Loom, mut out: [u32]) {
+    let side = c.side
+    let from = c.begins()
+    loom.held = [std.u64.MAX; 2]
+    for row in c.top..c.bottom {
+        let words = c.rows[row]
+        if words == 0 { continue }
+        c.rows[row] = 0
+        let start = row * c.across
+        let first = row * c.words
+        let t = d.thread(left, top + row, ways, from, mut loom)
+        sweep_picture(words, mut c.marks.items.slice_mut(first, first + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, t, mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// Writes how much of each pixel is covered, up to 255, and is empty again.
+@inline(never)
+fn Cover.keep(mut c: Cover, mut out: [u8]) {
+    let side = c.side
+    for row in 0..c.deep {
+        let words = c.rows[row]
+        if words == 0 {
+            flood(0, mut out[row * side..(row + 1) * side])
+            continue
+        }
+        c.rows[row] = 0
+        let start = row * c.across
+        let left = row * c.words
+        sweep_out(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// One row in one color. `words` says which words of `marks` have any.
+@overflow(wrap)
+fn sweep(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, mut row: [u32]) {
+    let left = words
+    let side = row.len()
+    let sum = 0i32
+    let from = 0u64
+    while left != 0 {
+        let w = left.trailing_zeros()
+        left &= left - 1
+        let bits = marks[w]
+        marks[w] = 0
+        while bits != 0 {
+            let x = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if x > from && sum != 0 { ink.fill(share(sum), mut row[from..std.num.min(x, side)]) }
+            sum += sums[x]
+            sums[x] = 0
+            // A share of nothing leaves the pixel as it is, which costs less than asking.
+            if x < side { row[x] = blend(ink.color, share(sum) * ink.strength >> 8, row[x]) }
+            from = x + 1
+        }
+    }
+    if from < side && sum != 0 { ink.fill(share(sum), mut row[from..]) }
+}
+
+@overflow(wrap)
+fn sweep_picture(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, t: Thread, mut row: [u32]) {
+    let left = words
+    let side = row.len()
+    let sum = 0i32
+    let from = 0u64
+    while left != 0 {
+        let w = left.trailing_zeros()
+        left &= left - 1
+        let bits = marks[w]
+        marks[w] = 0
+        while bits != 0 {
+            let x = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if x > from && sum != 0 { ink.stretch(t, from, share(sum), mut row[from..std.num.min(x, side)]) }
+            sum += sums[x]
+            sums[x] = 0
+            if x < side { row[x] = ink.over(t.pixel(x), share(sum), row[x]) }
+            from = x + 1
+        }
+    }
+    if from < side && sum != 0 { ink.stretch(t, from, share(sum), mut row[from..]) }
+}
+
+/// A stretch that is covered alike.
+@inline
+@overflow(wrap)
+fn flood(sum: i32, mut row: [u8]) { row.fill((share(sum) * 255 >> 8).to_u8()) }
+
+@overflow(wrap)
+fn sweep_out(words: u64, mut marks: [u64], mut sums: [i32], mut row: [u8]) {
+    let left = words
+    let side = row.len()
+    let sum = 0i32
+    let from = 0u64
+    while left != 0 {
+        let w = left.trailing_zeros()
+        left &= left - 1
+        let bits = marks[w]
+        marks[w] = 0
+        while bits != 0 {
+            let x = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if x > from { flood(sum, mut row[from..std.num.min(x, side)]) }
+            sum += sums[x]
+            sums[x] = 0
+            if x < side { row[x] = (share(sum) * 255 >> 8).to_u8() }
+            from = x + 1
+        }
+    }
+    if from < side { flood(sum, mut row[from..]) }
+}

@@ -1,0 +1,915 @@
+namespace map
+
+// Writes tiles by hand, so nothing here depends on a server or on real places.
+
+priv fn number(mut b: std.bytes.Bytes, n: u64) {
+    let left = n
+    while left > 127 {
+        b.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    b.push_byte(left.to_u8())
+}
+priv fn part(mut b: std.bytes.Bytes, field: u64, inner: std.bytes.Bytes) {
+    number(mut b, field << 3 | 2)
+    number(mut b, inner.len())
+    b.push_bytes(inner.view_of())
+}
+priv fn words(mut b: std.bytes.Bytes, field: u64, value: str) {
+    let inner = std.bytes.Bytes.new()
+    inner.push_str(value)
+    part(mut b, field, inner)
+}
+priv fn zigzag(n: i64) -> u64 { ((n << 1) ^ (n >> 63)).to_u64() }
+
+/// One layer. Features are added with `shape`.
+struct Sketch { name: str, features: std.bytes.Bytes, keys: Vec<str>, values: Vec<str>, extent: u64 = 4096 }
+priv fn sketch(name: str) -> Sketch { Sketch { name: name.clone(), features: std.bytes.Bytes.new(), keys: [], values: [] } }
+
+/// Adds rings of x, y, x, y. `says` is like kind=park size=3, where a number stays one.
+priv fn draw(mut s: Sketch, shape: u64, rings: Vec<Vec<i64>>, says: str) {
+    let f = std.bytes.Bytes.new()
+    let tags = std.bytes.Bytes.new()
+    if !says.is_empty() {
+        for pair in says.split(" ") {
+            let two = pair.split("=")
+            let key = s.keys.len()
+            for i in 0..s.keys.len() { if s.keys[i] == two[0] { key = i } }
+            if key == s.keys.len() { s.keys.push(two[0].clone()) }
+            number(mut tags, key)
+            number(mut tags, s.values.len())
+            s.values.push(two[1].clone())
+        }
+    }
+    part(mut f, 2, tags)
+    number(mut f, 24)
+    number(mut f, shape)
+    let pen = std.bytes.Bytes.new()
+    let x = 0i64
+    let y = 0i64
+    for ring in rings {
+        for i in 0..ring.len() / 2 {
+            if i == 0 { number(mut pen, 9) }
+            if i == 1 { number(mut pen, (ring.len() / 2 - 1) << 3 | 2) }
+            number(mut pen, zigzag(ring[2 * i] - x))
+            number(mut pen, zigzag(ring[2 * i + 1] - y))
+            x = ring[2 * i]
+            y = ring[2 * i + 1]
+        }
+        if shape == 3 { number(mut pen, 15) }
+    }
+    part(mut f, 4, pen)
+    part(mut s.features, 2, f)
+}
+priv fn write(mut out: std.bytes.Bytes, s: Sketch) {
+    let b = std.bytes.Bytes.new()
+    number(mut b, 15 << 3)
+    number(mut b, 2)
+    b.push_bytes(s.features.view_of())
+    for key in s.keys { words(mut b, 3, key) }
+    for value in s.values {
+        let v = std.bytes.Bytes.new()
+        if (try std.num.parse_u64(value)).ok() is .Some(n) {
+            number(mut v, 5 << 3)
+            number(mut v, n)
+        } else { words(mut v, 1, value) }
+        part(mut b, 4, v)
+    }
+    number(mut b, 5 << 3)
+    number(mut b, s.extent)
+    words(mut b, 1, s.name) // last on purpose, as the format allows
+    part(mut out, 3, b)
+}
+priv fn one(s: Sketch) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    write(mut out, s)
+    out
+}
+
+priv fn show(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], pictures: [Picture]) -> Vec<u32> fails { Damaged } { show_fields(bytes, side, piece, rules, pictures, [])? }
+priv fn show_fields(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], pictures: [Picture], fields: [Field]) -> Vec<u32> fails { Damaged } {
+    let t = tile()
+    t.read(bytes.view_of())?
+    let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+    let p = painter(side)
+    p.paint_fields(t, bytes.view_of(), piece, 0x000000ff, rules, pictures, fields, mut out)
+    out
+}
+const RED: u32 = 0xff0000ff
+priv fn red(pixel: u32) -> i64 { (pixel & 255).to_i64() }
+
+/// Every pixel of a shape has to be what 32 by 32 points in it say, which are tested one by one with the old way of counting
+/// the edges to the right. This shares nothing with the painter.
+priv fn holds(ring: Vec<i64>, px: i64, py: i64) -> bool {
+    let inside = false
+    let n = ring.len() / 2
+    let j = n - 1
+    for i in 0..n {
+        let ax = ring[2 * i]
+        let ay = ring[2 * i + 1]
+        let bx = ring[2 * j]
+        let by = ring[2 * j + 1]
+        if (ay > py) != (by > py) {
+            let left = (px - ax) * (by - ay)
+            let right = (bx - ax) * (py - ay)
+            if (left < right) == (by > ay) { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+test "a shape covers what points in it say" (seed: u64) {
+    let dice = seed * 7919 + 17
+    let ring: Vec<i64> = []
+    // A star of 9 corners, some of them far outside, around a middle that is anywhere.
+    let ways: [i64; 18] = [100, 0, 77, 64, 17, 98, 0 - 50, 87, 0 - 94, 34, 0 - 94, 0 - 34, 0 - 50, 0 - 87, 17, 0 - 98, 77, 0 - 64]
+    let mx = (dice % 5000).to_i64() - 400
+    let my = (dice / 7 % 5000).to_i64() - 400
+    for i in 0..9u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let far = ((dice >> 33) % 3600 + 60).to_i64()
+        ring.push(mx + ways[2 * i] * far / 100)
+        ring.push(my + ways[2 * i + 1] * far / 100)
+    }
+    let s = sketch("a")
+    draw(mut s, 3, [ring.clone()], "")
+    let out = show(one(s), 32, Piece {}, [Rule { layer: "a", color: RED }], [])?
+    let worst = 0i64
+    for y in 0..32i64 {
+        for x in 0..32i64 {
+            let hits = 0i64
+            // A pixel has 128 units a side. Points lie between them, so none is on an edge or a corner by chance.
+            for v in 0..32i64 { for u in 0..32i64 { if holds([p * 8 for p in ring], x * 1024 + u * 32 + 15, y * 1024 + v * 32 + 17) { hits += 1 } } }
+            let off = (red(out[(y * 32 + x).to_u64()]) - hits * 255 / 1024).abs()
+            worst = std.num.max(worst, off)
+        }
+    }
+    assert worst <= 10
+}
+
+priv fn square(x: i64, y: i64, w: i64) -> Vec<i64> { [x, y, x + w, y, x + w, y + w, x, y + w] }
+
+test "neighbors share a wall without a line between them" {
+    let s = sketch("houses")
+    // The wall runs through the middle of a pixel and slants.
+    draw(mut s, 3, [[100, 100, 2070, 100, 1930, 4000, 100, 4000]], "")
+    draw(mut s, 3, [[2070, 100, 4000, 100, 4000, 4000, 1930, 4000]], "")
+    let out = show(one(s), 64, Piece {}, [Rule { layer: "houses", color: RED }], [])?
+    for y in 4..60u64 { for x in 4..60u64 { assert red(out[y * 64 + x]) == 255 } }
+}
+
+test "a hole stays open and an older tile may run the other way" {
+    for turned in [false, true] {
+        let outer = square(512, 512, 3072)
+        let inner: Vec<i64> = [1536, 1536, 1536, 2560, 2560, 2560, 2560, 1536]
+        if turned {
+            outer = [512, 512, 512, 3584, 3584, 3584, 3584, 512]
+            inner = square(1536, 1536, 1024)
+        }
+        let s = sketch("lake")
+        draw(mut s, 3, [outer, inner], "")
+        let out = show(one(s), 32, Piece {}, [Rule { layer: "lake", color: RED }], [])?
+        assert red(out[16 * 32 + 16]) == 0
+        assert red(out[8 * 32 + 8]) == 255
+        assert red(out[2 * 32 + 2]) == 0
+    }
+}
+
+priv fn town() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let land = sketch("land")
+    draw(mut land, 3, [[0 - 64, 0 - 64, 4160, 0 - 64, 4160, 4160, 0 - 64, 4160]], "")
+    draw(mut land, 3, [[300, 200, 1900, 900, 1700, 3100, 250, 2500], [700, 900, 800, 1800, 1300, 1500]], "kind=park")
+    draw(mut land, 3, [[2100, 2200, 4160, 1900, 4160, 4160, 2500, 4160]], "kind=wood level=3")
+    write(mut out, land)
+    let roads = sketch("roads")
+    draw(mut roads, 2, [[0 - 64, 1700, 900, 1650, 1600, 2300, 1650, 3900, 2100, 4160]], "kind=street")
+    draw(mut roads, 2, [[2048, 0 - 64, 2048, 2048, 4160, 2100], [100, 100, 3900, 3950]], "kind=path")
+    write(mut out, roads)
+    out
+}
+priv fn look() -> Vec<Rule> {
+    [Rule { layer: "land", color: 0x27352260 }, Rule { layer: "land", only: "kind=park|garden", color: 0x263922ff },
+        Rule { layer: "land", only: "kind=wood level>=2", color: 0x1f2d1b80, picture: 1, share: 200 },
+        Rule { layer: "land", picture: 2, share: 180 },
+        Rule { layer: "land", only: "kind=park", color: 0x54a4ba50, width: 9000, rim: true }, Rule { layer: "land", only: "kind=park", color: 0xdef3faa0, width: 1100, rim: true },
+        Rule { layer: "land", only: "kind=wood", color: 0xdef3fa80, width: 5000, rim: true }, Rule { layer: "land", only: "kind=wood", depth: 9000 },
+        Rule { layer: "roads", only: "kind=street", color: 0x504f47ff, width: 2900 },
+        Rule { layer: "roads", only: "kind!=street", color: 0xffffffff, width: 700 }]
+}
+priv fn leaves() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..48 * 40u32 {
+        let a = i * 37 % 256
+        out.push(a << 24 | (a / 2) << 16 | (a / 3) << 8 | a)
+    }
+    out
+}
+/// The same leaves in their own size, and drawn 130 pixels wide.
+priv fn both(art: Vec<u32>) -> [Picture; 2] { [Picture { pixels: art.view_of(), width: 48 }, Picture { pixels: art.view_of(), width: 48, repeat: 130 }] }
+
+test "pieces give the same pixels as the whole" {
+    let bytes = town()
+    let art = leaves()
+    let pictures = both(art)
+    let whole = show(bytes, 256, Piece { tile_x: 9651, tile_y: 12311 }, look(), pictures)?
+    for deeper in 1..4u32 {
+        let side = 256u32 >> deeper
+        for py in 0..1u32 << deeper {
+            for px in 0..1u32 << deeper {
+                let some = show(bytes, side, Piece { deeper, x: px, y: py, tile_x: 9651, tile_y: 12311 }, look(), pictures)?
+                for y in 0..side { for x in 0..side {
+                    assert some[(y * side + x).to_u64()] == whole[((py * side + y) * 256 + px * side + x).to_u64()]
+                } }
+            }
+        }
+    }
+}
+
+test "a picture goes on from one tile to the next" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let art = leaves()
+    let bytes = one(s)
+    for picture in 1..3u32 {
+        let rules = [Rule { layer: "land", picture }]
+        let wide = show(bytes, 128, Piece { tile_x: 5, tile_y: 7 }, rules, both(art))?
+        let near = show(bytes, 64, Piece { tile_x: 11, tile_y: 15 }, rules, both(art))? // the lower right quarter of the same ground
+        for y in 0..64u64 { for x in 0..64u64 { assert near[y * 64 + x] == wide[(64 + y) * 128 + 64 + x] } }
+    }
+}
+
+priv fn six(column: u32, row: u32) -> f64 { ((row % 2 * 3 + column % 3) * 40).to_f64() }
+
+/// A field over a part of a world of `whole` places, each as `much` says.
+priv fn part_of(whole: i64, cells: i64, left: i64, top: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in top - 1..top + cells + 1 { for x in left - 1..left + cells + 1 { out.push(((x * 37 + y * 91 + x * y * 5 + 9000 * whole) % 256).to_u8()) } }
+    out
+}
+
+test "a rule paints as much as its field gives, smoothly, and across pieces" {
+    let bytes = town()
+    let art = leaves()
+    let rules = [Rule { layer: "land", color: 0x202020ff }, Rule { layer: "land", color: RED, field: 1 }, Rule { layer: "land", picture: 2, share: 200, field: 2 },
+        Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000, field: 1 }, Rule { layer: "land", color: 0xffffffff, field: 3 }]
+    let a = part_of(16, 16, 0, 0)
+    let b = part_of(16, 8, 3, 9)
+    let other = [255 - v for v in a]
+    // 512 rows are more than one band.
+    let whole = show_fields(bytes, 512, Piece {}, rules, both(art), [Field { shares: a.view_of(), cells: 16 }, Field { shares: other.view_of(), cells: 16 }])?
+    // Each quarter has its own part of the field, and the row of places around it from the parts beside.
+    for py in 0..2i64 {
+        for px in 0..2i64 {
+            let c = part_of(16, 8, px * 8, py * 8)
+            let d = [255 - v for v in c]
+            let some = show_fields(bytes, 256, Piece { deeper: 1, x: px.to_u32(), y: py.to_u32() }, rules, both(art), [Field { shares: c.view_of(), cells: 8 }, Field { shares: d.view_of(), cells: 8 }])?
+            for y in 0..256u64 { for x in 0..256u64 { assert some[y * 256 + x] == whole[(py.to_u64() * 256 + y) * 512 + px.to_u64() * 256 + x] } }
+        }
+    }
+    // Half of a ground over water leaves its depth or takes it away, but makes no other.
+    for (share, deep) in [(120u8, true), (140, false)] {
+        let some = Vec.filled(9, share)
+        let out = show_fields(bytes, 64, Piece {}, [Rule { layer: "land", only: "kind=wood", depth: 6 * 256 }, Rule { layer: "land", color: RED, field: 1 }], [], [Field { shares: some.view_of(), cells: 1 }])?
+        let bare = show_fields(bytes, 64, Piece {}, [Rule { layer: "land", only: "kind=wood", depth: 6 * 256 }], [], [])?
+        assert bare[50 * 64 + 50] >> 24 < 200 && out[50 * 64 + 50] >> 24 == (if deep { bare[50 * 64 + 50] >> 24 } else { 255 })
+    }
+    // Two rules with different fields are two layers.
+    let none = Vec.filled(9, 0u8)
+    let all = Vec.filled(9, 255u8)
+    for (first, second, want) in [(1u32, 2u32, 255i64), (2, 1, 0)] {
+        let out = show_fields(bytes, 8, Piece {}, [Rule { layer: "land", color: 0x000000ff, field: first }, Rule { layer: "land", color: RED, field: second }], [],
+            [Field { shares: none.view_of(), cells: 1 }, Field { shares: all.view_of(), cells: 1 }])?
+        assert red(out[9]) == want
+    }
+    // Beside a road with a field the ground stays as it was.
+    let bare = show_fields(bytes, 128, Piece {}, rules[..1], [], [])?
+    let road = show_fields(bytes, 128, Piece {}, [rules[0].clone(), rules[3].clone()], [], [Field { shares: b.view_of(), cells: 8 }])?
+    let line = show_fields(bytes, 128, Piece {}, [rules[0].clone(), Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000 }], [], [])?
+    let same = 0u64
+    for i in 0..bare.len() {
+        if line[i] == bare[i] {
+            assert road[i] == bare[i]
+            same += 1
+        }
+    }
+    assert same > 8000 && same < bare.len() && road != bare
+    // The color follows the places, 16 pixels each, and lies between them in between.
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let plain = show_fields(one(s), 128, Piece {}, [Rule { layer: "land", color: RED, field: 1 }], [], [Field { shares: b.view_of(), cells: 8 }])?
+    for y in 0..128u64 {
+        for x in 0..128u64 {
+            let u = (x.to_f64() + 0.5) / 16.0 + 0.5
+            let v = (y.to_f64() + 0.5) / 16.0 + 0.5
+            let i = u.floor()
+            let j = v.floor()
+            let share = 0.0f64
+            for (dx, dy) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+                let wx = if dx == 1 { u - i } else { 1.0 - u + i }
+                let wy = if dy == 1 { v - j } else { 1.0 - v + j }
+                share += b[(j.to_u64() + dy) * 10 + i.to_u64() + dx].to_f64() * wx * wy
+            }
+            assert (red(plain[y * 128 + x]).to_f64() - share).abs() < 3.0
+        }
+    }
+    // A field that is not there, or does not fit, gives nothing.
+    for bad in [Field { shares: b.view_of(), cells: 7 }, Field { shares: b.view_of()[..0], cells: 0 }] {
+        assert red(show_fields(one(s), 8, Piece {}, [Rule { layer: "land", color: RED, field: 1 }], [], [bad])?[9]) == 0
+    }
+}
+
+test "a stretched picture runs smoothly from texel to texel" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let art = [n * 40 | 0xff000000 for n in 0..6u32] // 3 wide and 2 high
+    for (repeat, tile_x) in [(48u32, 0u32), (31, 5), (3, 1), (2, 3), (200, 40)] {
+        let out = show(one(s), 64, Piece { tile_x, tile_y: 9 }, [Rule { layer: "land", picture: 1 }], [Picture { pixels: art.view_of(), width: 3, repeat }])?
+        let down = std.num.max(repeat * 2 / 3, 1)
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                // The middle of the pixel, counted in texels from the middle of the first.
+                let u = (((tile_x * 64 + x) % repeat).to_f64() + 0.5) * 3.0 / repeat.to_f64() + 2.5
+                let v = (((9 * 64 + y) % down).to_f64() + 0.5) * 2.0 / down.to_f64() + 1.5
+                let right = u - u.floor()
+                let under = v - v.floor()
+                let c = u.floor().to_u32()
+                let r = v.floor().to_u32()
+                let want = (six(c, r) * (1.0 - right) + six(c + 1, r) * right) * (1.0 - under) + (six(c, r + 1) * (1.0 - right) + six(c + 1, r + 1) * right) * under
+                let off = red(out[(y * 64 + x).to_u64()]).to_f64() - want
+                assert off < 2.0 && off > 0.0 - 2.0
+            }
+        }
+    }
+}
+
+test "a rim lies inside of an area and around its holes, but not where the tile cuts it off" {
+    let s = sketch("water")
+    // A lake that goes on beyond the left end of the tile, with an island. A pixel has 32 units.
+    draw(mut s, 3, [[0 - 128, 1024, 3072, 1024, 3072, 3072, 0 - 128, 3072], [1024, 1792, 1024, 2304, 1536, 2304, 1536, 1792]], "")
+    let pond = square(3520, 3520, 256)
+    draw(mut s, 3, [pond], "kind=pond")
+    let out = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 8 * 256, rim: true }], [])?
+    for x in 0..90u64 {
+        assert red(out[31 * 128 + x]) == 0 && red(out[32 * 128 + x]) == 255 && red(out[35 * 128 + x]) == 255 && red(out[37 * 128 + x]) == 0 // the upper shore, right up to the end
+        assert red(out[96 * 128 + x]) == 0 && red(out[95 * 128 + x]) == 255 && red(out[92 * 128 + x]) == 255 && red(out[90 * 128 + x]) == 0 // and the lower one
+    }
+    for y in 40..88u64 {
+        assert red(out[y * 128 + 96]) == 0 && red(out[y * 128 + 95]) == 255 && red(out[y * 128 + 92]) == 255 && red(out[y * 128 + 90]) == 0
+        assert red(out[y * 128 + 0]) == 0 && red(out[y * 128 + 4]) == 0 // the lake goes on here
+    }
+    assert red(out[64 * 128 + 40]) == 0 && red(out[64 * 128 + 33]) == 0 && red(out[64 * 128 + 31]) == 255 && red(out[64 * 128 + 28]) == 255 && red(out[64 * 128 + 26]) == 0 // the island
+    assert red(out[112 * 128 + 112]) == 0 && red(out[112 * 128 + 111]) == 0 // the rule did not ask for the pond
+
+    // The frame lies 4 pixels to the left. A wide rim would show if it ran along it.
+    let broad = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 24 * 256, rim: true }], [])?
+    for y in 46..82u64 { assert red(broad[y * 128]) == 0 && red(broad[y * 128 + 5]) == 0 }
+
+    // Two rules after each other each keep to their own areas. All four sides of the pond have a rim.
+    let two = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 8 * 256, rim: true },
+        Rule { layer: "water", only: "kind=pond", color: RED, width: 2 * 256, rim: true }], [])?
+    for i in 110..118u64 {
+        let inner = i > 110 && i < 117
+        assert red(two[110 * 128 + i]) == 255 && red(two[117 * 128 + i]) == 255 && red(two[i * 128 + 110]) == 255 && red(two[i * 128 + 117]) == 255
+        assert !inner || red(two[111 * 128 + i]) == 0
+        assert red(two[109 * 128 + i]) == 0 && red(two[118 * 128 + i]) == 0 && red(two[i * 128 + 109]) == 0 && red(two[i * 128 + 118]) == 0
+    }
+
+    // Water that ends right on the border of the tile has a shore there.
+    let edge = sketch("water")
+    draw(mut edge, 3, [square(0, 1024, 1024)], "")
+    let shore = show(one(edge), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true }], [])?
+    for y in 40..56u64 { assert red(shore[y * 128]) == 255 && red(shore[y * 128 + 1]) == 255 && red(shore[y * 128 + 2]) == 0 }
+
+    // A narrow place between two shores is filled once.
+    let whole = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind=pond", color: 0xff000080, width: 40 * 256, rim: true }], [])?
+    for y in 110..118u64 { for x in 110..118u64 { assert red(whole[y * 128 + x]) == 128 } }
+}
+
+/// The distance that an alpha stands for, if 0 is `depth` pixels away.
+priv fn told(alpha: f64, depth: f64) -> f64 { (1.0 - alpha / 254.0) * (1.0 - alpha / 254.0) * depth }
+
+test "the alpha of water says how far the shore is" (seed: u64) {
+    let dice = seed * 15485863 + 5
+    let ring: Vec<i64> = []
+    for _ in 0..90u64 {
+        for _ in 0..2u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            ring.push(((dice >> 33) % 4000).to_i64() + 48)
+        }
+    }
+    let s = sketch("water")
+    draw(mut s, 3, [ring.clone()], "")
+    draw(mut s, 2, [[0, 0, 4096, 4096]], "")
+    let closed = ring.clone()
+    closed.push(ring[0])
+    closed.push(ring[1])
+    let art = leaves()
+    let rules = [Rule { layer: "water", color: RED }, Rule { layer: "water", depth: 9 * 256 }, Rule { layer: "water", picture: 1, share: 40 }, Rule { layer: "water", color: 0x00ff00ff, width: 512 }]
+    let out = show(one(s), 128, Piece {}, rules, [Picture { pixels: art.view_of(), width: 48 }])?
+    let bare = show(one(s), 128, Piece {}, rules[..1], [])?
+    for y in 0..128i64 {
+        for x in 0..128i64 {
+            let alpha = (out[(y * 128 + x).to_u64()] >> 24).to_f64()
+            let it = red(bare[(y * 128 + x).to_u64()])
+            if (x - y).abs() < 4 { if x == y { assert alpha == 255.0 } else if it == 0 { assert alpha == 255.0 } else if alpha != 255.0 && it == 255 {
+                // Beside the line the depth is the true one or none, and nothing between.
+                assert (told(alpha, 9.0) - std.num.min(away(closed, x * 32 + 16, y * 32 + 16).sqrt() / 32.0, 9.0)).abs() < 0.1
+            } } else if it == 0 { assert alpha == 255.0 } else if it == 255 {
+                // A pixel has 32 units.
+                assert (told(alpha, 9.0) - std.num.min(away(closed, x * 32 + 16, y * 32 + 16).sqrt() / 32.0, 9.0)).abs() < 0.1
+            }
+        }
+    }
+}
+
+test "a rule can draw a rim and write the depth at once" {
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 128, 1024, 5000)], "")
+    let one_rule = show(one(s), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true, depth: 40 * 256 }], [])?
+    let two = show(one(s), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true }, Rule { layer: "water", depth: 40 * 256 }], [])?
+    assert one_rule == two && one_rule[60 * 128 + 64] >> 24 > 0 && one_rule[80 * 128 + 64] >> 24 == 0
+}
+
+test "the depth of two waters meets without a line, also in the middle of a pixel" {
+    let s = sketch("water")
+    draw(mut s, 3, [[0 - 128, 0 - 128, 4224, 0 - 128, 4224, 2032, 0 - 128, 2032]], "kind=ocean")
+    draw(mut s, 3, [[0 - 128, 2032, 4224, 2032, 4224, 4224, 0 - 128, 4224]], "kind=river")
+    for turned in [false, true] {
+        let a = Rule { layer: "water", only: "kind=ocean", depth: 8 * 256 }
+        let b = Rule { layer: "water", only: "kind=river", depth: 8 * 256 }
+        let out = show(one(s), 128, Piece {}, if turned { [b, a] } else { [a, b] }, [])?
+        for y in 20..100u64 { assert out[y * 128 + 64] >> 24 == 0 }
+    }
+}
+
+test "a tile that was made to be slow costs a limited time" {
+    // A thousand edges from top to bottom, each beside all the others.
+    let s = sketch("water")
+    for i in 0..500i64 { draw(mut s, 3, [[8 * i, 0 - 2048, 8 * i + 4, 0 - 2048, 8 * i + 4, 6144, 8 * i, 6144]], "") }
+    let bytes = one(s)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(64)
+    let out = Vec.filled(64 * 64, 0u32)
+    p.paint(t, bytes.view_of(), Piece {}, 255, [Rule { layer: "water", color: RED, width: 256, rim: true }], [], mut out)
+    assert p.seams.work > WORK && p.seams.work < WORK + 2000000
+}
+
+test "a coast of a thousand screens fits from piece to piece" {
+    let s = sketch("water")
+    draw(mut s, 3, [[0 - 90000, 0 - 7000, 91000, 9000, 0 - 90000, 9000]], "")
+    let rules = [Rule { layer: "water", color: 0xffffff80, width: 90 * 256, rim: true }, Rule { layer: "water", depth: 12 * 256 }]
+    // The blocks of the smaller pieces lie elsewhere than those of the large one.
+    let whole = show(one(s), 240, Piece { deeper: 8, x: 128, y: 71 }, rules, [])?
+    for py in 0..2u32 {
+        for px in 0..2u32 {
+            let some = show(one(s), 120, Piece { deeper: 9, x: 256 + px, y: 142 + py }, rules, [])?
+            for y in 0..120u32 { for x in 0..120u32 { assert some[(y * 120 + x).to_u64()] == whole[((py * 120 + y) * 240 + px * 120 + x).to_u64()] } }
+        }
+    }
+    // A unit of the tile has 15 pixels here.
+    let near = 0u64
+    for y in 0..240i64 {
+        for x in 0..240i64 {
+            let alpha = whole[(y * 240 + x).to_u64()] >> 24
+            let from = (30720.5 + x.to_f64() + 1350000.0) * 240000.0 - (17040.5 + y.to_f64() + 105000.0) * 2715000.0
+            let d = from / (240000.0 * 240000.0 + 2715000.0 * 2715000.0f64).sqrt()
+            if d > 1.0 { assert alpha == 255 } else if d < 0.0 - 1.0 {
+                assert (told(alpha.to_f64(), 12.0) - std.num.min(0.0 - d, 12.0)).abs() < 0.1
+                if alpha != 0 { near += 1 }
+            }
+        }
+    }
+    assert near > 2000
+}
+
+test "no rim lies between two areas that both have one" {
+    // The sea, and a river that comes down into it. Their borders do not quite meet. A pixel has 32 units.
+    let s = sketch("water")
+    // A pier of a quarter of a pixel reaches from the coast into the sea, which lies on both sides of it.
+    draw(mut s, 3, [[0 - 128, 2048, 512, 2048, 512, 2600, 520, 2600, 520, 2048, 4224, 2048, 4224, 4224, 0 - 128, 4224]], "kind=ocean")
+    draw(mut s, 3, [[1536, 0 - 128, 2560, 0 - 128, 2560, 2044, 2000, 2052, 1536, 2043]], "kind=river")
+    draw(mut s, 3, [[3200, 1024, 3840, 1024, 3840, 1984, 3200, 1984]], "kind=lake") // behind a dam of two pixels
+    for x in [200i64, 600] { draw(mut s, 3, [[x, 300, x + 400, 300, x + 400, 900, x, 900]], "kind=lake") } // one lake in two halves
+    let old = s.clone()
+    let color = 0xff0000ffu32
+    let rules = [Rule { layer: "water", only: "kind=ocean", color: 0xffffff00, width: 9 * 256, rim: true }, // cannot be seen
+        Rule { layer: "water", only: "kind=ocean", color, width: 8 * 256, rim: true },
+        Rule { layer: "water", only: "kind=river|lake", color, width: 8 * 256, rim: true }]
+    let out = show(one(s), 128, Piece {}, rules, [])?
+    for x in 53..75u64 { for y in 56..72u64 { assert red(out[y * 128 + x]) == 0 } } // the mouth of the river
+    for y in 0..56u64 { assert red(out[y * 128 + 48]) == 255 && red(out[y * 128 + 79]) == 255 && red(out[y * 128 + 47]) == 0 } // its banks
+    for x in 0..44u64 { assert x == 16 || red(out[64 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // the coast
+    for y in 70..80u64 { for x in [13u64, 14, 15, 17, 18, 19] { assert red(out[y * 128 + x]) == 255 } } // the pier
+    for x in 104..116u64 { assert red(out[64 * 128 + x]) == 255 && red(out[61 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // both sides of the dam
+    for y in 14..24u64 { for x in 11..27u64 { assert red(out[y * 128 + x]) == 0 } } // the middle of the lake
+    // Neither does the depth show where the two meet.
+    let deep = show(one(old), 128, Piece {}, [Rule { layer: "water", only: "kind=ocean", depth: 8 * 256 }, Rule { layer: "water", only: "kind=river|lake", depth: 8 * 256 }], [])?
+    for y in 56..70u64 { for x in 60..68u64 { assert deep[y * 128 + x] >> 24 == 0 } }
+    // On its own the sea has a rim there too.
+    let alone = show(one(old), 128, Piece {}, rules[1..2], [])?
+    for x in 53..75u64 { assert red(alone[65 * 128 + x]) == 255 }
+}
+
+test "lines have their width, and corners and ends are round" {
+    let s = sketch("roads")
+    draw(mut s, 2, [[1024, 1024, 3072, 1024, 3072, 3072]], "")
+    let out = show(one(s), 128, Piece {}, [Rule { layer: "roads", color: RED, width: 16 * 256 }], [])?
+    let across = 0i64
+    for y in 0..128u64 { across += red(out[y * 128 + 64]) }
+    assert across == 16 * 255 // half way along the first stretch
+    assert red(out[32 * 128 + 26]) == 255 && red(out[32 * 128 + 22]) == 0 // the round end reaches 8 pixels further
+    assert red(out[27 * 128 + 101]) == 255 && red(out[25 * 128 + 103]) < 60 // the corner follows the circle
+    // The whole area: 2 boxes of 64 by 16, two half circles, and the corner of a quarter circle and a square less than twice.
+    let area = 0i64
+    for p in out { area += red(p) }
+    let want = (2.0 * 64.0 * 16.0 + 3.14159265 * 64.0 + 3.14159265 * 16.0 - 64.0) * 255.0
+    assert (area.to_f64() - want).abs() < want * 0.005
+}
+
+/// How far a point is from a line through `way`, squared.
+priv fn away(way: Vec<i64>, px: i64, py: i64) -> f64 {
+    let best = 1000000000000.0f64
+    for i in 0..way.len() / 2 - 1 {
+        let ax = way[2 * i].to_f64()
+        let ay = way[2 * i + 1].to_f64()
+        let dx = way[2 * i + 2].to_f64() - ax
+        let dy = way[2 * i + 3].to_f64() - ay
+        let x = px.to_f64() - ax
+        let y = py.to_f64() - ay
+        let t = std.num.clamp((x * dx + y * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+        best = std.num.min(best, (x - t * dx) * (x - t * dx) + (y - t * dy) * (y - t * dy))
+    }
+    best
+}
+
+test "a line that turns straight back has a round end" {
+    for back in [2048i64, 2049] {
+        let s = sketch("roads")
+        draw(mut s, 2, [[512, 2048, 2048, 2048, 512, back]], "")
+        let out = show(one(s), 128, Piece {}, [Rule { layer: "roads", color: RED, width: 16 * 256 }], [])?
+        assert red(out[64 * 128 + 68]) == 255 && red(out[64 * 128 + 73]) == 0
+    }
+}
+
+test "a picture that is too tall is left out" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let art = Vec.filled(16385, 0xffffffffu32)
+    for (tall, want) in [(16384u64, 255i64), (16385, 0)] {
+        let out = show(one(s), 8, Piece {}, [Rule { layer: "land", color: 0x000000ff, picture: 1 }], [Picture { pixels: art.view_of()[..tall], width: 1, repeat: 2 }])?
+        assert red(out[0]) == want
+    }
+}
+
+test "a line covers all that is near it and nothing else" (seed: u64) {
+    let dice = seed * 104729 + 3
+    let way: Vec<i64> = []
+    for _ in 0..12u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        way.push(((dice >> 33) % 4600).to_i64() - 250)
+    }
+    let s = sketch("roads")
+    draw(mut s, 2, [way.clone()], "")
+    // 128 pixels of 32 units each, and a line 16 pixels wide.
+    let out = show(one(s), 128, Piece {}, [Rule { layer: "roads", color: RED, width: 16 * 256 }], [])?
+    let near = 7.2 * 32.0f64
+    let far = 8.8 * 32.0f64
+    for y in 0..128i64 {
+        for x in 0..128i64 {
+            let d = away(way, x * 32 + 16, y * 32 + 16)
+            let it = red(out[(y * 128 + x).to_u64()])
+            if d < near * near { assert it == 255 } else if d > far * far { assert it == 0 }
+        }
+    }
+}
+
+test "shapes that run opposite ways still add up" {
+    let s = sketch("houses")
+    let back: Vec<i64> = [1000, 1000, 1000, 3000, 3000, 3000, 3000, 1000]
+    draw(mut s, 3, [square(500, 500, 2000)], "")
+    draw(mut s, 3, [back], "")
+    let out = show(one(s), 32, Piece {}, [Rule { layer: "houses", color: RED }], [])?
+    assert red(out[12 * 32 + 12]) == 255 // where both are
+    assert red(out[6 * 32 + 6]) == 255 && red(out[21 * 32 + 21]) == 255 && red(out[6 * 32 + 26]) == 0
+}
+
+test "pieces of any shape and any size fit" (seed: u64) {
+    let dice = seed * 31337 + 11
+    let s = sketch("land")
+    for _ in 0..12u64 {
+        let ring: Vec<i64> = []
+        for _ in 0..10u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            ring.push(((dice >> 33) % 12000).to_i64() - 4000)
+        }
+        draw(mut s, 3, [ring.clone()], "")
+        draw(mut s, 2, [ring], "")
+    }
+    let rules = [Rule { layer: "land", color: 0xff000090 }, Rule { layer: "land", color: 0x00ff00b0, width: 1234, dash: 9000, gap: 5000 },
+        Rule { layer: "land", color: 0x0000ff70, width: 3000 }]
+    let bytes = one(s)
+    let whole = show(bytes, 512, Piece {}, rules, [])?
+    for py in 0..8u32 {
+        for px in 0..8u32 {
+            let some = show(bytes, 64, Piece { deeper: 3, x: px, y: py }, rules, [])?
+            for y in 0..64u32 { for x in 0..64u32 { assert some[(y * 64 + x).to_u64()] == whole[((py * 64 + y) * 512 + px * 64 + x).to_u64()] } }
+        }
+    }
+}
+
+test "dashes take their share of a line" {
+    let s = sketch("rail")
+    draw(mut s, 2, [[0, 2048, 1000, 2048, 1001, 2048, 4096, 2048]], "")
+    let out = show(one(s), 256, Piece {}, [Rule { layer: "rail", color: RED, width: 4 * 256, dash: 6 * 256, gap: 10 * 256 }], [])?
+    let inked = 0i64
+    for x in 0..256u64 { inked += red(out[128 * 256 + x]) }
+    assert (inked - 96 * 255).abs() <= 16
+    assert red(out[128 * 256 + 2]) == 255 && red(out[128 * 256 + 12]) == 0 && red(out[128 * 256 + 18]) == 255
+}
+
+test "rules find what they ask for" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 1024)], "kind=park level=3")
+    draw(mut s, 3, [square(2048, 0, 1024)], "kind=parking level=7")
+    let bytes = one(s)
+    for (only, first, second) in [("", true, true), ("kind=park", true, false), ("kind=wood|parking", false, true), ("kind!=park", false, true),
+        ("level<=3", true, false), ("level>=4", false, true), ("level=3|7", true, true), ("kind=park level=7", false, false),
+        ("name=park", false, false), ("name!=park", true, true), ("kind=par", false, false), ("level=park", false, false), ("  kind=park ", true, false), ("level=-", false, false), ("level>=-", false, false), ("level>=-1", true, true)] {
+        let out = show(bytes, 16, Piece {}, [Rule { layer: "land", only: only.clone(), color: RED }], [])?
+        assert (red(out[17]) == 255) == first && (red(out[25]) == 255) == second
+    }
+    let none = show(bytes, 16, Piece {}, [Rule { layer: "lan", color: RED }], [])?
+    for p in none { assert p == 0xff000000 }
+}
+
+test "only the layers that are asked for are read" {
+    let t = tile()
+    let bytes = town()
+    t.read(bytes.view_of())?
+    assert t.features() == 5
+    t.read(bytes.view_of(), "roads water")?
+    assert t.features() == 2
+    t.read(bytes.view_of(), "road")?
+    assert t.features() == 0
+}
+
+test "colors mix as they should" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let bytes = one(s)
+    let out = show(bytes, 8, Piece {}, [Rule { layer: "land", color: 0x4080c0ff }], [])?
+    assert out[0] == 0xffc08040
+    let half = show(bytes, 8, Piece {}, [Rule { layer: "land", color: 0xff804080 }], [])?
+    for (shift, want) in [(0u32, 128i64), (8, 64), (16, 32)] { assert ((half[0] >> shift & 255).to_i64() - want).abs() <= 1 }
+    // The alpha of water is its depth. A color that covers half of it or more takes it away, and a picture never does.
+    for (k, want) in [(0u32, 16u32), (127, 16), (128, 255), (256, 255)] { assert blend(0xffffffff, k, 0x10203040) >> 24 == want }
+    assert lay(0x80404040, 200, 0x10203040) >> 24 == 16 && cover_up(0x80404040, 0x10203040) >> 24 == 16
+    // Right at the shore the depth is 254, a quarter of the way out it is half of that, and at its end 0.
+    for (far, want) in [(0.0f32, 254u32), (4.0, 191), (16.0, 127), (64.0, 0), (99.0, 0)] {
+        let row = [0xff102030u32]
+        shade([far * far], [0, 0], 64 * 256, [255], mut row)
+        assert row[0] == want << 24 | 0x102030
+    }
+    // Any strength over any ground stays between the two.
+    for a in 0..256u32 { for k in [0u32, 1, 127, 128, 255, 256] { for under in [0xff000000u32, 0xffffffff, 0xff0180fe] {
+        let c = lay(a << 24 | a << 16 | a << 8 | a, k, under)
+        for shift in [0u32, 8, 16] {
+            let was = under >> shift & 255
+            let now = c >> shift & 255
+            assert now + 1 >= was * (256 - k) / 256
+            assert now >= std.num.min(was, a * k / 256) || now + 1 >= was * (255 - a) / 255
+        }
+        assert k != 0 || c == under
+        assert a != 255 || k != 256 || c == 0xffffffff
+        assert k != 256 || c == cover_up(a << 24 | a << 16 | a << 8 | a, under) // the short way for all of a picture
+    } } }
+}
+
+test "a damaged tile is refused or painted, but never stops the painter" (seed: u64) {
+    let bytes = town().into_vec()
+    let t = tile()
+    let p = painter(16)
+    let out = Vec.filled(256, 0u32)
+    let refused = 0u64
+    for cut in 0..bytes.len() {
+        if (t.read(bytes.view_of()[..cut]) catch { Damaged { .. } => refused += 1 }) == () { p.paint(t, bytes.view_of()[..cut], Piece {}, 255, look(), [], mut out) }
+    }
+    assert refused > bytes.len() * 9 / 10
+    let dice = seed + 1
+    for _ in 0..400u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let at = (dice >> 32) % bytes.len()
+        let was = bytes[at]
+        bytes.items.set(at, (dice >> 20 & 255).to_u8())
+        let ok = true
+        t.read(bytes.view_of()) catch { Damaged { .. } => ok = false }
+        if ok { p.paint(t, bytes.view_of(), Piece { deeper: 2, x: 1, y: 2 }, 255, look(), [], mut out) }
+        bytes.items.set(at, was)
+    }
+    // Nothing of it stays behind for the next picture.
+    t.read(bytes.view_of())?
+    p.paint(t, bytes.view_of(), Piece {}, 255, look(), [], mut out)
+    let clean = show(std.bytes.Bytes.from_vec(move bytes), 16, Piece {}, look(), [])?
+    assert out == clean
+}
+
+test "a second picture allocates nothing" {
+    let bytes = town()
+    let t = tile()
+    let p = painter(64)
+    let rules = look()
+    let art = leaves()
+    let pictures = both(art)
+    rules.push(Rule { layer: "land", color: RED, picture: 1, field: 1 })
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
+    let out = Vec.filled(64 * 64, 0u32)
+    for _ in 0..2u64 {
+        t.read(bytes.view_of())?
+        p.paint_fields(t, bytes.view_of(), Piece {}, 255, rules, pictures, fields, mut out)
+    }
+    let before = std.perf.heap_allocs()
+    p.paint_fields(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, pictures, fields, mut out)
+    assert std.perf.heap_allocs() == before
+}
+
+/// A feature whose pen makes the steps that are given, as they stand in the bytes.
+priv fn steps(says: Vec<u64>) -> std.bytes.Bytes {
+    let pen = std.bytes.Bytes.new()
+    for n in says { number(mut pen, n) }
+    let f = std.bytes.Bytes.new()
+    number(mut f, 24)
+    number(mut f, 2)
+    part(mut f, 4, pen)
+    let s = sketch("roads")
+    part(mut s.features, 2, f)
+    one(s)
+}
+
+test "steps of any size are refused and not added up" {
+    let t = tile()
+    // The largest steps there are, on their own and after each other, and just beyond what a tile may reach.
+    let all: Vec<Vec<u64>> = [[9, std.u64.MAX, 0, 10, 2, 2], [9, 0, std.u64.MAX - 1, 10, 2, 2], [9, 2, 2, 18, std.u64.MAX, 0, std.u64.MAX, 0],
+        [9, zigzag(64 * 4096 + 1), 0, 10, 2, 2], [9, zigzag(64 * 4096), 0, 10, 2, 0], [9, 2, 2, std.u64.MAX - 5, 2, 2]]
+    for says in all {
+        let refused = false
+        t.read(steps(says.clone()).view_of()) catch { Damaged { .. } => refused = true }
+        assert refused
+    }
+    t.read(steps([9, zigzag(0 - 64 * 4096), zigzag(64 * 4096), 10, 2, 0]).view_of())?
+    assert t.features() == 1
+}
+
+test "a dashed line that runs around the world costs no more than what shows" {
+    let s = sketch("rail")
+    draw(mut s, 2, [[0 - 260000, 2000, 260000, 2100]], "")
+    let bytes = one(s)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(64)
+    let out = Vec.filled(64 * 64, 0u32)
+    let begun = std.perf.now_ns()
+    // At this depth the line is 4 million pixels long, and the second rule asks for a dash every 128th of a pixel.
+    for _ in 0..3u64 {
+        p.paint(t, bytes.view_of(), Piece { deeper: 10, x: 512, y: 512 }, 255,
+            [Rule { layer: "rail", color: RED, width: 500, dash: 300, gap: 300 }, Rule { layer: "rail", color: RED, width: 500, dash: 1, gap: 1 }], [], mut out)
+    }
+    assert (std.perf.now_ns() - begun) / 3 < 5000000
+}
+
+test "reading the next tile allocates nothing" {
+    let bytes = town()
+    let t = tile()
+    for _ in 0..2u64 { t.read(bytes.view_of())? }
+    let before = std.perf.heap_allocs()
+    let kept = [t.layers.len(), t.keys.len(), t.values.len(), t.tags.len(), t.ends.len(), t.points.len()]
+    t.read(bytes.view_of())?
+    assert std.perf.heap_allocs() == before
+    let now = [t.layers.len(), t.keys.len(), t.values.len(), t.tags.len(), t.ends.len(), t.points.len()]
+    for i in 0..6u64 { assert now[i] == kept[i] }
+}
+
+test "rows of any width are swept to their end" {
+    // A triangle under a line that takes 40 rows from the upper left to the right end, so each row crosses many pixels.
+    for side in [1u64, 2, 62, 63, 64, 65, 127, 128, 129, 1000, 2048, 4094, 4095, 4096] {
+        let c = cover(side)
+        let wide = side.to_i64() * 256
+        let deep = std.num.min(c.high, 40)
+        let high = deep.to_i64() * 256
+        let out = Vec.filled(side * deep, 0xff000000u32)
+        let ink = Ink { color: 0xffffffff, strength: 256, share: 0 }
+        for turned in [false, true] {
+            for (ax, ay, bx, by) in [(0i64, 0i64, wide, high), (wide, high, 0, high), (0, high, 0, 0)] {
+                if turned { c.edge(wide - bx, by, wide - ax, ay) } else { c.edge(ax, ay, bx, by) }
+            }
+            for pixel in mut out { pixel = 0xff000000 }
+            c.paint(ink, mut out)
+            for y in 0..deep {
+                for i in 0..side {
+                    let x = if turned { side - 1 - i } else { i }
+                    let it = red(out[y * side + i])
+                    if (x + 1) * deep <= y * side { assert it == 255 } else if x * deep >= (y + 1) * side { assert it == 0 }
+                }
+            }
+        }
+        // It left nothing behind for the next shape.
+        for pixel in mut out { pixel = 0xff000000 }
+        c.paint(ink, mut out)
+        for pixel in out { assert pixel == 0xff000000 }
+        for word in c.marks { assert word == 0 }
+        for x in 0..side { assert c.sums[x] == 0 }
+    }
+}
+
+test "bands fit, also when the last one is short" {
+    let bytes = town()
+    let art = leaves()
+    let pictures = both(art)
+    let whole = show(bytes, 600, Piece { tile_x: 3, tile_y: 4 }, look(), pictures)?
+    for py in 0..2u32 {
+        for px in 0..2u32 {
+            let some = show(bytes, 300, Piece { deeper: 1, x: px, y: py, tile_x: 3, tile_y: 4 }, look(), pictures)?
+            for y in 0..300u32 { for x in 0..300u32 { assert some[(y * 300 + x).to_u64()] == whole[((py * 300 + y) * 600 + px * 300 + x).to_u64()] } }
+        }
+    }
+}
+
+priv fn at(x: f64, y: f64, zoom: u32, width: i64, height: i64) -> View {
+    View { x: (x * WORLD.to_f64()).to_i64(), y: (y * WORLD.to_f64()).to_i64(), step: (WORLD >> zoom.to_i64()) / SHOWN, width, height }
+}
+
+test "a view takes the level that fits its scale" {
+    for level in 0..19u32 {
+        let own = (WORLD >> level.to_i64()) / SHOWN
+        for (part, want) in [(1.0f64, 0i32), (1.40, 0), (0.72, 0), (1.42, 0 - 1), (0.70, 1)] {
+            let v = View { x: WORLD / 2, y: WORLD / 2, step: (own.to_f64() * part).to_i64(), width: 800, height: 600 }
+            assert v.level().to_i32() == std.num.max(level.to_i32() + want, 0)
+        }
+    }
+    assert View { x: 0, y: 0, step: 0, width: 800, height: 600 }.level() == DEEPEST
+}
+
+test "a view lists every piece that it shows, once, and from the middle" (seed: u64) {
+    let dice = seed * 6700417 + 9
+    let list: Vec<Wanted> = []
+    for _ in 0..40u64 {
+        let r = [0.0f64; 5]
+        for i in 0..5u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            r[i] = (dice >> 40).to_f64() / 16777216.0
+        }
+        let v = at(r[0], r[1], 3 + (r[2] * 14.0).to_u32(), 300 + (r[3] * 1800.0).to_i64(), 300 + (r[4] * 900.0).to_i64())
+        v.east = ((r[3] - 0.5) * 9000.0).to_i64()
+        v.south = ((r[4] - 0.5) * 9000.0).to_i64()
+        let level = v.level()
+        let wide = WORLD >> level.to_i64()
+        v.pieces(level, mut list)
+        // Every corner and many places between have their piece, and it is in view.
+        for j in 0..9i64 {
+            for i in 0..9i64 {
+                let x = v.x - v.width * v.step / 2 + (v.width * v.step - 1) * i / 8
+                let y = v.y - v.height * v.step / 2 + (v.height * v.step - 1) * j / 8
+                if y < 0 || y >= WORLD { continue }
+                let found = [n for n in list if n.column == floored(x, wide) && n.y.to_i64() == y / wide]
+                assert found.len() == 1 && found[0].soon == 0
+                assert found[0].x.to_i64() == floored(x, wide) & (1i64 << level.to_i64()) - 1
+            }
+        }
+        for i in 1..list.len() {
+            assert list[i - 1].soon < list[i].soon || list[i - 1].soon == list[i].soon && v.away(list[i - 1], wide) <= v.away(list[i], wide)
+            // Nothing far away is asked for, however fast the view goes.
+            assert list[i].soon <= 1300
+        }
+        assert list.len() < 160
+    }
+}
+
+test "a moving view asks first for what lies ahead" {
+    let v = at(0.5, 0.5, 10, 1000, 800)
+    let list: Vec<Wanted> = []
+    v.pieces(10, mut list)
+    let rest = list.len()
+    v.east = 2000
+    v.pieces(10, mut list)
+    let ahead = [n for n in list if n.soon > 0 && n.column > 512]
+    let behind = [n for n in list if n.soon > 0 && n.column < 511]
+    assert list.len() > rest && ahead.len() > behind.len()
+    // The next column to the right comes before that to the left.
+    assert ahead[0].soon < behind[0].soon
+}
+
+test "a piece finds its tile, and coarser ones for a draft" {
+    // Level 17 has no tiles of its own. This one lies in 15/9651/12311 as part 1, 2 of 4.
+    let own = source(17, 38605, 49246, 15, 0) ?? Piece {}
+    assert own.deeper == 2 && own.tile_x == 9651 && own.tile_y == 12311 && own.x == 1 && own.y == 2
+    let far = source(17, 38605, 49246, 15, 3) ?? Piece {}
+    assert far.deeper == 5 && far.tile_x == 9651 >> 3 && far.tile_y == 12311 >> 3 && far.x == 38605 & 31 && far.y == 49246 & 31
+    assert source(2, 1, 1, 15, 3).is_none() && source(22, 0, 0, 6, 0).is_none()
+    // Both give the same ground, one of them only coarser.
+    for (x, y, tile_x, tile_y, deeper) in [(own.x, own.y, own.tile_x, own.tile_y, own.deeper), (far.x, far.y, far.tile_x, far.tile_y, far.deeper)] {
+        assert (tile_x << deeper) + x == 38605 && (tile_y << deeper) + y == 49246
+    }
+}

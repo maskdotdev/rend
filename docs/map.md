@@ -1,0 +1,150 @@
+# Paint a map
+
+The optional package [`map`](../packages/map) turns [vector tiles](https://github.com/mapbox/vector-tile-spec), the format in which maps of the world travel, into pictures of the ground. It runs anywhere Blood runs, needs no canvas and no graphics card, and gives the same bytes on every device. A game that does not name it is built without it.
+
+It only paints. The caller brings the bytes, decides which piece it needs and says how each kind of thing looks. The package knows no server and no style.
+
+```blood
+let ground = map.tile()
+ground.read(bytes, "earth water roads buildings")?
+
+let painter = map.painter(1024)
+let rules = [
+    map.Rule { layer: "earth", color: 0x273522ff },
+    map.Rule { layer: "water", color: 0x24495eff },
+    map.Rule { layer: "buildings", color: 0x11111180 },
+    map.Rule { layer: "roads", only: "kind=major_road|highway", color: 0x504f47ff, width: 20 * 256 }
+]
+painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, rules, [], mut pixels)
+```
+
+`pixels` holds 1024 × 1024 opaque RGBA pixels. Keep the tile and the painter and use them again. After the first picture nothing is allocated.
+
+- **`read`** takes the bytes of one tile, already unpacked, and the names of the layers that the rules need. Names and shops are most of a city's tile, so leaving them out saves the most. Damaged bytes fail with `map.Damaged` and the place.
+- **`Piece`** chooses a part of the tile. `deeper: 2` cuts it into 4 × 4 and shows it four times as large, sharp at any size, because it is painted from the shapes. Neighboring pieces fit together to the last bit, whatever size the others have. `side << deeper` may be up to 65,536 pixels for a whole tile.
+- **`Rule`** paints one kind of thing. Later rules go over earlier ones.
+
+| Field | What it says |
+| --- | --- |
+| `layer` | The layer of the tile |
+| `only` | What a thing has to say of itself, such as `"kind=park\|wood level>=2"`. A space means and, `\|` means or. Numbers also take `<=` and `>=`. `!=` also takes a thing that says nothing about it. True is 1 |
+| `color` | `0xRRGGBBAA` |
+| `width` | Makes it a line of so many 256ths of a pixel, up to 4096 pixels. Without one, areas are filled |
+| `dash`, `gap` | Along the line, in 256ths of a pixel. If both together are less than a pixel, the line is paler instead |
+| `round` | Whether a line ends round, by default yes |
+| `rim` | Draws the line along the rim of areas and only on their inside, so half of its width shows. No rim lies where a tile cuts an area off, or where two areas with a rim touch, such as a river and the sea |
+| `depth` | Writes into the alpha of areas how far each pixel is from their rim, see [below](#let-water-move) |
+| `field` | The number of a field, from 1, that says where the rule holds and how much, see [below](#let-grounds-run-into-each-other) |
+| `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
+
+A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker. One that comes in the size it is painted in is the fastest. A side may have up to 16,384 pixels.
+
+```blood
+let pictures = [
+    map.Picture { pixels: shade, width: 512, repeat: 2048 },
+    map.Picture { pixels: leaves, width: 1024 }
+]
+```
+
+**A soft shore is a few rims on top of each other**, wide and pale first, narrow and bright last. Put rims of the same `layer` and `only` one after the other. The painter then works out once how far each pixel is from the shore, so eight lines cost as much as one, also along a coast full of docks. A rim reaches up to 512 pixels inwards.
+
+```blood
+map.Rule { layer: "water", color: 0x54a4ba0c, width: 28 * 256, rim: true },
+map.Rule { layer: "water", color: 0x54a4ba0c, width: 14 * 256, rim: true },
+map.Rule { layer: "water", color: 0xdef3fa6b, width: 1 * 256, rim: true }
+```
+
+**All shapes of one rule go down together.** Two houses that share a wall show no line between them, crossing roads of one rule do not darken each other, and 2,600 houses cost one pass. For a border around a road, paint it once in the darker color and a little wider, and then once more.
+
+### Let grounds run into each other
+
+A desert has other colors than a jungle, and between two of them there is no line. A **field** says how much of a ground lies at each place of a piece, up to 255. It has `cells` places on each side and one more all around, so the way between two places is the same in the piece beside.
+
+```blood
+let jungle = map.Field { shares: how_much, cells: 32 } // 34 x 34 of them
+painter.paint_fields(ground, bytes, piece, sea, rules, pictures, [jungle], mut pixels)
+```
+
+Paint the ground that has the most land without a field, and then all of the next one with `field: 1`, its earth, woods, parks and pictures. Rules with the same field after each other are painted as one layer, which is laid over the rest once. So a piece with three grounds takes about as long as three pieces, and nothing of the lower ground shines through. Roads that are to look alike everywhere come last and need no field.
+
+Work out the shares from places in the world and not from the piece, or the borders do not meet. A soft border of a few kilometers looks like a blur up close. Add slow noise to the shares and let the largest win, and it breaks up into groves and clearings.
+
+### Let water move
+
+A picture stands still. For water that moves, leave the waves and the shore out of the rules and write the distance to the shore instead. It goes into the alpha, which is 255 everywhere else, so it needs no memory of its own.
+
+```blood
+map.Rule { layer: "water", color: 0x24495eff },
+map.Rule { layer: "water", depth: 80 * 256 },
+map.Rule { layer: "roads", color: 0x504f47ff, width: 20 * 256 }
+```
+
+The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls with the root of the distance, so it is finest where foam and shallows need it, and a shader gets the pixels back with `x * x * 80.0`, where `x` is `1.0 - alpha * 255.0 / 254.0`. It reads the alpha with the color, leaves at once for all that is 255 and draws the rest: a line of foam at `fract(distance / 15.0 + time * 0.2)` runs towards every coast there is. What is painted later, such as a road on a bridge, takes the alpha back to 255. Pictures leave it as it is.
+
+- Use one `depth` rule for all waters that touch, not one for each kind, or a thin line can show between them.
+- The distance jumps beside a bridge. Between two such pixels a smooth texture gives values that mean nothing. If the smooth and the nearest one differ by much, take the nearest.
+- Keep the picture straight. A browser that is told to premultiply it turns deep water black.
+- Moving water draws the screen again and again. Do that at 30 pictures a second, stop when none is in view, and stand still for people who ask for less motion.
+
+### Load what a view needs
+
+`View` says which pieces a screen needs, and `source` which tile each is painted from. Both only work it out. Whoever loads asks again in every frame and drops what is no longer on the list.
+
+```blood
+let view = map.View { x, y, step, width: 1080, height: 2400, east: 900, south: 0 } // the middle, units to a pixel, pixels a second
+view.pieces(view.level(), mut wanted)
+for piece in wanted { /* piece.soon is 0 in view, or the milliseconds until it is seen */ }
+let own = map.source(level, piece.x, piece.y, 15, 0)   // the best tile there is
+let draft = map.source(level, piece.x, piece.y, 15, 3) // three levels coarser, for the meantime
+```
+
+Pieces in view come first, from the middle outwards, then those ahead of a moving view. Load in this order:
+
+1. A few tiles from 8, 5 and 3 levels further up. One of them serves dozens of pieces, so there is nearly always something to paint a draft from.
+2. The own tiles of the pieces, and paint each draft again when its tile is there.
+3. Cancel what left the list, or a fast scroll fills the line with what nobody sees any more.
+
+Painting takes a few milliseconds and a tile a few hundred. In a browser over a line with 250 ms delay, dragging over Tokyo and Europe at 1,200 and 3,000 pixels a second left no empty screen. Without the first and third step it was up to 93%.
+
+### Keep many pieces
+
+A piece of 512 × 512 pixels takes 1 MiB, and a screen needs dozens of them. `painted_blocks` in [Rend's block encoder](../tools/export/projects/src/blocks.blood) packs one in place to a quarter, as BC7 for desktops or as ASTC for phones and Apple's chips. `alpha_apart` moves the depth of water into a small texture of its own first, as BC4 or EAC. Together they take a byte and a half for a pixel with water and one without.
+
+Pack both apart. In one block, color and depth would share a single line between two values, and piers and bridges get specks of water. The older BC3 and ETC2 keep too few colors for a dark ground and turn it blotchy.
+
+Packing a piece takes about 0.7 ms natively and 1.2 ms in V8, a little less than painting it. On real tiles the colors are off by 1.1 (BC7) and 1.5 (ASTC) of 255 on average.
+
+The package does not draw names. Letters stay sharp only if the game draws them itself, at the size of the moment.
+
+## Measure it
+
+[`benchmarks/map`](../benchmarks/map) paints one piece of a tile again and again. Take any unpacked vector tile and a file with the rules such as [look.json](../benchmarks/map/look.json).
+
+```sh
+./rend blood build map_bench.main --release -o .rend/map-bench
+.rend/map-bench TILE benchmarks/map/look.json 1024 1 0 0 9651 12311 25 - out.rgba
+```
+
+The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` and how often to paint. The dash stands for a file with [pictures](../benchmarks/map/src/bench.blood). It prints the median times for reading and painting in microseconds, the fastest and the slowest picture and a hash of the pixels. Use the fastest on a busy computer. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
+
+On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured on December 29, 2026):
+
+| Tile, zoom 15 | Things read | Native | WebAssembly in V8, with reading the tile and the rules |
+| --- | ---: | ---: | ---: |
+| Midtown Manhattan | 3,003 | 11.3 ms | 15.3 ms |
+| Tokyo | 864 | 11.5 ms | 14.6 ms |
+| Central Park | 752 | 4.3 ms | 5.4 ms |
+| Open country | 15 | 0.9 ms | 1.0 ms |
+
+With two pictures over all the land, two over the water and a shore of eight rims the same tiles take longer. These are the fastest of 25 runs, since the computer had other work to do:
+
+| Tile, zoom 15 | Plain, native | Everything, native | Everything, WebAssembly in V8, with reading |
+| --- | ---: | ---: | ---: |
+| Midtown Manhattan | 11.0 ms | 15.4 ms | 21.7 ms |
+| Tokyo, many canals | 11.3 ms | 19.8 ms | 27.5 ms |
+| Central Park | 4.1 ms | 12.2 ms | 18.7 ms |
+| Open sea | 0.6 ms | 4.6 ms | 8.3 ms |
+
+A picture is painted in bands of at most 256 rows, every rule for one band and then the next. What is worked on stays in the cache that way, and a painter keeps about 1 MiB whatever the size of the picture.
+
+No phone has been measured yet.

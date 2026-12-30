@@ -18,7 +18,7 @@ trap 'exit 143' TERM HUP
 
 # Blood resolves the whole workspace even when building just driver.main.
 mkdir "$dir/src" "$dir/bin"
-find engine examples tools platform benchmarks tests/commands tests/fixtures \
+find engine packages examples tools platform benchmarks tests/commands tests/fixtures \
     \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
     -type f \( -name '*.blood' -o -name entry.blood.in -o -name '*.[chm]' \) -print0 > "$dir/files"
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock

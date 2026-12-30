@@ -49,6 +49,7 @@ try {
       // Studio plays the self-contained Grand Siege page. Rebuilding the field
       // from this backdrop also requires the separate Fractara art checkout.
       ":(exclude)examples/siege/assets/emberfall.png",
+      "packages",
       "platform",
       "rend",
       "tools",

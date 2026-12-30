@@ -9,6 +9,7 @@ import { strict as assert } from "node:assert"
 const runtime = [
   "engine",
   "examples",
+  "packages",
   "platform",
   "tools",
   "workspace.blood",

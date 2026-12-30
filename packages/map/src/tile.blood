@@ -1,0 +1,282 @@
+namespace map
+
+// Reads a vector tile, the format in which maps of the world travel. Version 2 of the Mapbox Vector Tile specification
+// describes it. Only the layers that a caller asks for are read, since names and shops are most of a tile and few need them.
+
+/// The bytes are no vector tile, or they were cut off.
+@derive(Copy, Eq)
+pub struct Damaged { at: u64 }
+
+pub const POINTS: u32 = 1
+pub const LINES: u32 = 2
+pub const AREAS: u32 = 3
+
+const FARTHEST: i64 = 64 // a tile whose shapes reach out further than this many tiles is damaged
+
+@derive(Copy)
+struct Text { at: u32, len: u32 }
+
+/// What a feature says of itself: a text, or a number for everything else. True is 1.
+@derive(Copy)
+struct Value { text: Text, number: f64, is_text: bool }
+
+@derive(Copy, Eq)
+struct Point { x: i32, y: i32 }
+
+/// Where the things, keys and values of a layer lie in those of the tile.
+@derive(Copy)
+struct Layer { name: Text, extent: u32, first: u64 = 0, last: u64 = 0, keys: u64 = 0, keys_end: u64 = 0, values: u64 = 0, values_end: u64 = 0 }
+
+/// A road, a lake or a house. Its rings lie one after the other in the tile, and so do its tags, a key and a value each.
+@derive(Copy)
+struct Feature {
+    shape: u32, turned: bool, ring: u32, rings: u32, tag: u32, tags: u32,
+    left: i32, top: i32, right: i32, bottom: i32
+}
+
+/// A tile that was read. Keep one and read the next into it, so that nothing is allocated anew.
+pub struct Tile {
+    priv layers: Vec<Layer> = [], priv keys: Vec<Text> = [], priv values: Vec<Value> = [], priv features: Vec<Feature> = [], priv tags: Vec<u32> = [],
+    priv ends: Vec<u32> = [], // where the points of each ring end
+    priv points: Vec<Point> = []
+}
+
+/// One that holds nothing yet.
+pub fn tile() -> Tile { Tile {} }
+
+pub fn Tile.features(t: Tile) -> u64 { t.features.len() }
+
+/// Reads the `layers`, names with a space between them, or all of them for an empty text.
+pub fn Tile.read(mut t: Tile, bytes: [u8], layers: str = "") fails { Damaged } {
+    t.layers.clear()
+    t.keys.clear()
+    t.values.clear()
+    t.features.clear()
+    t.tags.clear()
+    t.ends.clear()
+    t.points.clear()
+    if bytes.len() > 0xffffffff { fail Damaged { at: 0 } }
+    let at = 0u64
+    while at < bytes.len() {
+        let field = next(bytes, mut at, bytes.len())?
+        if field != 26 {
+            skip(bytes, mut at, bytes.len(), field)?
+            continue
+        }
+        let end = span(bytes, mut at, bytes.len())?
+        t.layer(bytes, at, end, layers)?
+        at = end
+    }
+}
+
+fn Tile.layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str) fails { Damaged } {
+    let layer = Layer { name: Text { at: 0, len: 0 }, extent: 4096, first: t.features.len(), keys: t.keys.len(), values: t.values.len() }
+    // The name can come after what it names, so look for it first.
+    let at = from
+    while at < end {
+        let field = next(bytes, mut at, end)?
+        if field == 10 {
+            layer.name = text(bytes, mut at, end)?
+        } else if field == 40 {
+            layer.extent = std.num.min(next(bytes, mut at, end)?, 0xffffffff).to_u32()
+        } else { skip(bytes, mut at, end, field)? }
+    }
+    if layer.extent == 0 || layer.extent > 65536 { fail Damaged { at: from } }
+    if !wanted.is_empty() && !listed(wanted, ' ', bytes, layer.name) { return }
+    at = from
+    while at < end {
+        let field = next(bytes, mut at, end)?
+        if field == 18 {
+            let to = span(bytes, mut at, end)?
+            t.feature(bytes, at, to, layer.extent)?
+            at = to
+        } else if field == 26 {
+            t.keys.push(text(bytes, mut at, end)?)
+        } else if field == 34 {
+            let to = span(bytes, mut at, end)?
+            t.values.push(value(bytes, at, to)?)
+            at = to
+        } else { skip(bytes, mut at, end, field)? }
+    }
+    layer.last = t.features.len()
+    layer.keys_end = t.keys.len()
+    layer.values_end = t.values.len()
+    t.layers.push(layer)
+}
+
+fn Tile.feature(mut t: Tile, bytes: [u8], from: u64, end: u64, extent: u32) fails { Damaged } {
+    let f = Feature { shape: 0, turned: false, ring: t.ends.len().to_u32(), rings: 0, tag: t.tags.len().to_u32(), tags: 0,
+        left: std.i32.MAX, top: std.i32.MAX, right: std.i32.MIN, bottom: std.i32.MIN }
+    let shape = 0u64
+    let drawn = (0u64, 0u64)
+    let at = from
+    while at < end {
+        let field = next(bytes, mut at, end)?
+        if field == 18 {
+            let to = span(bytes, mut at, end)?
+            while at < to { t.tags.push(next(bytes, mut at, to)?.to_u32()) }
+        } else if field == 24 {
+            shape = next(bytes, mut at, end)?
+        } else if field == 34 {
+            let to = span(bytes, mut at, end)?
+            drawn = (at, to)
+            at = to
+        } else { skip(bytes, mut at, end, field)? }
+    }
+    f.tags = t.tags.len().to_u32() - f.tag
+    if shape == 0 || shape > 3 || f.tags % 2 != 0 { fail Damaged { at: from } }
+    f.shape = shape.to_u32()
+    let first = t.points.len()
+    t.drawing(bytes, drawn.0, drawn.1, extent.to_i64() * FARTHEST)?
+    f.rings = t.ends.len().to_u32() - f.ring
+    if f.rings == 0 { return }
+    for p in t.points.view_of()[first..] {
+        f.left = std.num.min(f.left, p.x)
+        f.top = std.num.min(f.top, p.y)
+        f.right = std.num.max(f.right, p.x)
+        f.bottom = std.num.max(f.bottom, p.y)
+    }
+    // An area begins with an outer ring. Older tiles do not say which way that one runs, so it decides.
+    if f.shape == AREAS { f.turned = leans(t.points.view_of()[first..t.ends[f.ring.to_u64()].to_u64()]) < 0 }
+    t.features.push(f)
+}
+
+/// Follows the pen: 1 lifts it to a place, 2 draws to the next and 7 closes the ring.
+fn Tile.drawing(mut t: Tile, bytes: [u8], from: u64, end: u64, far: i64) fails { Damaged } {
+    let at = from
+    let x = 0i64
+    let y = 0i64
+    let down = false
+    while at < end {
+        let word = next(bytes, mut at, end)?
+        let act = word & 7
+        if act == 7 { continue }
+        if act != 1 && act != 2 || act == 2 && !down { fail Damaged { at } }
+        // Each step takes two bytes or more, so a count that is too large ends at the end of the bytes.
+        for _ in 0..word >> 3 {
+            let dx = signed(next(bytes, mut at, end)?)
+            let dy = signed(next(bytes, mut at, end)?)
+            if dx < 0 - far - x || dx > far - x || dy < 0 - far - y || dy > far - y { fail Damaged { at } }
+            x += dx
+            y += dy
+            if act == 1 {
+                if down { t.ends.push(t.points.len().to_u32()) }
+                down = true
+            }
+            t.points.push(Point { x: x.to_i32(), y: y.to_i32() })
+        }
+    }
+    if down { t.ends.push(t.points.len().to_u32()) }
+}
+
+/// Twice the area of a ring. It is positive if the ring runs clockwise as one sees it.
+fn leans(ring: [Point]) -> i64 {
+    if ring.len() < 3 { return 0 }
+    let sum = 0i64
+    let last = ring[ring.len() - 1]
+    for p in ring {
+        sum += last.x.to_i64() * p.y.to_i64() - p.x.to_i64() * last.y.to_i64()
+        last = p
+    }
+    sum
+}
+
+fn value(bytes: [u8], from: u64, end: u64) -> Value fails { Damaged } {
+    let out = Value { text: Text { at: 0, len: 0 }, number: 0.0, is_text: false }
+    let at = from
+    while at < end {
+        let field = next(bytes, mut at, end)?
+        if field == 10 {
+            out.text = text(bytes, mut at, end)?
+            out.is_text = true
+        } else if field == 21 {
+            out.number = std.f32.from_bits(fixed(bytes, mut at, end, 4)?.to_u32()).to_f64()
+        } else if field == 25 {
+            out.number = std.f64.from_bits(fixed(bytes, mut at, end, 8)?)
+        } else if field == 32 || field == 40 || field == 56 {
+            out.number = next(bytes, mut at, end)?.to_i64().to_f64()
+        } else if field == 48 {
+            out.number = signed(next(bytes, mut at, end)?).to_f64()
+        } else { skip(bytes, mut at, end, field)? }
+    }
+    out
+}
+
+/// The next number, 7 bits to a byte with the low ones first.
+@inline
+@overflow(wrap)
+fn next(bytes: [u8], mut at: u64, end: u64) -> u64 fails { Damaged } {
+    if at >= end { fail Damaged { at } }
+    let low = bytes[at].to_u64()
+    at += 1
+    if low < 128 { return low }
+    longer(bytes, mut at, end, low & 127)?
+}
+
+@overflow(wrap)
+fn longer(bytes: [u8], mut at: u64, end: u64, low: u64) -> u64 fails { Damaged } {
+    let out = low
+    let shift = 7u64
+    while shift < 64 {
+        if at >= end { fail Damaged { at } }
+        let byte = bytes[at].to_u64()
+        at += 1
+        out |= (byte & 127) << shift
+        if byte < 128 { return out }
+        shift += 7
+    }
+    fail Damaged { at }
+}
+
+@inline
+fn signed(n: u64) -> i64 { (n >> 1).to_i64() ^ (0 - (n & 1).to_i64()) }
+
+fn fixed(bytes: [u8], mut at: u64, end: u64, size: u64) -> u64 fails { Damaged } {
+    if end - at < size { fail Damaged { at } }
+    let out = 0u64
+    for i in 0..size { out |= bytes[at + i].to_u64() << (8 * i) }
+    at += size
+    out
+}
+
+/// Where the part that begins here ends.
+fn span(bytes: [u8], mut at: u64, end: u64) -> u64 fails { Damaged } {
+    let len = next(bytes, mut at, end)?
+    if len > end - at { fail Damaged { at } }
+    at + len
+}
+
+fn text(bytes: [u8], mut at: u64, end: u64) -> Text fails { Damaged } {
+    let to = span(bytes, mut at, end)?
+    let out = Text { at: at.to_u32(), len: (to - at).to_u32() }
+    at = to
+    out
+}
+
+fn skip(bytes: [u8], mut at: u64, end: u64, field: u64) fails { Damaged } {
+    let kind = field & 7
+    if kind == 0 {
+        let _ = next(bytes, mut at, end)?
+    } else if kind == 2 {
+        at = span(bytes, mut at, end)?
+    } else if kind == 1 || kind == 5 {
+        let _ = fixed(bytes, mut at, end, if kind == 1 { 8 } else { 4 })?
+    } else { fail Damaged { at } }
+}
+
+/// Whether a text of the tile is one of `names`, which have `between` between them.
+fn listed(names: str, between: u8, bytes: [u8], what: Text) -> bool {
+    let from = 0u64
+    for i in 0..names.len() + 1 {
+        if i < names.len() && names.byte(i) != between { continue }
+        if same(names, from, i, bytes, what) { return true }
+        from = i + 1
+    }
+    false
+}
+
+fn same(names: str, from: u64, to: u64, bytes: [u8], what: Text) -> bool {
+    if to - from != what.len.to_u64() { return false }
+    for i in 0..to - from { if names.byte(from + i) != bytes[what.at.to_u64() + i] { return false } }
+    true
+}

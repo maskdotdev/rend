@@ -21,6 +21,7 @@ priv fn gpu_565(p: u32) -> u32 {
 // Pick an axis between two distant colors. A second pass along that
 // axis avoids the false hues of a componentwise bounding box.
 @inline(always)
+@overflow(wrap)
 priv fn gpu_dot(p: u32, r: i32, g: i32, b: i32) -> i32 {
     gpu_r(p).to_i32()*r+gpu_g(p).to_i32()*g+gpu_b(p).to_i32()*b
 }
@@ -38,6 +39,18 @@ priv fn gpu_far(p: [u32;16], q: u32) -> u32 {
     color
 }
 
+priv fn bc_alpha(p: [u32;16], low: u32, high: u32) -> u64 {
+    let alpha = high.to_u64()|(low.to_u64()<<8)
+    if high != low {
+        for i in 0..16 {
+            let k = ((high-(p[i]>>24))*7+(high-low)/2)/(high-low)
+            let index = if k == 0 { 0u32 } else if k == 7 { 1u32 } else { k+1 }
+            alpha |= index.to_u64()<<(16+3*i)
+        }
+    }
+    alpha
+}
+
 priv fn gpu_bc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
     // A transparent texel with nonzero RGB adds light under premultiplied
     // blending. Pin one endpoint to black for blocks crossing a silhouette.
@@ -48,17 +61,12 @@ priv fn gpu_bc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
     let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
     let origin = gpu_dot(a,r,g,z)
     let span = gpu_dot(b,r,g,z)-origin
-    let alpha = high.to_u64()|(low.to_u64()<<8)
+    let alpha = bc_alpha(p,low,high)
     let colors = 0u32
     for i in 0..16 {
         let d = (gpu_dot(p[i],r,g,z)-origin)*6
         let selector = if d <= span { 0u32 } else if d <= span*3 { 2u32 } else if d <= span*5 { 3u32 } else { 1u32 }
         colors |= selector<<(i.to_u32()*2)
-        if high != low {
-            let k = ((high-(p[i]>>24))*7+(high-low)/2)/(high-low)
-            let index = if k == 0 { 0u32 } else if k == 7 { 1u32 } else { k+1 }
-            alpha |= index.to_u64()<<(16+3*i)
-        }
     }
     [alpha.to_u32(),(alpha>>32).to_u32(),gpu_565(a)|(gpu_565(b)<<16),colors]
 }
@@ -68,7 +76,7 @@ priv const GPU_OUTER: [i32;8] = [8,17,29,42,60,80,106,183]
 
 // ETC individual mode. Select the split with the larger difference
 // between the two half-block means. Selectors are column-major.
-priv fn gpu_etc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
+priv fn etc_alpha(p: [u32;16], low: u32, high: u32) -> u64 {
     let alpha = low.to_u64()<<56
     if high != low {
         // EAC table 11: -2,-5,-7,-10,+1,+4,+6,+9.
@@ -78,11 +86,18 @@ priv fn gpu_etc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
         for i in 0..16 {
             let d = (p[i]>>24).to_i32()-base.to_i32()
             let v = if d < 0 { (-d-1).to_u32() } else { d.to_u32() }
-            let k = if p[i]>>24 == 0 { 3u64 } else if v*2 <= m*5 { 0u64 } else if v <= m*5 { 1u64 } else if v*2 <= m*15 { 2u64 } else { 3u64 }
+            // The widest steps reach both ends, so clear stays clear and
+            // opaque stays opaque.
+            let k = if p[i]>>24 == 0 || p[i]>>24 == 255 { 3u64 } else if v*2 <= m*5 { 0u64 } else if v <= m*5 { 1u64 } else if v*2 <= m*15 { 2u64 } else { 3u64 }
             let n = (i%4)*4+i/4
             alpha |= (if d < 0 { k } else { k+4 })<<(45-3*n)
         }
     }
+    alpha
+}
+
+priv fn gpu_etc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
+    let alpha = etc_alpha(p,low,high)
     let left = 0i32
     let top = 0i32
     let lum: [i32;16] = [0;16]
@@ -139,55 +154,208 @@ priv fn gpu_etc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
     [gpu_swap((alpha>>32).to_u32()),gpu_swap(alpha.to_u32()),gpu_swap(header),gpu_swap(bits)]
 }
 
+// The four channels of a block apart, so that loops over them turn into
+// vector instructions. No sum here comes near the end of its type.
+priv struct Channels { r: [i32;16], g: [i32;16], b: [i32;16], a: [i32;16] }
+
+@inline(always)
+@overflow(wrap)
+priv fn channels(p: [u32;16]) -> Channels {
+    let c = Channels { r: [0;16], g: [0;16], b: [0;16], a: [0;16] }
+    for i in 0..16 {
+        c.r[i] = gpu_r(p[i]).to_i32()
+        c.g[i] = gpu_g(p[i]).to_i32()
+        c.b[i] = gpu_b(p[i]).to_i32()
+        c.a[i] = (p[i]>>24).to_i32()
+    }
+    c
+}
+
+// The first of the colors that are farthest from q, alpha included, and
+// the square of the way.
+@inline(always)
+@overflow(wrap)
+priv fn farthest(c: Channels, q: u32) -> (u64, i32) {
+    let qr = gpu_r(q).to_i32()
+    let qg = gpu_g(q).to_i32()
+    let qb = gpu_b(q).to_i32()
+    let qa = (q>>24).to_i32()
+    // The place goes into the low bits, so that the first of several wins.
+    let best = 0i32
+    for i in 0..16 {
+        let r = c.r[i]-qr
+        let g = c.g[i]-qg
+        let b = c.b[i]-qb
+        let a = c.a[i]-qa
+        best = std.num.max(best,((r*r+g*g+b*b+a*a)<<4)|(15-i.to_i32()))
+    }
+    ((15-(best&15)).to_u64(),best>>4)
+}
+
+// How far along the way from a to b each color lies, times its length.
+@inline(always)
+@overflow(wrap)
+priv fn along(c: Channels, a: u32, b: u32) -> [i32;16] {
+    let r = gpu_r(b).to_i32()-gpu_r(a).to_i32()
+    let g = gpu_g(b).to_i32()-gpu_g(a).to_i32()
+    let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
+    let alpha = (b>>24).to_i32()-(a>>24).to_i32()
+    let base = gpu_dot(a,r,g,z)+(a>>24).to_i32()*alpha
+    let d: [i32;16] = [0;16]
+    for i in 0..16 { d[i] = c.r[i]*r+c.g[i]*g+c.b[i]*z+c.a[i]*alpha-base }
+    d
+}
+
 // ASTC LDR, one partition with direct 8-bit RGBA endpoints. A weight
 // per texel keeps every texel on the same lattice as the BC3 encoder.
 // Include alpha in the projection, even on a black silhouette.
-@inline(always)
-priv fn gpu_distance(p: u32, q: u32) -> i32 {
-    let r = gpu_r(p).to_i32()-gpu_r(q).to_i32()
-    let g = gpu_g(p).to_i32()-gpu_g(q).to_i32()
-    let b = gpu_b(p).to_i32()-gpu_b(q).to_i32()
-    let a = (p>>24).to_i32()-(q>>24).to_i32()
-    r*r+g*g+b*b+a*a
-}
-
+@overflow(wrap)
 priv fn gpu_astc(p: [u32;16], low: u32) -> [u32;4] {
-    let a = 0u32
-    if low != 0 {
-        let far = -1
-        for v in p {
-            let d = gpu_distance(v,p[0])
-            if d > far { far = d; a = v }
-        }
-    }
-    let b = a
-    let span = 0
-    for v in p {
-        let d = gpu_distance(v,a)
-        if d > span { span = d; b = v }
-    }
+    let c = channels(p)
+    let a = if low == 0 { 0u32 } else { p[farthest(c,p[0]).0] }
+    let end = farthest(c,a)
+    let b = p[end.0]
+    let span = end.1
+    if span == 0 { b = a }
     // Reversed RGB sums signal blue contraction to a hardware decoder.
     if gpu_dot(a,1,1,1) > gpu_dot(b,1,1,1) {
         let swap = a
         a = b
         b = swap
     }
-    let r = gpu_r(b).to_i32()-gpu_r(a).to_i32()
-    let g = gpu_g(b).to_i32()-gpu_g(a).to_i32()
-    let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
-    let alpha = (b>>24).to_i32()-(a>>24).to_i32()
-    let base = gpu_dot(a,r,g,z)+(a>>24).to_i32()*alpha
-    let bits = 0u32
-    for v in p {
-        // Weights 0,21,43,64. Emit each pair least significant bit
-        // first starting at bit 127, opposite the endpoint stream.
-        let d = (gpu_dot(v,r,g,z)+(v>>24).to_i32()*alpha-base)*128
-        let k = if d <= 21*span { 0u32 } else if d <= 64*span { 2u32 } else if d <= 107*span { 1u32 } else { 3u32 }
-        bits = (bits<<2)|k
+    // Weights 0,21,43,64. Emit each pair least significant bit
+    // first starting at bit 127, opposite the endpoint stream.
+    let d = along(c,a,b)
+    let k: [u32;16] = [0;16]
+    for i in 0..16 {
+        let v = d[i]*128
+        k[i] = if v <= 21*span { 0u32 } else if v <= 64*span { 2u32 } else if v <= 107*span { 1u32 } else { 3u32 }
     }
+    let bits = 0u32
+    for v in k { bits = (bits<<2)|v }
     let rg = gpu_r(a)|(gpu_r(b)<<8)|(gpu_g(a)<<16)|(gpu_g(b)<<24)
     let ba = gpu_b(a)|(gpu_b(b)<<8)|((a>>24)<<16)|((b>>24)<<24)
     [0x18042|(rg<<17),(rg>>15)|(ba<<17),ba>>15,bits]
+}
+
+// BC7 mode 6: seven bits a channel with one more that all four share, and
+// sixteen steps between the two colors.
+@overflow(wrap)
+priv fn gpu_bc7(p: [u32;16]) -> [u32;4] {
+    let c = channels(p)
+    let a = p[farthest(c,p[0]).0]
+    let end = farthest(c,a)
+    let b = p[end.0]
+    let d = along(c,a,b)
+    let k: [i32;16] = [7;16]
+    if end.1 != 0 {
+        let step = 15.0f32/end.1.to_f32()
+        // A color can lie before a or behind b.
+        for i in 0..16 { k[i] = std.num.clamp((d[i].to_f32()*step+0.5).to_i32(),0,15) }
+    }
+    // The first index has no top bit, so it lies in the first half.
+    if k[0] > 7 {
+        let swap = a
+        a = b
+        b = swap
+        for i in 0..16 { k[i] = 15-k[i] }
+    }
+    // The shared bit is the lowest of alpha, which stays exact. Colors that
+    // it does not suit go up at one end and down at the other. So none gets
+    // brighter on the whole, and a block of one color comes out exact.
+    let pa = a>>24&1
+    let pb = b>>24&1
+    let one = 64u64|(pa.to_u64()<<63)
+    for i in 0..4u32 {
+        one |= seven((a>>(i*8)&255)+1,pa)<<(7+14*i)|seven(b>>(i*8)&255,pb)<<(14+14*i)
+    }
+    let two = pb.to_u64()|(k[0].to_u64()<<1)
+    for i in 1..16 { two |= k[i].to_u64()<<(4*i) }
+    [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
+}
+@inline(always)
+@overflow(wrap)
+priv fn seven(v: u32, low: u32) -> u64 { std.num.min((std.num.max(v,low)-low)>>1,127).to_u64() }
+
+// Takes the alpha out of a painted picture, for a texture of its own. There
+// it is worth more, since a block of color and alpha has one line for both.
+// Formats are 0 for a byte each, 5 for BC4 and 6 for EAC R11, which take
+// eight bytes a block. Beside a value far below, one just under 255 can come
+// out as 255. The picture gets opaque. Nobody asks for the color
+// under an alpha, so there it takes that of an opaque neighbor, which leaves
+// the block's colors to those that show.
+@overflow(wrap)
+pub fn alpha_apart(mut pixels: [u32], width: u32, height: u32, format: u32, mut out: [u32]) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let size = if format == 0 { w*h/4 } else { w*h/8 }
+    if w == 0 || w > 4096 || w%4 != 0 || h == 0 || h > 4096 || h%4 != 0 || pixels.len() < w*h || out.len() < size || format != 0 && format != 5 && format != 6 { return 0 }
+    for y in 0..h/4 {
+        for x in 0..w/4 {
+            let at = y*w*4+x*4
+            let colors: [u32;16] = [0;16]
+            let all = 0xffffffffu32
+            for row in 0..4u64 {
+                for i in 0..4u64 {
+                    let p = pixels[at+row*w+i]
+                    colors[row*4+i] = p
+                    all &= p
+                }
+            }
+            if all>>24 == 255 { // as most blocks are
+                let to = (y*w/4+x)*2
+                if format == 0 { for row in 0..4u64 { out[at/4+row*w/4] = 0xffffffff } } else {
+                    out[to] = if format == 5 { 0xffffu32 } else { 0xffff0dffu32 }
+                    out[to+1] = if format == 5 { 0u32 } else { 0xffffffffu32 }
+                }
+                continue
+            }
+            let low = 255u32
+            let high = 0u32
+            let clear = 0u32
+            for p in colors {
+                low = std.num.min(low,p>>24)
+                high = std.num.max(high,p>>24)
+                if p>>24 == 255 { clear = p }
+            }
+            if format == 0 {
+                for row in 0..4u64 { out[at/4+row*w/4] = colors[row*4]>>24|colors[row*4+1]>>24<<8|colors[row*4+2]>>24<<16|colors[row*4+3]>>24<<24 }
+            } else {
+                let block = if format == 5 { bc_alpha(colors,low,high) } else if low != high { etc_alpha(colors,low,high) } else {
+                    low.to_u64()<<56|13u64<<48|0x924924924924 // one value, and no step from it in table 13
+                }
+                let to = (y*w/4+x)*2
+                out[to] = if format == 5 { block.to_u32() } else { gpu_swap((block>>32).to_u32()) }
+                out[to+1] = if format == 5 { (block>>32).to_u32() } else { gpu_swap(block.to_u32()) }
+            }
+            for i in 0..16 { if colors[i]>>24 != 255 { pixels[at+i/4*w+i%4] = if clear != 0 { clear } else { colors[i]|0xff000000 } } }
+        }
+    }
+    (size*4).to_u32()
+}
+
+// A picture that Blood painted, with one level. Its alpha can hold any
+// value and does not say how clear a pixel is. The blocks go over the
+// pixels, 16 bytes each. Formats are 3 for ASTC 4x4 and 4 for BC7.
+@overflow(wrap)
+pub fn painted_blocks(mut pixels: [u32], width: u32, height: u32, format: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || w > 4096 || w%4 != 0 || h == 0 || h > 4096 || h%4 != 0 || pixels.len() < w*h || format < 3 || format > 4 { return 0 }
+    let dst = 0u64
+    let row: [u32;16384] = [0;16384]
+    for y in 0..h/4 {
+        // Four rows of pixels give one of blocks in the same place.
+        let _ = std.slice.copy_from(mut row[..w*4],pixels[y*w*4..(y+1)*w*4])
+        for x in 0..w/4 {
+            let colors: [u32;16] = [0;16]
+            for i in 0..16 { colors[i] = row[i/4*w+x*4+i%4] }
+            let words = if format == 3 { gpu_astc(colors,255) } else { gpu_bc7(colors) }
+            for k in 0..4 { pixels[dst+k] = words[k] }
+            dst += 4
+        }
+    }
+    (dst*4).to_u32()
 }
 
 // Input is one band of four consecutive RGBA levels. Pack forward over

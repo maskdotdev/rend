@@ -1,0 +1,199 @@
+namespace projects
+
+// Reads the blocks of painted pictures as the two specifications describe
+// them, bit by bit and without anything from the encoder.
+
+priv fn bits_at(p: [u32], block: u64, from: u32, count: u32) -> u32 {
+    let v = 0u32
+    for i in 0..count {
+        let at = from+i
+        v |= (p[block*4+(at/32).to_u64()]>>(at%32)&1)<<i
+    }
+    v
+}
+
+priv fn read_bc7(p: [u32], block: u64, i: u64) -> [u32;4] {
+    assert bits_at(p,block,0,7) == 64 // mode 6
+    let weights = [0u32,4,9,13,17,21,26,30,34,38,43,47,51,55,60,64]
+    let k = weights[(if i == 0 { bits_at(p,block,65,3) } else { bits_at(p,block,64+4*i.to_u32(),4) }).to_u64()]
+    let out = [0u32;4]
+    for c in 0..4u32 {
+        let a = bits_at(p,block,7+14*c,7)<<1|bits_at(p,block,63,1)
+        let b = bits_at(p,block,14+14*c,7)<<1|bits_at(p,block,64,1)
+        out[c.to_u64()] = ((64-k)*a+k*b+32)>>6
+    }
+    out
+}
+
+priv fn read_astc(p: [u32], block: u64, i: u64) -> [u32;4] {
+    assert bits_at(p,block,0,17) == 0x18042
+    let low = bits_at(p,block,127-2*i.to_u32(),1)
+    let high = bits_at(p,block,126-2*i.to_u32(),1)
+    let k = [0u32,21,43,64][(high<<1|low).to_u64()]
+    let out = [0u32;4]
+    for c in 0..4u32 {
+        let a = bits_at(p,block,17+16*c,8)
+        let b = bits_at(p,block,25+16*c,8)
+        out[c.to_u64()] = ((a*(64-k)+b*k)*257+32)>>14
+    }
+    out
+}
+
+/// The greatest and the mean error of a picture, all channels alike.
+priv fn missed(picture: Vec<u32>, side: u64, format: u32) -> (u32, f64) {
+    let p = picture.clone()
+    assert painted_blocks(mut p,side.to_u32(),side.to_u32(),format) == (side*side).to_u32()
+    let worst = 0u32
+    let sum = 0u64
+    for y in 0..side {
+        for x in 0..side {
+            let block = y/4*(side/4)+x/4
+            let i = y%4*4+x%4
+            let got = if format == 4 { read_bc7(p.view_of(),block,i) } else { read_astc(p.view_of(),block,i) }
+            for c in 0..4u32 {
+                let want = picture[y*side+x]>>(8*c)&255
+                let have = got[c.to_u64()]
+                let off = if want > have { want-have } else { have-want }
+                worst = std.num.max(worst,off)
+                sum += off.to_u64()
+            }
+        }
+    }
+    (worst,sum.to_f64()/(side*side*4).to_f64())
+}
+
+test "painted pictures of one color come out exact" {
+    for format in [3u32,4] {
+        for color in [0xff504f47u32,0xff000000,0xffffffff,0x005e4924,0x7f102030,0xfe010203,0x00000000,0x01ffffff] {
+            // BC7 shares the lowest bit between the channels and reaches all others in the middle of two neighbors. Only at
+            // the very ends there is none on the other side.
+            assert missed(Vec.filled(64,color),8,format).0 <= (if format == 4 && (color == 0xfe010203 || color == 0x01ffffff || color == 0xff000000) { 1u32 } else { 0 })
+        }
+    }
+}
+
+test "an alpha that holds a distance leaves the colors alone" {
+    // Water of one color, whose alpha falls from 254 to 0, with land and a bridge across.
+    let picture: Vec<u32> = []
+    for y in 0..64u32 {
+        for x in 0..64u32 { picture.push(if x < 6 { 0xff22382a } else if y == 40 || y == 41 { 0xff504f47 } else { (std.num.max(260-4*x,0)<<24)|0x5e4924 }) }
+    }
+    for format in [3u32,4] {
+        let p = picture.clone()
+        let _ = painted_blocks(mut p,64,64,format)
+        for y in 0..64u64 {
+            for x in 0..64u64 {
+                let got = if format == 4 { read_bc7(p.view_of(),y/4*16+x/4,y%4*4+x%4) } else { read_astc(p.view_of(),y/4*16+x/4,y%4*4+x%4) }
+                let want = picture[y*64+x]
+                // Land has to stay land for a shader, and deep water deep. Only
+                // where land, bridge and water meet in one block a line between
+                // two colors cannot hold all three.
+                if x >= 4 && x < 8 && y >= 40 && y < 44 { continue }
+                if want>>24 == 255 { assert got[3] == 255 }
+                if x > 8 && !(y >= 40 && y < 44) {
+                    for c in 0..3u32 { assert got[c.to_u64()]+1 >= want>>(8*c)&255 && got[c.to_u64()] <= (want>>(8*c)&255)+1 }
+                    assert got[3]+3 >= want>>24 && got[3] <= (want>>24)+3
+                }
+            }
+        }
+    }
+}
+
+priv fn read_alpha(p: [u32], block: u64, i: u64, format: u32) -> f64 {
+    if format == 5 {
+        let a = p[block*2]&255
+        let b = p[block*2]>>8&255
+        let at = 16+3*i.to_u32()
+        let v = 0u32
+        for n in 0..3u32 { v |= (p[block*2+((at+n)/32).to_u64()]>>((at+n)%32)&1)<<n }
+        // From the brighter to the darker, or all alike.
+        assert a > b || v == 0
+        return if v == 0 { a.to_f64() } else if v == 1 { b.to_f64() } else { ((8-v)*a+(v-1)*b).to_f64()/7.0 }
+    }
+    // Eleven bits, with the first byte on top and the columns before the rows.
+    let bytes = [0u64;8]
+    for n in 0..8u64 { bytes[n] = (p[block*2+n/4]>>(8*(n%4)).to_u32()&255).to_u64() }
+    let all = 0u64
+    for n in 0..8u64 { all = all<<8|bytes[n] }
+    let v = all>>(45-3*(i%4*4+i/4))&7
+    let table = if bytes[1]&15 == 11 { [-2i32,-5,-7,-10,1,4,6,9] } else { [-1i32,-2,-3,-10,0,1,2,9] }
+    assert bytes[1]&15 == 11 || bytes[1]&15 == 13
+    let steps = (bytes[1]>>4).to_i32()
+    let value = bytes[0].to_i32()*8+4+table[v]*(if steps == 0 { 1 } else { steps*8 })
+    std.num.clamp(value,0,2047).to_f64()*255.0/2047.0
+}
+
+test "a color that lies before both ends of its block harms no other" {
+    // From the first end the way to the fifth pixel leads away from the second.
+    let picture = Vec.filled(16,0xff005000u32)
+    for (i,v) in [(0u64,0xff000032u32),(1,0xff000064),(2,0xff005064),(3,0xff005000),(4,0xff002878)] { picture[i] = v }
+    let off = missed(picture,4,4)
+    assert off.0 <= 80 && off.1 < 12.0
+    let p = picture.clone()
+    let _ = painted_blocks(mut p,4,4,4)
+    for i in 5..16u64 { assert read_bc7(p.view_of(),0,i)[0] <= 1 }
+}
+
+test "an alpha of its own stays exact where it matters" {
+    // Land, a pier of one pixel, a bridge, and water whose depth grows away from them.
+    let picture: Vec<u32> = []
+    for y in 0..32u32 {
+        for x in 0..64u32 { picture.push(if x < 6 { 0xff22382a } else if x < 20 && y == 9 || y == 21 || y == 22 { 0xff504f47 } else { (std.num.max(258-4*x,0)<<24)|0x5e4924 }) }
+    }
+    for format in [0u32,5,6] {
+        let p = picture.clone()
+        let out = Vec.filled(512,0u32)
+        assert alpha_apart(mut p,64,32,format,mut out) == (if format == 0 { 2048u32 } else { 1024 })
+        for y in 0..32u64 {
+            for x in 0..64u64 {
+                let want = picture[y*64+x]
+                let got = if format == 0 { (out[(y*64+x)/4]>>(8*(x%4)).to_u32()&255).to_f64() } else { read_alpha(out.view_of(),y/4*16+x/4,y%4*4+x%4,format) }
+                // The shader of a map takes all above 254.4 for land.
+                assert (got > 254.4) == (want>>24 == 255)
+                let near = y/4 == 2 && x < 20 || y/4 == 5 || x < 8
+                assert (got-(want>>24).to_f64()).abs() <= (if format == 0 { 0.0f64 } else if near { 24.0 } else { 2.0 })
+                // What shows keeps its color, and all is opaque.
+                assert p[y*64+x]>>24 == 255 && (want>>24 != 255 || p[y*64+x] == want)
+                if x < 20 && y >= 8 && y < 12 { assert p[y*64+x] == 0xff22382a || p[y*64+x] == 0xff504f47 }
+            }
+        }
+    }
+    // Beside a shore the depths are close to that of land, which none of them may become or make different.
+    for deepest in 1..60u32 {
+        let coast: Vec<u32> = []
+        for i in 0..16u32 { coast.push(if i%4 == 0 { 0xff22382a } else { (254-deepest*(i%4-1)/2)<<24|0x5e4924 }) }
+        for format in [5u32,6] {
+            let p = coast.clone()
+            let out = Vec.filled(2,0u32)
+            let _ = alpha_apart(mut p,4,4,format,mut out)
+            for i in 0..16u64 { assert i%4 != 0 || read_alpha(out.view_of(),0,i,format) > 254.4 }
+        }
+    }
+    let p = picture.clone()
+    let small = Vec.filled(100,0u32)
+    assert alpha_apart(mut p,64,32,5,mut small) == 0 && alpha_apart(mut p,64,32,4,mut small) == 0 && p == picture
+}
+
+test "any picture keeps its large shapes" (seed: u64) {
+    let dice = seed*7919+1
+    let picture: Vec<u32> = []
+    for y in 0..32u32 {
+        for x in 0..32u32 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let noise = (dice>>40).to_u32()
+            // Two colors with an edge between them and a little noise.
+            let color = if (x*3+y*5+seed.to_u32()%7)/40%2 == 0 { 0xc0504f47u32 } else { 0x30203a25 }
+            picture.push(color+(noise&0x03030303))
+        }
+    }
+    let bc7 = missed(picture,32,4)
+    let astc = missed(picture,32,3)
+    assert bc7.0 <= 12 && bc7.1 < 2.0
+    assert astc.0 <= 34 && astc.1 < 3.0
+}
+
+test "painted pictures of the wrong size are refused and left alone" {
+    let p = Vec.filled(64,7u32)
+    for (w,h,format) in [(8u32,8u32,2u32),(8,8,5),(6,8,3),(8,6,3),(0,8,3),(8,12,3),(4100,4,4)] { assert painted_blocks(mut p,w,h,format) == 0 }
+    for v in p { assert v == 7 }
+}
