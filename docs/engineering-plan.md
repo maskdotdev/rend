@@ -806,7 +806,7 @@ Retain a small set of before-and-after sheets and an actual motion capture per a
 - **Gameplay building blocks.** Use the guide to test fixed-step movement, collisions, camera coordinates, input buffering, deterministic randomness, animation events and scene transitions. Share reusable operations when a second project needs them. Keep rules in the game.
 - **Sound and interaction.** Bound simultaneous voices and decoded audio memory. Check touch, keyboard, controller, pause, focus loss, device reconnect and audio synchronization under load. Keep audio and vibration out of simulation state.
 - **Networked games.** Preserve one recorded path for outside facts. Test delayed or duplicate replies, reconnect, mixed versions, offline reproduction and local two-player sessions. Budget bandwidth and recovery time before promoting a general networking feature.
-- **Support after shipping.** Provide an opt-in diagnostic bundle with build and content identities, relevant timings, the first failing tick and a redacted reproduction where safe. Test that personal input and credentials stay out. Rehearse a release withdrawal from the report.
+- **Support after shipping.** Provide an opt-in diagnostic bundle with build and content identities, relevant timings, the first failing tick and a redacted reproduction where safe. Test that personal input and credentials stay out. Rehearse a release withdrawal from the report. The [bug recorder](recorder.md) is the first part: it keeps the last minutes of a headless run and replays them under the build that made them. Leaving out private words and reports from shipped players are still to come.
 
 ## 6 · Keep ambition without making every experiment permanent
 

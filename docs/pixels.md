@@ -105,6 +105,18 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 
 Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
+## Keep the last minutes before a stop
+
+A typed game with `"recorder": {}` in its `export.json` can record itself in memory of a fixed size. When its rules stop, the last minutes become a file that stops again at the same input.
+
+```sh
+./rend playtest GAME --policy NAME --seed 3 --report stop.report
+./rend replay GAME stop.report
+./rend replay GAME stop.report --rules current   # after a fix
+```
+
+[The bug recorder](recorder.md) explains what a report holds, what it survives and what it cannot do yet.
+
 ## Pack and draw with Blood
 
 Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. For games with `"art": true`, Blood reads `assets/pack.json`. It accepts plain PNG sprite grids with optional `count`, nearest-neighbor `scaled` sizes and `diamond`, MRL backdrops and mono PCM16 WAV cues. An empty recipe produces the version-six header. Blood decodes still WebP sprite sheets directly, including lossy VP8 with raw or compressed alpha and lossless VP8L. Images are limited to 4096 × 4096 and lossless streams to 1024 entropy groups. Browser packages retain the original backgrounds. Blood smooths PNG and WebP sheets with a Mitchell filter at original or scaled sizes. It samples across neighboring cells and clamps at the sheet boundary. The two bundled bitmap fonts, `cinzel` and `fira-sans`, support sizes 4 through 128. Blood reads the requested sizes from [the font data](../tools/art/strikes/README.md) and includes only the selected glyphs and metrics. Both paths use the same Blood sprite, backdrop and sound encoders.
