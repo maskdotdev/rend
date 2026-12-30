@@ -226,6 +226,22 @@ static void report_sample(double submission, void (^report)(id<MTLDrawable>)) {
     report((id<MTLDrawable>)item);
 }
 
+static bool delivered(void) {
+    __block bool heard = false;
+    dispatch_async(dispatch_get_main_queue(), ^{ heard = true; });
+    for (int i = 0; i < 500 && !heard; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+    return heard;
+}
+
+static bool ready_frame(void) {
+    quads_deadline(0, 1.0 / 120, 0, false);
+    [display free];
+    if (!show(0.5)) return false;
+    [finishing waitUntilCompleted];
+    finishing = nil;
+    return true;
+}
+
 static void steady_layer(void) {
     quads_sample = report_sample;
     quads_watch = remember;
@@ -233,18 +249,8 @@ static void steady_layer(void) {
     delivery = 3.5 / 120;
     int n = 0;
     while (n < 480 && display.maximumDrawableCount == 3) {
-        quads_deadline(0, 1.0 / 120, 0, false);
         const int checked = samples;
-        [display free];
-        if (!show(0.5)) { ok = false; break; }
-        [finishing waitUntilCompleted];
-        finishing = nil;
-        if (samples != checked) {
-            __block bool heard = false;
-            dispatch_async(dispatch_get_main_queue(), ^{ heard = true; });
-            for (int i = 0; i < 500 && !heard; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
-            if (!heard) { ok = false; break; }
-        }
+        if (!ready_frame() || (samples != checked && !delivered())) { ok = false; break; }
         if (++n == 320) {
             expect(samples >= 2 && samples < 5, "a busy compositor is sampled sparsely");
             delivery = 2.5 / 120;
@@ -252,6 +258,37 @@ static void steady_layer(void) {
     }
     expect(ok && n > 320, "three refreshes in flight keep the third surface even when both lists are free");
     expect(n < 480 && display.maximumDrawableCount == 2, "prompt presentations let the player retire the extra surface");
+    quads_sample = NULL;
+    quads_watch = NULL;
+}
+
+// A compositor may never report a presentation, or report it after a hide.
+// Neither case should hold a third surface through another quiet period.
+static void (^late_report)(id<MTLDrawable>);
+static double offered;
+static void postpone(double submission, void (^report)(id<MTLDrawable>)) {
+    offered = submission;
+    late_report = report;
+}
+
+static void unanswered(bool hide) {
+    clusters(120);
+    quads_sample = postpone;
+    quads_watch = remember;
+    int left = 360;
+    while (!late_report && --left) if (!ready_frame()) break;
+    bool ok = late_report != nil;
+    if (ok && hide) {
+        ok = quads_trim(true, CACurrentMediaTime());
+        Sample *item = [Sample new];
+        item.presentedTime = offered + 3.5 / 120;
+        late_report((id<MTLDrawable>)item);
+        ok = delivered() && ok;
+    }
+    for (int i = 0; ok && i < 32 && display.maximumDrawableCount == 3; ++i) ok = ready_frame();
+    expect(ok && display.maximumDrawableCount == 2,
+           hide ? "a report from before a hide cannot delay recovery" : "recovery never waits for a missing presentation");
+    late_report = nil;
     quads_sample = NULL;
     quads_watch = NULL;
 }
@@ -414,6 +451,8 @@ int main(int argc, char **argv) {
         clusters(60);
         clusters(120);
         steady_layer();
+        unanswered(false);
+        unanswered(true);
         quads_deadline(0, 1.0 / 60, 0, false);
         expired_surfaces();
         quiet_display();
