@@ -14,7 +14,7 @@ priv fn material_packages(root: str, home: str) -> Vec<MaterialPackage> needs { 
     let manifest = path_resolve(root, path_join(home, "package.blood"))
     if !path_exists(manifest) { return out }
     let space = PathSpace { root: root.clone() }
-    let graph = path_graph(mut space, Found { name: path_first_name(path_read(manifest)?) ?? "", home: home.clone() })?
+    let graph = path_graph(mut space, Found { name: path_first_name(path_read(manifest)?) ?? "", home: home.clone() }, home)?
     let names: Vec<str> = [package.name.clone() for package in graph[1..]]
     names.sort()
     for name in names { for package in graph[1..] {
