@@ -21,7 +21,12 @@ fn pretended(dir: str, name: str, programs: [(str, str)], system: str = "Linux")
     // The pretended Blood says what it was asked, which shows whether the launcher let a request through.
     let made: Vec<(str, str)> = [("uname", "echo $system"),
         ("blood", "if [ \"$$1\" = --version ]; then echo 'blood $version'; else echo \"blood $$*\"; fi")]
-    for (program, text) in programs { made.push((program.clone(), "echo '$text'")) }
+    for (program, text) in programs {
+        // projects_key hashes files, then pipes their digests to sha256sum without arguments.
+        // Closing that pipe early can make the launcher's printf report an I/O error.
+        let input = if program == "sha256sum" { "if [ \"$$#\" = 0 ]; then /bin/cat >/dev/null; fi\n" } else { "" }
+        made.push((program.clone(), "${input}echo '$text'"))
+    }
     // The launcher starts itself for the starter.
     let modes: Vec<str> = ["755", "$own/rend"]
     for (program, body) in made {
