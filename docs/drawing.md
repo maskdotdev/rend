@@ -245,7 +245,8 @@ named them. Each one has its `key` and its `bytes`.
 | More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console says so. |
 
 Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
-nobody needs any more is only given up when another waits. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
+nobody needs any more is given up at once when another waits for its place, and otherwise after a second, so a camera that turns
+back finds it still on its way. Each time that this was too soon, the same tile gets twice as long, so a slow server gets there too. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
 were not needed for longest leave first. It counts a tile on its way as large as the ones before it were, so for a moment there can be
 more. A single piece whose tiles need more gets them all the same. A server on another host has to
 allow requests from the page. Tiles never reach the world or a recording.
