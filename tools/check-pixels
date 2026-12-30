@@ -32,8 +32,8 @@ case "$*" in
 esac
 
 check_phase 'Tools and game tests'
-node --test tests/tools.mjs
 export BLOOD_NO_VERDICT_CACHE=1
+./rend blood test tests/commands -k "tools:" --engine native --format=compact
 ./rend test quiver --format=compact
 ./rend test riftfall --format=compact
 ./rend test driftline --format=compact

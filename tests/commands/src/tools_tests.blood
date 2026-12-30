@@ -1,0 +1,188 @@
+namespace commands
+
+// ./rend blood test tests/commands -k "tools:" --engine native
+//
+// Which compiler and linker the launcher picks, and what it says when one is missing or too old. The compilers here
+// are pretended and only know their version, so nothing is downloaded or built.
+
+fn ubuntu(version: str) -> str { "Ubuntu clang version $version (1ubuntu1)" }
+
+/// The checkout `name` in `dir`, which has only the launcher, and beside it the programs that its PATH finds. Each one
+/// prints its text. The compilers of this computer stay off that PATH.
+fn pretended(dir: str, name: str, programs: [(str, str)], system: str = "Linux") -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let root = home()?
+    // The space belongs to the test.
+    let own = "$dir/$name checkout"
+    let bin = "$own/bin"
+    if run("/bin/mkdir", ["-p", bin.clone()])?.code != 0 { fail broken("cannot make $bin") }
+    write("$own/rend", bytes("$root/rend")?)?
+    let version = between(read("$root/rend")?, "blood_version=", "\n")?
+    // The pretended Blood says what it was asked, which shows whether the launcher let a request through.
+    let made: Vec<(str, str)> = [("uname", "echo $system"),
+        ("blood", "if [ \"$$1\" = --version ]; then echo 'blood $version'; else echo \"blood $$*\"; fi")]
+    for (program, text) in programs { made.push((program.clone(), "echo '$text'")) }
+    // The launcher starts itself for the starter.
+    let modes: Vec<str> = ["755", "$own/rend"]
+    for (program, body) in made {
+        write("$bin/$program", std.bytes.of_str("#!/bin/sh\n$body\n"))?
+        modes.push("$bin/$program")
+    }
+    if run("/bin/chmod", modes)?.code != 0 { fail broken("cannot start the programs in $bin") }
+    for tool in ["dirname", "mkdir", "flock", "lockf", "readlink", "sed"] {
+        for folder in ["/usr/bin", "/bin"] {
+            if run("/bin/test", ["-x", "$folder/$tool"])?.code == 0 {
+                let _ = run("/bin/ln", ["-sf", "$folder/$tool", "$bin/$tool"])?
+            }
+        }
+    }
+    own
+}
+
+/// `more` sets variables. Everything else in the environment of the test stays away from the launcher.
+fn launched(own: str, args: [str], more: [str] = []) -> Said needs { std.sys.Process } fails { Broken } {
+    let said = run("/usr/bin/env", joined(joined(["-i", "PATH=$own/bin", "BLOOD=blood"], more), joined(["/bin/sh", "$own/rend"], args)))?
+    Said { code: said.code, out: said.out.trim().clone(), err: said.err.trim().clone() }
+}
+
+fn prints(own: str, args: [str], text: str, more: [str] = []) needs { std.sys.Process } fails { Broken } {
+    let said = launched(own, args, more)?
+    if said.code != 0 || said.out != text || said.err != "" {
+        fail broken("${std.text.join(args.to_vec(), " ")} ended with ${said.code}, not with $text: ${said.out} ${said.err}")
+    }
+}
+
+/// One line that has all of these parts.
+fn refuses(own: str, args: [str], parts: [str], more: [str] = []) needs { std.sys.Process } fails { Broken } {
+    let said = launched(own, args, more)?
+    if said.code != 1 || said.out != "" || said.err.contains("\n") || parts.any({ part => !said.err.contains(part) }) {
+        fail broken("${std.text.join(args.to_vec(), " ")} ended with ${said.code}: ${said.out} ${said.err}")
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: an old Clang stops a build with its version, the needed one and a way out" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let own = pretended(dir, "old", [("clang", ubuntu("14.0.0")), ("wasm-ld", "LLD 14.0.0")])?
+        for verb in ["build", "test", "bench", "run"] {
+            refuses(own, ["blood", verb.clone(), "app.main"], ["Clang 16 or newer", "clang is version 14.0.0", "apt-get install clang-19 lld-19", "BLOOD_CC"])?
+        }
+        refuses(own, ["blood", "build", "app.main", "--target", "wasm32-unknown-unknown"], ["Clang 19 or newer", "14.0.0"])?
+        // Each kind of build has its own oldest Clang.
+        for (kind, oldest) in [("native", 16u32), ("check", 18), ("wasm", 19)] {
+            let before = pretended(dir, "$kind before", [("clang", ubuntu("${oldest - 1}.1.8")), ("wasm-ld", "LLD")])?
+            refuses(before, ["tools", kind.clone()], ["Clang $oldest or newer", "version ${oldest - 1}.1.8"])?
+            let since = pretended(dir, "$kind since", [("clang", ubuntu("$oldest.1.8")), ("wasm-ld", "LLD")])?
+            assert launched(since, ["tools", kind.clone()])?.code == 0
+        }
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: the starter needs no Node, and the server of a game says that it does" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "tools")?
+        defer { remove([dir.clone()]) }
+        let version = between(read("$root/rend")?, "blood_version=", "\n")?
+        let ready = "Ready for ./rend new, dev and web export (Blood $version, clang, wasm-ld)"
+        let own = pretended(dir, "without", [("clang", ubuntu("20.1.2")), ("wasm-ld", "LLD 20.1.2")])?
+        prints(own, ["tools", "starter"], ready)?
+        prints(pretended(dir, "with", [("clang", ubuntu("20.1.2")), ("wasm-ld", "LLD 20.1.2"), ("node", "")])?, ["tools", "starter"], ready)?
+        // A failure of the launcher is as readable for a program as one of the commands.
+        let said = launched(own, ["dev", "moth", "--server", "--json"])?
+        let answer = std.json.Value.parse(said.out) ?? fail broken("no report: ${said.out} ${said.err}")
+        let cause = text(answer, "cause")
+        assert said.code == 1 && said.err == "rend: $cause" && cause.contains("requires Node.js")
+        assert text(answer, "feature") == "dev" && text(answer, "ok") == "false"
+        assert text(answer, "next") == "Install Node.js, then run the same command again"
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: commands that compile nothing never look for Clang" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let own = pretended(dir, "bare", [])?
+        prints(own, ["blood", "check"], "blood check")?
+        prints(own, ["blood", "show", "app.main"], "blood show app.main")?
+        prints(own, ["blood", "test", "--engine", "vm"], "blood test --engine vm")?
+        prints(own, ["blood", "build", "--help"], "blood build --help")?
+        assert launched(own, ["blood-path"])?.code == 0
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: the launcher judges the compiler that Blood would pick" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let (old, fine) = (ubuntu("14.0.0"), ubuntu("20.1.2"))
+        prints(pretended(dir, "newest", [("clang", old.clone()), ("clang-18", old.clone()), ("clang-20", fine.clone())])?, ["tools", "native"], "clang-20")?
+        // Blood takes a numbered compiler first, even an older one.
+        refuses(pretended(dir, "numbered", [("clang", fine.clone()), ("clang-14", old.clone())])?, ["tools", "native"], ["clang-14 is version 14"])?
+        prints(pretended(dir, "known", [("clang-24", old.clone()), ("clang-23", fine.clone()), ("clang-cl", old.clone())])?, ["tools", "native"], "clang-23")?
+        let own = pretended(dir, "chosen", [("clang", old.clone()), ("mine", fine.clone())])?
+        prints(own, ["tools", "native"], "mine", ["BLOOD_CC=mine"])?
+        refuses(own, ["tools", "native"], ["version 14"], ["BLOOD_CLANG=mine"])?
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: the Clang of a checkout brings its linker and gives way to a choice" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let own = pretended(dir, "own", [("clang", ubuntu("14.0.0")), ("modern", ubuntu("19.1.0")), ("wasm-ld", "LLD")])?
+        let local = "$own/.rend/llvm/bin"
+        if run("/bin/mkdir", ["-p", local.clone()])?.code != 0 { fail broken("cannot make $local") }
+        let _ = run("/bin/ln", ["-s", "$own/bin/wasm-ld", "$local/wasm-ld"])?
+        prints(own, ["tools", "wasm-ld"], "wasm-ld")?
+        let _ = run("/bin/ln", ["-s", "$own/bin/modern", "$local/clang"])?
+        prints(own, ["tools", "wasm"], "$local/clang\n$local/wasm-ld")?
+        prints(own, ["tools", "wasm"], "$local/clang\nwasm-ld", ["BLOOD_WASM_LD=wasm-ld"])?
+        prints(own, ["tools", "wasm"], "modern\nwasm-ld", ["BLOOD_CC=modern"])?
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: a compiler with version numbers of its own is accepted" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        prints(pretended(dir, "apple", [("clang", "Apple clang version 15.0.0 (clang-1500.3.9.4)")])?, ["tools", "native"], "clang")?
+        prints(pretended(dir, "silent", [("clang", "a wrapper that says nothing useful")])?, ["tools", "native"], "clang")?
+        let mac = pretended(dir, "mac", [("clang", "Homebrew clang version 14.0.0")], "Darwin")?
+        prints(mac, ["tools", "native"], "clang")?
+        refuses(mac, ["tools", "native"], ["brew install"], ["BLOOD_CC=clang"])?
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: missing programs are named" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let bare = pretended(dir, "bare", [])?
+        refuses(bare, ["tools", "native"], ["clang is missing"])?
+        refuses(bare, ["tools", "native"], ["/no/clang is missing"], ["BLOOD_CC=/no/clang"])?
+        let own = pretended(dir, "linkless", [("clang", ubuntu("19.1.1"))])?
+        refuses(own, ["tools", "wasm"], ["/no/ld is missing"], ["BLOOD_WASM_LD=/no/ld"])?
+        prints(pretended(dir, "linkers", [("wasm-ld", "LLD"), ("wasm-ld-19", "LLD"), ("wasm-ld-20", "LLD")])?, ["tools", "wasm-ld"], "wasm-ld-20")?
+    }
+}
+
+// The linkers that Homebrew installs have fixed places, which a Mac cannot hide from this test.
+@timeout(ms: 120000)
+@target(os: "linux")
+test "tools: a missing linker is named with the package that has it" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let own = pretended(dir, "linkless", [("clang", ubuntu("19.1.1"))])?
+        refuses(own, ["tools", "wasm"], ["wasm-ld is missing", "lld-19"])?
+    }
+}

@@ -398,7 +398,6 @@ tests/siege/tactics.mjs
 tests/siege/web-host.mjs
 tests/sprite-renderer.mjs
 tests/studio.mjs
-tests/tools.mjs
 tests/wasm/check.mjs
 tests/wasm/games.mjs
 tests/wasm/module.mjs
