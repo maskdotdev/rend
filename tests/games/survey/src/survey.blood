@@ -1,0 +1,172 @@
+namespace survey
+
+// A reticle over a world that goes round. It is the smallest game that uses packages/map: `map.View` says which pieces lie
+// under the screen, also across the seam, and `map.source` which tile each belongs to.
+
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+const UP: u32 = 4
+const DOWN: u32 = 8
+const PRESS: u32 = 16 // and 32 comes with every place of the pointer
+const NEARER: u32 = 64
+const FARTHER: u32 = 128
+
+const MIDDLE: i64 = map.WORLD / 2
+const WIDTH: i32 = 640
+const HEIGHT: i32 = 360
+const WIDEST: u32 = 2
+const FINE: u32 = 4 // a station counts from this level on
+const DEEPEST: u32 = 6
+const TILES: u32 = 3 // the finest level with tiles of its own
+const NEAR: i64 = 20 // pixels
+const HOLD: u32 = 30
+const STATIONS: u32 = 3
+const LONG: u32 = 3600
+const PLUS: rend.Area = rend.Area { x: 592, y: 264, w: 40, h: 40 }
+const MINUS: rend.Area = rend.Area { x: 592, y: 312, w: 40, h: 40 }
+
+/// `x` and `y` are the middle of the screen in units of the map, which starts right at the seam.
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    x: i64 = 0, y: i64 = MIDDLE,
+    seed: u32 = 0, tick: u32 = 0, zoom: u32 = WIDEST, held: u32 = 0,
+    grab_x: i32 = 0, grab_y: i32 = 0, dragging: u32 = 0,
+    found: u32 = 0, still: u32 = 0, seams: u32 = 0
+}
+
+fn round(x: i64) -> i64 { x & (map.WORLD - 1) }
+/// The short way from one place to another, which may lead over the seam.
+fn way(from: i64, to: i64) -> i64 { round(to - from + MIDDLE) - MIDDLE }
+fn within(a: rend.Area, x: i32, y: i32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+
+fn World.over(w: World) -> bool { w.found >= STATIONS || w.tick >= LONG }
+
+fn World.view(w: World) -> map.View {
+    map.View { x: w.x, y: w.y, step: (map.WORLD >> w.zoom.to_i64()) / map.SHOWN, width: WIDTH.to_i64(), height: HEIGHT.to_i64() }
+}
+
+/// How many pixels the next station is away. Every one lies on the other side of the seam than the one before.
+fn World.ahead(w: World) -> (i64, i64) {
+    let pixel = (map.WORLD >> WIDEST.to_i64()) / map.SHOWN
+    let far = (200 + rend.below(w.seed, w.found, 200)).to_i64() * pixel
+    let down = (rend.below(w.seed ^ 0x51ee, w.found, 240).to_i64() - 120) * pixel
+    let step = w.view().step
+    (way(w.x, if w.found % 2 == 0 { 0 - far } else { far }) / step, (MIDDLE + down - w.y) / step)
+}
+
+/// Moves the reticle by pixels of the screen.
+fn World.pan(mut w: World, across: i32, down: i32) {
+    let step = w.view().step
+    let x = w.x + across.to_i64() * step
+    if x != round(x) { w.seams += 1 }
+    w.x = round(x)
+    w.y = std.num.clamp(w.y + down.to_i64() * step, 0, map.WORLD - 1)
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn fingers(mut w: Self, list: [rend.play.Finger]) {
+        let f = list[0]
+        if f.phase == .Landed { w.dragging = if within(PLUS, f.x, f.y) || within(MINUS, f.x, f.y) { 0 } else { 1 } }
+        else if w.dragging != 0 && !w.over() { w.pan(w.grab_x - f.x, w.grab_y - f.y) }
+        if f.phase == .Left || f.phase == .Canceled { w.dragging = 0 }
+        w.grab_x = f.x
+        w.grab_y = f.y
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        let held = input.keys
+        let pressed = held & ~w.held
+        w.held = held
+        let tap = pressed & PRESS != 0
+        let nearer = pressed & NEARER != 0 || tap && within(PLUS, input.x.to_i32(), input.y.to_i32())
+        let farther = pressed & FARTHER != 0 || tap && within(MINUS, input.x.to_i32(), input.y.to_i32())
+        if nearer && w.zoom < DEEPEST { w.zoom += 1 }
+        if farther && w.zoom > WIDEST { w.zoom -= 1 }
+
+        let across = 4 * ((held & RIGHT) / RIGHT).to_i32() - 4 * (held & LEFT).to_i32()
+        let down = 4 * ((held & DOWN) / DOWN).to_i32() - 4 * ((held & UP) / UP).to_i32()
+        if across != 0 || down != 0 { w.pan(across, down) }
+
+        let (east, south) = w.ahead()
+        let on = w.view().level() >= FINE && east * east + south * south < NEAR * NEAR
+        w.still = if on { w.still + 1 } else { 0 }
+        if w.still == HOLD {
+            w.found += 1
+            w.still = 0
+        }
+    }
+
+    // A touch is a click, which only the two buttons hear, and never an arrow.
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 { 0 }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        let (east, south) = w.ahead()
+        let far = std.num.max(std.num.max(east, 0 - east), std.num.max(south, 0 - south))
+        if far > 400 && w.zoom > WIDEST { return if w.held & FARTHER == 0 { FARTHER } else { 0 } }
+        if far <= 4 { return if w.zoom < FINE && w.held & NEARER == 0 { NEARER } else { 0 } }
+        let keys = if east > 4 { RIGHT } else if east < 0 - 4 { LEFT } else { 0u32 }
+        keys | if south > 4 { DOWN } else if south < 0 - 4 { UP } else { 0u32 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.found >= STATIONS { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.found
+        fields[1] = w.seams
+        fields[2] = w.tick
+        3
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, WIDTH, HEIGHT), 0x101820ff)
+        // Between two ticks the ground is on its way, the short way round.
+        let at = w
+        if before.zoom == w.zoom {
+            at.x = round(before.x + way(before.x, w.x) * blend.to_i64() / 256)
+            at.y = before.y + (w.y - before.y) * blend.to_i64() / 256
+        }
+        let v = at.view()
+        let level = v.level()
+        let wide = map.WORLD >> level.to_i64()
+        let pieces: Vec<map.Wanted> = []
+        v.pieces(level, mut pieces)
+        for p in pieces {
+            if p.soon != 0 { break } // the rest is out of view
+            let x = ((p.column * wide - v.x) / v.step).to_i32() + WIDTH / 2
+            let y = ((p.y.to_i64() * wide - v.y) / v.step).to_i32() + HEIGHT / 2
+            let side = (wide / v.step).to_i32()
+            let tile = map.source(level, p.x, p.y, TILES, 0) ?? map.Piece {}
+            c.solid(rend.area(x, y, side, side), if (tile.tile_x + tile.tile_y) % 2 == 0 { 0x31543fff } else { 0x3b6249ff })
+            c.solid(rend.area(x, y, side, 1), 0x7fa58a80)
+            // The seam is the west side of the first column.
+            if p.x == 0 { c.solid(rend.area(x - 1, y, 3, side), 0xe0785cff) } else { c.solid(rend.area(x, y, 1, side), 0x7fa58a80) }
+        }
+
+        for button in [PLUS, MINUS] {
+            c.solid(button, 0x101820d0)
+            c.solid(rend.area(button.x + 12, button.y + 18, 16, 4), 0xffffffff)
+        }
+        c.solid(rend.area(PLUS.x + 18, PLUS.y + 12, 4, 16), 0xffffffff)
+
+        // A station out of view waits at the edge.
+        if w.found < STATIONS {
+            let (east, south) = at.ahead()
+            let x = std.num.clamp(east + 320, 10, 630).to_i32()
+            let y = std.num.clamp(south + 180, 10, 350).to_i32()
+            c.disc(x, y, 7, if w.zoom >= FINE { 0xffd27aff } else { 0xffd27a90 })
+        }
+        c.ring(rend.around(320, 180, NEAR.to_i32()), if w.still != 0 { 0xffffffff } else { 0xffffff90 }, 40)
+        c.solid(rend.area(319, 172, 2, 16), 0xffffffff)
+        c.solid(rend.area(312, 179, 16, 2), 0xffffffff)
+        for i in 0..STATIONS { c.disc(20 + i.to_i32() * 20, 20, 6, if i < w.found { 0xffd27aff } else { 0x101820ff }) }
+    }
+}

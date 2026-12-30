@@ -2,7 +2,7 @@
 
 The optional package [`map`](../packages/map) turns [vector tiles](https://github.com/mapbox/vector-tile-spec), the format in which maps of the world travel, into pictures of the ground. It runs anywhere Blood runs, needs no canvas and no graphics card, and gives the same bytes on every device. A game that does not name it is built without it.
 
-It only paints. The caller brings the bytes, decides which piece it needs and says how each kind of thing looks. The package knows no server and no style.
+The package can plan a view and paint its pieces. The caller brings the bytes and says how each kind of thing looks. The package knows no server and no style.
 
 ```blood
 let ground = map.tile()
@@ -94,13 +94,19 @@ The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls w
 let view = map.View { x, y, step, width: 1080, height: 2400, east: 900, south: 0 } // the middle, units to a pixel, pixels a second
 view.pieces(view.level(), mut wanted)
 for piece in wanted { /* piece.soon is 0 in view, or the milliseconds until it is seen */ }
-let own = map.source(level, piece.x, piece.y, 15, 0)   // the best tile there is
-let draft = map.source(level, piece.x, piece.y, 15, 3) // three levels coarser, for the meantime
+let own = map.source(level, piece.x, piece.y, 15, 0, 512)   // the best tile there is
+let draft = map.source(level, piece.x, piece.y, 15, 3, 512) // three levels coarser, for the meantime
 ```
 
-Pieces in view come first, from the middle outwards, then those ahead of a moving view. Load in this order:
+Pieces in view come first, from the middle outwards, then those ahead of a moving view. A nearby piece behind it waits until the ones on the way have had a turn. The times outside the view are estimates. At rest, the margin on each side is 260 pixels.
 
-1. A few tiles from 8, 5 and 3 levels further up. One of them serves dozens of pieces, so there is nearly always something to paint a draft from.
+A screen can be up to 65,536 pixels on each side, with up to one world per pixel. A step below one is taken as one. The centre can be up to 2²¹ worlds east or west of the origin and a world past either end north or south. An empty or invalid view, a level above 22 or a request for more than 1,024 pieces including the margin gives an empty list. Reuse the list from one call to the next.
+
+When zooming out, do not ask for a whole grid at the old, finer level. For each picture still held, `view.copies(old_level, x, y)` gives the first visible column and the number of copies, or `.None`. The next copy is `1 << old_level` columns further east. Draw by column, fetch by the wrapped `x`, and keep just one picture of each piece.
+
+Load in this order:
+
+1. A few coarser tiles, furthest first. Give `source` the side of the picture in pixels and skip a draft when it returns `.None`. A 512-pixel piece can use a tile up to seven levels above the piece, a 1,024-pixel one up to six. Count from the piece even when the finest available tile is already a few levels up.
 2. The own tiles of the pieces, and paint each draft again when its tile is there.
 3. Cancel what left the list, or a fast scroll fills the line with what nobody sees any more.
 
@@ -147,4 +153,14 @@ With two pictures over all the land, two over the water and a shore of eight rim
 
 A picture is painted in bands of at most 256 rows, every rule for one band and then the next. What is worked on stays in the cache that way, and a painter keeps about 1 MiB whatever the size of the picture.
 
-No phone has been measured yet.
+These timings describe a desktop. They do not predict a phone’s frame rate.
+
+## Try it in a game
+
+[`tests/games/survey`](../tests/games/survey) is a small game with no map service. Drag or use the arrows to bring each station into the ring, zoom in with E or the plus button and hold it there for half a second. The stations alternate across the seam. The game draws the grid with quads. Its tests also paint a synthetic vector tile.
+
+```sh
+./rend test tests/games/survey
+./rend playtest tests/games/survey --seed 1 --save .rend/trip.survey
+./rend replay tests/games/survey .rend/trip.survey
+```

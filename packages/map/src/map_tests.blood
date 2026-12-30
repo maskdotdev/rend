@@ -135,12 +135,13 @@ test "a shape covers what points in it say" (seed: u64) {
     let s = sketch("a")
     draw(mut s, 3, [ring.clone()], "")
     let out = show(one(s), 32, Piece {}, [Rule { layer: "a", color: RED }], [])?
+    let scaled = [p * 8 for p in ring]
     let worst = 0i64
     for y in 0..32i64 {
         for x in 0..32i64 {
             let hits = 0i64
             // A pixel has 128 units a side. Points lie between them, so none is on an edge or a corner by chance.
-            for v in 0..32i64 { for u in 0..32i64 { if holds([p * 8 for p in ring], x * 1024 + u * 32 + 15, y * 1024 + v * 32 + 17) { hits += 1 } } }
+            for v in 0..32i64 { for u in 0..32i64 { if holds(scaled, x * 1024 + u * 32 + 15, y * 1024 + v * 32 + 17) { hits += 1 } } }
             let off = (red(out[(y * 32 + x).to_u64()]) - hits * 255 / 1024).abs()
             worst = std.num.max(worst, off)
         }
@@ -879,7 +880,7 @@ test "a view lists every piece that it shows, once, and from the middle" (seed: 
             }
         }
         for i in 1..list.len() {
-            assert list[i - 1].soon < list[i].soon || list[i - 1].soon == list[i].soon && v.away(list[i - 1], wide) <= v.away(list[i], wide)
+            assert list[i - 1].soon < list[i].soon || list[i - 1].soon == list[i].soon && distance_to(v, list[i - 1], wide) <= distance_to(v, list[i], wide)
             // Nothing far away is asked for, however fast the view goes.
             assert list[i].soon <= 1300
         }
@@ -912,4 +913,104 @@ test "a piece finds its tile, and coarser ones for a draft" {
     for (x, y, tile_x, tile_y, deeper) in [(own.x, own.y, own.tile_x, own.tile_y, own.deeper), (far.x, far.y, far.tile_x, far.tile_y, far.deeper)] {
         assert (tile_x << deeper) + x == 38605 && (tile_y << deeper) + y == 49246
     }
+}
+
+test "a view can cross the first meridian at the smallest step and ask for the coarsest drafts" {
+    let list: Vec<Wanted> = []
+    for step in [0i64, 1, -100000000, 64] {
+        let v = View { x: 100, y: WORLD / 2, width: 1864, height: 1003, step }
+        for level in [0u32, 7, DEEPEST] {
+            v.pieces(level, mut list)
+            assert list.len() >= 2 && list[0].soon == 0 && list[0].column == 0
+            assert [n for n in list if n.column == -1 && n.x == (1u32 << level) - 1].len() > 0
+        }
+    }
+}
+
+test "a hidden screen and levels too fine to draw ask for nothing and clear the previous list" {
+    let list: Vec<Wanted> = []
+    let v = at(0.5, 0.5, 12, 3840, 2160)
+    for level in [16u32, 22, 23, 41, 63, 64, 0xffffffff] {
+        v.pieces(12, mut list)
+        assert !list.is_empty()
+        v.pieces(level, mut list)
+        assert list.is_empty()
+    }
+    let most = 0x7fffffffffffffffi64
+    assert View { step: most, ..v }.level() == 0
+    for bad in [View { width: 0, ..v }, View { height: -1, ..v }, View { width: most, ..v }, View { height: most, ..v },
+        View { x: most, ..v }, View { y: -most, ..v }, View { step: most, ..v }] {
+        v.pieces(12, mut list)
+        bad.pieces(12, mut list)
+        assert list.is_empty()
+    }
+}
+
+test "the first column on the way is wanted before even a near one behind or to one side" {
+    let list: Vec<Wanted> = []
+    let step = (WORLD >> 15) / SHOWN
+    for dir in [-1i64, 1] {
+        // Ten pixels from the trailing edge. The pieces across that edge will not come into view.
+        let v = View { x: WORLD / 2 + dir * 942 * step, y: WORLD / 2, step, width: 1864, height: 1003, east: dir * 3000 }
+        v.pieces(15, mut list)
+        let first = [n for n in list if n.soon > 0][0]
+        assert first.column == (if dir > 0 { 16388 } else { 16379 })
+        assert first.y == 16383 || first.y == 16384
+        assert first.soon == 58
+    }
+}
+
+test "the level changes on the closer side of the half step, also near the limit" {
+    let v = at(0.5, 0.5, 0, 100, 100)
+    for level in 0..DEEPEST {
+        let threshold = 1518500249i64 >> level.to_i64()
+        assert View { step: threshold, ..v }.level() == level + 1
+        assert View { step: threshold + 1, ..v }.level() == level
+    }
+}
+
+test "a reused view list does not allocate while looking or moving" {
+    let v = at(0.5, 0.5, 12, 3840, 2160)
+    let list: Vec<Wanted> = []
+    v.east = 3000
+    v.south = 3000
+    v.pieces(12, mut list)
+    let before = std.perf.heap_allocs()
+    for _ in 0..4 { v.pieces(12, mut list) }
+    assert std.perf.heap_allocs() == before
+}
+
+priv fn distance_to(v: View, n: Wanted, wide: i64) -> f64 {
+    let x = (n.column * wide + wide / 2 - v.x).to_f64()
+    let y = (n.y.to_i64() * wide + wide / 2 - v.y).to_f64()
+    x * x + y * y
+}
+
+test "a draft must fit at the size of the finished piece" {
+    assert source(17, 0, 0, 15, 5, 512).is_some()
+    assert source(17, 0, 0, 15, 5, 1024).is_none()
+    assert source(15, 0, 0, 15, 8, 512).is_none()
+    assert source(15, 0, 0, 15, 6, 1024).is_some()
+    assert source(15, 0, 0, 15, 0, 0).is_none()
+    assert source(15, 0, 0, 15, 0, 4097).is_none()
+}
+
+test "a cached picture is found without listing a whole finer grid" {
+    let v = at(0.5, 0.5, 12, 3840, 2160)
+    let list: Vec<Wanted> = []
+    v.pieces(16, mut list)
+    assert list.is_empty()
+    assert v.copies(16, 32768, 32768) == .Some((32768, 1))
+    assert v.copies(16, 32768, 32500).is_none()
+    assert v.copies(16, 0, 32768).is_none()
+    assert v.copies(41, 0, 0).is_none()
+
+    // Width exactly three worlds, ending on a piece boundary. The fourth copy must not show.
+    let across = at(-2.0, 0.5, 1, 3072, 1024)
+    assert across.copies(1, 1, 1) == .Some((-7, 3))
+    assert across.copies(1, 0, 0) == .Some((-6, 3))
+    assert across.copies(1, 2, 1).is_none() && across.copies(1, 1, 2).is_none()
+    let one = at(0.75, 0.25, 1, 512, 512)
+    assert one.copies(1, 1, 0) == .Some((1, 1))
+    assert one.copies(1, 1, 1).is_none() && one.copies(1, 0, 0).is_none()
 }

@@ -22,83 +22,105 @@ pub struct Wanted { x: u32, y: u32, column: i64, soon: u32 }
 
 /// The level whose pieces are closest to their own size, at most by half a step larger or smaller.
 pub fn View.level(v: View) -> u32 {
-    let level = 0u32
-    // From one level to the next at the root of two, so between their squares at two.
-    while level < DEEPEST {
-        let wide = (WORLD >> level.to_i64()).to_f64() / (SHOWN * std.num.max(v.step, 1)).to_f64()
-        if wide * wide <= 2.0 { break }
-        level += 1
-    }
-    level
+    // WORLD / SHOWN is 2^31. The first suitable level has step² >= 2^(61 - 2 * level).
+    let step = std.num.clamp(v.step, 1, WORLD / SHOWN)
+    std.num.min(((step * step).to_u64().leading_zeros().to_u32() - 1) / 2, DEEPEST)
 }
 
 const AROUND: i64 = 260 // pixels around the view that are wanted also when it rests
 const AHEAD: i64 = 600 // milliseconds of the way that are wanted
 const FASTEST: i64 = 3000 // pixels a second. A faster view passes too much to load it all
 
-/// The pieces of a level in and around the view. Those in view come first, from the middle outwards, and then the others by
-/// when they are needed.
-pub fn View.pieces(v: View, level: u32, mut out: Vec<Wanted>) {
-    out.clear()
-    let wide = WORLD >> level.to_i64()
+// A screen at its own level, even at 8K and moving on both axes, fits. When zooming out, reuse the few
+// sharper pictures already held instead of asking for millions of pieces at their old level.
+pub const MOST_PIECES: i64 = 1024
+
+// Limit the arithmetic before multiplying a screen dimension by a step, including room for the margin
+// and the difference of two centres. Horizontally, even two million trips around the world fit.
+fn View.bounds(v: View, level: u32) -> Option<(i64, i64, i64, i64)> {
+    if level > DEEPEST || v.width <= 0 || v.height <= 0 || v.width > 65536 || v.height > 65536 ||
+        v.step > WORLD || v.y < -WORLD || v.y > 2 * WORLD || v.x < -(1i64 << 61) || v.x > (1i64 << 61) { return .None }
     let step = std.num.max(v.step, 1)
-    let east = std.num.clamp(v.east, 0 - FASTEST, FASTEST)
-    let south = std.num.clamp(v.south, 0 - FASTEST, FASTEST)
     let left = v.x - v.width * step / 2
     let top = v.y - v.height * step / 2
-    let right = left + v.width * step
-    let bottom = top + v.height * step
-    let more = Edges { west: reach(0 - east), north: reach(0 - south), east: reach(east), south: reach(south) }
-    let last = (1i64 << level.to_i64()) - 1
-    for y in std.num.max(floored(top - more.north * step, wide), 0)..std.num.min(floored(bottom + more.south * step - 1, wide), last) + 1 {
-        for x in floored(left - more.west * step, wide)..floored(right + more.east * step - 1, wide) + 1 {
-            // How many pixels lie between the piece and the view on both axes.
-            let across = std.num.max(std.num.max(left - (x + 1) * wide, x * wide - right + 1), 0) / step
-            let down = std.num.max(std.num.max(top - (y + 1) * wide, y * wide - bottom + 1), 0) / step
-            let shown = (x + 1) * wide > left && x * wide < right && (y + 1) * wide > top && y * wide < bottom
-            let soon = if shown { 0i64 } else { std.num.max(std.num.max(until(across, if x * wide >= right { east } else { 0 - east }), until(down, if y * wide >= bottom { south } else { 0 - south })), 1) }
-            out.push(Wanted { x: (x & last).to_u32(), y: y.to_u32(), column: x, soon: soon.to_u32() })
-        }
-    }
-    // Insertion keeps the order of equals, and a screen has a few dozen pieces.
-    for i in 1..out.len() {
-        let one = out[i]
-        let j = i
-        while j > 0 && v.after(out[j - 1], one, wide) {
-            out[j] = out[j - 1]
-            j -= 1
-        }
-        out[j] = one
-    }
+    .Some((left, top, left + v.width * step, top + v.height * step))
 }
 
-@derive(Copy)
-struct Edges { west: i64, north: i64, east: i64, south: i64 }
+/// Where a picture already held can still show, even at a level much finer than the view. The first
+/// column and how many copies, one world apart. This never walks or allocates the grid between them.
+pub fn View.copies(v: View, level: u32, x: u32, y: u32) -> Option<(i64, u32)> {
+    let (left, top, right, bottom) = v.bounds(level) ?? return .None
+    let n = 1i64 << level.to_i64()
+    let shift = 40 - level.to_i64()
+    if x.to_i64() >= n || y.to_i64() >= n || y.to_i64() < (top >> shift) || y.to_i64() > ((bottom - 1) >> shift) { return .None }
+    let west = left >> shift
+    let first = west + ((x.to_i64() - west) & (n - 1))
+    let last = (right - 1) >> shift
+    if first > last { return .None }
+    .Some((first, ((last - first) / n + 1).to_u32()))
+}
 
-/// How many pixels are wanted on a side towards which the view moves so fast.
+/// Pieces in view come first, from the middle outwards, then those ahead in order of arrival and finally
+/// the margin to either side. An invalid view or a grid larger than MOST_PIECES leaves the list empty.
+pub fn View.pieces(v: View, level: u32, mut out: Vec<Wanted>) {
+    out.clear()
+    let bounds = v.bounds(level) ?? return
+    let (left, top, right, bottom) = bounds
+    let shift = 40 - level.to_i64()
+    let wide = 1i64 << shift
+    let step = std.num.max(v.step, 1)
+    let east = std.num.clamp(v.east, -FASTEST, FASTEST)
+    let south = std.num.clamp(v.south, -FASTEST, FASTEST)
+    let last = (1i64 << level.to_i64()) - 1
+    let x0 = (left - reach(-east) * step) >> shift
+    let x1 = (right + reach(east) * step - 1) >> shift
+    let y0 = std.num.max((top - reach(-south) * step) >> shift, 0)
+    let y1 = std.num.min((bottom + reach(south) * step - 1) >> shift, last)
+    if y0 > y1 || x1 - x0 >= MOST_PIECES || (x1 - x0 + 1) * (y1 - y0 + 1) > MOST_PIECES { return }
+
+    let moving = east != 0 || south != 0
+    for y in y0..y1 + 1 {
+        let down = arrival(y * wide, wide, top, bottom, step, south, moving)
+        for x in x0..x1 + 1 {
+            let across = arrival(x * wide, wide, left, right, step, east, moving)
+            out.push(Wanted { x: (x & last).to_u32(), y: y.to_u32(), column: x, soon: std.num.max(across, down).to_u32() })
+        }
+    }
+    out.sort_by(|a, b| {
+        if a.soon != b.soon { a.soon.cmp(b.soon) } else {
+            let d = apart(a.column, b.column, v.x, wide) + apart(a.y.to_i64(), b.y.to_i64(), v.y, wide)
+            if d != 0 { d.cmp(0) } else if a.y != b.y { a.y.cmp(b.y) } else { a.column.cmp(b.column) }
+        }
+    })
+}
+
 fn reach(speed: i64) -> i64 { AROUND + std.num.max(speed, 0) * AHEAD / 1000 }
 
-/// In how many milliseconds the view has come so many pixels further. It may turn at any time, so nothing is ever far off.
-fn until(pixels: i64, speed: i64) -> i64 { pixels * 1000 / std.num.max(speed, 400) }
-
-fn View.after(v: View, a: Wanted, b: Wanted, wide: i64) -> bool {
-    if a.soon != b.soon { return a.soon > b.soon }
-    v.away(a, wide) > v.away(b, wide)
+/// Half-open edges on both axes. A piece just touching the view is one millisecond away at the earliest.
+/// A nearby piece behind a moving view must not hold up the first column ahead.
+@inline
+fn arrival(start: i64, wide: i64, first: i64, end: i64, step: i64, speed: i64, moving: bool) -> i64 {
+    if start < end && start + wide > first { return 0 }
+    let (gap, towards) = if start >= end { (start - end, speed) } else { (first - (start + wide), -speed) }
+    let wait = if moving && towards <= 0 { AHEAD } else { 0i64 }
+    wait + std.num.max(gap / step * 1000 / std.num.max(towards, 400), 1)
 }
 
-fn View.away(v: View, n: Wanted, wide: i64) -> i64 {
-    let x = (n.column * wide + wide / 2 - v.x) / v.step
-    let y = (n.y.to_i64() * wide + wide / 2 - v.y) / v.step
-    x * x + y * y
+/// Difference of two squared distances to the middle, divided by the common piece width. Factoring
+/// the difference keeps every bit, even right beside a seam at level zero. Only the gap between
+/// columns (at most MOST_PIECES - 1) multiplies a distance, never a whole world squared.
+@inline
+fn apart(a: i64, b: i64, middle: i64, wide: i64) -> i64 {
+    (a - b) * ((a + b + 1) * wide - 2 * middle)
 }
 
 /// The tile that a piece is painted from, `up` levels coarser than the best one there is, and which part of it. Tiles come
-/// down to level `finest`. A few levels up, one tile serves dozens of pieces and is nearly always there for a draft.
-pub fn source(level: u32, x: u32, y: u32, finest: u32, up: u32) -> Option<Piece> {
+/// down to level `finest`. Supply the picture side to leave out drafts too coarse for the painter.
+pub fn source(level: u32, x: u32, y: u32, finest: u32, up: u32, side: u32 = 1) -> Option<Piece> {
     let own = std.num.min(level, finest)
     if up > own { return .None }
     let deeper = level - own + up
-    if deeper > 15 { return .None }
+    if deeper > 15 || side == 0 || side > 4096 || side << deeper > 65536 { return .None }
     let mask = (1u32 << deeper) - 1
     .Some(Piece { deeper, x: x & mask, y: y & mask, tile_x: x >> deeper, tile_y: y >> deeper })
 }

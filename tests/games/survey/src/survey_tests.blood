@@ -1,0 +1,90 @@
+namespace survey
+
+priv fn hold(mut w: World, keys: u32, x: u32 = 0, y: u32 = 0) { World.step(mut w, rend.play.Input { keys, x, y }) }
+priv fn finger(mut w: World, phase: rend.play.Phase, x: i32, y: i32) { World.fingers(mut w, [rend.play.Finger { phase, x, y }]) }
+
+/// The columns in view from west to east, each with the piece of the world it shows.
+priv fn columns(w: World) -> Vec<(i64, u32)> {
+    let pieces: Vec<map.Wanted> = []
+    w.view().pieces(w.view().level(), mut pieces)
+    let row = pieces[0].y
+    let found = [(p.column, p.x) for p in pieces if p.soon == 0 && p.y == row]
+    found.sort()
+    found
+}
+
+test "a drag goes over the seam and back to the same place" {
+    let w = World { seed: 3 }
+    let step = w.view().step
+    assert columns(w) == [(0 - 1, 3), (0, 0)]
+    finger(mut w, .Landed, 100, 200)
+    assert w.x == 0
+    finger(mut w, .Down, 600, 190)
+    // The ground went 500 pixels to the right, so the reticle is as far west of the seam.
+    assert w.x == map.WORLD - 500 * step && w.y == MIDDLE + 10 * step && w.seams == 1
+    assert columns(w) == [(2, 2), (3, 3)]
+    finger(mut w, .Left, 100, 200)
+    assert w.x == 0 && w.y == MIDDLE && w.seams == 2
+    finger(mut w, .Landed, 500, 200)
+    assert w.x == 0 // the next drag begins where it lands
+    finger(mut w, .Down, 490, 200)
+    assert w.x == 10 * step && w.seams == 2
+}
+
+test "every level shows its own columns on both sides of the seam" {
+    let w = World {}
+    for zoom in WIDEST..DEEPEST + 1 {
+        assert w.zoom == zoom && w.view().level() == zoom
+        assert columns(w) == [(0 - 1, (1u32 << zoom) - 1), (0, 0)]
+        finger(mut w, .Landed, 600, 280) // on the button, so it drags nothing
+        hold(mut w, PRESS, 600, 280)
+        finger(mut w, .Left, 300, 280)
+        hold(mut w, 0)
+        assert w.x == 0
+    }
+    hold(mut w, PRESS, 600, 330)
+    assert w.zoom == DEEPEST - 1
+}
+
+test "the agent finds all stations and the same seed plays the same" (seed: u64) {
+    let w = World {}
+    let again = World { found: 2 }
+    World.reset(mut w, (seed & 0xffffffff).to_u32(), 0)
+    World.reset(mut again, w.seed, 0)
+    let notes = [0u32; 1]
+    while World.outcome(w) == 0 {
+        let keys = World.agent(w, 0, mut notes)
+        hold(mut w, keys)
+        hold(mut again, keys)
+    }
+    assert World.outcome(w) == 1 && w.seams >= 3 && w == again
+}
+
+// One tile written by hand: the layer "land" is 8 units wide, and an area covers its western half.
+const TILE: [u8; 29] = [
+    26, 27, 120, 2, 10, 4, 108, 97, 110, 100, // layer, version, name
+    18, 15, 24, 3, 34, 11, 9, 0, 0, 26, 8, 0, 0, 16, 7, 0, 15, // area: from 0,0 by 4,0 and 0,8 and -4,0
+    40, 8 // extent
+]
+const LAND: u32 = 0xff00ff00 // as in memory, alpha first
+const SEA: u32 = 0xffff0000
+
+test "the pieces beside the seam are painted from their half of the tile" {
+    let ground = map.tile()
+    ground.read(TILE, "land")?
+    assert ground.features() == 1
+    let painter = map.painter(8)
+    let out = [0u32; 64]
+    // At level 1 the world is two pieces wide and has one tile, so the seam runs between its sea and its land.
+    let pieces: Vec<map.Wanted> = []
+    let v = map.View { x: 0, y: map.WORLD / 4, step: map.WORLD / 2 / map.SHOWN, width: 64, height: 64 }
+    v.pieces(v.level(), mut pieces)
+    let shown = [p for p in pieces if p.soon == 0]
+    assert shown.len() == 2
+    for p in shown {
+        let part = map.source(v.level(), p.x, p.y, 0, 0) ?? map.Piece {}
+        assert part.deeper == 1
+        painter.paint(ground, TILE, part, 0x0000ffff, [map.Rule { layer: "land", color: 0x00ff00ff }], [], mut out)
+        for pixel in out { assert pixel == if p.column == 0 { LAND } else { SEA } }
+    }
+}
