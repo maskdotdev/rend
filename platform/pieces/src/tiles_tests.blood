@@ -18,7 +18,7 @@ priv fn wide_order(mut o: rend.Order, place: u32, version: u32) {
     o.optional([rend.TileKey { z: 3, x: place + 2, y: version }])
 }
 
-priv struct Sim { wide: bool, given: Vec<(u32, u32)>, s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
+priv struct Sim { wide: bool, misses: u32, given: Vec<(u32, u32)>, s: Vec<State>, t: Vec<Tiles>, o: Vec<rend.Order>, way: Vec<(u32, rend.TileKey, u64)>, had: Vec<u32>, log: Vec<str>, fetched: u64, painted: Vec<(u32, u32)> }
 
 priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
     let t: Vec<Tiles> = [Tiles { tickets: 0, loading: 0, asks: 0, sources: 0, held: 0, limit: 0, oldest: 0, newest: 0, asked: 0, brought: 0, news: 0, blinds: 0, pauses: 0, most: [0; 16], usual: [0; 16], gone: [0; 128], leaving: 0,
@@ -27,7 +27,7 @@ priv fn sim(cells: u32, limit: u32, most: u32 = 64) -> Sim {
     let s = states(cells, 2)
     s[0].tiled = 1
     s[0].units = 16
-    Sim { wide: false, given: [], s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
+    Sim { wide: false, misses: 0xffffffff, given: [], s: move s, t: move t, o: [rend.Order.new(rend.Piece { place: 0, width: 8, height: 8 })], way: [], had: [], log: [], fetched: 0, painted: [] }
 }
 
 priv fn row_list(from: u32, count: u32, version: u32) -> Vec<u32> {
@@ -82,6 +82,7 @@ priv fn Sim.frame(mut w: Sim, now: u32) fails { std.NotFound } {
         // The one that gave its place up has to be looked at again before anybody paints it.
         if n.room.from != ENTRIES { assert w.s[0].entries[n.room.from].ready == 0 && w.s[0].stale != 0 }
         w.painted.push((n.place, shrink))
+        if shrink == 0 { w.s[0].misses(ticket, w.misses) }
         assert w.s[0].painted(ticket, 256 >> shrink, false)
         w.s[0].free(n.worker)
     }
@@ -341,6 +342,42 @@ test "tiles: optional ones are never fetched or waited for, and a finished piece
     assert again == [2, 3]
     // Everything that was fetched was needed: 3 to 7 and two drafts.
     assert w.fetched == 7
+}
+
+test "tiles: a piece is not painted again for a tile that makes no difference to it, and does not wait for it" {
+    // Of the tiles on both sides none counts, or only the one on the left.
+    for (misses, want) in [(0u32, 0u64), (1, 1)] {
+        let w = sim(16, 4096)
+        w.wide = true
+        w.misses = misses
+        for step in 0..3u32 {
+            let list = row_list(4, 1, 0)
+            assert w.s[0].settle(mut list, step * 16)
+            w.frame(step * 16)?
+            while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, step * 16)? }
+        }
+        let before = w.given.len()
+        let wide = row_list(3, 3, 0)
+        assert w.s[0].settle(mut wide, 48)
+        w.frame(48)?
+        // Only the one on the left comes for now.
+        for i in 0..w.way.len() { let (_, key, _) = w.way[i]; if key.x == 3 && key.z == 3 { let _ = w.came(i, 1000, CAME, 60)?; break } }
+        w.frame(64)?
+        let again = 0u64
+        for (place, has) in w.given[before..] { if place == 4 { again += 1; assert has == 1 } }
+        assert again == want
+        while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, 70)? }
+        for step in 5..9u32 {
+            let list = row_list(3, 3, 0)
+            assert w.s[0].settle(mut list, step * 16)
+            w.frame(step * 16)?
+        }
+        again = 0
+        for (place, _) in w.given[before..] { if place == 4 { again += 1 } }
+        assert again == want && w.s[0].unfinished() == 0
+        // What nobody wishes for holds no slot.
+        for i in 0..ENTRIES { let e = w.s[0].entries[i]; if e.painter != 0 && e.stage == FINAL && e.lacks == 0 { assert w.t[0].needs[i].live == 0 } }
+    }
 }
 
 test "tiles: what gets better gives way to what is empty, and one that cannot get better stays" {

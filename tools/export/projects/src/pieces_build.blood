@@ -101,6 +101,9 @@ pub fn rend_desk_list() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
 @export("rend_desk_arrived")
 pub fn rend_desk_arrived(mut d: [pieces.TiledDesk], ticket: u32, size: u32, how: u32, now: u32) { d[0].tiles.arrived(mut d[0].desk.state, ticket, size, how, now) }
 
+@export("rend_desk_misses")
+pub fn rend_desk_misses(mut d: [pieces.TiledDesk], ticket: u32, which: u32) { d[0].desk.state.misses(ticket, which) }
+
 @export("rend_desk_loading")
 pub fn rend_desk_loading(d: [pieces.TiledDesk]) -> u32 { d[0].tiles.coming() }
 
@@ -173,7 +176,8 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let blocks = draw_truthy(field(field(project, "pieces"), "blocks"))
-    files.insert("painting/src/painting.blood", if blocks { "${pieces_text(name)}$PIECES_BLOCKS" } else { pieces_text(name) })
+    let tiles = !core_empty(field(field(project, "pieces"), "tiles"))
+    files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" }], ""))
     if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
     members.push(PIECES_HOME.clone())
     members.push("painting")
@@ -215,6 +219,17 @@ pub fn rend_more(box: u64, orders: [rend.Order], stage: u32, table: [u32], bytes
 pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32, table: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut out: [u32], mut beside: [u8]) -> u32 {
     let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED }
     let got = pieces.paint<@NAME@.Painter>(mut all[0], orders[0], stage, from, to, table, bytes, spans, tiled, mut out, mut beside)
+    let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
+    got
+}
+"#
+
+/// Only tiles can be missing.
+priv const PIECES_MISSES: str = r#"
+@export("rend_misses")
+pub fn rend_misses(box: u64, orders: [rend.Order], table: [u32], bytes: [u8], spans: [u32], tiled: [u8]) -> u32 {
+    let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return 0xffffffff }
+    let got = pieces.misses<@NAME@.Painter>(mut all[0], orders[0], table, bytes, spans, tiled)
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
 }

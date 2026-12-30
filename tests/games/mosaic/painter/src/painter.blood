@@ -32,11 +32,13 @@ impl rend.Painter for Painter {
                     stone(given.tiles[0], (given.data[0] % 4 * 2).to_u64() + x / half, (given.data[1] % 4 * 2).to_u64() + y / half)
                 } else if x % size == 0 || y % size == 0 { 0xff181410 }
                 else if x / size + 1 == STONES && right.key != own.key && x % size * 2 >= size { stone(right, 0, y / size) }
-                else if y / size + 1 == STONES && below.key != own.key && y % size * 2 >= size { stone(below, x / size, 0) }
+                else if y / size + 1 == STONES && below.key != own.key && own.bytes.len() != 0 && y % size * 2 >= size { stone(below, x / size, 0) }
                 else { stone(own, x / size, y / size) }
                 at += 1
             }
         }
         .Color
     }
+    // Plaster has no stones that could go on below.
+    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { given.tiles.len() != 0 && given.tiles[0].bytes.len() != 0 }
 }

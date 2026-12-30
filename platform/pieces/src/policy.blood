@@ -431,6 +431,13 @@ pub fn State.painted(mut s: State, ticket: u32, rows: u32, soft: bool) -> bool {
     true
 }
 
+/// Its painter says which of the optional tiles that it did not get could change what it just finished. Call it before `painted`
+/// for the last rows. The others are forgotten.
+pub fn State.misses(mut s: State, ticket: u32, which: u32) {
+    let i = s.job(ticket)
+    if i != JOBS { s.jobs[i].lacks &= which }
+}
+
 /// A painter is free again, whatever became of its work.
 pub fn State.free(mut s: State, worker: u32) { if worker.to_u64() < PAINTERS { s.busy[worker.to_u64()] = 0 } }
 
