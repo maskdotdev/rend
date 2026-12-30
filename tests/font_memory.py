@@ -1,5 +1,6 @@
 """Exercise the shipped Blood font command in fresh processes. No source atlas is touched."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -19,16 +20,30 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+# Linux counts what the starting process had in memory as part of the peak of the program that it starts, and this
+# interpreter alone has more than the budget. There a small shell starts the worker and ends, and the worker becomes
+# a child of this process, whose rusage has nothing but its own peak and that of the shell.
+ADOPT = sys.platform == "linux"
+if ADOPT:
+    PR_SET_CHILD_SUBREAPER = 36
+    require(ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, *[ctypes.c_ulong(n) for n in (1, 0, 0, 0)]) == 0, "cannot adopt the worker")
+
+
 def measure(binary, mode, target, options):
     """Use wait4 on the worker alone, excluding the build, shell and test harness."""
     table = target.with_suffix(".blood")
     args = [binary, str(ROOT), mode, str(target), json.dumps(options, ensure_ascii=False)]
+    if ADOPT:
+        args = ["/bin/sh", "-c", '"$@" &', "sh", *args]
     with table.open("wb") as output, tempfile.TemporaryFile() as diagnostics:
         start = time.monotonic()
-        pid = os.posix_spawn(binary, args, os.environ, file_actions=[
+        pid = os.posix_spawn(args[0], args, os.environ, file_actions=[
             (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
             (os.POSIX_SPAWN_DUP2, diagnostics.fileno(), 2),
         ])
+        if ADOPT:
+            require(os.waitpid(pid, 0)[1] == 0, "the shell did not start the worker")
+            pid = -1
         _, status, usage = os.wait4(pid, 0)
         ms = (time.monotonic() - start) * 1000
         diagnostics.seek(0)

@@ -112,6 +112,9 @@ done
     "$dir/sunskip-art" "$dir/drawn"
     "$dir/sunskip-art" --check "$dir/drawn"
     (cd "$dir/catalog"
+        # Nothing here may need WebAssembly, whatever this computer has.
+        BLOOD_WASM_LD=$dir/none
+        export BLOOD_WASM_LD
         # Two cold readers must see a complete binary. Then remove compiler access.
         ./rend games --json > games &
         reader=$!
@@ -510,6 +513,11 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF 'web passed' checked
         set -- .rend/art/riftfall/*/*/cast.png
         [ $# = 1 ] && [ -s "$1" ]
+        # The module and machine code play the same runs, and the module's pictures go to the flash meter.
+        ./rend check ../moth --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'runs ended in the same world in the native build, in Wasm and' checked
+        if grep -qF 'WebAssembly was unavailable' checked; then exit 1; fi
         # Serve the game, send back a run as its page would, and replay it.
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR

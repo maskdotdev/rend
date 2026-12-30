@@ -1,6 +1,6 @@
 namespace projects
 
-// What the translator accepts, what it refuses and with which line. tests/shade/native.mjs runs what it writes.
+// What the translator accepts, what it refuses and with which line. shade_native_tests.blood runs what it writes.
 
 /// Three lines, so that the text of a test starts at line 4, as in tests/shade/scenes.mjs.
 priv const SHADE_TEST_HEAD: str = r#"uniform sampler2D uLake; uniform sampler2D uAtlas; uniform float uTime; uniform vec4 uMaterial;

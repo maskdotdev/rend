@@ -12,6 +12,7 @@ import { encodePng } from "../tools/lib/png.mjs"
 import { packRecipe, readPictureCells } from "../tools/export/resolver.mjs"
 import { pack } from "../tools/art/pack.mjs"
 import { canvasCells, packCanvas } from "./canvas-art.mjs"
+import { painting } from "./shade/scenes.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 

@@ -50,8 +50,7 @@ node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
 check_phase 'Shaders, devices and renderer tests'
-node tests/shade/native.mjs
-node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/samples.mjs
+node --test tests/shade/metal.mjs
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/bundle/check.mjs
 node --test tests/wasm/check.mjs
@@ -69,9 +68,7 @@ else
 fi
 node tests/pixels/quads.mjs cpu
 check_phase 'Fault detection'
-if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
-else node tests/pixels/check.mjs
-fi
+./tools/check-faults
 check_phase 'Commands: devices, inspection, shared runs, a bad connection and tuning'
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
 ./tools/checks/run tune-refusals
@@ -98,7 +95,6 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
-    node tests/pixels/samples-web.mjs
     node tests/pixels/gpu.mjs --browser
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
@@ -114,7 +110,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
-    node tests/games/pictures.mjs
+    ./tools/check-pictures
     node tests/pixels/reader.mjs
     node tests/pixels/packets.mjs
     node tests/pixels/practice-mac.mjs

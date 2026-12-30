@@ -1,0 +1,36 @@
+#!/bin/sh
+# Plays recordings in real browser pages and compares eight moments of each with the pictures that Blood draws from the
+# same frames. Name games to check only those. Needs Playwright in .rend/qa. ./rend replay keeps the evidence there.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+dir=$(mktemp -d "${TMPDIR:-/tmp}/rend-pictures.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+# Chromium draws on the processor and rounds like Blood. What is left are single levels and a few pixels one place over.
+# Wispwake has the most of these.
+compare() {
+    ./rend playtest "$1" --policy "$2" --seed "$3" --save "$dir/$1-$2" > /dev/null
+    ./rend replay "$1" "$dir/$1-$2" --target web --evidence .rend/qa/runs > "$dir/$1-$2.json"
+    apart=$(sed 's/.*"chromium":{[^}]*"maxMean": *\([0-9.e-]*\).*/\1/' "$dir/$1-$2.json")
+    awk -v apart="$apart" 'BEGIN { exit !(apart ~ /^[0-9]/ && apart + 0 <= 0.2) }' || {
+        echo "FAIL $1 with $2: Chromium is $apart levels away from Blood on average" >&2
+        return 1
+    }
+    echo "ok $1 with $2: Chromium is up to $apart levels away from Blood on average"
+}
+ran=0
+while read -r game policy seed; do
+    case " $* " in *" $game "*|'  ') ;; *) continue ;; esac
+    ran=1
+    compare "$game" "$policy" "$seed" < /dev/null
+done <<GAMES
+clash parry 1
+driftline pilot 1
+driftline daring 2
+foxfire pilot 1
+foxfire survivor 2
+riftfall scout 1
+sunskip jump 1
+wispwake tune 1
+GAMES
+[ "$ran" = 1 ] || { echo 'Name clash, driftline, foxfire, riftfall, sunskip or wispwake.' >&2; exit 2; }

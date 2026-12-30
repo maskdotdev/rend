@@ -30,14 +30,29 @@ fn Camera.back(mut c: Camera, index: u64, width: u64, height: u64, move pixels: 
 
 fn Camera.ready(mut c: Camera) fails { Refused } {}
 
-fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { Refused } {
+/// The renderer already draws the columns and rows of its lens and nothing else.
+fn Camera.meter(mut c: Camera, xs: Vec<u64>, ys: Vec<u64>) { c.lens.xs = xs.clone(); c.lens.ys = ys.clone() }
+
+fn Camera.checked(c: Camera, shot: Shot) fails { Refused } {
     if shot.width != METER_WIDTH || shot.height != METER_HEIGHT { fail Refused { message: "The stage dimensions changed" } }
-    let list = shot.list.view_of()
-    if list.len() < 40 { fail Refused { message: "The game drew no valid frame" } }
+    if shot.list.len() < 40 { fail Refused { message: "The game drew no valid frame" } }
+}
+
+fn Camera.spots(c: Camera, shot: Shot) -> Vec<u8> fails { Refused } {
+    c.checked(shot)?
+    let shown = Vec.filled(c.lens.xs.len() * c.lens.ys.len(), 0u32)
+    meter_draw(c.lens, shot.list, mut shown, 0, c.lens.ys.len())?
+    let out = Vec.filled(4 * shown.len(), 0u8)
+    for i in 0..shown.len() { out.put_u32_le(4 * i, shown[i]) }
+    out
+}
+
+fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { Refused } {
+    c.checked(shot)?
     // The renderer works in squares of two pixels from the top.
     let start = first - first % 2
     let shown = Vec.filled(METER_WIDTH * (last - start), 0u32)
-    meter_draw(c.lens, list, mut shown, start, last)?
+    meter_draw(c.lens, shot.list, mut shown, start, last)?
     let out = Vec.filled((last - first) * shot.w * 4, 0u8)
     let at = 0u64
     for y in first..last {

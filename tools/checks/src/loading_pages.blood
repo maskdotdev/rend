@@ -128,7 +128,7 @@ pub fn Browser.awaits(mut c: Browser, expression: str) -> std.json.Value needs {
     at(told, "value")?
 }
 
-// ---- A server with a page of its own and the darkroom ----
+// ---- A server for a page that waits ----
 
 priv fn rooms_lane(door: std.os.Fd, home: str, over: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     while door_next(door, over) is .Some(fd) {
@@ -153,9 +153,6 @@ priv fn rooms_site(b: Bench, home: str, place: str, game: std.json.Value) needs 
     try { std.sys.Fs.make_dir_all("$home/picture")? } catch { e => fail file_trouble(e) }
     copied("${b.root}/.rend/pixels/${text(game, "name")?}/files", "$home/files")?
     write("$home/pixel-preview.mjs", "export function connect(){}")?
-    write("$home/room.html", "<!doctype html><canvas></canvas><script type=\"module\">import { darkroom } from \"./darkroom.mjs\"\nwindow.darkroom = darkroom</script>")?
-    for file in ["darkroom.mjs", "renderer.mjs", "packet-presenter.mjs", "quads.mjs"] { copied("${b.root}/platform/web/$file", "$home/$file")? }
-    try { std.sys.Fs.write("$home/art", b.artwork(game)?)? } catch { std.sys.IoError { kind, path } => fail file_trouble(std.sys.io(kind, path)), Wrong { message } => fail Wrong { message } }
     let files = at(game, "pictures.files")?
     for i in 0..files.len() {
         let own = text(files, "$i")?
@@ -300,7 +297,7 @@ priv fn rooms_seen(b: Bench, browser: str, game: std.json.Value, place: str, url
     let restored = rooms_lost(mut c, state, picture)?
     same(rooms_outside(c), [], "What the offline page asked for")?
 
-    rooms_developed(mut c, address, frame, picture)?
+    rooms_developed(b, game, frame, picture, browser)?
 
     // Two rooms further before the first picture is there.
     c.begins = ROOMS_PAGE.clone()
@@ -407,27 +404,24 @@ priv fn rooms_paced(mut c: Browser, b: Bench) needs { std.sys.Clock, std.sys.Fs 
     same(at(told, "partial")?.encode(), "[true,true,true,true,true,true,true]", "A picture given up after its first strip")?
 }
 
-/// Frames in a changed order, two of them at once. The third needs a picture in the first place that the second is just replacing.
-/// One file is a PNG and the other a WebP, so either may be there first.
-priv fn rooms_developed(mut c: Browser, address: str, frame: [u32], picture: [u8]) needs { std.sys.Clock } fails { Wrong } {
+/// Frames in a changed order for one painter. The third needs a picture in the first place that the second has just replaced.
+priv fn rooms_developed(b: Bench, game: std.json.Value, frame: [u32], picture: [u8], browser: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     same(frame[19..21].to_vec(), [1u32, 2].to_vec(), "The pictures of the frame")?
-    c.begins = ""
-    c.tab(ROOMS_WIDTH, ROOMS_HEIGHT)?
-    c.visit("$address/room.html")?
-    c.until("!!window.darkroom")?
-    let _ = c.awaits("(async()=>{const assets=new Uint8Array(await (await fetch('art')).arrayBuffer());window.room=await darkroom(document.querySelector('canvas'),{width:128,height:64,quads:true,assets,first:1,places:2});return 0})()")?
     let orders: Vec<Vec<(u32, u32)>> = [[(1, 2), (2, 1), (1, 1)], [(2, 1), (1, 2), (2, 2)]]
     for order in orders {
-        let lists: Vec<str> = []
-        for one in order {
-            let list = frame.to_vec()
-            list[19] = one.0
-            list[20] = one.1
-            lists.push("[${std.text.join(["$word" for word in list], ",")}]")
-        }
-        let _ = c.awaits("(async()=>{const lists=[${std.text.join(lists, ",")}],draw=list=>room.present(Uint32Array.from(list)).then(shown=>shown.slice());window.drawn=[await draw(lists[0]),...await Promise.all(lists.slice(1).map(draw))];return 0})()")?
+        let words: Vec<str> = ["draw-frame"]
         for i in 0..order.len() {
-            let shown = c.bytes("drawn[$i]")?
+            let list = Vec.filled(4 * frame.len(), 0u8)
+            for at in 0..frame.len() { list.put_u32_le(4 * at, if at == 19 { order[i].0 } else if at == 20 { order[i].1 } else { frame[at] }) }
+            let file = b.kept("$browser-frame-$i")
+            try { std.sys.Fs.write(file, list)? } catch { e => fail file_trouble(e) }
+            words.push(file.clone())
+            words.push("$file.rgba")
+        }
+        let _ = b.ask(words, game.encode())?
+        for i in 0..order.len() {
+            let shown = bytes_of(b.kept("$browser-frame-$i.rgba"))?
             for n in 0..order.len() {
                 let seen = likeness(rooms_halves(picture, order[n].0, order[n].1), shown, ROOMS_WIDTH)?
                 need(seen.alike == (n == i), "Frame $i against $n: ${likeness_line(seen)}")?

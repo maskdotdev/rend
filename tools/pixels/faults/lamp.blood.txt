@@ -1,6 +1,6 @@
 namespace lamp
 
-// A tiny pixel game for tests/pixels/check.mjs, which breaks it on purpose. A light sways over the picture and
+// A tiny pixel game that the tests of this package break on purpose. A light sways over the picture and
 // Space has to catch it in the middle, five times in a row. A miss or a minute of waiting loses.
 const WORDS: u64 = 6
 const SEED: u64 = 0

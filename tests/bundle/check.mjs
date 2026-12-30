@@ -92,10 +92,9 @@ test("a refusal says why and leaves the earlier file alone", async () => {
 })
 
 test("every module of the players becomes a file that can be read", async () => {
-  // The build of a page fills in the marks of pixels.mjs before anything reads it. No page holds darkroom.mjs, which the
-  // picture tools serve as it is beside the presenter that it picks.
+  // The build of a page fills in the marks of pixels.mjs before anything reads it.
   const names = readdirSync(join(root, "platform/web"))
-    .filter(name => name.endsWith(".mjs") && !["pixels.mjs", "darkroom.mjs"].includes(name))
+    .filter(name => name.endsWith(".mjs") && name !== "pixels.mjs")
   assert.ok(names.length > 20)
   const said = await Promise.all(names.map(async name => {
     const to = join(dir, `player-${name}`), made = await bundle(own, join(root, "platform/web", name), to)

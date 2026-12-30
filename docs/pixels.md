@@ -68,12 +68,12 @@ A swing that is drawn after its hit has landed passes every test. Look at it tic
 
 - **`--at FROM-TO`** takes every tick of a range, and `FROM-TO/STEP` every one of so many. Ranges and single inputs mix, as in `0,298-310/2`.
 - **`--crop X,Y,WIDTH,HEIGHT`** shows only this part of the stage, in game pixels. A sheet then holds as many moments as fit into 1,568 x 3,136 pixels and says how many that are. It never shrinks them.
-- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in a browser. Other games have no more pixels, so each is repeated.
+- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels. Other games have no more pixels, so each is repeated.
 - **`--between N`** gives N pictures for each tick, as a display with N times 60 pictures a second shows them. `302.25` is a quarter of the way from tick 302 to 303. Where players show a tick only as a whole, there is one picture and the label says `whole`. That happens when the clock of [`describe`](worlds.md#what-each-function-does) stands still or skips.
 - **`--against RULES`** puts the same moments of an earlier build below these. Every report of a sheet names its `build`, so make one before an edit and pass its name afterwards. Both builds must reach the final world of the recording, which holds as long as only the drawing changed. Otherwise `./rend inspect --against` finds the first difference. Only the Blood code is the earlier one. Both rows use today's artwork and shader.
 - **A name that ends in `.mp4`** makes a silent video of one range, or of the whole recording, with up to 3,600 pictures. `--slow N` makes it up to 16 times as slow. It needs an installed `ffmpeg`. With `--against` the two builds stand side by side.
 
-A game with quads and its own `fragment` shader is drawn by a browser here too, on a Mac with the graphics card. That needs Chrome, Chromium, Edge or Brave, and nothing else. Rend opens it without a window and with an empty profile. `REND_BROWSER=/path/to/browser` chooses another one. `drawnBy` in the report names the graphics card. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
+The game's own shaders are compiled to Blood and drawn on the processor, so no picture needs a browser or a graphics card, and two computers make the same one. Slopes from `dFdx`, `dFdy` and `fwidth` are those of a square of 2 x 2 pixels, as in Chromium without a graphics card. Many cards take finer ones, so a thin line that a shader draws with them can look a little different there. A game with packets may have a vertex shader of its own that moves a packet, grows it or fills what the fragment shader reads. One that turns or bends a packet is refused, and so is anything else that cannot be drawn faithfully, with its file and line.
 
 The first picture after an edit builds the game and its shaders once. A large world, such as Grand Siege, then gets a program of its own for its pictures, which takes about five seconds. Later sheets reuse it.
 
@@ -124,7 +124,7 @@ For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage
 
 Use `./rend render GAME --stream` for a long-running tool. Prefix each batch with a single unsigned byte holding the number of frames (1–64). Read exactly that many complete pictures in input order before sending another batch. There is no output header. Close stdin at a batch boundary to finish. The worker loads textures once, so restart it after an artwork or shader edit.
 
-The native renderer compiles the fragment program into the recorder. It recognizes the stock sprite and stage vertex projections and reads PNG textures and single WebP backgrounds. A change to the fragment program rebuilds the measured worker. A changed picture is read on the next launch. Use the browser or the reference host for custom vertex projections, multiple background pages and generated artwork. The replay sheet command still uses the reference host. The raw renderer refuses unsupported input and the native check reports missing coverage.
+The native renderer compiles the fragment program into the recorder. It takes the stock vertex projections, or one of the game's own that keeps packets upright, and reads PNG textures and single WebP backgrounds. A change to the fragment program rebuilds the measured worker. A changed picture is read on the next launch. The raw renderer refuses unsupported input and the native check reports missing coverage.
 
 ## Check that it is not broken
 
@@ -137,9 +137,9 @@ The native renderer compiles the fragment program into the recorder. It recogniz
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
-Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. Dynamic screens, custom quad materials and artwork recipes still need host support. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. The default command also builds the game's WebAssembly module and plays it in [Blood's own machine](engineering-plan.md#blood-self-sufficiency), so machine code and the module check each other. That pass draws every other renderer too, including dynamic screens and quads with a material of their own. Only the selected pixels go to the flash meter. No part of it needs Node or a browser.
 
-Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
+Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. Run the default command before claiming cross-target agreement.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -158,7 +158,7 @@ Each line gives its sample size, and what could not be checked is listed as **no
 
 Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
 
-For custom quad materials the CPU cannot draw, Chromium runs the game's WebGL presenter. The check reads up to eight frames together, keeping the same sample positions and frame order. Larger frames are read in smaller groups or one at a time. A missing browser, shader error or failed read leaves flashing **not checked**. The report names the renderer that ran.
+A material that the painter refuses leaves flashing **not checked**, with the file and line that it refused.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 

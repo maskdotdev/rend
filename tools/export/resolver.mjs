@@ -28,7 +28,8 @@ export function cachedResolver() {
 
 function run(file, args, input) {
   const { error, status, signal, stdout, stderr } = spawnSync(file, args, { encoding: "utf8", input, maxBuffer: 32 << 20 })
-  if (error) throw error
+  // A program that ends before it has read everything still says with its status how it went.
+  if (error && !(error.code === "EPIPE" && status !== null)) throw error
   if (status !== 0) throw Error(stderr.trimEnd().replace(/^rend: /, "") || `Project resolver failed (${signal ?? status})`)
   return stdout
 }
@@ -90,6 +91,8 @@ export function readPictureCells(project) {
 
 /** Puts everything that examples/NAME/art makes into a folder. */
 export const artFiles = (name, folder) => building("art-files", [name, folder])
+/** Draws a frame of a project in Blood, from one file to another. */
+export const drawFrame = (project, from, to) => building("draw-frame", [from, to], project)
 /** A finished game.rpk with nothing but the presentation of a project. */
 export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
 export function packCells(input) { return packBinary("pack-cells", input) }

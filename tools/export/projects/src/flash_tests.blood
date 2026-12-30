@@ -1,7 +1,5 @@
 namespace projects
 
-// The pictures are those of `meter` in tests/pixels/check.mjs.
-
 @derive(Copy)
 priv struct FlashColor{ r: u8, g: u8, b: u8 }
 

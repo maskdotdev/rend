@@ -91,7 +91,7 @@ priv fn renderers(root: str, live: bool)
     let whole = bench_open(root, "switch", false)?
     defer bench_close(whole)
     whole.home = root.clone()
-    let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+    let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
         "tools/art/easel", "platform/web", "platform/updates", "platform/quads"]
     if live {
         // The evidence of the browser looks for Playwright in its own checkout. A copy, so that removing the checkout never reaches this one.

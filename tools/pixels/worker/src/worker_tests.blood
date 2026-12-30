@@ -264,7 +264,7 @@ test "players that know nothing press only what the project allows" {
     assert own_ticks > 4000 && own_ticks < 5600
 }
 
-// tests/pixels/check.mjs expects the same numbers of the module. A second implementation made them.
+// tools/pixels/faults/src/check_tests.blood expects the same numbers of the module. A second implementation made them.
 test "players press what they always pressed" {
     let hash: u32 = 2166136261
     let own_ticks: u32 = 0

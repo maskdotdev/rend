@@ -66,23 +66,28 @@ priv fn probe_finish(s: CheckState, move task: PendingProbe) -> std.json.Value
 priv struct Sample { job: CheckJob, row: CheckRow, result: std.json.Value, from: u64, count: u64, after: u64 }
 
 priv fn check_samples(mut s: CheckState)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     // Keep only tapes that a finding needs. Concurrent checks have separate sample files.
     let batch = "samples-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     let folder = "${s.root}/${s.folder}/$batch"
     build_make(folder)?
     let keep = false
     defer { if !keep { build_clear(folder) ?? () } }
-    let adapter = "${s.root}/tools/pixels/sample.mjs"
-    if !typed_flag(s.project, "nativeOnly") && path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
+    let asked = typed_flag(s.project, "nativeOnly")
+    // A computer without a linker for WebAssembly still compares native runs.
+    let missing = if asked { "" } else {
+        let tools = build_run("${s.root}/rend", ["tools", "wasm"], s.root)?
+        if tools.status == 0 && !tools.killed { "" } else { tools.err.trim().replace("rend: ", "") }
+    }
+    if !asked && missing == "" {
         s.portable = true
-        sample_player(mut s, batch, node, adapter)?
+        sample_player(mut s, batch)?
     } else {
         let queue = probe_queue(mut s, batch)?
         defer { probe_close(move queue) }
-        let why = if typed_flag(s.project, "nativeOnly") { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable." }
+        let why = if asked { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable. $missing" }
         s.parts[CHECK_SAME].unchecked.push("$why Only native runs were compared.")
-        if !s.paint { s.parts[CHECK_FLASH].unchecked.push(field(s.project, "paintReason").as_str() ?? "This renderer needs the picture host, which did not run.") }
+        if !s.paint { s.parts[CHECK_FLASH].unchecked.push(field(s.project, "paintReason").as_str() ?? "The native recorder cannot draw this game. The painter that can needs the WebAssembly build.") }
         for i in 0..s.jobs.len() {
             let sample = probe_next(mut queue, mut s, i)?
             check_repeat(mut s, sample.job, sample.row, sample.result)?

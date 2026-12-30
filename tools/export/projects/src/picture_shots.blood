@@ -98,7 +98,7 @@ priv fn shots_build(dir: str, now: bool) -> ShotBuild needs { std.sys.Fs } fails
 /// Plays a recording in one build or in two and gives `take` the pictures of one moment at a time, one for each build.
 priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape: Recording, moments: [u64], pace: PicturePace, live: bool,
     take: |move Vec<PictureShot>| -> () from { take }) -> PictureEnd
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let art = picture_art(root, project)?
     let modules: Vec<WasmModule> = []
     let others: Vec<PictureReel> = []
@@ -107,7 +107,7 @@ priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape
         others.push(picture_reel(modules[i - 1], builds[i].bytes, project, art, tape, live)?)
     }
     let end = if builds[0].now && picture_heavy(project, tape, moments.len() * pace.between) {
-        picture_native(root, project, art, tape, moments, pace, { move shot =>
+        picture_native(root, project, art, tape, moments, pace, [], [], { move shot =>
             let row: Vec<PictureShot> = [move shot]
             for i in 0..others.len() { if picture_next(modules[i], mut others[i], tape, moments, pace)? is .Some(other) { row.push(other) } }
             take(move row)
@@ -148,7 +148,7 @@ priv struct ShotDesk {
     keys: u32 = 0, trouble: str = "",
 }
 
-priv fn ShotDesk.take(mut d: ShotDesk, move row: Vec<PictureShot>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn ShotDesk.take(mut d: ShotDesk, move row: Vec<PictureShot>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     d.count += 1
     if d.count > d.room { d.waiting = []; d.done = []; return }
     if d.trouble != "" { return }
@@ -159,12 +159,12 @@ priv fn ShotDesk.take(mut d: ShotDesk, move row: Vec<PictureShot>) needs { std.s
 }
 
 /// Draws what waits. A recording that ends differently explains more than a picture that failed, so that is only noted.
-priv fn ShotDesk.flush(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } {
+priv fn ShotDesk.flush(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if d.trouble != "" { return }
     try { d.drawn()? } catch { Invalid { message } => d.trouble = message }
 }
 
-priv fn ShotDesk.drawn(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+priv fn ShotDesk.drawn(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let rows = std.mem.take(mut d.waiting)
     d.held = 0
     let frames: Vec<Vec<u8>> = []
@@ -201,7 +201,7 @@ priv fn ShotDesk.cell_of(d: ShotDesk, shot: PictureShot, keys: u32) -> SheetCell
     SheetCell { tick: shot.tick, part: shot.part, whole: shot.whole, keys: if keys == 0 { "" } else { key_names(d.project, keys) }, picture: shot.frame.clone() }
 }
 
-priv fn shots_leave(move d: ShotDesk, fine: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+priv fn shots_leave(move d: ShotDesk, fine: bool) needs { std.sys.Fs, std.sys.Process } {
     let ShotDesk { easel, films, .. } = move d
     easel_leave(move easel, fine)
     films.drain_with { move film => film_drop(move film) }
@@ -258,7 +258,7 @@ priv fn shots_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid
 
 /// ./rend replay GAME FILE --frame FILE.png
 priv fn shots_frame(root: str, q: Query) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let dir = if q.given.lookup("rules") is .Some(rules) { runs_earlier(root, q.project, rules)? } else { player_checked(root, q.project, "web", "press")? }
     let tape = tape_open(tape_format(q.project), player_bytes(q.file)?)?
     let length = tape.length.to_u64()
@@ -268,7 +268,6 @@ priv fn shots_frame(root: str, q: Query) -> std.json.Value
     let shot = shots.pop() ?? fail Invalid { message: "The recording has no such moment" }
     let easel = easel_new(root, q.project, .None)
     let made = try { easel_develop(mut easel, [std.mem.take(mut shot.frame)])? }
-    let drawn_by = easel.drawn_by.clone()
     easel_leave(move easel, made is .Ok(_))
     let pixels = made?
     let file = q.given.lookup("frame") ?? ""
@@ -284,14 +283,13 @@ priv fn shots_frame(root: str, q: Query) -> std.json.Value
         out.push("at", then.finish())
     }
     out.push("verified", .Bool { value: true })
-    if drawn_by != "" { out.push("drawnBy", string_value(drawn_by)) }
     out.push("frame", string_value(file))
     out.finish()
 }
 
 /// ./rend replay GAME FILE --sheet FILE.png or FILE.mp4
 priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let given = q.given
     let project = q.project
     if given.contains("at") && (given.contains("when") || given.contains("count")) { fail Invalid { message: "Choose the moments with --at, --count or --when" } }
@@ -352,7 +350,6 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
         if desk.trouble != "" { fail Invalid { message: desk.trouble.clone() } }
         end
     }
-    let drawn_by = desk.easel.drawn_by.clone()
     let many = desk.count
     let film: Option<Film> = if made is .Ok(_) { try desk.films.pop_linear() } else { .None }
     let shots = std.mem.take(mut desk.done)
@@ -375,7 +372,6 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     }
     shots_write(file, bytes)?
     out.push("sheet", string_value(file))
-    if drawn_by != "" { out.push("drawnBy", string_value(drawn_by)) }
     if close.video {
         out.push("from", std.json.Value.from_u64(moments[0]))
         out.push("to", std.json.Value.from_u64(moments[moments.len() - 1]))
