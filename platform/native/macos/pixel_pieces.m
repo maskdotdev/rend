@@ -215,3 +215,11 @@ void pieces_close(void) {
     free(desk);
     desk = NULL;
 }
+
+#ifdef REND_PIECES_WATCHED
+bool pieces_idle(void) {
+    unsigned i = 0;
+    while (i < JOBS && !jobs[i].ticket) i++;
+    return i == JOBS;
+}
+#endif

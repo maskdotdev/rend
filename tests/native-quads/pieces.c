@@ -2,10 +2,11 @@
 // visible window:
 // pieces FOLDER EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. FOLDER ends in a slash and has the files of an export.
 // EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the milliseconds between two ticks. UNTIL says when to
-// take the picture: "now", "draft" with something in every place, "rest", or "lost", which is "rest" after the card lost
-// everything. The words of the world and the list go beside the picture. Each step prints how many pieces and pictures were empty,
-// unfinished and on the card, the most empty ones of any tick, the most pixels of that color since the last one, and which
-// blocks the card has for the colors of pieces and for pictures, or 0.
+// take the picture: "now", "draft" with something in every place, "rest", "idle", which is "rest" and before each tick the painters
+// end all that they have to do, however busy this computer is, or "lost", which is "rest" after the card lost everything. The words
+// of the world and the list go beside the picture. Each step prints how many pieces and pictures were empty, unfinished and on the
+// card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks the card has for the
+// colors of pieces and for pictures, or 0.
 #include "cartridge.h"
 #ifdef REND_PIECES
 #include "../../platform/export/pieces.h"
@@ -137,6 +138,17 @@ static void tell(uint32_t told[3]) {
 #endif
 }
 
+// Shows pictures until every piece that is in view or comes soon lies on the card.
+static void idle(void) {
+#ifdef REND_PIECES
+    const uint64_t end = SDL_GetTicks() + 20000;
+    while (!pieces_idle(pieces)) {
+        if (SDL_GetTicks() > end) stop("the painters found no end");
+        refresh();
+    }
+#endif
+}
+
 static unsigned bare(void) {
     unsigned n = 0;
     for (unsigned i = 0; i < PIXELS; i++) n += (picture[i] & 0xffffff) == hole;
@@ -191,6 +203,7 @@ int main(int argc, char **argv) {
             worst = SDL_max(worst, told[0]);
             most = SDL_max(most, bare());
             if (pause) SDL_Delay(pause);
+            if (*until == 'i') idle();
         }
         const uint64_t end = SDL_GetTicks() + 20000;
         for (bool first = true;; first = false) {

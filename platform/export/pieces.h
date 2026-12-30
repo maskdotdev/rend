@@ -17,3 +17,6 @@ bool pieces_settle(Pieces *p, Slice list, char *error);
 bool pieces_fill(Pieces *p, bool drawn, char *error);
 void pieces_told(Pieces *p, uint32_t counts[3], char *error); // how many in view are empty, unfinished and on the card
 void pieces_close(Pieces *p);
+#ifdef REND_PIECES_WATCHED // For tests: nothing is being painted or on its way to the card.
+bool pieces_idle(const Pieces *p);
+#endif

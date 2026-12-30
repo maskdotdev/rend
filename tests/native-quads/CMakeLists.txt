@@ -66,7 +66,8 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
     target_compile_features(pieces PRIVATE c_std_11)
     target_compile_options(pieces PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
-        $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
+        $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_PIECES}>:REND_PIECES_WATCHED=1>
+        $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
         $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
     target_link_libraries(pieces PRIVATE rend_wamr SDL3::SDL3-static

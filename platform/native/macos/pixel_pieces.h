@@ -13,3 +13,6 @@ bool pieces_fill(double now, char error[512]);
 void pieces_close(void);
 // How many pieces of the last list show nothing, how many are not finished, and how many cells are taken.
 void pieces_told(uint32_t counts[3]);
+#ifdef REND_PIECES_WATCHED // For tests: nothing is being painted or on its way to the card.
+bool pieces_idle(void);
+#endif

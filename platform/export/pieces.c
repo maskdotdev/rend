@@ -248,3 +248,11 @@ void pieces_close(Pieces *p) {
 #endif
     free(p);
 }
+
+#ifdef REND_PIECES_WATCHED
+bool pieces_idle(const Pieces *p) {
+    unsigned i = 0;
+    while (i < JOBS && !p->jobs[i].ticket) i++;
+    return i == JOBS;
+}
+#endif

@@ -1,6 +1,7 @@
 // Plays a game with painted pieces, a library or both through the Mac player's own renderer and threads, without a window: pieces ART
 // EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the
-// milliseconds between two ticks. UNTIL says when to take the picture: "now", "draft" with something in every place or "rest".
+// milliseconds between two ticks. UNTIL says when to take the picture: "now", "draft" with something in every place, "rest" or
+// "idle", which is "rest", and before each tick the painters end all that they have to do, however busy this computer is.
 // The words of the world and the list go beside it, and each step prints how many pieces and pictures were empty, unfinished and on the
 // card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks they are in, or 0.
 #import <Foundation/Foundation.h>
@@ -74,6 +75,18 @@ static void tell(uint32_t told[3]) {
 #endif
 }
 
+// Shows pictures until every piece that is in view or comes soon lies on the card.
+static bool idle(char *error) {
+#ifdef REND_PIECES
+    const double end = CACurrentMediaTime() + 20;
+    while (!pieces_idle()) @autoreleasepool {
+        if (CACurrentMediaTime() > end) strlcpy(error, "the painters found no end", 512);
+        if (*error || !refresh(error)) return false;
+    }
+#endif
+    return true;
+}
+
 static unsigned bare(void) {
     unsigned n = 0;
     for (unsigned i = 0; i < PIXELS; i++) n += (picture[i] & 0xffffff) == hole;
@@ -105,6 +118,7 @@ int main(int argc, char **argv) {
                 worst = MAX(worst, told[0]);
                 most = MAX(most, bare());
                 if (atoi(argv[i + 2])) usleep((useconds_t)atoi(argv[i + 2]) * 1000);
+                if (*until == 'i') good = good && idle(error);
             }
             const double end = CACurrentMediaTime() + 20;
             for (bool first = true; good; first = false) @autoreleasepool {
@@ -112,7 +126,7 @@ int main(int argc, char **argv) {
                 most = MAX(most, bare());
                 tell(told);
                 // Something that came between two pictures shows in the next.
-                if (!strcmp(until, "now") || (!first && !told[*until == 'r'] && (*until != 'd' || told[1]))) break;
+                if (!strcmp(until, "now") || (!first && !told[*until != 'd'] && (*until != 'd' || told[1]))) break;
                 if (CACurrentMediaTime() > end) {
                     snprintf(error, sizeof error, "%u stayed empty and %u unfinished", told[0], told[1]);
                     good = false;

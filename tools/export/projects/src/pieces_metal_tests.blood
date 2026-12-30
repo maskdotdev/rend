@@ -46,6 +46,7 @@ priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value) needs { std.
     let args: Vec<str> = ["$root/tests/pixels/pieces.m"]
     let flags = app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
     for i in 1..flags.len() { if !flags[i].ends_with("/pixels.m") && !flags[i].ends_with("/pixel_devices.m") { args.push(flags[i].clone()) } }
+    if painter != "" { args.push("-DREND_PIECES_WATCHED=1") }
     let words: Vec<str> = ["clang"]
     words.append_cloned(args)
     let _ = app_run("xcrun", words, root)?
@@ -78,8 +79,9 @@ fn PieceMac.agrees(m: PieceMac, told: PieceTold, what: str) needs { std.sys.Fs, 
 
 priv fn pieces_mac_walk(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let m = pieces_mac(root, dir, kind)?
-    let steps: Vec<(u32, u64, u64, str)> = [(1, 1, 0, "now"), (0, 0, 0, "draft"), (0, 20, 16, "rest"), (1, 100, 16, "rest"), (4, 1, 0, "rest"), (1, 400, 4, "rest"), (2, 600, 4, "rest")]
-    // It stands for a third of a second before it walks, so that what comes next can be there.
+    let steps: Vec<(u32, u64, u64, str)> = [(1, 1, 0, "now"), (0, 0, 0, "draft"), (0, 20, 0, "idle"), (1, 100, 0, "idle"), (4, 1, 0, "rest"), (1, 400, 4, "rest"), (2, 600, 4, "rest")]
+    // While it walks, no drawer may come into view before its piece is there. That is a question of when the desk asks for a piece and
+    // not of how fast this computer paints, so each tick waits for the painters.
     // A phone takes the card away from a player in the background.
     if kind != "metal" { steps.push((0, 0, 0, "lost")) }
     let told = m.play(steps)?
