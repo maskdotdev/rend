@@ -33,8 +33,9 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
-  rooms [--live] [--lab] check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
-                         --lab fills a disk and tests QUIC in Docker
+  rooms [--live] [--lab] [--mac]
+                         check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
+                         --lab fills a disk and tests QUIC in Docker, and --mac calls that server with the QUIC of a Mac
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
@@ -96,6 +97,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "rooms" if options.is_empty() => room_guards(root)?,
         "rooms" if live && alone => room_deaths(root)?,
         "rooms" if options.len() == 1 && has(options, "--lab") => room_lab(root)?,
+        "rooms" if options.len() == 1 && has(options, "--mac") => room_mac(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,

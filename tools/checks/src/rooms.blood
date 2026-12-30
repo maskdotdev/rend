@@ -1,8 +1,8 @@
-// ./tools/checks/run rooms [--live] [--lab]
+// ./tools/checks/run rooms [--live] [--lab] [--mac]
 // Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
 // Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
 // pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
-// and QUIC, which need Linux in Docker.
+// and QUIC, which need Linux in Docker. --mac calls from a Mac, over the QUIC of its own system, and needs both.
 namespace checks
 
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
@@ -146,7 +146,7 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
             .Err(Wrong { message }) => fail Wrong { message: message.clone() },
             .Ok(ran) => {
                 let told = "${ran.out}${ran.err}"
-                need(told.contains("picked=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
+                need(told.contains("picked=1 executed=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
                 if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()) }
             }
         }
@@ -261,3 +261,108 @@ priv fn room_quic(place: str, word: str) -> Ran needs { std.sys.Process, std.sys
 }
 
 priv fn copied_over(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { write(to, read(from)?)? }
+
+/// The same for the calls of a Mac. All of them are in platform/net/apple.
+priv const MAC_GUARDS: [Guard; 11] = [
+    Guard { name: "another certificate opens nothing", file: "quic/link.m", from: "say(chain.count && !memcmp(hash, pin.bytes, HASH));", to: "say(chain.count);", finds: "a server with another certificate is refused" },
+    Guard { name: "the system judges a certificate without a hash", file: "quic/link.m", from: "say(good); }) != errSecSuccess", to: "say(good || true); }) != errSecSuccess", finds: "without a hash the system decides" },
+    Guard { name: "nobody waits for a call whose first packet got lost", file: "quic/link.m", from: "    if (more) dispatch_after(", to: "    if (more > TRIES) dispatch_after(", finds: "a call whose first packet gets lost" },
+    Guard { name: "every try is a call of its own", file: "quic/link.m", from: "with:^{ return [weak parameters:name protocol:protocol pin:pin]; } left", to: "with:({ nw_parameters_t same = [weak parameters:name protocol:protocol pin:pin]; ^{ return same; }; }) left", finds: "a call whose first packet gets lost" },
+    Guard { name: "whoever was answered calls no more", file: "quic/link.m", from: "if (call && !call->group && !call->left)", to: "if (call && !call->left)", finds: "whoever was answered calls no more" },
+    Guard { name: "the calls that came second hang up", file: "quic/link.m", from: "if (other != answered) nw_connection_group_cancel(other);", to: "if (other != answered) (void)other;", finds: "over a slow line only one of two calls" },
+    Guard { name: "what comes wakes the program", file: "quic/link.m", from: "    [pieces addObject:piece];\n    [self wake];\n", to: "    [pieces addObject:piece];\n", finds: "the system's own QUIC carries" },
+    Guard { name: "old movements are thrown away", file: "quic/link.m", from: "LOOSE_KEPT = 256", to: "LOOSE_KEPT = 1 << 20", finds: "whoever does not listen keeps only" },
+    Guard { name: "a stream is read on only after the program took what came", file: "quic/link.m", from: "next:more ? ^{ [weak read:stream from:from]; } : nil];\n        if (more && !some)", to: "next:nil];\n        if (more || some)", finds: "a stream waits until the program" },
+    Guard { name: "a server that hangs up ends the line", file: "quic/link.m", from: "if (counts && (", to: "if (!counts && (", finds: "a server that hangs up" },
+    Guard { name: "a call closes what it opened", file: "quic/link.m", from: "- (void)dealloc { close(wake[1]); }", to: "- (void)dealloc { }", finds: "calls leave nothing behind" },
+]
+
+/// The sound copy and every copy without a safeguard have servers of their own, so many of each kind.
+priv const MAC_PORTS: u64 = 16
+
+/// What only a Mac can show, with a server in the container of ./rend room --lab.
+priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "mac", false)?
+    defer bench_close(whole)
+    need(whole.darwin, "Only a Mac has the QUIC that this checks")?
+    whole.home = whole.root.clone()
+    // Makes the image if it is missing, and shows that bots of this Mac can play, also one in a network without UDP.
+    let game = whole.report(["room", "tests/games/orchard", "--lab", "--mac", "3", "--players", "4", "--seconds", "12", "--delay", "50", "--no-udp", "1", "--json"])?
+    need(yes(game, "holds")? && game.encode().contains("\"overWebSocket\":1,"), "A match with players on this Mac does not hold:\n${game.encode()}")?
+    say("Three bots of this Mac play in a room of the lab, one of them over a WebSocket.")
+
+    let sound = whole.kept("sound")
+    let served = whole.kept("served")
+    for place in ["$sound/sockets", "$served/sockets", "$served/papers", "$served/out"] { try { std.sys.Fs.make_dir_all(place)? } catch { e => fail file_trouble(e) } }
+    let apple = "$root/platform/net/apple"
+    for place in [sound.clone(), served.clone()] { copied("$root/packages/net", "$place/net")?; copied("$root/platform/net/src", "$place/sockets/src")? }
+    // Its own tests are about a server on the same computer.
+    try { std.sys.Fs.remove("$sound/sockets/src/sockets_tests.blood")? } catch { e => fail file_trouble(e) }
+    for (from, to) in [("air.blood", "sockets/src/air.blood"), ("package.blood", "sockets/package.blood"), ("quic", "quic"), ("tests/calls_tests.blood", "sockets/src/calls_tests.blood")] { copied("$apple/$from", "$sound/$to")? }
+    copied("$root/tools/room/live/plain.lock", "$sound/package.lock")?
+    write("$sound/workspace.blood", "Workspace { members: [\"net\", \"quic\", \"sockets\"], $ROOM_GRANTS }\n")?
+    copied("$root/platform/net/package.blood", "$served/sockets/package.blood")?
+    copied("$apple/tests/echo", "$served/echo")?
+    copied("$root/tools/room/live/quic.lock", "$served/package.lock")?
+    write("$served/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"echo\"], $ROOM_GRANTS }\n")?
+    let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
+    let name = "rend-net-rooms-mac-${std.sys.Process.pid()}"
+    let made = ran("docker", ["run", "--rm", "--init", "--name", name.clone(), "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$served:/stage", "rend-net-rooms-lab", "sh", "-ec",
+        "cp -r /stage /lab; cd /lab; blood build echo.main --release -o /stage/out/echo --frozen; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /stage/papers/key.pem -out /stage/papers/cert.pem -days 2 -subj /CN=room.test -addext subjectAltName=DNS:room.test"], root, [])?
+    need(made.code == 0, "The server for the calls did not compile:\n${made.out}${made.err}")?
+
+    let base = 0u64
+    let why = ""
+    for i in 0u64..8 {
+        let first = 20000 + (std.sys.Process.pid().to_u64() * 7 + i * 131) % 900 * 40
+        let ports = "127.0.0.1:$first-${first + MAC_PORTS * 5 - 1}:5120-${5120 + MAC_PORTS * 5 - 1}/udp"
+        let began = ran("docker", ["run", "-d", "--rm", "--init", "--name", name.clone(), "--cap-add", "NET_ADMIN", "-p", ports, "-v", "$served/out:/app:ro", "-v", "$served/papers:/papers:ro", "rend-net-rooms-lab", "sleep", "infinity"], root, [])?
+        if began.code == 0 { base = first; break }
+        why = began.err.clone()
+        let _ = ran("docker", ["rm", "-f", name.clone()], root, [])?
+    }
+    need(base > 0, "The server for the calls did not start:\n$why")?
+    defer { let _ = try ran("docker", ["rm", "-f", name.clone()], root, []) }
+    // Each copy has five servers: one for most tests, one that loses the first packet, a slow one, and two that only one test calls.
+    let rules = "tc qdisc add dev eth0 root handle 1: prio bands 4; tc qdisc add dev eth0 parent 1:4 netem delay 800ms; tc filter add dev eth0 parent 1: protocol ip u32 match ip sport ${5120 + MAC_PORTS * 2} 0xfff0 flowid 1:4"
+    for i in 0..MAC_PORTS { rules = "$rules; iptables -A INPUT -i eth0 -p udp --dport ${5120 + MAC_PORTS + i} -m statistic --mode nth --every 1000000 --packet 0 -j DROP" }
+    let ruled = ran("docker", ["exec", name.clone(), "sh", "-ec", rules], root, [])?
+    need(ruled.code == 0, "The network of the calls could not be made:\n${ruled.err}")?
+    let begun = ran("docker", ["exec", "-d", name.clone(), "sh", "-c", "i=5120; while [ $$i -lt ${5120 + MAC_PORTS * 5} ]; do /app/echo $$i & i=$$((i + 1)); done; wait"], root, [])?
+    need(begun.code == 0, "The servers for the calls did not start:\n${begun.err}")?
+
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let shown = read("$served/papers/cert.pem")?
+    mac_told(sound, base, shown)?
+    let passed = ran(blood, ["test", "sockets", "--format=compact"], sound, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])?
+    need(passed.code == 0, "The calls of this Mac fail before anything is taken out:\n${passed.out}${passed.err}")?
+    say("Over the QUIC of this Mac all tests pass.")
+    let jobs: Vec<u64> = [i for i in 0u64..MAC_GUARDS.len()]
+    let done = std.tasks.par_map_dynamic(jobs, 1, { i => try {
+        let g = MAC_GUARDS[i].clone()
+        let place = "$sound-$i"
+        copied(sound, place)?
+        mac_told(place, base + i + 1, shown)?
+        edited("$place/${g.file}", g.from, g.to)?
+        ran(blood, ["test", "sockets", "-k", g.finds.clone(), "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+    } })
+    let missed: Vec<str> = []
+    for i in 0..done.len() {
+        let g = MAC_GUARDS[i].clone()
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => {
+                let told = "${ran.out}${ran.err}"
+                need(told.contains("picked=1 executed=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
+                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()) }
+            }
+        }
+    }
+    need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
+    say("The tests noticed all ${MAC_GUARDS.len()} missing safeguards.")
+}
+
+/// Tells the tests in this copy where their server is.
+priv fn mac_told(place: str, port: u64, shown: str) needs { std.sys.Fs } fails { Wrong } {
+    write("$place/sockets/src/where.blood", "namespace sockets\nconst PORT: u16 = $port\nconst LOSSY: u16 = ${port + MAC_PORTS}\nconst SLOW: u16 = ${port + MAC_PORTS * 2}\nconst ALONE: u16 = ${port + MAC_PORTS * 3}\nconst LEAVING: u16 = ${port + MAC_PORTS * 4}\nconst SHOWN: str = ${std.json.Value.Str { value: shown.clone() }.encode()}\n")?
+}
