@@ -72,6 +72,10 @@ pub fn Canvas.paragraph(mut c: Canvas, face: Font, value: [u8], width: i32, at: 
     scaled(down, at.size)
 }
 
+/// `width` for borrowed UTF-8 bytes, such as a line that the world keeps in a fixed buffer. Every byte that is not
+/// UTF-8 counts as the box that `Canvas.words` shows for it.
+pub fn Font.measure(face: Font, value: [u8], size: i32) -> i32 { scaled(face.long(value), size) }
+
 /// How high `Canvas.paragraph` will be.
 pub fn Font.height(face: Font, value: [u8], width: i32, size: i32) -> i32 {
     let from: u64 = 0

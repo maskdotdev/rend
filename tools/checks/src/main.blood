@@ -30,6 +30,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          pictures that arrive while a game runs, also late, damaged or on a lost graphics card. --cost only measures
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
+  ticker [--browser]     text in a fixed buffer, measured, drawn and read aloud without memory
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
@@ -88,6 +89,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "loading" if costs => loading_cost(root)?,
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
+        "ticker" if known => ticker(root, browser)?,
         "typing" if known => typing(root, browser)?,
         "preview-play" if options.is_empty() => preview_play(root)?,
         "recorder" if options.is_empty() => recorder_faults(root)?,

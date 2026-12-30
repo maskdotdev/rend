@@ -710,6 +710,12 @@ Write the whole list each tick. The engine compares it with the last one. A new 
 
 Use `say` for a short message and `urgent` only when it needs to interrupt. Report an event only on the tick it happens. The page reads each tick once even when several run between pictures. Replays, demos and scripts make no game announcements. The page still announces how to take over a replay and when it pauses.
 
+A name in a buffer of bytes needs no `str` of its own. `add_utf8`, `say_utf8` and `urgent_utf8` take a slice and allocate nothing. They fail with `std.Malformed` when it is not whole UTF-8, for example when a buffer ends inside a letter. Then the list stays as it was, and you choose what to say instead.
+
+```blood
+page.add_utf8(control, w.line[..w.used.to_u64()]) ?? page.add(control, "Unreadable line")
+```
+
 Each control and each announcement uses one entry. Allow 1 to 4,096 entries and 1 to 1,048,576 bytes for all their names and messages together. The list takes 12 bytes plus 28 per entry and the text, rounded up to whole words. Running out stops the page and names the limit to raise. Leave out `reader` to ship without the list or the web code. The default `read` says nothing.
 
 **Try it on a phone.** Use [VoiceOver in Safari](https://support.apple.com/guide/iphone/use-voiceover-gestures-iph3e2e2281/ios) and [TalkBack in Chrome](https://support.google.com/accessibility/android/answer/6006598?hl=en). Swipe through the screen in both directions. Explore by touch with one finger, then rotate and try again. Check names, order, selected and disabled states, and the focus ring over each control. Double-tap away from the control and check it acts exactly once. Open a new screen, change a label and dismiss a dialog. Check where reading resumes. Listen for one polite message, an interruption for an urgent message and only the player’s own instructions on replay. Finally turn the reader off and tap the same places. The controls let touches through with `pointer-events: none`, which [some versions of VoiceOver have had trouble activating](https://webkit.org/blog/18661/webkit-features-for-safari-27-3/). The [Chromium test](../tests/pixels/reader.mjs) can check the accessibility tree and clicks, but only the phone can confirm speech and gestures.

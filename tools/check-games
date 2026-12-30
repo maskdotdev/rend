@@ -25,7 +25,7 @@ for test in messages screen fingers wheel facts; do
     else run_check "$test"
     fi
 done
-for test in typing online loading; do
+for test in ticker typing online loading; do
     if "$live"; then run_check "$test" --browser
     else run_check "$test"
     fi

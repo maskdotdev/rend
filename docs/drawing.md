@@ -415,6 +415,16 @@ let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.",
 
 `y` is the top of the line, and its small letters stand on `y + size * 78 / 100` or so. `words` draws one line from its left end, around its middle or up to its right end, with `turn`, `weight`, `soft` and `apart`, the space after each letter in thousandths of the size. It returns the width. `paragraph` breaks text at spaces and newlines, takes the same settings and returns its height. `FACE.width` and `FACE.height` measure without drawing. A character that the font lacks shows as an empty box. Nothing here allocates. Text takes one quad for each letter that shows, and an outline or a shadow as many again.
 
+Text that the world keeps in a buffer of fixed size needs no `str`. Give the slice to `words`, `paragraph`, `height` and `fit`, and measure it with `measure`. A byte that is not UTF-8 shows and measures as one box. `std.text.from_utf8_slice` copies the text and allocates once it is longer than a few bytes.
+
+```blood
+let line = w.line[..w.used.to_u64()]
+let wide = FACE.measure(line, 24)
+let _ = c.words(FACE, line, rend.Words { x: 240 - wide / 2, y: 60, size: 24 })
+```
+
+A [screen reader](worlds.md#let-someone-read-the-screen) takes the same slice. [Ticker](../tests/games/ticker/src/ticker.blood) does all of it.
+
 `"$value"` writes a number, also as part of a line, and needs no memory of its own up to 23 bytes.
 
 The font needs `"renderer": "quads"`. Older renderers refuse the picture. They have the painted capitals of [letters.blood](../engine/src/letters.blood), which `text`, `centered` and `number` draw as well.
@@ -465,7 +475,7 @@ For several languages, use the same choice in both calls. The same character can
 let face = rend.Font { squares: match w.language { 2 => KR, 4 => SC, 8 => TC, _ => JP }, ..FACE }
 ```
 
-Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes.
+Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes, and `measure` is `width` for one.
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
