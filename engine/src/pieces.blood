@@ -1,0 +1,212 @@
+namespace rend
+
+// Parts of a picture that a program of the game paints while it runs, such as the ground of a map or a page of a book. A game
+// names each one with a few numbers and draws it like a sprite. The player has it painted beside the game, keeps what fits on
+// the graphics card and shows a piece from the moment it is there. No world ever learns which one that is.
+//
+// Only a game with `pieces` in its export.json is built with this file and with the lines that end in "with pieces". Even
+// unused code here would change how the compiler splits other games.
+
+const PIECES: u64 = 128 // different ones in a picture
+const PIECE_SLOTS: u64 = 65 // where the list keeps them while a game draws, and how many there are
+const PIECE_PAGE: u32 = 14
+const PIECE_SIDE: u32 = 2048
+const MANY_PIECES: u32 = 7
+const DRAFTS: u64 = 3
+const TILES: u64 = 64
+const FILES: u64 = 16
+const WORDS: u64 = 16_384
+
+/// One painted part of a picture. The same numbers always give the same pixels, so a change of what it shows needs another
+/// `version`. `painter` is 1 for the game's own. What `place` means is up to the game. The sides are in pixels, whole eighths
+/// up to 2048.
+@derive(Copy, Eq) @repr(C)
+pub struct Piece { painter: u32 = 1, place: u32, version: u32 = 0, width: u32, height: u32 }
+
+fn Piece.sound(p: Piece) -> bool {
+    p.painter != 0 && p.width != 0 && p.height != 0 && (p.width | p.height) & 7 == 0 && p.width <= PIECE_SIDE && p.height <= PIECE_SIDE
+}
+
+/// One tile of the project's `tiles`, which are numbered from 1.
+@derive(Copy, Eq) @repr(C)
+pub struct TileKey { source: u32 = 1, z: u32, x: u32, y: u32 }
+
+/// What a painter gets for one piece. A game fills it in `piece`. Without a call it is painted from its numbers alone.
+@repr(C)
+pub struct Order {
+    priv of: Piece, priv refused: u32, priv drafts: u32,
+    // The last one of both belongs to the finished piece.
+    priv shrinks: [u32; 4], priv ends: [u32; 4],
+    priv filed: u32, priv files: [u32; 16], priv keys: [TileKey; 64],
+    // Last, so that a host only passes on as much as there is.
+    priv count: u32, priv words: [u32; 16_384]
+}
+
+/// Paints a small one first, with its sides halved `shrink` times, while the piece is in view and nothing of it is there. Up to
+/// three, the coarsest first.
+pub fn Order.draft(mut o: Order, tiles: [TileKey], shrink: u32) {
+    let at = o.drafts.to_u64()
+    if at == DRAFTS || shrink == 0 || shrink > 3 || at > 0 && shrink >= o.shrinks[at - 1] { o.refused = 1; return }
+    o.shrinks[at] = shrink
+    o.add(tiles, at)
+    o.drafts += 1
+}
+
+/// What the finished piece needs. Call it once, after the drafts.
+pub fn Order.final(mut o: Order, tiles: [TileKey]) { o.add(tiles, DRAFTS) }
+
+priv fn Order.add(mut o: Order, tiles: [TileKey], stage: u64) {
+    let at = if stage == DRAFTS { o.last() } else if stage == 0 { 0 } else { o.ends[stage - 1].to_u64() }
+    if at + tiles.len() > TILES { o.refused = 1; return }
+    for i in 0..tiles.len() { o.keys[at + i] = tiles[i] }
+    o.ends[stage] = (at + tiles.len()).to_u32()
+}
+
+priv fn Order.last(o: Order) -> u64 { if o.drafts == 0 { 0 } else { o.ends[o.drafts.to_u64() - 1].to_u64() } }
+
+/// A file of the project's `files`, by its number from 1. The painter gets up to 16 in the order of these calls, as they are.
+pub fn Order.file(mut o: Order, number: u32) {
+    if o.filed.to_u64() == FILES || number == 0 { o.refused = 1; return }
+    o.files[o.filed.to_u64()] = number
+    o.filed += 1
+}
+
+/// Numbers for the painter, after those of earlier calls. Up to 16,384 of them.
+pub fn Order.data(mut o: Order, words: [u32]) {
+    let at = o.count.to_u64()
+    if at + words.len() > WORDS { o.refused = 1; return }
+    for i in 0..words.len() { o.words[at + i] = words[i] }
+    o.count += words.len().to_u32()
+}
+
+/// Empties it for this piece.
+pub fn Order.begin(mut o: Order, p: Piece) {
+    o.of = p
+    o.refused = 0
+    o.drafts = 0
+    o.shrinks = [0; 4]
+    o.ends = [0; 4]
+    o.filed = 0
+    o.count = 0
+}
+
+/// Whether nothing was refused, so all of it can be painted.
+pub fn Order.whole(o: Order) -> bool { o.refused == 0 && o.of.sound() }
+pub fn Order.asked(o: Order) -> Piece { o.of }
+/// How often the sides of a draft are halved, 0 for the finished piece.
+pub fn Order.shrink(o: Order, stage: u32) -> u32 { if stage < o.drafts { o.shrinks[stage.to_u64()] } else { 0 } }
+/// The numbers of the files it asked for.
+pub fn Order.filed(o: Order) -> [u32] { o.files[..o.filed.to_u64()] }
+pub fn Order.given(o: Order) -> [u32] { o.words[..o.count.to_u64()] }
+/// How many 32-bit words of it a painter needs. The rest is left over from others.
+pub fn Order.length(o: Order) -> u32 { ORDER_HEAD + o.count }
+const ORDER_HEAD: u32 = 5 + 2 + 8 + 1 + 16 + 256 + 1
+
+/// What a game will show soon. The player has these painted once everything in view is there.
+@repr(C)
+pub struct Ahead { priv count: u32, priv due: [u32; 128], priv pieces: [Piece; 128] }
+
+/// `in_ms` says when it will show, as far as anybody can tell. More than 128 are ignored.
+pub fn Ahead.add(mut a: Ahead, p: Piece, in_ms: u32) {
+    let at = a.count.to_u64()
+    if at == PIECES || !p.sound() { return }
+    a.pieces[at] = p
+    a.due[at] = in_ms
+    a.count += 1
+}
+pub fn Ahead.clear(mut a: Ahead) { a.count = 0 }
+pub fn Ahead.len(a: Ahead) -> u64 { a.count.to_u64() }
+pub fn Ahead.at(a: Ahead, i: u64) -> (Piece, u32) { (a.pieces[i], a.due[i]) }
+
+// ---- In a painter ----
+
+/// What to paint now. A piece is painted in rows from the top, and `out` has those from `from` up to `to`. How many that are
+/// must not change a pixel. `width` and `height` are those of the whole output, which a draft halves `shrink` times.
+@derive(Copy, Eq)
+pub struct Job { piece: Piece, shrink: u32, width: u32, height: u32, from: u32, to: u32 }
+
+/// A tile that arrived, as the painter's `open` left it. None that is missing for good has any bytes.
+@derive(Copy)
+pub struct Tile { key: TileKey, bytes: [u8] }
+
+/// A file of the project, byte for byte. A painter that decodes it can keep the result under this number.
+@derive(Copy)
+pub struct File { number: u32, bytes: [u8] }
+
+/// All that a piece may depend on besides its `Job`: the numbers, tiles and files that the game put into the `Order`.
+@derive(Copy)
+pub struct Given { data: [u32], tiles: [Tile], files: [File] }
+
+/// `Color` filled `out`. `Both` also filled `beside`, one byte for each pixel, which a material reads with `beside`. Without it
+/// every pixel has 255 there.
+@derive(Copy, Eq)
+pub enum Painted { Failed, Color, Both }
+
+/// The program that paints. Its struct stays between jobs, so it can keep decoded files and working space there. It begins as
+/// zeros, each worker has its own and any of them may begin anew at any time. What is kept may save time and never change a
+/// pixel. There is no world, clock, file, network or chance in here.
+pub trait Painter {
+    /// Writes the end of a tile's address, which follows the project's `tiles`, and returns its length.
+    fn address(p: Self, tile: TileKey, mut out: [u8]) -> u32 { 0 }
+    /// Unpacks a tile that arrived and returns its length, or nothing when it is broken or does not fit.
+    fn open(mut p: Self, tile: TileKey, raw: [u8], mut out: [u8]) -> Option<u32> { .None }
+    /// Fills `out` with premultiplied RGBA for the rows of the job, and `beside` when it returns `Both`.
+    fn paint(mut p: Self, job: Job, given: Given, mut out: [u32], mut beside: [u8]) -> Painted
+}
+
+// ---- In the list ----
+
+/// Shows a painted piece over `to`. `color` tints it like a sprite. Until something of it is there it draws nothing at all, so
+/// put under it what should be seen meanwhile.
+pub fn Canvas.piece(mut c: Canvas, p: Piece, to: Area, color: u32 = 0xffffffff, mirror: bool = false) {
+    let at = c.count
+    c.area(to, Quad { kind: if mirror { SPRITE | FINE | MIRROR } else { SPRITE | FINE }, part: p.width | p.height << 16, color }, 0, 0)
+    c.painted(p, at)
+}
+
+/// An area that the game's own shader fills from a painted piece. See `material`. While nothing of the piece is there the area
+/// stays empty as well.
+pub fn Canvas.piece_material(mut c: Canvas, which: u32, p: Piece, to: Area, data: u32, effect: u32 = 0, extra: u32 = 0) {
+    if which >= MATERIAL { c.refuse(MALFORMED); return }
+    let at = c.count
+    c.area(to, Quad { kind: MATERIAL + which | FINE, part: p.width | p.height << 16, color: 255 }, effect, extra)
+    if c.count > at { c.quads[at.to_u64()].color = data }
+    c.painted(p, at)
+}
+
+/// Only what is on the stage takes one of the places. A piece that shows twice takes one.
+priv fn Canvas.painted(mut c: Canvas, p: Piece, at: u32) {
+    if !p.sound() { c.refuse(MALFORMED); return }
+    if c.count == at { return }
+    let first = c.quads.len() - PIECE_SLOTS
+    let count = c.quads[c.quads.len() - 1].x.to_u64()
+    let size = p.width | p.height << 16
+    let row = 0u64
+    while row < count {
+        let q = c.quads[first + row / 2]
+        if row & 1 == 0 { if q.y == p.place && q.size == p.version && q.x == p.painter && q.from == size { break } }
+        else if q.color == p.place && q.effect == p.version && q.part == p.painter && q.kind == size { break }
+        row += 1
+    }
+    if row == PIECES { c.refuse(MANY_PIECES); return }
+    if row == count {
+        let slot = first + row / 2
+        if row & 1 == 0 { c.quads[slot] = Quad { x: p.painter, y: p.place, size: p.version, from: size } }
+        else { c.quads[slot] = Quad { part: p.painter, color: p.place, effect: p.version, kind: size, ..c.quads[slot] } }
+        c.quads[c.quads.len() - 1].x = (count + 1).to_u32()
+    }
+    let i = at.to_u64()
+    c.quads[i].from = row.to_u32()
+    c.quads[i].effect = c.quads[i].effect & ~0xf00000 | PIECE_PAGE << 20
+}
+
+fn Canvas.no_pieces(mut c: Canvas) { c.quads[c.quads.len() - 1].x = 0 }
+
+/// Behind the boxes, two to a quad.
+fn Canvas.pack_pieces(mut c: Canvas) {
+    let count = c.quads[c.quads.len() - 1].x
+    let to = c.count.to_u64() + c.lights.to_u64() + (c.rest[BOXES].to_u64() + 1) / 2
+    let from = c.quads.len() - PIECE_SLOTS
+    for i in 0..(count.to_u64() + 1) / 2 { c.quads[to + i] = c.quads[from + i] }
+    c.rest[DEPTH] = count
+}

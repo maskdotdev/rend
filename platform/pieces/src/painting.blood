@@ -1,0 +1,42 @@
+namespace pieces
+
+// Calls the painter of a game for some rows of a piece. The program around it is written for each project, because only that
+// one knows the painter's name.
+
+const FILES: u64 = 16
+pub const REFUSED: u32 = 0
+pub const COLOR: u32 = 1
+pub const BOTH: u32 = 2
+
+/// Paints the rows `from` up to `to` of one stage of the order. `table` has three words for each file that the order names, in
+/// its order: the number, where it begins in `bytes` and its length. Returns REFUSED when the painter fails or anything does not
+/// fit together, so a host never shows half of an answer.
+pub fn paint<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes: [u8],
+                              mut out: [u32], mut beside: [u8]) -> u32 {
+    if !order.whole() { return REFUSED }
+    let piece = order.asked()
+    let shrink = order.shrink(stage)
+    let width = piece.width >> shrink
+    let height = piece.height >> shrink
+    if width == 0 || from >= to || to > height { return REFUSED }
+    let size = (to - from).to_u64() * width.to_u64()
+    if out.len() < size || beside.len() != 0 && beside.len() < size { return REFUSED }
+    let wanted = order.filed()
+    if table.len() != wanted.len() * 3 { return REFUSED }
+    let files = [rend.File { number: 0, bytes: bytes[..0] }; 16]
+    for i in 0..wanted.len() {
+        let at = table[3 * i + 1].to_u64()
+        let end = at + table[3 * i + 2].to_u64()
+        if table[3 * i] != wanted[i] || end > bytes.len() { return REFUSED }
+        files[i] = rend.File { number: wanted[i], bytes: bytes[at..end] }
+    }
+    let job = rend.Job { piece, shrink, width, height, from, to }
+    let none: [rend.Tile; 0] = []
+    let given = rend.Given { data: order.given(), tiles: none[..], files: files[..wanted.len()] }
+    let room = if beside.len() == 0 { 0u64 } else { size }
+    match p.paint(job, given, mut out[..size], mut beside[..room]) {
+        .Failed => REFUSED,
+        .Color => COLOR,
+        .Both => if room == 0 { REFUSED } else { BOTH },
+    }
+}

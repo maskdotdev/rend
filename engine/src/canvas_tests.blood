@@ -141,7 +141,7 @@ test "a full frame makes no allocation" {
     for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
     let count = c.write(mut out)
     let made = std.perf.heap_allocs() - before
-    assert c.quads.len() == MAX_PACKETS + CLIPS
+    assert c.quads.len() == MAX_PACKETS + CLIPS + PIECE_SLOTS
     assert count == 1024 && made == 0
 }
 
@@ -253,7 +253,7 @@ fn Canvas.sound(c: Canvas) -> bool {
 
 test "the header holds what a host needs before it draws" {
     // The list starts at word 40, and a quad has eight words.
-    assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + (1024 + CLIPS) * 32
+    assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + (1024 + CLIPS + PIECE_SLOTS) * 32
     let c = staged()
     c.solid(DOT, 0xffffffff)
     assert c.finish() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180
@@ -819,7 +819,7 @@ test "a list with more than packets can say is not written" {
 
 test "a mirrored sprite is a packet with an extra of 1000" {
     let c = staged()
-    c.piece(area(1, 2, 33, 7), FOX, 0xffffffff, 250, 0, true)
+    c.source(area(1, 2, 33, 7), FOX, 0xffffffff, 250, 0, true)
     assert c.quads[0].kind == SPRITE | MIRROR
     let out = blank(PACKET_WORDS)
     assert c.write(mut out) == 1
