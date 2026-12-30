@@ -207,7 +207,7 @@ priv fn piece_final(key: [u32; 4], order: [u8], capacity: u64, side: u64) -> (u6
     }
     if module_word(order, 0, 0) != key[0].to_u64() || module_word(order, 0, 1) != key[1].to_u64() ||
        module_word(order, 0, 2) != key[2].to_u64() || module_word(order, 0, 3) != width || module_word(order, 0, 4) != height ||
-       module_word(order, 0, 5) != 0 { fail Invalid { message: "Wrong order for ${piece_told(key)}" } }
+       module_word(order, 0, 5) != 0 || module_word(order, 0, 16) != 0 { fail Invalid { message: "Wrong order for ${piece_told(key)}" } }
     let stage = module_word(order, 0, 6)
     if stage > 3 || module_word(order, 0, 17) > PIECE_FILES { fail Invalid { message: "Too many drafts or files for ${piece_told(key)}" } }
     let first = 0u64

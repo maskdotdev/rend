@@ -179,7 +179,7 @@ struct Easel {
 
 /// What to ask the painter for: a picture of this size and a piece of it.
 @derive(Copy)
-priv struct EaselAsk { width: u64, height: u64, x: u64, y: u64, w: u64, h: u64 }
+priv struct EaselAsk { width: u64, height: u64, x: u64, y: u64, w: u64, h: u64, used: u64 }
 
 priv fn easel_new(root: str, project: std.json.Value, view: Option<PicturePiece>) -> Easel {
     Easel { root: root.clone(), project: project.clone(), view, quads: single_quads(project), shown: !core_empty(field(project, "presentation")) }
@@ -245,9 +245,9 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
         picture_holds(v, width, height, PAINT_LARGEST)?
         return [picture_cut(frame, width, v.x, v.y, v.w, v.h, v.zoom) for frame in frames]
     }
-    if e.hosts.is_empty() { e.open()? }
     let asks: Vec<EaselAsk> = []
     for frame in frames { asks.push(e.ask(frame, width, height)?) }
+    if e.hosts.is_empty() { e.open()? }
     let out: Vec<Vec<u8>> = []
     let asked = 0u64
     for i in 0..frames.len() {
@@ -257,7 +257,7 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
             asked = i
             e.fresh(frames[i])?
         }
-        let used = if e.quads { 4 * module_used(frames[i], ModulePart { at: 0, words: frames[i].len() / 4 }) } else { frames[i].len() }
+        let used = asks[i].used
         if e.quads && module_word(frames[i], 0, 39) != 0 {
             if e.crowded(frames[i], used)? {
                 e.answers(asks[asked..i], mut out)?
@@ -286,18 +286,25 @@ priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
 
 /// Quads are really drawn larger. Packets have no more pixels than the stage, so those are repeated afterwards.
 priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fails { Invalid } {
-    if e.quads && frame.len() < 160 { fail Invalid { message: "Incomplete quad list" } }
-    let .Some(v) = e.view else { return EaselAsk { width, height, x: 0, y: 0, w: width, h: height } }
+    // Check all lists before changing any pictures. Orders can follow the list, so only its count tells where to stop.
+    let used = frame.len()
+    if e.quads {
+        if used < 160 || module_word(frame, 0, 0) != 5 { fail Invalid { message: "Incomplete quad list" } }
+        let words = module_used(frame, ModulePart { at: 0, words: used / 4 })
+        if words > used / 4 { fail Invalid { message: "Incomplete quad list" } }
+        used = 4 * words
+    }
+    let .Some(v) = e.view else { return EaselAsk { width, height, x: 0, y: 0, w: width, h: height, used } }
     if !e.quads {
         picture_holds(v, width, height, PAINT_LARGEST)?
-        return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h }
+        return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h, used }
     }
     // The stage of a game that follows the screen has the size that the list says.
     let across = module_word(frame, 0, 36)
     let down = module_word(frame, 0, 37)
     if across == 0 || down == 0 { fail Invalid { message: "Incomplete quad list" } }
     picture_holds(v, across, down, PAINT_DRAWN)?
-    EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom }
+    EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom, used }
 }
 
 fn Easel.say(mut e: Easel, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
