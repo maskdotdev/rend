@@ -4,7 +4,6 @@ benchmarks/light/report.mjs
 benchmarks/micro/control.mjs
 benchmarks/platform/replay.mjs
 benchmarks/preview/fork.mjs
-benchmarks/preview/frames.mjs
 benchmarks/preview/pace.mjs
 benchmarks/siege/footprint.mjs
 benchmarks/siege/measure.mjs
@@ -181,7 +180,6 @@ tests/games/relay/server.mjs
 tests/letters.mjs
 tests/light-proof.mjs
 tests/light-report.mjs
-tests/live.mjs
 tests/mural.mjs
 tests/ota-browser.mjs
 tests/ota-cli.mjs

@@ -56,7 +56,7 @@ test "missing settings stay missing and empty sounds stay as they are" {
 test "a sound table and its recordings resolve from the repository" {
     media_expect([
         (r#"{"sounds":{"table":"sound.mjs"}}"#, r#"{}"#, r#"{"sounds":{"table":"examples/case/sound.mjs","recordings":{}}}"#),
-        (r#"{"sounds":{"table":"@examples/quiver/sound.mjs","recordings":{"b":"mp3/b.mp3","a-1":"@examples/quiver/a.mp3"}}}"#, r#"{}"#, r#"{"sounds":{"table":"examples/quiver/sound.mjs","recordings":{"b":"examples/case/mp3/b.mp3","a-1":"examples/quiver/a.mp3"}}}"#),
+        (r#"{"sounds":{"table":"@examples/foxfire/sound.mjs","recordings":{"b":"mp3/b.mp3","a-1":"@examples/foxfire/a.mp3"}}}"#, r#"{}"#, r#"{"sounds":{"table":"examples/foxfire/sound.mjs","recordings":{"b":"examples/case/mp3/b.mp3","a-1":"examples/foxfire/a.mp3"}}}"#),
         (r#"{"sounds":{}}"#, r#"{}"#, r#"needs a sound table that ends in .json or .mjs, from the game's folder or from @examples/NAME"#),
         (r#"{"sounds":{"table":"../sound.json"}}"#, r#"{}"#, r#"needs a sound table that ends in .json or .mjs, from the game's folder or from @examples/NAME"#),
         (r#"{"sounds":{"table":"s.mjs","voice":1}}"#, r#"{}"#, r#"has an unsupported sound setting 'voice'"#),
@@ -102,7 +102,7 @@ test "vibration keeps patterns in the order of their events" {
 
 test "music fills in its defaults and refuses bad loops" {
     media_expect([
-        (r#"{"music":{"tracks":[{"file":"a.mp3"},{"file":"@examples/quiver/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#, r#"{}"#, r#"{"music":{"fade":1,"tracks":[{"file":"examples/case/a.mp3","volume":1,"loopStart":0},{"file":"examples/quiver/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#),
+        (r#"{"music":{"tracks":[{"file":"a.mp3"},{"file":"@examples/foxfire/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#, r#"{}"#, r#"{"music":{"fade":1,"tracks":[{"file":"examples/case/a.mp3","volume":1,"loopStart":0},{"file":"examples/foxfire/b.wav","volume":0.5,"loopStart":1.5,"loopEnd":2}]}}"#),
         (r#"{"music":{"tracks":[{"file":"a.mp3"}]},"words":4}"#, r#"{}"#, r#"needs a typed world for music. See docs/worlds.md"#),
         (r#"{"music":{"tracks":[{"file":"a.mp3"}],"fade":0}}"#, r#"{}"#, r#"needs a music fade from 0.01 to 60 seconds"#),
         (r#"{"music":{"tracks":[{"file":"a.mp3"}],"fade":null}}"#, r#"{}"#, r#"needs a music fade from 0.01 to 60 seconds"#),

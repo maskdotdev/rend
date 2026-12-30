@@ -20,7 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
 /**
- * Plays the course once and says on the screen how it went. A link such as rend-course-quiver:http://192.168.1.5:8499/ also
+ * Plays the course once and says on the screen how it went. A link such as rend-course-foxfire:http://192.168.1.5:8499/ also
  * sends the result to the computer that waits there.
  */
 public final class CourseActivity extends Activity {
