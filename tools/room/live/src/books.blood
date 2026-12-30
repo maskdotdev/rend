@@ -1,0 +1,80 @@
+namespace room_live
+
+// Stands in for the database of a game that has none yet. An order is written down before anybody hears an answer. When the
+// server starts, it reads all of them again, so what was bought stays bought and nothing is bought twice.
+//
+// The file survives the death of the process. Against a computer that loses its power only a real database helps.
+
+struct Entry { room: u64, order: rooms.Order }
+
+linear struct Books<S: rooms.Shop + std.Storable> { shop: S, shelf: Shelf, pub refused: u64 = 0 }
+
+/// Reads the lines that are complete. The last one may have been cut off by the end of the process, and then nobody was told.
+fn entries(text: str) -> Vec<Entry> {
+    let all: Vec<Entry> = []
+    let end = text.rfind("\n") ?? return all
+    let whole = text[..end].clone()
+    for line in whole.split("\n") {
+        let n: Vec<u64> = []
+        for w in line.split(" ") { n.push(std.num.parse_u64(w) ?? break) }
+        if n.len() < 3 { continue }
+        let words: Vec<u32> = []
+        for w in n[3..] { words.push(w.to_u32()) }
+        all.push(Entry { room: n[0], order: rooms.Order { number: n[1].to_u32(), kind: n[2].to_u8(), words } })
+    }
+    all
+}
+
+fn Books.open<S: rooms.Shop + std.Storable>(path: str) -> Books<S> needs { std.sys.Fs } {
+    let shop = rooms.Shop.open<S>()
+    let old = text(path)
+    for e in entries(old) { let _ = shop.serve(e.order) }
+    let b = Books<S> { shop, shelf: Shelf.open(path) }
+    // Whatever follows half a line has to begin on a line of its own.
+    if !old.is_empty() && !old.ends_with("\n") { let _ = b.shelf.add(std.bytes.of_str("\n").view_of()) }
+    b
+}
+
+/// Writes the order down. Without that there is no answer, because it could be forgotten.
+fn Books.write<S: rooms.Shop + std.Storable>(mut b: Books<S>, room: u64, o: rooms.Order) -> bool needs { std.sys.Fs } {
+    let line = "${room} ${o.number} ${o.kind}"
+    for w in o.words { line = "${line} ${w}" }
+    let good = b.shelf.add(std.bytes.of_str("${line}\n").view_of())
+    if !good { b.refused += 1 }
+    good
+}
+
+fn Books.close<S: rooms.Shop + std.Storable>(move b: Books<S>) needs { std.sys.Fs } { let Books { shelf, .. } = move b; shelf.close() }
+
+/// Holds the recording of a room against the books. Every order in it must stand there, in the same order, and every answer
+/// that the room was given must be the one that the books give.
+fn audit<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(all: [Entry], room: u64, mut r: rooms.Replay<R>, words: (R) -> Vec<u32>) -> (u64, Vec<str>) fails { rooms.Parted } {
+    let shop = rooms.Shop.open<S>()
+    let mine: Vec<rooms.Order> = []
+    let answers: Vec<Option<rooms.Order>> = []
+    let wrong: Vec<str> = []
+    for e in all {
+        let answer = shop.serve(e.order)
+        if e.room != room { continue }
+        if e.order.number.to_u64() != mine.len() + 1 { wrong.push("The books have order ${e.order.number} where ${mine.len() + 1} belongs.") }
+        mine.push(e.order.clone())
+        answers.push(move answer)
+    }
+    let at = 0u64
+    let checked = 0u64
+    while r.next(words)? {
+        for l in r.mail {
+            if l.from != rooms.STORE { continue }
+            let n = l.number.to_u64()
+            let good = if n == 0 || n > answers.len() { false } else if answers[n - 1] is .Some(a) { a.kind == l.kind && a.words == l.words } else { false }
+            if !good { wrong.push("Tick ${r.tick + 1}: the room was told something else about order ${n} than the books say.") }
+            checked += 1
+        }
+        for o in r.orders {
+            if at >= mine.len() || mine[at] != o { wrong.push("Tick ${r.tick + 1}: order ${o.number} does not stand in the books.") }
+            at += 1
+        }
+        r.play(words)?
+    }
+    (checked, wrong)
+}

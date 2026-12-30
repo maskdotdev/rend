@@ -1,0 +1,105 @@
+namespace room_live
+
+// One player without a window. The bot of the game holds the keys, and everything else is what a player with a window does.
+
+const FRAME: u64 = SECOND / 60
+
+linear struct Player<B: rooms.Bot + std.Storable> {
+    guest: rooms.Guest<B>,
+    line: sockets.Line,
+    errand: Errand,
+    sheet: Sheet = Sheet {},
+    life: u32 = 0, // of the server, for which the last ticket was
+    room: u32 = 0, // the life in which the room is that this player sees
+    greeted: bool = false,
+    glances: u64 = 0, // that belong to the life before
+    wholes: u64 = 0
+}
+
+/// Whether only a new ticket helps.
+fn wants_ticket(why: rooms.Why) -> bool { match why { .Unknown => true, .Ticket => true, .Full => true, .Busy => true, _ => false } }
+
+/// Closes the part of the notes that belongs to a room that is no more.
+fn Player.turns<B: rooms.Bot + std.Storable>(mut p: Player<B>, wholes: u64) {
+    let notes = rooms.Notes { glances: p.guest.glances[p.glances..].to_vec(), wholes: p.guest.wholes[p.wholes..wholes].to_vec() }
+    if notes.glances.len() + notes.wholes.len() > 0 { p.sheet.parts.push(Part { life: p.room, notes }) }
+    p.glances = p.guest.glances.len()
+    p.wholes = wholes
+}
+
+fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { Stuck } {
+    let key = std.text.from_utf8_lossy(read("${job.dir}/key")?)
+    let certificate: Vec<u8> = if sockets.has_quic() { read("${job.dir}/cert.pem")? } else { [] }
+    let line = sockets.Line.new() catch { sockets.Trouble { why } => fail Stuck { why } }
+    let guest: rooms.Guest<B> = rooms.Guest.new(move plan, job.seed * 1000 + job.who)
+    guest.logs = true
+    guest.always_plain = !sockets.has_quic()
+    let p = Player<B> { guest, line: move line, errand: Errand.new() }
+    defer { let Player { line: done, errand, .. } = move p; done.close(); errand.close() }
+    // Every player looks at the screen at moments of their own.
+    let rng = std.rand.seeded(job.seed ^ (job.who + 1) * 7919)
+    let due = job.zero + rng.below(FRAME)
+    let wants = true
+    let (_, gone) = traffic("way")
+    let who = 1000 + job.who.to_u32()
+    // They stop looking a moment before the server closes.
+    let end = job.end().saturating_sub(SECOND / 4)
+    let first = due
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= end { break }
+        if p.guest.refused is .Some(why) { if wants_ticket(why) { wants = true } }
+        if wants && now >= first {
+            // Only the server knows where it listens. In a second life it is the same place.
+            let port = std.num.parse_u64(text("${job.dir}/desk").trim()) ?? 0
+            if port > 0 {
+                if p.errand.run(job.server(port.to_u16())?, key, who, now) is .Some((life, ticket)) {
+                    p.guest.admit(ticket)
+                    p.life = life
+                    p.sheet.tickets += 1
+                    wants = false
+                }
+            }
+        }
+        if p.life > 0 && !wants && p.guest.calls(now) {
+            let port = std.num.parse_u64(text("${job.dir}/port").trim()) ?? 0
+            p.line.dial(job.server(port.to_u16())?, p.guest.plain, "room.test", certificate, now)
+            p.guest.dialed(now)
+            p.greeted = false
+        }
+        let heard = p.line.hear(now)
+        // Read after the sockets. Before them, a pause of this program would make a message older than the moment it was sent.
+        now = std.sys.Clock.now()
+        if p.line.is_open() && !p.greeted { p.greeted = true; p.guest.opened() }
+        for m in heard {
+            let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
+            p.guest.heard(m.channel, m.bytes.view_of(), now)
+            if p.guest.begun != begun { p.turns(wholes); p.room = p.life }
+        }
+        if p.guest.dials > 0 && p.line.is_dead() && !p.guest.anew { p.guest.dropped() }
+        if now >= due {
+            if p.guest.dials > 0 { p.guest.frame(now); p.sheet.late.push(std.num.min((now - due) / 1000, 0xffff_ffff).to_u32()) }
+            due += FRAME
+            // What was missed is not shown any more.
+            if now > due + SECOND / 2 { due = now }
+        }
+        if p.greeted {
+            p.line.begin()
+            for one in std.mem.replace(mut p.guest.out, []) { p.line.say(one.channel, one.bytes.clone()) }
+        }
+        p.line.flush(now)
+        p.line.rest(if wants { std.num.min(due, now + 5_000_000) } else { due }, now) catch { sockets.Trouble { why } => fail Stuck { why } }
+    }
+    p.turns(p.guest.wholes.len())
+    let (_, gone_now) = traffic("way")
+    let (out, back) = p.line.bytes()
+    p.sheet.up = if job.lab { gone_now - gone } else { out }
+    p.sheet.down = back
+    p.sheet.wrong = p.guest.wrong
+    p.sheet.lost = p.guest.lost
+    p.sheet.refusals = p.guest.refusals
+    p.sheet.dials = p.guest.dials
+    p.sheet.plain = p.guest.plain
+    save("${job.dir}/player-${job.who}", p.sheet.write().view_of())?
+}

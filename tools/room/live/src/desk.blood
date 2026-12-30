@@ -1,0 +1,124 @@
+namespace room_live
+
+// Stands in for the login service, which knows the players and fetches a ticket from the room for each of them. Whoever
+// has the key of this match says who they are and gets a ticket. A public server must never have such a door: there only
+// the login service may ask, and the players ask the login service.
+
+const DESK_MOST: u64 = 64 // callers at once
+const DESK_NS: u64 = 5_000_000_000 // that one of them may take
+const DESK_LINE: u64 = 80 // bytes
+
+linear struct Customer { fd: std.os.Fd, rx: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64, done: bool = false }
+
+linear struct Desk { door: std.os.Fd, key: str, life: u64, customers: Vec<Customer>, served: u64 = 0, turned: u64 = 0 }
+
+fn Desk.open(here: std.sys.SocketAddr, key: str, life: u64) -> Desk needs { std.sys.Net } fails { Stuck } {
+    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Stuck { why: "The desk cannot open: ${e}" } }
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true) catch { e => fail Stuck { why: "The desk cannot open: ${e}" } }
+    Desk { door: move door, key: key.clone(), life, customers: Vec.new_linear<Customer>() }
+}
+
+fn Desk.port(d: Desk) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(d.door) ?? 0 }
+
+fn waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+
+/// Hands out a ticket to everybody who asked for one in the right way.
+fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut h: rooms.Host<R>, now: u64) needs { std.sys.Net } {
+    while d.customers.len() < DESK_MOST {
+        let fd = std.sys.Net.accept_nonblocking(d.door) catch { _ => break }
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        d.customers.push_linear(Customer { fd: move fd, at: now })
+    }
+    let i = 0u64
+    while i < d.customers.len() {
+        let rx = std.mem.replace(mut d.customers[i].rx, std.bytes.Bytes.new())
+        let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(d.customers[i].fd, mut rx, 256)?) } catch {
+            std.sys.IoError { kind, path } => { if !waits(std.sys.IoError { kind, path }) { d.customers[i].done = true }; .None }
+        }
+        d.customers[i].rx = move rx
+        if got == .Some(0) || now > d.customers[i].at + DESK_NS || d.customers[i].rx.len() > DESK_LINE { d.customers[i].done = true }
+        let line = std.text.from_utf8_lossy(d.customers[i].rx.view_of())
+        if line.ends_with("\n") {
+            d.customers[i].done = true
+            if d.who(line.trim()) is .Some(who) {
+                // A room that is full of tickets gives none. Whoever asked tries again.
+                if h.ticket(who, now) is .Some(ticket) {
+                    let raw = std.bytes.Bytes.new()
+                    ticket.write(mut raw)
+                    let out = std.bytes.Bytes.new()
+                    out.push_str("${d.life} ${std.text.to_hex(raw.view_of().to_vec())}\n")
+                    let _ = std.sys.Net.send_from(d.customers[i].fd, out, 0) catch { _ => 0 }
+                    d.served += 1
+                }
+            } else { d.turned += 1 }
+        }
+        if d.customers[i].done {
+            let c = d.customers.swap_remove(i) ?? return
+            let Customer { fd, .. } = move c
+            std.sys.Net.close_quiet(move fd)
+        } else { i += 1 }
+    }
+}
+
+fn Desk.who(d: Desk, line: str) -> Option<u32> {
+    let at = line.find(" ") ?? return .None
+    if !std.crypto.ct_eq(std.bytes.of_str(line[..at]).view_of(), std.bytes.of_str(d.key).view_of()) { return .None }
+    let who = std.num.parse_u64(line[at + 1..]) ?? return .None
+    if who == 0 || who > 0xffff_ffff { .None } else { .Some(who.to_u32()) }
+}
+
+fn Desk.close(move d: Desk) needs { std.sys.Net } {
+    let Desk { door, customers, .. } = move d
+    customers.drain_with { move c => let Customer { fd, .. } = move c; std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move door)
+}
+
+/// A player's way to the desk. It asks again as long as nobody answers.
+linear struct Errand { fds: Vec<std.os.Fd>, rx: std.bytes.Bytes = std.bytes.Bytes.new(), sent: bool = false, at: u64 = 0 }
+
+const ERRAND_NS: u64 = 1_000_000_000 // until it asks again
+
+fn Errand.new() -> Errand { Errand { fds: Vec.new_linear<std.os.Fd>() } }
+
+fn Errand.drop(mut e: Errand) needs { std.sys.Net } {
+    while e.fds.len() > 0 { let fd = e.fds.pop() ?? return; std.sys.Net.close_quiet(move fd) }
+    e.rx.clear()
+    e.sent = false
+}
+
+fn Errand.close(move e: Errand) needs { std.sys.Net } { let Errand { fds, .. } = move e; fds.drain_with { move fd => std.sys.Net.close_quiet(move fd) } }
+
+/// Goes on asking. Returns which life of the server the ticket is for, and the ticket.
+fn Errand.run(mut e: Errand, to: std.sys.SocketAddr, key: str, who: u32, now: u64) -> Option<(u32, rooms.Secret)> needs { std.sys.Net } {
+    if e.fds.len() == 0 || now > e.at + ERRAND_NS * 3 {
+        if e.at > 0 && now < e.at + ERRAND_NS { return .None }
+        e.drop()
+        e.at = now
+        try {
+            match std.sys.Net.connect_start(to)? { .Connected { fd } => e.fds.push_linear(move fd), .InProgress { fd } => e.fds.push_linear(move fd) }
+        } catch { std.sys.IoError { .. } => return .None }
+    }
+    if !e.sent {
+        let out = std.bytes.Bytes.new()
+        out.push_str("${key} ${who}\n")
+        // A call that has not got through yet takes nothing.
+        try { e.sent = std.sys.Net.send_from(e.fds[0], out, 0)? == out.len() } catch { std.sys.IoError { .. } => return .None }
+    }
+    let over = false
+    let rx = std.mem.replace(mut e.rx, std.bytes.Bytes.new())
+    try { over = std.sys.Net.recv_upto(e.fds[0], mut rx, 256)? == 0 } catch { std.sys.IoError { kind, path } => { over = !waits(std.sys.IoError { kind, path }) } }
+    e.rx = move rx
+    let line = std.text.from_utf8_lossy(e.rx.view_of())
+    if line.ends_with("\n") {
+        e.drop()
+        let w = std.text.split_whitespace(line)
+        if w.len() != 2 { return .None }
+        let raw: Vec<u8> = std.text.from_hex(w[1]) ?? return .None
+        let life = std.num.parse_u64(w[0]) ?? return .None
+        let ticket = rooms.Secret.of(raw) ?? return .None
+        return .Some((life.to_u32(), ticket))
+    }
+    if over { e.drop() }
+    .None
+}

@@ -1,0 +1,120 @@
+namespace room_live
+
+// What a player and a server leave for the judge, as files.
+
+/// What a player saw of one life of the server.
+struct Part { life: u32, notes: rooms.Notes }
+
+struct Sheet {
+    parts: Vec<Part> = [],
+    up: u64 = 0, // bytes
+    down: u64 = 0,
+    wrong: u64 = 0,
+    lost: u64 = 0,
+    refusals: u64 = 0,
+    dials: u32 = 0,
+    tickets: u32 = 0,
+    plain: bool = false, // it ended on a WebSocket
+    late: Vec<u32> = [] // how much later than planned each picture was drawn, in microseconds
+}
+
+fn signed(n: i32) -> u32 { (n.to_i64() & 0xffff_ffff).to_u32() }
+
+fn Sheet.write(s: Sheet) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for n in [s.up, s.down, s.wrong, s.lost, s.refusals] { out.push_u64_le(n) }
+    out.push_u32_le(s.dials)
+    out.push_u32_le(s.tickets)
+    out.push_u32_le(if s.plain { 1 } else { 0 })
+    out.push_u32_le(s.late.len().to_u32())
+    for n in s.late { out.push_u32_le(n) }
+    out.push_u32_le(s.parts.len().to_u32())
+    for p in s.parts {
+        out.push_u32_le(p.life)
+        out.push_u32_le(p.notes.glances.len().to_u32())
+        for g in p.notes.glances {
+            out.push_u64_le(g.at)
+            out.push_byte(g.seat)
+            out.push_byte(if g.stands { 1 } else { 0 })
+            for n in [g.held, g.steers, signed(g.x), signed(g.y)] { out.push_u32_le(n) }
+        }
+        out.push_u32_le(p.notes.wholes.len().to_u32())
+        for w in p.notes.wholes {
+            out.push_u64_le(w.at)
+            out.push_byte(w.seat)
+            out.push_byte(if w.plain { 1 } else { 0 })
+            out.push_u32_le(w.tick)
+            out.push_u32_le(w.digest)
+        }
+    }
+    out
+}
+
+fn sheet_of(bytes: [u8]) -> Option<Sheet> {
+    let r = std.bytes.Reader.new(bytes)
+    let s = Sheet {}
+    s.up = r.u64_le()?
+    s.down = r.u64_le()?
+    s.wrong = r.u64_le()?
+    s.lost = r.u64_le()?
+    s.refusals = r.u64_le()?
+    s.dials = r.u32_le()?
+    s.tickets = r.u32_le()?
+    s.plain = r.u32_le()? == 1
+    for _ in 0..r.u32_le()? { s.late.push(r.u32_le()?) }
+    for _ in 0..r.u32_le()? {
+        let p = Part { life: r.u32_le()?, notes: rooms.Notes {} }
+        for _ in 0..r.u32_le()? {
+            let at = r.u64_le()?
+            let seat = r.u8()?
+            let stands = r.u8()? == 1
+            p.notes.glances.push(rooms.Glance { at, seat, stands, held: r.u32_le()?, steers: r.u32_le()?, x: r.i32_le()?, y: r.i32_le()? })
+        }
+        for _ in 0..r.u32_le()? {
+            let at = r.u64_le()?
+            let seat = r.u8()?
+            let plain = r.u8()? == 1
+            p.notes.wholes.push(rooms.Whole { at, seat, plain, tick: r.u32_le()?, digest: r.u32_le()? })
+        }
+        s.parts.push(p)
+    }
+    .Some(s)
+}
+
+/// One tick on the server: when it began, how long it took and how late it was, both in microseconds.
+@derive(Copy)
+struct Turn { at: u64, took: u32, late: u32 }
+
+fn Turn.write(t: Turn, mut out: std.bytes.Bytes) { out.push_u64_le(t.at); out.push_u32_le(t.took); out.push_u32_le(t.late) }
+
+/// Reads what is complete. A server that died has left half a line at the end.
+fn turns_of(bytes: [u8]) -> Vec<Turn> {
+    let all: Vec<Turn> = []
+    let r = std.bytes.Reader.new(bytes)
+    while r.remaining() >= 16 { all.push(Turn { at: r.u64_le() ?? break, took: r.u32_le() ?? break, late: r.u32_le() ?? break }) }
+    all
+}
+
+fn put_tap(tick: u32, seat: u64, channel: u8, bytes: std.bytes.Bytes, mut out: std.bytes.Bytes) {
+    out.push_u32_le(tick)
+    out.push_byte(seat.to_u8())
+    out.push_byte(channel)
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes.view_of())
+}
+
+fn taps_of(bytes: [u8]) -> Vec<rooms.Tap> {
+    let all: Vec<rooms.Tap> = []
+    let r = std.bytes.Reader.new(bytes)
+    while r.remaining() > 0 {
+        let tick = r.u32_le() ?? break
+        let seat = r.u8() ?? break
+        let channel = r.u8() ?? break
+        let size = r.u32_le() ?? break
+        let body = r.take(size.to_u64()) ?? break
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(body)
+        all.push(rooms.Tap { tick, seat: seat.to_u64(), channel, bytes: copy })
+    }
+    all
+}

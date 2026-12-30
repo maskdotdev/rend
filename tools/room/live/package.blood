@@ -1,0 +1,12 @@
+Package {
+    name: "room_live"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "net" }
+        Dep { name: "quic" }
+        Dep { name: "rooms" }
+        Dep { name: "room_play", caps: [.Fs, .Stdio] }
+        Dep { name: "sockets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

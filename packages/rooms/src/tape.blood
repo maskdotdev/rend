@@ -117,6 +117,9 @@ pub fn Tape.end(mut t: Tape, words: [u32]) {
     t.on = false
 }
 
+/// Gives up the recording, because nothing more can be written. What is written already stays good.
+pub fn Tape.stop(mut t: Tape) { t.on = false; t.jobs.clear(); t.done.clear() }
+
 fn Tape.cut(mut t: Tape) {
     let main = std.mem.replace(mut t.main, std.bytes.Bytes.new())
     number(t.events.bytes.len(), mut main)

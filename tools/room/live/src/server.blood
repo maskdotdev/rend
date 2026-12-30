@@ -1,0 +1,234 @@
+namespace room_live
+
+// The server of one room, as a process of its own. It asks the sockets what came, plays a tick when it is due, writes the
+// orders down, sends what each player may see and puts finished pieces of the recording away.
+
+const LATE: u64 = SECOND / 4 // that a server may lag behind before it leaves out what it missed
+const STORE_NS: u64 = 40_000_000 // that an answer of the store takes
+const SILENT: u64 = SECOND * 10 // without a word from a line, and it is over
+const PORT: u16 = 4433 // in the lab, where the room has a network of its own
+const MOMENTS: [str; 4] = ["after an order was written down and before anybody was told", "with half of the players told about the tick", "with half a piece of the recording written", "between two ticks"]
+
+struct Reply { at: u64, order: rooms.Order }
+
+linear struct Server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable> {
+    host: rooms.Host<R>,
+    lines: sockets.Lines,
+    desk: Desk,
+    books: Books<S>,
+    shelf: Shelf,
+    ticks: Shelf,
+    taps: Shelf,
+    room: u64, // a number that no other match has
+    replies: std.VecDeque<Reply> = std.VecDeque.new<Reply>(),
+    said: Vec<(u64, u64)> = [], // lines, and when something last came over each
+    turns: std.bytes.Bytes = std.bytes.Bytes.new(),
+    tapped: std.bytes.Bytes = std.bytes.Bytes.new(),
+    flushed: u64 = 0,
+    dying: bool = false
+}
+
+/// The end of the process without a last word, as if somebody had pulled the plug.
+fn die() needs { std.sys.Process, std.sys.Clock } {
+    let _ = std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) catch { _ => () }
+    while true { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 }) }
+}
+
+fn secret() -> rooms.Secret needs { std.sys.Random } fails { Stuck } {
+    rooms.Secret.of(std.sys.Random.bytes(16) catch { _ => fail Stuck { why: "The system gives no random numbers" } }) ?? fail Stuck { why: "The system gives no random numbers" }
+}
+
+/// Everything that is on its way out, in one go for each line.
+fn Server.sends<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>, now: u64, half: bool) -> u64
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Stuck } {
+    let all = std.mem.replace(mut s.host.out, [])
+    // What leaves the server is kept as it is, for the judge. That is not part of the work.
+    let began = std.sys.Clock.now()
+    for p in all { if s.host.seat(p.to) is .Some(seat) { put_tap(s.host.tick, seat, p.channel, p.bytes, mut s.tapped) } }
+    let apart = std.sys.Clock.now() - began
+    s.lines.begin()
+    let count = all.len()
+    let i = 0u64
+    for p in move all {
+        if half && i * 2 >= count { break }
+        i += 1
+        let to = p.to
+        if !s.lines.say(to, p.channel, move p.bytes) { s.host.jammed(to) }
+    }
+    s.lines.flush() catch { sockets.Trouble { why } => fail Stuck { why } }
+    if half { die() }
+    for id in std.mem.replace(mut s.host.ended, []) { s.ends(id) }
+    let _ = now
+    apart
+}
+
+fn Server.ends<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>, id: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    s.host.closed(id)
+    s.lines.end(id)
+    s.said.retain { e => e.0 != id }
+}
+
+fn Server.hears<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    let news = s.lines.hear()
+    let now = std.sys.Clock.now()
+    for c in news.opened { if s.host.opened(c.id, c.network, c.whole, now) { s.said.push((c.id, now)) } else { s.lines.end(c.id) } }
+    for m in news.heard {
+        s.host.heard(m.id, m.channel, m.bytes.view_of(), now)
+        for i in 0..s.said.len() { if s.said[i].0 == m.id { s.said[i].1 = now; break } }
+    }
+    for id in news.over { s.ends(id) }
+    // A line on which nothing has come for ten seconds is over, whoever thinks otherwise.
+    let silent: Vec<u64> = []
+    for (id, at) in s.said { if now > at + SILENT { silent.push(id) } }
+    for id in silent { s.ends(id) }
+}
+
+fn us(ns: u64) -> u32 { std.num.min(ns / 1000, 0xffff_ffff).to_u32() }
+
+/// Plays one tick and does everything that belongs to it.
+fn Server.turn<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>, job: Job, due: u64, words: (R) -> Vec<u32>)
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Stuck } {
+    let now = std.sys.Clock.now()
+    let moment: Option<u64> = if job.kill > 0 && job.life == 1 && now >= job.zero + job.kill * SECOND { .Some(job.seed % 4) } else { .None }
+    while s.host.thirsty() { s.host.drink(secret()?) }
+    s.host.turn(now, due, words)
+    for o in std.mem.replace(mut s.host.asked, []) {
+        // Without a line in the books there is no answer.
+        if !s.books.write(s.room, o) { continue }
+        if moment == .Some(0) { die() }
+        if s.books.shop.serve(o) is .Some(answer) { s.replies.push_back(Reply { at: now + STORE_NS, order: move answer }) }
+    }
+    let apart = s.sends(now, moment == .Some(1))?
+    let _ = s.host.tape.work()
+    for piece in std.mem.replace(mut s.host.tape.done, []) {
+        if moment == .Some(2) { let _ = s.shelf.add(piece.view_of()[..piece.len() / 2]); die() }
+        s.keeps(piece.view_of())
+    }
+    if moment == .Some(3) { die() }
+    let done = std.sys.Clock.now()
+    Turn { at: now, took: us(done - now - apart), late: us(now.saturating_sub(due)) }.write(mut s.turns)
+    if done > s.flushed + SECOND { s.flushed = done; s.notes() }
+}
+
+/// Puts a piece away. A full disk ends the recording and nothing else.
+fn Server.keeps<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>, piece: [u8]) needs { std.sys.Fs, std.sys.Stdio } {
+    if !s.host.tape.on && !(s.shelf.why is .None) { return }
+    if s.shelf.add(piece) { return }
+    s.host.tape.stop()
+    std.sys.Stdio.eprintln("The recording ends here, the match goes on. ${s.shelf.why ?? ""}")
+}
+
+/// What only the judge reads.
+fn Server.notes<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>) needs { std.sys.Fs } {
+    let _ = s.ticks.add(s.turns.view_of())
+    let _ = s.taps.add(s.tapped.view_of())
+    s.turns.clear()
+    s.tapped.clear()
+}
+
+/// Seconds that this process has kept a processor busy.
+fn busy_ms() -> u64 needs { std.sys.Fs } {
+    let all = text("/proc/self/stat")
+    let w = std.text.split_whitespace(all[(all.rfind(")") ?? return 0) + 1..])
+    if w.len() < 13 { return 0 }
+    // Linux counts these in hundredths of a second.
+    ((std.num.parse_u64(w[11]) ?? 0) + (std.num.parse_u64(w[12]) ?? 0)) * 10
+}
+
+fn here(job: Job, port: u16) -> std.sys.SocketAddr { if job.lab { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) } }
+fn noted(path: str, usual: u16) -> u16 needs { std.sys.Fs } { (std.num.parse_u64(text(path).trim()) ?? usual.to_u64()).to_u16() }
+
+fn Server.close<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move s: Server<R, S>) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } {
+    let Server { lines, desk, books, shelf, ticks, taps, .. } = move s
+    lines.close(); desk.close(); books.close(); shelf.close(); ticks.close(); taps.close()
+}
+
+fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move plan: rooms.Plan, rules: u64, job: Job, words: (R) -> Vec<u32>)
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Stuck } {
+    let dir = job.dir.clone()
+    let key = std.text.from_utf8_lossy(read("${dir}/key")?)
+    let papers = sockets.Papers {}
+    if sockets.has_quic() { papers.certificate.push_bytes(read("${dir}/cert.pem")?); papers.key.push_bytes(read("${dir}/key.pem")?) }
+    // A second life listens where the first one did, so the players find it.
+    let port = noted("${dir}/port", if job.lab { PORT } else { 0 })
+    let door = noted("${dir}/desk", if job.lab { PORT + 1 } else { 0 })
+    let seats = plan.seats
+    let tick = plan.tick_ns()
+    let room = std.bytes.load_u64_le(std.sys.Random.bytes(8) catch { _ => fail Stuck { why: "The system gives no random numbers" } }, 0)
+    let host: rooms.Host<R> = rooms.Host.new(move plan, job.seed + job.life - 1)
+    host.tape = rooms.Tape.new(host.plan, room, rules, job.piece.to_u32())
+    let lines = sockets.Lines.open(here(job, port), papers, seats * 2 + 64) catch { sockets.Trouble { why } => fail Stuck { why } }
+    let desk = Desk.open(here(job, door), key, job.life) catch { Stuck { why } => { lines.close(); fail Stuck { why } } }
+    let books: Books<S> = Books.open("${dir}/books")
+    let folder = if job.shelf == "" { dir.clone() } else { job.shelf.clone() }
+    let s = Server<R, S> { host, lines: move lines, desk: move desk, books: move books, room, shelf: Shelf.open("${folder}/server-${job.life}.rpc"), ticks: Shelf.open("${dir}/server-${job.life}.ticks"), taps: Shelf.open("${dir}/server-${job.life}.taps") }
+    defer s.close()
+    save("${dir}/room-${job.life}", std.bytes.of_str("${room}").view_of())?
+    save("${dir}/port", std.bytes.of_str("${s.lines.port()}").view_of())?
+    save("${dir}/desk", std.bytes.of_str("${s.desk.port()}").view_of())?
+    let ways: Vec<u64> = []
+    for i in 1..job.players + 1 { ways.push(traffic("way${i}").1) }
+    let due = std.num.max(job.zero, std.sys.Clock.now())
+    let began = due
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= job.end() || s.host.over { break }
+        s.lines.rest(due.saturating_sub(now)) catch { sockets.Trouble { why } => fail Stuck { why } }
+        s.hears()
+        now = std.sys.Clock.now()
+        s.desk.work(mut s.host, now)
+        while s.replies.front() is .Some(first) {
+            if first.at > now { break }
+            let a = s.replies.pop_front() ?? break
+            let _ = s.host.answered(a.order.number, a.order.kind, a.order.words)
+        }
+        if now >= due {
+            // Whatever the server could not play for so long, it does not play any more.
+            if now > due + LATE { s.host.slipped(); due = now }
+            s.turn(job, due, words)?
+            due += tick
+        } else if s.host.out.len() > 0 { let _ = s.sends(now, false)? }
+    }
+    let closed = std.sys.Clock.now()
+    s.host.close(closed)
+    let _ = s.sends(closed, false)?
+    // Long enough for the last word to arrive.
+    while std.sys.Clock.now() < closed + SECOND / 2 {
+        s.lines.rest(5_000_000) catch { sockets.Trouble { .. } => break }
+        s.hears()
+        s.lines.flush() catch { sockets.Trouble { .. } => break }
+    }
+    if s.host.tape.on {
+        s.host.tape.end(words(s.host.room))
+        while s.host.tape.work() {}
+        for piece in std.mem.replace(mut s.host.tape.done, []) { s.keeps(piece.view_of()) }
+    }
+    s.notes()
+    let c = s.host.count
+    let o = std.json.object()
+    for (name, n) in [
+        ("ticks", s.host.tick.to_u64()), ("joined", c.joined), ("cameBack", c.back), ("cutOff", c.cut), ("refused", c.refused), ("outsideLimits", c.wrong), ("ignored", c.ignored),
+        ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms()), ("busiest", s.lines.busiest()),
+        ("busyMs", busy_ms()), ("notWrittenDown", s.books.refused), ("playedMs", (closed - began) / 1_000_000)
+    ] { o.push(name, std.json.Value.from_u64(n)) }
+    if s.shelf.why is .Some(why) { o.push("recordingEnded", .Str { value: why.clone() }) }
+    let sent = std.buf.new<std.json.Value>()
+    for i in 1..job.players + 1 { sent.push(std.json.Value.from_u64(traffic("way${i}").1 - ways[i - 1])) }
+    o.push("sent", .List { items: move sent })
+    save("${dir}/server-${job.life}.json", std.bytes.of_str(o.finish().encode()).view_of())?
+}
+
+/// Starts the server, and starts it again when it dies. On a real computer the system does this.
+fn play_keeper(job: Job) needs { std.sys.Process, std.sys.Stdio } fails { Stuck } {
+    let me = std.sys.Process.self_path() catch { e => fail Stuck { why: "${e}" } }
+    for life in 1u64..6 {
+        let c = std.sys.command(me)
+        std.sys.arg(mut c, "server")
+        std.sys.arg(mut c, Job { life, ..job.clone() }.words())
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${e}" } }
+        match out.status { .Code { code: 0 } => return, .Signal { .. } => (), _ => fail Stuck { why: "The server ended by itself" } }
+    }
+    fail Stuck { why: "The server died five times" }
+}

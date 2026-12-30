@@ -1,0 +1,81 @@
+namespace room_live
+
+// A match in which everything runs as it would on the day: a server that is a process of its own, a process for every
+// player, and real sockets between them. The first program starts the others, waits for them and judges what they left.
+
+pub struct Stuck { pub why: str }
+
+const SECOND: u64 = 1_000_000_000
+
+/// What every program of a match is told.
+struct Job {
+    dir: str = "", // everything that this match leaves
+    zero: u64 = 0, // when the first tick is due, by the one clock that all programs of a computer share
+    seed: u64 = 1,
+    players: u64 = 2,
+    seconds: u64 = 30,
+    piece: u64 = 60, // seconds in a piece of the recording
+    body: u64 = 0, // how wide a body is
+    who: u64 = 0, // which player this is
+    life: u64 = 1, // how often the server has been started
+    // Only in the lab, where Linux does it below the sockets.
+    lab: bool = false,
+    delay: u64 = 0, // ms there and back
+    sway: u64 = 0,
+    loss: u64 = 0, // of 10,000
+    cuts: u64 = 0, // seconds from one cut to the next
+    muted: u64 = 0, // so many players have a network that lets no UDP through
+    // What goes wrong with the server.
+    kill: u64 = 0, // the second after which it dies at a bad moment. Which one, the seed says
+    shelf: str = "", // a folder of its own for the recording, on a disk that is too small
+    save: str = ""
+}
+
+fn Job.end(j: Job) -> u64 { j.zero + j.seconds * SECOND }
+
+fn Job.words(j: Job) -> str {
+    let o = std.json.object()
+    for (name, text) in [("dir", j.dir.clone()), ("shelf", j.shelf.clone()), ("save", j.save.clone())] { o.push(name, .Str { value: text.clone() }) }
+    for (name, n) in [("zero", j.zero), ("seed", j.seed), ("players", j.players), ("seconds", j.seconds), ("piece", j.piece), ("body", j.body), ("who", j.who), ("life", j.life), ("lab", if j.lab { 1 } else { 0 }), ("delay", j.delay), ("sway", j.sway), ("loss", j.loss), ("cuts", j.cuts), ("muted", j.muted), ("kill", j.kill)] { o.push(name, std.json.Value.from_u64(n)) }
+    o.finish().encode()
+}
+
+fn told(v: std.json.Value, name: str, usual: u64) -> u64 { (v.get(name) ?? .Null).as_u64() ?? usual }
+fn told_text(v: std.json.Value, name: str) -> str { (v.get(name) ?? .Null).as_str() ?? "" }
+
+fn job_of(text: str) -> Job fails { Stuck } {
+    let v = std.json.Value.parse(text) ?? fail Stuck { why: "The options cannot be read." }
+    Job {
+        dir: told_text(v, "dir"), zero: told(v, "zero", 0), seed: told(v, "seed", 1), players: told(v, "players", 2), seconds: told(v, "seconds", 30), piece: told(v, "piece", 60), body: told(v, "body", 0), who: told(v, "who", 0), life: told(v, "life", 1),
+        lab: told(v, "lab", 0) == 1, delay: told(v, "delay", 0), sway: told(v, "sway", 0), loss: told(v, "loss", 0), cuts: told(v, "cuts", 0), muted: told(v, "muted", 0), kill: told(v, "kill", 0), shelf: told_text(v, "shelf"), save: told_text(v, "save")
+    }
+}
+
+/// Where player `who` finds the server. In the lab each has a way to it of their own.
+fn Job.server(j: Job, port: u16) -> std.sys.SocketAddr fails { Stuck } {
+    if !j.lab { return std.sys.SocketAddr.localhost(port) }
+    std.sys.SocketAddr.parse_ip("10.77.${j.who + 1}0.1", port) catch { _ => fail Stuck { why: "There is no way for player ${j.who}" } }
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stuck } { std.sys.Fs.read(path) catch { e => fail Stuck { why: "${path}: ${e}" } } }
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stuck } { std.sys.Fs.write_atomic(path, bytes) catch { e => fail Stuck { why: "${path}: ${e}" } } }
+fn text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Makes a file that only this user can read, for what is secret.
+fn save_secret(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stuck } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) catch { e => fail Stuck { why: "${path}: ${e}" } }
+    let wrote: Option<()> = try { .Some(std.sys.Fs.write_all(fd, bytes)?) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .None { fail Stuck { why: "${path} could not be written" } }
+}
+
+/// What a network card has counted: bytes in and bytes out, with everything that a network adds.
+fn traffic(card: str) -> (u64, u64) needs { std.sys.Fs } {
+    for line in text("/proc/self/net/dev").split("\n") {
+        let words = std.text.split_whitespace(line.replace(":", ": "))
+        if words.len() < 11 || words[0] != "${card}:" { continue }
+        return (std.num.parse_u64(words[1]) ?? 0, std.num.parse_u64(words[9]) ?? 0)
+    }
+    (0, 0)
+}

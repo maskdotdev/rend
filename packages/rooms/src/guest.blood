@@ -52,6 +52,7 @@ pub struct Guest<B: Bot> {
     pub wholes: Vec<Whole> = [],
     pub wrong: u64 = 0, // pictures that were not what the room meant. There must never be one
     pub dials: u32 = 0,
+    pub begun: u32 = 0, // how often a room began anew for this player. What was noted before belongs to another one
     pub lost: u64 = 0, // wishes of which nobody knows what became, because the room began anew
     pub refusals: u64 = 0 // wishes that came too fast
 }
@@ -129,6 +130,7 @@ pub fn Guest.heard<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8], now: u64) 
 
 /// Nothing that either side remembered counts any more.
 fn Guest.begins<B: Bot>(mut g: Guest<B>) {
+    g.begun += 1
     g.lost += g.session.lanes[0].waiting()
     g.session = net.Session.new(LANES)
     g.waiting.clear()

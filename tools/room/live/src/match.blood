@@ -1,0 +1,187 @@
+namespace room_live
+
+/// Runs one request. The program that ./rend room --sockets and --lab start is this one, and so are all that it starts.
+pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R) -> u8
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    try {
+        if args.len() != 2 { fail Stuck { why: "This program is started by ./rend room." } }
+        let job = job_of(args[1])?
+        match args[0] {
+            "match" => { std.sys.Stdio.write_out(std.bytes.of_str("${play_match<R, B, S>(plan, rules, job, words, load)?}\n"))? },
+            "keeper" => play_keeper(job)?,
+            "server" => play_server<R, S>(plan.clone(), rules, job, words)?,
+            "player" => play_player<B>(plan.clone(), job)?,
+            "cuts" => play_cuts(job)?,
+            _ => fail Stuck { why: "This program is started by ./rend room." }
+        }
+        0
+    } catch {
+        Stuck { why } => { std.sys.Stdio.eprintln(why); 1 },
+        rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Tick ${tick}: ${why}"); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind}"); 1 }
+    }
+}
+
+fn myself(part: str, j: Job, net: str) -> std.sys.Command needs { std.sys.Process } fails { Stuck } {
+    let me = std.sys.Process.self_path() catch { e => fail Stuck { why: "${e}" } }
+    let c = std.sys.command(if net == "" { me } else { "ip" })
+    if net != "" { for w in ["netns", "exec", net.clone(), me] { std.sys.arg(mut c, w) } }
+    std.sys.arg(mut c, part)
+    std.sys.arg(mut c, j.words())
+    c.timeout_ns = (j.seconds + 60) * SECOND
+    c
+}
+
+fn load_now() -> str needs { std.sys.Fs } { std.text.join(split(text("/proc/loadavg"))[..].to_vec(), " ") }
+
+/// Plays a whole match and judges it.
+fn play_match<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, asked: Job, words: (R) -> Vec<u32>, load: ([u32]) -> R) -> str
+    needs { std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { Stuck, rooms.Parted } {
+    let dir = asked.dir.clone()
+    std.sys.Fs.create_dir_mode(dir, 448) catch { e => fail Stuck { why: "${dir}: ${e}" } }
+    save_secret("${dir}/key", std.bytes.of_str(std.text.to_hex(std.sys.Random.bytes(16) catch { _ => fail Stuck { why: "The system gives no random numbers" } })).view_of())?
+    // The players trust this certificate and no other. OpenSSL makes it and does everything that QUIC encrypts.
+    if sockets.has_quic() { let _ = tool("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${dir}/key.pem", "-out", "${dir}/cert.pem", "-days", "2", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test"])? }
+    if asked.lab { site_open(asked)? }
+    let before = split(text("/proc/loadavg"))
+    let j = Job { zero: std.sys.Clock.now() + SECOND * 2, ..asked.clone() }
+    let cmds: Vec<std.sys.Command> = [myself("keeper", j, if j.lab { "server" } else { "" })?]
+    for who in 0..j.players { cmds.push(myself("player", Job { who, ..j.clone() }, if j.lab { "player${who + 1}" } else { "" })?) }
+    if j.cuts > 0 { cmds.push(myself("cuts", j, "")?) }
+    let width = cmds.len()
+    let failed = ""
+    for out in std.sys.run_batch(cmds, width) catch { e => fail Stuck { why: "${e}" } } {
+        if out.stderr.trim() != "" { failed = "${failed}${out.stderr}" }
+        if !(out.status is .Code { code: 0 }) { fail Stuck { why: "A program of the match failed.\n${out.stdout}${failed}" } }
+    }
+    let after = split(text("/proc/loadavg"))
+    judged<R, B, S>(plan, rules, j, words, load, [before, after], failed)?
+}
+
+fn whole(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn said(s: str) -> std.json.Value { .Str { value: s.clone() } }
+fn part(n: u64, of: u64) -> f64 { if of == 0 { 0.0 } else { n.to_f64() / of.to_f64() } }
+
+/// One life of the server and everything that was noted in it.
+struct Life { number: u32, turns: Vec<Turn>, tape: Vec<u8>, count: std.json.Value }
+
+/// Adds what the judge of another life of the server found.
+fn add(mut to: rooms.Judge, j: rooms.Judge) {
+    to.ticks += j.ticks
+    to.compared += j.compared
+    to.different.append_cloned(j.different)
+    to.ages.append_cloned(j.ages)
+    to.errors.append_cloned(j.errors)
+    to.newcomers.append_cloned(j.newcomers)
+    to.unseen += j.unseen
+    to.stood.append_cloned(j.stood)
+    for i in 0..std.num.min(to.walked.len(), j.walked.len()) { to.walked[i] += j.walked[i] }
+    to.records += j.records
+    to.leaked.append_cloned(j.leaked)
+}
+
+fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, j: Job, words: (R) -> Vec<u32>, load: ([u32]) -> R, loads: [Vec<str>], notices: str) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { Stuck, rooms.Parted } {
+    let dir = j.dir.clone()
+    let sheets: Vec<Sheet> = []
+    for who in 0..j.players { sheets.push(sheet_of(read("${dir}/player-${who}")?) ?? fail Stuck { why: "Player ${who} left no notes that can be read" }) }
+    let books = entries(text("${dir}/books"))
+    let judge: Option<rooms.Judge> = .None
+    let f = room_play.Findings { seconds: j.seconds, players: j.players, body: j.body, cuts: j.cuts > 0 || j.kill > 0 }
+    let late: Vec<u32> = []
+    let wrong: Vec<str> = []
+    let lives = std.buf.new<std.json.Value>()
+    let totals = std.json.Value.Null
+    let (checked, orders, life) = (0u64, 0u64, 0u32)
+    let sent: Vec<u64> = Vec.filled(j.players, 0u64)
+    while is_there("${dir}/room-${life + 1}") {
+        life += 1
+        let one = std.json.object()
+        one.push("life", whole(life.to_u64()))
+        let turns = turns_of(read("${dir}/server-${life}.ticks")?)
+        let played = [t.at for t in turns]
+        for t in turns { f.turns.push(t.took); late.push(t.late) }
+        let folder = if j.shelf == "" { dir.clone() } else { j.shelf.clone() }
+        let raw = read("${folder}/server-${life}.rpc")?
+        let (all, broken) = rooms.pieces(raw)
+        f.tape += raw.len()
+        f.pieces += all.len()
+        one.push("ticks", whole(turns.len()))
+        one.push("pieces", whole(all.len()))
+        if broken is .Some(why) { one.push("broken", said(why)) }
+        let paper = text("${dir}/server-${life}.json")
+        let count = if paper == "" { std.json.Value.Null } else { std.json.Value.parse(paper) ?? .Null }
+        one.push("died", .Bool { value: paper == "" })
+        for i in 0..j.players { sent[i] += (((count.get("sent") ?? .Null).at(i) ?? .Null).as_u64() ?? 0) }
+        // A server that dies loses the piece that was under way, and nothing before it.
+        if broken is .Some(why) { if paper != "" && (count.get("recordingEnded") ?? .Null) is .Null { wrong.push("The recording of life ${life} is damaged: ${why}") } }
+        if j.save != "" && !raw.is_empty() { save(if life == 1 { j.save.clone() } else { "${j.save}-${life}" }, raw)? }
+        if paper != "" { totals = move count }
+        if !all.is_empty() {
+            let number = std.num.parse_u64(text("${dir}/room-${life}").trim()) ?? 0
+            let recorded = 0u64
+            for p in all { recorded += p.ticks.to_u64() }
+            one.push("recordedTicks", whole(recorded))
+            let first = all[0].first
+            let again: rooms.Replay<R> = rooms.Replay.new(plan.clone(), all.clone(), first, load)?
+            let (n, bad) = audit<R, S>(books, number, mut again, words)?
+            checked += n
+            wrong.append_cloned(bad)
+            for e in books { if e.room == number { orders += 1 } }
+            let taps = taps_of(read("${dir}/server-${life}.taps")?)
+            let once: rooms.Replay<R> = rooms.Replay.new(plan.clone(), all.clone(), first, load)?
+            let mine = rooms.Judge.of<R, B>(mut once, taps, words)?
+            // Nobody plays while they are still joining.
+            let from = turns[0].at + SECOND * 3
+            for s in sheets { for p in s.parts { if p.life == life { mine.compare(p.notes, played, from) } } }
+            one.push("compared", whole(mine.compared))
+            one.push("different", whole(mine.different.len()))
+            if judge is .None { judge = .Some(move mine) } else { let so = std.Option.take(mut judge) ?? fail Stuck { why: "Nothing was judged" }; add(mut so, mine); judge = .Some(move so) }
+        }
+        lives.push(one.finish())
+    }
+    let all = judge ?? fail Stuck { why: "The match left no recording that can be judged.\n${notices}" }
+    for i in 0..j.players { f.up.push(sheets[i].up); f.down.push(if j.lab && sent[i] > 0 { sent[i] } else { sheets[i].down }) }
+    let out = std.json.object()
+    room_play.report(all, f, mut out)
+    let pictures: Vec<u32> = []
+    let (bad, lost, dials, plain) = (0u64, 0u64, 0u64, 0u64)
+    for s in sheets { pictures.append_cloned(s.late); bad += s.wrong; lost += s.lost; dials += s.dials.to_u64(); if s.plain { plain += 1 } }
+    if bad > 0 { wrong.push("${bad} pictures were not what the room meant.") }
+    out.push("room", totals)
+    let shop = std.json.object()
+    shop.push("orders", whole(orders))
+    shop.push("answersChecked", whole(checked))
+    shop.push("unknownWishes", whole(lost))
+    out.push("store", shop.finish())
+    let way = std.json.object()
+    way.push("lab", .Bool { value: j.lab })
+    way.push("quic", .Bool { value: sockets.has_quic() })
+    way.push("overWebSocket", whole(plain))
+    way.push("calls", whole(dials))
+    if j.lab {
+        let (packets, dropped, most) = site_count(j)?
+        if most >= 100_000 && most > j.seconds * 1000 { fail Stuck { why: "A queue of the wire could have been full, so what got lost may have been too much" } }
+        way.push("packets", whole(packets + dropped))
+        way.push("lost", whole(dropped))
+        let share = part(dropped, packets + dropped) * 10000.0
+        way.push("lostPercent", std.json.Value.from_f64(share.round() / 100.0))
+        if j.cuts == 0 && packets > 20_000 && (share - j.loss.to_f64()).abs() > 20.0 + j.loss.to_f64() / 10.0 { fail Stuck { why: "The wire lost ${share / 100.0}% and not ${j.loss.to_f64() / 100.0}%, so this match says nothing" } }
+    }
+    out.push("way", way.finish())
+    let calm = std.json.object()
+    calm.push("tickLateMs", std.json.Value.from_f64(rooms.share_of(late, 990).to_f64() / 1000.0))
+    calm.push("pictureLateMs", std.json.Value.from_f64(rooms.share_of(pictures, 990).to_f64() / 1000.0))
+    calm.push("tickHalfMs", std.json.Value.from_f64(rooms.share_of(f.turns, 500).to_f64() / 1000.0))
+    if loads[0].len() > 0 && loads[1].len() > 0 { calm.push("loadBefore", said(loads[0][0])); calm.push("loadAfter", said(loads[1][0])) }
+    out.push("computer", calm.finish())
+    out.push("lives", .List { items: move lives })
+    let recording = std.json.object()
+    recording.push("bytes", whole(f.tape))
+    recording.push("pieces", whole(f.pieces))
+    if j.save != "" { recording.push("file", said(j.save)) }
+    out.push("recording", recording.finish())
+    out.push("wrong", .List { items: { let list = std.buf.new<std.json.Value>(); for w in wrong { list.push(said(w)) }; move list } })
+    if notices.trim() != "" { out.push("notices", said(notices.trim())) }
+    out.finish().encode()
+}

@@ -1,0 +1,25 @@
+namespace room_live
+
+// A file that only grows, and that may stop growing. The recording of a room goes into one of these: if the disk is full,
+// the recording ends and the match does not.
+
+linear struct Shelf { path: str, fds: Vec<std.os.Fd>, pub why: Option<str> = .None, pub bytes: u64 = 0 }
+
+/// Opens it, or notes why that is not possible. Neither this nor `add` ever stops whoever writes.
+fn Shelf.open(path: str) -> Shelf needs { std.sys.Fs } {
+    let s = Shelf { path: path.clone(), fds: Vec.new_linear<std.os.Fd>() }
+    try { s.fds.push_linear(std.sys.Fs.open(path, .Append)?) } catch { std.sys.IoError { kind, .. } => { s.why = .Some("${path}: ${kind}") } }
+    s
+}
+
+/// False once something could not be written. From then on nothing more is tried, because what follows a gap is worth nothing.
+fn Shelf.add(mut s: Shelf, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if !(s.why is .None) || s.fds.len() == 0 { return false }
+    try { std.sys.Fs.write_all(s.fds[0], bytes)?; s.bytes += bytes.len() } catch { std.sys.IoError { kind, .. } => { s.why = .Some("${s.path}: ${kind}") } }
+    s.why is .None
+}
+
+fn Shelf.close(move s: Shelf) needs { std.sys.Fs } {
+    let Shelf { fds, .. } = move s
+    fds.drain_with { move fd => std.sys.Fs.close_quiet(move fd) }
+}

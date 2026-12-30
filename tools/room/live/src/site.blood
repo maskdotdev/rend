@@ -1,0 +1,108 @@
+namespace room_live
+
+// The network of a lab match, inside the kernel of Linux: a room for the server, a room for each player and the wire in
+// between. Every player has a way of their own, so nobody ever waits behind somebody else. Linux delays and drops on the
+// wire, below TCP and QUIC:
+//
+//   way1 of the server  <->  r1 wire p1  <->  way of player 1      and so on
+
+fn tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${program}: ${e}" } }
+    if !(out.status is .Code { code: 0 }) { fail Stuck { why: "${program} ${std.text.join(args, " ")}: ${out.stderr}${out.stdout}" } }
+    out.stdout
+}
+
+fn split(line: str) -> Vec<str> { std.text.split_whitespace(line) }
+fn ip(line: str) needs { std.sys.Process } fails { Stuck } { let _ = tool("ip", split(line))? }
+fn tc(line: str) needs { std.sys.Process } fails { Stuck } { let _ = tool("tc", split(line))? }
+
+/// What the wire does to one direction of one player.
+fn netem(j: Job, way: u64, up: bool, cut: bool) -> str {
+    let rng = std.rand.seeded(j.seed * 1000 + way * 2 + if up { 1 } else { 0 })
+    let seed = rng.below(1_000_000_000)
+    // On average a way takes half of the delay and half of what is uneven.
+    let sway = if j.sway > 0 { " ${j.sway * 500}us" } else { "" }
+    let loss = if cut { "loss 100%" } else { "loss random ${j.loss / 100}.${"${j.loss % 100 + 100}"[1..]}% seed ${seed}" }
+    "limit 100000 delay ${j.delay * 500 + j.sway * 500}us${sway} ${loss}"
+}
+
+fn two(n: u64) -> str { let s = "0123456789abcdef"; "${s[n / 16..n / 16 + 1]}${s[n % 16..n % 16 + 1]}" }
+
+fn site_open(j: Job) needs { std.sys.Process } fails { Stuck } {
+    for name in ["server", "wire"] { ip("netns add ${name}")?; ip("-n ${name} link set lo up")? }
+    for s in 1..j.players + 1 { site_way(j, s)? }
+}
+
+fn mac(s: u64, place: u64, end: u64) -> str { "02:00:00:0${place}:${two(s)}:0${end}" }
+
+fn site_way(j: Job, s: u64) needs { std.sys.Process } fails { Stuck } {
+    let player = "player${s}"
+    ip("netns add ${player}")?
+    ip("-n ${player} link set lo up")?
+    for line in [
+        "link add way${s} netns server mtu 1500 address ${mac(s, 0, 1)} type veth peer name r${s} netns wire mtu 1500 address ${mac(s, 0, 2)}",
+        "link add p${s} netns wire mtu 1500 address ${mac(s, 1, 1)} type veth peer name way netns ${player} mtu 1500 address ${mac(s, 1, 2)}"
+    ] { ip(line)? }
+    // Without these switches the kernel hands over bundles of packets, and one loss would hit all of them.
+    for (net, card) in [("server", "way${s}"), ("wire", "r${s}"), ("wire", "p${s}"), (player.clone(), "way")] {
+        ip("netns exec ${net} ethtool -K ${card} tso off gso off gro off")?
+        ip("-n ${net} link set ${card} addrgenmode none up")?
+    }
+    // Nobody has to ask for anybody's address, so such a question can never get lost.
+    for line in [
+        "-n server addr add 10.77.${s}0.1/24 dev way${s}", "-n wire addr add 10.77.${s}0.2/24 dev r${s}",
+        "-n wire addr add 10.77.${s}1.1/24 dev p${s}", "-n ${player} addr add 10.77.${s}1.2/24 dev way",
+        "-n server route add 10.77.${s}1.0/24 via 10.77.${s}0.2", "-n ${player} route add default via 10.77.${s}1.1",
+        "-n server neigh add 10.77.${s}0.2 lladdr ${mac(s, 0, 2)} dev way${s} nud permanent", "-n wire neigh add 10.77.${s}0.1 lladdr ${mac(s, 0, 1)} dev r${s} nud permanent",
+        "-n wire neigh add 10.77.${s}1.2 lladdr ${mac(s, 1, 2)} dev p${s} nud permanent", "-n ${player} neigh add 10.77.${s}1.1 lladdr ${mac(s, 1, 1)} dev way nud permanent"
+    ] { ip(line)? }
+    tc("-n wire qdisc add dev p${s} root netem ${netem(j, s, false, false)}")?
+    tc("-n wire qdisc add dev r${s} root netem ${netem(j, s, true, false)}")?
+    if s <= j.muted { ip("-n wire rule add iif p${s} ipproto 17 blackhole")? }
+}
+
+/// Packets that the wire carried and dropped, and the most that any queue had to hold. The shares of loss are only what
+/// they should be if nobody ever filled a queue.
+fn site_count(j: Job) -> (u64, u64, u64) needs { std.sys.Process } fails { Stuck } {
+    let (packets, dropped, most) = (0u64, 0u64, 0u64)
+    for s in 1..j.players + 1 {
+        for card in ["p${s}", "r${s}"] {
+            let words = split(tool("tc", split("-n wire -s qdisc show dev ${card}"))?.replace("(", " ").replace(",", " "))
+            let (sent, lost) = (0u64, 0u64)
+            for i in 1..words.len() - 1 {
+                // Sent 1234 bytes 12 pkt (dropped 3, …) backlog 0b 0p
+                if words[i + 1] == "pkt" { sent = std.num.parse_u64(words[i]) catch { _ => fail Stuck { why: "tc speaks another language" } } }
+                if words[i] == "dropped" { lost = std.num.parse_u64(words[i + 1]) catch { _ => fail Stuck { why: "tc speaks another language" } } }
+            }
+            if sent == 0 { fail Stuck { why: "Nothing went through ${card}" } }
+            packets += sent
+            dropped += lost
+            most = std.num.max(most, sent + lost)
+        }
+    }
+    (packets, dropped, most)
+}
+
+fn rests(until: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if until > now { std.sys.Clock.sleep(std.time.Duration { ns: (until - now).to_i64() }) }
+}
+
+/// Somebody drives through a tunnel, again and again. Nothing gets through in either direction, and nobody is told.
+fn play_cuts(j: Job) needs { std.sys.Process, std.sys.Clock } fails { Stuck } {
+    let rng = std.rand.seeded(j.seed ^ 0xc07)
+    let second = 0u64
+    while second + j.cuts + 5 < j.seconds {
+        second += j.cuts
+        if second <= 5 { continue }
+        let s = 1 + rng.below(j.players)
+        let ms = 1000 + rng.below(3000)
+        rests(j.zero + second * SECOND)
+        for (card, up) in [("p${s}", false), ("r${s}", true)] { tc("-n wire qdisc change dev ${card} root netem ${netem(j, s, up, true)}")? }
+        rests(j.zero + second * SECOND + ms * 1_000_000)
+        for (card, up) in [("p${s}", false), ("r${s}", true)] { tc("-n wire qdisc change dev ${card} root netem ${netem(j, s, up, false)}")? }
+        second = std.num.max(second, (second * 1000 + ms) / 1000)
+    }
+}
