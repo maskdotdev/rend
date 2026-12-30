@@ -19,6 +19,7 @@ priv fn source_plan(root: str, game: Found, mode: str) -> std.json.Value needs {
         for dep in package.manifest.deps {
             let item = std.json.object()
             item.push("name", string_value(dep.name))
+            if dep.bundled { item.push("bundled", .Bool { value: true }) }
             deps.push(item.finish())
         }
         row.push("deps", .List { items: move deps })

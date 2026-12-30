@@ -62,11 +62,14 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
                 files.insert(to, text)
             }
             members.push(stage_path(root, name, home, from))
+            // What comes with the compiler is locked like everything else.
+            for dep in player_items(package, "deps") { if field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", path_read("$root/package.lock")?) } }
         }
     }
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
     if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
+    room_staged(root, project, mut files)?
     if field(plan, "adapter").as_bool() ?? false {
         let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
@@ -115,7 +118,7 @@ priv fn stage_manifest(package: std.json.Value) -> str {
     if field(package, "deps") is .List { items } {
         for dep in items.view_of() {
             let name = field(dep, "name").as_str() ?? ""
-            deps.push("Dep { name: \"${name}\" }")
+            deps.push("Dep { name: \"${name}\"${if field(dep, "bundled").as_bool() ?? false { ", source: .Blood" } else { "" }} }")
         }
     }
     let cartridge = field(package, "cartridge").as_bool() ?? false

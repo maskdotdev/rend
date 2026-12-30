@@ -1,0 +1,109 @@
+namespace orchard_window
+
+// How the orchard looks. Nothing here changes the world.
+
+const LEAF: u32 = 0xe8a94bff
+const DARK: u32 = 0x10201466
+
+fn World.shows(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    let (x, y) = w.eye()
+    let (bx, by) = if before.room.walker(before.room.seat.to_u64()) is .Some(_) { before.eye() } else { (x, y) }
+    c.look(rend.Camera { x: rend.between(bx, x, blend), y: rend.between(by, y, blend), unit: UNIT.to_u32() })
+    c.solid(rend.area(-1000, -1000, orchard.WIDTH + 2000, orchard.HEIGHT + 2000), 0x5d8f3eff)
+    for strip in 0..3i32 {
+        c.solid(rend.area(strip * 11000 + 7600, 2000, std.num.min(3400, orchard.WIDTH - strip * 11000 - 7600), 15000), 0x47783aff)
+        for n in 0..96i32 {
+            let (gx, gy) = (strip * 11000 + 7800 + n % 6 * 560 + n / 6 % 2 * 260, 2300 + n / 6 * 920)
+            if gx > orchard.WIDTH - 200 { continue }
+            c.line(gx, gy, gx - 70, gy - 330, 60, 0x6fa84eff)
+            c.line(gx + 60, gy, gx + 150, gy - 280, 60, 0x81b958ff)
+        }
+    }
+    for k in 0..16u64 {
+        let b = w.room.basket(k) ?? continue
+        let (x, y) = (b.x.to_i32(), b.y.to_i32())
+        c.ellipse(rend.area(x - 520, y - 60, 1040, 420), DARK)
+        c.solid(rend.area(x - 420, y - 260, 840, 460), 0x9a6a3aff)
+        c.solid(rend.area(x - 480, y - 320, 960, 130), COLORS[k])
+        if b.apples > 0 { c.disc(x - 180, y - 330, 130, 0xd9423aff); c.disc(x + 120, y - 340, 140, 0xe35548ff) }
+    }
+    for k in 0..16u64 { w.person(before, blend, k, mut c) }
+    for k in 0..24u64 {
+        let t = w.room.tree(k) ?? continue
+        let (x, y) = (t.x.to_i32(), t.y.to_i32())
+        c.ellipse(rend.area(x - 700, y - 60, 1400, 520), DARK)
+        c.solid(rend.area(x - 110, y - 500, 220, 700), 0x6b4a2eff)
+        c.disc(x - 360, y - 760, 520, 0x2f6b34ff)
+        c.disc(x + 360, y - 720, 500, 0x2b6330ff)
+        c.disc(x, y - 1050, 600, 0x3a7c3dff)
+        for n in 0..t.apples.to_i32() { c.disc(x - 420 + n * 400, y - 740 - n % 2 * 330, 110, 0xe2483eff) }
+    }
+    for n in 0..6u64 {
+        let now = w.room.leaf(n) ?? continue
+        let was = before.room.leaf(n) ?? now
+        if orchard.apart(was.x.to_i32(), was.y.to_i32(), now.x.to_i32(), now.y.to_i32()) > 1000 { was = now }
+        c.ellipse(rend.around(rend.between(was.x.to_i32(), now.x.to_i32(), blend), rend.between(was.y.to_i32(), now.y.to_i32(), blend), 90), LEAF)
+    }
+    let f = w.flight
+    if f.left > 0 {
+        let part = (f.whole - f.left) * 256 + blend
+        c.disc(along(f.x, f.to_x, part, f.whole * 256), along(f.y, f.to_y, part, f.whole * 256) - 300, 120, 0xf05a4aff)
+    }
+    c.stage()
+    w.board(mut c)
+}
+
+fn along(from: i32, to: i32, part: u32, whole: u32) -> i32 { from + ((to - from).to_i64() * part.to_i64() / whole.to_i64()).to_i32() }
+
+fn World.person(w: World, before: World, blend: u32, k: u64, mut c: rend.Canvas) {
+    let now = w.room.walker(k) ?? return
+    let was = before.room.walker(k) ?? now
+    let x = rend.between(was.x.to_i32(), now.x.to_i32(), blend)
+    let y = rend.between(was.y.to_i32(), now.y.to_i32(), blend)
+    let mine = k == w.room.seat.to_u64()
+    let low = now.crouches != 0
+    let color = COLORS[k]
+    let see = if low && orchard.grass(x, y) { 150u32 } else { 256u32 }
+    c.ellipse(rend.area(x - 340, y - 40, 680, 300), DARK)
+    if mine { c.ring(rend.area(x - 460, y - 130, 920, 460), 0xffffffcc, 50) }
+    let high = if low { 330i32 } else { 620i32 }
+    c.ellipse(rend.area(x - 270, y - high, 540, high + 150), rend.fade(color, see))
+    c.disc(x, y - high - 80, 220, rend.fade(0xf3cfa6ff, see))
+    if w.room.hat(k) is .Some(hat) {
+        c.solid(rend.area(x - 280, y - high - 220, 560, 90), rend.fade(COLORS[((hat.hat + 3) % 16).to_u64()], see))
+        c.solid(rend.area(x - 160, y - high - 420, 320, 220), rend.fade(COLORS[((hat.hat + 3) % 16).to_u64()], see))
+    }
+    let hit = w.splashes[k]
+    if hit > 0 && hit <= LONG {
+        for n in 0..6u32 {
+            let turn = n * 10923
+            let far = (LONG - hit).to_i32() * 34 + 120
+            c.disc(x + (rend.cos(turn).to_i64() * far.to_i64() / 65536).to_i32(), y - high / 2 + (rend.sin(turn).to_i64() * far.to_i64() / 65536).to_i32(), 90, rend.fade(0xff6a55ff, hit * 256 / LONG))
+        }
+    }
+}
+
+/// What the player has, and what a title screen says.
+fn World.board(w: World, mut c: rend.Canvas) {
+    if w.room.purse() is .Some(p) {
+        c.solid(rend.area(8, 8, 176, 30), 0x14241aaa)
+        for n in 0..5u32 { c.disc(24 + n.to_i32() * 16, 23, 6, if n < p.apples { 0xf05a4aff } else { 0xffffff30 }) }
+        c.disc(118, 23, 8, 0xf6c945ff)
+        let _ = c.number(FACE, p.coins, 131, 13, 18, 0xffffffff)
+        if p.hat < 9 && p.coins >= orchard.price(p.hat + 1) { let _ = c.text(FACE, "H: A NEW HAT", 14, 44, 14, 0xffe9a8ff) }
+    }
+    if w.room.state == rooms.PLAYING { return }
+    let (said, next) = match w.room.state {
+        rooms.OUT => ("ORCHARD", "TAP TO PLAY"),
+        rooms.CONNECTING => ("CONNECTING", ""),
+        rooms.AWAY => ("COMING BACK", ""),
+        rooms.FULL => ("THE ORCHARD IS FULL", "TAP TO TRY AGAIN"),
+        rooms.OVER => ("THE DAY IS OVER", "TAP FOR ANOTHER"),
+        rooms.GONE => ("NOBODY ANSWERS", "STILL TRYING"),
+        rooms.TAKEN => ("YOU PLAY ELSEWHERE", "TAP TO PLAY HERE"),
+        _ => ("THERE IS A NEW VERSION", "LOAD THE PAGE AGAIN")
+    }
+    c.solid(rend.area(0, 136, 640, 88), 0x14241ae0)
+    c.centered(FACE, said, 320, 150, 28, 0xffffffff)
+    if next != "" { c.centered(FACE, next, 320, 190, 18, 0xffe9a8ff) }
+}

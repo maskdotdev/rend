@@ -80,3 +80,10 @@ pub fn steered(x: i32, y: i32, hold: rooms.Hold) -> (i32, i32) {
     let long = std.num.max(std.num.max(dx * dx + dy * dy - 1, 0).to_u32().isqrt().to_i32() + 1, 100)
     (std.num.clamp(x + dx * SPEED * FINE / long, EDGE * FINE, (WIDTH - EDGE) * FINE), std.num.clamp(y + dy * SPEED * FINE / long, EDGE * FINE, (HEIGHT - EDGE) * FINE))
 }
+
+impl rooms.Moves for Body {
+    fn steer(s: Self, hold: rooms.Hold) -> Self {
+        let (x, y) = steered(s.x.to_i32(), s.y.to_i32(), hold)
+        Body { x: x.to_u32(), y: y.to_u32(), ..s }
+    }
+}

@@ -70,6 +70,16 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
             inbox.push("server", server)
         }
     }
+    if raw.get_view("room") is .Some(asked) {
+        require_typed(typed, "room", config)?
+        if has(raw, "messages") { fail Invalid { message: "${config} cannot have messages beside room. A room brings its own" } }
+        out.push("room", room_joined(root, home, asked, config)?)
+        words = ROOM_NEWS
+        queue = ROOM_WAITS
+        inbox.push("words", std.json.Value.from_u64(words))
+        inbox.push("queue", std.json.Value.from_u64(queue))
+        inbox.push("continuous", .Bool { value: true })
+    }
     if raw.get_view("screen") is .Some(screen) {
         if !typed || renderer != "quads" { fail Invalid { message: "${config} needs a typed world and the quads renderer for screen" } }
         out.push("screen", screen_size(screen, config, field(base,"width").as_u64() ?? 0, field(base,"height").as_u64() ?? 0)?)

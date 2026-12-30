@@ -318,7 +318,7 @@ priv fn path_empty_list(value: Option<PathValue>) -> bool {
 
 // The packages of a game
 
-priv struct PathDep { name: str, source: Option<str> }
+priv struct PathDep { name: str, source: Option<str>, bundled: bool = false }
 
 priv struct PathManifest { deps: Vec<PathDep>, cartridge: bool }
 priv struct PathPackage { name: str, home: str, manifest: PathManifest }
@@ -349,10 +349,11 @@ priv fn path_open(root: str, package: Found, own: str) -> PathManifest needs { s
     let name = package.name.clone()
     let file = path_join(home, "package.blood")
     path_inside(root, file, own)?
-    path_package(file, name, home == own, path_record(root, file, "Package")?)?
+    path_package(file, name, home == own, path_record(root, file, "Package")?, home != own && !path_outside(home))?
 }
 
-priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> PathManifest fails { Invalid } {
+/// `ours` is a package of this repository that is no game. It may use what comes with the locked compiler.
+priv fn path_package(file: str, name: str, main: bool, fields: [PathField], ours: bool = false) -> PathManifest fails { Invalid } {
     let named = path_field(fields, "name")
     if !path_is_word(named, name) {
         fail Invalid { message: "$file must name its package '$name', not '${path_show(named)}'" }
@@ -371,7 +372,7 @@ priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> P
     let deps: Vec<PathDep> = []
     match path_field(fields, "deps") {
         .None => (),
-        .Some(.List { items }) => for item in items { deps.push(path_dep(file, name, item)?) },
+        .Some(.List { items }) => for item in items { deps.push(path_dep(file, name, item, ours)?) },
         _ => fail Invalid { message: "$file needs a list of deps" },
     }
     PathManifest { deps, cartridge }
@@ -384,7 +385,7 @@ priv fn path_preview_ffi(ffi: Option<PathValue>) -> bool {
     items.len() == 2 && path_is_word(.Some(items[0].clone()), "rend_frame") && path_is_word(.Some(items[1].clone()), "rend_step")
 }
 
-priv fn path_dep(file: str, name: str, item: PathValue) -> PathDep fails { Invalid } {
+priv fn path_dep(file: str, name: str, item: PathValue, ours: bool) -> PathDep fails { Invalid } {
     let nameless = Invalid { message: "$file needs a name for every Dep" }
     let .Record { kind, fields } = item else { fail nameless }
     let .Some(.Word { text: dep }) = path_field(fields, "name") else { fail nameless }
@@ -405,6 +406,7 @@ priv fn path_dep(file: str, name: str, item: PathValue) -> PathDep fails { Inval
             }
         },
         .Some(.Word { text }) if text == "" => .None,
+        .Some(.Word { text }) if ours && text == ".Blood" => return PathDep { name: dep.clone(), source: .None, bundled: true },
         _ => fail Invalid { message: "$file depends on '$dep', which is not in this repository" },
     }
     PathDep { name: dep.clone(), source }
@@ -479,6 +481,7 @@ priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { st
         let deps = packages[next].manifest.deps.clone()
         next = next + 1
         for dep in deps {
+            if dep.bundled { continue }
             let folder = match dep.source {
                 .Some(path) => path_relative(s.root, path_resolve(path_resolve(s.root, from), path)),
                 .None => s.member(dep.name, from)?,

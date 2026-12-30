@@ -9,14 +9,14 @@ namespace orchard
 pub const WIDTH: i32 = 32000
 pub const HEIGHT: i32 = 19200
 const PACE: i32 = 48 // in one tick. Crouching it is half of that
-const REACH: i64 = 800 // of an arm
-const FLIGHT: i64 = 4800 // how far an apple flies
-const BODY: i64 = 320
+pub const REACH: i64 = 800 // of an arm
+pub const FLIGHT: i64 = 4800 // how far an apple flies
+pub const BODY: i64 = 320
 const NEAR: i64 = 6400
 const SIGHT: i64 = 11200 // nobody sees farther
 const HIDES: i64 = 960
 const PAST: u64 = 16 // ticks that the room remembers, more than anybody may look back
-const COOL: u32 = 30
+pub const COOL: u32 = 30 // ticks from one throw to the next
 const GROWS: u32 = 600
 const LONG: u32 = 108000 // half an hour
 
@@ -144,12 +144,7 @@ fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
         let whom: Option<u64> = .None
         for k in 0..16u64 {
             if k == i || z.people[k].there == 0 || z.people[k].since > then { continue }
-            let at = z.past[(then.to_u64() % PAST) * 16 + k]
-            let (x, y) = ((at.x - me.x).to_i64(), (at.y - me.y).to_i64())
-            let (tx, ty) = (t.x.to_i64(), t.y.to_i64())
-            let far = apart(me.x, me.y, at.x, at.y)
-            let beside = (x * ty - y * tx).abs() / std.num.max((tx * tx + ty * ty).to_u64().isqrt().to_i64(), 1)
-            if x * tx + y * ty > 0 && beside <= BODY && far < best { best = far; whom = .Some(k) }
+            if struck(Spot { x: me.x, y: me.y }, z.past[(then.to_u64() % PAST) * 16 + k], t) is .Some(far) { if far < best { best = far; whom = .Some(k) } }
         }
         if whom is .Some(k) {
             z.people[k].hits += 1
@@ -167,6 +162,23 @@ pub fn walk(at: Spot, hold: rooms.Hold) -> Spot {
     let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)
     let pace = if hold.keys & CROUCH != 0 { PACE / 2 } else { PACE }
     Spot { x: std.num.clamp(at.x + x * pace / long, 0, WIDTH), y: std.num.clamp(at.y + y * pace / long, 0, HEIGHT) }
+}
+
+/// How far an apple flies until it hits somebody who stands at `at`, or nothing if it goes past them. A window asks this too,
+/// so it can show a hit before the room has said so.
+pub fn struck(me: Spot, at: Spot, t: Throw) -> Option<i64> {
+    let (x, y) = ((at.x - me.x).to_i64(), (at.y - me.y).to_i64())
+    let (tx, ty) = (t.x.to_i64(), t.y.to_i64())
+    let far = apart(me.x, me.y, at.x, at.y)
+    let beside = (x * ty - y * tx).abs() / std.num.max((tx * tx + ty * ty).to_u64().isqrt().to_i64(), 1)
+    if x * tx + y * ty > 0 && beside <= BODY && far <= FLIGHT { .Some(far) } else { .None }
+}
+
+impl rooms.Moves for Walker {
+    fn steer(s: Self, hold: rooms.Hold) -> Self {
+        let at = walk(Spot { x: s.x.to_i32(), y: s.y.to_i32() }, hold)
+        Walker { x: at.x.to_u32(), y: at.y.to_u32(), crouches: if hold.keys & CROUCH != 0 { 1 } else { 0 }, ..s }
+    }
 }
 
 /// Where the basket of a seat stands.

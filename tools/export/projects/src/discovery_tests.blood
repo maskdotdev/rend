@@ -117,6 +117,20 @@ test "path: dependencies keep their diagnostics" {
     assert path_dep_message("Dep { name: \"a\", caps: [], source: \"\" }") == "fine"
 }
 
+test "path: only packages of this repository use what comes with the compiler" {
+    let text = "Package { name: \"kit\", caps: [], deps: [Dep { name: \"brotli\", source: .Blood }] }"
+    let ours = path_package("p", "kit", false, path_parse("p", "Package", text)?, true)?
+    assert ours.deps.len() == 1 && ours.deps[0].bundled
+    assert path_dep_message("Dep { name: \"brotli\", source: .Blood }") == "p depends on 'brotli', which is not in this repository"
+    for (home, own, fine) in [("engine", "examples/moth", true), ("examples/moth", "examples/moth", false), ("../x/kit", "../x", false)] {
+        provide { std.sys.MemFs } {
+            path_put(path_resolve("/repo", "$home/package.blood"), text)?
+            let said = try { path_open("/repo", Found { name: "kit", home: home.clone() }, own)?; "" } catch { Invalid { message } => message }
+            assert said == (if fine { "" } else { "$home/package.blood depends on 'brotli', which is not in this repository" })
+        }
+    }
+}
+
 test "path: a member is found by the first name in its manifest" {
     assert path_first_name("Package { name: \"a\", x: Dep { name: \"b\" } }") == .Some("a")
     assert path_first_name("rename: \"a\" name: b name:\n \"c\"") == .Some("c")

@@ -1,0 +1,13 @@
+{
+  "id": "games.test.orchard", "title": "Orchard", "display": "Orchard",
+  "description": "Pick apples, carry them to your basket and throw one at whoever comes near.",
+  "renderer": "quads", "width": 640, "height": 360, "room": "room",
+  "presentation": { "atlas": "@examples/foxfire/assets/atlas.png" },
+  "keys": 255,
+  "bindings": { "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "ArrowUp": 4, "KeyW": 4, "ArrowDown": 8, "KeyS": 8, "Space": 16, "KeyC": 64, "KeyH": 128 },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8, "primary": 16, "secondary": 64, "point": 32 }, "buttons": {},
+  "waits": "It waits for its room.",
+  "policies": ["picker"],
+  "metrics": { "coins": "last", "thrown": "last", "drawn": "last", "confirmed": "last", "unconfirmed": "last" },
+  "tape": { "magic": ["ORC1"], "extension": "orc" }
+}

@@ -62,13 +62,9 @@ priv fn room_home(root: str, cwd: str, asked: str) -> Option<str> needs { std.sy
 
 priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
     let home = room_home(root, cwd, asked) ?? fail Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }
-    let paper = path_resolve(root, path_join(home, ROOM_PAPER))
-    let raw = parse_settings(path_read(paper)?)?
-    let file = path_join(home, "room/package.blood")
-    let name = match path_field(path_record(root, file, "Package")?, "name") { .Some(.Word { text }) => text.clone(), _ => "" }
-    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
-    let settings = try { room_settings(raw, name)? } catch { Invalid { message } => fail Invalid { message: message.replace("room.json", path_join(home, ROOM_PAPER)) } }
-    RoomGame { name, home, called: asked.clone(), settings, raw }
+    let own = path_join(home, "room")
+    let name = room_package(root, own)?
+    RoomGame { name, home, called: asked.clone(), settings: room_read(root, own, name)?, raw: parse_settings(path_read(path_resolve(root, path_join(home, ROOM_PAPER)))?)? }
 }
 
 /// The room, the packages that it names and what plays it, as one workspace. `tests` adds the tests of the room.

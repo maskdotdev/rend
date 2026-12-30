@@ -1,0 +1,54 @@
+// How a game with a window names the room that it joins. room_command.blood is the other end and starts one.
+namespace projects
+
+/// The longest message to such a window, as NEWS_WORDS in packages/rooms/src/player.blood. There is one in every step.
+priv const ROOM_NEWS: u64 = 1040
+priv const ROOM_WAITS: u64 = 2
+
+/// What a build needs to know about the room: its folder and the package in it.
+priv fn room_joined(root: str, home: str, asked: std.json.Value, config: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let path = asked.as_str() ?? ""
+    if path == "" || path.starts_with("/") { fail Invalid { message: "$config needs room as the folder of its room, such as \"room\"" } }
+    let own = path_relative(root, path_resolve(path_resolve(root, home), path))
+    if !path_exists(path_resolve(root, path_join(own, "room.json"))) { fail Invalid { message: "$config names the room $own, but there is no room.json. See docs/rooms.md" } }
+    let name = room_package(root, own)?
+    if room_read(root, own, name)?.window == "" { fail Invalid { message: "${path_join(own, "room.json")} needs 'me', the record in 'shows' that is a player's own body, before a window can join" } }
+    let out = std.json.object()
+    out.push("home", string_value(own))
+    out.push("name", string_value(name))
+    out.finish()
+}
+
+/// The name of the package in the folder of a room.
+priv fn room_package(root: str, own: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let file = path_join(own, "package.blood")
+    let name = match path_field(path_record(root, file, "Package")?, "name") { .Some(.Word { text }) => text.clone(), _ => "" }
+    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    name
+}
+
+priv fn room_read(root: str, own: str, name: str) -> RoomSettings needs { std.sys.Fs } fails { Invalid } {
+    let paper = path_join(own, "room.json")
+    let raw = parse_settings(path_read(path_resolve(root, paper))?)?
+    try { room_settings(raw, name)? } catch { Invalid { message } => fail Invalid { message: message.replace("room.json", paper) } }
+}
+
+/// Writes what belongs to the room of a game with a window beside the room's own sources: its records, and the window.
+priv fn room_staged(root: str, project: std.json.Value, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+    let room = field(project, "room")
+    if core_empty(room) { return }
+    let own = explain_text(room, "home")
+    let name = explain_text(room, "name")
+    let home = explain_text(project, "home")
+    let folder = stage_path(root, explain_text(project, "name"), home, own)
+    if !files.contains(path_join(folder, "package.blood")) {
+        let way = path_relative(path_resolve(root, home), path_resolve(root, own))
+        fail Invalid { message: "${path_join(home, "package.blood")} needs the package of its room: Dep { name: \"$name\", source: .Path { path: \"$way\" } }" }
+    }
+    let settings = room_read(root, own, name)?
+    for (file, text) in [("records", settings.text.clone()), ("window", settings.window.clone())] {
+        let path = path_join(folder, "src/$file.blood")
+        if files.contains(path) { fail Invalid { message: "$own/src/$file.blood has a name that Rend needs. It writes that file from room.json" } }
+        files.insert(path, text.clone())
+    }
+}
