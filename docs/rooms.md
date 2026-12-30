@@ -83,7 +83,7 @@ Everything that a seat may see where things are has to fit into one packet of 1,
 
 After a match the command plays the recording again, asks `view` what each seat was allowed to see in every tick and compares that with what every player held then. It also opens every byte that was sent and looks for records that this seat must not have.
 
-**What "in time" means.** The delay is there and back. The age of a picture is the time since the tick that it shows was played. All numbers are the worst 1% of all pictures of all players. "Everybody keeps moving" means that every body moved and nobody waited longer than a second for a newer picture.
+**What "in time" means.** The delay is there and back. The age of a position is the time since the tick that it is from was played, counted for everybody in every picture. What the room had left out of a picture is older than the picture and counts as that old. All numbers are the worst 1% of all players together. "Everybody keeps moving" means that every body moved and nobody waited longer than a second for a newer picture.
 
 ## What it costs
 
@@ -91,21 +91,21 @@ After a match the command plays the recording again, asks `view` what each seat 
 
 | | Measured | Limit |
 | --- | --- | --- |
-| Longest that anybody waited for a newer picture | 306 ms | 1 s |
+| Longest that anybody waited for a newer picture | 333 ms | 1 s |
 | Age of the positions, worst 1% | 108 ms | 150 ms |
 | Own position off, worst 1% | 0.003 bodies | 0.5 |
-| Time for a tick, slowest 1% | 0.8 ms | 5 ms |
+| Time for a tick, slowest 1% | 0.6 ms | 5 ms |
 | To the player who gets the most | 13.9 KiB/s | 32 |
-| From the player who sends the most | 6.6 KiB/s | 10 |
+| From the player who sends the most | 6.5 KiB/s | 10 |
 | Recording of an hour, with aiming | 1.92 MB | 2 |
-| Pictures compared with `view`, and different | 527,026 and 0 | 0 different |
-| Records found in the bytes, and forbidden | 6,311,823 and 0 | 0 forbidden |
+| Pictures compared with `view`, and different | 545,734 and 0 | 0 different |
+| Records found in the bytes, and forbidden | 8,443,661 and 0 | 0 forbidden |
 
-Linux lost 5.02% of 1.5 million packets. Whoever came near was in a picture after 81 ms, in the worst 1% after 132 ms.
+Linux lost 5.02% of 1.5 million packets. Whoever came near was in a picture after 81 ms, in the worst 1% after 107 ms. In 0.4% of all pictures the decoration was left out, because a line was slow at that moment.
 
 - **The recording has almost no room to spare.** Most of it is the stick, and the bot's thumb trembles. A game with more to aim costs more.
 - **A room with 20 ticks a second misses the age** at 150 ms and 5% loss. Arena has 166 ms there, because every lost packet costs 50 ms more.
-- **A WebSocket misses it too.** TCP holds everything back behind a loss: 358 ms, and the own body was off by 2.5 bodies. It is the way out where UDP does not get through, and it is no equal.
+- **A WebSocket misses it too.** TCP holds everything back behind a loss: 493 ms, and the own body was off by 2.5 bodies. It is the way out where UDP does not get through, and it is no equal.
 - **Without any delay a player sends up to 10.2 KiB/s**, because QUIC then confirms almost every packet by itself. From 20 ms on it is 7.2 or less.
 
 ## Recordings
@@ -141,7 +141,7 @@ The room never sees a password. Whoever knows the players, such as a login servi
 
 Whoever steals a ticket before its owner uses it gets in instead of them. So hand it out over an encrypted way only.
 
-**A room that is late sheds, in this order:** the decoration, then movement in the distance three times out of four, then it takes nobody else. An answer is never left out. A single player on a slow line gets less without anybody else noticing.
+**A room that is late sheds, in this order:** the decoration, then movement in the distance three times out of four, then it takes nobody else. An answer is never left out. A single player on a slow line gets less without anybody else noticing. After three seconds without trouble one step comes back.
 
 **QUIC drops the oldest event when 65,536 are waiting.** Nobody would know whose word it was. If that many ever come at once, all QUIC lines end, the players call again and their sessions repeat what is missing. In every match so far there were at most eighteen.
 
