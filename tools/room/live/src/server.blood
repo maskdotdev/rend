@@ -228,7 +228,7 @@ fn play_keeper(job: Job) needs { std.sys.Process, std.sys.Stdio } fails { Stuck 
         c.stdout = .Inherit
         c.stderr = .Inherit
         let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${e}" } }
-        match out.status { .Code { code: 0 } => return, .Signal { .. } => (), _ => fail Stuck { why: "The server ended by itself" } }
+        match out.status { .Code { code: 0 } => return, .Signal { .. } => (), _ => fail Stuck { why: "The server ended by itself in life ${life}" } }
     }
     fail Stuck { why: "The server died five times" }
 }

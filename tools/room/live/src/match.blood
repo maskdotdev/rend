@@ -50,10 +50,19 @@ fn play_match<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: room
     if j.cuts > 0 { cmds.push(myself("cuts", j, "")?) }
     let width = cmds.len()
     let failed = ""
+    let broken = ""
+    let i = 0u64
     for out in std.sys.run_batch(cmds, width) catch { e => fail Stuck { why: "${e}" } } {
         if out.stderr.trim() != "" { failed = "${failed}${out.stderr}" }
-        if !(out.status is .Code { code: 0 }) { fail Stuck { why: "A program of the match failed.\n${out.stdout}${failed}" } }
+        let name = if i == 0 { "The server" } else if i <= j.players { "Player ${i - 1}" } else { "Whoever cuts players off" }
+        i += 1
+        match out.status {
+            .Code { code } => if code != 0 { broken = "${broken}${name} stopped with ${code}. " },
+            .Signal { number } => broken = "${broken}${name} was ended by signal ${number}${if out.timed_out { ", because it took too long" } else { "" }}. ",
+            _ => broken = "${broken}${name} ended in a way that nobody knows. "
+        }
     }
+    if broken != "" { fail Stuck { why: "${broken}\n${failed}" } }
     let after = split(text("/proc/loadavg"))
     judged<R, B, S>(plan, rules, j, words, load, [before, after], failed)?
 }
@@ -89,7 +98,6 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     let judge: Option<rooms.Judge> = .None
     let f = room_play.Findings { seconds: j.seconds, players: j.players, body: j.body, cuts: j.cuts > 0 || j.kill > 0 }
     let late: Vec<u32> = []
-    let wrong: Vec<str> = []
     let lives = std.buf.new<std.json.Value>()
     let totals = std.json.Value.Null
     let (checked, orders, life) = (0u64, 0u64, 0u32)
@@ -107,6 +115,9 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
         f.tape += raw.len()
         f.pieces += all.len()
         one.push("ticks", whole(turns.len()))
+        let recorded = 0u64
+        for p in all { recorded += p.ticks.to_u64() }
+        one.push("recordedTicks", whole(recorded))
         one.push("pieces", whole(all.len()))
         if broken is .Some(why) { one.push("broken", said(why)) }
         let paper = text("${dir}/server-${life}.json")
@@ -114,19 +125,16 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
         one.push("died", .Bool { value: paper == "" })
         for i in 0..j.players { sent[i] += (((count.get("sent") ?? .Null).at(i) ?? .Null).as_u64() ?? 0) }
         // A server that dies loses the piece that was under way, and nothing before it.
-        if broken is .Some(why) { if paper != "" && (count.get("recordingEnded") ?? .Null) is .Null { wrong.push("The recording of life ${life} is damaged: ${why}") } }
+        if broken is .Some(why) { if paper != "" && (count.get("recordingEnded") ?? .Null) is .Null { f.wrong.push("The recording of life ${life} is damaged: ${why}") } }
         if j.save != "" && !raw.is_empty() { save(if life == 1 { j.save.clone() } else { "${j.save}-${life}" }, raw)? }
         if paper != "" { totals = move count }
         if !all.is_empty() {
             let number = std.num.parse_u64(text("${dir}/room-${life}").trim()) ?? 0
-            let recorded = 0u64
-            for p in all { recorded += p.ticks.to_u64() }
-            one.push("recordedTicks", whole(recorded))
             let first = all[0].first
             let again: rooms.Replay<R> = rooms.Replay.new(plan.clone(), all.clone(), first, load)?
             let (n, bad) = audit<R, S>(books, number, mut again, words)?
             checked += n
-            wrong.append_cloned(bad)
+            f.wrong.append_cloned(bad)
             for e in books { if e.room == number { orders += 1 } }
             let taps = taps_of(read("${dir}/server-${life}.taps")?)
             let once: rooms.Replay<R> = rooms.Replay.new(plan.clone(), all.clone(), first, load)?
@@ -140,14 +148,15 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
         }
         lives.push(one.finish())
     }
+    if j.kill > 0 && life < 2 { f.wrong.push("The server was to die after ${j.kill} s, and it did not.") }
     let all = judge ?? fail Stuck { why: "The match left no recording that can be judged.\n${notices}" }
     for i in 0..j.players { f.up.push(sheets[i].up); f.down.push(if j.lab && sent[i] > 0 { sent[i] } else { sheets[i].down }) }
-    let out = std.json.object()
-    room_play.report(all, f, mut out)
     let pictures: Vec<u32> = []
     let (bad, lost, dials, plain) = (0u64, 0u64, 0u64, 0u64)
     for s in sheets { pictures.append_cloned(s.late); bad += s.wrong; lost += s.lost; dials += s.dials.to_u64(); if s.plain { plain += 1 } }
-    if bad > 0 { wrong.push("${bad} pictures were not what the room meant.") }
+    if bad > 0 { f.wrong.push(room_play.garbled(bad)) }
+    let out = std.json.object()
+    room_play.report(all, f, mut out)
     out.push("room", totals)
     let shop = std.json.object()
     shop.push("orders", whole(orders))
@@ -181,7 +190,6 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     recording.push("pieces", whole(f.pieces))
     if j.save != "" { recording.push("file", said(j.save)) }
     out.push("recording", recording.finish())
-    out.push("wrong", .List { items: { let list = std.buf.new<std.json.Value>(); for w in wrong { list.push(said(w)) }; move list } })
     if notices.trim() != "" { out.push("notices", said(notices.trim())) }
     out.finish().encode()
 }

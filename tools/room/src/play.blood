@@ -11,6 +11,8 @@ fn wish(text: str) -> Wish fails { Refused } {
     }
 }
 
+pub fn garbled(n: u64) -> str { "${n} pictures did not add up to what the room had sent." }
+
 /// Plays a match in this program, with a way between the room and its players that is made of numbers, and judges it.
 fn plays<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, w: Wish, words_of: (R) -> Vec<u32>, load: ([u32]) -> R) -> str
     needs { std.sys.Fs } fails { Refused, rooms.Parted, std.sys.IoError } {
@@ -34,11 +36,11 @@ fn plays<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sho
     let replay = rooms.Replay.new(plan.clone(), move all, first, load)?
     let j = rooms.Judge.of<R, B>(mut replay, m.taps, words_of)?
     let wrong = 0u64
-    // Whoever has just come in has seen nothing yet. After two seconds everybody plays.
+    // Whoever has just come in has seen nothing yet. After three seconds everybody plays.
     for i in 0..w.players { let n = m.notes(i); wrong += m.guests[i].wrong; j.compare(n, m.ticks, 3_000_000_000) }
+    if wrong > 0 { f.wrong.push(garbled(wrong)) }
     let out = std.json.object()
     report(j, f, mut out)
-    if wrong > 0 { out.push("wrong", count(wrong)) }
     let c = m.host.count
     let room = std.json.object()
     room.push("ticks", count(m.host.tick.to_u64()))

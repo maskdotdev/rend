@@ -13,7 +13,9 @@ priv struct RoomGame { name: str, home: str, called: str, settings: RoomSettings
 priv fn room_help() -> str {
     r#"Usage
   ./rend room GAME [--players N] [--delay MS] [--uneven MS] [--loss PERCENT] [--cuts SECONDS]
-                   [--seconds N] [--seed N] [--save FILE] [--json]
+                   [--seconds N] [--piece SECONDS] [--seed N] [--save FILE] [--json]
+  ./rend room GAME --sockets [--kill SECOND] [...]
+  ./rend room GAME --lab [--kill SECOND] [--no-udp N] [--disk KIB] [...]
   ./rend room GAME --test
   ./rend replay GAME FILE
   ./rend inspect GAME FILE [--at N | --when 'CONDITION' | --track NAMES | --against FILE] [--fields NAMES] [--json]
@@ -29,12 +31,22 @@ tick, and compares that with what they held and with every byte that was sent.
   --loss PERCENT  how much gets lost on the way, such as 5 or 0.5
   --cuts SECONDS  so often one of the players hears nothing for one to four seconds
   --seconds N     how long they play (default 30)
+  --piece SECONDS how much time a piece of the recording holds (default 60, and half the time to a --kill)
   --seed N        another match. The same number is the same match again
   --save FILE     keep the recording
   --test          run the tests in the folder `room` instead
 
 The match runs in one program, faster than a clock and with a network made of numbers. What it says about the rules, the
-players' pictures and the recording holds for every network. How long a tick takes, it cannot say."#
+players' pictures and the recording holds for every network. How long a tick takes, it cannot say. Two more ways can:
+
+  --sockets       a server and players that are processes of their own on this computer, over WebSocket, as fast as a
+                  clock. The way between them is as good as it gets, so it takes no delay, loss or cuts
+  --lab           the same in a container without a network, over QUIC. There Linux itself delays and loses the packets.
+                  Needs Docker, and some minutes the first time
+
+  --kill SECOND   the server dies then at a bad moment and is started again. The seed says at which of four moments
+  --no-udp N      so many players are in a network that lets no UDP through (--lab)
+  --disk KIB      the recording goes to a disk with so much room (--lab)"#
 }
 
 /// The folder of a game with a room, if this is one. A room can stand in a folder that is no complete game.
@@ -101,7 +113,8 @@ priv fn room_rules(files: Map<str, str>) -> str {
     kept_hash(rows)[..16].clone()
 }
 
-priv fn room_entry(g: RoomGame, rules: str) -> str {
+/// The program around a room. `by` is the package that answers, and `needs` what it wants from the system.
+priv fn room_entry(g: RoomGame, rules: str, by: str = "room_play", needs: str = "std.sys.Host") -> str {
     let state = "${g.name}.${g.settings.room}"
     let bot = "${g.name}.${g.settings.bot}"
     let shop = if g.settings.shop.contains(".") { g.settings.shop.clone() } else { "${g.name}.${g.settings.shop}" }
@@ -123,8 +136,8 @@ fn load(from: [u32]) -> $state needs { Memory } {
     z
 }
 pub fn main() -> u8 {
-    provide { std.sys.Host, Memory } {
-        room_play.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
+    provide { $needs, Memory } {
+        $by.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
     }
 }
 "
@@ -166,7 +179,7 @@ priv fn room_layout(root: str, g: RoomGame) -> Map<str, TypedLayout>
 
 priv fn room_world(g: RoomGame) -> str { "${g.name}_${g.settings.room}" }
 
-priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, save: str = "", numbers: Map<str, u64> = Map.new<str, u64>() }
+priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, sockets: bool = false, lab: bool = false, save: str = "", numbers: Map<str, u64> = Map.new<str, u64>() }
 
 priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fails { Invalid } {
     let o = RoomAsked {}
@@ -183,7 +196,9 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         let name = word[2..end].clone()
         if name == "json" { o.json = true; continue }
         if name == "test" { o.tests = true; continue }
-        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "seed", "save"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
+        if name == "sockets" { o.sockets = true; continue }
+        if name == "lab" { o.lab = true; continue }
+        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
         let value = ""
         if end != word.len() { value = word[end + 1..].clone() }
         else {
@@ -202,11 +217,16 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
             o.numbers.insert(name, (share * 100.0).round().to_u64())
             continue
         }
-        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), _ => (0u64, 4294967295u64) }
+        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
         let n = play_whole(value, name, least, most)?
         o.numbers.insert(name, n)
     }
     if o.game == "" { fail Invalid { message: "Which game? See ./rend room --help" } }
+    if o.sockets && o.lab { fail Invalid { message: "Choose --sockets or --lab" } }
+    let given = o.numbers
+    if given.contains("kill") && !o.sockets && !o.lab { fail Invalid { message: "--kill needs a server that is a process of its own. Add --sockets or --lab" } }
+    for name in ["no-udp", "disk"] { if given.contains(name) && !o.lab { fail Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
+    if o.sockets { for name in ["delay", "uneven", "loss", "cuts"] { if given.contains(name) { fail Invalid { message: "--$name needs --lab. Only Linux can delay and lose packets below the sockets" } } } }
     o
 }
 
@@ -219,9 +239,14 @@ priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let seats = g.settings.seats
     let players = o.numbers.lookup("players") ?? seats
     if players > seats { fail Invalid { message: "${g.settings.title} has $seats seats" } }
+    if o.sockets || o.lab {
+        let report = room_live(root, g, o, players)?
+        let good = field(report, "holds").as_bool() ?? false
+        return (if o.json { report.encode() } else { room_said(report, g, o) }, if good { 0 } else { 1 })
+    }
     let exe = room_built(root, g)?
     let wish = std.json.object()
-    for key in ["seed", "delay", "loss", "seconds", "cuts"] { if o.numbers.lookup(key) is .Some(n) { wish.push(key, std.json.Value.from_u64(n)) } }
+    for key in ["seed", "delay", "loss", "seconds", "cuts", "piece"] { if o.numbers.lookup(key) is .Some(n) { wish.push(key, std.json.Value.from_u64(n)) } }
     wish.push("sway", std.json.Value.from_u64(o.numbers.lookup("uneven") ?? 0))
     wish.push("players", std.json.Value.from_u64(players))
     wish.push("body", std.json.Value.from_u64(g.settings.body))
@@ -254,12 +279,15 @@ priv fn room_said(report: std.json.Value, g: RoomGame, o: RoomAsked) -> str {
     lines.push("  ${if leaked.len() == 0 { "ok    " } else { "MISSED" }} ${explain_text(seen, "records")} records found in the bytes that were sent, ${leaked.len()} that a player must not have")
     for i in 0..leaked.len() { lines.push("         ${(leaked.at(i) ?? .Null).as_str() ?? ""}") }
     lines.push("  ${if explain_text(seen, "moved") == explain_text(report, "players") { "ok    " } else { "MISSED" }} ${explain_text(seen, "moved")} players moved")
+    let wrong = field(report, "wrong")
+    for i in 0..wrong.len() { lines.push("  MISSED ${(wrong.at(i) ?? .Null).as_str() ?? ""}") }
     if explain_count(seen, "newcomers") > 0 {
         lines.push("  Somebody who came near was in a picture after ${room_number_said(field(seen, "newcomersHalfMs"))} ms, in the worst 1% after ${room_number_said(field(seen, "newcomersLateMs"))} ms")
     }
+    lines.append_cloned(room_live_said(report, o))
     if o.numbers.lookup("cuts") is .Some(_) { lines.push("  Somebody waited ${room_number_said(field(seen, "waitedMs"))} ms for a newer picture. Nobody can keep up while they are cut off, so no limit judges that") }
     let room = field(report, "room")
-    lines.push("  ${explain_text(room, "joined")} joined, ${explain_text(room, "cameBack")} came back after a cut, ${explain_text(room, "orders")} requests went to the store")
+    lines.push("  ${explain_text(room, "joined")} joined, ${explain_text(room, "cameBack")} came back after a cut, ${explain_text(if field(report, "store") is .Null { room } else { field(report, "store") }, "orders")} requests went to the store")
     let kept = field(report, "recording")
     lines.push("  The recording has ${explain_text(kept, "pieces")} pieces and ${explain_text(kept, "bytes")} bytes. It was played again and every picture above was judged by it")
     if o.save != "" { lines.push("Next: ./rend replay ${o.game} ${explain_shell(o.save)}, or ./rend inspect ${o.game} ${explain_shell(o.save)} --at N") }

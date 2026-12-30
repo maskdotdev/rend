@@ -12,7 +12,8 @@ pub struct Findings {
     pub tape: u64 = 0, // bytes
     pub pieces: u64 = 0,
     pub body: u64 = 0, // how wide a body is
-    pub cuts: bool = false // somebody was cut off on purpose, for longer than anybody may wait
+    pub cuts: bool = false, // somebody was cut off on purpose, for longer than anybody may wait
+    pub wrong: Vec<str> = [] // what else is not as it has to be
 }
 
 pub struct Limit { pub name: str, pub said: str, pub measured: f64, pub most: f64, pub unit: str, pub holds: bool }
@@ -58,7 +59,7 @@ fn rounded(n: f64) -> std.json.Value { std.json.Value.from_f64((n * 1000.0).roun
 fn count(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
 fn words(s: str) -> std.json.Value { .Str { value: s.clone() } }
 
-/// `notes` are the things that no limit covers but nobody should have to look for.
+/// Everything that a match can be blamed for, and what no limit covers but nobody should have to look for.
 pub fn report(j: rooms.Judge, f: Findings, mut out: std.json.ObjectBuilder) {
     out.push("players", count(f.players))
     out.push("seconds", count(f.seconds))
@@ -93,7 +94,8 @@ pub fn report(j: rooms.Judge, f: Findings, mut out: std.json.ObjectBuilder) {
     seen.push("waitedMs", rounded(waited(j)))
     if f.body > 0 { seen.push("ownOffBodies", rounded(astray(j, f))) }
     out.push("seen", seen.finish())
-    let right = j.different.is_empty() && j.leaked.is_empty() && stood >= f.players
+    out.push("wrong", .List { items: { let all = std.buf.new<std.json.Value>(); for w in f.wrong { all.push(words(w)) }; move all } })
+    let right = j.different.is_empty() && j.leaked.is_empty() && stood >= f.players && f.wrong.is_empty()
     out.push("holds", .Bool { value: holds && right })
 }
 
