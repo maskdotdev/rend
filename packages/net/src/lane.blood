@@ -43,15 +43,20 @@ pub fn Lane.next(mut l: Lane, mut out: std.bytes.Bytes) -> bool {
 /// Appends copies of what the other side has not confirmed, the oldest first, each with its number and length. A message is
 /// in the `times` calls that follow it, up to 8. Whoever sends something small and frequent can carry them along, so that a
 /// shot need not wait until its loss is noticed. Returns how many.
-pub fn Lane.again(mut l: Lane, times: u64, mut out: std.bytes.Bytes) -> u8 {
+pub fn Lane.again(mut l: Lane, times: u64, mut out: std.bytes.Bytes) -> u8 { l.again_within(times, std.u64.MAX, mut out) }
+
+/// The same, but no more than `most` bytes. Whatever does not fit has only its own way.
+pub fn Lane.again_within(mut l: Lane, times: u64, most: u64, mut out: std.bytes.Bytes) -> u8 {
     let floor = l.marks[8 - std.num.clamp(times, 1, 8)]
     for i in 0u64..7 { l.marks[i] = l.marks[i + 1] }
     l.marks[7] = l.said
     let count = 0u8
+    let used = 0u64
     for i in 0..l.kept.len() {
         let .Some(kept) = l.kept.get(i) else { break }
-        if kept.number <= floor || count == 255 { continue }
+        if kept.number <= floor || count == 255 || used + 6 + kept.bytes.len() > most { continue }
         count += 1
+        used += 6 + kept.bytes.len()
         out.push_u32_le(kept.number)
         out.push_u16_le(kept.bytes.len().to_u16())
         out.push_bytes(kept.bytes.view_of())
