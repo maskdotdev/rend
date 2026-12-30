@@ -150,7 +150,7 @@ priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fail
     if used > h { fail bad("The letters need $used rows in an area $w wide. It has $h.") }
     let rows = classes(b,true)
     let cols = classes(b,false)
-    let prefix = source_prefix(obj,"FACE","$family $weight, written by ./rend font latin. Its letters are in the atlas at $x, $y, $w by $used.")?
+    let prefix = source_prefix(obj,"FACE","$family $weight, written by tools/art/font.mjs. Its letters are in the atlas at $x, $y, $w by $used.")?
     let out = std.bytes.Bytes.new()
     out.push_str("$prefix: rend.Font = rend.Font {\n    em: $em, rise: ${b.rise}, line: ${b.line}, kinds: ${cols.reps.len()},\n    marks: \"")
     let rgba = Vec.filled<u8>(w*h*4,0)
