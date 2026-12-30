@@ -170,16 +170,15 @@ priv fn ShotDesk.drawn(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys
     let frames: Vec<Vec<u8>> = []
     // Which of the new pictures each build shows, counted from one.
     let latest: Vec<u64> = [0 for _ in d.frames]
-    let uses: Vec<Vec<u64>> = []
-    for row in mut rows {
-        let use: Vec<u64> = []
-        for n in 0..row.len() {
-            let frame = std.mem.take(mut row[n].frame)
+    let uses: Vec<Vec<u64>> = [[0u64 for _ in d.frames] for _ in rows]
+    // One build after the other, because two can paint the same piece in different ways and the painter keeps only one of those.
+    for n in 0..latest.len() {
+        for r in 0..rows.len() {
+            let frame = std.mem.take(mut rows[r][n].frame)
             let same = if latest[n] == 0 { d.frames[n].view_of() == frame.view_of() && !d.pictures[n].is_empty() } else { frames[latest[n] - 1].view_of() == frame.view_of() }
             if !same { frames.push(move frame); latest[n] = frames.len() }
-            use.push(latest[n])
+            uses[r][n] = latest[n]
         }
-        uses.push(move use)
     }
     for n in 0..latest.len() { if latest[n] > 0 { d.frames[n] = frames[latest[n] - 1].clone() } }
     let pictures = easel_develop(mut d.easel, move frames)?

@@ -172,7 +172,7 @@ struct Easel {
     /// The columns and rows of the stage that a measurement reads. Then every picture has only the pixels where they meet.
     xs: Vec<u64> = [], ys: Vec<u64> = [],
     /// The painter of the game, once a list has a painted piece, and the pieces that ours has.
-    artists: Vec<PieceArtist> = [], pieces: Vec<PieceKept> = [], room: u64 = PIECE_TEXELS,
+    artists: Vec<PieceArtist> = [], pieces: Vec<PieceKept> = [], room: u64 = PIECE_TEXELS, lists: u64 = 0,
     /// The files of its library, if it has one.
     library: Vec<LibraryDesk> = [],
 }

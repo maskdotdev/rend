@@ -380,6 +380,39 @@ test "tiles: a piece is not painted again for a tile that makes no difference to
     }
 }
 
+priv fn Sim.age(w: Sim, x: u32) -> u32 {
+    for o in w.t[0].slots { if o.state == THERE && o.key.z == 3 && o.key.x == x { return o.used } }
+    assert false
+    0
+}
+
+test "tiles: a tile that makes no difference to a piece in view grows old" {
+    let w = sim(16, 4096)
+    w.wide = true
+    w.misses = 1
+    // It is painted without the tiles beside it, and then the piece on its right brings one of those.
+    for (count, step) in [(1u32, 0u32), (1, 1), (2, 2), (2, 3)] {
+        let list = row_list(4, count, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        let i = 0u64
+        while i < w.way.len() {
+            let (_, key, _) = w.way[i]
+            if key.z == 3 && (key.x == 3 || key.x == 6 && count == 1) { i += 1 } else { let _ = w.came(i, 1000, CAME, step * 16)? }
+        }
+    }
+    let ages: Vec<(u32, u32)> = []
+    for step in 4..9u32 {
+        let list = row_list(4, 1, 0)
+        assert w.s[0].settle(mut list, step * 16)
+        w.frame(step * 16)?
+        ages.push((w.age(5), w.age(6)))
+    }
+    let (needed, other) = ages[1]
+    let (later, still) = ages[4]
+    assert later > needed && still == other
+}
+
 test "tiles: what gets better gives way to what is empty, and one that cannot get better stays" {
     let w = sim(3, 4096)
     w.wide = true
