@@ -65,7 +65,7 @@ priv fn html_arrange(root: str, project: std.json.Value) -> str needs { std.sys.
     let ordered = false
     let presentation = field(project, "presentation")
     let brought = 0u64
-    for row in player_items(presentation, "packages") { if explain_text(row, "shader") != "" { brought += 1 } }
+    for row in player_items(presentation, "packages") { if explain_text(row, "shader") != "" { brought += 1 + field(row, "files").len() } }
     // Shaders of packages have a program of their own beside the game's.
     let split = brought > 0 && field(presentation, "fragment").len() > brought
     for file in stage_strings(field(presentation, "fragment")) {
