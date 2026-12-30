@@ -40,25 +40,30 @@ const STILL = FIRST + 4096 * WORDS // a longer list never stands still, and to c
 const NEAR = 64 // how many sprites and letters a material may pass at most
 
 /** Whether the card gets the numbers in a file from an ImageBitmap. A browser that multiplies them by alpha or changes them for
- *  the screen does not say so, and one that hides what a page reads back counts as such. */
+ *  the screen does not say so, and one that hides what a page reads back counts as such.
+ *  Nothing when the card is gone, because that says nothing about the browser. */
 async function plain(gl) {
   const found = new Uint8Array(8)
   let image
   try {
     image = await createImageBitmap(new Blob([Uint8Array.from(atob(PROBE), one => one.charCodeAt())], { type: "image/png" }), NUMBERS)
   } catch { return false } // it has no ImageBitmap or refuses these options
-  const unit = gl.getParameter(gl.ACTIVE_TEXTURE), made = gl.createTexture(), target = gl.createFramebuffer()
-  gl.activeTexture(gl.TEXTURE13)
-  gl.bindTexture(gl.TEXTURE_2D, made)
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image)
-  gl.bindFramebuffer(gl.FRAMEBUFFER, target)
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, made, 0)
-  gl.readPixels(0, 0, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, found)
-  gl.deleteFramebuffer(target)
-  gl.deleteTexture(made)
-  gl.activeTexture(unit)
-  image.close()
-  return found.join() === "255,128,64,0,255,128,64,1"
+  let unit, made, target
+  try {
+    unit = gl.getParameter(gl.ACTIVE_TEXTURE)
+    gl.activeTexture(gl.TEXTURE13)
+    gl.bindTexture(gl.TEXTURE_2D, made = gl.createTexture())
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target = gl.createFramebuffer())
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, made, 0)
+    gl.readPixels(0, 0, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, found)
+  } catch { /* what it found so far decides */ } finally {
+    image.close()
+    gl.deleteFramebuffer(target ?? null)
+    gl.deleteTexture(made ?? null)
+    if (unit) gl.activeTexture(unit)
+  }
+  return gl.isContextLost() ? undefined : found.join() === "255,128,64,0,255,128,64,1"
 }
 
 // A hard opaque solid exactly covering the stage can become the attachment clear.
@@ -396,6 +401,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR) // It repeats and is smooth by itself.
     gl.texStorage3D(kind, Math.log2(side) + 1, gl.RGBA8, side, side, images.length)
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE) // Only an element heeds it, and no other picture is one.
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false) // The same, for a context that somebody else has used.
     images.forEach((image, i) => gl.texSubImage3D(kind, 0, 0, 0, i, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, image))
     gl.generateMipmap(kind)
     return made
@@ -672,10 +678,14 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   // Alpha is a number like the others here, so nothing may be multiplied by it. An ImageBitmap opens beside the player and is quick
   // to hand over. In WebKit on Linux it has been multiplied, whatever its options say, and a color under a small alpha is lost.
   // There an element is read from its file again for the card, which takes longer. Its `decode` would only add to that.
-  let exact // asked once, and only for a game with such pictures
+  let exact // asked until a card has answered, and only for a game with such pictures
+  const asked = () => exact ??= plain(quads.gl).then(answer => { if (answer === undefined) exact = undefined; return answer })
+  /** Nothing when the card is gone before it could answer. */
   async function numbers(file) {
+    let answer
+    while ((answer = await asked()) === undefined) if (quads.gl.isContextLost()) return
     // An element says nothing about damaged pixels, so a file that an exact browser refuses never gets a second chance.
-    if (await (exact ??= plain(quads.gl))) return createImageBitmap(file, NUMBERS)
+    if (answer) return createImageBitmap(file, NUMBERS)
     const image = new Image(), url = URL.createObjectURL(file)
     image.close = () => image.removeAttribute("src")
     try {
@@ -684,19 +694,22 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
         image.onerror = () => failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:"))
         image.src = url
       })
-    } finally { URL.revokeObjectURL(url) }
+    } catch (error) { image.close(); throw error } finally { URL.revokeObjectURL(url) }
     return image
   }
-  const closing = images => images?.forEach(image => image.close())
+  const closing = images => images?.forEach(image => image?.close())
   // The card has its own copy afterwards, or there is none. A new card needs them once more, and until then only their files stay.
   function fill(art, repeats) {
     art.back.repeats = repeats
-    try { quads.load(art) } finally { closing(repeats) }
+    try { quads.load(art) } finally {
+      closing(repeats)
+      art.opened = art.back.repeats = undefined
+    }
   }
   async function reopen(art) {
     const opened = await Promise.allSettled(art.numbers.map(numbers)), failed = opened.find(result => result.status === "rejected")
     const images = opened.flatMap(result => result.value ?? [])
-    if (!failed && art === shown && !quads.gl.isContextLost()) return images
+    if (images.length === opened.length && art === shown && !quads.gl.isContextLost()) return images
     closing(images)
     if (failed) throw failed.reason
   }
@@ -755,14 +768,18 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
       if (!ADAPTIVE || !start?.replay) length = 0
+      // The card may be back already, but it was gone when the page asked how to open these.
+      const late = REPEATS && next.opened.includes(undefined)
       // Without a card everything waits for `webglcontextrestored` below.
-      try { if (REPEATS) fill(next, next.opened); else quads.load(next); ready = true } catch (error) {
+      if (late) ready = false
+      else try { if (REPEATS) fill(next, next.opened); else quads.load(next); ready = true } catch (error) {
         quads.discard()
         if (!quads.gl.isContextLost()) { close(next); throw error }
         ready = false
       }
       shown = next
       close(old)
+      if (late && !quads.gl.isContextLost()) onRestore()
       if (ADAPTIVE) {
         startup = ready ? start : undefined
         return startup?.commit()

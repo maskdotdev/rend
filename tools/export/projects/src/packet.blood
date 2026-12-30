@@ -309,6 +309,7 @@ priv fn packet_ended(image: [u8]) fails { Invalid } {
     while at + 12 <= image.len() {
         let next = at + 12 + packet_side(image, at)
         if packet_has(image, at + 4, "IEND") {
+            if next != at + 12 { fail packet_invalid("A picture that repeats has data in its last part, which has to be empty. Save it again.") }
             if next != image.len() { fail packet_invalid("A picture that repeats has data after its end. Save it again.") }
             return
         }
