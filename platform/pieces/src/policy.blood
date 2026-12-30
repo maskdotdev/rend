@@ -330,9 +330,10 @@ fn State.room(s: State, entry: u64) -> Room {
     for i in 0..s.cells.to_u64() {
         if s.owner[i] == 0 { free += 1; if first == 0 { first = i.to_u32() + 1 } }
     }
-    // The last free cell belongs to what replaces something in view.
-    if free > 1 || free == 1 && (e.cell != 0 || e.covered == s.frame) { return Room { cell: first } }
     let in_view = e.seen == s.frame
+    // The last free cell belongs to what replaces something in view, and to what is finished only while nothing there is not.
+    let last = in_view && (e.cell != 0 || e.covered == s.frame) && (e.stage != FINAL || s.unfinished() == 0)
+    if free > 1 || free == 1 && last { return Room { cell: first } }
     let best = ENTRIES
     let old = 0xffffffffu32
     let far = if in_view { 0u32 } else { std.num.min(e.due, 0x7fffffff) + LATER }
@@ -355,6 +356,8 @@ pub fn State.next(s: State) -> Option<Next> {
     let worker = 0u64
     while worker < s.painters.to_u64() && s.busy[worker] != 0 { worker += 1 }
     if worker == s.painters.to_u64() || s.slot() == JOBS { return .None }
+    let alone = true
+    for i in 0..s.painters.to_u64() { if s.busy[i] != 0 { alone = false } }
     let class = IN_VIEW_EMPTY
     while class <= BETTER {
         let best = ENTRIES
@@ -366,6 +369,8 @@ pub fn State.next(s: State) -> Option<Next> {
             if now >> 32 >= class && now < least { least = now; best = i }
         }
         if best == ENTRIES { return .None }
+        // A tile that something waits for can come at any moment, so what is finished never takes the last painter but the only one.
+        if least >> 32 == BETTER && !alone { return .None }
         let room = s.room(best)
         let e = s.entries[best]
         if room.cell != 0 || room.from != ENTRIES {
@@ -402,7 +407,8 @@ pub fn State.start(mut s: State, by: Next, shrink: u32) -> u32 {
     s.jobs[slot] = Job { ticket: s.tickets, entry: by.entry.to_u32(), cell, shrink, has: by.has, lacks: by.lacks }
     s.entries[by.entry].job = slot.to_u32() + 1
     s.busy[by.worker.to_u64()] = s.tickets
-    s.stale = 1
+    // No other piece can be painted because of this, and none less.
+    s.entries[by.entry].ready = 0
     s.tickets
 }
 
@@ -463,10 +469,11 @@ pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
     // A card works behind, so an upload can delay the frame after the next one.
     if s.spent > 0 && busy > s.most || late && (s.spent > 0 || s.earlier > 0) {
         s.units = std.num.max(1u32, s.units / 2)
-        s.patience = std.num.min(s.patience * 2, 256)
+        s.patience = std.num.min(s.patience * 2, 64)
         s.clean = 0
+        s.spent = 0 // the next late frame is not to blame on this again
     } else if s.spent > 0 {
-        if busy <= s.most / 2 {
+        if busy <= CALM / 2 {
             s.clean += 1
             if s.clean >= s.patience { s.units = std.num.min(most, s.units + std.num.max(1u32, s.units / 4)); s.clean = 0 }
         }
@@ -487,7 +494,6 @@ pub struct Upload { ticket: u32, y: u32, rows: u32, cell: u32, width: u32, besid
 /// The next upload that fits into this frame, of which uploads took `busy` microseconds so far. There is always room for the
 /// first one, so a slow device gets there too.
 pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
-    if s.spent != 0 && busy >= s.most { return .None }
     let best = JOBS
     let least = NONE
     for i in 0..JOBS {
@@ -499,6 +505,10 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
         if now < least { least = now; best = i }
     }
     if best == JOBS { return .None }
+    // What a hole gets besides is not for the others.
+    let hole = least >> 32 == IN_VIEW_EMPTY
+    if s.spent != 0 && busy >= (if hole { s.most } else { CALM }) { return .None }
+    let left = if hole { s.left } else { std.num.min(s.left, s.units * UNIT - std.num.min(s.units * UNIT, s.spent)) }
     let j = s.jobs[best]
     let e = s.entries[j.entry.to_u64()]
     let width = e.width(j.shrink)
@@ -508,7 +518,7 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
     // Bytes, which come out right for the eight rows that go together. Only the last rows of a draft can be fewer.
     let wide = width + 3 & ~3
     let row = if beside { if s.packed & PACKED_BESIDE != 0 { wide / 2 } else { width } } else if s.packed & PACKED_COLOR != 0 { wide } else { 4 * width }
-    let fit = std.num.max(s.left / row & ~7, if s.spent == 0 { 8u32 } else { 0 })
+    let fit = std.num.max(left / row & ~7, if s.spent == 0 { 8u32 } else { 0 })
     if fit == 0 { return .None }
     // Rows of two bands lie in two buffers.
     let high = band(width)

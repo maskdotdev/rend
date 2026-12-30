@@ -1121,8 +1121,8 @@ function bringTiles() {
 
 // Runs in a worker and paints one piece at a time with the program of the game. A program that stopped or that keeps more than
 // the project allows begins anew. What it needs is loaded once, when the first piece asks for it.
-function paintPieces({ files, filesMiB, stateMiB, beside, tiles, blocks }) {
-  const MIB = 1 << 20, BAND = 65536, MOST = 16, waiting = [], colors = [], softs = []
+function paintPieces({ files, side: most, filesMiB, stateMiB, beside, tiles, blocks }) {
+  const MIB = 1 << 20, BAND = 65536, ROOM = Math.min(BAND, most * most), MOST = 16, waiting = [], colors = [], softs = []
   const pause = new MessageChannel()
   let painter, stopped, awake, brought, bring
   pause.port1.onmessage = () => awake()
@@ -1232,7 +1232,7 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles, blocks }) {
     if (stopped === ticket) return
     const count = await gather(stage, laid)
     for (let y = 0; y < height; y += band) {
-      await rest()
+      if (y) await rest()
       if (stopped === ticket) return
       const rows = Math.min(band, height - y), pixels = rows * width
       const got = code.rend_paint(box, at.order, 1, stage, y, y + rows, at.table, 3 * count, at.room, room, ...laid, at.color, pixels, at.soft, beside ? pixels : 0)
@@ -1241,8 +1241,8 @@ function paintPieces({ files, filesMiB, stateMiB, beside, tiles, blocks }) {
         return "A piece has no blocks"
       }
       const whole = (width + 3 & ~3) * (rows + 3 & ~3)
-      const color = hue ? send(at.color, whole, BAND, colors) : send(at.color, 4 * pixels, 4 * BAND, colors)
-      const soft = got < 2 ? null : side ? send(at.packed, whole / 2, BAND / 2, softs) : send(at.soft, pixels, BAND, softs)
+      const color = hue ? send(at.color, whole, ROOM, colors) : send(at.color, 4 * pixels, 4 * ROOM, colors)
+      const soft = got < 2 ? null : side ? send(at.packed, whole / 2, ROOM / 2, softs) : send(at.soft, pixels, ROOM, softs)
       self.postMessage({ ticket, rows, color, soft }, soft ? [color, soft] : [color])
     }
   }
@@ -1348,6 +1348,13 @@ export function createPieces(config, ask, redraw, card) {
     if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
   }
 
+  // Its painter gets the buffers back.
+  function finish(ticket) {
+    const { painter, colors, soft } = jobs.get(ticket), softs = soft.filter(Boolean)
+    jobs.delete(ticket)
+    painters[painter]?.worker.postMessage({ colors, softs }, [...colors, ...softs])
+  }
+
   function arrived({ tile, size, how, failed }) {
     if (failed) warn(failed)
     // Many come at once. The next frame sees to all of them together.
@@ -1361,15 +1368,13 @@ export function createPieces(config, ask, redraw, card) {
       if (!what) return
       const [ticket, a, b, c, width, second, done, last] = act, job = jobs.get(ticket)
       if (what === DROP) {
-        jobs.delete(ticket)
+        finish(ticket)
         for (const painter of painters) if (painter?.ticket === ticket) painter.worker.postMessage({ stop: ticket })
       } else if (what === UPLOAD) {
         copy(ticket, a, b, c, width, second, last)
         spent = performance.now() - begun
         if (!done) continue
-        jobs.delete(ticket)
-        const softs = job.soft.filter(Boolean)
-        painters[job.painter]?.worker.postMessage({ colors: job.colors, softs }, [...job.colors, ...softs])
+        finish(ticket)
         redraw()
       } else if (what === PAINT) {
         const painter = painters[a] ?? launch(a)

@@ -93,6 +93,7 @@ pub fn next_tiled<W: rend.play.Game>(r: [W], mut d: TiledDesk, now: u32, busy: u
     if busy != NO_UPLOADS && d.desk.upload(busy) { return UPLOAD }
     let gone = d.tiles.forget()
     if gone != 0 { d.desk.act[0] = gone; return FORGET }
+    d.tiles.prune(mut d.desk.state)
     loop {
         let entry = d.tiles.unasked(d.desk.state)
         if entry == ENTRIES { break }
