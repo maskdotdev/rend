@@ -280,31 +280,34 @@ priv fn off_line(c: Channels, a: u32, b: u32, k: [i32;16], steps: i32, on: u32 =
     sum/(steps*steps)
 }
 
-// What the best line through some colors would miss: all of their spread
-// but that along the main direction, which two steps of a power iteration
-// find well enough. The sums are those of red, green and blue, of their
-// squares, of red by green, red by blue and green by blue, and how many.
+// What the best line through some colors would miss, for four choices of
+// them at once: all of their spread but that along the main direction,
+// which two steps of a power iteration find well enough. The sums are those
+// of red, green and blue, of their squares, of red by green, red by blue and
+// green by blue, and how many.
 @inline(always)
 @overflow(wrap)
-priv fn off_best(m: [i32;12]) -> f32 {
+priv fn off_best(m: [simd<i32,4>;10]) -> simd<f32,4> {
     // All of these are too large by their number, and so exact.
     let n = m[9]
-    let rr = (n*m[3]-m[0]*m[0]).to_f32()
-    let gg = (n*m[4]-m[1]*m[1]).to_f32()
-    let bb = (n*m[5]-m[2]*m[2]).to_f32()
-    let rg = (n*m[6]-m[0]*m[1]).to_f32()
-    let rb = (n*m[7]-m[0]*m[2]).to_f32()
-    let gb = (n*m[8]-m[1]*m[2]).to_f32()
-    let x = rr
-    let y = rg
-    let z = rb
-    if gg > rr && gg >= bb { x = rg; y = gg; z = gb } else if bb > rr { x = rb; y = gb; z = bb }
+    let rr = std.simd.i32x4.to_f32(n*m[3]-m[0]*m[0])
+    let gg = std.simd.i32x4.to_f32(n*m[4]-m[1]*m[1])
+    let bb = std.simd.i32x4.to_f32(n*m[5]-m[2]*m[2])
+    let rg = std.simd.i32x4.to_f32(n*m[6]-m[0]*m[1])
+    let rb = std.simd.i32x4.to_f32(n*m[7]-m[0]*m[2])
+    let gb = std.simd.i32x4.to_f32(n*m[8]-m[1]*m[2])
+    let blue = bb > rr
+    let green = (gg > rr) & (gg >= bb)
+    let x = std.simd.f32x4.select(green,rg,std.simd.f32x4.select(blue,rb,rr))
+    let y = std.simd.f32x4.select(green,gg,std.simd.f32x4.select(blue,gb,rg))
+    let z = std.simd.f32x4.select(green,gb,std.simd.f32x4.select(blue,bb,rb))
     let u = rr*x+rg*y+rb*z
     let v = rg*x+gg*y+gb*z
     let w = rb*x+gb*y+bb*z
     let long = u*u+v*v+w*w
-    if long <= 0.0 { return 0.0 }
-    ((rr+gg+bb)*long-(u*(rr*u+rg*v+rb*w)+v*(rg*u+gg*v+gb*w)+w*(rb*u+gb*v+bb*w)))/(long*n.to_f32())
+    let off = ((rr+gg+bb)*long-(u*(rr*u+rg*v+rb*w)+v*(rg*u+gg*v+gb*w)+w*(rb*u+gb*v+bb*w)))/(long*std.simd.i32x4.to_f32(n))
+    let none = std.simd.f32x4.splat(0.0)
+    std.simd.f32x4.select(long > none,off,none)
 }
 
 // Less than three of 255 for each channel, which nobody sees.
@@ -326,8 +329,10 @@ priv fn halves(p: [u32;16], c: Channels, missed: i32, ways: [u32;32], steps: i32
         each[i] = [r,g,b,r*r,g*g,b*b,r*g,r*b,g*b,1,0,0]
         for n in 0..12 { total[n] += each[i][n] }
     }
+    let whole: [simd<i32,4>;10] = [std.simd.i32x4.splat(0);10]
+    for n in 0..10 { whole[n] = std.simd.i32x4.splat(total[n]) }
     // These lie on one line, and only its steps are too long for them.
-    if off_best(total) <= UNSEEN.to_f32() { return .None }
+    if off_best(whole).lane(0) <= UNSEEN.to_f32() { return .None }
     // The sums of every choice among the four pixels of a row.
     let rows: [[[i32;12];16];4] = [[[0;12];16];4]
     for row in 0..4u64 {
@@ -338,17 +343,24 @@ priv fn halves(p: [u32;16], c: Channels, missed: i32, ways: [u32;32], steps: i32
     }
     let way = 0u64
     let least = 1.0e30f32
-    for w in 0..32u64 {
-        let on = ways[w].to_u64()
-        let second: [i32;12] = [0;12]
-        for n in 0..12 { second[n] = rows[0][on&15][n]+rows[1][on>>4&15][n]+rows[2][on>>8&15][n]+rows[3][on>>12&15][n] }
-        let off = off_best(second)
-        if off >= least { continue }
-        let first: [i32;12] = [0;12]
-        for n in 0..12 { first[n] = total[n]-second[n] }
-        off += off_best(first)
-        if off < least { least = off; way = w }
-        if off <= 32.0 { break }
+    for four in 0..8u64 {
+        let sums: [[i32;12];4] = [[0;12];4]
+        for lane in 0..4u64 {
+            let on = ways[four*4+lane].to_u64()
+            for n in 0..12 { sums[lane][n] = rows[0][on&15][n]+rows[1][on>>4&15][n]+rows[2][on>>8&15][n]+rows[3][on>>12&15][n] }
+        }
+        let second = whole
+        let first = whole
+        for n in 0..10 {
+            second[n] = std.simd.i32x4.from_array([sums[0][n],sums[1][n],sums[2][n],sums[3][n]])
+            first[n] = whole[n]-second[n]
+        }
+        let off = std.simd.f32x4.to_array(off_best(second)+off_best(first))
+        for lane in 0..4u64 {
+            if off[lane] < least { least = off[lane]; way = four*4+lane }
+            if least <= 32.0 { break }
+        }
+        if least <= 32.0 { break }
     }
     let made = Halves { way, a: [0;2], b: [0;2], k: [0;16], missed: 0 }
     for side in 0..2u64 {
@@ -485,7 +497,14 @@ priv fn painted_astc(p: [u32;16]) -> [u32;4] {
     for n in 0..3u32 { one |= ((a>>8*n&255)|(b>>8*n&255)<<8).to_u64()<<(17+16*n) }
     let two = (b>>16&255).to_u64()>>7
     // Each step begins with its lowest bit, from the top of the block down.
-    for i in 0..16u64 { two |= ((k[i]&1)<<2|k[i]&2|k[i]>>2).to_u64()<<(61-3*i) }
+    let ahead: [i32;8] = [0x200000,0x40000,0x8000,0x1000,0x200,0x40,8,1]
+    let upper = 0i32
+    let lower = 0i32
+    for i in 0..8 {
+        upper += ((k[i]&1)<<2|k[i]&2|k[i]>>2)*ahead[i]
+        lower += ((k[i+8]&1)<<2|k[i+8]&2|k[i+8]>>2)*ahead[i]
+    }
+    two |= upper.to_u64()<<40|lower.to_u64()<<16
     [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
 }
 
@@ -525,9 +544,15 @@ priv fn gpu_bc7(p: [u32;16]) -> [u32;4] {
     for i in 0..4u32 {
         one |= seven((a>>(i*8)&255)+1,pa)<<(7+14*i)|seven(b>>(i*8)&255,pb)<<(14+14*i)
     }
-    let two = pb.to_u64()|(k[0].to_u64()<<1)
-    for i in 1..16 { two |= k[i].to_u64()<<(4*i) }
-    [one.to_u32(),(one>>32).to_u32(),two.to_u32(),(two>>32).to_u32()]
+    let place: [u32;8] = [1,16,0x100,0x1000,0x10000,0x100000,0x1000000,0x10000000]
+    let lower = 0u32
+    let upper = 0u32
+    for i in 0..8 {
+        lower += k[i].to_u32()*place[i]
+        upper += k[i+8].to_u32()*place[i]
+    }
+    // The first index has a bit less, which leaves the lowest one for alpha.
+    [one.to_u32(),(one>>32).to_u32(),lower+k[0].to_u32()+pb,upper]
 }
 @inline(always)
 @overflow(wrap)
