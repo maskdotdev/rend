@@ -4,17 +4,18 @@ namespace net_lab
 
 /// A run with browsers in the place of the players.
 @derive(Copy)
-struct Outing { job: Job, browser: u8 = CHROMIUM, fault: u8 = 0 }
+struct Outing { job: Job, browser: u8 = CHROMIUM, fault: u8 = 0, hides: bool = false } // whether another page comes in front of the first player's
 
 fn Outing.words(o: Outing) -> Vec<str> {
     let words = o.job.words()
     words.push("browser=${o.browser}")
     words.push("fault=${o.fault}")
+    words.push("hides=${if o.hides { "1" } else { "0" }}")
     words
 }
 
 fn read_outing(words: [str]) -> Outing fails { Broken } {
-    Outing { job: read_job(words)?, browser: word(words, "browser", 1)?.to_u8(), fault: word(words, "fault", 0)?.to_u8() }
+    Outing { job: read_job(words)?, browser: word(words, "browser", 1)?.to_u8(), fault: word(words, "fault", 0)?.to_u8(), hides: word(words, "hides", 0)? == 1 }
 }
 
 pub fn main() -> u8 {
@@ -25,13 +26,25 @@ pub fn main() -> u8 {
 }
 
 fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Broken } {
-    if args.is_empty() { fail Broken { why: "say what to do: trial or trials" } }
+    if args.is_empty() { fail Broken { why: "say what to do: trials, measure, recover, proof, hidden or certificates, or one trial or game" } }
     let words = args[1..]
     match args[0] {
         "peer" => { play_peer(read_outing(words)?, 65_000_000_000)?; 0 },
         "try" => { try_page(read_outing(words)?)?; 0 },
         "trials" => if trials(words)? == 0 { 0 } else { 1 },
         "trial" => if trial(words)? == 0 { 0 } else { 1 },
+        "host" => { play_stage(read_outing(words)?, false)?; 0 },
+        "again" => { play_again(read_outing(words)?)?; 0 },
+        "page" => { game_page(read_outing(words)?)?; 0 },
+        "trouble" => { trouble_page(read_outing(words)?)?; 0 },
+        "game" => if game(words)? == 0 { 0 } else { 1 },
+        "doors" => { open_doors(read_outing(words)?)?; 0 },
+        "call" => { call_page(read_outing(words)?)?; 0 },
+        "certificates" => if certificates(words)? == 0 { 0 } else { 1 },
+        "measure" => if measure_pages(words)? == 0 { 0 } else { 1 },
+        "recover" => if recover_pages(words)? == 0 { 0 } else { 1 },
+        "proof" => if prove_pages(words)? == 0 { 0 } else { 1 },
+        "hidden" => if hide_pages(words)? == 0 { 0 } else { 1 },
         other => fail Broken { why: "${other} is nothing that this lab can do" }
     }
 }

@@ -3,12 +3,32 @@ namespace net_lab
 // Trials of platform/web/transport.mjs: the page and the peer play everything that a transport has to do, and an exam compares
 // what both of them found with what has to be there.
 
+/// What every part of the lab needs before anything else.
+fn prepare() needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    folder(FOLDER)?
+    // Nobody here knows any names, and a question for one has to fail at once. After half a minute Firefox asks for one and
+    // waits for the answer in the thread that carries its WebSockets, which would then stand still for 15 seconds.
+    let nobody = "nameserver 127.0.0.1\noptions timeout:1 attempts:1\n"
+    if (read_text("/etc/resolv.conf") catch { _ => "" }) != nobody {
+        let mine = "${FOLDER}/names-${std.sys.Process.pid()}" // several plays may begin at once
+        save(mine, std.bytes.of_str(nobody).view_of())?
+        let _ = tool("cp", [mine, "/etc/resolv.conf"])? // Docker holds that file, so another cannot take its place
+    }
+    if !(std.sys.Fs.exists("${FOLDER}/near.pem") catch { _ => false }) { certificate("near", 13, EC)? }
+}
+
+const EC: [str; 4] = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1"]
+const RSA: [str; 2] = ["-newkey", "rsa:2048"]
+
 /// Certificates that no authority has signed. A browser takes one of them if the page names its hash.
-fn certificate(name: str, days: u32) needs { std.sys.Process } fails { Broken } {
-    let _ = tool("openssl", [
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${FOLDER}/${name}-key.pem", "-out", "${FOLDER}/${name}.pem",
+fn certificate(name: str, days: u32, key: [str]) needs { std.sys.Process } fails { Broken } {
+    let words: Vec<str> = ["req", "-x509"]
+    for w in key { words.push(w.clone()) }
+    for w in [
+        "-nodes", "-keyout", "${FOLDER}/${name}-key.pem", "-out", "${FOLDER}/${name}.pem",
         "-days", "${days}", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test,DNS:localhost,IP:127.0.0.1,IP:10.77.10.1,IP:10.77.20.1"
-    ])?
+    ] { words.push(w.clone()) }
+    let _ = tool("openssl", words)?
 }
 
 /// The SHA-256 of the whole certificate, as browsers want it.
@@ -50,8 +70,8 @@ fn habits() -> Vec<Habit> {
 
 struct Verdict { lost: str, wrongs: Vec<str> = [], habits: Vec<str> = [] }
 
-/// Plays a trial and returns what is wrong.
-fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+/// Runs one program at the server's place and one beside a browser, on a network of their own. Returns what it did to their packets.
+fn play_two(o: Outing, server: str, page: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
     let n = o.job.number
     // Nothing of an earlier run may stay. An old page would come back with its browser, and an old result would pass for a new one.
     let _ = tool("rm", ["-rf", o.job.dir()])?
@@ -59,13 +79,18 @@ fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys
     site_close(o.job)
     site_open(o.job)?
     defer site_close(o.job)
-    let both: Vec<std.sys.Command> = [me("peer", o, "r${n}")?, me("try", o, "p${n}-1")?]
+    let both: Vec<std.sys.Command> = [me(server, o, "r${n}")?, me(page, o, "p${n}-1")?]
     for out in std.sys.run_batch(both, 2) catch { e => fail Broken { why: "${e}" } } {
         if !(out.status is .Code { code: 0 }) { fail Broken { why: "${out.stdout}${out.stderr}" } }
     }
     let (packets, dropped) = (0u64, 0u64)
     for q in queues(o.job)? { packets += q.packets; dropped += q.dropped }
-    let v = Verdict { lost: "the network dropped ${dropped} of ${packets + dropped} packets" }
+    "the network dropped ${dropped} of ${packets + dropped} packets"
+}
+
+/// Plays a trial and returns what is wrong.
+fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let v = Verdict { lost: play_two(o, "peer", "try")? }
     let expected: Vec<str> = []
     for e in net_page.DURING { expected.push(e.clone()) }
     for e in net_page.AFTER { expected.push(e.clone()) }
@@ -88,9 +113,8 @@ fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys
 
 /// One trial in detail.
 fn trial(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
-    folder(FOLDER)?
+    prepare()?
     let o = read_outing(words)?
-    if !(std.sys.Fs.exists("${FOLDER}/near.pem") catch { _ => false }) { certificate("near", 13)? }
     let v = play_trial(o)?
     say(read_text("${o.job.dir()}/peer.story")?)
     say(read_text("${o.job.dir()}/page1.story") catch { _ => "no story" })
@@ -103,8 +127,7 @@ fn trial(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock
 
 /// The transport as it is on three networks, then with each fault unless `faults=0`. Returns how many of them did not end as they have to.
 fn trials(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
-    folder(FOLDER)?
-    certificate("near", 13)?
+    prepare()?
     let asked = word(words, "browser", 0)?.to_u8()
     let faults = word(words, "faults", 1)? == 1
     let outings: Vec<Outing> = []

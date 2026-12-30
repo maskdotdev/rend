@@ -13,11 +13,12 @@ const BROWSERS: [str; 4] = ["native", "Chromium", "Firefox", "WebKit"]
 const SHELL: str = r#"log=$1; shift; exec "$@" </dev/null >"$log" 2>&1"#
 
 /// What Firefox does by itself in its first minute would only be in the way.
-const CALM: [str; 14] = [
+const CALM: [str; 15] = [
     "browser.shell.checkDefaultBrowser\", false", "browser.startup.homepage_override.mstone\", \"ignore\"", "datareporting.policy.dataSubmissionEnabled\", false",
     "toolkit.telemetry.enabled\", false", "app.update.enabled\", false", "browser.safebrowsing.malware.enabled\", false", "browser.safebrowsing.phishing.enabled\", false",
     "network.captive-portal-service.enabled\", false", "network.connectivity-service.enabled\", false", "extensions.update.enabled\", false",
-    "browser.aboutwelcome.enabled\", false", "browser.newtabpage.enabled\", false", "dom.disable_open_during_load\", false", "trailhead.firstrun.didSeeAboutWelcome\", true"
+    "browser.aboutwelcome.enabled\", false", "browser.newtabpage.enabled\", false", "dom.disable_open_during_load\", false", "trailhead.firstrun.didSeeAboutWelcome\", true",
+    "remote.prefs.recommended\", false"
 ]
 
 fn browser_start(o: Outing, mine: str) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } fails { Broken } {
@@ -32,8 +33,9 @@ fn browser_start(o: Outing, mine: str) -> Option<std.sys.IoChild> needs { std.sy
     } else {
         ["/chromium/chrome-linux/chrome", "--headless=new", "--no-sandbox", "--user-data-dir=${profile}", "--no-first-run", "--no-default-browser-check",
             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--mute-audio",
-            "--disable-gpu", "--password-store=basic", "--disable-dev-shm-usage"]
+            "--disable-gpu", "--password-store=basic", "--disable-dev-shm-usage", "--disable-popup-blocking"]
     }
+    if o.hides && o.browser == FIREFOX { words.push("--marionette") }
     words.push("http://127.0.0.1:${HOME}/")
     let c = std.sys.command("/bin/sh")
     for w in ["-c", SHELL.clone(), "sh", "${mine}.log"] { std.sys.arg(mut c, w) }
@@ -65,7 +67,8 @@ fn damages() -> Vec<Damage> {
 
 /// The transport with one of the faults, or as it is.
 fn spoiled(fault: u8, text: str) -> str fails { Broken } {
-    if fault == 0 { return text.clone() }
+    if fault == NO_TRANSPORT { return text.replace("new WebTransport(", "new ThisBrowserHasNone(") }
+    if fault == 0 || fault > NO_TRANSPORT - 3 { return text.clone() }
     let f = damages()[fault.to_u64() - 1]
     if text.split(f.from).len() != 2 { fail Broken { why: "the place for the fault \"${f.name}\" is not there exactly once" } }
     text.replace(f.from, f.to)

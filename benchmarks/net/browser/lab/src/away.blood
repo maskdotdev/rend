@@ -1,0 +1,55 @@
+namespace net_lab
+
+// Takes a page out of sight. In Chromium another page comes in front. Firefox without a window opens one there too, but keeps
+// the first awake, so its window is made small by its remote control, which speaks lines of JSON with their length before them.
+
+const MARIONETTE: u16 = 2828
+
+/// Asks Firefox for one thing and waits for its answer, but never long.
+fn marionette(orders: [str]) needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(MARIONETTE), .None) catch { e => fail Broken { why: "Firefox has no remote control: ${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail Broken { why: "${e}" } }
+    let until = std.sys.Clock.now() + 5_000_000_000
+    let rx = std.bytes.Bytes.new()
+    let _ = answer(fd, mut rx, until)?
+    for i in 0..orders.len {
+        let line = "[0,${i + 1},${orders[i]}]"
+        std.sys.Net.send(fd, std.bytes.of_str("${line.len()}:${line}").view_of()) catch { e => fail Broken { why: "${e}" } }
+        let said = answer(fd, mut rx, until)?
+        if !said.starts_with("[1,${i + 1},null,") { fail Broken { why: "Firefox refused ${orders[i]}: ${said}" } }
+    }
+}
+
+/// The next message, without its length.
+fn answer(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    while std.sys.Clock.now() < until {
+        let colon = std.bytes.find(rx.view_of(), 0, rx.len(), [58u8])
+        if colon < rx.len() {
+            let size = std.num.parse_u64(std.text.from_utf8_lossy(rx.view_of()[..colon])) catch { _ => fail Broken { why: "Firefox answered without a length" } }
+            if rx.len() >= colon + 1 + size {
+                let said = std.text.from_utf8_lossy(rx.view_of()[colon + 1..colon + 1 + size])
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(rx.view_of()[colon + 1 + size..])
+                rx = move rest
+                return said
+            }
+        }
+        if (std.sys.Net.recv_upto(fd, mut rx, 1 << 16) catch { _ => 1 }) == 0 { fail Broken { why: "Firefox hung up" } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    fail Broken { why: "Firefox did not answer in time" }
+}
+
+const SESSION: str = r#""WebDriver:NewSession",{}"#
+
+/// What the page should do itself, if anything.
+fn hide(browser: u8) -> str needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    if browser != FIREFOX { return "open" }
+    marionette([SESSION, r#""WebDriver:MinimizeWindow",{}"#])?
+    "wait"
+}
+
+fn show(browser: u8) needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    if browser == FIREFOX { marionette([SESSION, r#""WebDriver:SetWindowRect",{"x":0,"y":0,"width":800,"height":600}"#])? }
+}

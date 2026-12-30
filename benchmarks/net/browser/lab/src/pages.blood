@@ -7,7 +7,7 @@ namespace net_lab
 const HOME: u16 = 8080
 const MATERIAL: str = "/tmp/page" // the module and platform/web/transport.mjs
 
-const PAGE: [str; 41] = [
+const PAGE: [str; 47] = [
     "<!doctype html><meta charset=utf-8><title>net</title><canvas width=64 height=64></canvas><script type=module>",
     "const post = (path, body) => fetch(path, { method: 'POST', body });",
     "addEventListener('error', event => post('/error', String(event.error ?? event.message)));",
@@ -38,18 +38,27 @@ const PAGE: [str; 41] = [
     "}",
     "await post('/ready', String(offset));",
     "const canvas = document.querySelector('canvas').getContext('2d');",
-    "let seen = [], pictures = 0;",
-    "document.addEventListener('visibilitychange', () => seen.push(Math.round(performance.now() + offset / 1e6) + ' ' + document.visibilityState));",
+    "let seen = [], pictures = 0, beats = 0;",
+    "document.addEventListener('visibilitychange', () => { seen.push(document.visibilityState + ' ' + Math.round(performance.now()) + ' ' + beats); beats = 0; });",
+    "setInterval(() => beats++, 100);",
+    "async function hide() {",
+    "  if (await (await post('/hide', '')).text() == 'open') open('/away');",
+    "  else setTimeout(post, 30000, '/show', '');",
+    "}",
     "requestAnimationFrame(async function turn() {",
     "  const flags = program.page_turn(state, performance.now());",
     "  carry();",
     "  canvas.fillStyle = pictures++ % 2 ? 'white' : 'black';",
     "  canvas.fillRect(0, 0, 64, 64);",
     "  if (flags & 1) traffic();",
+    "  if (flags & 4) hide();",
     "  if (!(flags & 2)) return requestAnimationFrame(turn);",
     "  await post('/result', result(0)); await post('/story', result(1)); await post('/seen', seen.join('\\n')); await post('/done', String(await clock()));",
     "});</script>"
 ]
+
+// Another page that comes in front and goes again.
+const ELSEWHERE: str = "<!doctype html><title>elsewhere</title><script>setTimeout(close, 30000)</script>"
 
 linear struct Visitor { id: u64, fd: std.os.Fd, rx: std.bytes.Bytes }
 struct Question { visitor: u64, path: str, body: std.bytes.Bytes }
@@ -161,6 +170,9 @@ fn serve_page(o: Outing, words: str, here: std.sys.SocketAddr, within: u64) -> b
         let text = std.text.from_utf8_lossy(q.body.view_of())
         match q.path {
             "/" => pages.answer(q.visitor, "text/html", page().view_of()),
+            "/hide" => pages.answer(q.visitor, "text/plain", std.bytes.of_str(hide(o.browser)?).view_of()),
+            "/show" => { show(o.browser)?; pages.answer(q.visitor, "text/plain", []) },
+            "/away" => pages.answer(q.visitor, "text/html", std.bytes.of_str(ELSEWHERE).view_of()),
             "/transport.mjs" => pages.answer(q.visitor, "text/javascript", std.bytes.of_str(spoiled(o.fault, read_text("${MATERIAL}/transport.mjs")?)?).view_of()),
             "/page.wasm" => pages.answer(q.visitor, "application/wasm", read("${MATERIAL}/page.wasm")?.view_of()),
             "/words" => pages.answer(q.visitor, "text/plain", std.bytes.of_str(words).view_of()),
