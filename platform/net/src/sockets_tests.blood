@@ -112,10 +112,15 @@ test "whoever sends nonsense is cut off and nobody else notices" (seed: u64) {
     long.push_bytes([0x82, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4])
     let bare = bytes_of(upgrade)
     bare.push_bytes([0x82, 0x02, 1, 1])
+    // A little more than a message may have, although nothing of it ever comes, and words instead of bytes.
+    let more = bytes_of(upgrade)
+    more.push_bytes([0x82, 0xfe, 0x13, 0x88, 1, 2, 3, 4])
+    let words = bytes_of(upgrade)
+    words.push_bytes([0x81, 0x82, 0, 0, 0, 0, 1, 65])
     let empty = bytes_of(upgrade)
     empty.push_bytes([0x82, 0x80, 1, 2, 3, 4])
-    let cases: Vec<Vec<u8>> = [noise, std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"), long.view_of().to_vec(), bare.view_of().to_vec(), empty.view_of().to_vec()]
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { stranger(cases[rng.below(cases.len())])? } catch { Trouble { why } => why }) == "" }
+    let cases: Vec<Vec<u8>> = [noise, std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"), long.view_of().to_vec(), bare.view_of().to_vec(), empty.view_of().to_vec(), more.view_of().to_vec(), words.view_of().to_vec()]
+    provide { quic.Native, std.sys.Host, std.os.Libc } { for first in cases { assert (try { stranger(first)? } catch { Trouble { why } => why }) == "" } }
 }
 
 /// A player who takes nothing any more gets the newest movement and never a queue of old ones.

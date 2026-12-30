@@ -162,6 +162,19 @@ test "what is held cannot go beyond the stick, press unknown keys or change what
     far.write(mut away)
     let before = s.ticks
     assert s.hear(away.view_of(), 1) is .Some(_) && s.ticks == before
+    // A copy that comes very late does not take the place of a tick that is still to come.
+    for tick in 5..101u32 { let _ = s.settle(tick, 12) }
+    let next = Holds {}
+    next.say(129, Hold { x: 7 })
+    let news = std.bytes.Bytes.new()
+    next.write(mut news)
+    let old = Holds {}
+    old.say(1, Hold { x: 9 })
+    let late = std.bytes.Bytes.new()
+    old.write(mut late)
+    assert s.hear(news.view_of(), 1) is .Some(_) && s.hear(late.view_of(), 1) is .Some(_)
+    for tick in 101..129u32 { let _ = s.settle(tick, 12) }
+    assert s.settle(129, 12) == Hold { x: 7 }
 }
 
 test "a key does not stay down when its player falls silent" {
@@ -226,4 +239,87 @@ test "an answer that nobody waits for is not taken, and none twice" {
     assert !m.host.answered(number, 7, [3])
     m.run(100, pond_words)
     assert m.host.room.ducks[0].bread == 3
+}
+
+/// Opens another line with this greeting and says why it was turned away. `.None` if it was let in.
+priv fn knocks(mut m: Match<Pond, Diver, Baker>, id: u64, hello: Hello) -> Option<Why> {
+    assert m.host.opened(id, id, false, m.now)
+    m.host.heard(id, net.CONTROL, hello.write().view_of(), m.now)
+    for p in m.host.out { if p.to == id && p.bytes.view_of()[0] == REFUSED { return .Some(why(p.bytes.view_of()[1])) } }
+    .None
+}
+
+test "another version, a copied greeting and a token that is too old open nothing, and whoever knocks learns why" {
+    let m = pond_match(4, 1, Road { delay_ms: 20 })
+    m.run(3000, pond_words)
+    let seat = m.host.seat(m.line(0)) ?? 9
+    let ticket = m.host.ticket(77, m.now) ?? Secret {}
+    let stamp = m.host.stamp
+    // The ticket stays good for the right version.
+    assert knocks(mut m, 801, Hello { kind: TICKET, stamp: stamp + 1, secret: ticket, epoch: 1, facts: 0, talk: 0 }) == .Some(.Version)
+    assert knocks(mut m, 802, Hello { kind: TICKET, stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }) is .None
+    // The greeting with which the player came is worth nothing the second time, also not when all would be told anew.
+    let token = m.guests[0].token()
+    let epoch = m.guests[0].epoch
+    m.host.places[seat].fresh = true
+    assert knocks(mut m, 803, Hello { kind: TOKEN, stamp, secret: token, epoch, facts: 0, talk: 0 }) == .Some(.Taken)
+    m.host.places[seat].fresh = false
+    m.host.places[seat].until = m.now - 1
+    assert knocks(mut m, 804, Hello { kind: TOKEN, stamp, secret: token, epoch: epoch + 1, facts: 0, talk: 0 }) == .Some(.Unknown)
+    assert m.host.seat(m.line(0)) == .Some(seat)
+}
+
+test "whoever says nothing has to go, and there is an end to lines and to tickets" {
+    let m = pond_match(4, 1, Road {})
+    m.run(1000, pond_words)
+    let open = 0u64
+    for n in 0u64..200 { if m.host.opened(2000 + n, 100 + n, false, m.now) { open += 1 } }
+    assert open == 4 * 2 + 64 - 1
+    m.run(4000, pond_words)
+    assert m.host.peers.len() == 1 && m.guests[0].playing()
+    let tickets = 0u64
+    for n in 0u32..1100 { m.fill(); if m.host.ticket(n + 1, m.now) is .Some(_) { tickets += 1 } }
+    assert tickets == 1024
+}
+
+priv fn still(facts: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(1)
+    out.push_u32_le(facts)
+    out.push_u32_le(0)
+    let h = Holds {}
+    h.write(mut out)
+    out.push_byte(0)
+    out
+}
+
+test "more movement than a hand can make is not listened to, and a lie about what was heard ends the line" {
+    let m = pond_match(4, 2, Road { delay_ms: 20 })
+    m.run(5000, pond_words)
+    let line = m.line(1)
+    let before = m.host.count.ignored
+    for _ in 0..1000 { m.host.heard(line, net.LOOSE, still(0).view_of(), m.now) }
+    assert m.host.count.ignored - before > 800 && m.host.seat(line) is .Some(_)
+    let (after, room, liar) = cheat { m, _ => let _ = m; (net.LOOSE, still(1_000_000)) }
+    assert cut_for(after, room, liar)
+}
+
+test "nobody looks back farther than the rules allow" {
+    // They say that they saw the very first tick when they threw.
+    let (m, _, line) = cheat { m, line => after_ask(m, line, 0, 5, 2) }
+    let seat = m.host.seat(line) ?? 9
+    m.run(200, pond_words)
+    let (all, _) = pieces(m.tape(pond_words).view_of())
+    let r = Replay.new(pond_plan(4), all, 1, pond_from) catch { e => { assert e.why == ""; return } }
+    let most = 0u32
+    let _ = try { while r.next(pond_words)? { for l in r.mail { if l.from == seat { most = std.num.max(most, l.back) } }; r.play(pond_words)? } } catch { e => assert e.why == "" }
+    assert most == 9
+}
+
+test "nobody can fill the room with talk" {
+    let m = pond_match(5, 1, Road {})
+    m.run(1000, pond_words)
+    for _ in 0..100 { m.host.talks(0, std.bytes.of_str("Quack"), m.now) }
+    let waits = m.host.places[0].session.lanes[1].waiting()
+    assert waits >= 1 && waits <= 6
 }

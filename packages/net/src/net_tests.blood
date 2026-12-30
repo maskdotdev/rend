@@ -83,6 +83,7 @@ test "a claim to have heard what was never said changes nothing" {
     assert !s.resume(2, [1u32])
     assert s.epoch == 0
     assert s.lanes[0].waiting() == 1
+    assert !s.lanes[0].confirm(2) && s.lanes[0].waiting() == 1
     assert s.resume(2, [1u32, 0])
     assert s.lanes[0].waiting() == 0
     assert s.lanes[1].waiting() == 1

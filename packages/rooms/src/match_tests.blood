@@ -270,3 +270,26 @@ test "a player gets a new token while they play, and the old one opens nothing a
     m.host.heard(902, net.CONTROL, hello.write().view_of(), m.now)
     assert m.host.seat(902) is .None && m.host.seat(m.line(0)) == .Some(0)
 }
+
+test "whoever is too far behind begins anew with the whole picture" {
+    let m = pond_match(6, 2, Road { delay_ms: 30 })
+    m.run(3000, pond_words)
+    let seat = m.host.seat(m.line(0)) ?? 9
+    // As much as nobody could ever catch up with.
+    for _ in 0..net.MOST_KEPT { let _ = m.host.places[seat].session.lanes[0].say([0, 0, 0, 0, 0]) }
+    m.host.places[seat].kept = Table {}
+    m.run(4000, pond_words)
+    assert m.guests[0].playing() && m.guests[0].begun == 2 && m.host.places[seat].life == 1
+    let _ = pond_after(mut m, 6_000_000_000)
+}
+
+test "a line that cannot take everything gets less, and nobody else does" {
+    let m = pond_match(6, 2, Road { delay_ms: 30 })
+    m.run(3000, pond_words)
+    assert m.guests[0].seen.all<Ripple>().len() == 1
+    for _ in 0..4 { m.host.jammed(m.line(0)) }
+    m.run(500, pond_words)
+    assert m.guests[0].seen.all<Ripple>().is_empty() && m.guests[1].seen.all<Ripple>().len() == 1
+    m.run(4000, pond_words)
+    assert m.guests[0].seen.all<Ripple>().is_empty()
+}

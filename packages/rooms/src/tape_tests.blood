@@ -100,6 +100,39 @@ test "a piece that is missing in the middle is noticed" {
     assert some.len() == 1 && broken is .Some(_)
 }
 
+/// The first piece of one recording and the others of another.
+priv fn mixed(a: std.bytes.Bytes, b: std.bytes.Bytes) -> std.bytes.Bytes {
+    let (mine, _) = pieces(a.view_of())
+    let (others, _) = pieces(b.view_of())
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(a.view_of()[..mine[0].size])
+    out.push_bytes(b.view_of()[others[0].size..])
+    out
+}
+
+test "pieces of two matches never pass for one" {
+    let a = recorded(3, 12_000)
+    let m = pond_match(4, 3, Road { delay_ms: 30, sway_ms: 10, loss: 200 })
+    m.host.tape.room = 78
+    m.run(12_000, pond_words)
+    let (some, broken) = pieces(mixed(a, m.tape(pond_words)).view_of())
+    assert some.len() == 1 && broken is .Some(_)
+    // Two matches never have the same number. If they had, the state at the joint would tell.
+    let .Err(e) = played(mixed(a, recorded(4, 12_000)).view_of(), 1) else { assert false; return }
+    assert e.tick == 300 && e.why.contains("begins with another state")
+}
+
+test "a recording is not played with other records, nor passed when the rules come to something else" {
+    let tape = recorded(3, 4000)
+    let (all, _) = pieces(tape.view_of())
+    let .Err(e) = try { let _ = Replay.new(Plan { version: 2, ..pond_plan(4) }, all.clone(), 1, pond_from)?; true } else { assert false; return }
+    assert e.why.contains("room.json")
+    // The heron stands one step farther, and nobody asks the store for anything else because of that.
+    let r = Replay.new(pond_plan(4), all, 1, { (w: [u32]) -> Pond => { let z = pond_from(w); z.heron += 1; z } }) catch { e => { assert e.why == ""; return } }
+    let .Err(other) = try { while r.next(pond_words)? { r.play(pond_words)? }; true } else { assert false; return }
+    assert other.tick == 60 && other.why.contains("The state is another one")
+}
+
 /// The same pond, but bread goes to whoever swims next to the one who asked. The number of orders stays the same.
 @derive(Copy)
 priv struct Crooked { pond: Pond }
@@ -136,13 +169,14 @@ test "a purchase for somebody else is found before its recorded answer is used, 
 
 test "a full piece waits for nobody: no tick packs more than one part of it" {
     let m = pond_match(3, 3, Road {})
-    let most = 0u64
+    let (most, steps) = (0u64, 0u64)
     for _ in 0..12_000 {
         let before = if m.host.tape.jobs.is_empty() { 0u64 } else { m.host.tape.jobs[0].next }
         m.run(1, pond_words)
-        if !m.host.tape.jobs.is_empty() { most = std.num.max(most, m.host.tape.jobs[0].next.saturating_sub(before)) }
+        if !m.host.tape.jobs.is_empty() { most = std.num.max(most, m.host.tape.jobs[0].next.saturating_sub(before)); if m.host.tape.jobs[0].next > before { steps += 1 } }
     }
-    assert most == 1 && m.host.tape.done.len() == 2
+    // What changed, the keys and both sides of the stick come one after the other, for both pieces.
+    assert most == 1 && m.host.tape.done.len() == 2 && steps >= 8
 }
 
 /// Two players, of whom one buys. The fork changes what the first one holds from tick 500 on.
@@ -168,4 +202,13 @@ test "a fork that changes nothing ends like the recording, and one that does is 
     let r = Replay.new(pond_plan(4), again, 500, pond_from) catch { e => { assert e.why == ""; return } }
     let _ = try { while r.next(pond_words)? { r.play(pond_words)? } } catch { e => assert e.why == "" }
     assert pond_words(r.room) == pond_words(other.replay.room)
+    // Whoever stands at the edge buys nothing. From then on the recorded answers belong to other questions, and still every
+    // order gets one: what the store baked for all of them is what they have.
+    for seat in 0..3u64 {
+        let edge = forked(tape.view_of(), Turn { seat, stick: .Some((127, 0)), ticks: 100_000 }, 100_000)
+        assert edge.parted > 500
+        let eaten = 0u32
+        for d in edge.replay.room.ducks { eaten += d.bread; assert d.order == 0 }
+        assert eaten == edge.shop.slices
+    }
 }

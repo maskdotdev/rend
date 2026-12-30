@@ -11,6 +11,7 @@ pub struct Fork<R: Room, S: Shop> {
     pub shop: S,
     pub tape: Tape,
     pub parted: u32 = 0, // the first tick in which the room asked the store for something else, or 0
+    priv common: u32 = 0, // the first order that is not the recorded one
     priv answers: Vec<(u32, Letter)> = []
 }
 
@@ -49,7 +50,9 @@ pub fn Fork.run<R: Room, S: Shop>(mut f: Fork<R, S>, t: Turn, until: u32, words:
             if t.stick is .Some((x, y)) { f.replay.seats[t.seat].hold.x = x; f.replay.seats[t.seat].hold.y = y }
         }
         if f.parted > 0 {
-            f.replay.mail.retain { l => l.from != STORE }
+            // What was asked before that has the recorded answer, which may still be on its way.
+            let common = f.common
+            f.replay.mail.retain { l => l.from != STORE || l.number < common }
             let mine: Vec<Letter> = []
             let later: Vec<(u32, Letter)> = []
             for (due, l) in move std.mem.replace(mut f.answers, []) { if due <= tick { mine.push(move l) } else { later.push((due, move l)) } }
@@ -58,12 +61,13 @@ pub fn Fork.run<R: Room, S: Shop>(mut f: Fork<R, S>, t: Turn, until: u32, words:
             f.replay.mail = move mine
         }
         if f.tape.begins() { f.tape.begin(tick, words(f.replay.room), f.replay.store.next) }
+        let next = f.replay.store.next
         R.step(mut f.replay.room, f.replay.seats, f.replay.mail, mut f.replay.store)
         f.replay.tick = tick
         let orders = std.mem.replace(mut f.replay.store.orders, [])
         f.tape.turn(f.replay.seats, f.replay.mail, orders)
         if f.tape.checks() { f.tape.check(words(f.replay.room)) }
-        if f.parted == 0 && orders != f.replay.orders { f.parted = tick }
+        if f.parted == 0 && orders != f.replay.orders { f.parted = tick; f.common = next }
         for o in orders {
             let answer = f.shop.serve(o)
             if f.parted > 0 { if answer is .Some(a) { f.answers.push((tick + SERVES, Letter { from: STORE, number: a.number, back: 0, kind: a.kind, words: a.words.clone() })) } }
