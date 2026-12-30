@@ -99,6 +99,17 @@ sea.draw(mut c, source, area, x, y, span) // both halves lie side by side in the
 
 `source` is a rectangle of the atlas with the color in its left half and the distance as a gray in its right half. The gray is what `depth` writes: 255 on land and `254 * (1 - sqrt(distance / reach))` on water. For a picture that comes from somewhere else, `sea.over(c, x, y, span)` gives the number of the material and its three values, or `.None` when the piece should be drawn as it is. `coast.depth(side, span)` is the `depth` of a rule for a piece with so many pixels on a side.
 
+On [painted pieces](drawing.md#paint-parts-of-the-picture) set `pieces.beside`, let the painter move the alpha that `depth` wrote into `beside` and draw the piece with what `over` gives:
+
+```blood
+match sea.over(c, x, y, 512) {
+    .Some(p) => c.piece_material(p.which, ground, area, p.data, p.effect, p.extra),
+    .None => c.piece(ground, area),
+}
+```
+
+The painter is built apart from the game and does not know its `reach`. So the game calls `coast.depth` in `piece` and hands the number over with `o.data`. A draft counts as many times fewer pixels as it is smaller. [`tests/games/lagoon`](../tests/games/lagoon) does all of this with one vector tile.
+
 | Detail | What it draws |
 | --- | --- |
 | High | Everything, with four sines for a pixel |
@@ -128,7 +139,7 @@ vec4 coastLook(bool fine, float deep, vec2 at, float scale, float turn, vec2 own
 
 `coastGround()` reads the color. Open water that hides the ground need not call it. Let an effect begin from nothing at the shore, or single pixels flicker there. [Pictures that repeat](drawing.md#pictures-that-repeat) can be read with `repeated`. The shader handles the jump beside a bridge by itself.
 
-[`tests/games/cove`](../tests/games/cove) is a small game with both looks.
+[`tests/games/cove`](../tests/games/cove) is a small game with both looks, on ground from its atlas.
 
 ### Load what a view needs
 
