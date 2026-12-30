@@ -1,0 +1,133 @@
+namespace room_play
+
+/// Plays a whole recording and says what it is.
+fn replayed<R: rooms.Room + std.Storable>(plan: rooms.Plan, move all: Vec<rooms.Piece>, broken: Option<str>, words_of: (R) -> Vec<u32>, load: ([u32]) -> R) -> str fails { rooms.Parted } {
+    let first = all[0].first
+    let (room, rules, count_of, bytes) = (all[0].room, all[0].rules, all.len(), { let n = 0u64; for p in all { n += p.size }; n })
+    let r = rooms.Replay.new(plan.clone(), move all, first, load)?
+    let orders = 0u64
+    let wishes = 0u64
+    while r.next(words_of)? {
+        r.play(words_of)?
+        orders += r.orders.len()
+        for l in r.mail { if l.from != rooms.STORE { wishes += 1 } }
+    }
+    let out = std.json.object()
+    out.push("room", words("${room}"))
+    out.push("rules", words(std.text.fmt_hex_u64(rules, 16)))
+    out.push("verified", .Bool { value: true })
+    out.push("pieces", count(count_of))
+    out.push("bytes", count(bytes))
+    out.push("from", count(first.to_u64()))
+    out.push("to", count(r.tick.to_u64()))
+    out.push("seconds", rounded((r.tick - first + 1).to_f64() / plan.ticks.to_f64()))
+    let seats = 0u64
+    for s in r.seats { if s.taken { seats += 1 } }
+    out.push("players", count(seats))
+    out.push("wishes", count(wishes))
+    out.push("orders", count(orders))
+    out.push("over", .Bool { value: rooms.Room.over<R>(r.room) })
+    out.push("hash", words(hex(rooms.hash(words_of(r.room)))))
+    if broken is .Some(why) { out.push("leftOut", words(why)) }
+    out.finish().encode()
+}
+
+fn hex(n: u32) -> str { std.text.fmt_hex_u64(n.to_u64(), 8) }
+
+/// Writes the frames that ./rend inspect reads: the state after each tick, and what the next tick is given. With one
+/// tick it writes that and the one before it, beginning with the piece that has them.
+fn traced<R: rooms.Room + std.Storable>(plan: rooms.Plan, move all: Vec<rooms.Piece>, args: [str], words_of: (R) -> Vec<u32>, load: ([u32]) -> R)
+    needs { std.sys.Stdio } fails { Refused, rooms.Parted, std.sys.IoError } {
+    let last = all[all.len() - 1].first + all[all.len() - 1].ticks - 1
+    let begins = all[0].first - 1
+    let every = args[0] == "*"
+    let at = if every || args[0] == "-" { last } else { std.num.parse_u32(args[0]) ?? fail Refused { message: "--at is a whole number" } }
+    if at < begins || at > last { fail Refused { message: "--at must be a whole number from ${begins} to ${last}, the end of the recording" } }
+    let used: Vec<u64> = []
+    let size = std.mem.size_of<R>() / 4
+    for word in args[1..] { let n = std.num.parse_u64(word) ?? size; if n >= size { fail Refused { message: "There is no such word in the state" } }; used.push(n) }
+    let number = all[0].room
+    let r = rooms.Replay.new(plan.clone(), move all, if every { begins + 1 } else { std.num.max(at, begins + 1) }, load)?
+    let out = std.bytes.Bytes.with_capacity(65536)
+    for n in [0x32544e52u32, 0, 0, last, size.to_u32()] { out.push_u32_le(n) }
+    let detail = "null"
+    while true {
+        let more = r.next(words_of)?
+        if every || r.tick == at || r.tick + 1 == at {
+            let state = words_of(r.room)
+            out.push_u32_le(r.tick)
+            if used.is_empty() { for w in state { out.push_u32_le(w) } } else { for i in used { out.push_u32_le(state[i]) } }
+            let input = std.bytes.Bytes.new()
+            if more { given(r, mut input) }
+            out.push_u32_le((input.len() / 4).to_u32())
+            out.push_bytes(input.view_of())
+            if out.len() >= 32768 { std.sys.Stdio.write_out(out.view_of())?; out.clear() }
+            if r.tick == at && !every { detail = happens(r) }
+        }
+        if !more { break }
+        r.play(words_of)?
+    }
+    let trailer = "{\"detail\":${detail},\"end\":{\"recorded\":true,\"room\":\"$number\",\"inputs\":${r.tick},\"players\":${{ let n = 0u64; for s in r.seats { if s.taken { n += 1 } }; n }},\"hash\":\"${hex(rooms.hash(words_of(r.room)))}\"},\"promised\":null}"
+    out.push_u32_le(0xffffffff)
+    out.push_u32_le(trailer.len().to_u32())
+    out.push_str(trailer)
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// What a tick is given, as words: for each seat a mark, the keys and both sides of the stick, then every letter.
+fn given<R: rooms.Room + std.Storable>(r: rooms.Replay<R>, mut out: std.bytes.Bytes) {
+    out.push_u32_le(r.seats.len().to_u32())
+    for s in r.seats {
+        out.push_u32_le((if s.taken { 1u32 } else { 0 }) | (if s.here { 2u32 } else { 0 }))
+        out.push_u32_le(s.hold.keys.to_u32())
+        out.push_u32_le((s.hold.x.to_i32() + 128).to_u32())
+        out.push_u32_le((s.hold.y.to_i32() + 128).to_u32())
+    }
+    for l in r.mail {
+        out.push_u32_le(l.from.to_u32())
+        out.push_u32_le(l.kind.to_u32())
+        out.push_u32_le(l.back)
+        out.push_u32_le(l.words.len().to_u32())
+        for w in l.words { out.push_u32_le(w) }
+    }
+}
+
+/// What the next tick asks of the store.
+fn happens<R: rooms.Room + std.Storable>(r: rooms.Replay<R>) -> str {
+    let all = std.buf.new<std.json.Value>()
+    for o in r.orders { all.push(words(o.said(r.plan.shapes))) }
+    let out = std.json.object()
+    out.push("asksTheStore", .List { items: move all })
+    out.finish().encode()
+}
+
+/// Plays on from a tick with other keys or another stick in one hand.
+fn forked<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, move all: Vec<rooms.Piece>, rules: u64, text: str, words_of: (R) -> Vec<u32>, load: ([u32]) -> R) -> str
+    needs { std.sys.Fs } fails { Refused, rooms.Parted, std.sys.IoError } {
+    let v = std.json.Value.parse(text) ?? fail Refused { message: "The options cannot be read." }
+    let last = all[all.len() - 1].first + all[all.len() - 1].ticks - 1
+    let at = (asked_for(v, "at") ?? 0).to_u32()
+    if at < all[0].first || at > last { fail Refused { message: "--at must be a whole number from ${all[0].first} to ${last}, the end of the recording" } }
+    let seat = (asked_for(v, "seat") ?? 0).to_u64()
+    if seat >= plan.seats { fail Refused { message: "--seat goes from 0 to ${plan.seats - 1}" } }
+    let turn = rooms.Turn { seat, ticks: (asked_for(v, "ticks") ?? 1).to_u32() }
+    if asked_for(v, "keys") is .Some(keys) { turn.keys = .Some(keys.to_u16()) }
+    if asked_for(v, "x") is .Some(x) { turn.stick = .Some((x.to_i8(), (asked_for(v, "y") ?? 0).to_i8())) }
+    // The same end without the change, to have something to compare with.
+    let first = all[0].first
+    let plain = rooms.Replay.new(plan.clone(), all.clone(), first, load)?
+    let until = std.num.min((asked_for(v, "until") ?? last.to_i64()).to_u32(), last)
+    while plain.tick < until { if !plain.next(words_of)? { break }; plain.play(words_of)? }
+    let f: rooms.Fork<R, S> = rooms.Fork.new(plan.clone(), move all, at, rules, load, words_of)?
+    f.run(turn, until, words_of)?
+    let state = words_of(f.replay.room)
+    let out = std.json.object()
+    out.push("at", count(at.to_u64()))
+    out.push("to", count(f.replay.tick.to_u64()))
+    out.push("hash", words(hex(rooms.hash(state))))
+    out.push("recordedHash", words(hex(rooms.hash(words_of(plain.room)))))
+    if f.parted > 0 { out.push("otherOrdersFrom", count(f.parted.to_u64())) }
+    let save = (v.get("save") ?? .Null).as_str() ?? ""
+    if save != "" { std.sys.Fs.write_atomic(save, f.save(words_of).view_of())?; out.push("saved", words(save)) }
+    out.finish().encode()
+}

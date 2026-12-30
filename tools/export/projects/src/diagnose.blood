@@ -8,7 +8,7 @@ priv struct Place { file: str, line: u64, column: u64 }
 priv struct Diagnosis { feature: str, target: str, message: str, cause: str, place: Option<Place>, next: str }
 
 /// Commands whose failures are explained. ./rend export does the same in export_command.blood.
-const DIAGNOSE_COMMANDS: [str; 16] = ["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"]
+const DIAGNOSE_COMMANDS: [str; 17] = ["new", "room", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"]
 /// Of these, the ones that print one JSON report anyway. With --json their failures are JSON too.
 const DIAGNOSE_REPORTS: [str; 4] = ["run", "playtest", "fork", "replay"]
 /// Options that may stand before the game, without a value and with one.

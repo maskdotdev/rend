@@ -1,0 +1,136 @@
+namespace projects
+
+// Turns the `room.json` of a game into Blood: a struct for everything that travels or is stored, and the table with which
+// packages/rooms checks and packs it. Nobody writes these by hand, so both sides and every recording agree about them.
+
+/// What a room's settings say, after they were checked.
+priv struct RoomSettings { title: str, room: str, bot: str, shop: str, seats: u64, ticks: u64, body: u64, text: str }
+
+priv const ROOM_KEYS: [str; 15] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers"]
+priv const ROOM_LARGEST: i64 = 4_294_967_294
+
+/// `package` is the namespace that the records come into.
+priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails { Invalid } {
+    for key in core_keys(raw) { if !core_among(ROOM_KEYS, key) { fail Invalid { message: "room.json has no '$key'. It knows ${std.text.join(core_strings(ROOM_KEYS), ", ")}" } } }
+    let seats = room_number(raw, "seats", 16, 1, 16)?
+    let ticks = room_number(raw, "ticks", 60, 10, 120)?
+    let version = room_number(raw, "version", 1, 1, 1_000_000)?
+    let back = room_number(raw, "back", 150, 0, 500)?
+    let asks = room_number(raw, "asked", 20, 1, 100)?
+    let body = room_number(raw, "body", 0, 0, 1_000_000)?
+    let title = explain_text(raw, "title")
+    if title == "" { fail Invalid { message: "room.json needs a title" } }
+    let names: Vec<str> = []
+    for key in ["room", "bot", "shop"] {
+        let name = explain_text(raw, key)
+        if name == "" && key == "shop" { names.push("rooms.Shut"); continue }
+        if name == "" { fail Invalid { message: "room.json needs '$key', the name of the struct that is the room's $key" } }
+        room_name(name, key)?
+        names.push(name)
+    }
+    let out: Vec<str> = ["// Written from room.json by ./rend room. Change that file and not this one.", "namespace $package"]
+    let keys = field(raw, "keys")
+    let mask = 0u64
+    if !keys.is_null() {
+        if keys.len() > 16 { fail Invalid { message: "A player holds at most 16 keys" } }
+        out.push("")
+        for i in 0..keys.len() {
+            let key = (keys.at(i) ?? .Null).as_str() ?? fail Invalid { message: "'keys' is a list of names, such as [\"jump\"]" }
+            if !path_valid_name(key) { fail Invalid { message: "The key '$key' needs a lowercase name" } }
+            out.push("pub const ${std.text.ascii_upper_str(key)}: u16 = ${1u64 << i}")
+            mask |= 1u64 << i
+        }
+    }
+    let shapes: Vec<str> = []
+    let seen: Vec<str> = []
+    for (part, way) in [("shows", ""), ("asks", "Ask"), ("orders", "Order"), ("answers", "Answer")] {
+        let list = field(raw, part)
+        if !list.is_null() && !list.is_object() { fail Invalid { message: "'$part' needs an object with a name for each record" } }
+        for name in core_keys(list) {
+            room_name(name, "record")?
+            if core_among(seen, name) { fail Invalid { message: "There are two records called $name" } }
+            seen.push(name.clone())
+            if seen.len() > 63 { fail Invalid { message: "A room has at most 63 kinds of records" } }
+            room_record(name, field(list, name), way, seen.len(), mut out, mut shapes)?
+        }
+    }
+    if shapes.is_empty() { fail Invalid { message: "room.json needs 'shows' with at least one record, or nobody sees anything" } }
+    out.push("")
+    out.push("/// What the server and every player have to agree on.")
+    out.push("pub fn plan() -> rooms.Plan {")
+    out.push("    rooms.Plan { version: $version, seats: $seats, ticks: $ticks, keys: $mask, back_ms: $back, asks: $asks, shapes: [")
+    for i in 0..shapes.len() { out.push("        ${shapes[i]}${if i + 1 < shapes.len() { "," } else { "" }}") }
+    out.push("    ] }")
+    out.push("}")
+    out.push("")
+    RoomSettings { title, room: names[0].clone(), bot: names[1].clone(), shop: names[2].clone(), seats, ticks, body, text: std.text.join(out, "\n") }
+}
+
+priv fn core_strings(all: [str]) -> Vec<str> { [one.clone() for one in all] }
+
+priv fn room_number(raw: std.json.Value, key: str, usual: u64, least: u64, most: u64) -> u64 fails { Invalid } {
+    let value = field(raw, key)
+    if value.is_null() { return usual }
+    let n = value.as_u64() ?? fail Invalid { message: "'$key' in room.json is a whole number from $least to $most" }
+    if n < least || n > most { fail Invalid { message: "'$key' in room.json is a whole number from $least to $most, not $n" } }
+    n
+}
+
+/// A struct begins with a capital letter.
+priv fn room_name(name: str, what: str) fails { Invalid } {
+    let bytes: [u8] = name
+    let good = name != "" && name.len() <= 40 && bytes[0] >= 'A' && bytes[0] <= 'Z'
+    for b in bytes { if !std.text.is_ascii_alnum(b) { good = false } }
+    if !good { fail Invalid { message: "The $what '$name' needs a name such as Walker" } }
+}
+
+priv fn room_record(name: str, one: std.json.Value, part: str, kind: u64, mut out: Vec<str>, mut shapes: Vec<str>) fails { Invalid } {
+    // What a player asks for has only fields. What is shown also says how.
+    let shown = part == ""
+    let way = part.clone()
+    let fields = if shown { field(one, "fields") } else { one }
+    let keys = 0u64
+    let decoration = false
+    if shown {
+        for key in core_keys(one) { if !core_among(["as", "key", "decoration", "fields"], key) { fail Invalid { message: "$name in 'shows' has no '$key'. It knows as, key, decoration and fields" } } }
+        way = match explain_text(one, "as") {
+            "newest" => "Newest", "kept" => "Kept", "once" => "Once",
+            _ => fail Invalid { message: "$name needs 'as': \"newest\" for where things are, \"kept\" for what stays until it changes, or \"once\" for what happens" }
+        }.clone()
+        decoration = field(one, "decoration").as_bool() ?? false
+        if decoration && way != "Newest" { fail Invalid { message: "$name cannot be decoration. Only what is shown as newest can be left out" } }
+        keys = room_number(one, "key", 0, 0, 4)?
+        if way == "Once" && keys > 0 { fail Invalid { message: "$name happens once, so it needs no key" } }
+    }
+    let names = core_keys(fields)
+    if names.len() > 16 { fail Invalid { message: "$name has more than 16 fields" } }
+    if keys > names.len() { fail Invalid { message: "The first $keys fields of $name are its key, but it has ${names.len()}" } }
+    let members: Vec<str> = []
+    let puts: Vec<str> = []
+    let gets: Vec<str> = []
+    let told: Vec<str> = []
+    for i in 0..names.len() {
+        let key = names[i]
+        if !path_valid_name(key) { fail Invalid { message: "The field '$key' of $name needs a lowercase name" } }
+        let range = field(fields, key)
+        let least = (range.at(0) ?? .Null).as_i64() ?? fail Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" }
+        let most = (range.at(1) ?? .Null).as_i64() ?? fail Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" }
+        if range.len() != 2 || least >= most { fail Invalid { message: "$name.$key needs its least and its greatest number, such as [0, 100]" } }
+        let signed = least < 0
+        if (signed && (least < -2_147_483_648 || most > 2_147_483_647)) || most > ROOM_LARGEST { fail Invalid { message: "$name.$key does not fit into 32 bits" } }
+        let usual = if least > 0 { least } else if most < 0 { most } else { 0 }
+        members.push("pub $key: ${if signed { "i32" } else { "u32" }} = $usual")
+        puts.push("out.push(rooms.above(r.$key.to_i64(), $least))")
+        gets.push("$key: (w[$i].to_i64() + $least).${if signed { "to_i32" } else { "to_u32" }}()")
+        told.push("rooms.Field { name: \"$key\", least: $least, most: $most }")
+    }
+    out.push("")
+    out.push("@derive(Copy, Eq) pub struct $name { ${std.text.join(members, ", ")} }")
+    out.push("impl rooms.Record for $name {")
+    out.push("    fn kind() -> u8 { $kind }")
+    out.push("    fn put(r: Self, mut out: Vec<u32>) { ${std.text.join(puts, "; ")} }")
+    out.push("    fn get(w: [u32]) -> Self { $name { ${std.text.join(gets, ", ")} } }")
+    out.push("}")
+    let more = "${if decoration { ", decoration: true" } else { "" }}${if keys > 0 { ", keys: $keys" } else { "" }}"
+    shapes.push("rooms.Shape { name: \"$name\", way: .$way$more, fields: [${std.text.join(told, ", ")}] }")
+}

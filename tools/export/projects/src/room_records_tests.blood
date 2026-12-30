@@ -1,0 +1,44 @@
+namespace projects
+
+const ROOM_EXAMPLE: str = r#"{ "title": "Pond", "version": 3, "room": "Pond", "bot": "Duck", "seats": 4, "body": 10, "keys": ["quack", "dive_down"],
+  "shows": { "Swims": { "as": "newest", "key": 1, "fields": { "seat": [0, 3], "x": [-1000, 1000] } },
+             "Ripple": { "as": "newest", "decoration": true, "key": 1, "fields": { "x": [5, 9] } },
+             "Quack": { "as": "once", "fields": { "seat": [0, 3] } } },
+  "asks": { "Hungry": { "slices": [1, 9] } }, "orders": { "Bake": { "who": [0, 4294967294] } }, "answers": { "Baked": { "slices": [0, 9] } } }"#
+
+fn room_of(text: str) -> Result<RoomSettings, Invalid> { try { .Ok(room_settings(parse_settings(text)?, "pond")?) } catch { Invalid { message } => .Err(Invalid { message }) } }
+
+test "a room's description becomes structs, keys and a table" {
+    let r = room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?
+    assert r.seats == 4 && r.ticks == 60 && r.body == 10 && r.shop == "rooms.Shut"
+    for part in ["pub const QUACK: u16 = 1", "pub const DIVE_DOWN: u16 = 2", "namespace pond\n",
+        "pub struct Swims { pub seat: u32 = 0, pub x: i32 = 0 }", "pub struct Ripple { pub x: u32 = 5 }",
+        "out.push(rooms.above(r.x.to_i64(), -1000))", "x: (w[1].to_i64() + -1000).to_i32()",
+        "version: 3, seats: 4, ticks: 60, keys: 3, back_ms: 150, asks: 20",
+        "rooms.Shape { name: \"Ripple\", way: .Newest, decoration: true, keys: 1, fields: [rooms.Field { name: \"x\", least: 5, most: 9 }] },",
+        "way: .Order", "way: .Answer"] {
+        assert r.text.contains(part)
+    }
+}
+
+test "a description that makes no sense is refused with the word that is wrong" {
+    for (from, to, said) in [
+        ("\"seats\": 4", "\"seats\": 17", "'seats' in room.json is a whole number from 1 to 16, not 17"),
+        ("\"seats\": 4", "\"chairs\": 4", "no 'chairs'"),
+        ("\"as\": \"once\"", "\"as\": \"often\"", "Quack needs 'as'"),
+        ("[-1000, 1000]", "[1000, -1000]", "Swims.x needs its least"),
+        ("[-1000, 1000]", "[-1000, 4000000000]", "Swims.x does not fit"),
+        ("\"Hungry\"", "\"Swims\"", "two records called Swims"),
+        ("\"Hungry\"", "\"hungry\"", "The record 'hungry'"),
+        ("\"key\": 1, \"fields\": { \"seat\"", "\"key\": 3, \"fields\": { \"seat\"", "The first 3 fields of Swims"),
+        ("\"as\": \"newest\", \"decoration\"", "\"as\": \"kept\", \"decoration\"", "Ripple cannot be decoration"),
+        ("\"bot\": \"Duck\", ", "", "needs 'bot'"),
+        ("\"quack\"", "\"Quack!\"", "The key 'Quack!'")
+    ] {
+        assert ROOM_EXAMPLE.contains(from)
+        match room_of(ROOM_EXAMPLE.replace(from, to)) {
+            .Ok(_) => assert to == "refused",
+            .Err(Invalid { message }) => { if !message.contains(said) { assert message == said } }
+        }
+    }
+}

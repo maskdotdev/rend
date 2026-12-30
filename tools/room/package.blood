@@ -1,0 +1,1 @@
+Package { name: "room_play", caps: [.Stdio, .Fs], deps: [Dep { name: "rooms" }] }

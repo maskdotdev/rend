@@ -1,0 +1,115 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
+//
+// ./rend room, and what replay, inspect and fork say about its recordings. Every answer is asked for twice, once from the
+// piece that begins there and once by playing from the first tick, or it comes from an edit whose effect is known.
+
+const ORCHARD: str = "tests/games/orchard"
+/// A piece is a minute.
+const PIECE: u64 = 3600
+
+/// A match of more than two pieces, in which somebody drives through a tunnel.
+fn orchard(root: str, dir: str) -> str needs { std.sys.Process } fails { Broken } {
+    let file = "$dir/match.rpc"
+    let said = report(root, ["room", ORCHARD, "--players", "4", "--seconds", "130", "--delay", "150", "--loss", "5", "--cuts", "20", "--json", "--save", file.clone()])?
+    assert text(said, "holds") == "true" && text(said, "seen.different") == "0" && count(said, "seen.leaked") == 0
+    assert text(said, "recording.pieces") == "3" && text(said, "room.cameBack") != "0"
+    file
+}
+
+@timeout(ms: 600000)
+test "room: a recording plays from every joint and answers by field name" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "room")?
+        defer remove([dir.clone()])
+        let file = orchard(root, dir)?
+        let whole = report(root, ["replay", ORCHARD, file.clone()])?
+        assert text(whole, "verified") == "true" && text(whole, "to") == "7800" && text(whole, "pieces") == "3"
+        // The track plays the whole recording. Each single moment begins with the piece that has it.
+        let track = report(root, ["inspect", ORCHARD, file.clone(), "--track", "people[1].x,trunks[2].apples", "--json"])?
+        let along = at(named(at(track, "track"), "people[1].x"), "values")
+        let apples = at(named(at(track, "track"), "trunks[2].apples"), "values")
+        for tick in [0u64, 1, PIECE - 1, PIECE, PIECE + 1, 2 * PIECE, 2 * PIECE + 1, 7800] {
+            let there = report(root, ["inspect", ORCHARD, file.clone(), "--at", "$tick", "--json"])?
+            assert text(there, "hash") == text(whole, "hash")
+            assert text(there, "at.tick") == "$tick"
+            let world = at(there, "at.world")
+            assert plain(named(world, "people[1].x")) == text(along, "$tick")
+            assert plain(named(world, "trunks[2].apples")) == text(apples, "$tick")
+        }
+        assert refused(root, ["inspect", ORCHARD, file.clone(), "--at", "7801"])?.contains("from 0 to 7800")
+        // Whatever is bought is paid for: a hat only ever changes with an answer of the store.
+        let bought = report(root, ["inspect", ORCHARD, file.clone(), "--when", "people[0].hat changed", "--json"])?
+        assert count(bought, "spans") > 0
+        for i in 0..count(bought, "spans") { assert text(bought, "spans.$i.by.names").contains("the store says Owns") }
+    }
+}
+
+@timeout(ms: 600000)
+test "room: a fork plays on from every piece, and its own recording holds" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "room")?
+        defer remove([dir.clone()])
+        let file = orchard(root, dir)?
+        for tick in [60u64, PIECE, PIECE + 1, 2 * PIECE + 1] {
+            let to = "$dir/fork-$tick.rpc"
+            // Away from where they were going, for two seconds.
+            let before = report(root, ["inspect", ORCHARD, file.clone(), "--at", "$tick", "--json"])?
+            let x = if (at(before, "at.input.seats.1.x").as_i64() ?? 0) > 0 { "-127,0" } else { "127,0" }
+            let fork = report(root, ["fork", ORCHARD, file.clone(), "--at", "$tick", "--seat", "1", "--stick", x, "--ticks", "120", "--save", to.clone()])?
+            assert text(fork, "hash") != text(fork, "recordedHash")
+            let again = report(root, ["replay", ORCHARD, to.clone()])?
+            assert text(again, "verified") == "true" && text(again, "hash") == text(fork, "hash") && text(again, "to") == "7800"
+            let pair = report(root, ["inspect", ORCHARD, file.clone(), "--against", to, "--json"])?
+            // Tick 0 is the state before anything happened, so what tick N was given is the input of N - 1.
+            assert text(pair, "worlds.tick") == "$tick"
+        }
+        let bad = refused(root, ["fork", ORCHARD, file.clone(), "--at", "9", "--seat", "1", "--keys", "fly"])?
+        assert bad.contains("no key 'fly'") && bad.contains("crouch")
+        assert refused(root, ["fork", ORCHARD, file, "--at", "9", "--keys", "crouch"])?.contains("--seat")
+    }
+}
+
+@timeout(ms: 600000)
+test "room: a purchase for somebody else is found, though the store was asked as often" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "room")?
+        defer remove([dir.clone()])
+        let file = orchard(root, dir)?
+        let mine = "$dir/orchard"
+        if run("/bin/cp", ["-R", "$root/$ORCHARD", mine.clone()])?.code != 0 { fail broken("cannot copy the game") }
+        let rules = "$mine/room/src/orchard.blood"
+        // Other words that do the same thing play the same match.
+        edit(rules, "// One wish or one answer.", "// A wish or an answer.")?
+        assert text(report(root, ["replay", mine.clone(), file.clone()])?, "verified") == "true"
+        edit(rules, "Buy { who: me.who, hat: w.hat }", "Buy { who: z.people[(i + 1) % 4].who, hat: w.hat }")?
+        let why = refused(root, ["replay", mine.clone(), file.clone()])?
+        assert why.contains("Buy") && why.contains("The rules have changed since")
+        // The order of two requests in one tick counts as well.
+        edit(rules, "Buy { who: z.people[(i + 1) % 4].who, hat: w.hat }", "Buy { who: me.who, hat: w.hat }")?
+        edit(rules, "z.people[i].order = store.ask(Fetch { who: s.who })", "z.people[i].order = store.ask(Fetch { who: s.who }) + 1")?
+        assert refused(root, ["replay", mine.clone(), file.clone()])?.contains("The rules have changed since")
+    }
+}
+
+@timeout(ms: 600000)
+test "room: a broken rule fails the author's own test, with their own file named" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "room")?
+        defer remove([dir.clone()])
+        let mine = "$dir/orchard"
+        if run("/bin/cp", ["-R", "$root/$ORCHARD", mine.clone()])?.code != 0 { fail broken("cannot copy the game") }
+        edit("$mine/room/src/orchard.blood", "|| apart(me.x, me.y, t.x, t.y) > REACH", "")?
+        let tests = rend(root, ["room", mine.clone(), "--test"])?
+        assert tests.code == 1 && tests.out.contains("room/src/orchard_tests.blood")
+        edit("$mine/room/src/orchard.blood", "pub fn grass(x: i32", "pub fn grass(x: i33")?
+        let built = refused(root, ["room", mine, "--seconds", "1"])?
+        assert built.contains("room/src/orchard.blood")
+        assert refused(root, ["room", "examples/foxfire"])?.contains("has no room")
+    }
+}

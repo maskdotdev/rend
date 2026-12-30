@@ -1,0 +1,43 @@
+namespace room_play
+
+// The program that ./rend room, replay, inspect and fork start for a game with a room. The game's own entry gives it the
+// types, the table of records and two ways to copy the state. It has no socket, so nothing here needs a network.
+
+pub struct Refused { pub message: str }
+
+/// Runs one request. The answer is one JSON value, except for the frames that inspect reads.
+pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R) -> u8
+    needs { std.sys.Stdio, std.sys.Fs } {
+    try { asked<R, B, S>(plan, rules, args, words, load)?; 0 } catch {
+        Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+        rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Tick ${tick}: ${why}"); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind}"); 1 }
+    }
+}
+
+fn answer(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str("${text}\n"))? }
+
+fn asked<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R)
+    needs { std.sys.Stdio, std.sys.Fs } fails { Refused, rooms.Parted, std.sys.IoError } {
+    let bad = Refused { message: "This program is started by ./rend room." }
+    if args.len() < 2 { fail bad }
+    if args[0] == "play" { answer(plays<R, B, S>(plan, rules, wish(args[1])?, words, load)?)?; return }
+    if args[0] != "recording" || args.len() < 3 { fail bad }
+    let (all, broken) = rooms.pieces(std.sys.Fs.read(args[1])?)
+    if all.is_empty() { fail Refused { message: broken ?? "There is no whole piece in this recording." } }
+    let was = all[0].rules
+    try {
+        if args[2] == "replay" { answer(replayed<R>(plan, move all, broken, words, load)?)? }
+        else if args[2] == "trace" && args.len() > 3 { traced<R>(plan, move all, args[3..], words, load)? }
+        else if args[2] == "fork" && args.len() > 3 { answer(forked<R, S>(plan, move all, rules, args[3], words, load)?)? }
+        else { fail bad }
+    } catch {
+        rooms.Parted { tick, why } => {
+            // Nobody should look for a fault in a recording of other rules.
+            if was == rules { fail rooms.Parted { tick, why } }
+            fail rooms.Parted { tick, why: "${why} The rules have changed since: this was recorded with ${std.text.fmt_hex_u64(was, 16)}, and these are ${std.text.fmt_hex_u64(rules, 16)}." }
+        },
+        Refused { message } => fail Refused { message },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+}

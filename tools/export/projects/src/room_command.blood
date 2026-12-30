@@ -1,0 +1,473 @@
+// Owns ./rend room, which starts a room of a game with players that have no window, and answers for its recordings.
+// A room is a package in the folder `room` of a game. No other build looks into it, so an offline game never contains it.
+namespace projects
+
+priv const ROOM_OWN: [str; 3] = ["packages/net", "packages/rooms", "tools/room"]
+priv const ROOM_PAPER: str = "room/room.json"
+/// What the first bytes of a room's recording are.
+priv const ROOM_MARK: str = "RPC1"
+
+/// A game with a room, after its description was checked.
+priv struct RoomGame { name: str, home: str, called: str, settings: RoomSettings, raw: std.json.Value }
+
+priv fn room_help() -> str {
+    r#"Usage
+  ./rend room GAME [--players N] [--delay MS] [--uneven MS] [--loss PERCENT] [--cuts SECONDS]
+                   [--seconds N] [--seed N] [--save FILE] [--json]
+  ./rend room GAME --test
+  ./rend replay GAME FILE
+  ./rend inspect GAME FILE [--at N | --when 'CONDITION' | --track NAMES | --against FILE] [--fields NAMES] [--json]
+  ./rend fork GAME FILE --at N --seat N [--keys KEYS] [--stick X,Y] [--ticks N] [--until N] [--save FILE]
+
+Starts a room of a game that has one in its folder `room`, and players without a window, who play as the bot in
+room.json does. Afterwards it replays the recording, asks the rules again what each player was allowed to see in every
+tick, and compares that with what they held and with every byte that was sent.
+
+  --players N     how many play (default: all seats)
+  --delay MS      how long a way there and back takes (default 0)
+  --uneven MS     up to this much more for each message, different each time
+  --loss PERCENT  how much gets lost on the way, such as 5 or 0.5
+  --cuts SECONDS  so often one of the players hears nothing for one to four seconds
+  --seconds N     how long they play (default 30)
+  --seed N        another match. The same number is the same match again
+  --save FILE     keep the recording
+  --test          run the tests in the folder `room` instead
+
+The match runs in one program, faster than a clock and with a network made of numbers. What it says about the rules, the
+players' pictures and the recording holds for every network. How long a tick takes, it cannot say."#
+}
+
+/// The folder of a game with a room, if this is one. A room can stand in a folder that is no complete game.
+priv fn room_home(root: str, cwd: str, asked: str) -> Option<str> needs { std.sys.Fs } {
+    if path_is_folder(asked) {
+        let folder = path_resolve(cwd, asked)
+        return if path_exists(path_join(folder, ROOM_PAPER)) { .Some(path_relative(root, folder)) } else { .None }
+    }
+    if !path_valid_name(asked) { return .None }
+    for place in ["examples", "benchmarks"] { if path_exists("$root/$place/$asked/$ROOM_PAPER") { return .Some("$place/$asked") } }
+    .None
+}
+
+priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
+    let home = room_home(root, cwd, asked) ?? fail Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }
+    let paper = path_resolve(root, path_join(home, ROOM_PAPER))
+    let raw = parse_settings(path_read(paper)?)?
+    let file = path_join(home, "room/package.blood")
+    let name = match path_field(path_record(root, file, "Package")?, "name") { .Some(.Word { text }) => text.clone(), _ => "" }
+    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    let settings = try { room_settings(raw, name)? } catch { Invalid { message } => fail Invalid { message: message.replace("room.json", path_join(home, ROOM_PAPER)) } }
+    RoomGame { name, home, called: asked.clone(), settings, raw }
+}
+
+/// The room, the packages that it names and what plays it, as one workspace. `tests` adds the tests of the room.
+priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+    let files = kernel_packages(root, core_strings(ROOM_OWN))?
+    let members: Vec<str> = core_strings(ROOM_OWN)
+    let own = path_join(g.home, "room")
+    let space = PathSpace { root: root.clone() }
+    let queue: Vec<Found> = [Found { name: g.name.clone(), home: own.clone() }]
+    let next = 0u64
+    while next < queue.len() {
+        let one = queue[next].clone()
+        next += 1
+        let folder = if next == 1 { "room" } else { "with/${one.name}" }
+        let deps: Vec<str> = []
+        for dep in path_open(root, one, own)?.deps {
+            deps.push(dep.name.clone())
+            let known = dep.name == "rooms" || dep.name == "net"
+            for q in queue { if q.name == dep.name { known = true } }
+            if known { continue }
+            let home = match dep.source {
+                .Some(path) => path_relative(root, path_resolve(path_resolve(root, one.home), path)),
+                .None => path_member(mut space, dep.name, one.home)?,
+            }
+            queue.push(Found { name: dep.name.clone(), home })
+        }
+        for path in path_sources(root, one.home, own, tests && next == 1)? {
+            files.insert("$folder${path[one.home.len()..]}", path_read(path_resolve(root, path))?)
+        }
+        files.insert("$folder/package.blood", player_manifest(one.name, deps, ""))
+        members.push(folder)
+    }
+    if files.contains("room/src/records.blood") { fail Invalid { message: "$own/src/records.blood has a name that ./rend room needs. It writes the records from room.json there" } }
+    files.insert("room/src/records.blood", g.settings.text.clone())
+    (move files, move members)
+}
+
+/// Which rules these are, for the recordings. What only plays or judges a match does not count.
+priv fn room_rules(files: Map<str, str>) -> str {
+    let rows: Vec<str> = []
+    for name in build_names(files) { if name.starts_with("room/") || name.starts_with("with/") || name.starts_with("packages/rooms/src/room") { rows.push(name.clone()); rows.push(files.lookup(name) ?? "") } }
+    kept_hash(rows)[..16].clone()
+}
+
+priv fn room_entry(g: RoomGame, rules: str) -> str {
+    let state = "${g.name}.${g.settings.room}"
+    let bot = "${g.name}.${g.settings.bot}"
+    let shop = if g.settings.shop.contains(".") { g.settings.shop.clone() } else { "${g.name}.${g.settings.shop}" }
+    "namespace room_entry
+// A room is one flat struct, so copying its bytes is saving it.
+shareable extern service Memory {
+    fn copy(@ptr mut to: [u32], from: $state, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = \"memcpy\";
+    fn back(mut to: $state, @ptr from: [u32], bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = \"memcpy\";
+}
+const SIZE: u64 = std.mem.size_of<$state>()
+fn words(z: $state) -> Vec<u32> needs { Memory } {
+    let out = Vec.filled(SIZE / 4, 0u32)
+    let _ = Memory.copy(mut out.view_of_mut(), z, std.ffi.CSize.from_u64(SIZE))
+    out
+}
+fn load(from: [u32]) -> $state needs { Memory } {
+    let z = $state {}
+    if from.len() * 4 == SIZE { let _ = Memory.back(mut z, from, std.ffi.CSize.from_u64(SIZE)) }
+    z
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, Memory } {
+        room_play.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
+    }
+}
+"
+}
+
+/// Compiles the room of a game and says where its program is.
+priv fn room_built(root: str, g: RoomGame) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (files, members) = room_files(root, g, false)?
+    let rules = room_rules(files)
+    room_layout(root, g)?
+    files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_play\", caps: [.Fs, .Stdio] }, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
+    files.insert("entry/src/main.blood", room_entry(g, rules))
+    members.push("entry")
+    files.insert("workspace.blood", stage_workspace(members))
+    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "room" })? } catch { Invalid { message } => fail Invalid { message: room_places(message, g) } }
+    made
+}
+
+/// A message of the compiler names the files of the author and not their copies.
+priv fn room_places(message: str, g: RoomGame) -> str { message.replace("room/src/records.blood", path_join(g.home, ROOM_PAPER)).replace(" room/src/", " ${path_join(g.home, "room/src")}/") }
+
+/// Where each field of the room lies, and nothing between them that nobody set.
+priv fn room_layout(root: str, g: RoomGame) -> Map<str, TypedLayout>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (files, members) = room_files(root, g, false)?
+    let state = "${g.name}.${g.settings.room}"
+    files.insert("shape/package.blood", "Package { name: \"room_shape\", ffi: Ffi { symbols: [\"rend_*\"] }, deps: [Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
+    files.insert("shape/src/shape.blood", "namespace room_shape\n@export(\"rend_room\")\npub fn shape(z: [$state]) -> u64 { let _ = z; std.mem.size_of<$state>() }\n")
+    members.push("shape")
+    files.insert("workspace.blood", stage_workspace(members))
+    let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}/shape", title: "The room of ${g.settings.title}", files: move files, entry: "room_shape.shape", target: "native", args: ["--emit", "staticlib"], output: "shape.a" })? } catch { Invalid { message } => fail Invalid { message: room_places(message, g) } }
+    let types = typed_layouts(path_read("${std.path.parent(made) ?? ""}/game.h")?)
+    let world = room_world(g)
+    let size = (types.get_view(world) ?? fail Invalid { message: "${g.settings.room} is not a flat struct. A room holds numbers, arrays and structs of them, and no Vec, str or Option" }).size
+    if typed_padding(types, world, size) is .Some(why) { fail Invalid { message: why.replace("World has", "${g.settings.room} has") } }
+    types
+}
+
+priv fn room_world(g: RoomGame) -> str { "${g.name}_${g.settings.room}" }
+
+priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, save: str = "", numbers: Map<str, u64> = Map.new<str, u64>() }
+
+priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fails { Invalid } {
+    let o = RoomAsked {}
+    let i = 0u64
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !word.starts_with("--") {
+            if o.game != "" { fail Invalid { message: "Name one game. See ./rend room --help" } }
+            o.game = word
+            continue
+        }
+        let end = word.find("=") ?? word.len()
+        let name = word[2..end].clone()
+        if name == "json" { o.json = true; continue }
+        if name == "test" { o.tests = true; continue }
+        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "seed", "save"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
+        let value = ""
+        if end != word.len() { value = word[end + 1..].clone() }
+        else {
+            if i == args.len() || args[i].starts_with("--") { fail Invalid { message: "--$name needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        if name == "save" {
+            o.save = path_resolve(cwd, value)
+            if value == "" || play_taken(o.save) { fail Invalid { message: "Choose a new file for --save" } }
+            continue
+        }
+        if name == "loss" {
+            let share = std.num.parse_f64(value) ?? fail Invalid { message: "--loss takes a number from 0 to 90, in percent" }
+            if !(share >= 0.0 && share <= 90.0) { fail Invalid { message: "--loss takes a number from 0 to 90, in percent" } }
+            o.numbers.insert(name, (share * 100.0).round().to_u64())
+            continue
+        }
+        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), _ => (0u64, 4294967295u64) }
+        let n = play_whole(value, name, least, most)?
+        o.numbers.insert(name, n)
+    }
+    if o.game == "" { fail Invalid { message: "Which game? See ./rend room --help" } }
+    o
+}
+
+priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if args.is_empty() || core_among(args, "--help") || core_among(args, "-h") { return (room_help(), 0) }
+    let o = room_options(cwd, args)?
+    let g = room_game(root, cwd, o.game)?
+    if o.tests { return room_test(root, g)? }
+    let seats = g.settings.seats
+    let players = o.numbers.lookup("players") ?? seats
+    if players > seats { fail Invalid { message: "${g.settings.title} has $seats seats" } }
+    let exe = room_built(root, g)?
+    let wish = std.json.object()
+    for key in ["seed", "delay", "loss", "seconds", "cuts"] { if o.numbers.lookup(key) is .Some(n) { wish.push(key, std.json.Value.from_u64(n)) } }
+    wish.push("sway", std.json.Value.from_u64(o.numbers.lookup("uneven") ?? 0))
+    wish.push("players", std.json.Value.from_u64(players))
+    wish.push("body", std.json.Value.from_u64(g.settings.body))
+    wish.push("save", string_value(o.save))
+    let report = run_recording(root, exe, ["play", wish.finish().encode()])?
+    let good = field(report, "holds").as_bool() ?? false
+    (if o.json { report.encode() } else { room_said(report, g, o) }, if good { 0 } else { 1 })
+}
+
+priv fn room_number_said(value: std.json.Value) -> str {
+    let n = value.as_f64() ?? 0.0
+    if n == n.round() { "${n.to_i64()}" } else { report_fixed(n, if n < 1.0 { 2 } else { 1 }) }
+}
+
+/// The report of a match in words.
+priv fn room_said(report: std.json.Value, g: RoomGame, o: RoomAsked) -> str {
+    let lines: Vec<str> = []
+    let way = "${o.numbers.lookup("delay") ?? 0} ms there and back, ${report_fixed((o.numbers.lookup("loss") ?? 0).to_f64() / 100.0, 1)}% lost"
+    lines.push("${g.settings.title}: ${explain_text(report, "players")} players for ${explain_text(report, "seconds")} s, $way")
+    let limits = field(report, "limits")
+    for i in 0..limits.len() {
+        let l = limits.at(i) ?? .Null
+        let mark = if field(l, "holds").as_bool() ?? false { "ok    " } else { "MISSED" }
+        lines.push("  $mark ${explain_text(l, "said")}: ${room_number_said(field(l, "measured"))} ${explain_text(l, "unit")}, at most ${room_number_said(field(l, "most"))}")
+    }
+    let seen = field(report, "seen")
+    let different = explain_text(seen, "different")
+    let leaked = field(seen, "leaked")
+    lines.push("  ${if different == "0" { "ok    " } else { "MISSED" }} ${explain_text(seen, "compared")} pictures compared with what the rules show that seat, $different different")
+    lines.push("  ${if leaked.len() == 0 { "ok    " } else { "MISSED" }} ${explain_text(seen, "records")} records found in the bytes that were sent, ${leaked.len()} that a player must not have")
+    for i in 0..leaked.len() { lines.push("         ${(leaked.at(i) ?? .Null).as_str() ?? ""}") }
+    lines.push("  ${if explain_text(seen, "moved") == explain_text(report, "players") { "ok    " } else { "MISSED" }} ${explain_text(seen, "moved")} players moved")
+    if explain_count(seen, "newcomers") > 0 {
+        lines.push("  Somebody who came near was in a picture after ${room_number_said(field(seen, "newcomersHalfMs"))} ms, in the worst 1% after ${room_number_said(field(seen, "newcomersLateMs"))} ms")
+    }
+    if o.numbers.lookup("cuts") is .Some(_) { lines.push("  Somebody waited ${room_number_said(field(seen, "waitedMs"))} ms for a newer picture. Nobody can keep up while they are cut off, so no limit judges that") }
+    let room = field(report, "room")
+    lines.push("  ${explain_text(room, "joined")} joined, ${explain_text(room, "cameBack")} came back after a cut, ${explain_text(room, "orders")} requests went to the store")
+    let kept = field(report, "recording")
+    lines.push("  The recording has ${explain_text(kept, "pieces")} pieces and ${explain_text(kept, "bytes")} bytes. It was played again and every picture above was judged by it")
+    if o.save != "" { lines.push("Next: ./rend replay ${o.game} ${explain_shell(o.save)}, or ./rend inspect ${o.game} ${explain_shell(o.save)} --at N") }
+    std.text.join(lines, "\n")
+}
+
+/// Runs the tests that stand beside the room's sources.
+priv fn room_test(root: str, g: RoomGame) -> (str, u8)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (files, members) = room_files(root, g, true)?
+    files.insert("workspace.blood", stage_workspace(members))
+    let work = "$root/.rend/pixels/rooms/${g.name}/tests"
+    build_make(work)?
+    build_sync(work, files)?
+    let ran = player_blood(player_tools(root, "program")?, work, ["test", "room", "--format=compact"])?
+    (room_places("${ran.out}${ran.err}".trim().clone(), g), if ran.killed || ran.status != 0 { 1 } else { 0 })
+}
+
+// ---- Recordings ----
+
+/// Whether this file is a recording of a room.
+priv fn room_taped(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path), .Read) ?? return false
+    let head: Vec<u8> = std.sys.Fs.read_exact_at(fd, 0, 4) ?? []
+    std.sys.Fs.close_quiet(move fd)
+    std.text.from_utf8_lossy(head) == ROOM_MARK
+}
+
+/// Answers replay, inspect and fork when the file is a room's. `.None` leaves the question to the recordings of one player.
+priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str, u8)>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let words: Vec<str> = []
+    let given = Map.new<str, str>()
+    let i = 0u64
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if word == "--help" || word == "-h" { return .None }
+        if !word.starts_with("--") { words.push(word); continue }
+        let end = word.find("=") ?? word.len()
+        let name = word[2..end].clone()
+        if name == "json" { given.insert(name, ""); continue }
+        if end != word.len() { given.insert(name, word[end + 1..].clone()) }
+        else if i < args.len() { given.insert(name, args[i].clone()); i += 1 }
+        else { given.insert(name, "") }
+    }
+    if words.len() != 2 { return .None }
+    let file = path_resolve(cwd, words[1])
+    if !path_exists(file) || !room_taped(file) { return .None }
+    let known: Vec<str> = match op { "replay" => ["json"], "inspect" => ["at", "when", "track", "against", "fields", "json"], _ => ["at", "seat", "keys", "stick", "ticks", "until", "save", "json"] }
+    for name in given.keys() { if !core_among(known, name) { fail Invalid { message: "$op has no --$name option for the recording of a room. It knows --${std.text.join(known, ", --")}" } } }
+    let g = room_game(root, cwd, words[0])?
+    let exe = room_built(root, g)?
+    if op == "replay" { return .Some((run_recording(root, exe, ["recording", file, "replay"])?.encode(), 0)) }
+    if op == "fork" { return .Some((room_fork(root, cwd, g, exe, file, given)?, 0)) }
+    .Some((room_inspect(root, cwd, g, exe, file, words[1], given)?, 0))
+}
+
+priv fn room_fork(root: str, cwd: str, g: RoomGame, exe: str, file: str, given: Map<str, str>) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let wish = std.json.object()
+    for (name, most) in [("at", PLAY_MOST_TICKS), ("seat", g.settings.seats - 1), ("ticks", PLAY_MOST_TICKS), ("until", PLAY_MOST_TICKS)] {
+        if given.lookup(name) is .Some(text) { wish.push(name, std.json.Value.from_u64(play_whole(text, name, 0, most)?)) }
+        else if name == "at" || name == "seat" { fail Invalid { message: "Choose the tick with --at N and the player with --seat N" } }
+    }
+    if !given.contains("keys") && !given.contains("stick") { fail Invalid { message: "Choose what they hold instead with --keys or --stick" } }
+    if given.lookup("keys") is .Some(text) { wish.push("keys", std.json.Value.from_u64(room_keys(g, text)?)) }
+    if given.lookup("stick") is .Some(text) {
+        let bad = "--stick takes two numbers from -127 to 127, such as 0,127"
+        let axis = ["x", "y"]
+        let k = 0u64
+        for part in text.split(",") {
+            if k == 2 { fail Invalid { message: bad } }
+            let n = std.num.parse_i64(part.trim()) ?? fail Invalid { message: bad }
+            if n < -127 || n > 127 { fail Invalid { message: bad } }
+            wish.push(axis[k], std.json.Value.from_i64(n))
+            k += 1
+        }
+        if k != 2 { fail Invalid { message: bad } }
+    }
+    if given.lookup("save") is .Some(text) {
+        let to = path_resolve(cwd, text)
+        if text == "" || play_taken(to) { fail Invalid { message: "Choose a new file for --save" } }
+        wish.push("save", string_value(to))
+    }
+    run_recording(root, exe, ["recording", file.clone(), "fork", wish.finish().encode()])?.encode()
+}
+
+/// The keys of a room by the names in room.json, joined with +.
+priv fn room_keys(g: RoomGame, text: str) -> u64 fails { Invalid } {
+    if text == "none" { return 0 }
+    let names = field(g.raw, "keys")
+    let mask = 0u64
+    for part in text.split("+") {
+        let found = false
+        for i in 0..names.len() { if (names.at(i) ?? .Null).as_str() == .Some(part.trim().clone()) { mask |= 1u64 << i; found = true } }
+        if !found { fail Invalid { message: "${g.settings.title} has no key '$part'. It knows ${std.text.join(stage_strings(names), ", ")} and none" } }
+    }
+    mask
+}
+
+priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, shown: str, given: Map<str, str>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let mode = ""
+    for key in ["at", "when", "track", "against"] {
+        if !given.contains(key) { continue }
+        if mode != "" { fail Invalid { message: "Ask one question at a time, not --$mode and --$key" } }
+        mode = key.clone()
+    }
+    if mode == "" { mode = "at" }
+    if given.contains("fields") && mode != "at" && mode != "against" { fail Invalid { message: "--fields goes with --at or --against" } }
+    let types = room_layout(root, g)?
+    let world = room_world(g)
+    let all = read_lenses(types, world, 0, .Null)?.fields
+    let project = std.json.object()
+    project.push("name", string_value(g.name))
+    project.push("title", string_value(g.settings.title))
+    project.push("typed", .Bool { value: true })
+    project.push("policies", media_list([]))
+    project.push("room", g.raw)
+    let q = Query { project: project.finish(), game: g.called.clone(), file: file.clone(), shown: shown.clone(), given: given.clone(), scripts: [], mode: "inspect", save: "" }
+    let text = given.lookup(mode) ?? ""
+    let at = if mode == "at" { given.lookup("at") ?? "-" } else { "*" }
+    if given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
+    let asked: Option<Condition> = if mode == "when" { .Some(condition(all, text)?) } else { .None }
+    let chosen: Vec<Lens> = if mode == "track" { select_lenses(all, text)? } else { [] }
+    let used = if asked is .Some(c) { series_words(c.fields) } else { series_words(chosen) }
+    if used.len() > 1024 { used.clear() }
+    let t = start_trace(exe, file, at, false, used)?
+    let result = try {
+        t.start()?
+        if mode == "against" {
+            let other = path_resolve(cwd, text)
+            if !path_exists(other) || !room_taped(other) { fail Invalid { message: "--against needs another recording of this room" } }
+            inspect_pair(mut t, q, all, [], world, other, true, exe)?
+        } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
+        else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }
+        else { inspect_at(mut t, q, all, types, world, .Null)? }
+    }
+    let raw = finish_trace(move t, move result)?
+    let report = std.json.object()
+    report.push("game", string_value(g.settings.title))
+    play_fields(mut report, raw)
+    report.push("ticksPerSecond", std.json.Value.from_u64(g.settings.ticks))
+    let done = report.finish()
+    if given.contains("json") { done.encode() } else { describe_inspection(done, g.called, shown, text) }
+}
+
+/// What a tick of a room was given, from the words that the program behind it writes.
+priv fn room_held(raw: std.json.Value, input: [u32]) -> std.json.Value {
+    let names = field(raw, "keys")
+    let kinds: Vec<str> = []
+    let fields: Vec<std.json.Value> = []
+    for part in ["shows", "asks", "orders", "answers"] {
+        let list = field(raw, part)
+        for name in core_keys(list) { kinds.push(name.clone()); fields.push(if part == "shows" { .Null } else { field(list, name) }) }
+    }
+    let said: Vec<str> = []
+    let seats = std.buf.new<std.json.Value>()
+    let count = input[0].to_u64()
+    for i in 0..count {
+        let (mark, keys, x, y) = (input[1 + i * 4], input[2 + i * 4], input[3 + i * 4].to_i64() - 128, input[4 + i * 4].to_i64() - 128)
+        if mark & 1 == 0 { continue }
+        let held: Vec<str> = []
+        for k in 0..names.len() { if keys >> k.to_u32() & 1 == 1 { held.push((names.at(k) ?? .Null).as_str() ?? "") } }
+        if x != 0 || y != 0 { held.push("stick $x,$y") }
+        if mark & 2 == 0 { held.push("cut off") }
+        let one = std.json.object()
+        one.push("seat", std.json.Value.from_u64(i))
+        one.push("here", .Bool { value: mark & 2 != 0 })
+        one.push("keys", std.json.Value.from_u64(keys.to_u64()))
+        one.push("x", std.json.Value.from_i64(x))
+        one.push("y", std.json.Value.from_i64(y))
+        seats.push(one.finish())
+        if !held.is_empty() { said.push("seat $i ${std.text.join(held, " + ")}") }
+    }
+    let mail = std.buf.new<std.json.Value>()
+    let quiet = said.len()
+    let at = 1 + count * 4
+    while at + 4 <= input.len() {
+        let (from, kind, back, size) = (input[at], input[at + 1].to_u64(), input[at + 2], input[at + 3].to_u64())
+        at += 4
+        let one = std.json.object()
+        let name = if kind > 0 && kind <= kinds.len() { kinds[kind - 1].clone() } else { "?" }
+        let who = if from == 255 { "the store" } else { "seat $from" }
+        one.push("from", if from == 255 { string_value("store") } else { std.json.Value.from_u64(from.to_u64()) })
+        one.push("back", std.json.Value.from_u64(back.to_u64()))
+        let told: Vec<str> = []
+        if kind > 0 && kind <= kinds.len() {
+            let own = fields[kind - 1]
+            let keys = core_keys(own)
+            let values = std.json.object()
+            for k in 0..std.num.min(size, keys.len()) {
+                let value = input[at + k].to_i64() + ((field(own, keys[k]).at(0) ?? .Null).as_i64() ?? 0)
+                values.push(keys[k], std.json.Value.from_i64(value))
+                told.push("${keys[k]} $value")
+            }
+            one.push(name, values.finish())
+        }
+        mail.push(one.finish())
+        said.push("$who says $name${if told.is_empty() { "" } else { " (${std.text.join(told, ", ")})" }}${if back > 0 { " from $back ticks before" } else { "" }}")
+        at += size
+    }
+    let out = std.json.object()
+    out.push("names", string_value(if said.is_empty() { "nobody holds anything" } else { std.text.join(said, "; ") }))
+    // A table has no room for what sixteen players hold.
+    out.push("briefly", string_value(if said.len() == quiet { "nothing but what was held" } else { std.text.join(said[quiet..].to_vec(), "; ") }))
+    out.push("seats", .List { items: move seats })
+    if mail.len() > 0 { out.push("mail", .List { items: move mail }) }
+    out.finish()
+}

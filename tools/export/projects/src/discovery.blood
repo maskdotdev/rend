@@ -440,6 +440,9 @@ priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { 
     found
 }
 
+/// The folder of the workspace member that has this name.
+priv fn path_member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } { s.member(name, from)? }
+
 /// The first name: "..." in a manifest, wherever it is.
 priv fn path_first_name(text: str) -> Option<str> {
     let bytes: [u8] = text

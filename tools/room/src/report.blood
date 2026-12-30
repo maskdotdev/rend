@@ -1,0 +1,102 @@
+namespace room_play
+
+// What came of a match, held against the limits that were set before the first one was played.
+
+/// What the players and the server noted, wherever they ran.
+pub struct Findings {
+    pub seconds: u64 = 0,
+    pub players: u64 = 0,
+    pub up: Vec<u64> = [], // bytes from each player, with what the network adds
+    pub down: Vec<u64> = [],
+    pub turns: Vec<u32> = [], // how long each tick took on the server, in microseconds. Empty if nobody measured it
+    pub tape: u64 = 0, // bytes
+    pub pieces: u64 = 0,
+    pub body: u64 = 0, // how wide a body is
+    pub cuts: bool = false // somebody was cut off on purpose, for longer than anybody may wait
+}
+
+pub struct Limit { pub name: str, pub said: str, pub measured: f64, pub most: f64, pub unit: str, pub holds: bool }
+
+/// Those of the plan, for 16 players at 150 ms and 5% loss. Nobody may move them to let a match pass.
+const AGE_MS: f64 = 150.0
+const STILL_MS: f64 = 1000.0
+const TICK_MS: f64 = 5.0
+const DOWN: f64 = 32.0
+const UP: f64 = 10.0
+const HOUR: f64 = 2.0
+
+fn limit(name: str, said: str, measured: f64, most: f64, unit: str) -> Limit { Limit { name: name.clone(), said: said.clone(), measured, most, unit: unit.clone(), holds: measured <= most } }
+
+pub fn limits(j: rooms.Judge, f: Findings) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    // Whoever sits in a tunnel sees nothing new. Then these three say only how long the tunnel was.
+    if !f.cuts {
+        out.push(limit("still", "The longest that anybody waited for a newer picture", waited(j), STILL_MS, "ms"))
+        out.push(limit("age", "Age of the positions, worst 1%", aged(j), AGE_MS, "ms"))
+        if f.body > 0 && !j.errors.is_empty() { out.push(limit("own", "Own position off, worst 1%", astray(j, f), 0.5, "bodies")) }
+    }
+    if !f.turns.is_empty() { out.push(limit("tick", "Time for a tick, slowest 1%", rooms.share_of(f.turns, 990).to_f64() / 1000.0, TICK_MS, "ms")) }
+    out.push(limit("down", "To a player, the one with the most", most(f.down).to_f64() / 1024.0 / f.seconds.to_f64(), DOWN, "KiB/s"))
+    out.push(limit("up", "From a player, the one with the most", most(f.up).to_f64() / 1024.0 / f.seconds.to_f64(), UP, "KiB/s"))
+    if f.tape > 0 { out.push(limit("recording", "Recording of an hour", f.tape.to_f64() * 3600.0 / f.seconds.to_f64() / 1_000_000.0, HOUR, "MB")) }
+    out
+}
+
+fn aged(j: rooms.Judge) -> f64 { rooms.share_of(j.ages, 990).to_f64() / 1000.0 }
+fn astray(j: rooms.Judge, f: Findings) -> f64 { rooms.share_of(j.errors, 990).to_f64() / 1000.0 / std.num.max(f.body, 1).to_f64() }
+
+/// The longest that anybody went without a newer picture, in milliseconds.
+fn waited(j: rooms.Judge) -> f64 {
+    let still = 0u32
+    for (_, us) in j.stood { still = std.num.max(still, us) }
+    still.to_f64() / 1000.0
+}
+
+fn most(all: [u64]) -> u64 { let n = 0u64; for one in all { n = std.num.max(n, one) }; n }
+
+fn rounded(n: f64) -> std.json.Value { std.json.Value.from_f64((n * 1000.0).round() / 1000.0) }
+fn count(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+fn words(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+/// `notes` are the things that no limit covers but nobody should have to look for.
+pub fn report(j: rooms.Judge, f: Findings, mut out: std.json.ObjectBuilder) {
+    out.push("players", count(f.players))
+    out.push("seconds", count(f.seconds))
+    let rows = std.buf.new<std.json.Value>()
+    let holds = true
+    for l in limits(j, f) {
+        let row = std.json.object()
+        row.push("name", words(l.name))
+        row.push("said", words(l.said))
+        row.push("measured", rounded(l.measured))
+        row.push("most", rounded(l.most))
+        row.push("unit", words(l.unit))
+        row.push("holds", .Bool { value: l.holds })
+        if !l.holds { holds = false }
+        rows.push(row.finish())
+    }
+    out.push("limits", .List { items: move rows })
+    let stood = 0u64
+    for n in j.walked { if n > 0 { stood += 1 } }
+    let seen = std.json.object()
+    seen.push("compared", count(j.compared))
+    seen.push("different", count(j.different.len()))
+    seen.push("records", count(j.records))
+    seen.push("leaked", .List { items: { let all = std.buf.new<std.json.Value>(); for l in j.leaked { all.push(words(l)) }; move all } })
+    seen.push("moved", count(stood))
+    seen.push("newcomers", count(j.newcomers.len()))
+    seen.push("newcomersHalfMs", rounded(rooms.share_of(j.newcomers, 500).to_f64() / 1000.0))
+    seen.push("newcomersLateMs", rounded(rooms.share_of(j.newcomers, 990).to_f64() / 1000.0))
+    seen.push("newcomersNeverSeen", count(j.unseen.to_u64()))
+    seen.push("ageHalfMs", rounded(rooms.share_of(j.ages, 500).to_f64() / 1000.0))
+    seen.push("ageLateMs", rounded(aged(j)))
+    seen.push("waitedMs", rounded(waited(j)))
+    if f.body > 0 { seen.push("ownOffBodies", rounded(astray(j, f))) }
+    out.push("seen", seen.finish())
+    let right = j.different.is_empty() && j.leaked.is_empty() && stood >= f.players
+    out.push("holds", .Bool { value: holds && right })
+}
+
+/// A whole number that somebody gave with a request, if they gave it.
+fn asked_for(v: std.json.Value, key: str) -> Option<i64> { (v.get(key) ?? .Null).as_i64() }
+fn number(v: std.json.Value, key: str, usual: u64) -> u64 { (v.get(key) ?? .Null).as_u64() ?? usual }

@@ -1,0 +1,58 @@
+namespace room_play
+
+/// What somebody asked for with ./rend room.
+struct Wish { seed: u64 = 1, players: u64 = 16, delay: u64 = 0, sway: u64 = 0, loss: u64 = 0, seconds: u64 = 30, piece: u32 = 60, cuts: u64 = 0, body: u64 = 0, save: str = "" }
+
+fn wish(text: str) -> Wish fails { Refused } {
+    let v = std.json.Value.parse(text) ?? fail Refused { message: "The options cannot be read." }
+    Wish {
+        seed: number(v, "seed", 1), players: number(v, "players", 16), delay: number(v, "delay", 0), sway: number(v, "sway", 0), loss: number(v, "loss", 0), seconds: number(v, "seconds", 30),
+        piece: number(v, "piece", 60).to_u32(), cuts: number(v, "cuts", 0), body: number(v, "body", 0), save: (v.get("save") ?? .Null).as_str() ?? ""
+    }
+}
+
+/// Plays a match in this program, with a way between the room and its players that is made of numbers, and judges it.
+fn plays<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, w: Wish, words_of: (R) -> Vec<u32>, load: ([u32]) -> R) -> str
+    needs { std.sys.Fs } fails { Refused, rooms.Parted, std.sys.IoError } {
+    let road = rooms.Road { delay_ms: w.delay / 2, sway_ms: w.sway, loss: w.loss }
+    let m: rooms.Match<R, B, S> = rooms.Match.new(plan, w.seed, w.players, road)
+    m.host.tape = rooms.Tape.new(plan, w.seed, rules, w.piece)
+    m.listens = true
+    for i in 0..w.players { m.guests[i].logs = true }
+    let rng = std.rand.seeded(w.seed ^ 0xc07)
+    for second in 0..w.seconds {
+        // Somebody drives through a tunnel.
+        if w.cuts > 0 && second > 5 && second % w.cuts == 0 { m.cut(rng.below(w.players), 1000 + rng.below(3000)) }
+        m.run(1000, words_of)
+    }
+    let tape = m.tape(words_of)
+    if w.save != "" { std.sys.Fs.write(w.save, tape.view_of().to_vec())? }
+    let (all, broken) = rooms.pieces(tape.view_of())
+    if broken is .Some(why) { fail Refused { message: why } }
+    let f = Findings { seconds: w.seconds, players: w.players, up: m.up.clone(), down: m.down.clone(), tape: tape.len(), pieces: all.len(), body: w.body, cuts: w.cuts > 0 }
+    let first = all[0].first
+    let replay = rooms.Replay.new(plan.clone(), move all, first, load)?
+    let j = rooms.Judge.of<R, B>(mut replay, m.taps, words_of)?
+    let wrong = 0u64
+    // Whoever has just come in has seen nothing yet. After two seconds everybody plays.
+    for i in 0..w.players { let n = m.notes(i); wrong += m.guests[i].wrong; j.compare(n, m.ticks, 3_000_000_000) }
+    let out = std.json.object()
+    report(j, f, mut out)
+    if wrong > 0 { out.push("wrong", count(wrong)) }
+    let c = m.host.count
+    let room = std.json.object()
+    room.push("ticks", count(m.host.tick.to_u64()))
+    room.push("joined", count(c.joined))
+    room.push("cameBack", count(c.back))
+    room.push("cutOff", count(c.cut))
+    room.push("refused", count(c.refused))
+    room.push("orders", count(m.served.len()))
+    room.push("outsideLimits", count(c.wrong))
+    out.push("room", room.finish())
+    let recording = std.json.object()
+    recording.push("bytes", count(f.tape))
+    recording.push("pieces", count(f.pieces))
+    if w.save != "" { recording.push("file", words(w.save)) }
+    out.push("recording", recording.finish())
+    out.finish().encode()
+}

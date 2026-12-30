@@ -20,7 +20,7 @@ priv fn describe_inspection(report: std.json.Value, game: str, file: str, other:
         } else { "two recordings" }
         lines.push("$name, $about")
     } else {
-        lines.push("$name seed ${explain_text(report, "seed")}${explain_profile(report)}, ${explain_finish(report)}. Rules ${explain_text(report, "rules")}")
+        lines.push("$name ${explain_origin(report)}, ${explain_finish(report)}. Rules ${explain_text(report, "rules")}")
     }
     if explain_known(report, "at") { explain_moment(report, mut lines) }
     else if explain_known(report, "when") { explain_when(report, mut lines) }
@@ -44,7 +44,7 @@ priv fn explain_moment(report: std.json.Value, mut lines: Vec<str>) {
         lines.push(if by.is_null() { "The end, before any input$events." } else { "The end, after input $last: ${explain_press(by)}$events." })
     } else {
         let before = if by.is_null() { "" } else { "Input $last was ${explain_press(by)}$events. " }
-        lines.push("Moment $tick of $inputs, ${explain_time(tick)}. ${before}Input $tick is ${explain_press(field(at, "input"))}.")
+        lines.push("Moment $tick of $inputs, ${explain_time(tick, explain_per(report))}. ${before}Input $tick is ${explain_press(field(at, "input"))}.")
     }
     if at.get_view("changed") is .Some(changed) {
         if changed is .Object { keys, .. } {
@@ -89,8 +89,8 @@ priv fn explain_when(report: std.json.Value, mut lines: Vec<str>) {
             let span = explain_item(spans, i)
             let from = explain_count(span, "from")
             let by = field(span, "by")
-            rows.push([explain_range(from, explain_count(span, "to")), explain_time(from), explain_pairs(field(span, "values")),
-                if by.is_null() { "" } else { "by ${explain_press(by)}" }])
+            rows.push([explain_range(from, explain_count(span, "to")), explain_time(from, explain_per(report)), explain_pairs(field(span, "values")),
+                if by.is_null() { "" } else { if has(by, "briefly") { explain_text(by, "briefly") } else { "by ${explain_press(by)}" } }])
         }
     }
     explain_table(rows, mut lines)
@@ -157,7 +157,7 @@ priv fn explain_against(report: std.json.Value, file: str, other: str, mut lines
     let inputs = field(report, "inputs")
     if !inputs.is_null() {
         let tick = explain_count(inputs, "tick")
-        lines.push("The inputs first differ at input $tick, ${explain_time(tick)}. A has ${explain_held(field(inputs, "a"))}. B has ${explain_held(field(inputs, "b"))}.")
+        lines.push("The inputs first differ at input $tick, ${explain_time(tick, explain_per(report))}. A has ${explain_held(field(inputs, "a"))}. B has ${explain_held(field(inputs, "b"))}.")
     } else if !rules { lines.push("The inputs are the same.") }
 
     let what = if explain_known(report, "only") { "chosen fields" } else { "worlds" }
@@ -175,7 +175,7 @@ priv fn explain_against(report: std.json.Value, file: str, other: str, mut lines
         let b = explain_press(explain_item(by, 1))
         "made by input ${tick - 1}: ${if a == b { a } else { "$a in A and $b in B" }}"
     }
-    lines.push("The $what first differ at moment $tick, ${explain_time(tick)}, $made.")
+    lines.push("The $what first differ at moment $tick, ${explain_time(tick, explain_per(report))}, $made.")
     let rows: Vec<Vec<str>> = [["field", "A", "B"]]
     if field(worlds, "fields") is .Object { keys, values } {
         for i in 0..keys.len() {
@@ -205,7 +205,7 @@ priv fn explain_side(name: str, side: std.json.Value, rules: bool, file: str) ->
         let recorded = if explain_truthy(field(side, "recorded")) { ", as recorded" } else { "" }
         return "  $name  rules ${explain_text(side, "rules")}, ${explain_finish(side)}$recorded"
     }
-    "  $name  $file, seed ${explain_text(side, "seed")}${explain_profile(side)}, ${explain_finish(side)}"
+    "  $name  $file, ${explain_origin(side)}, ${explain_finish(side)}"
 }
 
 priv fn explain_spread(spread: std.json.Value, mut lines: Vec<str>) {
@@ -253,7 +253,10 @@ priv fn explain_why(why: std.json.Value, game: str, file: str, mut lines: Vec<st
 
 // ---- Phrases ----
 
-priv fn explain_time(tick: u64) -> str { "${report_fixed(tick.to_f64() / 60.0, 1)} s" }
+priv fn explain_time(tick: u64, per: u64 = 60) -> str { "${report_fixed(tick.to_f64() / per.to_f64(), 1)} s" }
+
+/// How many ticks the world of this report has in a second. Only a room can have another number than 60.
+priv fn explain_per(report: std.json.Value) -> u64 { std.num.max(field(report, "ticksPerSecond").as_u64() ?? 60, 1) }
 
 priv fn explain_press(input: std.json.Value) -> str {
     let names = explain_text(input, "names")
@@ -262,6 +265,11 @@ priv fn explain_press(input: std.json.Value) -> str {
 
 priv fn explain_held(input: std.json.Value) -> str {
     if input.is_null() { "nothing, the recording ends" } else { explain_press(input) }
+}
+
+/// Which run it was. A room counts its matches and has no seed that anybody could play again.
+priv fn explain_origin(run: std.json.Value) -> str {
+    if has(run, "room") { "room ${explain_text(run, "room")}" } else { "seed ${explain_text(run, "seed")}${explain_profile(run)}" }
 }
 
 priv fn explain_profile(run: std.json.Value) -> str {

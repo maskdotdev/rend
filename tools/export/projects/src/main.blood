@@ -180,6 +180,17 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
             return 0
         }
+        if args.len() >= 3 && args[2] == "room" {
+            let result = room_command(args[0], args[1], args[3..])?
+            std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
+            return result.1
+        }
+        if args.len() >= 5 && core_among(["fork", "replay", "inspect"], args[2]) {
+            if room_recording(args[0], args[1], args[2], args[3..])? is .Some(result) {
+                std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
+                return result.1
+            }
+        }
         if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
                 else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], diagnose_args(args)[3..])? }

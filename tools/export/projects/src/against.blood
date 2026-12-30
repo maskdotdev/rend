@@ -32,6 +32,9 @@ priv fn inspect_against(mut a: Trace, mut b: Trace, q: Query, first: [Lens], sec
         // Both take the step even if the first has ended.
         let one = Trace.next(mut a)?
         let two = Trace.next(mut b)?
+        // A recording of a room can begin in the middle, as a fork does. The other one goes ahead to the same moment.
+        while one && two && a.tick < b.tick { one = Trace.next(mut a)? }
+        while one && two && b.tick < a.tick { two = Trace.next(mut b)? }
         if !one || !two { break }
         against_see(mut found, project, a.tick.to_u64(), a.words, b.words, a.input, b.input)
     }
