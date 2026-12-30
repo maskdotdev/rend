@@ -1,0 +1,244 @@
+namespace editing
+
+/// A form as a game makes it: an id, the bytes that fit, a label and a text for each field.
+priv fn form(fields: [(u32, u32, str, str)]) -> Vec<u32> {
+    let out = Vec.filled(HEADER + FIELDS * LINE + FIELDS * (BYTES + 256) / 4, 0u32)
+    out[0] = fields.len().to_u32()
+    let used: u64 = 0
+    for i in 0..fields.len() {
+        let row: [u32; 10] = [fields[i].0, 40, 20 + 50 * i.to_u32(), 100, 40, 24, 0xffffffff, 0x101010ff, 0, fields[i].1]
+        for k in 0..row.len() { out[HEADER + i * LINE + k] = row[k] }
+        used = put(mut out, used, fields[i].2)
+        out[HEADER + i * LINE + 10] = used.to_u32()
+        used = put(mut out, used, fields[i].3)
+        out[HEADER + i * LINE + 11] = used.to_u32()
+    }
+    out
+}
+
+/// Adds a text to those of a form and returns where it ends.
+priv fn put(mut out: [u32], from: u64, text: str) -> u64 {
+    for i in 0..text.len() { out[HEADER + FIELDS * LINE + (from + i) / 4] |= text.byte(i).to_u32() << (((from + i) % 4).to_u32() * 8) }
+    from + text.len()
+}
+
+priv fn desk(fields: [u32]) -> Desk {
+    let d = Desk {}
+    let _ = turn(mut d, 1)
+    assert accept(mut d, fields, 1, 480, 300) == ""
+    d
+}
+
+priv fn units(text: str) -> Vec<u16> { std.utf16.utf8_to_utf16(text) }
+
+/// Types a whole line and returns what is left of it.
+priv fn typed(mut d: Desk, fields: [u32], id: u32, state: u32, text: str) -> u32 {
+    let all = units(text)
+    let n = all.len().to_u32()
+    edit(mut d, fields, id, state, mut all, n)
+}
+
+/// The next message in plain words, as the world gets it.
+priv fn heard(mut d: Desk) -> str {
+    let batch: [u32; 64] = [0xeeeeeeee; 64]
+    let n = take(d, mut batch).to_u64()
+    taken(mut d)
+    if n == 0 { return "nothing" }
+    assert batch[0] == 3 && batch[1].to_u64() == n - 2 && n == 5 + (batch[4].to_u64() + 3) / 4 && batch[n] == 0xeeeeeeee
+    let text: Vec<u8> = []
+    for i in 0..(n - 5) * 4 {
+        let b = ((batch[5 + i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8()
+        if i < batch[4].to_u64() { text.push(b) } else { assert b == 0 }
+    }
+    let state = match batch[3] { 0 => "editing", 1 => "finished", 2 => "left", 3 => "focused", _ => "?" }
+    "${batch[2]} $state ${str.from_utf8(text) ?? "?"}".trim().clone()
+}
+
+test "the game hears that someone came, what the line says now and how they went" {
+    let f = form([(7, 12, "Name", "Ada"), (8, 200, "Chat", "")])
+    let d = desk(f)
+    assert heard(mut d) == "nothing"
+    assert focus(mut d, 7)
+    assert typed(mut d, f, 7, EDITING, "Ada L") == 5
+    // Several letters before a tick are one message, with the newest text.
+    assert typed(mut d, f, 7, EDITING, "Ada Lo") == 6
+    assert heard(mut d) == "7 focused" && heard(mut d) == "7 editing Ada Lo" && heard(mut d) == "nothing"
+    assert typed(mut d, f, 7, EDITING, "Ada Lov") == 7 && typed(mut d, f, 7, FINISHED, "Ada Lov") == 7
+    assert focus(mut d, 8)
+    assert heard(mut d) == "7 finished Ada Lov" && heard(mut d) == "8 focused" && heard(mut d) == "nothing"
+}
+
+test "a tick that did not count gets the same message again" {
+    let f = form([(7, 12, "Name", "")])
+    let d = desk(f)
+    assert typed(mut d, f, 7, EDITING, "Zoé") == 3
+    let (one, two): ([u32; 8], [u32; 8]) = ([0; 8], [0; 8])
+    assert take(d, mut one) == 6 && take(d, mut two) == 6 && one == two
+    assert one == [3, 4, 7, 0, 4, 0xa9c36f5a, 0, 0]
+    // A batch that is too short gets nothing, and nothing is lost.
+    assert take(d, mut one[..5]) == 0
+    assert heard(mut d) == "7 editing Zoé" && take(d, mut one) == 0
+}
+
+test "whoever leaves before the game heard that they came was never there" {
+    let f = form([(7, 12, "Name", "Ada"), (8, 200, "Chat", "")])
+    let d = desk(f)
+    assert focus(mut d, 7) && typed(mut d, f, 7, LEFT, "Ada") == 3 && focus(mut d, 8)
+    assert heard(mut d) == "7 left Ada" && heard(mut d) == "8 focused" && heard(mut d) == "nothing"
+    // A finished line and a line that was left stay what they are.
+    assert typed(mut d, f, 8, FINISHED, "a") == 1 && typed(mut d, f, 8, FINISHED, "b") == 1 && typed(mut d, f, 8, EDITING, "c") == 1
+    assert heard(mut d) == "8 finished a" && heard(mut d) == "8 finished b" && heard(mut d) == "8 editing c" && heard(mut d) == "nothing"
+    // So does the focus of someone who then types or finishes at once.
+    assert focus(mut d, 8) && typed(mut d, f, 8, FINISHED, "") == 0
+    assert heard(mut d) == "8 focused" && heard(mut d) == "8 finished" && heard(mut d) == "nothing"
+}
+
+test "a line ends at the last whole character that fits" {
+    for (limit, text, left, want) in [(12u32, "12345678😀!", 10u32, "12345678😀"), (11, "12345678😀!", 8, "12345678"), (10, "123456789😀", 9, "123456789"),
+        (12, "日本語にほん", 4, "日本語に"), (11, "日本語にほん", 3, "日本語"), (3, "éé", 1, "é"), (4, "éé", 2, "éé"), (3, "a\tb", 3, "a\tb"), (1, "é", 0, "")] {
+        let f = form([(7, limit, "Name", "")])
+        let d = desk(f)
+        assert typed(mut d, f, 7, EDITING, text) == left
+        assert heard(mut d) == "7 editing $want".trim()
+    }
+}
+
+test "a line stays one line and holds only characters" {
+    let f = form([(7, 40, "Name", "")])
+    let d = desk(f)
+    assert typed(mut d, f, 7, EDITING, "a\r\nb\nc\rd\u{2028}e\u{2029}f\u{85}g\u{b}h\u{c}i") == 17
+    assert heard(mut d) == "7 editing a b c d e f g h i"
+    let all: Vec<u16> = [0x41, 0xd83d, 0x42, 0xde00, 0xd83d]
+    assert edit(mut d, f, 7, EDITING, mut all, 5) == 5
+    assert all == [0x41, 0xfffd, 0x42, 0xfffd, 0xfffd]
+    assert heard(mut d) == "7 editing A\u{fffd}B\u{fffd}\u{fffd}"
+    // The units shrink in their own place.
+    let two = units("x\r\n😀\r\ny")
+    assert edit(mut d, f, 7, EDITING, mut two, 8) == 6
+    assert two[..6] == units("x 😀 y")[..]
+    // Only the units that belong to the line count.
+    let more = units("abcd")
+    assert edit(mut d, f, 7, EDITING, mut more, 2) == 2 && heard(mut d) == "7 editing ab"
+}
+
+test "nothing more may wait than the game can hear in a second" {
+    let f = form([(7, 12, "Name", ""), (8, 200, "Chat", "")])
+    let d = desk(f)
+    for i in 0..32u64 { assert focus(mut d, 7) && typed(mut d, f, 7, FINISHED, "$i") != FULL }
+    assert !focus(mut d, 8) && typed(mut d, f, 8, EDITING, "x") == FULL && typed(mut d, f, 7, EDITING, "x") == FULL
+    // Nothing was lost or put in twice.
+    for i in 0..32u64 { assert heard(mut d) == "7 focused" && heard(mut d) == "7 finished $i" }
+    assert heard(mut d) == "nothing"
+    // The newest text of a line that already waits has room.
+    for i in 0..63u32 { assert focus(mut d, 8) }
+    assert typed(mut d, f, 7, EDITING, "x") == 1 && typed(mut d, f, 7, EDITING, "xy") == 2 && typed(mut d, f, 7, FINISHED, "xyz") == 3
+    assert typed(mut d, f, 7, FINISHED, "!") == FULL
+    for i in 0..63u32 { assert heard(mut d) == "8 focused" }
+    assert heard(mut d) == "7 finished xyz" && heard(mut d) == "nothing"
+}
+
+test "an older echo never replaces a newer edit, and a new text of the game does" {
+    let empty = form([(7, 40, "Name", "")])
+    let d = desk(empty)
+    assert shows(mut d, empty, 0, .Away)
+    assert focus(mut d, 7)
+    // The focus alone leaves the text to the game.
+    assert !shows(mut d, empty, 0, .Writing) && shows(mut d, form([(7, 40, "Name", "Guest")]), 0, .Writing)
+    assert heard(mut d) == "7 focused"
+    assert typed(mut d, empty, 7, EDITING, "a") == 1
+    assert !shows(mut d, empty, 0, .Writing) && !shows(mut d, empty, 0, .Away)
+    assert heard(mut d) == "7 editing a"
+    assert typed(mut d, empty, 7, EDITING, "ab") == 2
+    // The game shows what it heard, and the next letter is already there.
+    assert !shows(mut d, form([(7, 40, "Name", "a")]), 0, .Writing)
+    assert heard(mut d) == "7 editing ab"
+    assert !shows(mut d, form([(7, 40, "Name", "a")]), 0, .Writing)
+    // After that a changed text is its answer, also while someone writes.
+    assert shows(mut d, form([(7, 40, "Name", "AB")]), 0, .Writing)
+    assert !shows(mut d, form([(7, 40, "Name", "AB")]), 0, .Writing) && shows(mut d, form([(7, 40, "Name", "AB")]), 0, .Away)
+    // A shorter text with the same beginning is another one.
+    assert shows(mut d, form([(7, 40, "Name", "A")]), 0, .Writing)
+}
+
+test "letters that an input method has not decided stay as they are" {
+    let d = desk(form([(7, 40, "Name", "")]))
+    assert !shows(mut d, form([(7, 40, "Name", "World")]), 0, .Choosing)
+    // The game did not change its text afterwards, so the choice stands.
+    assert !shows(mut d, form([(7, 40, "Name", "World")]), 0, .Writing)
+}
+
+test "a finished line can be cleared although someone is already in the field again" {
+    let empty = form([(8, 40, "Chat", "")])
+    let d = desk(empty)
+    let _ = shows(mut d, empty, 0, .Away)
+    assert typed(mut d, empty, 8, EDITING, "quick") == 5 && typed(mut d, empty, 8, FINISHED, "quick") == 5 && focus(mut d, 8)
+    assert !shows(mut d, empty, 0, .Writing)
+    assert heard(mut d) == "8 finished quick"
+    // It is empty as before, and yet the field has to follow.
+    assert shows(mut d, empty, 0, .Writing) && !shows(mut d, empty, 0, .Writing)
+}
+
+test "a field that comes back is another one, and what was typed before still arrives" {
+    let (both, one) = (form([(7, 40, "Name", ""), (8, 40, "Chat", "")]), form([(8, 40, "Chat", "")]))
+    let d = desk(both)
+    assert typed(mut d, both, 7, EDITING, "old") == 3
+    assert accept(mut d, one, 1, 480, 300) == ""
+    assert typed(mut d, one, 7, EDITING, "gone") == 4 && focus(mut d, 7)
+    assert accept(mut d, both, 1, 480, 300) == ""
+    // The game's text shows at once, since nobody typed into this one.
+    assert shows(mut d, both, 0, .Writing) && !shows(mut d, both, 0, .Writing)
+    assert typed(mut d, both, 7, EDITING, "new") == 3
+    assert heard(mut d) == "7 editing old"
+    assert !shows(mut d, form([(7, 40, "Name", "old"), (8, 40, "Chat", "")]), 0, .Writing)
+    assert heard(mut d) == "7 editing new" && heard(mut d) == "nothing"
+}
+
+test "another scene or run begins with empty fields and nothing that waits" {
+    let f = form([(7, 40, "Name", "")])
+    let d = Desk {}
+    assert turn(mut d, 0) && !turn(mut d, 0)
+    assert accept(mut d, f, 1, 480, 300) == "" && typed(mut d, f, 7, EDITING, "a") == 1
+    assert !turn(mut d, 0) && turn(mut d, 3)
+    assert heard(mut d) == "nothing" && typed(mut d, f, 7, EDITING, "a") == 1 && heard(mut d) == "nothing"
+    assert accept(mut d, f, 1, 480, 300) == "" && typed(mut d, f, 7, EDITING, "a") == 1
+    close(mut d)
+    assert heard(mut d) == "nothing" && turn(mut d, 3)
+}
+
+test "every place for a field can be used again" {
+    let d = Desk {}
+    let _ = turn(mut d, 1)
+    for round in 0..9u32 {
+        let f = form([(round + 1, 9, "A", ""), (round + 2, 9, "B", ""), (round + 3, 9, "C", ""), (round + 4, 9, "D", "")])
+        assert accept(mut d, f, 1, 480, 300) == ""
+        for id in round + 1..round + 5 { assert typed(mut d, f, id, EDITING, "$id") != FULL && heard(mut d) == "$id editing $id" }
+    }
+}
+
+test "a form says what is wrong with it" {
+    let d = Desk {}
+    let _ = turn(mut d, 1)
+    let good = form([(7, 40, "Name", "Ada"), (8, 40, "Chat", "")])
+    for (status, want) in [(0u32, ""), (1, ""), (3, "Increase typing.fields"), (4, "A password never belongs in a field."), (9, "Choose text, number, search or email"),
+        (16, "Use a label up to 256 bytes"), (30, "Increase typing.fields")] {
+        let told = accept(mut d, good, status, 480, 300)
+        assert if want == "" { told == "" } else { told.starts_with(want) }
+    }
+    assert accept(mut d, form([(7, 40, "Name", ""), (7, 40, "Chat", "")]), 1, 480, 300) == "Give each text field a different positive id."
+    assert accept(mut d, form([(0, 40, "Name", "")]), 1, 480, 300) == "Give each text field a different positive id."
+    for (label, value) in [("", ""), (" \t", ""), ("Name", "a\nb"), ("Name", "a\r")] {
+        assert accept(mut d, form([(7, 40, label.clone(), value.clone())]), 1, 480, 300) == "Give each field a label and one line of text."
+    }
+    // The first field may not lend its label to an empty one behind it.
+    assert accept(mut d, form([(7, 40, "Name", ""), (8, 40, "", "")]), 1, 480, 300) == "Give each field a label and one line of text."
+    // Each number of a line, a value that still works and one that does not. The field is at 40, 20 and measures 100 by 40.
+    for (at, fine, wrong) in [(1u64, 380u32, 381u32), (1, 0, 0xffffffff), (2, 260, 261), (2, 0, 0xffffffd8), (3, 440, 441), (3, 1, 0), (4, 280, 281), (4, 24, 23),
+        (5, 40, 41), (5, 1, 0), (7, 0xff, 0xfffffffe)] {
+        for (value, told) in [(fine, ""), (wrong, "Keep the field and letters on stage and give the field an opaque background.")] {
+            let f = form([(7, 40, "Name", "")])
+            f[HEADER + at] = value
+            assert accept(mut d, f, 1, 480, 300) == told
+        }
+    }
+    assert accept(mut d, form([]), 1, 480, 300) == "" && accept(mut d, good, 1, 480, 300) == ""
+}
