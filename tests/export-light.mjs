@@ -82,6 +82,8 @@ before(async () => {
     })
   }
   writeFileSync(join(root, "tools/export/native"), packager)
+  // This process starts the launcher of the scratch copy as well.
+  if (env.BLOOD) process.env.BLOOD = env.BLOOD
   const module = name => import(pathToFileURL(join(root, "tools/export", name)))
   const { projects } = await module("resolver.mjs")
   budget = files => projects("light-budget", ["examples/sunskip"], files)
