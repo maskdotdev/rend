@@ -1,0 +1,104 @@
+// The developer Mac player writes rows, resources and Metal presentation receipts to a private file.
+// Its launch environment normally comes from Launch Services. Here we run the executable directly.
+namespace projects
+
+priv fn pace_mac(job: PaceJob) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if !single_quads(job.project) { fail Invalid { message: "The Mac player measures games that draw quads" } }
+    let options = std.json.object()
+    options.push("qa", .Bool { value: true })
+    options.push("qaHeader", string_value("tools/pixels/pace.h"))
+    let app = app_build(job.root, job.project, options.finish())?
+    let dir = export_scratch(job.root, "pace")?
+    defer { let _ = try build_clear(dir) }
+    let file = "$dir/rows.json"
+    let plist = app_run("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", "$app/Contents/Info.plist"], job.root)?
+    let settings = parse_settings(plist)?
+    let change: Vec<(str, str)> = [( "REND_PACE", file.clone()), ("REND_SECONDS", "${job.options.seconds}")]
+    for key in core_keys(settings) { change.push((key.clone(), explain_text(settings, key))) }
+    let program = "$app/Contents/MacOS/${explain_text(job.project, "title")}"
+    let command = std.sys.command(program)
+    command.env = .Some(["$name=$value" for (name, value) in device_env(change) if name != ""])
+    if job.tape.is_empty() {
+        for arg in ["--demo", "--seed", "1"] { std.sys.arg(mut command, arg) }
+    } else {
+        // Exactly the bytes that the survey played, even if the user changed the file since.
+        packet_publish("$dir/recording", job.tape)?
+        std.sys.arg(mut command, "--replay")
+        std.sys.arg(mut command, "$dir/recording")
+    }
+    let watch = pace_begin()
+    let deadline = std.sys.Clock.now() + (job.options.seconds + 30) * SERVE_SECOND
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
+        ?? fail Invalid { message: "Cannot start $program" }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            child.abort()
+            fail Invalid { message: "The Mac player did not finish the measurement" }
+        }
+        let wait = std.num.min(deadline - now, watch.next.saturating_sub(now))
+        if (child.wait_within(wait) ?? .Some(.Unknown)).is_some() { break }
+        pace_sample(mut watch)
+    }
+    if (child.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "The Mac player stopped before finishing the measurement" } }
+    let data = std.json.Value.parse_bytes(player_bytes(file)?) ?? fail Invalid { message: PACE_INCOMPLETE }
+    pace_mac_rows(data)?
+    pace_take(job, "mac", assess_with(data, "build", string_value(export_sha(player_bytes(program)?))), watch)?
+}
+
+priv fn pace_mac_rows(data: std.json.Value) fails { Invalid } {
+    let _ = pace_duration(data, 12)?
+    let _ = pace_memory(data)?
+    let bad = Invalid { message: PACE_INCOMPLETE }
+    let .Some(card) = data.get_view("card") else { fail bad }
+    if !pace_values(card, card.len(), card.len()) { fail bad }
+    let .Some(rows) = data.get_view("rows") else { fail bad }
+    let .Some(receipts) = data.get_view("receipts") else { fail bad }
+    if !receipts.is_array() || receipts.len() != rows.len() { fail bad }
+    for i in 0..receipts.len() {
+        let .Some(row) = receipts.at_view(i) else { fail bad }
+        if !row.is_array() || row.len() != 2 && row.len() != 3 { fail bad }
+        let sent = (row.at(0) ?? .Null).as_f64() ?? fail bad
+        if !sent.is_finite() || sent < 0.0 { fail bad }
+        if row.len() == 3 {
+            // The first submission is time zero. Its display callback usually comes just before it.
+            let arrived = (row.at(2) ?? .Null).as_f64() ?? fail bad
+            if !arrived.is_finite() || arrived > sent { fail bad }
+        }
+        let seen = row.at(1) ?? .Null
+        if !seen.is_null() {
+            let value = seen.as_f64() ?? fail bad
+            if !value.is_finite() || value < sent && value != -1.0 { fail bad }
+        }
+    }
+    if data.get_view("mask") is .Some(mask) {
+        let pictures = core_integer(field(mask, "pictures")) ?? fail bad
+        let panels = core_integer(field(mask, "panels")) ?? fail bad
+        if pictures > rows.len() || panels < pictures || panels > pictures * 32 { fail bad }
+    }
+    if has(data, "surfaceChanges") && pace_three(data, rows.len()).is_none() { fail bad }
+}
+
+/// A limit applies to submissions up to the next change. A missed refresh adds no picture.
+priv fn pace_three(data: std.json.Value, pictures: u64) -> Option<u64> {
+    let .Some(changes) = data.get_view("surfaceChanges") else { return .None }
+    if !changes.is_array() || changes.len() == 0 || changes.len() > pictures { return .None }
+    let total = 0u64
+    let first = 0u64
+    let limit = 0u64
+    for i in 0..changes.len() {
+        let .Some(row) = changes.at_view(i) else { return .None }
+        if !row.is_array() || row.len() != 2 { return .None }
+        let at = core_integer(row.at(0) ?? .Null) ?? return .None
+        let next = core_integer(row.at(1) ?? .Null) ?? return .None
+        if at >= pictures || (if i == 0 { at != 0 } else { at <= first }) { return .None }
+        if next == limit || next < 2 || next > 3 { return .None }
+        if limit == 3 { total += at - first }
+        limit = next
+        first = at
+    }
+    if has(data, "surfaceLimit") && core_integer(field(data, "surfaceLimit")) != .Some(limit) { return .None }
+    if limit == 3 { total += pictures - first }
+    .Some(total)
+}

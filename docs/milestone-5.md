@@ -2,6 +2,8 @@
 
 [Quickstart](../README.md) · [Delivery design](delivery.md) · [Verification](verification.md) · [Roadmap](roadmap.md)
 
+> **Historical walkthrough.** This milestone describes the original two-server lab and its tests. For the current Blood commands, follow [Try an update in Wispwake](pixels.md#try-an-update-in-wispwake). The example releases, ports and shell behavior below belong to the earlier implementation.
+
 Install **Wispwake** once, change the lake and then change the scoring rule in Blood. Break the next update on purpose. Recover the first game's rules without losing the points you earned in the second.
 
 ## Open the installed games

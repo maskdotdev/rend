@@ -1,0 +1,260 @@
+// What ./rend pace counts after play has stopped. The receipt keeps the original rows too, so ./rend proof can make
+// its own count without trusting this summary.
+namespace projects
+
+priv fn pace_cell(row: std.json.Value, index: u64) -> f64 {
+    let .Some(cell) = row.at_view(index) else { return 0.0 }
+    cell.as_f64() ?? 0.0
+}
+
+priv fn pace_sort(mut values: Vec<f64>) {
+    values.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+}
+
+/// The sample at the requested fraction, without interpolation. The list is sorted and nonempty.
+priv fn pace_rank(sorted: [f64], part: f64) -> f64 {
+    sorted[std.num.min((part * sorted.len().to_f64()).floor().to_u64(), sorted.len() - 1)]
+}
+
+priv fn pace_distribution(mut values: Vec<f64>) -> std.json.Value {
+    if values.is_empty() { return .Null }
+    let sum = 0.0
+    for value in values { sum += value }
+    pace_sort(mut values)
+    let out = std.json.object()
+    out.push("mean", media_number(sum / values.len().to_f64()))
+    out.push("p50", media_number(pace_rank(values, 0.5)))
+    out.push("p95", media_number(pace_rank(values, 0.95)))
+    out.push("p99", media_number(pace_rank(values, 0.99)))
+    out.push("most", media_number(values[values.len() - 1]))
+    out.finish()
+}
+
+/// A long gap can miss several pictures. Without a pair of presentations there is no measured interval.
+priv fn pace_missed(gaps: [f64], every: f64) -> std.json.Value {
+    if gaps.is_empty() || every <= 0.0 { return .Null }
+    let missed = 0.0
+    for gap in gaps {
+        let beats = (gap / every + 0.5).floor()
+        if beats > 1.0 { missed += beats - 1.0 }
+    }
+    media_number(missed)
+}
+
+priv fn pace_targets(mut out: std.json.ObjectBuilder, gaps: [f64], refresh: f64) {
+    out.push("lateAt60", pace_missed(gaps, 1000.0 / 60.0))
+    if refresh > 0.0 { out.push("lateAtMax", pace_missed(gaps, 1000.0 / refresh)) }
+}
+
+priv const PACE_HZ: [u64; 12] = [24, 30, 48, 60, 72, 80, 90, 100, 120, 144, 165, 240]
+
+/// Only a run of twelve consecutive intervals can establish a different rhythm. Count each such run at its nearest
+/// refresh interval, and combine runs of the same rate even if a late picture separated them.
+priv fn pace_rhythms(gaps: [f64]) -> std.json.Value {
+    let seconds = Vec.filled(PACE_HZ.len(), 0.0f64)
+    let rate = 0u64
+    let count = 0u64
+    let sum = 0.0
+    for gap in gaps {
+        let next = 0u64
+        let best = std.f64.INFINITY
+        for i in 0..PACE_HZ.len() {
+            let difference = (gap - 1000.0 / PACE_HZ[i].to_f64()).abs()
+            if difference < best { best = difference; next = i }
+        }
+        if next != rate {
+            if count >= 12 { seconds[rate] += sum / 1000.0 }
+            rate = next
+            count = 0
+            sum = 0.0
+        }
+        count += 1
+        sum += gap
+    }
+    if count >= 12 { seconds[rate] += sum / 1000.0 }
+    let out: Vec<std.json.Value> = []
+    for n in 0..PACE_HZ.len() {
+        let i = PACE_HZ.len() - n - 1
+        if seconds[i] <= 0.0 { continue }
+        let one = std.json.object()
+        one.push("hz", std.json.Value.from_u64(PACE_HZ[i]))
+        one.push("seconds", media_number(seconds[i]))
+        out.push(one.finish())
+    }
+    media_list(out)
+}
+
+/// A dropped picture extends the gap between its neighbors. A pending callback breaks the series, since the picture
+/// might have been shown. Only the pictures known to have arrived can tell us about latency.
+priv fn pace_presented(mut out: std.json.ObjectBuilder, receipts: std.json.Value, refresh: f64) {
+    let last: Option<f64> = .None
+    let gaps: Vec<f64> = []
+    let latency: Vec<f64> = []
+    let from_refresh: Vec<f64> = []
+    let longest = 0.0
+    let pending = 0u64
+    let dropped = 0u64
+    for i in 0..receipts.len() {
+        let .Some(row) = receipts.at_view(i) else { break }
+        let .Some(seen) = (row.at(1) ?? .Null).as_f64() else { pending += 1; last = .None; continue }
+        if seen == -1.0 { dropped += 1; continue }
+        latency.push(seen - pace_cell(row, 0))
+        if row.len() == 3 { from_refresh.push(seen - pace_cell(row, 2)) }
+        if last is .Some(before) {
+            let gap = seen - before
+            if gaps.is_empty() || gap > longest { longest = gap }
+            gaps.push(gap)
+        }
+        last = .Some(seen)
+    }
+    let shown = std.json.object()
+    shown.push("count", std.json.Value.from_u64(latency.len()))
+    shown.push("dropped", std.json.Value.from_u64(dropped))
+    shown.push("pending", std.json.Value.from_u64(pending))
+    shown.push("intervals", std.json.Value.from_u64(gaps.len()))
+    shown.push("longest", if gaps.is_empty() { .Null } else { media_number(longest) })
+    pace_targets(mut shown, gaps, refresh)
+    if !from_refresh.is_empty() && from_refresh.len() == latency.len() {
+        shown.push("fromRefresh", pace_distribution(mut from_refresh))
+    }
+    let delay = pace_distribution(mut latency)
+    shown.push("latency", delay.clone())
+    out.push("presented", shown.finish())
+    if !delay.is_null() {
+        // Nobody pressed a button. A press would wait up to one tick before the picture that shows its result.
+        let response = std.json.object()
+        response.push("estimate", .Bool { value: true })
+        response.push("mean", media_number(1000.0 / 120.0 + report_number(delay, "mean")))
+        response.push("p95", media_number(1000.0 / 60.0 + report_number(delay, "p95")))
+        out.push("response", response.finish())
+    }
+}
+
+priv const PACE_WINDOW: f64 = 120000.0 // ms
+priv const PACE_THERMAL: [str; 4] = ["nominal", "fair", "serious", "critical"]
+
+/// Time and processor time are milliseconds, memory is bytes and energy is millijoules. Power excludes the screen.
+/// Some devices have neither an energy estimate nor a thermal sensor.
+priv fn pace_usage(samples: std.json.Value, start: f64, end: f64) -> std.json.Value {
+    let from = samples.len()
+    let to = samples.len()
+    let memory = 0.0
+    let thermal = 0.0
+    for i in 0..samples.len() {
+        let .Some(row) = samples.at_view(i) else { break }
+        let at = pace_cell(row, 0)
+        if at < start || at > end { continue }
+        if from == samples.len() { from = i }
+        to = i
+        memory = std.f64.max(memory, pace_cell(row, 2))
+        thermal = std.f64.max(thermal, pace_cell(row, 4))
+    }
+    let first = samples.at(from) ?? .Null
+    let last = samples.at(to) ?? .Null
+    let time = pace_cell(last, 0) - pace_cell(first, 0)
+    let out = std.json.object()
+    out.push("processorPercent", if time > 0.0 { media_number(100.0 * (pace_cell(last, 1) - pace_cell(first, 1)) / time) } else { .Null })
+    out.push("memory", media_number(memory))
+    out.push("milliwatts", if time > 0.0 && !(last.at(3) ?? .Null).is_null() {
+        media_number(1000.0 * (pace_cell(last, 3) - pace_cell(first, 3)) / time)
+    } else { .Null })
+    out.push("thermal", if !(last.at(4) ?? .Null).is_null() && thermal < 4.0 { string_value(PACE_THERMAL[thermal.to_u64()]) } else { .Null })
+    out.finish()
+}
+
+priv fn pace_resources(samples: std.json.Value) -> std.json.Value {
+    let end = pace_cell(samples.at(samples.len() - 1) ?? .Null, 0)
+    let out = std.json.object()
+    out.push("all", pace_usage(samples, 0.0, std.f64.INFINITY))
+    if end >= 2.0 * PACE_WINDOW {
+        out.push("first", pace_usage(samples, 0.0, PACE_WINDOW))
+        out.push("last", pace_usage(samples, end - PACE_WINDOW, std.f64.INFINITY))
+    }
+    out.finish()
+}
+
+/// The caller has checked the rows. Browser, portable and Mac rows have the same first five columns. The Mac also
+/// reports how much of a submission was spent waiting for each resource, across all its retries.
+priv fn pace_summary(found: std.json.Value) -> std.json.Value {
+    let .Some(rows) = found.get_view("rows") else { return .Null }
+    let .Some(first) = rows.at_view(0) else { return .Null }
+    let width = first.len()
+    let refresh = report_number(found, "refresh")
+    let gaps: Vec<f64> = []
+    let work: Vec<f64> = []
+    let tick: Vec<f64> = []
+    let draw: Vec<f64> = []
+    let show: Vec<f64> = []
+    let waiting: Vec<f64> = []
+    let list: Vec<f64> = []
+    let drawable: Vec<f64> = []
+    let card: Vec<f64> = []
+    let sums: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let stall = 0.0
+    let all = 0.0
+    let over = 0u64
+    let least = pace_cell(first, 4)
+    let most = least
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { break }
+        let gap = pace_cell(row, 0)
+        gaps.push(gap)
+        all += gap
+        if gap > 100.0 { over += 1 }
+        tick.push(pace_cell(row, 1))
+        draw.push(pace_cell(row, 2))
+        show.push(pace_cell(row, 3))
+        work.push(tick[i] + draw[i] + show[i])
+        let quads = pace_cell(row, 4)
+        least = std.f64.min(least, quads)
+        most = std.f64.max(most, quads)
+        if width > 5 { waiting.push(pace_cell(row, 5)) }
+        if width >= 11 {
+            list.push(pace_cell(row, 6))
+            drawable.push(waiting[i] - list[i])
+            stall = std.f64.max(stall, pace_cell(row, 7))
+            for j in 0..4u64 { sums[j] += pace_cell(row, 8 + j) }
+        }
+    }
+    if found.get_view("card") is .Some(times) { for i in 0..times.len() { card.push(pace_cell(times, i)) } }
+    let rhythms = pace_rhythms(gaps)
+    pace_sort(mut gaps)
+    let beat = pace_rank(gaps, 0.5)
+    let out = std.json.object()
+    out.push("pictures", std.json.Value.from_u64(rows.len()))
+    out.push("seconds", media_number(all / 1000.0))
+    out.push("rate", if all > 0.0 { media_number(rows.len().to_f64() * 1000.0 / all) } else { .Null })
+    out.push("display", if beat > 0.0 { media_number(1000.0 / beat) } else { .Null })
+    out.push("rhythms", rhythms)
+    out.push("late", pace_missed(gaps, beat))
+    pace_targets(mut out, gaps, refresh)
+    if pace_three(found, rows.len()) is .Some(allowed) { out.push("allowedThree", std.json.Value.from_u64(allowed)) }
+    if found.get_view("receipts") is .Some(receipts) && receipts.is_array() { pace_presented(mut out, receipts, refresh) }
+    if found.get_view("samples") is .Some(samples) && samples.len() > 1 { out.push("resources", pace_resources(samples)) }
+    out.push("typical", media_number(beat))
+    out.push("p95", media_number(pace_rank(gaps, 0.95)))
+    out.push("over100", std.json.Value.from_u64(over))
+    if width >= 11 {
+        let stalls = std.json.object()
+        stalls.push("list", pace_distribution(mut list))
+        stalls.push("drawable", pace_distribution(mut drawable))
+        stalls.push("longest", media_number(stall))
+        stalls.push("listMisses", media_number(sums[0]))
+        stalls.push("drawableMisses", media_number(sums[1]))
+        stalls.push("unusedLists", media_number(sums[2]))
+        if width >= 12 { stalls.push("resumed", media_number(sums[3])) }
+        out.push("stalls", stalls.finish())
+    }
+    out.push("longest", media_number(gaps[gaps.len() - 1]))
+    out.push("work", pace_distribution(mut work))
+    out.push("tick", pace_distribution(mut tick))
+    out.push("draw", pace_distribution(mut draw))
+    out.push("show", pace_distribution(mut show))
+    out.push("card", pace_distribution(mut card))
+    out.push("waiting", pace_distribution(mut waiting))
+    let quads = std.json.object()
+    quads.push("least", media_number(least))
+    quads.push("most", media_number(most))
+    out.push("quads", quads.finish())
+    out.finish()
+}

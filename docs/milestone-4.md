@@ -2,6 +2,8 @@
 
 [Quickstart](../README.md) · [Solo encounter and setup](milestone-3.md) · [Client replay](preview-protocol.md#record-a-fractara-encounter) · [Checks](verification.md)
 
+> **Current commands.** To follow this milestone with the [local Node adapter](games.md#debug-multiplayer), use `./rend dev fractara --duo --restart` to start and `./rend live fractara --duo COMMAND` for each control below. Stop the adapter with `./rend dev --server --stop`. Unnamed `live` commands control Wispwake.
+
 Give Rowan and Briar the same enemy. Let Briar land the killing blow, then go back and give Rowan that turn. Both results come from real Fractara servers. You can inspect both inventories before you discard the alternate outcome.
 
 ## Open both seats

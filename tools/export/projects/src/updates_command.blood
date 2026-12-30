@@ -41,9 +41,14 @@ priv struct UpdatesAsk {
 /// The command and its options. Whatever fails here is a misuse that has touched nothing.
 priv fn updates_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
     let given = dev_given("ota game", args, ["--targets", "--page", "--target", "--browser", "--dir"], ["--json"])?
+    updates_parsed(given)?
+}
+
+priv fn updates_parsed(given: DevGiven, shortcut: str = "") -> UpdatesAsk fails { Invalid } {
     let command = if given.words.is_empty() { "" } else { given.words[0].clone() }
     if given.values.contains("--help") || command == "help" { return UpdatesAsk {} }
     if !core_among(UPDATES_COMMANDS, command) { fail Invalid { message: "Choose a command from ${std.text.join(UPDATES_COMMANDS.to_vec(), ", ")}" } }
+    let label = if shortcut == "" { command.clone() } else { shortcut.clone() }
     let takes: Vec<str> = match command {
         "sign" => ["--targets", "--page"]
         "activate" => ["--target", "--browser"]
@@ -52,7 +57,7 @@ priv fn updates_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
         _ => []
     }
     for option in ["--targets", "--page", "--target", "--browser"] {
-        if given.values.contains(option) && !takes.contains(option) { fail Invalid { message: "$command does not accept $option" } }
+        if given.values.contains(option) && !takes.contains(option) { fail Invalid { message: "$label does not accept $option" } }
     }
     if given.words.len() < 2 { fail Invalid { message: "$command needs the name or the folder of a game" } }
     let rest = given.words[2..]
@@ -181,8 +186,13 @@ priv fn updates_play(mut it: Installation, ask: UpdatesAsk, feed: str, watched: 
     defer std.sys.Signals.close(move signals) ?? ()
     let play = Playing { ask: ask.clone(), feed: feed.clone(), watched: watched.clone(), hidden: hidden.clone() }
     defer updates_leave(move play)
+    let watch = "${it.dir}/$OTA_WATCH"
+    if ask.command == "start" && !ota_watching(watch)? { build_write(watch, OTA_MARK)? }
+    defer { if ask.command == "start" { let _ = std.sys.Fs.remove(watch) ?? () } }
     updates_begin(mut it, mut play)?
-    while updates_turn(mut it, mut play)? { if (std.sys.Signals.wait(signals, .Some(UPDATES_REST)) ?? .None).is_some() { break } }
+    while (ask.command != "start" || path_exists(watch)) && updates_turn(mut it, mut play)? {
+        if (std.sys.Signals.wait(signals, .Some(UPDATES_REST)) ?? .None).is_some() { break }
+    }
     installation_save(mut it, client_save(mut play.client)?)?
 }
 
@@ -225,29 +235,48 @@ priv fn updates_refused(reason: str) -> std.json.Value {
     (move out).finish()
 }
 
+priv fn updates_sign(root: str, cwd: str, ask: UpdatesAsk, project: std.json.Value, publisher: str, name: str) -> Release
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let outputs: Vec<(str, str)> = []
+    if ask.targets.is_empty() || ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { path_resolve(cwd, ask.page) })) }
+    if ask.targets.contains("macos") { outputs.push(("macos", app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
+    publisher_sign(publisher, name, release_contract(project), outputs, publisher_now() + PUBLISHER_WEEK)?
+}
+
 /// Runs one command and returns its status.
 priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { Invalid, Unshown } {
     let found = find_game(root, cwd, ask.game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
-    let contract = release_contract(project)
     let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { path_resolve(cwd, ask.dir) }
+    if ota_archive(dir, ask)? { return 0 }
     let publisher = "$dir/publisher"
-    if ask.command == "create" {
+    let preparing = core_among(["init", "start", "trial"], ask.command)
+    if ask.command == "create" || (preparing && !path_exists(publisher)) {
         publisher_create(publisher)?
-        updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("created")), ("publisher", string_value(publisher))]), ask.json)
-        return 0
+        if !preparing {
+            updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("created")), ("publisher", string_value(publisher))]), ask.json)
+            return 0
+        }
     }
     if !path_exists("$publisher/public.key") { fail Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
-    if ask.command == "sign" || ask.command == "rollback" {
-        let until = publisher_now() + PUBLISHER_WEEK
-        let release = if ask.command == "rollback" { publisher_withdraw(publisher, found.name, ask.sequence, until)? } else {
-            let outputs: Vec<(str, str)> = []
-            if ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { path_resolve(cwd, ask.page) })) }
-            if ask.targets.contains("macos") { outputs.push(("macos", app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
-            publisher_sign(publisher, found.name, contract, outputs, until)?
+    if preparing && !path_exists("$publisher/feed/$STORE_STATE") {
+        let _ = updates_sign(root, cwd, ask, project, publisher, found.name)?
+    }
+    if core_among(["sign", "rollback", "init"], ask.command) {
+        let release = match ask.command {
+            "rollback" => publisher_withdraw(publisher, found.name, ask.sequence, publisher_now() + PUBLISHER_WEEK)?
+            "init" => release_open(feed_head(publisher)?, publisher_key(publisher)?)?
+            _ => updates_sign(root, cwd, ask, project, publisher, found.name)?
         }
-        let out = updates_said("signed")
+        if release.title != found.name { fail Invalid { message: "This feed is for ${release.title}, expected ${found.name}" } }
+        if ask.command == "init" {
+            let signed = [one.0.clone() for one in release.targets]
+            for target in ask.targets {
+                if !signed.contains(target) { fail Invalid { message: "This feed already has a release. Run ./rend ota publish with --targets to add $target" } }
+            }
+        }
+        let out = updates_said(if ask.command == "init" { "ready" } else { "signed" })
         for (name, value) in updates_offer(release) { out.push(name, value) }
         updates_print((move out).finish(), ask.json)
         return 0
@@ -255,32 +284,28 @@ priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
 
     let key = publisher_key(publisher)?
     let installed = "$dir/installed/${ask.target}"
-    if ask.command == "status" {
-        let offered: std.json.Value = if path_exists("$publisher/feed/state.json") { updates_object(updates_offer(release_open(feed_head(publisher)?, key)?)) } else { .Null }
-        if !path_exists(installed) {
-            updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("not installed")), ("offered", offered)]), ask.json)
-            return 0
-        }
-        let it = installation_open(installed, key, found.name, ask.target, contract)?
-        defer installation_close(move it)
-        let known = installation_told(it, "")
-        let out = updates_said(if known.sequence.is_some() { "installed" } else { "not installed" })
-        out.push("installed", updates_object(updates_known(known)))
-        out.push("offered", offered)
+    if ask.command == "status" || ask.command == "report" {
+        updates_print(ota_status(ask, publisher, installed, key, found.name)?, ask.json)
+        return 0
+    }
+    if ask.command == "stop" {
+        let out = updates_said(ota_stop(installed)?)
         updates_print((move out).finish(), ask.json)
         return 0
     }
     // The browsers come first, because a missing one is no fault of the release.
     let hidden = if ask.target == "web" { page_browser(ask.browser, false)? } else { "" }
-    let watched = if ask.target == "web" && ask.command == "play" { page_browser(ask.browser, true)? } else { "" }
+    let watched = if ask.target == "web" && (ask.command == "play" || ask.command == "start") { page_browser(ask.browser, true)? } else { "" }
     // One that quits early must not end this command.
     std.sys.Process.ignore_sigpipe()
-    let it = installation_open(installed, key, found.name, ask.target, contract)?
+    let it = installation_open(installed, key, found.name, ask.target, release_contract(project))?
     defer installation_close(move it)
     if ask.command == "play" { updates_play(mut it, ask, publisher, watched, hidden)?; return 0 }
     let done = installation_activate(mut it, publisher) { one => client_trial(ask, hidden, one) }?
     updates_print(updates_outcome(done), ask.json)
-    if done.outcome == "rolled-back" || done.outcome == "blocked" { 1 } else { 0 }
+    if done.outcome == "rolled-back" || done.outcome == "blocked" { return 1 }
+    if ask.command == "start" { updates_play(mut it, ask, publisher, watched, hidden)? }
+    0
 }
 
 /// 2 for a misuse and 1 for everything else that did not work.
@@ -293,6 +318,12 @@ priv fn updates_command(root: str, cwd: str, args: [str])
         return 2
     } }
     if ask.command == "help" { std.sys.Stdio.write_out(UPDATES_HELP) ?? (); return 0 }
+    updates_execute(root, cwd, ask)
+}
+
+priv fn updates_execute(root: str, cwd: str, ask: UpdatesAsk)
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
+    let json = ask.json
     try { updates_run(root, cwd, ask)? } catch {
         Invalid { message } => { updates_failed(message, json); 1 }
         Unshown { message } => { updates_failed(message, json); 1 }
