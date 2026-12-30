@@ -310,6 +310,9 @@ const char *pieces_try(void *library, const void *copy, uint32_t *list, uint32_t
     // As much room as there can be, so that all that is in view or comes soon has its turn.
     const char *wrong = !trial || !g.desk_open(trial, 1, 256, 1, packed) ? "desk_open" : !g.desk_settle(copy, 1, trial, 1, list, words, 0) ? "desk_settle" : NULL;
     const uint32_t *act = (const uint32_t *)trial;
+#ifdef REND_PIECES_TILES
+    uint32_t asked[64], waiting = 0; // They come together, because the desk goes through all it has after each arrival.
+#endif
     // Every job is done at once, until there is none in two pictures.
     for (uint32_t now = 1, still = 0; !wrong && still < 2 && now < 1 << 16; now++) {
         const uint32_t what = g.desk_next(copy, 1, trial, 1, now, 0);
@@ -322,7 +325,11 @@ const char *pieces_try(void *library, const void *copy, uint32_t *list, uint32_t
             g.desk_ended(trial, 1, painter, ticket, 0, now);
         }
 #ifdef REND_PIECES_TILES
-        if (what == FETCH) g.desk_arrived(trial, 1, act[0], 1, 0, now);
+        if (what == FETCH) asked[waiting++] = act[0];
+        if (what != FETCH || waiting == 64) {
+            if (waiting) still = 0;
+            while (waiting) g.desk_arrived(trial, 1, asked[--waiting], 1, 0, now);
+        }
 #endif
     }
     if (!wrong && g.desk_unfinished(trial, 1) && g.desk_used(trial, 1) < 256)

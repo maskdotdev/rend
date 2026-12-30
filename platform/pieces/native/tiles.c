@@ -187,6 +187,11 @@ bool tiles_fetch(uint32_t ticket, uint32_t source, uint32_t z, uint32_t x, uint3
     tile->most = sources[source - 1].most;
     tile->held = 1;
     tickets[at] = ticket;
+#ifdef REND_TRIAL
+    // The trial of an update judges the game and not the network. Each tile counts as one that the server does not have.
+    if (getenv("REND_TRIAL_FILE") && !getenv("REND_TRIAL_KEEP")) tile_end(tile, 204);
+    else
+#endif
     fetch_start(tile, ticket, address);
     return true;
 }

@@ -36,6 +36,12 @@ priv fn real_game(name: str) -> RealGame {
             badCode: RealEdit { file: "src/museum.blood", from: "p.place.to_i32() / ROWS / IN_ROOM", to: "p.place.to_i32() / (w.x - w.x) / IN_ROOM", why: ["division", "unreachable"] },
             badArt: RealEdit { file: "painter/src/painter.blood", from: "if given.data.len() != 3 { return .Failed }", to: "if given.data.len() == 3 { return .Failed }", why: ["ainter"] },
         },
+        // Its pieces wait for tiles of a server that no trial reaches.
+        "mosaic" => RealGame {
+            name: name.clone(), folder: "tests/games", save: .None,
+            code: RealEdit { file: "", from: "", to: "" }, art: RealEdit { file: "", from: "", to: "" }, badCode: RealEdit { file: "", from: "", to: "" },
+            badArt: RealEdit { file: "painter/src/painter.blood", from: "if given.data.len() != 2 ||", to: "if given.data.len() == 2 ||", why: ["ainter"] },
+        },
         // Pictures by name, which only the test below changes.
         "album" => RealGame {
             name: name.clone(), folder: "tests/games", save: .None,
@@ -332,8 +338,22 @@ priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     if real_works(it, "0 withdrawn 3/3 -")? != first { fail Invalid { message: "the rollback did not bring release 1 back" } }
 }
 
-priv fn real_album_said(target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    try { real_album(target)?; "" } catch {
+/// A game whose server nobody reaches is still a good release. Its painter gets empty tiles in a trial, so a broken one shows.
+priv fn real_mosaic(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    let it = real_new("mosaic", target)?
+    defer real_end(move it)
+    for name in ["day", "night"] { let _ = real_edit(it, RealEdit { file: "export.json", from: "\"stones/$name/", to: "\"https://tiles.invalid/$name/" })? }
+    let _ = real_rend(it, ["create"])?
+    real_sign(it, 1)?
+    let _ = real_works(it, "0 installed 1/1 -")?
+    let _ = real_edit(it, it.game.badArt)?
+    real_sign(it, 2)?
+    let (said, status) = real_rend(it, ["activate", "--target", target.clone()])?
+    if real_word(said, status) != "1 rolled-back 1/2 -" || !explain_text(said, "reason").contains("ainter") { fail Invalid { message: said.encode() } }
+}
+
+priv fn real_short(name: str, target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try { if name == "album" { real_album(target)? } else { real_mosaic(target)? }; "" } catch {
         Invalid { message } => message
         Unshown { message } => "not shown: $message"
     }
@@ -341,9 +361,18 @@ priv fn real_album_said(target: str) -> str needs { std.sys.Fs, std.sys.Env, std
 
 @tag("browser")
 @timeout(ms: 600000)
-test "real updates: pictures by name in a browser" { provide { std.sys.Host } { assert real_album_said("web") == "" } }
+test "real updates: pictures by name in a browser" { provide { std.sys.Host } { assert real_short("album", "web") == "" } }
 
 @tag("app")
 @target(os: "macos")
 @timeout(ms: 600000)
-test "real updates: pictures by name on a Mac" { provide { std.sys.Host } { assert real_album_said("macos") == "" } }
+test "real updates: pictures by name on a Mac" { provide { std.sys.Host } { assert real_short("album", "macos") == "" } }
+
+@tag("browser")
+@timeout(ms: 600000)
+test "real updates: tiles that never come in a browser" { provide { std.sys.Host } { assert real_short("mosaic", "web") == "" } }
+
+@tag("app")
+@target(os: "macos")
+@timeout(ms: 600000)
+test "real updates: tiles that never come on a Mac" { provide { std.sys.Host } { assert real_short("mosaic", "macos") == "" } }
