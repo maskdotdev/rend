@@ -30,6 +30,9 @@ const MATERIAL: u32 = 128 // and all above
 const ADD: u32 = 0x100
 const FINE: u32 = 0x200
 const MIRROR: u32 = 0x400
+// A game marks what only stands in and what hides it. A player may leave the first out where that changes no pixel, and here all is drawn.
+const STANDS_IN: u32 = 0x1000
+const HIDES: u32 = 0x2000
 
 const MAX_SIDE: u64 = 4096 // of a picture and of a stage
 const MIN_STAGE: u32 = 16
@@ -314,11 +317,11 @@ fn piece_art(p: Piece) -> Art {
 }
 
 fn Quad.known(q: Quad, art: Art) -> bool {
-    if q.flags & 0xf800 != 0 || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
+    if q.flags & 0xc800 != 0 || q.flags & HIDES != 0 && q.page != PAINTED || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
     if q.kind >= MATERIAL {
         // One without a source names no page.
         if !MATERIALS || q.flags & (ADD | MIRROR) != 0 { return false }
-        if q.across == 0 && q.down == 0 { return q.page == 0 && q.flags == 0 }
+        if q.across == 0 && q.down == 0 { return q.page == 0 && q.flags & ~STANDS_IN == 0 }
         return q.across != 0 && q.down != 0 && q.left + q.across <= art.width && q.top + q.down <= art.height
     }
     if q.kind > GLYPH { return false }

@@ -1,0 +1,10 @@
+{
+  "id": "games.test.atrium", "title": "Atrium", "display": "Atrium", "description": "Cross a floor of large slabs. Space changes the light, G shows samples of it and T tilts the view.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "keys": 63, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "ArrowDown": 4, "Space": 8, "KeyG": 16, "KeyT": 32 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Go" },
+  "policies": ["steady", "curious"], "metrics": { "crossed": "max", "ticks": "max" },
+  "tape": { "magic": ["ATR1"], "extension": "atrium" },
+  "presentation": { "atlas": "atlas.png", "fragment": ["floor.frag"] },
+  "pieces": { "painter": "painter", "side": 256, "memoryMiB": 16, "covers": true }
+}

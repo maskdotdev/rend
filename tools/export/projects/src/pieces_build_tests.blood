@@ -27,10 +27,20 @@ test "pieces: the settings have limits and usual values" {
         assert pieces_asked(r#""painter":"painter","blocks":true"#).contains(r#""blocks":true"#)
         assert !pieces_asked(r#""painter":"painter","blocks":false"#).contains("blocks")
         assert pieces_asked(r#""painter":"painter","blocks":"bc7""#).contains("pieces.blocks")
+        assert pieces_asked(r#""painter":"painter","covers":true"#).contains(r#""covers":true"#) && pieces_asked(r#""painter":"painter","covers":1"#).contains("pieces.covers")
         assert !pieces_asked(r#""painter":"painter""#, 12).contains("leave room")
         assert pieces_asked(r#""painter":"painter""#, 13).contains("leave room for 12")
         assert pieces_asked(r#""painter":"painter","beside":true"#, 12).contains("leave room for 11")
     }
+}
+
+priv fn pieces_calls(more: str) -> str { pieces_desk(std.json.Value.parse("{\"pieces\":{\"painter\":\"p\"$more}}") ?? .Null) }
+
+test "pieces: only a game that asks has the call that leaves out what stands in, with tiles or without" {
+    let tiles = ",\"tiles\":[{\"address\":\"a\",\"mostKiB\":1}],\"tilesMiB\":1"
+    assert !pieces_calls("").contains("rend_desk_cover") && !pieces_calls(tiles).contains("rend_desk_cover")
+    assert pieces_calls(",\"covers\":true").contains("d: [pieces.Desk], mut list: [u32], across: u32, down: u32) -> u32 { d[0].state.cover(")
+    assert pieces_calls("$tiles,\"covers\":true").contains("d: [pieces.TiledDesk], mut list: [u32], across: u32, down: u32) -> u32 { d[0].desk.state.cover(")
 }
 
 // The compiled painter with memory laid out as a page does it.

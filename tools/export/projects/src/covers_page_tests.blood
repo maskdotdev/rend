@@ -1,0 +1,154 @@
+// Plays the atrium in Chromium and WebKit and compares every picture without what only stands in with the same one that has all of
+// it, see "What only stands in" in docs/drawing.md.
+namespace projects
+
+/// Stands between a page and its module. `bare` leaves everything in the list and `frozen` holds back all work on pieces. `seen` has
+/// how many quads went and how often the picture then painted its stage, before and after. Turned quads count whole.
+priv const COVERS_BETWEEN: str = r#"{ const make = WebAssembly.instantiate
+window.bare = window.frozen = false
+const area = (memory, at) => { const w = new Uint32Array(memory.buffer, at), stage = w[36] * w[37]; let sum = 0
+  for (let i = 0, q = 40; i < w[32]; i++, q += 8) { const x = (w[q] << 8 >> 8) / 256, y = (w[q + 1] << 8 >> 8) / 256
+    const a = (w[q + 2] & 65535 | w[q] >>> 24 << 16) / 256, b = (w[q + 2] >>> 16 | w[q + 1] >>> 24 << 16) / 256
+    sum += w[q + 7] >>> 16 ? 4 * a * b : Math.max(0, Math.min(x + a, w[36]) - Math.max(x - a, 0)) * Math.max(0, Math.min(y + b, w[37]) - Math.max(y - b, 0)) }
+  return sum / stage }
+WebAssembly.instantiate = async (...all) => { const made = await make(...all), game = made.instance ?? made
+  if (!game.exports.rend_desk_cover) return made
+  const exports = { ...game.exports }, { memory, rend_desk_cover: cover, rend_desk_next: next } = exports
+  exports.rend_desk_next = (...given) => window.frozen ? 0 : next(...given)
+  exports.rend_desk_cover = (...given) => { const before = area(memory, given[2])
+    window.again = times => { const list = new Uint32Array(memory.buffer, given[2], 4096), kept = window.kept; let spent = 0
+      for (let i = 0; i < 2; i++) { const from = performance.now(); for (let n = 0; n < times; n++) { list.set(kept); if (!i) cover(...given) }; spent += (i ? -1 : 1) * (performance.now() - from) }
+      return spent * 1000 / times }
+    window.kept = new Uint32Array(memory.buffer, given[2], 4096).slice()
+    const gone = window.bare ? 0 : cover(...given)
+    window.seen = [gone, before, area(memory, given[2])]
+    return gone }
+  const instance = { exports }
+  return made.instance ? { module: made.module, instance } : instance } }"#
+
+priv fn covers_game(root: str, blocks: bool) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = resolve_game(root, Found { name: "atrium", home: "tests/games/atrium" }, .None, false, true)?.project.clone()
+    if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
+    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+}
+
+/// Shows the same world twice, as a player does and with everything in it, and returns how many quads were left out.
+priv fn covers_same(mut c: Chrome, tab: str, what: str) -> u64 needs { std.sys.Process } fails { Invalid } {
+    let said = c.ask(tab, "(() => { frozen = true; const look = on => { bare = on; seen = null; advance(1); return [new Uint8Array(rendTest.pixels()), seen] }
+        const [a, now] = look(false), [b, all] = look(true); bare = frozen = false
+        let off = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) off++
+        return [off, a.length === b.length && now && all?.[0] === 0 ? 0 : 1, now?.[0]] })()")?
+    if explain_item(said, 0).as_u64() != .Some(0) || explain_item(said, 1).as_u64() != .Some(0) { fail Invalid { message: "$what: ${said.encode()} bytes differ without what stands in" } }
+    explain_item(said, 2).as_u64() ?? 99
+}
+
+priv fn covers_tap(mut c: Chrome, tab: str, key: str) needs { std.sys.Process } fails { Invalid } {
+    c.hold(tab, key)?
+    let _ = c.ask(tab, "advance(1)")?
+    c.release(tab, key)?
+    let _ = c.ask(tab, "advance(1)")?
+}
+
+priv fn covers_want(what: str, got: u64, good: u64) fails { Invalid } { if got != good { fail Invalid { message: "$what: $got quads were left out and not $good" } } }
+
+priv fn covers_play(root: str, mut c: Chrome, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = covers_game(root, false)?
+    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$COVERS_BETWEEN")?
+    c.go(tab, g.url)?
+    c.until(tab, PAGE_READY, "ready")?
+    // A run begins with its first key and draws every tick from then on. Nothing is there yet, then drafts, then all.
+    let _ = c.ask(tab, "frozen = true")?
+    covers_tap(mut c, tab, "ArrowLeft")?
+    covers_want("The first picture", covers_same(mut c, tab, "The first picture")?, 0)?
+    pieces_rest(mut c, tab, "the start", 12)?
+    covers_want("The start", covers_same(mut c, tab, "The start")?, 2)?
+    let rest = c.ask(tab, "seen[1]")?.as_f64() ?? 0.0
+    let _ = c.ask(tab, "advance(1)")?
+    let less = c.ask(tab, "seen[2]")?.as_f64() ?? 9.0
+    std.sys.Stdio.eprintln("$kind: the stage is painted $less times and not $rest times")
+    if less > rest - 1.9 { fail Invalid { message: "The picture at rest is painted $less times after $rest" } }
+    g.agrees(root, mut c, tab, "the atrium")?
+    let spent = c.ask(tab, "bare = false, advance(1), again(20000)")?.as_f64() ?? 0.0
+    std.sys.Stdio.eprintln("$kind: a look at the list takes $spent microseconds")
+    // The time of the renderer, in turns, so that whatever else this computer does meets both alike.
+    let times = c.say(tab, "(() => { const gl = $PAGE_CARD, name = gl.getExtension('WEBGL_debug_renderer_info'), one = new Uint8Array(4), all = [[], []]; frozen = true
+        for (let i = 0; i < 42; i++) { bare = i % 2 === 1; const from = performance.now(); for (let n = 0; n < 10; n++) { advance(1); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one) }; all[i % 2].push((performance.now() - from) / 10) }
+        bare = frozen = false; return all.map(some => some.sort((a, b) => a - b)[10].toFixed(2)).join(' ms and not ') + ' ms on ' + gl.getParameter(name ? name.UNMASKED_RENDERER_WEBGL : gl.RENDERER) })()")?
+    std.sys.Stdio.eprintln("$kind: half of all pictures take less than $times")
+
+    // A walk between the pixels, on several screens. Every edge of a slab lies somewhere else each time.
+    let hidden = 0u64
+    let shown = 0u64
+    for (size, sharp) in [(PIECES_WIDE, 1u64), ([533, 300], 2), ([500, 500], 1), ([900, 260], 1)] {
+        c.size(tab, size, sharp)?
+        let _ = c.ask(tab, "advance(2)")?
+        for step in 0..12u64 {
+            let key = if step % 4 == 3 { "ArrowDown" } else { "ArrowRight" }
+            c.hold(tab, key)?
+            let _ = c.ask(tab, "advance(3)")?
+            c.release(tab, key)?
+            let _ = c.ask(tab, "advance(1)")?
+            if step % 3 == 0 { std.sys.Clock.sleep(std.time.millis(30)) }
+            if covers_same(mut c, tab, "Step $step at ${size[0]} x ${size[1]}")? == 2 { hidden += 1 } else { shown += 1 }
+        }
+    }
+    std.sys.Stdio.eprintln("$kind: of ${hidden + shown} pictures of a walk $hidden leave out what stands in")
+    if hidden < 24 { fail Invalid { message: "Only $hidden pictures of a walk left something out" } }
+    c.size(tab, PIECES_WIDE)?
+    pieces_rest(mut c, tab, "the walk", 12)?
+
+    // While a new version comes, the old one stands in, and so does all under it.
+    covers_tap(mut c, tab, "Space")?
+    covers_want("Another light", covers_same(mut c, tab, "Another light")?, 0)?
+    pieces_rest(mut c, tab, "another light", 12)?
+    covers_want("The new version", covers_same(mut c, tab, "The new version")?, 2)?
+    // Slabs that lie askew have soft borders between them.
+    covers_tap(mut c, tab, "KeyT")?
+    pieces_rest(mut c, tab, "the tilt", 12)?
+    covers_want("A tilted floor", covers_same(mut c, tab, "A tilted floor")?, 0)?
+    covers_tap(mut c, tab, "KeyT")?
+    // Each sample has dust of its own, and one is too small for its dust.
+    covers_tap(mut c, tab, "KeyG")?
+    pieces_rest(mut c, tab, "the samples", 6)?
+    covers_want("The samples", covers_same(mut c, tab, "The samples")?, 5)?
+    covers_tap(mut c, tab, "KeyG")?
+    pieces_rest(mut c, tab, "the floor", 12)?
+    c.lose(tab)?
+    let _ = c.ask(tab, "seen = null; frozen = true; advance(1)")?
+    covers_want("A new graphics card", c.ask(tab, "seen?.[0]")?.as_u64() ?? 99, 0)?
+    let _ = c.ask(tab, "frozen = false")?
+    covers_tap(mut c, tab, "ArrowLeft")? // the loss stopped the run
+    pieces_rest(mut c, tab, "the new card", 12)?
+    covers_want("What the new card shows", covers_same(mut c, tab, "What the new card shows")?, 2)?
+    c.close_tab(tab)?
+
+    // Blocks keep what is opaque opaque.
+    let packed = covers_game(root, true)?
+    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$COVERS_BETWEEN")?
+    c.go(tab, packed.url)?
+    c.until(tab, PAGE_READY, "ready")?
+    covers_tap(mut c, tab, "ArrowLeft")?
+    pieces_rest(mut c, tab, "the blocks", 12)?
+    covers_want("Blocks", covers_same(mut c, tab, "Blocks")?, 2)?
+}
+
+priv fn covers_in(kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let done = try {
+        let root = std.sys.Fs.resolve(".") ?? "."
+        let c = chrome_open(kind)?
+        let done = try { covers_play(root, mut c, kind)? }
+        "${pond_said(done)}${chrome_close(move c)}"
+    }
+    let said = match done { .Ok(thrown) => thrown.clone(), .Err(Invalid { message }) => message.clone() }
+    if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
+    assert said == ""
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "covers: a page leaves out what finished pieces hide and shows the same pixels" { provide { std.sys.Host } { covers_in("chromium") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "covers: WebKit: a page leaves out what finished pieces hide and shows the same pixels" { provide { std.sys.Host } { covers_in("webkit") } }

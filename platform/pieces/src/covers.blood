@@ -1,0 +1,147 @@
+namespace pieces
+
+// Takes out what a game drew only to stand in for its painted pieces, once finished ones hide every pixel of it. See "What only
+// stands in" in docs/drawing.md. Only a game with `covers` is built with this file. The list decides, together with what lies
+// on the card and the size of the screen. Whatever is not certain is drawn as before.
+
+const STANDS_IN: u32 = 1 << 12 // in the last word of a quad, see engine/src/covers.blood
+const HIDES: u32 = 1 << 13
+const SPRITE: u32 = 1
+const RING: u32 = 4
+const ELLIPSE: u32 = 5
+const MATERIAL: u32 = 128
+const ADD: u32 = 0x100
+const FINE: u32 = 0x200
+const MOST: u64 = 128 // opaque quads that count
+const LOOKS: u32 = 512 // how often one picture goes through them at most
+
+/// Pixels of the screen. The right and the bottom ones are the first outside.
+@derive(Copy, Eq)
+struct Pane { left: i64 = 0, top: i64 = 0, right: i64 = 0, bottom: i64 = 0 }
+
+@inline
+@overflow(wrap)
+priv fn signed(word: u32) -> i64 { ((word & 0xffffff) ^ 0x800000).to_i64() - 0x800000 }
+
+/// The first pixel of the edge at `at` 256ths of the stage, which is ceil(edge - 0.5 - 1/512). A shader works that out with 24
+/// bits, from a middle and half a size that add up to `reach`. `side` -1 gives the lowest pixel that can come out and 1 the highest.
+/// Eight units in the last place are more than all its steps together can be off.
+@inline(never)
+@overflow(wrap)
+priv fn pixel(at: i64, reach: i64, side: i64, screen: i64, stage: i64) -> i64 {
+    let unit = 512 * stage
+    let over = 2 * at * screen - 257 * stage + side * ((reach * screen >> 19) + 1)
+    std.num.clamp(if over > 0 { (over + unit - 1) / unit } else { 0 }, 0, screen)
+}
+
+/// The pixels that an upright quad surely has, or with `side` 1 all that it may have.
+@inline(never)
+@overflow(wrap)
+priv fn pane(q: [u32], side: i64, stage: [i64; 2], screen: [i64; 2]) -> Pane {
+    let x = signed(q[0])
+    let y = signed(q[1])
+    let w = (q[2] & 0xffff | (q[0] >> 24) << 16).to_i64()
+    let h = (q[2] >> 16 | (q[1] >> 24) << 16).to_i64()
+    let far = x.abs() + w
+    let deep = y.abs() + h
+    Pane {
+        left: pixel(x - w, far, 0 - side, screen[0], stage[0]), right: pixel(x + w, far, side, screen[0], stage[0]),
+        top: pixel(y - h, deep, 0 - side, screen[1], stage[1]), bottom: pixel(y + h, deep, side, screen[1], stage[1])
+    }
+}
+
+/// Whether these leave no pixel of `all` open. Goes along the open rows from the left, as far as one of them reaches each time.
+@inline(never)
+@overflow(wrap)
+priv fn hides(panes: [Pane], all: Pane, mut looks: u32) -> bool {
+    let y = all.top
+    while y < all.bottom {
+        let x = all.left
+        let next = all.bottom
+        while x < all.right {
+            if looks == 0 { return false }
+            looks -= 1
+            let far = x
+            let low = 0i64
+            for p in panes { if p.left <= x && p.right > far && p.top <= y && p.bottom > y { far = p.right; low = p.bottom } }
+            if far == x { return false }
+            x = far
+            next = std.num.min(next, low)
+        }
+        y = next
+    }
+    true
+}
+
+/// Whether it hides all that lies under it. Only the finished piece that the game asked for counts, no draft and no older version.
+@inline
+priv fn State.solid(s: State, q: [u32]) -> bool {
+    let kind = q[7] & 255
+    if q[7] & HIDES == 0 || q[7] >> 16 != 0 || q[7] & ADD != 0 || q[6] >> 24 != 0 || (q[6] >> 20) & 15 != PAGE { return false }
+    if kind < MATERIAL && (kind != SPRITE || q[5] & 255 != 255) { return false }
+    let owner = s.owner[(q[3] & 255).to_u64()]
+    if owner == 0 || owner == TAKEN { return false }
+    let e = s.entries[owner.to_u64() - 1]
+    // One that stands in for a newer version may lie under either.
+    e.stage == FINAL && e.seen == s.frame && e.held != s.frame
+}
+
+/// Call it right after `settle` with the size of the canvas in pixels. Quads that stand in and that nobody would see lose their
+/// size, like a piece that is not there. All marks are taken off. Returns how many quads that were.
+@overflow(wrap)
+pub fn State.cover(s: State, mut list: [u32], across: u32, down: u32) -> u32 {
+    if list.len() < HEAD { return 0 }
+    let count = list[32].to_u64()
+    let wide = list[36].to_u64()
+    let high = list[37].to_u64()
+    if HEAD + 8 * count > list.len() || wide == 0 || high == 0 { return 0 }
+    let stage = [wide.to_i64(), high.to_i64()]
+    // The stage is shown as large as it fits.
+    let screen = [std.num.max(1u64, std.num.min(across.to_u64(), down.to_u64() * wide / high)).to_i64(),
+        std.num.max(1u64, std.num.min(down.to_u64(), across.to_u64() * high / wide)).to_i64()]
+    // Larger ones exist nowhere, and none of the products can overflow.
+    let known = across != 0 && down != 0 && std.num.max(across, down) <= 32768 && std.num.max(wide, high) <= 32768
+
+    let panes = [Pane {}; 128]
+    let n = 0u64
+    let i = count
+    // Only what comes after the last one that stands in lies over all of them.
+    while i > 0 {
+        let at = HEAD + 8 * (i - 1)
+        let marks = list[at + 7] & (STANDS_IN | HIDES)
+        if marks & STANDS_IN != 0 { break }
+        i -= 1
+        if marks == 0 { continue }
+        if known && n < MOST && s.solid(list[at..at + 8]) {
+            let p = pane(list[at..at + 8], -1, stage, screen)
+            // One that is not on the card has no size, so nothing is left of it here.
+            if p.left < p.right && p.top < p.bottom { panes[n] = p; n += 1 }
+        }
+        list[at + 7] &= ~HIDES
+    }
+    if i == 0 { return 0 }
+
+    let looks = LOOKS
+    let all = Pane { right: screen[0], bottom: screen[1] }
+    let full = n != 0 && hides(panes[..n], all, mut looks)
+    let gone = 0u32
+    for j in 0..i {
+        let at = HEAD + 8 * j
+        let marks = list[at + 7] & (STANDS_IN | HIDES)
+        if marks == 0 { continue }
+        list[at + 7] &= ~(STANDS_IN | HIDES)
+        if marks & STANDS_IN == 0 || n == 0 || list[at + 2] | (list[at] | list[at + 1]) >> 24 == 0 { continue }
+        if !full {
+            let kind = list[at + 7] & 255
+            // A turned one or a soft edge can reach further than its sides.
+            if list[at + 7] >> 16 != 0 || kind == RING || kind == ELLIPSE || kind == 0 && list[at + 7] & FINE != 0 { continue }
+            let p = pane(list[at..at + 8], 1, stage, screen)
+            if p == all || !hides(panes[..n], p, mut looks) { continue }
+        }
+        list[at] &= 0xffffff
+        list[at + 1] &= 0xffffff
+        list[at + 2] = 0
+        gone += 1
+    }
+    gone
+}

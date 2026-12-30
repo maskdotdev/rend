@@ -277,6 +277,45 @@ the finished piece. `order.options()` reads the optional ones.
 
 [Mosaic](../tests/games/mosaic) is a small game with such pieces.
 
+### What only stands in
+
+A game draws something under its pieces for the time until they are there, such as an overview or a starting picture. Later the pieces
+hide all of it, and the graphics card still paints every pixel of it in every picture. With `"covers": true` in `pieces` a game can say what
+that is, and the player leaves it out while nobody could see it.
+
+```blood
+let under = c.drawn()
+c.material(DUST, rend.area(0, 0, 640, 360), w.seed)
+c.piece(overview, all)
+c.stand_in(under)      // everything drawn since `under` only stands in
+let slabs = c.drawn()
+for one in near { c.piece(one.piece, one.area) }
+c.opaque(slabs)        // the pieces drawn since `slabs` hide what is under them
+```
+
+`opaque` is a promise that nobody checks: once such a piece is finished, every texel of a `piece` has an alpha of 255, and the shader of a
+`piece_material` returns an alpha of 1 everywhere in its area. A broken promise shows black instead of what stood in. Drafts need not be opaque.
+
+A quad that stands in is left out only if marked pieces hide each pixel of the screen that it could touch. Several may do so together. The player
+counts in whole pixels of this screen and keeps a margin for the rounding of a shader, so a border that might leave a gap counts as one.
+In all of these cases it draws the quad as before:
+
+- One of the pieces is missing, a draft or an older version, was put off the card or went with a lost one.
+- A piece is turned, cut by a clip box, tinted with an alpha below 255 or not marked.
+- A quad that stands in was drawn after the piece. Draw all of them first, also those for several places.
+- The quad that stands in is turned or has soft edges, and the pieces do not hide the whole stage.
+- Borders of neighbors lie too close to the middle of a pixel. With places between the pixels that happens in a few pictures of a hundred.
+- The pieces take more than 128 quads or lie so scattered that looking through them would take long.
+
+A piece that stands in counts as shown all the same. It keeps its place on the card and is there at once when a hole opens. No world
+learns what was left out, and the picture is the same to the last bit. The rest of the picture stays in its order, so `dusk` and lights work as before. `./rend replay`,
+`./rend check` and `--paint` always have everything, so `--paint` counts more than a page paints. A host leaves things out by calling
+`rend_desk_cover` after `rend_desk_settle`. One that does not draws everything.
+
+[Atrium](../tests/games/atrium) has a floor that fills the stage and samples that each have a place of their own. At rest its page paints the
+stage once instead of three times. The look at the list takes 1 to 2 microseconds in a picture of 20 pieces, needs no memory between pictures and adds
+2 KB to the packed page. A game without the setting stays the same to the last byte.
+
 ### Pieces in the pictures of a recording
 
 `./rend replay --frame` and `--sheet` always show every piece whole, however long a player waited for it. They run the same painter,
@@ -956,7 +995,8 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 14 for a painted piece, 15 for a picture of the library. 0 for everything else |
 | | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
-| | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
+| | 8, 9, 10 | The flags add, fine and mirror |
+| | 12, 13 | For a game with `covers`: the quad [only stands in](#what-only-stands-in), and the piece hides what is under it. A renderer ignores both. 11, 14 and 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.

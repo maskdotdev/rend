@@ -1,0 +1,46 @@
+namespace rend
+
+test "covers: only what was drawn since then is marked, and only pieces promise anything" {
+    let c = Canvas.open()
+    c.begin(400, 300, 1)
+    let slab = Piece { place: 3, width: 64, height: 64 }
+    c.solid(area(0, 0, 9, 9), 0xffffffff)
+    let under = c.drawn()
+    c.solid(area(0, 0, 400, 300), 0x102030ff)
+    c.piece(slab, area(0, 0, 400, 300))
+    c.stand_in(under)
+    let over = c.drawn()
+    c.piece(slab, area(0, 0, 200, 300))
+    c.piece_material(1, slab, area(200, 0, 200, 300), 0)
+    c.solid(area(5, 5, 9, 9), 0xffffffff)
+    c.opaque(over)
+    assert c.finish()
+    let marks: Vec<u32> = [q.kind >> 11 & 31 for q in c.quads[..c.count.to_u64()]]
+    assert marks == [0, 2, 2, 4, 4, 0]
+}
+
+test "covers: a number that `drawn` never gave refuses the picture" {
+    for promise in [false, true] {
+        let c = Canvas.open()
+        c.begin(400, 300, 1)
+        if promise { c.opaque(1) } else { c.stand_in(1) }
+        assert !c.finish()
+    }
+}
+
+test "covers: a solid above still hides a marked one, and the marks keep to their quads" {
+    let c = Canvas.open()
+    c.begin(400, 300, 1)
+    for i in 0..20i32 { c.solid(area(i * 10, 0, 5, 5), 0xffffffff) }
+    let under = c.drawn()
+    c.solid(area(0, 0, 100, 100), 0x102030ff)
+    c.stand_in(under)
+    c.solid(area(0, 50, 400, 250), 0x808080ff)
+    let over = c.drawn()
+    c.piece(Piece { place: 1, width: 8, height: 8 }, area(0, 0, 100, 100))
+    c.opaque(over)
+    assert c.finish_list()
+    for q in c.quads[..c.count.to_u64()] {
+        assert (q.kind & STANDS_IN != 0) == (q.color == 0x102030ff) && (q.kind & HIDES != 0) == (q.effect >> 20 & 15 == PIECE_PAGE)
+    }
+}

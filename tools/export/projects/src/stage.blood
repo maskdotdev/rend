@@ -199,6 +199,7 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
     if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
     let painted = !core_empty(field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
+    if !pieces_cover(project) { stage_without(mut files, "covers") }
     if !library_of(project) { stage_without(mut files, "library"); stage_without(mut files, "art") }
     let values = !core_empty(field(presentation, "values"))
     if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }

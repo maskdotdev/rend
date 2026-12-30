@@ -1054,7 +1054,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
   }
 }
 
-const TILES = import.meta.rendTiles !== false, PACKED = import.meta.rendPacked !== false
+const TILES = import.meta.rendTiles !== false, PACKED = import.meta.rendPacked !== false, COVERS = import.meta.rendCovers !== false
 
 // Fetches tiles, unpacks them and hands them to the painters, so none of that is done beside the game. It keeps every tile until
 // the desk forgets it.
@@ -1433,6 +1433,7 @@ export function createPieces(config, ask, redraw, card) {
     /** Puts the places on the card into a finished list. */
     settle(list, words) {
       if (!ask("rend_desk_settle", world, 1, desk, 1, list, words, now())) throw Error("The game drew no valid picture")
+      if (COVERS && config.covers && gl) ask("rend_desk_cover", desk, 1, list, words, gl.drawingBufferWidth, gl.drawingBufferHeight)
       work()
     },
     /** Sends what fits into this frame. */
