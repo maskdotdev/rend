@@ -1,0 +1,124 @@
+namespace siege_check
+
+priv fn bad(message: str) -> projects.Invalid { projects.Invalid { message: message.clone() } }
+
+priv fn raw(packed: [u8], tag: u32) -> Vec<u32> fails { projects.Invalid } {
+    if packed.len() < 8 { fail bad("Truncated siege field") }
+    let data = std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 2 << 20 })
+        ?? fail bad("Invalid compressed field")
+    if data.len() < 8 || data.len() != std.bytes.load_u32_le(packed, 0).to_u64()*4 ||
+        data.len() != std.bytes.load_u32_le(data, 4).to_u64()*4 || std.bytes.load_u32_le(data, 0) != tag {
+        fail bad("Wrong field version or size")
+    }
+    [std.bytes.load_u32_le(data, 4*i) for i in 0..data.len()/4]
+}
+
+priv fn refuse(words: [u32], at: u64, value: u32) fails { projects.Invalid } {
+    let broken = words.to_vec()
+    broken[at] = value
+    let before = broken.clone()
+    if siege.prepare(mut broken, 0) != 0 || broken != before { fail bad("Failed to reject damaged terrain at word $at without modifying it") }
+}
+
+priv fn compare(a: [u32], b: [u32], legion: bool) fails { projects.Invalid } {
+    for order in [0u32, 1] {
+        let field = a.to_vec()
+        let reference = b.to_vec()
+        if siege.prepare(mut field, order) != 1 || siege.prepare(mut reference, order) != 1 || field != reference {
+            fail bad("The player's decoded field differs from the reference in color order $order")
+        }
+    }
+    if legion {
+        let at = a[2].to_u64()+a[3].to_u64()
+        refuse(a, at, 16)?
+        refuse(a, at, 331776)?
+        refuse(a, at+1, 0)?
+        refuse(a, at+2, 0xffffffff)?
+        refuse(a, at+165887, a[at+165887]^0x80000000)?
+    }
+}
+
+priv fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+    std.json.Value.parse(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) ?? fail bad("Invalid JSON in $path")
+}
+
+priv fn with_key(obj: std.json.Value, key: str, value: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    let out = std.json.object()
+    let .Object { keys, values } = obj else { fail bad("Missing object for $key") }
+    for i in 0..keys.len() { if keys.get(i) != key { out.push(keys.get(i), values.get(i)) } }
+    out.push(key, value)
+    out.finish()
+}
+
+priv fn finish(dir: str, roster: str) needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+    let report = read_json("$dir/summary.json")?
+    let art = read_json("$dir/art.json")?
+    if roster == "siege" {
+        let game = with_key(report.get("emberfall") ?? .Null, "art", art)?
+        report = with_key(report, "emberfall", game)?
+    } else {
+        let key = if roster == "legions" { "mac" } else { "native" }
+        let mac = report.get(key) ?? fail bad("Missing Mac proof")
+        if (mac.get("art_bytes") ?? .Null).as_u64() != (art.get("resident_bytes") ?? .Null).as_u64() {
+            fail bad("Mac resident size differs from the released field")
+        }
+        report = with_key(report, "art", art)?
+    }
+    std.sys.Fs.write_atomic("$dir/summary.json", "${report.encode()}\n")?
+}
+
+// Read the released file separately from the fresh recipe. Emberfall's
+// session wrapper stores a byte count, while the field uses a word count.
+priv fn inspect(dir: str, roster: str, prepared: str, build: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { projects.Invalid, std.sys.IoError } {
+    let legion = roster != "siege"
+    let native = (read_json(build)?.get("native") ?? .Null).as_str() ?? fail bad("Missing Mac app")
+    let name = if legion { "field.rpk" } else { "game.rpk" }
+    let shipped = std.sys.Fs.read("$native/Contents/Resources/$name")?
+    let icon = std.sys.Fs.read("$prepared/Citadel.icns")?
+    let icon_name = if legion { "Citadel.icns" } else { "Game.icns" }
+    if icon != std.sys.Fs.read("$native/Contents/Resources/$icon_name")? { fail bad("The app changed the siege icon") }
+    let packed = std.sys.Fs.read("$prepared/field.rpk")?
+    let actual = raw(packed, if legion { 0x37444c46 } else { 0x35444c46 })?
+    if legion {
+        if packed != shipped || packed.len() >= 1048576 || actual.len()*4 > 1572864 { fail bad("The app changed the field or exceeded its budget") }
+    } else if shipped.len() != packed.len() || shipped[4..] != packed[4..] ||
+        std.bytes.load_u32_le(shipped, 0).to_u64() != actual.len()*4 || shipped.len() >= 1572864 {
+        fail bad("The session app changed the field or exceeded its budget")
+    }
+    let inputs: Vec<str> = []
+    let (sheet, _) = siege_recipe.paint_field(std.sys.Fs.resolve(".")?, roster, mut inputs)?
+    let reference = siege_recipe.pack_field(sheet.pixels, legion, false)?
+    let plain = raw(reference, if legion { 0x36444c46 } else { 0x35444c46 })?
+    if legion && packed.len() >= reference.len() { fail bad("The compact field did not save space") }
+    compare(actual, plain, legion)?
+    let pixels = unpack(plain)?
+    for i in 1536*864u64..pixels.len() {
+        if pixels[i] != sheet.pixels[i] { fail bad("Foreground pixel changed at (${i%1536}, ${i/1536})") }
+    }
+    let terrain = fidelity(sheet.pixels, pixels)?
+    let result = std.json.object()
+    result.push("stored_bytes", std.json.Value.from_u64(packed.len()))
+    result.push("saved_bytes", std.json.Value.from_u64(reference.len()-packed.len()))
+    result.push("resident_bytes", std.json.Value.from_u64(actual.len()*4))
+    result.push("foreground_pixels_exact", std.json.Value.from_u64(pixels.len()-1536*864))
+    result.push("terrain", terrain)
+    let text = result.finish().encode()
+    std.sys.Fs.write_atomic("$dir/art.json", "$text\n")?
+    std.sys.Fs.write_atomic("$dir/field.rpk", packed)?
+    std.sys.Fs.write_atomic("$dir/Citadel.icns", icon)?
+    std.sys.Stdio.eprintln("Verified $roster artwork $text")
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.len() == 4 { inspect(args[0], args[1], args[2], args[3])? }
+        else if args.len() == 2 { finish(args[0], args[1])? }
+        else { fail bad("Expected RUN ROSTER [RECIPE_DIR NATIVE_BUILD_JSON]") }
+        0
+    } catch {
+        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 }
+    }
+}

@@ -13,6 +13,16 @@ test "preview: a game name, its folder and the default use one session" {
     assert preview_asked("live", ["status", "--json"]) == "wispwake"
 }
 
+test "preview: a server failure names the same game that would have started" {
+    assert preview_asked("dev", ["../new game", "--server", "--json"]) == "../new game"
+    assert preview_asked("live", ["--duo", "--game=demo", "worlds"]) == "demo"
+    assert preview_asked("dev", ["--server", "--stop", "--json"]) == ""
+    let (name, args) = server_arguments(["--port", "1234", "--server", "--targets", "native", "--game", "./demo", "--json"])?
+    assert name == "./demo" && args == ["--port", "1234", "--targets", "native", "--json"]
+    assert (try server_arguments(["demo", "--game=other", "--duo"])).is_err()
+    assert (try server_arguments(["--server", "--game"])).is_err()
+}
+
 test "preview: explicit targets and process selection survive either spelling" {
     for list in ["native,web", "web,native", "macos,web", "web,macos"] {
         assert preview_dev(["--targets", list.clone()])?.values.lookup("--target") == (.Some("both"))

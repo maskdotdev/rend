@@ -1,0 +1,62 @@
+namespace encounter_host
+
+test "play: validate the last move before a fresh hunt starts" {
+    let keys = std.json.Value.parse(r#"["T","native:B","web:A","web:P"]"#)?
+    let moves = play_moves(keys, "all", true)?
+    assert moves[0].to == "all"
+    assert moves[1].to == "native" && moves[1].key == "B"
+    assert moves[3].to == "web" && moves[3].key == "P"
+    assert (try play_moves(keys, "web", true)).is_err()
+    assert (try play_moves(keys, "all", false)).is_err()
+    for label in ["B", "A", "P", "Enter", "ios:B", "native:", "web:AA"] {
+        assert (try play_moves(play_list([string_value("T"), string_value(label)]), "all", true)).is_err()
+    }
+}
+
+priv fn play_example() -> PlayRun fails { std.json.Bad } {
+    let native = std.json.Value.parse(r#"{"name":"native","world":"a","status":1,"online":true,"partner":true,
+        "phase":1,"stored":{"bag":0},"ids":{"hero":"one"},"requests":[{"serial":1,"command":"throw","status":"accepted"}]}"#)?
+    let web = std.json.Value.parse(r#"{"name":"web","world":"a","status":1,"online":true,"partner":true,
+        "phase":0,"stored":{"bag":0},"ids":{"hero":"two"},"requests":[]}"#)?
+    let run = PlayRun { target: "all", duo: true, encounters: [native, web], world: "a" }
+    run.serials.insert("native", 1)
+    run.serials.insert("web", 0)
+    run
+}
+
+test "play: a throw needs both witnesses, even if the stun wears off before the second observation" {
+    let run = play_example()?
+    let sent = obj([("native", number(1))])
+    let seen = Set.new<str>()
+    assert play_late(run, sent, mut seen, "throw")? == "web has not seen the stun"
+    run.encounters[0] = put(run.encounters[0], "phase", number(0))
+    run.encounters[1] = put(run.encounters[1], "phase", number(1))
+    assert play_late(run, sent, mut seen, "throw")? == ""
+    run.encounters[1] = put(run.encounters[1], "phase", number(0))
+    assert play_late(run, sent, mut seen, "throw")? == ""
+}
+
+test "play: reject a changed world or intervening request and never count an old acceptance" {
+    let run = play_example()?
+    let sent = obj([("native", number(1))])
+    let seen = Set.new<str>()
+    assert !play_ready(run, run.encounters[0], obj([("native", number(2))]), "throw")?
+    let web = run.encounters[1].clone()
+    run.encounters[1] = put(web, "world", string_value("b"))
+    assert (try play_late(run, sent, mut seen, "throw")).is_err()
+    run.encounters[1] = put(web, "requests", field(run.encounters[0], "requests"))
+    assert (try play_late(run, sent, mut seen, "throw")).is_err()
+    run.encounters[1] = put(web, "ids", field(run.encounters[0], "ids"))
+    assert (try play_late(run, sent, mut seen, "throw")).is_err()
+}
+
+test "play: after a reset allow an offline teammate time to follow into the new world" {
+    let run = play_example()?
+    let sent = obj([("native", number(1))])
+    let seen = Set.new<str>()
+    run.world = ""
+    run.encounters[1] = put(put(run.encounters[1], "status", number(2)), "world", string_value("earlier"))
+    assert play_late(run, sent, mut seen, "the reset")? == "web has not followed native to the new world"
+    run.encounters[1] = put(run.encounters[1], "world", string_value("a"))
+    assert (try play_late(run, sent, mut seen, "the reset")).is_err()
+}

@@ -1,0 +1,140 @@
+namespace fixture
+
+const BOOTSTRAP_TOPIC: str = "session:bootstrap"
+
+fn gateway_port(text: str) -> u16 {
+    if text.is_empty() || text.len() > 5 || text.byte(0) == '0' { return 0 }
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return 0 } }
+    let port = std.num.parse_u64(text) ?? return 0
+    if port > 65535 { 0 } else { port.to_u16() }
+}
+
+fn gateway_origin(origin: str) -> bool {
+    let hosts: Vec<str> = ["http://127.0.0.1", "http://localhost"]
+    for host in hosts {
+        if origin == host || (origin.starts_with("${host}:") && gateway_port(origin[host.len() + 1..]) != 0) { return true }
+    }
+    false
+}
+
+fn gateway_allowed(value: str, extra: str) -> bool {
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        if std.bytes.find_byte(extra, 0, extra.len(), b) == extra.len() { return false }
+    }
+    true
+}
+
+fn gateway_validate(w: World) -> u16 fails { Fault } {
+    let address = "http://127.0.0.1:"
+    let port = if w.url.starts_with(address) { gateway_port(w.url[address.len()..]) } else { 0u16 }
+    if port == 0 { fail Fault { message: "gateway url must be exactly http://127.0.0.1:<port>" } }
+    if !gateway_origin(w.origin) { fail Fault { message: "origin must be a loopback http origin without a path" } }
+    if w.token.len() < 16 || w.token.len() > 4096 || !gateway_allowed(w.token, "_.~+/=-") {
+        fail Fault { message: "token must be a seeded guest access token" }
+    }
+    let keys: Vec<str> = ["id", "zone_id"]
+    for key in keys {
+        let id = text_field(w.character, key)
+        if id.is_empty() || id.len() > 200 || !gateway_allowed(id, "_.:-") {
+            fail Fault { message: "character.${key} is missing or malformed" }
+        }
+    }
+    let mob = text_field(w.mob, "id")
+    if mob.is_empty() || mob.len() > 200 || !gateway_allowed(mob, "_.:|-") { fail Fault { message: "mob.id is missing or malformed" } }
+    port
+}
+
+fn gateway_command(mob: str, command: str, payload: std.json.Value) fails { Fault } {
+    let target = match command {
+        "combat.throw_bolas" | "combat.attack_mob" => "mob_id",
+        "inventory.pickup_world_item" => "world_item_id",
+        _ => fail Fault { message: "unsupported command. Use combat.throw_bolas, combat.attack_mob or inventory.pickup_world_item" }
+    }
+    let id = text_field(payload, target)
+    if id.is_empty() { fail Fault { message: "${command} needs a ${target} string" } }
+    if target == "mob_id" && id != mob { fail Fault { message: "${command} may only target the seeded mob" } }
+}
+
+fn gateway_problem(problem: std.json.Value) -> str {
+    if problem.as_str() is .Some(text) { return text }
+    let code = field(problem, "code").as_str() ?? "unknown"
+    let message = field(problem, "message").as_str() ?? "no message"
+    "${code}: ${message}"
+}
+
+fn gateway_ack(ack: std.json.Value, id: str) fails { Fault } {
+    let status = text_field(ack, "status")
+    if text_field(ack, "type") != "command_ack" || (status != "accepted" && status != "rejected" && status != "duplicate") {
+        let reason = gateway_problem(field(ack, "reason"))
+        fail Fault { message: "gateway sent no command ACK: ${reason}" }
+    }
+    let received = field(ack, "command_id").as_str()
+    if received != .Some(id.clone()) && !(status == "rejected" && received == .Some("")) {
+        fail Fault { message: "gateway acknowledged another command" }
+    }
+}
+
+fn gateway_compatibility(c: std.json.Value) -> std.json.Value fails { Fault } {
+    let revision = field(c, "client_compatibility_revision").as_u64()
+    if revision != .Some(0) && revision != .Some(2) { fail Fault { message: "gateway compatibility revision must be 0 or 2" } }
+    if uint_field(c, "recovery_protocol_revision") != 1 { fail Fault { message: "gateway recovery protocol must be 1" } }
+    let schema = uint_field(c, "aoi_schema_version")
+    let minimum = uint_field(c, "aoi_min_compatible_schema_version")
+    if minimum == 0 || schema == 0 || minimum > 9007199254740991 || schema > 9007199254740991 {
+        fail Fault { message: "gateway announced no AOI schema range" }
+    }
+    let out = std.json.object()
+    out.push("client_release_sha", string_value("rend-loot-fixture"))
+    out.push("client_version", string_value("9.9.9"))
+    out.push("client_compatibility_revision", number(2))
+    out.push("recovery_protocol_revision", number(1))
+    out.push("client_catalog_hash", field(c, "aoi_catalog_hash"))
+    out.push("client_aoi_schema_version", number(schema))
+    out.push("client_aoi_min_schema_version", number(minimum))
+    out.finish()
+}
+
+// Only bootstrap messages carry credentials. Copy neither token into a projected event.
+fn gateway_without_credentials(value: std.json.Value, inner: bool) -> std.json.Value {
+    let .Object { keys, values } = value else { return value.clone() }
+    let clean = std.json.object()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if inner && (key == "resume_token" || key == "scope_token") { clean.push(key, string_value("[redacted]")) }
+        else if !inner && key == "payload" { clean.push(key, gateway_without_credentials(values[i], true)) }
+        else { clean.push(key, values[i]) }
+    }
+    clean.finish()
+}
+
+struct GatewayEvent { reference: str, topic: str, name: str, payload: std.json.Value }
+
+fn gateway_decode(data: [u8]) -> GatewayEvent fails { Fault } {
+    let value = std.json.Value.parse_bytes(data) ?? fail Fault { message: GATEWAY_MALFORMED }
+    let .List { items } = value else { fail Fault { message: GATEWAY_MALFORMED } }
+    if items.len() != 5 { fail Fault { message: GATEWAY_MALFORMED } }
+    let reference = items[1].as_str() ?? items[1].encode()
+    let topic = items[2].as_str() ?? fail Fault { message: GATEWAY_MALFORMED }
+    let name = items[3].as_str() ?? fail Fault { message: GATEWAY_MALFORMED }
+    let payload = if topic == BOOTSTRAP_TOPIC && name != "phx_reply" { gateway_without_credentials(items[4], false) }
+        else { items[4].clone() }
+    GatewayEvent { reference, topic, name, payload }
+}
+
+fn gateway_envelope(id: str, command: str, seq: u64, character: str, payload: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("command_id", string_value(id))
+    out.push("command_type", string_value(command))
+    out.push("schema_version", number(1))
+    if character != "" { out.push("character_id", string_value(character)) }
+    else { out.push("actor_action_seq", number(seq)) }
+    out.push("payload", payload)
+    out.finish()
+}
+
+fn gateway_id(prefix: str) -> str needs { std.sys.Random } fails { Fault } {
+    let id = std.Uuid.v4() ?? fail Fault { message: "could not make a command id" }
+    "${prefix}${id.text()}"
+}

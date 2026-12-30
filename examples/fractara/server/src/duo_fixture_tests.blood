@@ -1,0 +1,17 @@
+namespace fixture
+
+test "duo fixture: the seeded host, partner and fresh encounter must agree" {
+    let first = "char-00000000-0000-4000-8000-000000000001"
+    let second = "char-00000000-0000-4000-8000-000000000002"
+    let manifest = """
+        {"character":{"id":"$first","username":"Rowan","level":20,"zone_id":"sf"},
+         "mob":{"world_zone_id":"sf","loot_item_id":"rift_mote","health":1},
+         "players":[{"id":"$first","username":"Rowan"},{"id":"$second","username":"Briar"}]}
+        """
+    assert seeded_peer(std.json.Value.parse(manifest)?)? == second
+    for (from, to) in [(second.clone(), first), (second, "not-seeded"), ("Briar", "Rowan"), ("20", "21"),
+        ("rift_mote", "other"), ("health\":1", "health\":2"), ("world_zone_id\":\"sf", "world_zone_id\":\"la")] {
+        let bad = std.json.Value.parse(manifest.replace(from, to))?
+        assert (try seeded_peer(bad)) is .Err(_)
+    }
+}

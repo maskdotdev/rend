@@ -1,0 +1,191 @@
+// A saved frame must be shown in the build that drew it. Returning after
+// an edit visits that build with the branch first, so a refused edit has an
+// exact way back, including when only one client accepted the reload.
+namespace encounter_host
+
+/// Only an active branch can return to an older revision. Keep the entire
+/// manifest of that revision, including its images and shaders.
+fn hunt_prune(objects: str, active: std.json.Value, branches: Branches) needs { std.sys.Fs, std.sys.Stdio } {
+    let pinned: Vec<std.json.Value> = [active.clone()]
+    if !branches.parked.build.is_null() { pinned.push(branches.parked.build.clone()) }
+    forge_prune(objects, pinned)
+}
+
+/// The browser clears the warning after a successful load. Replaying an
+/// earlier build during a return does not fix a newer, broken edit.
+fn Host.load_and_notify(mut h: Host, key: str, build: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let shown = h.present(key, "load", build)?
+    if h.error != "" && txt(shown, "name").starts_with("web") {
+        h.door.send(key, obj([("type", string_value("notice")), ("error", string_value(h.error))]))
+    }
+    shown
+}
+
+priv struct HuntRoute {
+    rebuilt: bool, back: bool = false, committing: bool = false,
+    arrived: Vec<std.json.Value> = [.Null, .Null], shown: Vec<std.json.Value> = []
+}
+
+priv fn hunt_target(h: Host, op: str, before: Hunt) -> Hunt fails { projects.Invalid } {
+    if op == "return" {
+        if h.branches.parked.seats.is_empty() { fail invalid("No branch is active.") }
+        return h.branches.parked.clone()
+    }
+    let saved = h.branches.checkpoint
+    if saved.seats.is_empty() { fail invalid("Save a checkpoint first.") }
+    if saved.world != before.world { fail invalid("The checkpoint is from an earlier hunt. Save a new one.") }
+    for s in saved.seats {
+        if txt(s.frame, "revision") != txt(before.build, "revision") {
+            fail invalid("The game was rebuilt since this checkpoint. Go back to that build, or save a new checkpoint.")
+        }
+    }
+    saved.clone()
+}
+
+priv fn hunt_proposal(op: str, worlds: std.json.Value, world: str, saved: Hunt) fails { projects.Invalid } {
+    if !flag(worlds, "originalUnchanged") { fail invalid("The original world changed on the server.") }
+    if txt(field(worlds, "original"), "id") != saved.world { fail invalid("The server has a different original world.") }
+    let expected = if op == "branch" { "branch" } else { "original" }
+    if txt(worlds, "active") != expected || hunt_id(worlds) == world { fail invalid("The server prepared the wrong world.") }
+    if op == "branch" {
+        if !flag(worlds, "matched") || !flag(worlds, "prefixMatched") { fail invalid("The branch does not match its checkpoint.") }
+        if txt(field(worlds, "checkpoint"), "id") != saved.id { fail invalid("The server has a different checkpoint. Save a new one.") }
+    }
+}
+
+priv fn hunt_show(mut h: Host, key: str, frame: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let body = obj([("state", field(frame, "state")), ("revision", field(frame, "revision")), ("paused", field(frame, "paused"))])
+    let shown = h.present(key, "restore", body)?
+    if !hunt_same_frame(shown, frame) { fail invalid("The restored frame differs from the saved one.") }
+    shown
+}
+
+priv fn hunt_carry(mut h: Host, key: str, build: std.json.Value, frame: std.json.Value, refusal: str) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    try {
+        let shown = h.load_and_notify(key, build)?
+        if !hunt_same_moment(shown, frame) { fail invalid("The reload changed the state.") }
+        shown
+    } catch { projects.Invalid { message } => fail invalid("$refusal $message") }
+}
+
+priv fn hunt_redraw(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, i: u64, back: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let old = before.seats[i]
+    let frame = saved.seats[i].frame
+    if !route.rebuilt { return hunt_show(mut h, old.key, if back { old.frame.clone() } else { frame.clone() })? }
+    if !back {
+        route.arrived[i] = hunt_carry(mut h, old.key, saved.build, old.frame, "The original build cannot show this branch.")?
+        let _ = hunt_show(mut h, old.key, frame)?
+        return hunt_carry(mut h, old.key, before.build, frame, "The edited build cannot continue the original hunt. Undo the edit, then return.")?
+    }
+    if !route.arrived[i].is_null() {
+        let _ = h.load_and_notify(old.key, saved.build)?
+        let _ = hunt_show(mut h, old.key, route.arrived[i])?
+    }
+    let shown = h.load_and_notify(old.key, before.build)?
+    if !hunt_same_frame(shown, old.frame) { fail invalid("The branch looks different now.") }
+    shown
+}
+
+priv fn hunt_distrust(mut h: Host, key: str, message: str, mut errors: Vec<str>) {
+    if (try h.index(key)) is .Ok(i) {
+        h.seats[i].stalled = true
+        h.seats[i].error = message.clone()
+        errors.push(message.clone())
+    }
+}
+
+priv fn hunt_restoring(mut h: Host, before: Hunt, restoring: bool) {
+    for s in before.seats { if (try h.index(s.key)) is .Ok(i) { h.seats[i].restoring = restoring } }
+}
+
+/// Frames drawn while restoring are not play. Neither the recording nor the
+/// server should see them. Try both players before reporting any failure.
+priv fn hunt_screens(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, back: bool, mut errors: Vec<str>) needs { HostIo } {
+    hunt_restoring(mut h, before, true)
+    for i in 0..before.seats.len() {
+        let s = before.seats[i]
+        try {
+            let frame = hunt_redraw(mut h, before, saved, mut route, i, back)?
+            if !back { route.shown.push(frame) }
+        } catch {
+            projects.Invalid { message } => {
+                if back { hunt_distrust(mut h, s.key, "${s.name} could not go back to its frame. $message", mut errors) }
+                else { errors.push("${s.name}: $message") }
+            }
+        }
+    }
+    hunt_restoring(mut h, before, false)
+}
+
+priv fn hunt_install(mut s: Seat, saved: HuntSeat, world: str, back: bool) {
+    s.receipt = if back { saved.receipt } else { word(saved.frame, 22) }
+    s.serial = if back { saved.serial } else { word(saved.frame, 21) }
+    s.lane = if back { saved.lane } else { s.lane + 1 }
+    s.world = world.clone()
+    s.pickup = saved.pickup.clone()
+    s.error = saved.error.clone()
+    s.history = saved.history.clone()
+}
+
+priv fn hunt_undo(mut h: Host, before: Hunt, saved: Hunt, mut route: HuntRoute, reason: str) -> str needs { HostIo } {
+    let errors: Vec<str> = [reason.clone()]
+    if route.committing {
+        for i in 0..before.seats.len() {
+            let old = before.seats[i]
+            let .Ok(at) = try h.index(old.key) else { continue }
+            let missed = h.seats[at].lane != old.lane && h.seats[at].receipt != word(saved.seats[i].frame, 22)
+            hunt_install(mut h.seats[at], old, before.world, true)
+            if missed { hunt_distrust(mut h, old.key, "${old.name} missed a server update during the switch. Reconnect to refresh it.", mut errors) }
+        }
+    }
+    if route.back { hunt_screens(mut h, before, saved, mut route, true, mut errors) }
+    try { let _ = h.ask(obj([("op", string_value("world")), ("action", string_value("abort"))]))? }
+    catch { projects.Invalid { message } => errors.push("The server could not abort. $message") }
+    // A lost reply to commit proves nothing. The original has to be active.
+    if route.committing && hunt_id(hunt_request(mut h, "worlds", .Null) ?? .Null) != before.world {
+        for s in before.seats { hunt_distrust(mut h, s.key, "${s.name} may not match the server's world. Restart the preview.", mut errors) }
+    }
+    std.text.join(errors, " ")
+}
+
+priv fn hunt_switch(mut h: Host, op: str, before: Hunt, frames: [std.json.Value], saved: Hunt, mut route: HuntRoute) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let proposed = hunt_request(mut h, op, hunt_views(before))?
+    hunt_proposal(op, proposed, before.world, saved)?
+    hunt_still(h, before, frames)?
+    route.back = true
+    let failures: Vec<str> = []
+    hunt_screens(mut h, before, saved, mut route, false, mut failures)
+    if !failures.is_empty() { fail invalid(std.text.join(failures, " ")) }
+    hunt_still(h, before, route.shown)?
+
+    // The first facts for the new world may arrive with the reply to commit.
+    // Install both sets of counters before asking and pump nothing in between.
+    let world = hunt_id(proposed)
+    route.committing = true
+    for i in 0..before.seats.len() {
+        let at = h.index(before.seats[i].key)?
+        hunt_install(mut h.seats[at], saved.seats[i], world, false)
+    }
+    let committed = hunt_request(mut h, "commit", .Null)?
+    if txt(committed, "active") != txt(proposed, "active") || hunt_id(committed) != world {
+        fail invalid("The server committed a different world.")
+    }
+    for k in ["matched", "originalUnchanged"] {
+        if field(committed, k).is_null() && !field(proposed, k).is_null() { committed = put(committed, k, field(proposed, k)) }
+    }
+    committed
+}
+
+priv fn hunt_change(mut h: Host, op: str, before: Hunt, frames: [std.json.Value]) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let saved = hunt_target(h, op, before)?
+    let route = HuntRoute { rebuilt: op == "return" && txt(saved.build, "revision") != txt(before.build, "revision") }
+    let committed = try { hunt_switch(mut h, op, before, frames, saved, mut route)? } catch {
+        projects.Invalid { message } => fail invalid(hunt_undo(mut h, before, saved, mut route, message))
+    }
+    if op == "branch" {
+        h.branches.parked = before.clone()
+        h.branches.parked.branch = hunt_id(committed)
+    } else { h.branches.parked = Hunt {} }
+    if route.rebuilt { hunt_result(h, committed, route.shown, frames, saved) }
+    else { hunt_result(h, committed, route.shown, frames, Hunt {}) }
+}

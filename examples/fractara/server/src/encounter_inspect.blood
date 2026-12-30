@@ -1,0 +1,98 @@
+namespace fixture
+
+priv fn encounter_list(move values: Vec<std.json.Value>) -> std.json.Value { .List { items: (move values).items } }
+
+priv fn restore_requests(mut e: Encounter, prefix: std.json.Value) {
+    e.connections = uint_field(prefix, "connections")
+    e.last_serial = uint_field(prefix, "lastSerial")
+    e.requests.clear()
+    let old = field(prefix, "requests")
+    for i in 0..old.len() { e.requests.push(old.at(i) ?? .Null) }
+}
+
+fn Encounter.checkpoint(e: Encounter) -> std.json.Value fails { Fault } {
+    if e.busy || !e.live { fail Fault { message: "A checkpoint needs an idle, online encounter" } }
+    let out = std.json.object()
+    out.push("requests", encounter_list(e.requests.clone()))
+    out.push("connections", number(e.connections))
+    out.push("lastSerial", number(e.last_serial))
+    out.finish()
+}
+
+/// Hand a previously invisible, already joined seat to its player.
+fn Encounter.adopt(mut e: Encounter, prefix: std.json.Value) needs { FixtureIo } fails { Fault } {
+    if e.busy || !e.live { fail Fault { message: "Only an idle, online encounter can be adopted" } }
+    restore_requests(mut e, prefix)
+    e.shown = Shown {}
+    e.signal(FRESH, 0)
+    e.publish(true)
+}
+
+priv fn observed_float(value: f64) -> std.json.Value {
+    if value < 0.0 { .Null } else { std.json.Value.from_f64(value) }
+}
+
+/// Read only what this connection has witnessed. A restored history can never
+/// stand in for the actual state of the new gateway.
+priv fn observed_view(v: Snapshot, partner_win: u64, now: u64) -> std.json.Value {
+    let out = std.json.object()
+    out.push("player", string_value(v.character.character_id))
+    out.push("level", observed_float(v.character.level))
+    out.push("health", observed_float(v.character.health))
+    out.push("maxHealth", observed_float(v.character.max_health))
+    out.push("gold", observed_float(v.character.gold))
+    out.push("bolas", if v.inventory.bolas < 0 { .Null } else { number(fact_count(v.inventory.bolas)) })
+    out.push("bag", if v.inventory.rift_motes < 0 { .Null } else { number(fact_count(v.inventory.rift_motes)) })
+    let drop = own_drop(v)
+    if v.inventory.rift_motes <= 0 && drop.quantity > 0.0 {
+        out.push("ground", encounter_list([string_value(drop.world_item_id), observed_float(drop.quantity)]))
+    } else { out.push("ground", .Null) }
+    if v.mob.in_view && !defeated(v, partner_win) {
+        out.push("foe", encounter_list([string_value(v.mob.mob_id), observed_float(v.mob.health),
+            observed_float(v.mob.max_health), .Bool { value: fact_count(v.stun.expires_at_ms) > now }]))
+    } else { out.push("foe", .Null) }
+    out.finish()
+}
+
+fn Encounter.observation(mut e: Encounter) -> std.json.Value needs { std.sys.Clock } fails { Fault } {
+    if !e.live { fail Fault { message: "The player is offline." } }
+    observed_view(e.view.snapshot(), e.partner_win, now_ms())
+}
+
+priv fn Encounter.inspection(mut e: Encounter, pending: std.json.Value, stored: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("stored", stored)
+    let ids = std.json.object()
+    ids.push("hero", string_value(text_field(e.world.character, "id")))
+    ids.push("mob", string_value(text_field(e.world.mob, "id")))
+    ids.push("loot", if e.opened { optional_text(own_drop(e.view.snapshot()).world_item_id) } else { .Null })
+    out.push("ids", ids.finish())
+    let requests = e.requests.clone()
+    if !pending.is_null() {
+        if requests.len() >= REQUEST_HISTORY { requests = requests.slice(1, requests.len()) }
+        requests.push(pending.clone())
+    }
+    out.push("requests", encounter_list(move requests))
+    out.push("connections", number(e.connections))
+    out.push("online", .Bool { value: e.live })
+    out.push("error", optional_text(e.error))
+    out.finish()
+}
+
+/// The input reader can answer an inspection even as the worker is waiting
+/// for a reply. A busy report makes no claim about the database.
+fn Encounter.busy_report(mut e: Encounter, pending: std.json.Value) -> std.json.Value {
+    e.inspection(pending, .Null)
+}
+
+fn Encounter.solo_inspect(mut e: Encounter) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if !e.joined { return e.inspection(.Null, .Null) }
+    let loot = try { e.world.loot_state()? } catch {
+        Fault { message } => fail Fault { message: encounter_message(message, e.world.token) }
+    }
+    let stored = std.json.object()
+    stored.push("bag", number(loot.bag))
+    stored.push("ground", number(loot.ground))
+    stored.push("kills", number(loot.kills))
+    e.inspection(.Null, stored.finish())
+}

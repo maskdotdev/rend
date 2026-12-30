@@ -1,43 +1,149 @@
-// The art that a game's own examples/FROM/art.mjs makes. Such a recipe is a program of the game and runs in Node. All
-// around it is here: which version of it ran, what it read, and where its files are.
+// A recipe is a separate Blood program. Only its products reach players.
+// All the code it compiles, including the image readers, participates in its key.
 namespace projects
 
-priv const ART_RUNNER: str = "tools/art/prepare.mjs"
-priv const ART_HOST: str = "tools/export/resolver.mjs"
-
-/// The folder with everything that a recipe made, and the recipe for messages.
 priv struct ArtMade { dir: str, module: str }
 
-/// Runs examples/FROM/art.mjs once for each version of it, the renderer, the environment variables it names and the
-/// contents of the files that it read. `project` only names the game and its renderer.
-priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let module = "examples/$from/art.mjs"
-    if from.len() > 48 || !media_name(from, "_") || !path_exists("$root/$module") || !art_plain(root, module) {
-        fail Invalid { message: "${explain_text(project, "home")}/assets/pack.json needs $module, in this repository and without links" }
+/// "from" selects a recipe or a variant whose recipe.json names the common painter.
+/// Neither a game's manifest nor a link can select a program outside this checkout.
+priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    if from.len() > 48 || !media_name(from, "_") { fail Invalid { message: "Invalid artwork recipe name" } }
+    let alias = "examples/$from/recipe.json"
+    let name = from.clone()
+    if path_exists("$root/$alias") {
+        if !art_plain(root, alias) { fail Invalid { message: "$alias must belong to this checkout, without links" } }
+        let link = parse_settings(path_read("$root/$alias")?)?
+        name = explain_text(link, "package")
+        if link.len() != 1 || name.len() > 48 || !media_name(name, "_") { fail Invalid { message: "$alias needs a local recipe package" } }
     }
-    let title = explain_text(project, "title")
-    let renderer = explain_text(project, "renderer")
-    let node = art_node()
-    let revision = art_revision(root, module, from, renderer, node)?
-    let home = "$root/.rend/art/$from/$revision"
-    if art_found(home)? is .Some(dir) { if path_exists(dir) { return ArtMade { dir, module } } }
+    let package = "examples/$name/recipe/package.blood"
+    if !path_exists("$root/$package") || !art_plain(root, package) {
+        fail Invalid { message: "The $from artwork needs $package in this checkout, without links" }
+    }
+    name
+}
 
-    if node == "" { fail Invalid { message: "$module needs Node.js 20 or newer on PATH to make the art for $title" } }
-    let stage = "$home/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(stage)?
-    defer { let _ = try build_clear(stage) }
-    if !art_run(root, node, [ART_RUNNER, module.clone(), stage.clone(), renderer.clone()])? {
-        let names = art_names(root, art_modules(root, module)?)?
-        let more = if names.is_empty() { "" } else { " It reads ${std.text.join(names, ", ")} from the environment." }
-        fail Invalid { message: "$module could not make the art for $title.$more" }
+/// Compile only this recipe and its libraries. The game's code, renderer and
+/// local source art do not belong to the program and never invalidate it.
+priv fn art_program(root: str, name: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let home = "examples/$name/recipe"
+    let packages: Vec<str> = ["tools/export/projects", home.clone()]
+    let manifest = path_read("$root/$home/package.blood")?
+    if manifest.contains("\"brush\"") { packages.push("tools/art/brush") }
+    if manifest.contains("\"brush\"") || manifest.contains("\"fonts\"") { packages.push("tools/art/fonts") }
+    if path_exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
+    else if path_exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
+    let files = kernel_packages(root, packages)?
+    kernel_built(root, Kernel { home: "$name/recipe", title: "$name artwork", files, entry: "${name}_recipe.main",
+        target: "program", args: [], output: "prepare" })?
+}
+
+priv fn art_source_key(program: str, renderer: str) -> str needs { std.sys.Env } {
+    let rows: Vec<str> = [program.clone(), renderer.clone()]
+    for name in ["HOME", "FRACTARA_ROOT"] {
+        rows.push(if std.sys.Env.var(name) is .Some(value) { "$name=$value" } else { name.clone() })
     }
-    if art_revision(root, module, from, renderer, node)? != revision { fail Invalid { message: "$module changed during the build. Run it again." } }
-    if !build_rename("$stage/inputs.json", "$home/inputs.json")? { fail Invalid { message: "$module must return the files it read" } }
-    let .Some(dir) = art_found(home)? else { fail Invalid { message: "A file that $module read is gone. Run it again." } }
+    kept_hash(rows)[0..24].clone()
+}
+
+priv fn art_made(root: str, project: std.json.Value, from: str, fresh: bool = false) -> ArtMade
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let name = art_package(root, from)?
+    let module = "examples/$name/recipe"
+    let renderer = explain_text(project, "renderer")
+    let program = art_program(root, name)?
+    let home = "$root/.rend/art/$from/${art_source_key(program, renderer)}"
+    if !fresh { if art_found(home)? is .Some(dir) { if path_exists(dir) { return ArtMade { dir, module } } } }
+    build_make(home)?
+    let stage = "$home/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(stage, 448)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", stage) }
+    defer { let _ = try build_clear(stage) }
+    // Use the filesystem's clock for the edit guard, including on hosts where
+    // file timestamps are coarser than the wall clock.
+    let probe = "$stage/.clock"
+    build_write(probe, "")?
+    let started = art_changed(probe)?
+    while art_changed(probe)? == started { build_write(probe, "")? }
+    std.sys.Fs.remove(probe) ?? fail Invalid { message: "Cannot remove $probe" }
+    let run = build_run(program, [root.clone(), stage.clone(), renderer.clone(), from.clone()], root, .None)?
+    if run.killed || run.status != 0 {
+        fail Invalid { message: "$module could not make the art for ${explain_text(project, "title")}.\n${run.err}${run.out}".trim().clone() }
+    }
+    let inputs = art_inputs("$stage/inputs.json")?
+    for path in inputs {
+        if art_changed(path)? > started { fail Invalid { message: "$path changed while $module was reading it. Run the command again." } }
+    }
+    let contents = kept_contents(inputs)? ?? fail Invalid { message: "A file that $module read is gone. Run it again." }
+    let dir = "$home/${contents[0..24]}"
+    // Publish the input list last. A reader sees an entire folder or retries.
+    let list = path_read("$stage/inputs.json")?
     kept_publish(stage, dir)?
+    try { std.sys.Fs.write_atomic("$home/inputs.json", list)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "write", home) }
     ArtMade { dir, module }
 }
+
+priv fn art_changed(path: str) -> i64 needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.changed.ns } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", path)
+    }
+}
+
+priv fn art_inputs(path: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let read = std.json.Value.parse(path_read(path)?) ?? fail Invalid { message: "Cannot read $path. Delete its folder." }
+    let files: Vec<str> = []
+    for i in 0..read.len() {
+        let file = (read.at(i) ?? .Null).as_str() ?? ""
+        if !file.starts_with("/") { fail Invalid { message: "$path needs absolute input paths" } }
+        files.push(file.clone())
+    }
+    if files.is_empty() { fail Invalid { message: "$path needs the files the recipe read" } }
+    files.sort()
+    files.dedup()
+    files
+}
+
+priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let list = "$home/inputs.json"
+    if !path_exists(list) { return .None }
+    let .Some(contents) = kept_contents(art_inputs(list)?)? else { return .None }
+    .Some("$home/${contents[0..24]}")
+}
+
+/// A shared recipe can paint several games. Check the presentations of the
+/// selected game, even if another folder owns its painter.
+priv fn art_renderer(root: str, from: str, requested: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let home = "examples/$from"
+    let config = "$home/export.json"
+    if !path_exists("$root/$config") {
+        if requested != "" && requested != "pixels" {
+            fail Invalid { message: "$home has no export.json and only supports the 'pixels' presentation" }
+        }
+        return "pixels"
+    }
+    let raw = read_settings(root, config)?
+    let renderer = if requested == "" { explain_text(raw, "renderer") } else { requested.clone() }
+    let _ = presentations(raw, config, Location { root: root.clone(), home }, renderer)?
+    renderer
+}
+
+/// Explicitly regenerate an authoring recipe without changing any source file.
+priv fn art_command(root: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let help = "Usage: ./rend art NAME [--renderer pixels|quads|stage]\nMake the artwork in a private build folder and print its path. No source files change.\nChoose a renderer declared by the game. Recipes without export.json use pixels."
+    if args.len() == 1 && core_among(["-h", "--help"], args[0]) { return help }
+    if args.len() != 1 && !(args.len() == 3 && args[1] == "--renderer" && core_among(["pixels", "quads", "stage"], args[2])) {
+        fail Invalid { message: help }
+    }
+    let from = args[0].clone()
+    let _ = art_package(root, from)?
+    let renderer = art_renderer(root, from, if args.len() == 3 { args[2] } else { "" })?
+    let project = std.json.object()
+    project.push("renderer", string_value(renderer))
+    project.push("title", string_value(from))
+    art_made(root, project.finish(), from, true)?.dir
+}
+
 
 /// A file that the recipe made.
 priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
@@ -50,72 +156,20 @@ priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
 }
 
-/// The first `node` on PATH, or an empty text. A link stays as it is, because a version manager behind one learns from
-/// the name it was started by that it should be Node.
-priv fn art_node() -> str needs { std.sys.Fs, std.sys.Env } {
-    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
-        let file = "$folder/node"
-        if folder.starts_with("/") && media_kind(file) is .Some(.File) { return file }
-    }
-    ""
-}
-
-/// Runs the recipe in the repository. What it says goes to the error output, since ours has the answer of the command.
-priv fn art_run(root: str, node: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
-    let command = std.sys.command(node)
-    for arg in args { std.sys.arg(mut command, arg) }
-    std.sys.in_dir(mut command, root)
-    command.stderr = .Inherit
-    let done = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", node)
-    }
-    let said = done.stdout.trim_end()
-    if said != "" { std.sys.Stdio.eprintln(said) }
-    match done.status { .Code { code } => code == 0, _ => false }
-}
-
-/// The folder of the art made from the files as they are now, or none if this version never ran or a file is gone.
-priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
-    let list = "$home/inputs.json"
-    if !path_exists(list) { return .None }
-    let read = std.json.Value.parse(path_read(list)?) ?? fail Invalid { message: "Cannot read $list. Delete its folder." }
-    let files = [(read.at(i) ?? .Null).as_str() ?? "" for i in 0..read.len()]
-    let .Some(contents) = kept_contents(files)? else { return .None }
-    .Some("$home/${contents[0..24]}")
-}
-
-priv fn art_revision(root: str, module: str, from: str, renderer: str, node: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
-    let modules = art_modules(root, module)?
-    let files: Vec<str> = [ART_RUNNER, "tools/art/package-lock.json"]
-    files.append_cloned(modules)
-    files.append_cloned(art_generators(root, from)?)
-    if core_among(modules, "tools/art/fonts.mjs") {
-        files.push("package.lock")
-        files.push("tools/art/fonts/package.blood")
-        files.append_cloned(path_sources(root, "tools/art/fonts", "tools/art/fonts", false)?)
-    }
-    let rows: Vec<str> = [renderer.clone()]
-    for name in art_names(root, modules)? {
-        rows.push(if std.sys.Env.var(name) is .Some(value) { "$name=$value" } else { name.clone() })
-    }
-    // A recipe packs through this tool, so a change of its packers can change the art.
-    // The launcher names the compiler of both the packers and the game's own program.
-    if core_among(modules, ART_HOST) { files.push("rend"); rows.append_cloned(kept_code(root, ["packet", "texture", "media_recipe"])?) }
-    for file in files { rows.push(file.clone()); rows.push(path_read("$root/$file")?) }
-    if node != "" { rows.push(build_stamp(node)?) }
-    kept_hash(rows)[0..24].clone()
-}
-
 /// The sources of the Blood program that paints for examples/FROM, if it has one.
 priv fn art_generators(root: str, from: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let home = "examples/$from/art"
     if !path_exists("$root/$home/package.blood") { return [] }
     let files: Vec<str> = ["$home/package.blood"]
     files.append_cloned(path_sources(root, home, home, true)?)
+    if path_exists("$root/$home/painter/package.blood") {
+        files.push("$home/painter/package.blood")
+        files.append_cloned(path_sources(root, "$home/painter", "$home/painter", true)?)
+    }
     files
 }
 
-/// A recipe and every file that it imports by a relative path, in the order in which they are found.
+/// A browser module and all its relative imports, in discovery order.
 priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let found: Vec<str> = [file.clone()]
     let next = 0u64
@@ -145,27 +199,6 @@ priv fn art_imports(source: str) -> Vec<str> {
             while end < text.len() && text[end] != 34 && text[end] != 39 { end += 1 }
             if end < text.len() && end > at + 2 { out.push(std.text.from_utf8_lossy(text[at + 1..end])) }
         }
-    }
-    out
-}
-
-/// The environment variables that these files read as process.env.NAME, sorted.
-priv fn art_names(root: str, modules: [str]) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let out: Vec<str> = []
-    for file in modules { out.append_cloned(art_variables(path_read("$root/$file")?)) }
-    out.sort()
-    out.dedup()
-    out
-}
-
-priv fn art_variables(source: str) -> Vec<str> {
-    let text = std.bytes.of_str(source)
-    let word = "process.env."
-    let out: Vec<str> = []
-    for start in art_words(text, word) {
-        let end = start + word.len()
-        while end < text.len() && noise_word(text[end]) { end += 1 }
-        if end > start + word.len() { out.push(std.text.from_utf8_lossy(text[start + word.len()..end])) }
     }
     out
 }

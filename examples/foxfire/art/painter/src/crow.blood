@@ -1,0 +1,155 @@
+namespace foxfire_painter
+
+// Curves are local to one 112 x 88 frame. Fill across eight subrows,
+// keeping a fractional first and last pixel on each span.
+priv struct Line { points: Vec<(f64,f64)> }
+priv fn Line.to(mut path: Line, x: f64, y: f64) { path.points.push((x,y)) }
+priv fn Line.curve(mut path: Line, x: f64, y: f64, end_x: f64, end_y: f64) {
+    let (sx,sy) = path.points[path.points.len()-1]
+    for i in 1..25 {
+        let t = i.to_f64()/24.0
+        let u = 1.0-t
+        path.to(u*u*sx+2.0*t*u*x+t*t*end_x,u*u*sy+2.0*t*u*y+t*t*end_y)
+    }
+}
+priv fn blend(a: u32, b: u32, f: f64) -> u32 {
+    let t = std.num.max(0.0f64,std.num.min(1.0f64,f))
+    let color = 0u32
+    for k in [0u32,8,16] {
+        let v = ((a>>k)&255).to_f64()*(1.0-t)+((b>>k)&255).to_f64()*t
+        color |= (v+0.5).to_u32()<<k
+    }
+    color
+}
+priv fn shade(fill: u32, lift: f64, y: f64) -> u32 {
+    if fill == 1 {
+        let t = (y-24.0)/42.0
+        if t < 0.45 { return blend(0x5b4a86,0x2b2147,t/0.45) }
+        return blend(0x2b2147,0x120d22,(t-0.45)/0.55)
+    }
+    if fill == 2 {
+        let t = 0.5+(y-44.0)/(2.0*lift.abs())
+        if lift < 0.0 { return blend(0x8a6ab4,0x33274f,t) }
+        return blend(0x33274f,0x7d5ea6,t)
+    }
+    fill
+}
+priv fn layer(mut pixels: Vec<u32>, at: u64, color: u32, coverage: f64) {
+    let a = std.num.min(1.0f64,coverage)
+    let old = pixels[at]
+    let opacity = a+(1.0-a)*(old>>24).to_f64()/255.0
+    pixels[at] = blend(old,color,a/opacity)|((opacity*255.0+0.5).to_u32()<<24)
+}
+priv fn paint(mut pixels: Vec<u32>, path: Line, fill: u32, lift: f64) {
+    let rows: Vec<Vec<(f64,i64)>> = []
+    for _ in 0..704 { rows.push([]) }
+    let (x,y) = path.points[path.points.len()-1]
+    for (u,v) in path.points.view_of() {
+        let dy = v-y
+        let first = std.num.max(0.0f64,std.f64.ceil(std.num.min(y,v)*8.0-0.5)).to_u64()
+        let end = std.num.min(704.0f64,std.f64.ceil(std.num.max(y,v)*8.0-0.5)).to_u64()
+        for i in first..end {
+            let bx = x+((i.to_f64()+0.5)/8.0-y)*(u-x)/dy
+            rows[i].push((bx,if dy > 0.0 { 1i64 } else { -1i64 }))
+        }
+        x = u
+        y = v
+    }
+    for j in 0..88 {
+        let coverage = [0.0f64;112]
+        for k in j*8..j*8+8 {
+            rows[k].sort_by(|a,b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
+            let winding = 0i64
+            let left = 0.0f64
+            for (right,dir) in rows[k].view_of() {
+                if winding == 0 { left = right }
+                winding += dir
+                if winding != 0 { continue }
+                while left < right {
+                    let i = left.to_u64()
+                    let next = std.num.min(right,(i+1).to_f64())
+                    coverage[i] += (next-left)/8.0
+                    left = next
+                }
+            }
+        }
+        let color = shade(fill,lift,j.to_f64()+0.5)
+        for i in 0..112 {
+            if coverage[i] > 0.0 { layer(mut pixels,j*112+i,color,coverage[i]) }
+        }
+    }
+}
+priv fn eye(mut pixels: Vec<u32>, x: f64, y: f64, radius: f64, color: u32) {
+    for j in 34..44 {
+        for i in 24..34 {
+            let a = 0.0f64
+            for k in 0..8 {
+                let dy = j.to_f64()+(k.to_f64()+0.5)/8.0-y
+                if dy.abs() >= radius { continue }
+                let dx = std.f64.sqrt(radius*radius-dy*dy)
+                let l = std.num.max(i.to_f64(),x-dx)
+                let r = std.num.min(i.to_f64()+1.0,x+dx)
+                if r > l { a += (r-l)/8.0 }
+            }
+            if a > 0.0 { layer(mut pixels,j*112+i,color,a) }
+        }
+    }
+}
+priv fn crow(lift: f64) -> Vec<u32> {
+    let pixels = Vec.filled<u32>(112*88,0)
+    let far = Line { points:[(50.0,44.0)] }
+    far.curve(58.0,44.0+lift*0.62,78.0,44.0+lift*0.86)
+    far.to(74.0,46.0+lift*0.4)
+    far.to(84.0,45.0+lift*0.45)
+    far.to(68.0,48.0)
+    paint(mut pixels,far,0x1b1430,lift)
+    let tail = Line { points:[(70.0,44.0)] }
+    tail.curve(92.0,44.0,108.0,38.0)
+    tail.to(99.0,46.0)
+    tail.to(110.0,48.0)
+    tail.to(98.0,52.0)
+    tail.to(104.0,58.0)
+    tail.curve(84.0,58.0,66.0,54.0)
+    paint(mut pixels,tail,0x1b1430,lift)
+    let body = Line { points:[(18.0,41.0)] }
+    body.curve(24.0,29.0,38.0,31.0)
+    body.curve(60.0,31.0,82.0,46.0)
+    body.curve(74.0,62.0,50.0,62.0)
+    body.curve(30.0,62.0,24.0,50.0)
+    paint(mut pixels,body,1,lift)
+    let wing = Line { points:[(38.0,42.0)] }
+    wing.curve(40.0,44.0+lift*0.7,60.0,44.0+lift)
+    wing.to(59.0,44.0+lift*0.72)
+    wing.to(72.0,45.0+lift*0.88)
+    wing.to(68.0,46.0+lift*0.56)
+    wing.to(81.0,46.0+lift*0.62)
+    wing.to(75.0,47.0+lift*0.34)
+    wing.to(86.0,47.0+lift*0.30)
+    wing.curve(72.0,52.0,48.0,54.0)
+    paint(mut pixels,wing,2,lift)
+    let beak = Line { points:[(21.0,36.0)] }
+    beak.curve(12.0,37.0,5.0,46.0)
+    beak.curve(14.0,45.0,23.0,46.0)
+    paint(mut pixels,beak,0xd99a4e,lift)
+    let jaw = Line { points:[(21.0,42.0)] }
+    jaw.curve(14.0,43.0,5.0,46.0)
+    jaw.curve(14.0,47.0,23.0,46.0)
+    paint(mut pixels,jaw,0x8f5b32,lift)
+    let back = Line { points:[(24.0,34.0)] }
+    back.curve(33.0,28.0,45.0,32.0)
+    back.curve(64.0,34.0,80.0,45.0)
+    let rim = Line { points:[] }
+    for dir in [1.0f64,-1.0] {
+        for i in 0..back.points.len() {
+            let k = if dir > 0.0 { i } else { back.points.len()-1-i }
+            let (ax,ay) = back.points[k.saturating_sub(1)]
+            let (bx,by) = back.points[std.num.min(k+1,back.points.len()-1)]
+            let scale = dir*0.8/std.f64.sqrt((bx-ax)*(bx-ax)+(by-ay)*(by-ay))
+            rim.to(back.points[k].0-(by-ay)*scale,back.points[k].1+(bx-ax)*scale)
+        }
+    }
+    paint(mut pixels,rim,0xff9a5c,lift)
+    eye(mut pixels,29.0,39.0,3.4,0xff3b2f)
+    eye(mut pixels,28.4,38.4,1.5,0xffe9a8)
+    pixels
+}

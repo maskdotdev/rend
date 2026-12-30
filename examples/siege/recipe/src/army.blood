@@ -1,0 +1,129 @@
+namespace siege_recipe
+
+priv const FIELD_PI: f64 = 3.141592653589793
+
+priv fn marked_pose(mut c: projects.Texture, pose: projects.Texture, x: i64, style: u64, guard: bool) {
+    let y = 864 + 32*style.to_i64()
+    let ring = brush.solid(brush.rgb(if guard { 0x58f5fa } else { 0xff7650 }))
+    let cx = x.to_f64()+16.0
+    brush.ellipse(mut c, cx, y.to_f64()+25.0, 11.0, 3.5, 0.0, brush.solid(brush.rgba(0x261703, 0x85)))
+    brush.stroke(mut c, brush.arc(cx, y.to_f64()+24.5, 10.0, 3.5, 0.3, FIELD_PI-0.3), 1.4, false, ring)
+    let normal = if guard { brush.rgba(0x0861b5, 0x2a) } else { brush.rgba(0xcd320c, 0x23) }
+    let special = if guard { brush.rgba(0xffda56, 0x8a) } else { brush.rgba(0xc169f7, 0xb0) }
+    let colors = [normal, brush.rgba(0xfffadc, 0xd1), brush.rgba(0x4fdde7, 0xae), special]
+    let ink = pose.clone()
+    brush.tint(mut ink, colors[style])
+    if !guard && style == 3 {
+        for at in 0..ink.pixels.len() {
+            let p = ink.pixels[at]
+            ink.pixels[at] = (p & 0xffffff) | ((((p >> 24)*3+2)/4) << 24)
+        }
+    }
+    brush.draw(mut c, brush.resized(ink, 0, 0, 32, 32, 32, 32), x, y)
+}
+
+// Legions reuses just the first row. The next three rows hold the ranks.
+priv fn army(mut c: projects.Texture, mut inputs: Vec<str>, source: str, legion: bool)
+    -> (projects.Texture, projects.Texture) needs { std.sys.Fs } fails { projects.Invalid } {
+    let defenders = ["breaker", "ranger", "cinder"]
+    let invaders = ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"]
+    let unit = "$source/structures/citadel-units"
+    let mobs = "$source/mob-atlases/source/approved/mobs"
+    let sizes = [25u64, 23, 25, 24, 22, 26]
+    let shifts = [0.0f64, 1.0, -1.0, -2.0, 0.0]
+    let turns = [0.0f64, 0.11, -0.08, -0.20, -0.05]
+    let guards = brush.sheet(0, 0)
+    let beasts = brush.sheet(0, 0)
+    for kind in 0..6 {
+        let guard = kind < 3
+        let path = if guard { "$unit/${defenders[kind]}-frame-v2.webp" } else { "$mobs/${invaders[kind-3]}.png" }
+        let image = brush.load(tracked(mut inputs, path))?
+        if kind == 0 { guards = sprite(image, 72)? }
+        if kind == 5 { beasts = sprite(image, 72)? }
+        let idle = sprite(image, sizes[kind])?
+        let attack = brush.sheet(0, 0)
+        if guard {
+            let file = "$unit/${defenders[kind]}-frame-attack-v3.webp"
+            attack = brush.load(tracked(mut inputs, file))?
+            if attack.width != 1120 || attack.height != 1120 {
+                fail projects.Invalid { message: "Expected a 1120 x 1120 Frame attack sheet in $file" }
+            }
+        }
+        for pose in 0..5 {
+            let cell = brush.sheet(32, 32)
+            if pose == 0 {
+                brush.draw(mut cell, idle, 16-(idle.width/2).to_i64(), 26-idle.height.to_i64())
+            } else if guard {
+                let index = pose - 1
+                cell = reduce(attack, (index%2)*560, (index/2)*560, 560, 560, 32)
+            } else {
+                brush.turned(mut cell, idle, 16.0+shifts[pose], 26.0, -(idle.width/2).to_f64(), -idle.height.to_f64(), turns[pose], false)
+            }
+            let styles = if legion { 1u64 } else { 4u64 }
+            for style in 0..styles { marked_pose(mut c, cell, (5*kind+pose).to_i64()*32, style, guard) }
+        }
+    }
+    (guards, beasts)
+}
+
+priv fn projectile(id: u64, tint: u32) -> projects.Texture {
+    let c = brush.sheet(32, 32)
+    if id == 6 || id == 7 {
+        let slash = brush.sheet(32, 32)
+        let arc: Vec<(f64,f64)> = [(3.0, 26.0)]
+        brush.quadratic(mut arc, (16.0, 5.0), (29.0, 8.0))
+        brush.quadratic(mut arc, (16.0, 10.0), (3.0, 26.0))
+        brush.polygon(mut slash, arc, brush.solid(brush.rgb(0xfff6d5)))
+        brush.shadow(mut c, slash, 0, 0, 3.0, brush.rgb(tint))
+        brush.draw(mut c, slash, 0, 0)
+        return c
+    }
+    let radius = if id == 11 { 16.0f64 } else if id < 3 { 9.0 } else { 12.0 }
+    let ry = if id == 11 { radius*0.55 } else { radius }
+    let center = if id == 11 { brush.rgba(0x160d0a, 0xaf) } else { brush.rgb(0xfffce7) }
+    let halo = brush.oval(16.0, 16.0, radius, ry, [(0.0, center), (0.38, brush.rgba(tint, 0x9a)), (1.0, brush.rgba(tint, 0))])
+    brush.fill(mut c, 0, 0, 32, 32, halo)
+    let white = brush.rgb(0xfffdeb)
+    if id < 3 {
+        let dir = if id == 2 { -1.0f64 } else { 1.0 }
+        brush.polygon(mut c, [(16.0-16.0*dir, 16.0), (16.0+3.0*dir, 14.6), (16.0+2.0*dir, 17.4)], brush.solid(white))
+    } else if id == 9 || id == 10 {
+        let top = if id == 9 { 20.0f64 } else { 14.0 }
+        brush.polygon(mut c, [(13.0, 20.0), (top, 4.0), (20.0, 21.0), (16.0, 25.0)], brush.solid(white))
+    } else if id != 11 {
+        brush.rect(mut c, 15, 10, 2, 12, white)
+        brush.rect(mut c, 11, 15, 10, 2, white)
+    }
+    c
+}
+
+priv fn projectiles(mut c: projects.Texture) {
+    let colors = [0xff9f35u32, 0x41eaff, 0xed5dff, 0xfff5bc, 0x79eaff, 0xff5d21,
+        0xffcf6a, 0xa4eeff, 0x67ffa0, 0xff781c, 0x43bfff, 0x312014]
+    for id in 0..colors.len() { brush.draw(mut c, projectile(id, colors[id]), 32*id.to_i64(), 992) }
+    let ink = [0xffbb46u32, 0x6bf6ed, 0x9accff, 0xfff9c7, 0xd63825, 0xff722c]
+    for id in 0..ink.len() { c.pixels[992*c.width+400+id] = brush.rgb(ink[id]) }
+}
+
+priv fn aura(mut c: projects.Texture, x: f64, r: f64, color: u32, shade: u32) {
+    let y = 1176.0f64
+    let halo = brush.radial(x, y, r, [
+        (2.0/r, brush.rgba(shade, 0x46)), (0.67+0.66/r, brush.rgba(shade, 0x27)),
+        (0.94+0.12/r, brush.rgba(color, 0x7f)), (1.0, brush.rgba(shade, 0xc0))
+    ])
+    brush.ellipse(mut c, x, y, r, r, 0.0, halo)
+    brush.stroke(mut c, brush.arc(x, y, r, r, 0.0, FIELD_PI*2.0), 2.0, true, brush.solid(brush.rgb(color)))
+    brush.stroke(mut c, brush.arc(x, y, r-9.0, r-9.0, 0.0, FIELD_PI*2.0), 1.25, true, brush.solid(brush.rgba(0xfff7d1, 0xca)))
+    for j in 0..32 {
+        let ink = brush.solid(brush.rgb(if j%4 == 0 { 0xfffce8 } else { color }))
+        let a = j.to_f64()*FIELD_PI/16.0
+        let u = std.f64.cos(a)
+        let v = std.f64.sin(a)
+        let tick = [(-1.0f64,r-7.0), (1.0,r-7.0), (1.0,r-2.0), (-1.0,r-2.0)]
+        brush.polygon(mut c, [(x+u*p.0-v*p.1, y+v*p.0+u*p.1) for p in tick], ink)
+        if j%4 == 0 {
+            let diamond = [(0.0f64,r-22.0), (5.0,r-10.0), (0.0,r-5.0), (-5.0,r-10.0)]
+            brush.polygon(mut c, [(x+u*p.0-v*p.1, y+v*p.0+u*p.1) for p in diamond], ink)
+        }
+    }
+}

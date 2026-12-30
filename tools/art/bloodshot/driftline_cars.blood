@@ -1,6 +1,6 @@
 /// Driftline's vehicles, modelled in Blood and rendered with Bloodshot from the game's own camera.
 /// Every frame is one vehicle at one angle. bake-driftline.sh renders them and
-/// examples/driftline/art.mjs packs them.
+/// The Blood recipe in examples/driftline/recipe packs them.
 ///
 /// One unit is one meter on the road, 85 stage pixels at the player's axle. X is right, Y is up and
 /// positive Z is behind the car. The light is the same on both sides, so a mirrored frame is the

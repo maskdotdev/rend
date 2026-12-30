@@ -1,0 +1,249 @@
+namespace siege_recipe
+
+// Only the fixed artwork is typeset here. The player draws counters,
+// targeting, interaction and the selected overlays out of this atlas.
+priv const IVORY: u32 = 0xfff3d6
+priv const GOLD: u32 = 0xf0ca87
+priv const BLUE: u32 = 0x81e8f9
+priv const RED: u32 = 0xffa78d
+
+priv fn ramp(y: f64, h: f64, top: u32, middle: u32, bottom: u32) -> brush.Paint {
+    brush.linear(0.0, y, 0.0, y+h, [(0.0, brush.rgb(top)), (0.5, brush.rgb(middle)), (1.0, brush.rgb(bottom))])
+}
+
+priv fn label(mut c: projects.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64,
+              ink: u32 = IVORY, center: bool = true, spacing: f64 = 0.0) {
+    brush.label(mut c, face, text, x.to_f64(), y.to_f64(), size, brush.solid(brush.rgb(ink)), center, spacing, brush.rgba(0x090912, 0xb0), 1.5, 0.5)
+}
+
+priv fn title(mut c: projects.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64) {
+    let paint = ramp(y.to_f64() - size/2.0, size, 0xfffbe6, 0xffe2a3, 0xd29a4d)
+    brush.label(mut c, face, text, x.to_f64(), y.to_f64(), size, paint, true, 0.0, brush.rgba(0x090912, 0xb0), 1.5, 0.5)
+}
+
+priv fn jewel(mut c: projects.Texture, x: f64, y: f64, side: f64, color: u32 = GOLD) {
+    let r = side / 2.0f64.sqrt()
+    brush.polygon(mut c, [(x, y-r), (x+r, y), (x, y+r), (x-r, y)], brush.solid(brush.rgb(color)))
+}
+
+priv fn cut(x: f64, y: f64, w: f64, h: f64, b: f64) -> [(f64, f64); 8] {
+    [(x+b, y), (x+w-b, y), (x+w, y+b), (x+w, y+h-b),
+     (x+w-b, y+h), (x+b, y+h), (x, y+h-b), (x, y+b)]
+}
+
+priv fn plate(mut c: projects.Texture, x: i64, y: i64, w: u64, h: u64,
+              tint: u32 = 0x253441, trim: u32 = 0xbb945b) {
+    let left = x.to_f64()
+    let top = y.to_f64()
+    let width = w.to_f64()
+    let height = h.to_f64()
+    let panel = brush.sheet(w, h)
+    brush.polygon(mut panel, cut(0.0, 0.0, width, height, 12.0), ramp(0.0, height, tint, 0x171c26, 0x10131d))
+    // Match the falloff of the old atlas. Its shadow applied 0xbb alpha twice.
+    brush.shadow(mut c, panel, x, y+3, 2.72, brush.rgba(0x070811, 0x89))
+    brush.draw(mut c, panel, x, y)
+    let edge = cut(left, top, width, height, 12.0)
+    brush.stroke(mut c, edge, 3.5, true, brush.solid(brush.rgb(0x14121b)))
+    let rim = ramp(top, height, 0xffe4af, trim, 0x846045)
+    brush.stroke(mut c, edge, 1.8, true, rim)
+    // The long horizontal edges cover two whole rows in the original.
+    for row in [y-1, y+h.to_i64()-1] { brush.fill(mut c, x+12, row, w-24, 2, rim) }
+    brush.stroke(mut c, cut(left+4.0, top+4.0, width-8.0, height-8.0, 10.0), 1.0, true, brush.solid(brush.rgba(0xffdc91, 0x2e)))
+    for dx in [left+6.0, left+width-6.0] { jewel(mut c, dx, top+height/2.0, 4.0) }
+}
+
+priv fn draw_emblem(mut c: projects.Texture, icon: projects.Texture, x: i64, y: i64) {
+    // The original high-quality draw filters even a one-to-one copy.
+    let stamp = brush.resized(icon, 0, 0, icon.width, icon.height, icon.width, icon.height)
+    brush.draw(mut c, stamp, x-(icon.width/2).to_i64(), y-(icon.height/2).to_i64())
+}
+
+priv fn key(mut c: projects.Texture, face: brush.Typeface, name: str, x: i64, y: i64, w: f64 = 28.0) {
+    let edge = cut(x.to_f64() - w/2.0, y.to_f64()-14.0, w, 28.0, 4.0)
+    brush.polygon(mut c, edge, brush.solid(brush.rgba(0x080c14, 0xa8)))
+    brush.stroke(mut c, edge, 1.0, true, brush.solid(brush.rgba(0xdbc59c, 0x7a)))
+    label(mut c, face, name, x, y+1, if name.len() > 1 { 14.0 } else { 17.0 }, 0xf1ddb4)
+}
+
+priv fn wings(mut c: projects.Texture, x: f64, y: f64, gap: f64, length: f64) {
+    for sign in [-1.0f64, 1.0] {
+        let a = x + sign*gap
+        let b = a + sign*length
+        let paint = brush.linear(a, y, b, y, [(0.0, brush.rgb(0xffd086)), (1.0, brush.rgba(0xffd086, 0))])
+        brush.polygon(mut c, [(a,y), (b,y), (b,y+1.5), (a,y+1.5)], paint)
+        jewel(mut c, a, y+1.0, 5.0)
+    }
+}
+
+priv fn command(mut c: projects.Texture, images: Emblems, x: i64, y: i64, text: str) {
+    plate(mut c, x+8, y+3, 380, 65, 0x19796e, 0xffd584)
+    let face = cut(x.to_f64()+16.0, y.to_f64()+11.0, 364.0, 49.0, 8.0)
+    brush.polygon(mut c, face, ramp(y.to_f64()+11.0, 49.0, 0x166462, 0x174744, 0x092e31))
+    label(mut c, images.title, text, x+163, y+37, 28.0, 0xfff4d4)
+    key(mut c, images.body, "SPACE", x+322, y+36, 68.0)
+}
+
+priv fn side_button(mut c: projects.Texture, face: brush.Typeface, x: i64, y: i64, text: str, hotkey: str, active: bool = false) {
+    plate(mut c, x+6, y+4, 258, 64, if active { 0x177062 } else { 0x232d37 })
+    key(mut c, face, hotkey, x+43, y+36)
+    label(mut c, face, text, x+150, y+37, 21.0, if active { 0x8ef9cc } else { IVORY })
+}
+
+priv fn edge_shade(mut c: projects.Texture, y: i64, height: u64, top: bool) {
+    let a = y.to_f64()
+    let b = a+height.to_f64()
+    let paint = brush.linear(0.0, if top { a } else { b }, 0.0, if top { b } else { a },
+        [(0.0, brush.rgba(0x070d1b, 0xea)), (0.5, brush.rgba(0x090d18, 0x6e)), (1.0, brush.rgba(0x060712, 0))])
+    brush.fill(mut c, 0, y, 1536, height, paint)
+}
+
+priv fn briefing(mut c: projects.Texture, images: Emblems, legion: bool, grand: bool) {
+    let y = 1328i64
+    edge_shade(mut c, y, 112, true)
+    plate(mut c, 445, y+7, 646, 94, 0x273241)
+    if legion { wings(mut c, 768.0, 1360.0, 194.0, 90.0) }
+    else { wings(mut c, 768.0, 1360.0, 105.0, 148.0) }
+    let game = if grand { "FRACTARA   ·   100,000 FIGHTERS" }
+        else if legion { "FRACTARA   ·   10,000 FIGHTERS" } else { "FRACTARA" }
+    let heading = if grand { "Emberfall Grand Siege" } else if legion { "Emberfall Legions" } else { "Siege of Emberfall" }
+    label(mut c, images.title, game, 770, y+31, 17.0, GOLD, true, if legion { 2.0 } else { 5.0 })
+    title(mut c, images.title, heading, 768, y+70, 39.0)
+
+    let defenders = if grand { "40,000 defenders" } else if legion { "4,000 defenders" } else { "400 defenders" }
+    let invaders = if grand { "60,000 invaders" } else if legion { "6,000 invaders" } else { "600 invaders" }
+    plate(mut c, 22, y+13, 338, 83, 0x15475a)
+    draw_emblem(mut c, images.guards, 72, y+54)
+    label(mut c, images.body, "THE CITADEL", 210, y+38, 15.0, BLUE, true, 2.5)
+    label(mut c, images.body, defenders, 210, y+66, 24.0)
+    plate(mut c, 1176, y+13, 338, 83, 0x5b2925)
+    draw_emblem(mut c, images.beasts, 1465, y+54)
+    label(mut c, images.body, "THE HORDE", 1325, y+38, 15.0, RED, true, 2.5)
+    label(mut c, images.body, invaders, 1325, y+66, 24.0)
+}
+
+priv fn battle_header(mut c: projects.Texture, images: Emblems, legion: bool) {
+    let y = 1440i64
+    edge_shade(mut c, y, 112, true)
+    plate(mut c, 24, y+13, 370, 79, 0x164658)
+    draw_emblem(mut c, images.tower, 72, y+51)
+    label(mut c, images.body, "GATE", 125, y+39, 19.0, GOLD, false, 2.5)
+    brush.rect(mut c, 123, y+57, 240, 18, brush.rgb(0x060c10))
+    if legion {
+        plate(mut c, 405, y+13, 210, 78, 0x1f3444)
+        brush.rect(mut c, 414, y+21, 192, 62, brush.rgb(0x0b101a))
+        let grid = brush.rgba(0xefc790, 0x44)
+        for x in [435i64, 510, 585] { brush.rect(mut c, x, y+21, 1, 62, grid) }
+        brush.rect(mut c, 414, y+52, 192, 1, grid)
+        let gate = brush.rgba(0xfad695, 0xad)
+        brush.rect(mut c, 426, y+41, 4, 17, gate)
+        brush.rect(mut c, 424, y+39, 8, 4, gate)
+        brush.rect(mut c, 424, y+56, 8, 4, gate)
+
+        plate(mut c, 936, y+21, 192, 60, 0x21304b)
+        key(mut c, images.body, "V", 962, y+51, 22.0)
+        label(mut c, images.body, "Zoom", 1000, y+52, 17.0)
+        key(mut c, images.body, "T", 1048, y+51, 22.0)
+        label(mut c, images.body, "Track", 1088, y+52, 17.0)
+    }
+    plate(mut c, 628, y+9, 280, 91)
+    label(mut c, images.body, if legion { "HOLD EMBERFALL" } else { "HOLD THE GATE" }, 768, y+31, 16.0, GOLD, true, 2.0)
+    plate(mut c, 1153, y+13, 277, 79, 0x492726)
+    draw_emblem(mut c, images.skull, 1197, y+51)
+    label(mut c, images.body, "SLAIN", 1235, y+53, 16.0, RED, false, 1.3)
+}
+
+priv fn skill(mut c: projects.Texture, face: brush.Typeface, icon: projects.Texture, x: i64,
+              name: str, detail: str, tint: u32, ink: u32, hotkey: str) {
+    let y = 1694i64
+    plate(mut c, x+3, y+4, 242, 92, tint)
+    draw_emblem(mut c, icon, x+46, y+49)
+    label(mut c, face, name, x+88, y+38, 22.0, IVORY, false)
+    label(mut c, face, detail, x+88, y+65, 16.0, ink, false)
+    key(mut c, face, hotkey, x+217, y+32)
+}
+
+priv fn docks(mut c: projects.Texture, images: Emblems, legion: bool) {
+    edge_shade(mut c, 1552, 132, false)
+    command(mut c, images, 570, 1582, "Begin siege")
+    label(mut c, images.body, "Hold the gate for 60 seconds", 54, 1629, 22.0, IVORY, false)
+    if legion {
+        plate(mut c, 1000, 1588, 192, 60, 0x21304b)
+        key(mut c, images.body, "V", 1038, 1618)
+        label(mut c, images.body, "Zoom", 1114, 1620, 21.0)
+        side_button(mut c, images.body, 1240, 1576, "Watch demo", "D")
+    } else { side_button(mut c, images.body, 1240, 1576, "Watch agent", "A") }
+
+    edge_shade(mut c, 1684, 132, false)
+    side_button(mut c, images.body, 26, 1708, "Rewind 5s", "Z")
+    side_button(mut c, images.body, 1240, 1708, "Agent off", "A")
+    skill(mut c, images.body, images.banner, 384, "Rally", "Heal & boost", 0x204a41, 0x9fe7b5, "1")
+    skill(mut c, images.body, images.fire, 644, "Firestorm", "Burn enemies", 0x662e20, 0xffb384, "2")
+    skill(mut c, images.body, images.ice, 904, "Frost", "Freeze foes", 0x183c62, 0x99dffe, "3")
+
+    command(mut c, images, 0, 1816, "Resume")
+    command(mut c, images, 396, 1816, "Try again")
+    side_button(mut c, images.body, 792, 1816, "Restart", "R")
+    side_button(mut c, images.body, 1062, 1816, "Agent on", "A", true)
+    plate(mut c, 1336, 1818, 64, 68)
+    for x in [1357i64, 1372] { brush.rect(mut c, x, 1838, 7, 28, brush.rgb(IVORY)) }
+}
+
+priv fn outcome(mut c: projects.Texture, images: Emblems, y: i64, heading: str, subtitle: str, tint: u32) {
+    plate(mut c, 926, y+4, 592, 91, tint)
+    title(mut c, images.title, heading, 1222, y+39, 32.0)
+    label(mut c, images.body, subtitle, 1222, y+71, 18.0)
+}
+
+// These strips replace only the middle of an existing button, shortcut
+// included. Clip even the drop shadows before placing them beside the shots.
+priv fn replacements(mut c: projects.Texture, images: Emblems, legion: bool) {
+    let play = brush.sheet(248, 32)
+    command(mut play, images, -39, -21, "Play replay")
+    brush.draw(mut c, play, 432, 992)
+    let take = brush.sheet(248, 32)
+    side_button(mut take, images.body, -11, -20, "Take over", "A")
+    brush.draw(mut c, take, 688, 992)
+    if legion {
+        let replay = brush.sheet(248, 32)
+        side_button(mut replay, images.body, -11, -20, "Replay", "D")
+        brush.draw(mut c, replay, 0, 1090)
+        // Legion draws spell circles in the player, leaving room for the selected fighter.
+        let selected = brush.sheet(200, 66)
+        plate(mut selected, 0, 0, 192, 60, 0x105366)
+        key(mut selected, images.body, "T", 28, 30, 24.0)
+        label(mut selected, images.body, "ID", 60, 31, 17.0, BLUE)
+        brush.draw(mut c, selected, 0, 1024)
+    }
+}
+
+// The first four rows are shared with fighter poses. Draw the counters,
+// selection border, replay state and gauges into their own right-hand strip.
+priv fn counters(mut c: projects.Texture, face: brush.Typeface) {
+    let strip = brush.sheet(576, 160)
+    for i in 0i64..11 {
+        let digit = "${i}"
+        label(mut strip, face, if i == 10 { ":" } else { digit }, 12+i*24, 25, 38.0)
+        label(mut strip, face, if i == 10 { "%" } else { digit }, 9+i*18, 68, 23.0)
+        label(mut strip, face, if i == 10 { "s" } else { digit }, 9+i*18, 104, 23.0, GOLD)
+    }
+    brush.stroke(mut strip, cut(293.0, 4.0, 242.0, 92.0, 12.0), 3.5, true, brush.solid(brush.rgb(0xffdd7d)))
+    for x in [297.0f64, 531.0] { jewel(mut strip, x, 50.0, 9.0, 0xffe5a3) }
+    for x in [250i64, 398] {
+        plate(mut strip, x+8, 112, 130, 39, 0x164658)
+        label(mut strip, face, if x == 250 { "REPLAY" } else { "REPLAY END" }, x+73, 132, 16.0, BLUE, true, 1.3)
+    }
+    brush.fill(mut strip, 0, 132, 234, 12, ramp(132.0, 12.0, IVORY, BLUE, 0x177f9d))
+    brush.fill(mut strip, 0, 146, 234, 12, ramp(146.0, 12.0, IVORY, RED, 0xc52c20))
+    brush.draw(mut c, strip, 960, 864)
+}
+
+fn paint_interface(mut c: projects.Texture, images: Emblems, legion: bool, grand: bool) {
+    briefing(mut c, images, legion, grand)
+    battle_header(mut c, images, legion)
+    docks(mut c, images, legion)
+    replacements(mut c, images, legion)
+    outcome(mut c, images, 1024, "Battle paused", "Space to resume   ·   Period to step one tick", 0x273344)
+    outcome(mut c, images, 1124, "Emberfall stands", "You held the gate for a full minute", 0x13564b)
+    outcome(mut c, images, 1224, "The gate has fallen", "Rewind five seconds to change your orders", 0x60272b)
+    counters(mut c, images.body)
+}

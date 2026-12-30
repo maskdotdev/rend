@@ -1,0 +1,152 @@
+namespace fixture
+
+// A world stays open even when either player leaves. The two sessions share
+// only presence and the stage of the win, learned from published facts.
+struct PairSeat {
+    game: Encounter = Encounter {}, attached: bool = false, online: bool = false,
+    serial: u64 = 0
+}
+
+struct Pair {
+    world: SharedWorld = SharedWorld {},
+    seats: Vec<PairSeat> = [PairSeat {}, PairSeat {}],
+    winner: str = "", collected: bool = false,
+    notices: Vec<Delivery> = [], held: Vec<Delivery> = []
+}
+
+@derive(std.Eq)
+struct PairPrefix {
+    seats: Vec<std.json.Value> = [.Null, .Null],
+    winner: str = "", collected: bool = false
+}
+
+priv fn pair_name(i: u64) -> str { if i == 0 { "native" } else { "web" } }
+
+priv fn pair_fields(mut out: std.json.ObjectBuilder, value: std.json.Value) {
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) }
+    }
+}
+
+fn Pair.view(mut p: Pair, i: u64) -> bool {
+    let together = p.seats[1 - i].online
+    let hero = i + (if together { 4u64 } else { 6u64 })
+    let win = if p.winner != pair_name(1 - i) { 0u64 } else if p.collected { 2u64 } else { 1u64 }
+    let changed = hero != p.seats[i].game.hero || win != p.seats[i].game.partner_win
+    p.seats[i].game.hero = hero
+    p.seats[i].game.partner_win = win
+    changed
+}
+
+fn Pair.learn(mut p: Pair, i: u64, notice: std.json.Value) {
+    let tag = uint_field(notice, "tag")
+    if tag == READY { p.seats[i].online = true }
+    if tag == OFFLINE || tag == CONNECTING { p.seats[i].online = false }
+    // A drop that has since expired was still a win.
+    if (tag == DROP || tag == BAG) && uint_field(notice, "value") > 0 {
+        p.winner = pair_name(i)
+        if tag == BAG { p.collected = true }
+    }
+}
+
+// Refresh only after a change the teammate can see. In particular, don't
+// hand a second player the first player's loot handle, amount or identity.
+fn Pair.publish(mut p: Pair, i: u64) needs { FixtureIo } fails { Fault } {
+    let notices = std.mem.replace(mut p.seats[i].game.notices, [])
+    for n in move notices {
+        p.learn(i, n)
+        p.notices.push(Delivery { player: pair_name(i), world: p.world.id.clone(), notice: move n })
+        // A reconnect sends CONNECTING and READY in the same turn. The
+        // partner must see both transitions, even when neither took long.
+        p.refresh(1 - i)?
+    }
+}
+
+fn Pair.refresh(mut p: Pair, i: u64) needs { FixtureIo } fails { Fault } {
+    if !p.seats[i].attached || !p.view(i) { return }
+    p.seats[i].game.refresh_partner()?
+    p.publish(i)?
+}
+
+fn Pair.join(mut p: Pair, i: u64, catalog: Catalog, prefix: std.json.Value) needs { FixtureIo } fails { Fault } {
+    if p.seats[i].attached { fail Fault { message: "The ${pair_name(i)} seat is already attached" } }
+    p.seats[i] = PairSeat { attached: true, serial: uint_field(prefix, "lastSerial"), game: Encounter { catalog: catalog.clone() } }
+    let _ = p.view(i)
+    errdefer { p.seats[i].game.shared_close() ?? (); p.seats[i] = PairSeat {} }
+    if i == 0 { p.seats[i].game.shared_start(p.world.native, prefix)? }
+    else { p.seats[i].game.shared_start(p.world.web, prefix)? }
+    p.publish(i)?
+}
+
+fn Pair.leave(mut p: Pair, i: u64) needs { FixtureIo } fails { Fault } {
+    if !p.seats[i].attached { return }
+    let old = std.mem.replace(mut p.seats[i], PairSeat {})
+    let player = pair_name(i)
+    p.held = [n.clone() for n in p.held if n.player != player]
+    p.notices = [n.clone() for n in p.notices if n.player != player]
+    defer old.game.shared_close()?
+    p.refresh(1 - i)?
+}
+
+fn Pair.pump(mut p: Pair) needs { FixtureIo } fails { Fault } {
+    for i in 0..2u64 {
+        if !p.seats[i].attached { continue }
+        p.seats[i].game.solo_pump()?
+        p.publish(i)?
+    }
+}
+
+fn Pair.inspect(mut p: Pair, i: u64) -> std.json.Value needs { FixtureIo } fails { Fault } {
+    if !p.seats[i].attached { return .Null }
+    let out = std.json.object()
+    pair_fields(mut out, p.seats[i].game.solo_inspect()?)
+    out.push("world", string_value(p.world.id))
+    out.push("partner", .Bool { value: p.seats[1 - i].online })
+    out.finish()
+}
+
+fn Pair.act(mut p: Pair, i: u64, pending: u64, target: u64, serial: u64, refusal: str) needs { FixtureIo } fails { Fault } {
+    if !p.seats[i].attached { fail Fault { message: "The ${pair_name(i)} seat is not attached" } }
+    if pending == RESET && refusal == "" { fail Fault { message: "A shared reset needs a new pair" } }
+    p.seats[i].game.shared_act(pending, target, serial, refusal)?
+    p.seats[i].serial = serial
+    p.publish(i)?
+}
+
+fn Pair.prefix(p: Pair) -> PairPrefix needs { FixtureIo } fails { Fault } {
+    if !p.seats[0].attached || !p.seats[1].attached { fail Fault { message: "A shared checkpoint needs both seats attached" } }
+    PairPrefix { seats: [p.seats[0].game.checkpoint()?, p.seats[1].game.checkpoint()?], winner: p.winner.clone(), collected: p.collected }
+}
+
+fn Pair.observations(mut p: Pair) -> Vec<std.json.Value> needs { FixtureIo } fails { Fault } {
+    [p.seats[0].game.observation()?, p.seats[1].game.observation()?]
+}
+
+fn Pair.restore(mut p: Pair, catalog: Catalog, prefix: PairPrefix, stun_until: u64) needs { FixtureIo } fails { Fault } {
+    if prefix.collected && prefix.winner == "" { fail Fault { message: "A collected drop needs an owner." } }
+    // The loser can rejoin first. No mob may be there to wait for.
+    p.winner = prefix.winner.clone()
+    p.collected = prefix.collected
+    for i in 0..2u64 {
+        p.join(i, catalog, prefix.seats[i])?
+        if !p.seats[i].online {
+            let why = text_field(p.inspect(i)?, "error")
+            fail Fault { message: "The ${pair_name(i)} seat could not rejoin: $why" }
+        }
+    }
+    if p.winner != prefix.winner || p.collected != prefix.collected { fail Fault { message: "The fork shows a different win" } }
+    if stun_until > now_ms() {
+        for i in 0..2u64 { p.seats[i].game.wait_for_stun()?; p.publish(i)? }
+    }
+    // Each host restores its own frame. None of these initial joins may
+    // reach either player, even if we later abort and use the original.
+    p.notices.clear()
+}
+
+fn Pair.close(mut p: Pair) needs { FixtureIo } fails { Fault } {
+    if p.world.id == "" { return }
+    let old = std.mem.replace(mut p, Pair {})
+    defer old.world.close()?
+    defer { if old.seats[1].attached { old.seats[1].game.shared_close()? } }
+    if old.seats[0].attached { old.seats[0].game.shared_close()? }
+}

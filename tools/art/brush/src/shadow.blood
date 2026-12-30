@@ -1,0 +1,37 @@
+namespace brush
+
+/// Tint a blurred copy of the alpha mask. Use two one-dimensional passes
+/// with transparent edges, including the area outside the source image.
+pub fn shadow(mut dst: projects.Texture, src: projects.Texture, x: i64, y: i64, radius: f64, p: u32) {
+    let sigma = std.f64.max(0.0,radius)*0.5
+    let pad = (sigma*3.0).ceil().to_u64()
+    let kernel: Vec<f64> = []
+    let total = 0.0f64
+    for i in 0..2*pad+1 {
+        let d = i.to_f64()-pad.to_f64()
+        let weight = if pad == 0 { 1.0f64 } else { std.f64.exp(-d*d/(2.0*sigma*sigma)) }
+        kernel.push(weight)
+        total += weight
+    }
+    for k in 0..kernel.len() { kernel[k] /= total }
+    let w = src.width+2*pad
+    let rows = Vec.filled(w*src.height,0.0f64)
+    for j in 0..src.height {
+        for i in 0..src.width {
+            let a = src.pixels[j*src.width+i] >> 24
+            if a == 0 { continue }
+            for k in 0..kernel.len() { rows[j*w+i+k] += a.to_f64()*kernel[k] }
+        }
+    }
+    for j in 0..src.height+2*pad {
+        let start = std.num.max(j,2*pad)-2*pad
+        let end = std.num.min(j+1,src.height)
+        for i in 0..w {
+            let a = 0.0f64
+            for k in start..end { a += rows[k*w+i]*kernel[j-k] }
+            let alpha = (a*(p >> 24).to_f64()/255.0+0.5).to_u32()
+            if alpha == 0 { continue }
+            blend(mut dst,x+i.to_i64()-pad.to_i64(),y+j.to_i64()-pad.to_i64(),(p&0xffffff)|(alpha << 24))
+        }
+    }
+}

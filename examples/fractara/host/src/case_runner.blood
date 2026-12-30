@@ -1,0 +1,243 @@
+// Play the recorded guest offline. On a retry, an answer is delivered only
+// while the recording proves which request it belonged to.
+namespace encounter_host
+
+priv struct CaseRun { module: str, runs: u64, change: u64, key: u32, retry: bool }
+priv struct CasePlay {
+    frame: CaseFrame, requests: u64 = 0, divergence: std.json.Value = .Null,
+    mode: str, deadline: u64,
+}
+
+priv fn case_options(v: std.json.Value, count: u64) -> CaseRun fails { projects.Invalid } {
+    let module = txt(v, "retryModule")
+    if !field(v, "retryModule").is_null() && !std.path.is_abs(module) { fail invalid("retryModule must be an absolute path") }
+    let change = field(v, "change")
+    let retry = module != "" || !change.is_null()
+    let runs = 0u64
+    if !field(v, "runs").is_null() {
+        if retry { fail invalid("runs needs an exact replay, not a retry") }
+        runs = case_uint(field(v, "runs"), "runs", 100000, 1)?.to_u64()
+    }
+    let at = count
+    let key = 0u32
+    if !change.is_null() {
+        at = case_uint(field(change, "step"), "change.step", count - 1)?.to_u64()
+        let n = num(change, "key")
+        key = if n == 13 || n == 27 || n == 49 || n == 50 { n.to_u32() } else { case_uint(field(change, "key"), "change.key", 90, 65)? }
+    }
+    CaseRun { module, runs, change: at, key, retry }
+}
+
+priv fn case_players(calls: [[u32; 6]]) -> u64 {
+    let count = 0u64
+    for call in calls { if call[1] != 8 { count += 1 } }
+    count
+}
+
+priv fn case_requests(initial: CaseFrame, steps: [CaseStep]) -> std.json.Value {
+    let names = ["none", "throw", "attack", "pickup", "reconnect", "reset"]
+    let items = std.buf.new<std.json.Value>()
+    let serial = initial.header[21]
+    for i in 0..steps.len() {
+        let h = steps[i].after.header
+        let pending = h[8].to_u64()
+        if h[21] > serial && pending != 0 {
+            let name = if pending < names.len() { names[pending] } else { "unknown" }
+            items.push(obj([("step", number(i)), ("tick", number(h[1].to_u64())), ("serial", number(h[21].to_u64())),
+                ("command", string_value(name)), ("target", number(h[9].to_u64())),
+                ("editable", .Bool { value: case_players(steps[i].calls) == 1 })]))
+        }
+        serial = h[21]
+    }
+    .List { items }
+}
+
+priv fn case_request(frame: CaseFrame) -> std.json.Value {
+    let h = frame.header
+    obj([("serial", number(h[21].to_u64())), ("pending", number(h[8].to_u64())), ("target", number(h[9].to_u64()))])
+}
+
+priv fn case_same_request(a: CaseFrame, b: CaseFrame) -> bool {
+    for k in [21u64, 8, 9] { if a.header[k] != b.header[k] { return false } }
+    true
+}
+
+priv fn case_open(before: CaseFrame, step: CaseStep, index: u64) -> Option<CaseFrame> {
+    if before.header[21] == step.after.header[21] || case_players(step.calls[..index]) == 0 { return .Some(before) }
+    if step.after.header[8] != 0 && case_players(step.calls[index..]) == 0 { return .Some(step.after) }
+    .None
+}
+
+priv fn case_summary(p: CasePlay, count: u64, ok: bool, passed: bool) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("ok", .Bool { value: ok })
+    out.push("mode", string_value(p.mode))
+    out.push("matched", .Bool { value: ok && p.divergence.is_null() })
+    out.push("passed", .Bool { value: passed })
+    out.push("steps", number(count))
+    out.push("requests", number(p.requests))
+    for (key, k) in [("tick", 1u64), ("bag", 2), ("ground", 3)] { out.push(key, number(p.frame.header[k].to_u64())) }
+    if !p.divergence.is_null() { out.push("divergence", p.divergence) }
+    out
+}
+
+priv fn case_stop(p: CasePlay, steps: [CaseStep], i: u64, j: u64, recorded: CaseFrame, reason: str) -> std.json.Value {
+    let withheld = 0u64
+    for k in i..steps.len() {
+        for call in steps[k].calls[if k == i { j } else { 0 }..] { if call[1] == 8 { withheld += 1 } }
+    }
+    let out = case_summary(p, if j < steps[i].calls.len() { i } else { i + 1 }, false, false)
+    out.push("needsServer", .Bool { value: true })
+    out.push("step", number(i))
+    out.push("reason", string_value(reason))
+    out.push("withheld", number(withheld))
+    out.push("recorded", case_request(recorded))
+    out.push("proposed", case_request(p.frame))
+    (move out).finish()
+}
+
+priv fn case_done(p: CasePlay, count: u64, expect: std.json.Value) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    let passed = false
+    let wrong = false
+    for (key, i) in [("bag", 2u64), ("ground", 3)] {
+        if expect.get_view(key) is .Some(expected) {
+            let actual = number(p.frame.header[i].to_u64())
+            passed = true
+            if actual != expected { wrong = true }
+            items.push(obj([("name", string_value(key)), ("expected", field(expect, key)), ("actual", actual)]))
+        }
+    }
+    let out = case_summary(p, count, true, passed && !wrong)
+    out.push("checks", .List { items })
+    (move out).finish()
+}
+
+priv fn case_difference(actual: CaseFrame, recorded: CaseFrame, headless: bool) -> Option<(str, std.json.Value, std.json.Value)> {
+    for i in 0..32u64 {
+        if actual.header[i] != recorded.header[i] {
+            let name = match i { 1 => " tick", 2 => " bag", 3 => " ground", 8 => " pending", 9 => " target", 21 => " serial", 22 => " receipt", _ => "" }
+            return .Some(("state[$i]$name", number(actual.header[i].to_u64()), number(recorded.header[i].to_u64())))
+        }
+    }
+    if !headless && actual.paused != recorded.paused { return .Some(("paused", .Bool { value: actual.paused }, .Bool { value: recorded.paused })) }
+    for (name, i) in [("activated", 33u64), ("command", 34), ("draws", 32)] {
+        if headless && i == 32 { break }
+        if actual.header[i] != recorded.header[i] { return .Some((name.clone(), number(actual.header[i].to_u64()), number(recorded.header[i].to_u64()))) }
+    }
+    if !headless && actual.hash != recorded.hash { return .Some(("hash", number(actual.hash.to_u64()), number(recorded.hash.to_u64()))) }
+    .None
+}
+
+priv fn case_buffer(frame: CaseFrame, call: [u32; 6], expected: u32 = CASE_ANY) -> [u32; 40] {
+    let input = [0u32; 40]
+    input[0] = 2
+    for i in 0..5u64 { input[i + 1] = call[i] }
+    input[6] = expected
+    input[7] = call[5]
+    for i in 0..32u64 { input[i + 8] = frame.header[i] }
+    input
+}
+
+priv fn case_call(mut game: projects.Cartridge, frame: CaseFrame, call: [u32; 6], stepping: bool, expected: u32 = CASE_ANY)
+    -> CaseFrame fails { projects.Invalid } {
+    let (header, hash) = game.play(case_buffer(frame, call, expected), stepping)?
+    if header[35] != 0 { fail invalid("the game asked for a pause") }
+    CaseFrame { header, paused: call[5] != 0, hash }
+}
+
+priv fn case_idle(mut game: projects.Cartridge, before: CaseFrame, idle: u64, deadline: u64)
+    -> CaseFrame needs { std.sys.Clock } fails { projects.Invalid } {
+    let frame = before
+    let left = idle
+    while left > 0 {
+        if std.sys.Clock.now() > deadline { fail invalid("the game did not finish in time") }
+        let ticks = std.num.min(left, 8)
+        frame = case_call(mut game, frame, [ticks.to_u32(), 0, 0, 0, 0, if frame.paused { 1u32 } else { 0 }], true)?
+        left -= ticks
+    }
+    frame
+}
+
+priv fn case_take(mut p: CasePlay, next: CaseFrame) {
+    if next.header[21] > p.frame.header[21] { p.requests += 1 }
+    p.frame = next
+}
+
+priv fn case_run(move module: Vec<u8>, initial: CaseFrame, steps: [CaseStep], expect: std.json.Value, run: CaseRun)
+    -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+    if run.change < steps.len() && case_players(steps[run.change].calls) != 1 {
+        fail invalid("step ${run.change} must have exactly one player call to change")
+    }
+    let deadline = std.sys.Clock.now() + std.num.min(10000 + run.runs * 100, 600000) * 1000000
+    let p = CasePlay { frame: initial, mode: if run.retry { "retry" } else { "replay" }, deadline }
+    let game = projects.cartridge_open(move module)?
+    let recorded = initial
+    for i in 0..steps.len() {
+        let step = steps[i]
+        if step.idle > 0 {
+            let next = try { case_idle(mut game, p.frame, step.idle, deadline)? } catch {
+                projects.Invalid { message } => fail invalid("step $i idle was refused: $message")
+            }
+            case_take(mut p, next)
+        }
+        let answered = false
+        for j in 0..step.calls.len() {
+            if std.sys.Clock.now() > p.deadline { fail invalid("the game did not finish in time") }
+            let call = step.calls[j]
+            if run.retry && call[1] == 8 {
+                let .Some(known) = case_open(recorded, step, j) else {
+                    return case_stop(p, steps, i, j, step.after, "the recording does not show which request was open before this reply")
+                }
+                if !case_same_request(known, p.frame) && !(answered && known.header[21] == p.frame.header[21] && p.frame.header[8] == 0) {
+                    return case_stop(p, steps, i, j, known, "the request changed")
+                }
+                answered = true
+            }
+            if i == run.change && call[1] != 8 { call = [call[0], 10, run.key, 0, 0, call[5]] }
+            let next = try { case_call(mut game, p.frame, call, false)? } catch {
+                projects.Invalid { message } => fail invalid("step $i call $j was refused: $message")
+            }
+            case_take(mut p, next)
+        }
+        if case_difference(p.frame, step.after, false) is .Some(diff) {
+            let (key, actual, wanted) = diff
+            if !run.retry { fail invalid("step $i $key: replay $actual, recorded $wanted") }
+            if p.divergence.is_null() {
+                p.divergence = obj([("step", number(i)), ("field", string_value(key)), ("recorded", wanted), ("proposed", actual)])
+            }
+        }
+        if run.retry && !case_same_request(p.frame, step.after) { return case_stop(p, steps, i, step.calls.len(), step.after, "the request changed") }
+        recorded = step.after
+    }
+    let result = case_done(p, steps.len(), expect)
+    if run.runs == 0 { return result }
+    put(result, "benchmark", case_benchmark(mut game, initial, steps, run.runs, deadline)?)
+}
+
+priv fn case_ms(ns: u64) -> std.json.Value { std.json.Value.from_f64(ns.to_f64() / 1000000.0) }
+
+priv fn case_benchmark(mut game: projects.Cartridge, initial: CaseFrame, steps: [CaseStep], runs: u64, deadline: u64)
+    -> std.json.Value needs { std.sys.Clock } fails { projects.Invalid } {
+    let ticks = 0u64
+    for step in steps { ticks += case_duration(step) }
+    let times = Vec.filled(runs, 0u64)
+    let start = std.sys.Clock.now()
+    for run in 0..runs {
+        let frame = initial
+        let began = std.sys.Clock.now()
+        for i in 0..steps.len() {
+            if std.sys.Clock.now() > deadline { fail invalid("the game did not finish in time") }
+            frame = case_idle(mut game, frame, steps[i].idle, deadline)?
+            for call in steps[i].calls { frame = case_call(mut game, frame, call, true)? }
+            if case_difference(frame, steps[i].after, true) is .Some(diff) {
+                fail invalid("headless run $run step $i ${diff.0}: replay ${diff.1}, recorded ${diff.2}")
+            }
+        }
+        times[run] = std.sys.Clock.now() - began
+    }
+    let total = std.sys.Clock.now() - start
+    times.sort_u64()
+    obj([("runs", number(runs)), ("ticks", number(ticks)), ("totalMs", case_ms(total)),
+        ("p50Ms", case_ms(times[(runs - 1) / 2])), ("p95Ms", case_ms(times[(runs * 95 - 1) / 100]))])
+}

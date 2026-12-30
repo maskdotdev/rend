@@ -1,0 +1,123 @@
+// A rendered frame can precede a durable answer. Check the exact serial and
+// witness the other player's phase before starting the next input.
+namespace encounter_host
+
+priv fn play_order(seat: std.json.Value, serial: std.json.Value) -> std.json.Value {
+    let .Some(wanted) = serial.as_u64() else { return .Null }
+    let requests = field(seat, "requests")
+    for i in 0..requests.len() {
+        let request = requests.at(i) ?? .Null
+        if field(request, "serial").as_u64() == .Some(wanted) { return request }
+    }
+    .Null
+}
+
+priv fn play_ready(run: PlayRun, seat: std.json.Value, sent: std.json.Value, what: str) -> bool fails { projects.Invalid } {
+    let name = txt(seat, "name")
+    let serial = field(sent, name)
+    let request = play_order(seat, serial)
+    let answer = txt(request, "status")
+    if answer == "rejected" || answer == "failed" {
+        fail invalid("$name: ${txt(request, "command")} was $answer after $what. ${txt(request, "error")}".trim())
+    }
+    // An idle teammate must not have sent another request either.
+    let latest = if serial.is_null() && run.duo { run.serials.lookup(name) } else { serial.as_u64() }
+    let requests = field(seat, "requests")
+    if latest is .Some(last) {
+        if requests.len() > 0 && num(requests.at(requests.len() - 1) ?? .Null, "serial") > last {
+            fail invalid("$name sent another request during $what")
+        }
+    }
+    let ids = field(seat, "ids")
+    if run.heroes.lookup(name) is .Some(hero) {
+        if !ids.is_null() && txt(ids, "hero") != hero { fail invalid("$name moved to another world during $what") }
+    }
+    let world = txt(seat, "world")
+    if run.world != "" && world != "" && world != run.world {
+        fail invalid("$name moved to another world during $what. Check ./rend live fractara --duo worlds")
+    }
+    let pending = num(seat, "pending") != 0
+    let status = num(seat, "status")
+    if status >= 2 && !pending && answer != "pending" {
+        let reason = "$name is offline at $what. ${txt(seat, "error")}".trim()
+        fail invalid("$reason\nUse ${play_cli(run.duo)} key C to reconnect or --fresh to start a new hunt.")
+    }
+    (serial.is_null() || answer == "accepted") && status == 1 && !pending && flag(seat, "online") &&
+        !field(seat, "stored").is_null() && txt(ids, "hero") != ""
+}
+
+priv fn play_shared(seats: [std.json.Value], sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { projects.Invalid } {
+    let one = field(seats[0], "ids")
+    let two = field(seats[1], "ids")
+    let both = "${txt(seats[0], "name")} and ${txt(seats[1], "name")}"
+    if txt(one, "hero") == txt(two, "hero") { fail invalid("$both control the same character at $what") }
+    if txt(one, "loot") != "" && txt(one, "loot") == txt(two, "loot") { fail invalid("$both own the same drop at $what") }
+    for seat in seats {
+        if txt(seat, "world") == "" { return "${txt(seat, "name")} has not reported its world" }
+    }
+    if txt(seats[0], "world") != txt(seats[1], "world") {
+        fail invalid("$both are in different worlds at $what. Check ./rend live fractara --duo worlds or use --fresh")
+    }
+    for seat in seats {
+        if !flag(seat, "partner") { return "${txt(seat, "name")} does not see its partner online" }
+    }
+    let expected = 0u64
+    for seat in seats {
+        let request = play_order(seat, field(sent, txt(seat, "name")))
+        let command = txt(request, "command")
+        if command == "pickup" { expected = 3 }
+        else if command == "throw" && expected != 3 { expected = 1 }
+        else if command == "attack" && expected == 0 { expected = 2 }
+    }
+    if expected == 0 { return "" }
+    let event = if expected == 1 { "stun" } else if expected == 2 { "kill" } else { "pickup" }
+    // A stun can wear off between reports. Each player only needs to see it once.
+    for seat in seats { if num(seat, "phase") >= expected { let _ = witnesses.insert(txt(seat, "name")) } }
+    for seat in seats {
+        let name = txt(seat, "name")
+        if !witnesses.contains(name) { return "$name has not seen the $event" }
+    }
+    ""
+}
+
+/// Consider actors before their teammates. A reset may leave the teammate in
+/// the old world and even offline until the first player has entered the new one.
+priv fn play_late(run: PlayRun, sent: std.json.Value, mut witnesses: Set<str>, what: str) -> str fails { projects.Invalid } {
+    let actor: std.json.Value = .Null
+    let late = ""
+    for others in [false, true] {
+        for seat in run.encounters {
+            let name = txt(seat, "name")
+            let teammate = run.duo && sent.len() > 0 && field(sent, name).is_null()
+            if teammate != others { continue }
+            if actor.is_null() { actor = seat.clone() }
+            if teammate && run.world == "" && txt(seat, "world") != txt(actor, "world") {
+                return "$name has not followed ${txt(actor, "name")} to the new world"
+            }
+            if !play_ready(run, seat, sent, what)? && late == "" { late = "$name is not ready" }
+        }
+        if late != "" { return late }
+    }
+    if run.duo { play_shared(run.encounters, sent, mut witnesses, what)? } else { "" }
+}
+
+priv fn play_settle(mut h: Host, mut run: PlayRun, what: str, sent: std.json.Value, wait: u64) needs { HostIo } fails { projects.Invalid } {
+    let deadline = std.sys.Clock.now() + wait * 1000000
+    let delay = 20u64
+    let cap = if wait == PLAY_WAIT { 80u64 } else { 200u64 }
+    let witnesses = Set.new<str>()
+    let req = play_request("encounter", if run.duo { "all" } else { run.target.clone() })
+    loop {
+        // A report can arrive just before the last queued facts. Read behind
+        // those facts immediately, with backoff only while waiting.
+        let late = ""
+        for _ in 0..2 {
+            run.encounters = play_items(field(play_call(mut h, req)?, "encounters"))
+            play_check(run.encounters, run.watched)?
+            late = play_late(run, sent, mut witnesses, what)?
+            if late != "" { break }
+        }
+        if late == "" { return }
+        play_wait(mut h, deadline, mut delay, cap, what, if run.duo { late } else { "" })?
+    }
+}

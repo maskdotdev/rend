@@ -1,0 +1,136 @@
+// Build the game in two independent compiler stores. Every session needs Wasm for replay.
+namespace encounter_host
+
+priv const FORGE_NATIVE: [str; 3] = ["--dev", "--opt", "1"]
+priv const FORGE_WASM: [str; 5] = ["--dev", "--opt", "1", "--target", "wasm32-unknown-unknown"]
+
+priv fn forge_command(exe: str, args: [str], cwd: str) -> std.sys.Command {
+    let command = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, cwd)
+    command
+}
+
+priv fn forge_output(program: str, output: std.sys.Output) -> str needs { std.sys.Stdio } fails { projects.Invalid } {
+    if output.status != .Code(0) {
+        let reason = "${output.stderr.trim()}\n${output.stdout.trim()}".trim()
+        fail invalid("$program failed\n$reason")
+    }
+    if !output.stderr.is_empty() { std.sys.Stdio.eprintln(output.stderr.trim()) }
+    output.stdout.clone()
+}
+
+priv fn forge_run(exe: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    let output = std.sys.Process.run_status(forge_command(exe, args, cwd)) ?? fail invalid("Could not run $exe")
+    forge_output("$exe ${std.text.join(args, " ")}", output)?
+}
+
+priv fn forge_library() -> str needs { std.sys.Env } fails { projects.Invalid } {
+    let os = std.os.env("REND_OS") ?? ""
+    match os {
+        "darwin" => ".dylib",
+        "linux" => ".so",
+        _ => fail invalid("Native previews do not support $os"),
+    }
+}
+
+priv fn forge_target() -> str needs { std.sys.Env } { "${std.os.env("REND_OS") ?? ""}-${std.os.env("REND_ARCH") ?? ""}" }
+
+priv fn forge_module(path: str, wasm: bool) needs { std.sys.Fs } fails { projects.Invalid } {
+    let name = std.path.file_name(path) ?? path
+    let info = std.sys.Fs.lstat(path) ?? fail invalid("The compiler did not write $name")
+    if !(info.kind is .File) || info.len == 0 || info.len > 8 << 20 {
+        fail invalid("$name is ${info.len} bytes, expected 1 to 8388608")
+    }
+    if wasm {
+        let bytes = std.sys.Fs.read(path) ?? fail invalid("Cannot read $path")
+        if bytes.len() < 8 || std.bytes.load_u64_be(bytes, 0) != 0x0061736d01000000 {
+            fail invalid("$name is not a WebAssembly module")
+        }
+    }
+}
+
+priv fn forge_job(root: str, objects: str, compiler: str, sources: [ForgeSource], file: str, wasm: bool) -> std.sys.Command
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    let target = if wasm { "wasm" } else { "native" }
+    let cwd = "$objects/.fractara/.$target"
+    forge_sync(cwd, sources)?
+    let args: Vec<str> = ["build", "--db", ".blood", "fractara.frame"]
+    if wasm { for arg in FORGE_WASM { args.push(arg.clone()) } } else { for arg in FORGE_NATIVE { args.push(arg.clone()) } }
+    args.append_cloned(["--emit", "cdylib", "-o", file.clone()])
+    let command = forge_command(compiler, args, cwd)
+    let probe = forge_command("$root/rend", ["tools", target.clone()], root)
+    let linker = "$root/.rend/llvm/bin/wasm-ld"
+    if wasm && (std.os.env("BLOOD_WASM_LD") ?? "") == "" && (std.sys.Fs.exists(linker) ?? false) {
+        let env = ["$key=$value" for (key, value) in std.sys.Env.vars() if key != "BLOOD_WASM_LD" && key != ""]
+        env.push("BLOOD_WASM_LD=$linker")
+        command.env = .Some(env.clone())
+        probe.env = .Some(env)
+    }
+    let output = std.sys.Process.run_status(probe) ?? fail invalid("Could not run ./rend tools $target")
+    let _ = forge_output("./rend tools $target", output)?
+    command
+}
+
+/// Close both children before discarding a stage, even when a bad edit fails on both targets.
+priv fn forge_compile(jobs: [std.sys.Command]) needs { std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    if jobs.is_empty() { return }
+    let child = std.sys.spawn_stdin(jobs[0]) ?? fail invalid("Could not start the Blood compiler")
+    child.close_stdin()
+    let second: Option<Result<std.sys.Output, std.sys.IoError>> = if jobs.len() == 2 { .Some(try std.sys.Process.run_status(jobs[1])) } else { .None }
+    let output = child.close() ?? fail invalid("The Blood compiler did not finish")
+    let _ = forge_output("blood build fractara.frame", output)?
+    if second is .Some(result) {
+        let .Ok(other) = result else { fail invalid("Could not start the native compiler") }
+        let _ = forge_output("blood build fractara.frame", other)?
+    }
+}
+
+priv fn forge_game(root: str, objects: str, stage: str, inputs: [ForgeInput], native: bool, mut files: Vec<str>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { projects.Invalid } {
+    let material = forge_material(inputs[4].path, forge_read(root, inputs[4], 128 << 10)?)?
+    let compiler = std.os.env("REND_BLOOD") ?? ""
+    if compiler.is_empty() { compiler = forge_run("$root/rend", ["blood-path", "--prepare"], root)?.trim() }
+    let toolchain = forge_run(compiler, ["--version"], root)?
+    let hash = std.crypto.Sha256.new()
+    for part in ["game", toolchain, "${forge_target()} wasm32-unknown-unknown", FORGE_WORKSPACE.clone()] { forge_part(mut hash, part) }
+    for arg in FORGE_NATIVE { forge_part(mut hash, arg) }
+    for arg in FORGE_WASM { forge_part(mut hash, arg) }
+    let cpu = std.os.env("BLOOD_CPU") ?? ""
+    if !cpu.is_empty() { forge_part(mut hash, cpu) }
+    let sources = forge_load(root, inputs[FORGE_ASSETS.len()..], mut hash)?
+    let game = forge_digest(mut hash)
+    let names: Vec<str> = [game.clone()]
+    for i in 0..4u64 { names.push(forge_art(root, objects, stage, inputs[i], i, mut files)?) }
+    let products: Vec<str> = ["$game.wasm"]
+    if native { products.push("$game${forge_library()?}") }
+    let jobs: Vec<std.sys.Command> = []
+    for name in products {
+        if !forge_exists("$objects/$name") {
+            jobs.push(forge_job(root, objects, compiler, sources, "$stage/$name", name.ends_with(".wasm"))?)
+            files.push(name.clone())
+        }
+    }
+    forge_compile(jobs)?
+    for name in products {
+        let dir = if files.contains(name) { stage } else { objects }
+        forge_module("$dir/$name", name.ends_with(".wasm"))?
+    }
+    forge_manifest(names, material)
+}
+
+/// A save which overtook even a failed build gets a new attempt before we report a diagnostic.
+fn forge(root: str, objects: str, native: bool) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { projects.Invalid } {
+    loop {
+        let before = forge_snapshot(root, false)?
+        let stage = forge_stage(objects)?
+        defer std.sys.Fs.remove_tree(stage) ?? ()
+        let files: Vec<str> = []
+        let built = try forge_game(root, objects, stage, before, native, mut files)
+        if forge_changed(root, false, before) { continue }
+        let manifest = built?
+        forge_publish(stage, objects, files)?
+        return manifest
+    }
+}

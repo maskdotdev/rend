@@ -46,6 +46,14 @@ priv fn unpack(src: [u8]) -> Face fails { projects.Invalid } {
     move face
 }
 
+// The stock recipes have their original, licensed subsets in the checkout.
+// Additional weights and scripts are optional inputs to the font command.
+priv fn font_file(root: str, family: str, script: str, weight: u64) -> str needs { std.sys.Fs } {
+    let name = "$family-$script-$weight-normal.woff2"
+    let local = "$root/tools/art/strikes/$name"
+    if exists(local) { return local }
+    "$root/tools/art/node_modules/@fontsource/$family/files/$name"
+}
 priv fn read_face(file: str) -> Face needs { std.sys.Fs } fails { projects.Invalid } {
     let bytes = std.sys.Fs.read(file) ?? fail bad("Cannot read $file")
     unpack(bytes) ?? fail bad("Invalid or unsupported WOFF2 font $file")

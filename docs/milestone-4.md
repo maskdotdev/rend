@@ -2,18 +2,15 @@
 
 [Quickstart](../README.md) · [Solo encounter and setup](milestone-3.md) · [Client replay](preview-protocol.md#record-a-fractara-encounter) · [Checks](verification.md)
 
-> **Current commands.** To follow this milestone with the [local Node adapter](games.md#debug-multiplayer), use `./rend dev fractara --duo --restart` to start and `./rend live fractara --duo COMMAND` for each control below. Stop the adapter with `./rend dev --server --stop`. Unnamed `live` commands control Wispwake.
-
 Give Rowan and Briar the same enemy. Let Briar land the killing blow, then go back and give Rowan that turn. Both results come from real Fractara servers. You can inspect both inventories before you discard the alternate outcome.
 
 ## Open both seats
 
-Use the [solo workstation setup](milestone-3.md#start-a-hunt), including an authorized Fractara checkout, its local art, Bun, Go and PostgreSQL 16. From the Rend checkout run the following. `--restart` closes any existing preview.
+Use the [solo workstation setup](milestone-3.md#start-a-hunt), including the local art and geodata cache, Go and PostgreSQL 16. The same Blood host and worker run both modes without Node.js or Bun. From the Rend checkout, start a shared world and keep `fractara --duo` on every control. `--restart` closes the previous Fractara preview.
 
 ~~~sh
-npm ci --prefix tools/art
-./rend dev --duo --restart
-./rend live encounter
+./rend dev fractara --duo --restart
+./rend live fractara --duo encounter
 ~~~
 
 | Player | Window | First move |
@@ -30,13 +27,13 @@ This local QA fixture uses two level 20 characters with boosted damage so one hi
 A bare key goes to **both** players. Qualify each action that has an owner. The [key list](milestone-3.md#start-a-hunt) also works by hand. Save before throwing so the server's stun timer does not limit how long you have to decide.
 
 ~~~sh
-./rend live play T --fresh
-./rend live checkpoint
-./rend live play native:B web:A web:P --save
-./rend live branch
-./rend live play native:B native:A native:P --save
-./rend live worlds
-./rend live return
+./rend live fractara --duo play T --fresh
+./rend live fractara --duo checkpoint
+./rend live fractara --duo play native:B web:A web:P --save
+./rend live fractara --duo branch
+./rend live fractara --duo play native:B native:A native:P --save
+./rend live fractara --duo worlds
+./rend live fractara --duo return
 ~~~
 
 The checkpoint contains both selected targets, both action histories and a server image. Each `--save` produces a screenshot and an offline `.rendcase` per player. After `branch`, both windows show the checkpoint. After `return`, they show the original **as you left it**, including Briar's pickup. The alternate database and gateway close. Branch from the same checkpoint again, or replace it with a new one.
@@ -44,34 +41,36 @@ The checkpoint contains both selected targets, both action histories and a serve
 For a quicker test, one command starts a hunt and plays it through. This time Briar throws and Rowan attacks.
 
 ~~~sh
-./rend live play T web:B native:A native:P --fresh --save --json
+./rend live fractara --duo play T web:B native:A native:P --fresh --save --json
 ~~~
 
-`--fresh` or **R** from either window replaces the hunt for both seats. Return from a branch first. `--json` is available on all the commands above. A refused move stops `play`. Use `./rend live encounter --target web --json` for one player's actions and stored result. The agent's local control channel can inspect both players. The game never needs its partner's credentials, inventory total or loot ID.
+`--fresh` or **R** from either window replaces the hunt for both seats. Return from a branch first. `--json` is available on all the commands above. A refused move stops `play`. Use `./rend live fractara --duo encounter --target web --json` for one player's actions and stored result. The agent's local control channel can inspect both players. The game never needs its partner's credentials, inventory total or loot ID.
 
-| Command | What it establishes |
+| After `./rend live fractara --duo` | What it establishes |
 | --- | --- |
-| `live worlds` | Which world is live, the checkpoint, both inventories per world, the loot owner, gameplay receipts and whether a spare hunt is ready |
-| `live checkpoint` | Both clients were idle on the same build and agreed with the local server at a settled point |
-| `live branch` | A separate gateway and database rejoined both players and the two hosts reproduced their own saved frames before play continued |
-| `live return` | The parked original retained its gameplay receipts and both inventories |
-| `live replay FILE.rendcase --runs 10000` | The recorded client can repeat those inputs and replies offline |
-| `live fork FILE.png.json` | A process can try other local inputs after a `live verify` frame. A new server decision still requires a server |
+| `worlds` | Which world is live, the checkpoint, both inventories per world, the loot owner, gameplay receipts and whether a spare hunt is ready |
+| `checkpoint` | Both clients were idle on the same build and agreed with the local server at a settled point |
+| `branch` | A separate gateway and database rejoined both players and the two hosts reproduced their own saved frames before play continued |
+| `return` | The parked original retained its gameplay receipts and both inventories |
+| `replay FILE.rendcase --runs 10000` | The recorded client can repeat those inputs and replies offline |
+| `fork FILE.png.json` | A process can try other local inputs after a `verify` frame. A new server decision still requires a server |
 
 A successful branch has `prefixMatched`, `matched` and `originalUnchanged` set to true. After a different move, `matched` can turn false. `prefixMatched` records the match on entry and `originalUnchanged` checks the parked result. The report compares the original and the branch side by side, so a legitimate difference does not make `worlds` fail.
 
 ## What can be restored
 
-- **One settled encounter.** The [controller](../examples/fractara/branches.mjs) holds input and the simulation clock independently of pause. It refuses a held pointer, suspension, missing partner, pending command, unapplied fact or mismatched build. Let the action finish and try again.
-- **A real server image.** The [adapter](../examples/fractara/server/duo.ts) verifies both sessions against [stored gameplay records](../examples/fractara/server/proof.ts). A [repeatable-read copy](../examples/fractara/server/snapshot.ts) transfers table rows and sequence positions to a private database created from the same template. A sealed image has no active connections. Its fork uses a different database and gateway while the original stays connected. It preserves the two synthetic identities and the server roll secret.
+- **One settled encounter.** The [controller](../examples/fractara/host/src/branches.blood) holds input and the simulation clock independently of pause. It refuses a held pointer, suspension, missing partner, pending command, unapplied fact or mismatched build. Let the action finish and try again.
+- **A real server image.** The [multiplayer worker](../examples/fractara/server/src/duo.blood) verifies both sessions against [stored gameplay records](../examples/fractara/server/src/proof.blood). A [repeatable-read copy](../examples/fractara/server/src/snapshot.blood) transfers table rows and sequence positions to a private database created from the same template. A sealed image has no active connections. Its fork uses a different database and gateway while the original stays connected. It preserves the two synthetic identities and the server roll secret.
 - **Before another input.** Both sessions join the fork. Rend compares their private observations and request histories, the server's kill, reward and command receipts, the mob, stun deadline and stored items. A mob row can arrive before its effects. Rend waits for the saved stun. Each host then redraws its own 32 checkpoint words at the saved revision. Both must match their own logical frame hash, draw count and pause state. Native and browser layouts can differ.
 - **While editing.** A new game revision requires a new checkpoint for the next branch. If you edit while on a branch, `return` restores the parked frames in the build that drew them, then applies the edit through normal hot reload. The reply includes `restored` for the old build and `seats` for the current one. An incompatible edit can refuse the switch. Undo the incompatible change before retrying.
 
 Server time continues during pause and while a world is parked. A checkpoint taken during a stun can be used while that effect is still live. An expired stun is refused. Choose a point before throwing or after pickup for a longer comparison. Returning checks durable progress, including both bags, without requiring time or health to stand still.
 
-This is a restore of a settled test fixture. In-flight combat, arbitrary server process memory and future random rolls are outside its contract. Even repeating a move can produce a different quantity. For the original exact client response, use its saved case. A new hunt or a preview restart retires the previous server image. `./rend dev --stop` closes the preview and its temporary worlds. Keep test evidence private.
+This is a restore of a settled test fixture. In-flight combat, arbitrary server process memory and future random rolls are outside its contract. Even repeating a move can produce a different quantity. For the original exact client response, use its saved case. A new hunt or a preview restart retires the previous server image. `./rend dev --server --stop` closes the preview and its temporary worlds. Keep test evidence private.
 
 ## Repeat the checks
+
+The independent checks use Node.js. For live QA, [install the image reader and Playwright browsers](milestone-3.md#repeat-the-checks) as well.
 
 ~~~sh
 ./tools/check-fractara
@@ -84,7 +83,7 @@ The first command runs offline. The live commands use a private scratch checkout
 
 ### Where setup time goes
 
-Rend runs Go's build check for each pool and keeps validated seeder and gateway binaries per Fractara checkout and build mode. On one reviewed source revision, a temporary [Go overlay](../examples/fractara/server/local-build.ts) defers the cost of generating dungeon layouts until their first use. This outdoor hunt needs none. The Fractara checkout stays unchanged. A different source hash automatically uses stock Go code. Set `REND_FRACTARA_STOCK=1` to force the stock build for a comparison.
+Rend runs Go's build check for each pool and keeps validated seeder and gateway binaries per Fractara checkout and build mode. On one reviewed source revision, a temporary [Go overlay](../examples/fractara/server/src/local_build.blood) defers the cost of generating dungeon layouts until their first use. This outdoor hunt needs none. The Fractara checkout stays unchanged. A different source hash automatically uses stock Go code. Set `REND_FRACTARA_STOCK=1` to force the stock build for a comparison.
 
 A private PostgreSQL cluster hosts a seeded template. New opens refresh it after ten minutes. The preview prepares at most one spare hunt, including both gateway connections when both players are present. It expires after 60 seconds. A player can use a ready spare once. A reset requested earlier may wait for preparation. If preparation fails, Rend opens a fresh world. The preloaded world, its database and the desktop tooling are local development costs.
 
@@ -92,7 +91,7 @@ A private PostgreSQL cluster hosts a seeded template. New opens refresh it after
 
 ## Local measurements
 
-On December 23, 2026 an Apple M5 Pro ran Rend `b58aee6` against Fractara `6c87c3875564` with warm build caches. Each row is one session on a shared machine. Other projects were building during these runs. The stock run checks that the same encounter works with unmodified Go code. These sessions had different loads, so the difference in launch times cannot be attributed to the overlay alone.
+These timings predate the Blood recipe, host and worker. On December 23, 2026 an Apple M5 Pro ran Rend `b58aee6` against Fractara `6c87c3875564` with warm build caches. Each row is one session on a shared machine. Other projects were building during these runs. The stock run checks that the same encounter works with unmodified Go code. These sessions had different loads, so the difference in launch times cannot be attributed to the overlay alone.
 
 ### Fresh hunts
 
@@ -121,7 +120,7 @@ In a separate test, the injured fixture healed during seven of ten pre-fight sav
 
 ### Copy cost and replay throughput
 
-- **Database copy.** The [snapshot code](../examples/fractara/server/snapshot.ts) groups up to 64 PostgreSQL statements per round trip and checks each reply. Across three interleaved trials per method using the same seed (618 tables and 1,014 rows), the median copy fell from 1.73 s to 841 ms. This excludes cloning the database and starting a gateway. A separate comparison matched rows in 705 tables and all 51 sequence states. A forced constraint failure in a batch rolled back the table changes. Failed clones are always discarded because sequence changes can survive a rollback.
+- **Database copy.** The [snapshot code](../examples/fractara/server/src/snapshot.blood) groups up to 64 PostgreSQL statements per round trip and checks each reply. Across three interleaved trials per method using the same seed (618 tables and 1,014 rows), the median copy fell from 1.73 s to 841 ms. This excludes cloning the database and starting a gateway. A separate comparison matched rows in 705 tables and all 51 sequence states. A forced constraint failure in a batch rolled back the table changes. Failed clones are always discarded because sequence changes can survive a rollback.
 - **Client replay.** Four recordings of the two outcomes ran 100,000 times each in sequence. The 10.3 million steps took 7.16 s in simulation and 9.03 s including command startup and image verification. This measures headless clients reading recorded replies. Use a live branch to exercise a different server decision.
 
 ### Rendering under load

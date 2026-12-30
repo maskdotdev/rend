@@ -1,0 +1,237 @@
+// The caller knows only its own keys. In a pair the key is attached to a
+// particular player. In solo mode each key opens its own disposable world.
+namespace fixture
+
+priv struct DriverSeat { key: str, game: Encounter = Encounter {} }
+struct DriverKeys { native: str = "", web: str = "" }
+
+priv fn worker_message(message: str) -> str {
+    if message.len() <= 700 { return message.clone() }
+    message[..message.floor_char_boundary(700)].clone()
+}
+
+priv fn worker_fatal(message: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("fatal", string_value(worker_message(message)))
+    out.finish()
+}
+
+priv fn worker_answer(req: std.json.Value, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if req.get_view("key") is .Some(key) { out.push("key", key.clone()) }
+    if req.get_view("id") is .Some(id) { out.push("id", id.clone()) }
+    out.push("result", value)
+    out.finish()
+}
+
+priv fn worker_notice(key: str, notice: std.json.Value, world: str = "") -> std.json.Value {
+    let out = std.json.object()
+    out.push("key", string_value(key))
+    if world != "" { out.push("world", string_value(world)) }
+    out.push("notice", notice)
+    out.finish()
+}
+
+priv fn send_reply(reply: std.json.Value) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("${reply.encode()}\n") ?? return false
+    true
+}
+
+priv fn worker_failure(req: std.json.Value, owner: std.json.Value, message: str) -> std.json.Value {
+    let out = std.json.object()
+    if owner.get_view("key") is .Some(key) { out.push("key", key.clone()) }
+    if req.get_view("id") is .Some(id) { out.push("id", id.clone()) }
+    out.push("error", string_value(worker_message(message)))
+    out.finish()
+}
+
+priv fn worker_error(req: std.json.Value, message: str) -> bool needs { std.sys.Stdio } {
+    if text_field(req, "op") != "reset" { return send_reply(worker_failure(req, req, message)) }
+    let items = field(req, "requests")
+    for i in 0..items.len() {
+        let owner = items.at(i) ?? .Null
+        if !send_reply(worker_failure(req, owner, message)) { return false }
+    }
+    true
+}
+
+priv fn worker_ready(ready: std.sync.Atomic<bool>) -> bool needs { std.sys.Stdio } {
+    ready.store(true, .Release)
+    std.sys.Stdio.write_out_no_sigpipe("{\"ready\":true}\n") ?? return false
+    true
+}
+
+fn DriverKeys.player(keys: DriverKeys, key: str) -> str {
+    if key == "" { "" } else if keys.native == key { "native" } else if keys.web == key { "web" } else { "" }
+}
+
+fn DriverKeys.key(keys: DriverKeys, player: str) -> str {
+    if player == "native" { keys.native.clone() } else if player == "web" { keys.web.clone() } else { "" }
+}
+
+fn DriverKeys.attach(mut keys: DriverKeys, player: str, key: str) fails { Fault } {
+    if key == "" || keys.player(key) != "" || keys.key(player) != "" || (player != "web" && player != "native") {
+        fail Fault { message: "Seat already occupied" }
+    }
+    if player == "native" { keys.native = key.clone() } else { keys.web = key.clone() }
+}
+
+fn DriverKeys.detach(mut keys: DriverKeys, player: str) {
+    if player == "native" { keys.native = "" } else if player == "web" { keys.web = "" }
+}
+
+/// A single reset can have one or two request serials. A seat that has
+/// already left must not reset its replacement's world.
+fn DriverKeys.batch(keys: DriverKeys, items: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for name in ["native", "web"] {
+        let key = keys.key(name)
+        if key == "" { continue }
+        let i = items.len()
+        while i > 0 {
+            i -= 1
+            let item = items.at(i) ?? continue
+            if text_field(item, "key") == key {
+                out.push(name, field(item, "serial"))
+                break
+            }
+        }
+    }
+    out.finish()
+}
+
+priv fn worker_turn(mut pool: Pool, mut room: Duo, mut keys: DriverKeys, req: std.json.Value) -> bool needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    let op = text_field(req, "op")
+    let key = text_field(req, "key")
+    let player = keys.player(key)
+    let batch: std.json.Value = .Null
+    defer InFlight.finish()
+    if op == "start" || op == "act" {
+        let name = if op == "start" { text_field(req, "name") } else { player.clone() }
+        let other = if name == "native" { 1u64 } else { 0u64 }
+        if room.on_branch { InFlight.begin(key, room.branch.world.id, room.branch.seats[other].online) }
+        else { InFlight.begin(key, room.original.world.id, room.original.seats[other].online) }
+    }
+    if op == "start" {
+        player = text_field(req, "name")
+        keys.attach(player, key)?
+        errdefer keys.detach(player)
+        let _ = room.turn(mut pool, player, req, .Null)?
+        return true
+    }
+    if op == "reset" {
+        batch = keys.batch(field(req, "requests"))
+        if batch.len() == 0 { return true }
+    } else if op != "world" && player == "" {
+        return op != "inspect" || send_reply(worker_answer(req, .Null))
+    }
+    if op == "close" { keys.detach(player) }
+    let result = room.turn(mut pool, player, req, batch)?
+    // Commit and abort replies precede facts waiting behind the switch.
+    if op == "world" || op == "inspect" { return send_reply(worker_answer(req, result)) }
+    true
+}
+
+priv fn worker_deliver(mut room: Duo, keys: DriverKeys) -> bool needs { std.sys.Stdio } {
+    for item in room.notices {
+        let key = keys.key(item.player)
+        if key != "" && !send_reply(worker_notice(key, item.notice, item.world)) { return false }
+    }
+    room.notices.clear()
+    true
+}
+
+/// If a seat closed before the pool was ready, it never needed a world.
+/// A reset as the first action opens that first world itself.
+@derive(Copy)
+priv enum Opening { Start, Reset, Closed }
+
+priv fn worker_opening(key: str, rest: [std.json.Value]) -> Opening {
+    let first: Option<u64> = .None
+    for req in rest {
+        if text_field(req, "key") != key { continue }
+        let op = text_field(req, "op")
+        if op == "close" { return .Closed }
+        if op == "act" && first.is_none() { first = .Some(uint_field(req, "pending")) }
+    }
+    if first == .Some(5) { .Reset } else { .Start }
+}
+
+priv fn worker_one(mut pool: Pool, mut seats: Vec<DriverSeat>, req: std.json.Value, early: [std.json.Value]) -> bool
+    needs { FixtureIo } fails { Fault } {
+    let key = text_field(req, "key")
+    let op = text_field(req, "op")
+    defer InFlight.finish()
+    if op == "start" || op == "act" { InFlight.begin(key, "", false) }
+    let i = 0u64
+    while i < seats.len() && seats[i].key != key { i += 1 }
+    if op == "start" {
+        if i != seats.len() { fail Fault { message: "Already connected" } }
+        let opening = worker_opening(key, early)
+        if opening is .Closed { return true }
+        seats.push(DriverSeat { key: key.clone() })
+        if opening is .Start { seats[i].game.solo_start(mut pool)? }
+    } else if op == "inspect" {
+        let result: std.json.Value = if i == seats.len() { .Null } else { seats[i].game.solo_inspect()? }
+        return InFlight.send(worker_answer(req, result))
+    } else if i < seats.len() {
+        if op == "close" {
+            let seat = seats.swap_remove(i) ?? return true
+            seat.game.solo_close()?
+        } else if op == "act" {
+            seats[i].game.solo_act(mut pool, uint_field(req, "pending"), uint_field(req, "target"), uint_field(req, "serial"))?
+        }
+    }
+    true
+}
+
+priv fn worker_solo_close(mut seats: Vec<DriverSeat>) needs { FixtureIo } fails { Fault } {
+    let problem = ""
+    for i in 0..seats.len() {
+        try { seats[i].game.solo_close()? } catch { Fault { message } => problem = message }
+    }
+    if problem != "" { fail Fault { message: problem } }
+}
+
+priv fn worker_solo(mut pool: Pool, input: std.sync.Channel<std.json.Value>)
+    needs { FixtureIo } fails { Fault } {
+    let seats: Vec<DriverSeat> = []
+    defer worker_solo_close(mut seats)?
+    let queued: Vec<std.json.Value> = []
+    while input.try_recv() is .Ok(req) { queued.push(req) }
+    let next = 0u64
+    while !stopping() {
+        if next == queued.len() {
+            next = 0
+            queued.clear()
+            if input.try_recv() is .Ok(req) { queued.push(req) }
+        }
+        let idle = queued.is_empty()
+        if !idle {
+            let req = queued[next]
+            next += 1
+            let ok = worker_one(mut pool, mut seats, req, queued[next..]) catch { Fault { message } => InFlight.send(worker_failure(req, req, message)) }
+            if !ok { return }
+        }
+        for i in 0..seats.len() {
+            if idle { seats[i].game.solo_pump()? }
+            for notice in seats[i].game.notices {
+                if !InFlight.send(worker_notice(seats[i].key, notice)) { return }
+            }
+            seats[i].game.notices.clear()
+        }
+        if idle { std.sys.Clock.sleep(std.time.millis(10)) }
+    }
+}
+
+/// Keep the desktop independent of a browser that is still joining or
+/// waiting for its own gateway. The original pool alone owns the cluster.
+priv fn worker_native(source: Pool, input: std.sync.Channel<std.json.Value>, progress: std.sync.Mutex<PendingInspection>,
+    stop: std.sync.Atomic<bool>, env: std.sys.EnvMap) -> str
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    defer stop.store(true, .Release)
+    let local = source.clone()
+    provide { std.sys.Env.Fixed(env.clone()), Observed(progress, 1, stop), Caller(stop) } {
+        try { worker_solo(mut local, input)?; "" } catch { Fault { message } => message }
+    }
+}

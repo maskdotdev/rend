@@ -1,0 +1,38 @@
+namespace siege_recipe
+
+test "Emberfall and the shared recipe select the same original field" {
+    assert !legion_field("emberfall")?
+    assert !legion_field("siege")?
+    assert legion_field("legions")?
+    assert legion_field("grand_siege")?
+    assert try { let _ = legion_field("unknown")?; false } catch {
+        projects.Invalid { message } => message.contains("Unknown siege roster")
+    }
+}
+
+test "the interface leaves fighter, projectile and spell cells untouched" {
+    provide { std.sys.Host } {
+        // Empty emblems let this run without a local checkout of Fractara.
+        let images = Emblems {
+            title: brush.typeface("tools/art/strikes/cinzel-latin-700-normal.woff2")?,
+            body: brush.typeface("tools/art/strikes/fira-sans-latin-700-normal.woff2")?,
+            guards: brush.sheet(1,1), beasts: brush.sheet(1,1), tower: brush.sheet(1,1),
+            skull: brush.sheet(1,1), banner: brush.sheet(1,1), fire: brush.sheet(1,1), ice: brush.sheet(1,1)
+        }
+        for roster in 0..3 {
+            let c = brush.sheet(1536, 1888)
+            paint_interface(mut c, images, roster != 0, roster == 2)
+            for y in 864..1328 {
+                let reserved = if y < 992 { 960u64 } else if y < 1024 { 432u64 } else if roster == 0 { 912u64 } else { 0u64 }
+                for x in 0..reserved { assert c.pixels[y*1536+x] == 0 }
+            }
+            // Both clipped button strips fill their replacement rectangles.
+            for y in 992..1024 {
+                for x in 432..680 { assert c.pixels[y*1536+x] >> 24 == 255 }
+                for x in 688..936 { assert c.pixels[y*1536+x] >> 24 == 255 }
+            }
+            assert c.pixels[1054*1536+100] >> 24 == if roster == 0 { 0u32 } else { 255u32 }
+            assert c.pixels[1500*1536+125] == 0xff100c06
+        }
+    }
+}

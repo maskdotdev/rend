@@ -1,0 +1,57 @@
+namespace siege_recipe
+
+test "siege icon carries four centered PNGs with big-endian lengths" {
+    let tower = brush.sheet(12, 10)
+    brush.rect(mut tower, 5, 1, 4, 8, brush.rgb(0xc67f50))
+    let bytes = icon(tower)?
+    assert std.bytes.load_u32_be(bytes, 0) == 0x69636e73
+    assert std.bytes.load_u32_be(bytes, 4).to_u64() == bytes.len()
+    let at = 8u64
+    for (kind, size) in [(0x69637035u32, 32u64), (0x69637036, 64), (0x69633037, 128), (0x69633038, 256)] {
+        let end = at+std.bytes.load_u32_be(bytes, at+4).to_u64()
+        assert std.bytes.load_u32_be(bytes, at) == kind
+        let frame = projects.texture_png(bytes[at+8..end], "Citadel.icns")?
+        assert frame.width == size && frame.height == size
+        assert brush.trim(frame, 24)? == (size/4, 0u64, size/2, size)
+        at = end
+    }
+    assert at == bytes.len()
+}
+
+test "standing spells replace only the three arrow and two spell cells" {
+    let c = brush.sheet(432, 1024)
+    projectiles(mut c)
+    let before = brush.crop(c, 0, 992, 432, 32)
+    spell_art(mut c)
+    for id in 0..12 {
+        let after = brush.crop(c, id*32, 992, 32, 32)
+        let changed = after.pixels != brush.crop(before, id*32, 0, 32, 32).pixels
+        assert changed == (id < 3 || id == 9 || id == 10)
+        let (_, _, w, h) = brush.trim(after, 128)?
+        assert w > 0 && h > 0
+    }
+    premultiply(mut c)
+    assert c.pixels[992*432+400..992*432+406] == [0xff46bbffu32,0xffedf66b,0xffffcc9a,0xffc7f9ff,0xff2538d6,0xff2c72ff]
+}
+
+test "miniatures keep the exposed rim and drop pixels below the opacity threshold" {
+    let base = brush.sheet(16, 16)
+    base.pixels[5*16+7] = 0x1fffffff
+    base.pixels[6*16+7] = 0xff806040
+    base.pixels[7*16+7] = 0xff806040
+    let blue = tinted_rank(base, 0, 0)
+    let red = tinted_rank(base, 5, 0)
+    let rim = blue.pixels[14*32+15]
+    assert rim >> 24 > 200
+    assert (rim & 255) > (blue.pixels[15*32+15] & 255)
+    assert (rim & 255) < (red.pixels[14*32+15] & 255)
+    assert blue.pixels[12*32+15] == 0
+}
+
+test "pennant strips keep the fractional coverage of both edges" {
+    let c = brush.sheet(3, 3)
+    thread(mut c, 0.5, 0.1875, 1.0, 1.0, brush.rgb(0xffdb78))
+    assert c.pixels[0] >> 24 == 104 && c.pixels[1] >> 24 == 104
+    assert c.pixels[3] >> 24 == 24 && c.pixels[4] >> 24 == 24
+    assert c.pixels[2] == 0 && c.pixels[5] == 0 && c.pixels[6] == 0
+}

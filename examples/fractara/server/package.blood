@@ -1,0 +1,10 @@
+Package {
+    name: "fixture"
+    caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random]
+    entry: "fixture.main"
+    deps: [Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }]
+    grants: [
+        Grant { via: ["pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

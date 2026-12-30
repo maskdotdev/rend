@@ -1,0 +1,132 @@
+// Only tools/check-fractara-worker --postgres runs this check. It uses the
+// installed PostgreSQL 16 binaries, never an existing server or a game checkout.
+namespace fixture
+
+priv layer RollbackRunning: Stop { fn requested() -> bool { false } }
+
+/// The last write of prepare_duo fails after the heal, move and inventory
+/// changes. Read those tables on a new connection before trying again.
+priv fn rollback_preparation(db: Database) needs { FixtureIo } fails { Fault } {
+    let a = "char-00000000-0000-4000-8000-000000000001"
+    let b = "char-00000000-0000-4000-8000-000000000002"
+    let manifest = """
+        {"database":"${db.name}",
+         "character":{"id":"$a","username":"Rowan","level":20,"zone_id":"sf","cell_id":"home","lat":37.7,"lng":-122.4},
+         "mob":{"id":"foe","species":"phase_skitterer","world_zone_id":"sf","health":1,
+                "loot_item_id":"rift_mote","lat":37.7,"lng":-122.39975},
+         "players":[{"id":"$a","username":"Rowan"},{"id":"$b","username":"Briar"}]}
+        """
+    let setup = """
+        CREATE TABLE users(id int, email text, clerk_user_id text);
+        INSERT INTO users VALUES (1,'rowan@example.invalid','playtest_1'),(2,'briar@example.invalid','playtest_2');
+        CREATE TABLE characters(id text PRIMARY KEY, username text, level int, user_id int, is_online bool,
+          session_id text, connected_at timestamp);
+        INSERT INTO characters VALUES ('$b','Briar',20,2,false,NULL,NULL),('$a','Rowan',20,1,false,NULL,NULL);
+        CREATE TABLE user_characters AS SELECT id AS character_id, user_id FROM characters;
+        CREATE TABLE character_world_state AS SELECT id AS character_id, 'sf'::text AS zone_id, 37.7::float8 AS lat,
+          -122.4::float8 AS lng, 37.7::float8 AS anchor_lat, -122.4::float8 AS anchor_lng, 'home'::text AS cell_id,
+          false AS is_inside_structure, now() AS updated_at FROM characters;
+        UPDATE character_world_state SET lng = -122.399, cell_id='away' WHERE character_id='$b';
+        CREATE TABLE character_combat_state AS SELECT id AS character_id, 'idle'::text AS combat_state, 12 AS current_health FROM characters;
+        CREATE TABLE character_inventory_items AS SELECT id AS character_id, 'bolas'::text AS base_item_id, 3 AS quantity FROM characters;
+        INSERT INTO character_inventory_items SELECT id, 'rift_mote', 3 FROM characters;
+        CREATE TABLE character_active_effects (effect_id text PRIMARY KEY, character_id text, effect_type text,
+          source_type text, source_id text, target_stat text, operation text, base_total_delta int, tick_interval_ms int,
+          total_ticks int, started_at timestamptz, expires_at timestamptz, metadata jsonb,
+          CONSTRAINT refuse_boost CHECK (character_id <> '$b'));
+        CREATE TABLE combat_kill_events (mob_id text);
+        CREATE TABLE world_items (base_item_id text);
+        CREATE TABLE overworld_mob_state AS SELECT 'foe'::text AS mob_id,'sf'::text AS zone_id,'life'::text AS construction_id,
+          'phase_skitterer'::text AS species,1::bigint AS health,0 AS died_at_wall_ms,37.7::float8 AS lat,
+          -122.39975::float8 AS lng,now() AS updated_at;
+        CREATE TABLE overworld_mob_spawn_snapshots AS SELECT mob_id, zone_id, construction_id,
+          '{"MaxHealth":173}'::jsonb AS snapshot_payload FROM overworld_mob_state
+        """
+    let _ = sql(db, setup)?
+    let state = """
+        SELECT (SELECT health FROM overworld_mob_state),
+          (SELECT cell_id FROM character_world_state WHERE character_id='$b'),
+          (SELECT sum(quantity) FROM character_inventory_items WHERE base_item_id='rift_mote'),
+          (SELECT count(*) FROM character_active_effects)
+        """
+    let error = try { let _ = prepare_duo(db, manifest)?; "" } catch { Fault { message } => message }
+    if !error.contains("23514") || !error.contains("refuse_boost") {
+        fail Fault { message: "Expected a PostgreSQL constraint failure on the second boost. Got '$error'" }
+    }
+    if sql(db, state)? != "1|away|6|0" { fail Fault { message: "A failed preparation changed the seed" } }
+    let _ = sql(db, "ALTER TABLE character_active_effects DROP CONSTRAINT refuse_boost")?
+    let _ = prepare_duo(db, manifest)?
+    if sql(db, state)? != "173|home||2" { fail Fault { message: "The unchanged seed could not be prepared" } }
+}
+
+priv fn rollback_files(cluster: Cluster) needs { std.sys.Fs } fails { Fault } {
+    let files = std.sys.Fs.list(cluster.dir) ?? fail Fault { message: "Cannot inspect the private cluster" }
+    for file in files {
+        if file.name.starts_with("snapshot-") { fail Fault { message: "A snapshot left private files behind" } }
+    }
+}
+
+/// A constraint on table 100 fails partway through the second batch. There
+/// must be no sign of the earlier DELETEs or successful first batch of COPYs.
+priv fn rollback_copy(cluster: Cluster, source: Database) needs { FixtureIo } fails { Fault } {
+    let setup: Vec<str> = ["CREATE SEQUENCE step"]
+    let changed: Vec<str> = ["SELECT setval('step', 9223372036854775806, false)"]
+    let read: Vec<str> = ["SELECT last_value, is_called FROM step"]
+    for i in 0..129u64 {
+        let table = "\"item;%I $i\""
+        setup.push("CREATE TABLE $table (n int); INSERT INTO $table VALUES ($i)")
+        changed.push("UPDATE $table SET n = n + 1000")
+        read.push("SELECT n FROM $table")
+    }
+    let _ = sql(source, std.text.join(setup, ";"))?
+    let check = std.text.join(read, ";")
+    let template = sql(source, check)?
+    let failed = Database { name: database_name()?, ..source.clone() }
+    let fresh = Database { name: database_name()?, ..source.clone() }
+    failed.duplicate(source.name)?
+    fresh.duplicate(source.name)?
+    let _ = sql(source, std.text.join(changed, ";"))?
+    let wanted = sql(source, check)?
+    let _ = sql(failed, "ALTER TABLE \"item;%I 100\" ADD CONSTRAINT refuse_copy CHECK (n < 1000)")?
+    let error = try { let _ = copy_snapshot(source, failed)?; "" } catch { Fault { message } => message }
+    if !error.contains("23514") || !error.contains("refuse_copy") {
+        fail Fault { message: "Expected a PostgreSQL constraint failure in the second COPY batch. Got '$error'" }
+    }
+    if wanted == template || sql(source, check)? != wanted || sql(failed, check)? != template {
+        fail Fault { message: "A failed snapshot changed stored rows" }
+    }
+    rollback_files(cluster)?
+    // A failed clone is disposable. Exercise success on a different clone.
+    failed.drop_copy()?
+    let result = copy_snapshot(source, fresh)?
+    if uint_field(result, "rows") != 129 || uint_field(result, "tables") != 129 || sql(fresh, check)? != wanted {
+        fail Fault { message: "The fresh clone did not receive all 129 rows and the exact sequence state" }
+    }
+    rollback_files(cluster)?
+}
+
+priv fn rollback_trial() needs { FixtureIo } fails { Fault } {
+    let bin = std.os.env("FRACTARA_PLAYTEST_POSTGRES_BIN") ?? fail Fault { message: "Set FRACTARA_PLAYTEST_POSTGRES_BIN to the PostgreSQL 16 bin folder" }
+    let registry = match std.hot.try_box_new_shared(Registry {}) {
+        .Ok(key) => key, .Err(_) => fail Fault { message: "Cannot allocate the test port registry" }
+    }
+    defer { let _ = std.hot.try_box_into_inner<Registry>(registry) }
+    let here = std.sys.Fs.resolve(".") ?? fail Fault { message: "Cannot locate the test folder" }
+    let cluster = Cluster { bin, dir: private_folder(here, "rend-fractara-pg-")? }
+    defer cluster.shutdown()?
+    let password = random_hex(32)?
+    let db = Database { port: cluster.start(registry, password)?, password, name: database_name()? }
+    let _ = sql(db.admin(), "CREATE DATABASE ${db.name}")?
+    rollback_copy(cluster, db)?
+    rollback_preparation(db)?
+}
+
+@tag("postgres") @timeout(ms: 120000)
+test "snapshot: failed preparation and a failed second COPY batch roll back on PostgreSQL 16" {
+    provide { std.sys.Host, RollbackRunning, Unobserved } {
+        // Shut down PostgreSQL before reporting even a planted failure.
+        let reason = try { rollback_trial()?; "" } catch { Fault { message } => message }
+        if reason != "" { std.sys.Stdio.eprintln(reason) }
+        assert reason == ""
+    }
+}

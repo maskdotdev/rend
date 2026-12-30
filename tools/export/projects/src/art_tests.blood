@@ -26,65 +26,61 @@ test "the shaders of Rend have no noise from a sine" {
     }
 }
 
-test "the imports and variables of a recipe" {
+test "the relative imports of a browser module" {
     let source = r#"import { a } from "./a.mjs"
 import "../b.mjs"
 export * from '../../tools/c.mjs'
 const { d } = await import( "./d.mjs" )
 import { join } from "node:path"
-const platform = "./no.mjs", home = process.env.ART_HOME ?? process.env.HOME2, all = { ...process.env, ...myprocess.env.NOT }
+const platform = "./no.mjs"
 import "../b.mjs"
 "#
     assert art_imports(source) == ["./a.mjs", "../../tools/c.mjs", "../b.mjs", "./d.mjs", "../b.mjs"]
-    assert art_variables(source) == ["ART_HOME", "HOME2"]
 }
 
-test "a version manager gets to know that it is asked for Node" {
-    provide { std.sys.MemFs, PlayEnv } {
-        build_make("/folder/node")?
-        assert art_node() == ""
-        for file in ["/shims/manager", "/usual/node"] {
-            build_make(path_folder(file))?
-            build_write(file, "program")?
-        }
-        std.sys.Fs.symlink("manager", "/shims/node")?
-        assert art_node() == "/shims/node"
+test "art: choose a local recipe variant without following links" {
+    provide { std.sys.MemFs } {
+        build_make("/work/examples/easel/recipe")?
+        build_make("/work/examples/small")?
+        build_write("/work/examples/easel/recipe/package.blood", "")?
+        build_write("/work/examples/small/recipe.json", r#"{"package":"easel"}"#)?
+        assert art_package("/work", "easel")? == "easel"
+        assert art_package("/work", "small")? == "easel"
+        build_write("/work/examples/small/recipe.json", r#"{"package":"../outside"}"#)?
+        assert (art_package("/work", "small") ?? "refused") == "refused"
+        std.sys.Fs.symlink("easel", "/work/examples/alias")?
+        assert (art_package("/work", "alias") ?? "refused") == "refused"
     }
 }
 
-priv fn art_case() needs { std.sys.Fs } fails { Invalid } {
-    for (file, text) in [
-        ("rend", "launcher"), ("tools/art/prepare.mjs", "runner"), ("tools/art/package-lock.json", "{}"),
-        ("examples/easel/art.mjs", "import { paint } from \"./paint.mjs\""),
-        ("examples/easel/paint.mjs", "import \"./art.mjs\"\nexport const paint = process.env.ART_CASE_PAINT"),
-        ("examples/easel/other.mjs", "")
-    ] {
-        build_make("/work/${path_folder(file)}")?
-        build_write("/work/$file", text)?
+test "art: a missing or edited recipe input invalidates its build" {
+    provide { std.sys.MemFs } {
+        build_make("/art")?
+        build_write("/art/inputs.json", r#"["/first","/second","/first"]"#)?
+        build_write("/first", "a")?
+        assert art_found("/art")?.is_none()
+        build_write("/second", "b")?
+        let first = art_found("/art")?
+        assert first.is_some()
+        assert art_inputs("/art/inputs.json")? == ["/first", "/second"]
+        build_write("/other", "changed")?
+        assert art_found("/art")? == first
+        build_write("/first", "changed")?
+        assert art_found("/art")? != first
+        for broken in ["[]", "{}", "[1]", r#"["relative"]"#] {
+            build_write("/art/inputs.json", broken)?
+            assert (art_inputs("/art/inputs.json") ?? []).is_empty()
+        }
     }
 }
 
-test "a recipe runs again after a change of what it consists of and of nothing else" {
-    provide { std.sys.Host } { provide { std.sys.MemFs } {
-        art_case()?
-        let first = art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")?
-        assert art_modules("/work", "examples/easel/art.mjs")? == ["examples/easel/art.mjs", "examples/easel/paint.mjs"]
-        assert art_names("/work", art_modules("/work", "examples/easel/art.mjs")?)? == ["ART_CASE_PAINT"]
-        build_write("/work/examples/easel/other.mjs", "edited")?
-        build_write("/work/rend", "edited")?
-        assert art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")? == first
-        assert art_revision("/work", "examples/easel/art.mjs", "easel", "packets", "")? != first
-        for file in ["tools/art/prepare.mjs", "examples/easel/paint.mjs", "examples/easel/art/src/main.blood"] {
-            if file.ends_with(".blood") {
-                build_make("/work/examples/easel/art/src")?
-                build_write("/work/examples/easel/art/package.blood", "")?
-            }
-            build_write("/work/$file", "edited")?
-            let next = art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")?
-            assert next != first
-            first = next
-        }
-    } }
+test "art: a renderer and its compiled recipe both select the build" {
+    provide { std.sys.Host } {
+        let key = art_source_key("/bin/art", "quads")
+        assert art_source_key("/bin/art", "pixels") != key
+        assert art_source_key("/new/art", "quads") != key
+        assert art_source_key("/bin/art", "quads") == key
+    }
 }
 
 test "the inputs of a recipe are its own files once and the letters of its families" {

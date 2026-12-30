@@ -1,0 +1,293 @@
+// One private gateway and request ledger per player. A worker serializes the
+// turns. All facts come from this connection, even after restoring a branch.
+namespace fixture
+
+struct Encounter {
+    world: World = World {}, catalog: Catalog = Catalog {}, gateway: Gateway = Gateway {},
+    view: Projection = Projection {}, opened: bool = false, joined: bool = false,
+    live: bool = false, started: bool = false, closed: bool = false, busy: bool = false,
+    hero: u64 = 1, partner_win: u64 = 0, shown: Shown = Shown {}, notices: Vec<std.json.Value> = [],
+    requests: Vec<std.json.Value> = [], last_serial: u64 = 0, connections: u64 = 0, error: str = "",
+    stun_deadline: u64 = 0,
+}
+
+fn Encounter.signal(mut e: Encounter, tag: u64, value: u64) needs { InFlight } {
+    let notice = notice_json(Notice { tag, value }, 0)
+    // A solo client can be waiting through a long world open or command.
+    // The pair must learn presence from its own queue before it delivers.
+    if e.busy && e.hero == 1 && (tag == FRESH || tag == CONNECTING || tag == STUNNED) &&
+        InFlight.notice(notice) { return }
+    e.notices.push(move notice)
+}
+
+fn Encounter.publish(mut e: Encounter, joining: bool) needs { std.sys.Clock } {
+    if !e.live { return }
+    let now = now_ms()
+    let facts = facts_of(e.view.snapshot(), now, e.hero, e.partner_win)
+    e.stun_deadline = 0
+    for fact in facts {
+        if fact.tag == STUNNED { e.stun_deadline = fact.aux }
+        if show_fact(mut e.shown, fact, joining, e.hero != 1) { e.notices.push(notice_json(fact, now)) }
+    }
+}
+
+fn Encounter.refresh_partner(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    if !e.busy { e.publish(false) }
+}
+
+priv fn Encounter.disconnect(mut e: Encounter) needs { FixtureIo } {
+    e.live = false
+    e.stun_deadline = 0
+    e.gateway.close()
+    e.gateway = Gateway {}
+}
+
+priv fn Encounter.leave_world(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    e.disconnect()
+    e.joined = false
+    e.view = Projection {}
+    if e.opened {
+        e.opened = false
+        let old = std.mem.replace(mut e.world, World {})
+        old.close()?
+    }
+}
+
+fn Encounter.solo_close(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    e.closed = true
+    e.leave_world()?
+}
+
+fn Encounter.shared_close(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    // The pair owns the shared world. Here only the socket belongs to this seat.
+    e.closed = true
+    e.disconnect()
+    e.opened = false
+    e.joined = false
+    e.view = Projection {}
+    e.world = World {}
+}
+
+priv fn Encounter.problem(e: Encounter, message: str) -> EncounterProblem {
+    let code = if !e.opened { NO_WORLD } else if e.gateway.mismatch { MISMATCH } else { CONNECTION }
+    EncounterProblem { code, message: message.clone() }
+}
+
+priv fn Encounter.report(mut e: Encounter, problem: EncounterProblem) needs { FixtureIo } {
+    e.error = encounter_message(problem.message, e.world.token)
+    if problem.code >= INVALID {
+        e.publish(false)
+        e.signal(REJECT, problem.code)
+    } else {
+        e.disconnect()
+        e.signal(OFFLINE, problem.code)
+    }
+}
+
+fn Encounter.solo_pump(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    if !e.live || e.busy { return }
+    try {
+        let before = e.gateway.event_count
+        e.gateway.pump(mut e.view)?
+        if before != e.gateway.event_count || (e.stun_deadline > 0 && e.stun_deadline <= now_ms()) {
+            e.publish(false)
+        }
+    } catch {
+        Fault { message } => {
+            let issue = e.problem(message)
+            e.report(issue)
+        }
+    }
+}
+
+/// What the gateway must actually show before a join or action is complete.
+@derive(Copy)
+priv enum WaitFor { Join, SavedStun, Throw(u64), Kill, Credit(u64) }
+
+priv fn waiting_for(goal: WaitFor) -> str {
+    match goal {
+        .Join => "the world to load", .SavedStun => "the saved stun", .Throw(_) => "the stun",
+        .Kill => "the kill and its drop", .Credit(_) => "the motes in the bag",
+    }
+}
+
+priv fn witnessed(goal: WaitFor, v: Snapshot, duo: bool, partner_win: u64, now: u64) -> bool {
+    match goal {
+        .Join => settled(v, partner_win),
+        .SavedStun => fact_count(v.stun.expires_at_ms) > now,
+        .Throw(previous) => fact_count(v.stun.expires_at_ms) > std.num.max(previous, now) || (duo && defeated(v, partner_win)),
+        .Kill => v.kill.event_id != "" && own_drop(v).quantity > 0.0,
+        .Credit(total) => v.inventory.synced && fact_count(v.inventory.rift_motes) >= total,
+    }
+}
+
+priv fn Encounter.until(mut e: Encounter, goal: WaitFor) -> Snapshot needs { FixtureIo } fails { EncounterProblem } {
+    let end = std.sys.Clock.now() + 6_000_000_000
+    let v = e.view.snapshot()
+    loop {
+        if e.closed || stopping() { fail EncounterProblem { code: CONNECTION, message: "Encounter closed" } }
+        let now = now_ms()
+        // Only a previous stun's expiry may cross the barrier while a command
+        // is being judged. A newer stun or a kill supersedes the old timer.
+        let old = e.shown.last[STUNNED].aux
+        if e.live && old > 0 && now >= old && fact_count(v.stun.expires_at_ms) <= now && !defeated(v, e.partner_win) {
+            let over = Notice { tag: STUNNED, value: MOB_HANDLE }
+            e.shown.last[STUNNED] = over
+            e.signal(STUNNED, MOB_HANDLE)
+        }
+        if witnessed(goal, v, e.hero != 1, e.partner_win, now) { return v }
+        if std.sys.Clock.now() >= end {
+            fail EncounterProblem { code: UNCONFIRMED, message: "Timed out waiting for ${waiting_for(goal)}" }
+        }
+        std.sys.Clock.sleep(std.time.millis(2))
+        let before = e.gateway.event_count
+        try { e.gateway.pump(mut e.view)? } catch { Fault { message } => fail e.problem(message) }
+        if before != e.gateway.event_count { v = e.view.snapshot() }
+    }
+}
+
+fn Encounter.wait_for_stun(mut e: Encounter) needs { FixtureIo } fails { Fault } {
+    if !e.live { fail Fault { message: "The player is offline." } }
+    try {
+        let _ = e.until(.SavedStun)?
+        e.publish(false)
+    } catch {
+        EncounterProblem { message, .. } => fail Fault { message: encounter_message(message, e.world.token) }
+    }
+}
+
+priv fn Encounter.join(mut e: Encounter, pending: std.json.Value) needs { FixtureIo } fails { EncounterProblem } {
+    e.view = projection(text_field(e.world.character, "id"), text_field(e.world.mob, "id"), e.catalog)
+    InFlight.show(e.busy_report(pending))
+    try { e.gateway.connect(e.world, mut e.view)? } catch { Fault { message } => fail e.problem(message) }
+    let _ = e.until(.Join)?
+    e.connections += 1
+    e.joined = true
+    e.live = true
+    e.publish(true)
+}
+
+priv fn Encounter.fresh(mut e: Encounter, pending: std.json.Value) needs { InFlight } {
+    e.live = false
+    e.shown = Shown {}
+    if e.hero == 1 { InFlight.show(e.busy_report(pending)) }
+    e.signal(FRESH, 0)
+    e.signal(CONNECTING, 0)
+}
+
+priv fn Encounter.open_fresh(mut e: Encounter, mut pool: Pool, pending: std.json.Value) needs { FixtureIo } fails { EncounterProblem } {
+    e.fresh(pending)
+    try {
+        e.leave_world()?
+        InFlight.show(e.busy_report(pending))
+        e.world = pool.open()?
+    } catch { Fault { message } => fail e.problem(message) }
+    e.opened = true
+    e.catalog = pool.catalog.clone()
+    e.join(pending)?
+}
+
+priv fn Encounter.begin(mut e: Encounter) fails { Fault } {
+    if e.started || e.closed { fail Fault { message: "An encounter starts once" } }
+    e.started = true
+    e.busy = true
+}
+
+fn Encounter.solo_start(mut e: Encounter, mut pool: Pool) needs { FixtureIo } fails { Fault } {
+    e.begin()?
+    try { e.open_fresh(mut pool, .Null)? } catch { issue => e.report(issue) }
+    e.busy = false
+}
+
+fn Encounter.shared_start(mut e: Encounter, world: World, prefix: std.json.Value) needs { FixtureIo } fails { Fault } {
+    e.begin()?
+    e.fresh(.Null)
+    e.world = world.clone()
+    e.opened = true
+    try { e.join(.Null)? } catch { issue => e.report(issue) }
+    e.busy = false
+    if e.live && !prefix.is_null() { restore_requests(mut e, prefix) }
+}
+
+priv fn Encounter.play(mut e: Encounter, mut r: RequestRecord, target: u64) needs { FixtureIo } fails { EncounterProblem } {
+    if r.pending == 0 || r.pending > PICKUP { fail EncounterProblem { code: INVALID, message: "Unknown request" } }
+    if !e.live { fail EncounterProblem { code: CONNECTION, message: "Not connected" } }
+    let before = e.view.snapshot()
+    let call = encounter_command(mut r, before, target, e.hero, e.partner_win)?
+    InFlight.show(e.busy_report(request_json(r)))
+    let receipt = try { e.gateway.send(call.name, call.payload, mut e.view)? }
+        catch { Fault { message } => fail e.problem(message) }
+    check_receipt(mut r, field(receipt, "ack"), before.character.character_id)?
+    InFlight.show(e.busy_report(request_json(r)))
+    if r.pending == THROW {
+        // In a shared hunt the partner may already have a longer stun.
+        let previous = if e.hero == 1 { fact_count(before.stun.expires_at_ms) } else { 0u64 }
+        let _ = e.until(.Throw(previous))?
+    } else if r.pending == ATTACK {
+        let after = e.until(.Kill)?
+        r.quantity = fact_whole(own_drop(after).quantity)
+    } else {
+        let _ = e.until(.Credit(fact_count(before.inventory.rift_motes) + r.quantity))?
+    }
+    e.publish(false)
+}
+
+fn Encounter.accept_serial(mut e: Encounter, serial: u64) -> bool {
+    if e.closed || serial <= e.last_serial || serial > LAST_SAFE_SERIAL { return false }
+    e.last_serial = serial
+    e.busy = true
+    e.error = ""
+    if e.requests.len() >= REQUEST_HISTORY { e.requests = e.requests.slice(1, e.requests.len()) }
+    true
+}
+
+fn Encounter.finish_request(mut e: Encounter, r: RequestRecord) {
+    e.requests.push(request_json(r))
+    e.busy = false
+}
+
+priv fn Encounter.refuse(mut e: Encounter, mut r: RequestRecord, issue: EncounterProblem) needs { FixtureIo } {
+    e.report(issue)
+    r.error = e.error.clone()
+    r.status = if issue.code >= INVALID { "rejected" } else { "failed" }
+}
+
+fn Encounter.shared_act(mut e: Encounter, pending: u64, target: u64, serial: u64, refusal: str)
+    needs { FixtureIo } fails { Fault } {
+    if !e.accept_serial(serial) { return }
+    let r = RequestRecord { serial, pending }
+    // A gesture from the previous frame may race the partner's victory.
+    if refusal == "" && e.live && e.partner_win > 0 && target == MOB_HANDLE && (pending == ATTACK || pending == THROW) {
+        r.status = "rejected"
+        r.error = "Your teammate already defeated the Skitterer."
+        e.signal(REJECT, TARGET)
+    } else {
+        try {
+            if refusal != "" { fail EncounterProblem { code: REFUSED, message: refusal.clone() } }
+            if pending == RECONNECT {
+                e.live = false
+                if e.hero == 1 { InFlight.show(e.busy_report(request_json(r))) }
+                e.signal(CONNECTING, 0)
+                e.disconnect()
+                e.join(request_json(r))?
+            } else { e.play(mut r, target)? }
+            r.status = "accepted"
+        } catch { issue => e.refuse(mut r, issue) }
+    }
+    e.finish_request(r)
+}
+
+fn Encounter.solo_act(mut e: Encounter, mut pool: Pool, pending: u64, target: u64, serial: u64)
+    needs { FixtureIo } fails { Fault } {
+    if pending != RESET && !(pending == RECONNECT && !e.opened) {
+        e.shared_act(pending, target, serial, "")?
+        return
+    }
+    if !e.accept_serial(serial) { return }
+    let r = RequestRecord { serial, pending }
+    try {
+        e.open_fresh(mut pool, request_json(r))?
+        r.status = "accepted"
+    } catch { issue => e.refuse(mut r, issue) }
+    e.finish_request(r)
+}

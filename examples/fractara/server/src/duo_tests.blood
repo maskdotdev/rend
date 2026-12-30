@@ -1,0 +1,239 @@
+namespace fixture
+
+priv fn duo_fact(tag: u64, value: u64) -> std.json.Value {
+    let out = std.json.object()
+    out.push("tag", number(tag))
+    out.push("value", number(value))
+    out.push("aux", number(0))
+    out.finish()
+}
+
+test "duo: each seat sees presence and the stage of its partner's reward, even across a reconnect" {
+    for i in 0..2u64 {
+        let p = Pair {}
+        let j = 1 - i
+        assert p.view(i)
+        assert p.seats[i].game.hero == 6 + i
+        p.learn(j, duo_fact(7, 0))
+        assert p.view(i)
+        assert p.seats[i].game.hero == 4 + i
+        p.learn(j, duo_fact(9, 3))
+        assert p.view(i)
+        assert p.seats[i].game.partner_win == 1
+        p.learn(j, duo_fact(9, 0))
+        assert !p.view(i)
+        p.learn(j, duo_fact(10, 31))
+        assert p.view(i)
+        assert p.seats[i].game.partner_win == 2
+        p.learn(j, duo_fact(13, 0))
+        assert p.view(i)
+        assert p.seats[i].game.hero == 6 + i && p.seats[i].game.partner_win == 2
+        p.learn(j, duo_fact(7, 0))
+        assert p.view(i)
+        let _ = p.view(j)
+        assert p.seats[j].game.partner_win == 0
+        assert p.winner == pair_name(j) && p.collected
+    }
+}
+
+test "duo: a spare expires at its deadline, on loss, or when it would supply a phantom partner" {
+    let s = Standby { expires: 500 }
+    let active = Pair {}
+    assert !s.good(active, 1)
+    s.pair.world.id = "next"
+    assert s.good(active, 499) && !s.good(active, 500)
+    s.pair.seats[1].attached = true
+    active.seats[1].attached = true
+    assert !s.good(active, 100)
+    s.pair.seats[1].online = true
+    assert s.good(active, 100)
+    active.seats[1].attached = false
+    assert !s.good(active, 100)
+}
+
+test "duo: a reset carries both serials and gives only each requester a reset receipt" {
+    let p = Pair {}
+    p.seats[0].attached = true
+    p.seats[0].serial = 10
+    assert duo_new_serial(p, 0, 11)
+    assert !duo_new_serial(p, 0, 10) && !duo_new_serial(p, 0, 9)
+    assert !duo_new_serial(p, 1, 11) && !duo_new_serial(p, 0, 9007199254740992)
+    let fresh = duo_reset_prefix(11, true)
+    assert uint_field(fresh, "connections") == 1 && uint_field(fresh, "lastSerial") == 11
+    let record = field(fresh, "requests").at(0) ?? .Null
+    assert uint_field(record, "serial") == 11 && text_field(record, "command") == "reset"
+    assert text_field(record, "status") == "accepted"
+    for key in ["selectedId", "sentId", "serverId"] { assert record.get(key)?.is_null() }
+    let other = duo_reset_prefix(7, false)
+    assert uint_field(other, "lastSerial") == 7 && field(other, "requests").len() == 0
+}
+
+priv fn duo_delivery(player: str, world: str, tag: u64, n: u64) -> Delivery {
+    Delivery { player: player.clone(), world: world.clone(), notice: duo_fact(tag, n) }
+}
+
+test "duo: parked notices wait for the matching world, and a newer fact supersedes them once" {
+    let d = Duo { staged: "branch" }
+    d.original.notices.push(duo_delivery("native", "here", 8, 0))
+    d.branch.notices.push(duo_delivery("web", "there", 3, 91))
+    d.route()
+    assert d.notices.is_empty()
+    d.branch.notices.push(duo_delivery("web", "there", 3, 92))
+    d.branch.notices.push(duo_delivery("native", "there", 3, 93))
+    d.route()
+    assert d.notices.is_empty() && d.branch.held.len() == 2
+    d.staged = ""
+    d.on_branch = true
+    d.branch.notices.push(duo_delivery("web", "there", 3, 95))
+    d.route()
+    assert d.notices.len() == 2
+    for n in d.notices {
+        assert n.world == "there"
+        assert uint_field(n.notice, "value") == (if n.player == "web" { 95 } else { 93 })
+    }
+    d.notices.clear()
+    d.on_branch = false
+    d.route()
+    d.route()
+    assert d.notices.len() == 1 && d.notices[0].world == "here"
+    assert uint_field(d.notices[0].notice, "tag") == 8
+}
+
+priv fn duo_test_proof() -> std.json.Value {
+    std.json.Value.parse(r#"{"phase":"stunned","owner":null,"hp":236,"stunUntil":3000,"kills":0,"receipts":1,"digest":"abc","seats":{"native":{"bolas":2,"bag":0,"ground":0,"kills":0},"web":{"bolas":3,"bag":0,"ground":0,"kills":0}}}"#) ?? .Null
+}
+
+test "duo: a save requires the actual world, phase, player, request serial and private totals on both screens" {
+    let proof = duo_test_proof()
+    let prefix = PairPrefix { seats: [duo_reset_prefix(7, false), duo_reset_prefix(9, false)] }
+    let views = r#"{"native":{"hero":4,"world":"live","phase":1,"serial":7,"bolas":2,"bag":0,"ground":0},"web":{"hero":5,"world":"live","phase":1,"serial":9,"bolas":3,"bag":0,"ground":0}}"#
+    duo_check_views("live", prefix, std.json.Value.parse(views)?, proof)?
+    for (before, after) in [("live","parked"), ("hero\":5","hero\":4"), ("phase\":1","phase\":0"), ("serial\":7","serial\":8"),
+        ("bolas\":3","bolas\":2"), ("bag\":0","bag\":1"), ("ground\":0","ground\":1"), ("bag","missing")] {
+        let wrong = std.json.Value.parse(views.replace(before, after))?
+        assert (try { duo_check_views("live", prefix, wrong, proof)? }) is .Err(_)
+    }
+    prefix.winner = "web"
+    let right = std.json.Value.parse(views)?
+    assert (try { duo_check_views("live", prefix, right, proof)? }) is .Err(_)
+}
+
+test "duo: a changed checkpoint names kinds once without leaking ids or values" {
+    let a = DuoMoment {}
+    let b = DuoMoment {}
+    b.seen[0] = std.json.Value.parse(r#"{"player":"private","health":5,"maxHealth":120,"bolas":2,"bag":3,"ground":["secret",55]}"#)?
+    b.seen[1] = std.json.Value.parse(r#"{"foe":["skitterer",11,13,false]}"#)?
+    b.prefix.seats[1] = duo_reset_prefix(6, true)
+    assert duo_changes(a, b) == "native character and health and items and drop, web foe and request history"
+    assert duo_changes(a, a) == "shared reward"
+}
+
+test "duo: restore checks the stun again at commit, the mob, the receipts and the exact request prefix" {
+    let saved = DuoSave {}
+    let proof = duo_test_proof()
+    saved.image.proof = proof.clone()
+    let prefix = PairPrefix {}
+    saved.verify(prefix, proof, 2999)?
+    assert (try { saved.verify(prefix, proof, 3000)? }) is .Err(_)
+    for (a, b) in [("236", "235"), ("3000", "3001"), ("abc", "xyz"), ("stunned", "ready"), ("bolas\":2", "bolas\":1")] {
+        let different = std.json.Value.parse(proof.encode().replace(a, b))?
+        assert (try { saved.verify(prefix, different, 1)? }) is .Err(_)
+    }
+    prefix.seats[1] = duo_reset_prefix(8, true)
+    assert (try { saved.verify(prefix, proof, 1)? }) is .Err(_)
+}
+
+priv layer DuoRunning: Stop { fn requested() -> bool { false } }
+
+test "duo: a close cancels either pending switch and a new client cannot complete the vote" {
+    provide { std.sys.Host, DuoRunning, Unobserved, std.tasks.PoolTasks } {
+        let pool = Pool {}
+        let close = std.json.Value.parse(r#"{"op":"close"}"#)?
+        let act = std.json.Value.parse(r#"{"op":"act","pending":2,"target":2,"serial":1}"#)?
+        let commit = std.json.Value.parse(r#"{"op":"world","action":"commit"}"#)?
+        for action in ["branch", "return"] {
+            let d = Duo { staged: action.clone(), on_branch: action == "return" }
+            d.original.seats[1].attached = true
+            d.branch.seats[1].attached = true
+            d.branch.world.id = "branch"
+            assert (try d.turn(mut pool, "web", act, .Null)).is_err()
+            let _ = d.turn(mut pool, "web", close, .Null)?
+            assert d.staged == "" && d.on_branch == (action == "return")
+            assert d.branch.world.id == (if d.on_branch { "branch" } else { "" })
+            assert (try d.turn(mut pool, "", commit, .Null)).is_err()
+            d.close()?
+        }
+    }
+}
+
+test "duo: stale requests never touch either seat and a branch refuses a reset exactly once" {
+    provide { std.sys.Host, DuoRunning, Unobserved, std.tasks.PoolTasks } {
+        let pool = Pool {}
+        let d = Duo { on_branch: true }
+        d.branch.world.id = "there"
+        d.branch.seats[0].attached = true
+        d.branch.seats[1].attached = true
+        let wrong = std.json.Value.parse(r#"{"op":"reset","world":"here"}"#)?
+        let right = std.json.Value.parse(r#"{"op":"reset","world":"there"}"#)?
+        let batch = std.json.Value.parse(r#"{"web":8}"#)?
+        let _ = d.turn(mut pool, "", wrong, batch)?
+        assert d.notices.is_empty() && d.branch.seats[1].serial == 0
+        for _ in 0..2 { let _ = d.turn(mut pool, "", right, batch)? }
+        assert d.notices.len() == 1 && d.notices[0].player == "web"
+        assert uint_field(d.notices[0].notice, "tag") == 12 && uint_field(d.notices[0].notice, "value") == 7
+        assert d.branch.seats[1].serial == 8 && d.branch.seats[1].game.requests.len() == 1
+        assert text_field(d.branch.seats[1].game.requests[0], "status") == "rejected"
+        assert d.branch.seats[0].game.requests.is_empty() && d.original.seats[1].game.requests.is_empty()
+        d.close()?
+    }
+}
+
+test "duo: only a reset that can use the opening spare should wait behind it" {
+    let d = Duo {}
+    d.spare.opening = true
+    d.original.world.id = "first"
+    d.original.seats[0].attached = true
+    let keys = DriverKeys { native: "a" }
+    let req = std.json.Value.parse(r#"{"op":"reset","world":"first","requests":[{"key":"a","serial":2}]}"#)?
+    assert standby_waits(d, keys, req)
+    d.on_branch = true
+    assert !standby_waits(d, keys, req)
+    d.on_branch = false
+    d.staged = "branch"
+    assert !standby_waits(d, keys, req)
+    d.staged = ""
+    d.original.seats[0].serial = 2
+    assert !standby_waits(d, keys, req)
+    d.original.seats[0].serial = 0
+    d.original.world.id = "second"
+    assert !standby_waits(d, keys, req)
+}
+
+test "duo: a browser refresh can reclaim an unseen warm session without a phantom partner" {
+    provide { std.sys.Host, DuoRunning, Unobserved } {
+        let active = Pair {}
+        let s = Standby { expires: now_ms() + 60000 }
+        s.pair.world.id = "warm"
+        s.pair.seats[1].attached = true
+        s.pair.seats[1].online = true
+        s.pump(active)
+        assert s.status(active) == "idle" && s.pair.world.id == "warm"
+        active.seats[1].attached = true
+        s.pump(active, true)
+        assert s.status(active) == "ready" && s.pair.world.id == "warm"
+        active.seats[1].attached = false
+        s.pump(active, true)
+        assert s.pair.world.id == ""
+    }
+}
+
+test "duo: an expired opening spare stops independently of the live hunt" {
+    let stop = std.sync.Atomic.new(false)
+    provide { std.sys.Clock.Fixed } {
+        provide { StandbyLimit(stop, 0) } { assert stopping() }
+        assert !stop.load(.Acquire)
+        provide { StandbyLimit(stop, 60000) } { assert !stopping() }
+        stop.store(true, .Release)
+        provide { StandbyLimit(stop, 60000) } { assert stopping() }
+    }
+}

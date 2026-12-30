@@ -6,6 +6,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   describe               what ./rend games says about games
   elsewhere              a game in a repository of its own with every command
   switch [--live]        one game with every renderer
+  prepared               a game's art recipe, shared builds and damaged inputs
   fingers [--browser] [--portable]
                          touches from a browser or SDL to the rules
   bounded [--browser] [--mac]
@@ -67,6 +68,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "describe" if options.is_empty() => describe(root)?,
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
+        "prepared" if options.is_empty() => prepared(root)?,
         "fingers" if players => fingers(root, browser, portable)?,
         "bounded" if slots => bounded(root, browser, mac)?,
         "portable" => return portables(root, options)?,

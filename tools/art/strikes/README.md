@@ -1,4 +1,14 @@
-# Bitmap fonts for the atlas packer
+# Source fonts for the atlas packer
+
+The five WOFF2 files are unmodified Latin normal subsets from Fontsource
+5.3.1. Fira Sans 600 is used by the standalone font checks. Fira Sans and Cinzel at weight 700 keep the fractional advances and
+kerning used for labels and counters. The outlined capital grids use Fira
+Sans 800 and Cinzel 900. Each file comes from the corresponding package's
+`files/` directory, with its original name. The two family licenses here
+apply to both the outlines and the bitmap strikes. These inputs are for
+the build tools only.
+
+## Bitmap strikes
 
 These two developer assets contain the original four-bit coverage and advance
 for printable ASCII (32–126) at every integer size from 4 through 128. A game

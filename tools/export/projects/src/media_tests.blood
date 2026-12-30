@@ -131,13 +131,13 @@ test "settings and the reader need a typed world" {
 
 test "a development server needs its adapter and named seats" {
     media_expect([
-        (r#"{"server":{"seats":["b","a_1-x"]}}"#, r#"{"server/preview.mjs":""}"#, r#"{"server":{"seats":["b","a_1-x"]}}"#),
-        (r#"{"server":null}"#, r#"{}"#, r#"needs a local server/preview.mjs without links for its development server"#),
-        (r#"{"server":null}"#, r#"{"server/preview.mjs":""}"#, r#"needs an object for server setting"#),
-        (r#"{"server":{"seats":["a"],"port":1}}"#, r#"{"server/preview.mjs":""}"#, r#"has an unsupported server setting 'port'"#),
-        (r#"{"server":{"seats":["a","a"]}}"#, r#"{"server/preview.mjs":""}"#, r#"needs 1 to 32 unique server seat names"#),
-        (r#"{"server":{"seats":[]}}"#, r#"{"server/preview.mjs":""}"#, r#"needs 1 to 32 unique server seat names"#),
-        (r#"{"server":{"seats":["A"]}}"#, r#"{"server/preview.mjs":""}"#, r#"needs 1 to 32 unique server seat names"#),
+        (r#"{"server":{"seats":["b","a_1-x"]}}"#, r#"{"host/package.blood":""}"#, r#"{"server":{"seats":["b","a_1-x"]}}"#),
+        (r#"{"server":null}"#, r#"{}"#, r#"needs a local server in host/package.blood without links"#),
+        (r#"{"server":null}"#, r#"{"host/package.blood":""}"#, r#"needs an object for server setting"#),
+        (r#"{"server":{"seats":["a"],"port":1}}"#, r#"{"host/package.blood":""}"#, r#"has an unsupported server setting 'port'"#),
+        (r#"{"server":{"seats":["a","a"]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
+        (r#"{"server":{"seats":[]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
+        (r#"{"server":{"seats":["A"]}}"#, r#"{"host/package.blood":""}"#, r#"needs 1 to 32 unique server seat names"#),
     ])?
 }
 
@@ -185,11 +185,11 @@ test "a game outside the repository keeps its own paths" {
 }
 
 priv fn media_linked(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
-    media_put("${root}/shared", r#"{"preview.mjs":"","pack.json":{"sounds":["a.wav"]}}"#)?
-    media_put("${root}/case", r#"{"server/other.mjs":"","assets/a.wav":""}"#)?
+    media_put("${root}/shared", r#"{"package.blood":"","pack.json":{"sounds":["a.wav"]}}"#)?
+    media_put("${root}/case", r#"{"host/other.blood":"","assets/a.wav":""}"#)?
     media_put("${root}/linked", "{}")?
     media_put("${root}/broken", "{}")?
-    std.sys.Fs.symlink("${root}/shared/preview.mjs", "${root}/case/server/preview.mjs")?
+    std.sys.Fs.symlink("${root}/shared/package.blood", "${root}/case/host/package.blood")?
     std.sys.Fs.symlink("${root}/shared/pack.json", "${root}/case/assets/pack.json")?
     std.sys.Fs.symlink("${root}/shared", "${root}/linked/assets")?
     std.sys.Fs.symlink("${root}/gone", "${root}/broken/assets")?
@@ -208,7 +208,7 @@ test "links cannot stand in for the adapter or leave the assets" {
         (move temp).close()?
         let answers = tried ?? []
         assert answers.len() == 4
-        assert answers[0] == "export.json needs a local server/preview.mjs without links for its development server"
+        assert answers[0] == "export.json needs a local server in host/package.blood without links"
         assert answers[1] == "${root}/case/assets/pack.json must stay inside assets: pack.json"
         // A linked assets folder is fine as long as the recipe stays in it, and a broken one is no folder.
         assert answers[2] == r#"{"audio":{"rate":8000,"count":1,"table":24}}"#

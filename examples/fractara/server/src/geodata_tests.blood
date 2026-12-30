@@ -1,0 +1,51 @@
+namespace fixture
+
+test "geodata: the read-only mirror finds the two pinned manifests and individual ranges" {
+    assert geo_key(GeoRequest { path: "terrain/manifests/$GEO_TERRAIN.json" }) == "3d2ae58c1f4f93f2b2970a1e768704f726ddd181f4459e5fd35e75a3649c97ae"
+    assert geo_key(GeoRequest { path: "biome/manifest.json" }) == "ba13ed4d322bc10bd0a4c61dded3f062c891e75c30a04ae759b703365ecf9a65"
+    let q = geo_request("GET /local/terrain/packs/N08/W072.gdp HTTP/1.1\r\nrAnGe: bytes=154924165-155416132\r\nIf-Match: \"tag\"", "/local/") ?? GeoRequest { path: "" }
+    assert q.etag == "\"tag\"" && q.range == "bytes=154924165-155416132"
+    assert geo_key(q) == "5f2dbebc7a83052c0ca23b78d53f3ce815ef631a8d585afd180385598365f63e"
+}
+
+test "geodata: a private prefix, two publications and a single closed range" {
+    for path in ["/terrain/a", "/local/biome/", "/local/other/a", "/local/terrain/../a", "/local/terrain/a?x", "/local/terrain//a", "/local/biome/.hidden"] {
+        assert geo_request("GET $path HTTP/1.1", "/local/").is_none()
+    }
+    for range in ["", "bytes=-4", "bytes=0-", "bytes=one-2", "bytes=1-2,4-5", "bytes=1-2\r\nRange: bytes=3-4"] {
+        assert geo_request("GET /local/terrain/a HTTP/1.1\r\nRange: $range", "/local/").is_none()
+    }
+    assert geo_request("POST /local/terrain/a HTTP/1.1", "/local/").is_none()
+}
+
+test "geodata: keep binary bytes, range and ETag together" {
+    let q = GeoRequest { path: "terrain/a", range: "bytes=4-6", etag: "\"tag\"" }
+    let saved = std.bytes.Bytes.new()
+    saved.push_str(r#"{"content-range":"bytes 4-6/8","content-type":"application/octet-stream","etag":"\"tag\""}"#)
+    saved.push_bytes([10u8, 0, 255, 10])
+    let reply = geo_object(q, saved) ?? std.bytes.Bytes.new()
+    let want = std.bytes.Bytes.new()
+    want.push_str("HTTP/1.1 206 Partial Content\r\nConnection: close\r\nContent-Length: 3\r\nETag: \"tag\"\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes 4-6/8\r\n\r\n")
+    want.push_bytes([0u8, 255, 10])
+    assert reply.view_of() == want.view_of()
+    q.etag = "\"old\""
+    assert (geo_object(q, saved) ?? std.bytes.Bytes.new()).view_of() == geo_status("412 Precondition Failed").view_of()
+    q.etag = ""
+    q.range = "bytes=5-7"
+    assert geo_object(q, saved).is_none()
+    let bad = std.bytes.Bytes.new()
+    bad.push_str(r#"{"content-type":"text/plain\r\nX: y","etag":"t"}"#)
+    bad.push_str("\nbytes")
+    assert geo_object(GeoRequest { path: "biome/manifest.json" }, bad).is_none()
+}
+
+test "geodata: a missing cache is reported without creating it" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        let ready = std.sync.Channel.new<str>(1)
+        defer std.sync.Channel.release(move ready)
+        geodata_serve("/empty", ready, std.sync.Atomic.new(false))
+        let reason = try { let _ = geodata_env(ready)?; "" } catch { Fault { message } => message }
+        assert reason.contains("/empty/.cache/playtest/geodata") && reason.contains("terrain/manifests/")
+        assert !std.sys.Fs.exists("/empty/.cache")?
+    } }
+}

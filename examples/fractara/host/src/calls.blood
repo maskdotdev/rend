@@ -1,0 +1,115 @@
+// Calls shared by live input and a disposable fork. Slots are checked before
+// translating to the fixed-width native protocol, including optional guards.
+namespace encounter_host
+
+priv fn call_integer(req: std.json.Value, key: str, low: u64, high: u64, fallback: u64) -> u64 fails { projects.Invalid } {
+    let n = if req.get_view(key).is_none() { fallback } else { field(req, key).as_u64() ?? fail invalid("Invalid $key") }
+    if n < low || n > high { fail invalid("Invalid $key") }
+    n
+}
+
+fn host_call(req: std.json.Value) -> std.json.Value fails { projects.Invalid } {
+    let call = idle()
+    let name = txt(req, "op")
+    if req.get_view("expected").is_some() { call = put(call, "expected", number(call_integer(req, "expected", 0, 0xfffffffe, 0)?)) }
+    let op = match name {
+        "inspect" => 0u64,
+        "pause" | "verify" => { call = put(call, "paused", number(1)); 0 },
+        "resume" => { call = put(call, "paused", number(0)); 0 },
+        "step" => {
+            call = put(call, "ticks", number(call_integer(req, "ticks", 1, 8, 1)?))
+            call = put(call, "paused", number(1))
+            0
+        },
+        "down" | "up" | "tap" => {
+            call = put(call, "pointer", number(call_integer(req, "pointer", 1, 0xffffffff, 1)?))
+            if name == "tap" {
+                let spirit = call_integer(req, "spirit", 1, 2, 0)?
+                call = put(call, "x", number(if spirit == 1 { 345 } else { 615 }))
+                call = put(call, "y", number(290))
+            } else {
+                for axis in ["x", "y"] { call = put(call, axis, number(call_integer(req, axis, 0, 0xffffffff, 0x100000000)?)) }
+            }
+            if name == "up" { 2 } else { 1 }
+        },
+        "cancel" => { call = put(call, "pointer", number(call_integer(req, "pointer", 0, 0xffffffff, 0)?)); 3 },
+        "reset" => 4,
+        "help-panel" => 5,
+        "capture" => { call = put(call, "capture", number(1)); 0 },
+        "key" => {
+            let key = txt(req, "key")
+            let code = match key {
+                "Enter" => 13u64, "Esc" => 27,
+                _ if key.len() == 1 && ((key >= "A" && key <= "Z") || key == "1" || key == "2") => key.byte(0).to_u64(),
+                _ => fail invalid("Invalid key")
+            }
+            call = put(call, "x", number(code))
+            10
+        },
+        _ => fail invalid("Unknown live command.")
+    }
+    put(call, "op", number(op))
+}
+
+fn desktop_line(msg: std.json.Value) -> str {
+    let id = num(msg, "id")
+    let revision = txt(msg, "revision")
+    let kind = txt(msg, "type")
+    let items: Vec<str> = []
+    match kind {
+        "load" => {
+            items.push("LOAD $id $revision")
+            for field_name in ["game", "vert", "frag", "lake", "atlas"] { items.push(txt(msg, field_name)) }
+            let material = field(msg, "material")
+            for i in 0..material.len() { items.push((material.at(i) ?? .Null).encode()) }
+        },
+        "hold" => items.push("HOLD $id ${if flag(msg, "held") { "1" } else { "0" }}"),
+        "restore" => {
+            items.push("RESTORE $id $revision ${if flag(msg, "paused") { "1" } else { "0" }}")
+            for i in 0..32 { items.push("${word(msg, i)}") }
+        },
+        _ => {
+            items.push("CALL $id")
+            for key in ["ticks", "op", "x", "y", "pointer", "expected", "paused", "capture"] { items.push("${num(msg, key)}") }
+        }
+    }
+    std.text.join(items, " ")
+}
+
+fn receipt_valid(msg: std.json.Value) -> bool {
+    if txt(msg, "type") != "frame" || !forge_hash(txt(msg, "revision")) || field(msg, "paused").as_bool().is_none() { return false }
+    let state = field(msg, "state")
+    if !state.is_array() || state.len() != 32 { return false }
+    for i in 0..32 { if ((state.at(i) ?? .Null).as_u64() ?? 0x100000000) > 0xffffffff { return false } }
+    for key in ["hash", "activated", "command", "draws"] {
+        if (field(msg, key).as_u64() ?? 0x100000000) > 0xffffffff { return false }
+    }
+    num(msg, "draws") >= 1 && num(msg, "draws") <= 1024
+}
+
+fn receipt_frame(name: str, msg: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("name", string_value(name))
+    for key in ["type", "state", "revision", "paused", "hash", "draws", "activated", "command"] { out.push(key, field(msg, key)) }
+    out.finish()
+}
+
+fn host_screenshot(objects: str, name: str, msg: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random } fails { projects.Invalid } {
+    let folder = "${objects[0..objects.rfind("/") ?? 0]}/captures"
+    let unique = std.enc.hex_str(std.sys.Random.bytes(6) ?? fail invalid("Cannot choose a capture name."))
+    let file = "$folder/$name-${txt(msg, "revision")}-t${word(msg, 1)}-$unique.png"
+    try {
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 448)? }
+        if name == "native" {
+            std.sys.Fs.rename("$objects/${num(msg, "id")}.png", file)?
+        } else {
+            let prefix = "data:image/png;base64,"
+            let png = txt(msg, "png")
+            if !png.starts_with(prefix) { fail invalid("$name did not return a PNG.") }
+            let bytes = std.enc.base64_decode_vec(std.bytes.of_str(png[prefix.len()..]), .Standard) ?? fail invalid("Invalid PNG from $name")
+            if bytes.len() < 8 || bytes[..8] != [137u8, 80, 78, 71, 13, 10, 26, 10] { fail invalid("Invalid screenshot from $name.") }
+            std.sys.Fs.write_atomic(file, bytes)?
+        }
+    } catch { std.sys.IoError { .. } => fail invalid("Cannot save the picture from $name at $file."), _ => ? }
+    file
+}

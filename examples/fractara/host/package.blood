@@ -1,0 +1,5 @@
+Package {
+    name: "encounter_host", entry: "encounter_host.main",
+    caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
+    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }]
+}

@@ -1,0 +1,137 @@
+namespace fixture
+
+// A single unseen hunt. The lifetime runs from the start of preparation,
+// including opening the database and joining the two real sessions.
+struct Standby {
+    pair: Pair = Pair {}, expires: u64 = 0, wanted: bool = false, opening: bool = false, cleanup_error: str = ""
+}
+
+fn Standby.good(s: Standby, active: Pair, now: u64) -> bool {
+    if s.pair.world.id == "" || now >= s.expires { return false }
+    for i in 0..2u64 {
+        let seat = s.pair.seats[i]
+        if seat.attached && (!active.seats[i].attached || !seat.online) { return false }
+    }
+    true
+}
+
+fn Standby.status(s: Standby, active: Pair) -> str needs { std.sys.Clock } {
+    if s.good(active, now_ms()) { "ready" } else if (s.wanted || s.opening) && s.cleanup_error == "" { "starting" } else { "idle" }
+}
+
+fn Standby.discard(mut s: Standby) needs { FixtureIo } {
+    try { s.pair.close()? } catch { Fault { message } => { if s.cleanup_error == "" { s.cleanup_error = message } } }
+}
+
+fn Standby.pump(mut s: Standby, active: Pair, prime: bool = false) needs { FixtureIo } {
+    if s.pair.world.id != "" {
+        try { s.pair.pump()? } catch { Fault { .. } => s.discard() }
+        s.pair.notices.clear()
+        // A browser refresh leaves its seat briefly vacant. Keep the
+        // prejoined sockets private until prime or take checks occupancy.
+        let now = now_ms()
+        if now >= s.expires || (prime && !s.good(active, now)) { s.discard() }
+    }
+}
+
+// Runs in a scope that can never outlive the worker. The copy may read
+// the current template but cannot refresh it or shut down the cluster.
+priv fn standby_open(pool: Pool, both: bool, expires: u64) -> Standby needs { FixtureIo } {
+    let local = pool.clone()
+    let s = Standby { expires }
+    try {
+        s.pair.world = local.open_spare()?
+        if both { s.pair.restore(local.catalog, PairPrefix {}, 0)? }
+    } catch { Fault { .. } => s.discard() }
+    s
+}
+
+fn Standby.take(mut s: Standby, active: Pair, mut pool: Pool) -> Pair needs { FixtureIo } fails { Fault } {
+    s.wanted = false
+    if s.pair.world.id != "" {
+        s.pump(active)
+        if s.good(active, now_ms()) { return std.mem.replace(mut s.pair, Pair {}) }
+        s.discard()
+    }
+    Pair { world: pool.open_shared()? }
+}
+
+fn Standby.close(mut s: Standby) needs { FixtureIo } fails { Fault } {
+    s.wanted = false
+    s.discard()
+    if s.cleanup_error != "" { fail Fault { message: s.cleanup_error.clone() } }
+}
+
+// Only a reset that can actually take the spare should have to wait for
+// it. In particular, a refusal on a branch has no dependency on a new hunt.
+priv fn standby_waits(room: Duo, keys: DriverKeys, req: std.json.Value) -> bool {
+    if !room.spare.opening || room.on_branch || room.staged != "" || text_field(req, "op") != "reset" { return false }
+    let world = text_field(req, "world")
+    if world != "" && world != room.original.world.id { return false }
+    let batch = keys.batch(field(req, "requests"))
+    for i in 0..2u64 { if duo_new_serial(room.original, i, uint_field(batch, pair_name(i))) { return true } }
+    false
+}
+
+// Both players share one queue. A reset that arrives while opening a spare
+// waits at the front, so even a checkpoint cannot overtake either player.
+priv fn standby_step(mut pool: Pool, mut room: Duo, mut keys: DriverKeys, input: std.sync.Channel<std.json.Value>,
+    mut waiting: std.json.Value) -> bool needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    if waiting.is_null() && input.try_recv() is .Ok(req) { waiting = move req }
+    if waiting.is_null() || standby_waits(room, keys, waiting) {
+        room.pump(mut pool)?
+        if !worker_deliver(mut room, keys) { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+        return true
+    }
+    let req = std.mem.replace(mut waiting, .Null)
+    let ok = worker_turn(mut pool, mut room, mut keys, req) catch { Fault { message } => worker_error(req, message) }
+    ok && worker_deliver(mut room, keys)
+}
+
+fn worker_shared_loop(mut pool: Pool, mut room: Duo, input: std.sync.Channel<std.json.Value>, ready: std.sync.Atomic<bool>, stop: std.sync.Atomic<bool>)
+    needs { FixtureIo, std.tasks.Tasks } fails { Fault } {
+    let keys = DriverKeys {}
+    if !worker_ready(ready) { return }
+    let waiting: std.json.Value = .Null
+    while !stopping() {
+        if !standby_step(mut pool, mut room, mut keys, input, mut waiting)? { return }
+        if !room.spare.wanted { continue }
+        room.spare.wanted = false
+        if room.on_branch { room.spare.pump(room.branch, true) } else { room.spare.pump(room.original, true) }
+        if room.spare.cleanup_error != "" || room.spare.pair.world.id != "" { continue }
+        let both = keys.native != "" && keys.web != ""
+        let source = pool.clone()
+        let env = std.sys.Env.snapshot()
+        let expires = now_ms() + 60000
+        room.spare.opening = true
+        let running = true
+        let problem = ""
+        scope {
+            let warm = fork {
+                standby_task(source, both, expires, stop, env)
+            }
+            while !stopping() && !std.tasks.Task.is_finished(warm) {
+                running = try { standby_step(mut pool, mut room, mut keys, input, mut waiting)? }
+                    catch { Fault { message } => { problem = message; false } }
+                if !running { break }
+            }
+            // Hand off exactly once. On exit the room still owns the spare,
+            // so a shutdown or failure will close it before the main pool.
+            room.spare = std.tasks.Task.join_ok(move warm)
+        }
+        if problem != "" { fail Fault { message: problem } }
+        if !running { return }
+    }
+}
+
+// The deadline belongs to the spare alone. After it expires an opening
+// gateway must stop promptly, without cancelling either active player.
+priv layer StandbyLimit(stop: view std.sync.Atomic<bool>, expires: u64): Stop needs { std.sys.Clock } {
+    fn requested() -> bool { worker_stopped(stop) || now_ms() >= expires }
+}
+
+priv fn standby_task(source: Pool, both: bool, expires: u64, stop: std.sync.Atomic<bool>, env: std.sys.EnvMap) -> Standby
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    provide { std.sys.Env.Fixed(env.clone()), Unobserved, StandbyLimit(stop, expires) } { standby_open(source, both, expires) }
+}

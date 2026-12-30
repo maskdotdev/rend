@@ -3,4 +3,38 @@
 set -eu
 export BLOOD_NO_VERDICT_CACHE=1
 CDPATH='' cd -- "$(dirname -- "$0")/.."
-exec node tests/siege/check.mjs "$@"
+base=.rend/qa/milestone-9
+roster=siege
+prefix=siege
+flag=
+live=false
+evidence=false
+for arg in "$@"; do
+    if "$evidence"; then base=$arg; evidence=false; continue; fi
+    case "$arg" in
+        --help) exec node tests/siege/check.mjs "$@" ;;
+        --evidence) evidence=true ;;
+        --evidence=*) base=${arg#*=} ;;
+        --legion) roster=legions; prefix=legion; flag=$arg ;;
+        --grand) roster=grand_siege; prefix=grand; flag=$arg ;;
+        --live) live=true ;;
+    esac
+done
+if "$evidence"; then echo 'Expected a directory after --evidence' >&2; exit 2; fi
+mkdir -p -- "$base"
+folder=$(mktemp -d "$base/$prefix-XXXXXX")
+./rend blood test examples/siege/recipe tools/checks/siege --engine native --format=compact
+
+# The old canvas painter still supplies a second field to the independent
+# Wasm codec and split-frame tests. It never writes the release evidence.
+if "$live"; then
+    program="$folder/check-field"
+    trap 'rm -f "$program"' EXIT
+    ./rend blood build siege_check.main --release -o "$program"
+    ./rend siege ${flag:+"$flag"} build --target native > "$folder/build.json"
+    fresh=$(./rend art "$roster" --renderer pixels)
+    "$program" "$folder" "$roster" "$fresh" "$folder/build.json"
+fi
+node tests/siege/check.mjs "$@" --evidence "$folder"
+if "$live"; then "$program" "$folder" "$roster"; fi
+echo "Siege passed. $folder/summary.json"

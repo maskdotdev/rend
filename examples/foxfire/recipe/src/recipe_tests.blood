@@ -1,0 +1,70 @@
+namespace foxfire_recipe
+
+test "Foxfire redraws the branch, three crow poses and capitals, leaving every painted sprite alone" {
+    let assets = "/examples/foxfire/assets"
+    let atlas = "$assets/atlas.png"
+    let bough = "$assets/bough.png"
+    let font = "/tools/art/strikes/cinzel-latin-900-normal.woff2"
+    let (original, branch_png, face, scene) = provide { std.sys.Host } {
+        (std.sys.Fs.read(".$atlas")?, std.sys.Fs.read(".$bough")?, std.sys.Fs.read(".$font")?,
+            std.sys.Fs.read("examples/foxfire/src/scene.blood")?)
+    }
+    // Inspect the staged files exactly as an author receives them. The recipe
+    // can only write to the test filesystem, even if an output path is wrong.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/game$assets")?
+        std.sys.Fs.make_dir_all("/game/tools/art/strikes")?
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.Fs.write("/game$atlas", original.clone())?
+        std.sys.Fs.write("/game$bough", branch_png)?
+        std.sys.Fs.write("/game$font", face)?
+        prepare("/game", "/out")?
+        assert std.sys.Fs.read("/game$atlas")? == original
+        let inputs: Vec<str> = ["/game$atlas", "/game$bough", "/game$font"]
+        assert std.sys.Fs.read("/out/inputs.json")? == std.bytes.of_str(std.json.encode(inputs))
+        let image = brush.load("/out/atlas.png")?
+        assert image.width == 1024 && image.height == 512
+        let before = projects.texture_png(original, atlas)?.pixels
+        let source = std.text.from_utf8_lossy(std.sys.Fs.read("/out/letters.blood")?)
+        assert source.starts_with("rend.Letters {") && std.text.from_utf8_lossy(scene).contains(source)
+        let branch = 0u64
+        let outside = 0u64
+        for y in 0..512 {
+            for x in 0..1024 {
+                let i = y * 1024 + x
+                let p = image.pixels[i]
+                if x >= 100 && x < 338 && y < 238 {
+                    if p >> 24 > 127 { branch += 1 }
+                } else if x < 342 && y < 138 || x < 40 && y < 186 {
+                    if p != 0 { outside += 1 }
+                } else if !(x < 336 && y >= 248 && y < 336 || x >= 664 && y < 108) {
+                    if p != before[i] { outside += 1 }
+                }
+            }
+        }
+        assert outside == 0
+        assert branch > 1000
+        let wings = [0u64; 3]
+        for i in 0..3 {
+            assert image.pixels[(248 + 38) * 1024 + i * 112 + 28] == 0xffa8e9ff
+            while wings[i] < 88 && image.pixels[(248 + wings[i]) * 1024 + i * 112 + 76] >> 24 == 0 {
+                wings[i] += 1
+            }
+        }
+        assert wings[0] < wings[1] && wings[1] < wings[2] && wings[2] < 88
+        let once = image.pixels.clone()
+        assert repaint(mut image, brush.load("/game$bough")?, "/game$font")? == source.trim_end()
+        assert image.pixels == once
+    }
+}
+
+test "Foxfire refuses a missized branch before touching the atlas" {
+    provide { std.sys.MemFs } {
+        let image = brush.sheet(1024, 512)
+        image.pixels[0] = 0xff00ffff
+        let result = try { repaint(mut image, brush.sheet(341, 190), "")? }
+            catch { projects.Invalid { message } => message }
+        assert result.contains("342×190")
+        assert image.pixels[0] == 0xff00ffff
+    }
+}

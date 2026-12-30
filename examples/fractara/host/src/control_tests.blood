@@ -1,0 +1,129 @@
+namespace encounter_host
+
+test "control: keys, optional flags and contact guards have their wire values" {
+    let request = control(["play", "t", "native:b", "web:ESC", "web:enter", "Esc", "--fresh", "--save", "--json"], true)?
+    assert request == std.json.Value.parse(r#"{"op":"play","target":"all","keys":["T","native:B","web:Esc","web:Enter","Esc"],"fresh":true,"save":true}"#)?
+    assert control_timeout(request) >= 60_000 + 480_000 + 5 * 60_000
+    assert control(["--target=web", "key", "b", "--tick", "9"], false)? ==
+        std.json.Value.parse(r#"{"op":"key","target":"web","expected":9,"key":"B"}"#)?
+    assert control(["down", "10", "20", "--pointer", "4294967295", "--tick", "0"], false)? ==
+        std.json.Value.parse(r#"{"op":"down","target":"all","expected":0,"pointer":4294967295,"x":10,"y":20}"#)?
+    assert num(control(["step"], false)?, "ticks") == 1
+    assert num(control(["save", "--bag", "0"], false)?, "bag") == 0
+    for op in ["checkpoint", "branch", "return", "worlds"] {
+        let req = control([op.clone(), "--json"], true)?
+        assert req.len() == 2 && txt(req, "target") == "all" && control_timeout(req) == 240000
+    }
+    let retry = control(["retry", "one.rendcase", "--change", "4:Enter", "--module", "new.wasm"], false)?
+    assert txt(retry, "retryModule") == "new.wasm"
+    assert field(retry, "change") == std.json.Value.parse(r#"{"step":4,"key":13}"#)?
+}
+
+test "control: reject an invalid option or move before changing a world" {
+    for text in [
+        "key r", "key H", "key 3", "key BB", "key web:B", "step 9", "step 1.5", "inspect --tick 4294967295",
+        "inspect --tick +1", "save --bag -1", "up 20 30 --pointer 0", "down 0", "key b --pointer 1", "play",
+        "play native:", "play Native:B", "play web:web:B", "play native:B --target all", "play web:r",
+        "encounter --tick 1", "save --fresh", "branch --target web", "worlds --save", "status --target ios",
+        "retry test.rendcase", "retry test.rendcase --change 1:web:B", "replay test.rendcase --runs 100001",
+    ] {
+        let refused = try { let _ = control(text.split(" "), true)?; false } catch { projects.Invalid { .. } => true }
+        assert refused
+    }
+    let too_many = Vec.filled<str>(66, "B")
+    too_many[0] = "play"
+    assert (control(too_many, true) ?? .Null).is_null()
+}
+
+test "control: a missing branch proof fails without losing the world report" {
+    let reply = std.json.Value.parse(r#"{"ok":true,"worlds":{"originalUnchanged":true,"matched":false}}"#)?
+    let failed = control_result(control(["branch"], true)?, reply)
+    assert !flag(failed, "ok") && field(failed, "worlds") == field(reply, "worlds")
+    assert txt(failed, "error") == "branch failed its record check: matched is false, prefixMatched is missing"
+    for op in ["worlds", "return"] { assert flag(control_result(control([op.clone()], true)?, reply), "ok") }
+    let no_check = std.json.Value.parse(r#"{"ok":true,"frames":[{"name":"web"}]}"#)?
+    assert !flag(control_result(control(["verify"], false)?, no_check), "ok")
+    let partial = std.json.Value.parse(r#"{"ok":false,"error":"Refused","actions":[{"key":"T"}]}"#)?
+    assert control_result(control(["play", "T", "P"], false)?, partial) == partial
+    let empty = std.json.Value.parse(r#"{"ok":true,"frames":[]}"#)?
+    assert flag(control_result(control(["pause"], false)?, empty), "ok")
+    assert !flag(control_result(control(["pause", "--tick", "5"], false)?, empty), "ok")
+    assert !flag(control_result(control(["capture"], false)?, empty), "ok")
+}
+
+test "control: the report distinguishes absent inventories, expired stuns and changed counts" {
+    let reply = std.json.Value.parse(r#"{"worlds":{"original":{"id":"initial","seats":{"native":{"bag":3}}},"checkpoint":{"id":"cut","phase":"stunned","stunUntil":42},"branch":null,"active":"original"}}"#)?
+    let text = control_worlds("worlds", reply, 43)
+    assert text.contains("Rowan ground ? bag 3 bolas ?   Briar ground ? bag ? bolas ?") && text.contains("saved stun expired")
+    assert control_worlds("worlds", reply, 41).contains("branch before the stun ends")
+    let player = std.json.Value.parse(r#"{"name":"web","status":1,"selected":null,"phase":3,"bag":23,"ground":0,"stored":{"bag":24,"ground":0,"kills":1}}"#)?
+    assert control_encounter(player).contains("online  phase collected  selected none  bag 23  ground 0\n  stored  bag 24  ground 0  kills 1")
+    let frame = std.json.Value.parse(r#"{"name":"web","state":[3,240,5,21,11,0,2,8,2,0,1,1,8,9,12,30,90,80,100,4,6,0,0,7,0,0,0,0,1,9,0,1],"paused":true,"revision":"r1","hash":"abc"}"#)?
+    assert control_frame(frame) == "web       tick 240  online  phase stunned  panel target  selected foe  life 80/100  foe 12/30  stun 90 ticks  bag 5  ground 21  bolas 4  gold 6  waiting for attack  error 9  held 11  suspended  tall  paused  revision r1  hash abc"
+}
+
+test "control: only loopback sessions may receive the token and the token stays off the terminal" {
+    for url in ["http://example.net:8000", "https://127.0.0.1:9", "http://127.0.0.1:8@elsewhere", "http://127.0.0.1:4/x", "http://0.0.0.0:81"] {
+        let refused = try { let _ = control_address(url)?; false } catch { projects.Invalid { .. } => true }
+        assert refused
+    }
+    assert control_address("http://[::1]:7000/")? == std.sys.SocketAddr.localhost_v6(7000)
+    let at = control_address("http://127.0.0.1:7000")?
+    let post = control_post(at, "example", control(["status"], false)?)?
+    assert post.to_str()?.starts_with("POST /api HTTP/1.1\r\nHost: 127.0.0.1:7000\r\nAuthorization: Bearer example\r\n")
+    let refused = try { let _ = control_post(at, "x\r\n", .Null)?; false } catch { projects.Invalid { .. } => true }
+    assert refused
+    let raw = r#"{"ok":true,"token":"private","clients":[{"name":"web","token":"private"},{"name":"native"}]}"#
+    let response = "HTTP/1.1 200 OK\r\nContent-Length: ${raw.len()}\r\n\r\n$raw"
+    let read = control_read(response)?
+    assert !read.encode().contains("private")
+    assert field(control_result(control(["status", "--target", "web"], false)?, read), "clients").len() == 1
+    for broken in [response.replace("200 OK", "401 Unauthorized"), "${response}x", "absent"] {
+        assert (control_read(broken) ?? .Null).is_null()
+    }
+}
+
+test "control: a silent preview cannot hold a command past its deadline" {
+    provide { std.sys.Host } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let session = obj([("url", string_value("http://127.0.0.1:${std.sys.Net.local_port(listener)?}")), ("token", string_value("test"))])
+        let req = control(["status"], false)?
+        let error = try { let _ = request_api(session, req, 30)?; "" } catch { projects.Invalid { message } => message }
+        assert error.contains("did not answer")
+    }
+}
+
+test "control: one HTTP request reaches the preview and returns its partial play result" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let d = door_open("/r", "/objects", "test", 0, false)?
+        defer door_shut(move d)
+        let session = obj([("url", string_value(d.url)), ("token", string_value("test"))])
+        let req = control(["play", "T", "native:B", "web:A", "--save"], true)?
+        let partial = std.json.Value.parse(r#"{"ok":false,"error":"Interrupted","actions":[{"key":"T"}]}"#)?
+        scope {
+            let client = fork { request_api(session, req, 5000) ?? .Null }
+            let received = 0u64
+            let end = std.sys.Clock.now() + 5_000_000_000
+            while std.sys.Clock.now() < end {
+                let events = d.poll(10000) ?? break
+                for event in events {
+                    if event.kind == "api" && event.body == req {
+                        received += 1
+                        d.reply(event.id, partial)
+                    }
+                }
+                if received > 0 && !projects.serve_sending(d.server) { break }
+            }
+            let result = std.tasks.Task.join_ok(move client)
+            assert received == 1 && result == partial
+        }
+    }
+}
+
+test "control: replay lists requests, failed assertions and simulation timings" {
+    let reply = std.json.Value.parse(r#"{"mode":"retry","steps":3,"bag":2,"ground":0,"passed":false,
+        "case":{"requests":[{"step":2,"command":"pickup"}]},"checks":[{"name":"bag","expected":3,"actual":2}],
+        "benchmark":{"runs":15,"totalMs":12.343,"p50Ms":0.01331,"p95Ms":0.0178}}"#)?
+    assert control_replay(reply) == "retry  3 steps  bag 2  ground 0  assertions failed\nRecorded steps  2 pickup\nExpected bag 3  saw 2\n15 simulations in 12.34 ms  p50 13.3 µs  p95 17.8 µs"
+}

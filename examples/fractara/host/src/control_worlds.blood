@@ -1,0 +1,71 @@
+namespace encounter_host
+
+/// Keep private character ids and digests out of the human report. An absent amount
+/// is unknown, even when the other player has an explicit zero.
+priv fn control_stored(mut lines: Vec<str>, item: std.json.Value, checkpoint: bool) {
+    let info: Vec<str> = []
+    if !checkpoint && !field(item, "phase").is_null() { info.push("phase ${control_label(item, "phase", CONTROL_PHASE)}") }
+    if !field(item, "receipts").is_null() {
+        let count = num(item, "receipts")
+        info.push("$count ${if count == 1 { "receipt" } else { "receipts" }}")
+    }
+    if item.get_view("owner").is_some() {
+        let owner = if field(item, "owner").is_null() { "none" } else {
+            match txt(item, "owner") { "native" => "Rowan", "web" => "Briar", _ => "unknown" }
+        }
+        info.push("owner $owner")
+    }
+    if !info.is_empty() { lines.push("  ${std.text.join(info, "  ")}") }
+    let seats = field(item, "seats")
+    if seats.is_null() { return }
+    let pair: Vec<str> = []
+    for (seat, name) in [("native", "Rowan"), ("web", "Briar")] {
+        let held = field(seats, seat)
+        pair.push("$name ground ${control_value(held, "ground")} bag ${control_value(held, "bag")} bolas ${control_value(held, "bolas")}")
+    }
+    lines.push("  ${std.text.join(pair, "   ")}")
+}
+
+priv fn control_worlds(op: str, v: std.json.Value, now: u64) -> str {
+    let worlds = field(v, "worlds")
+    let lines: Vec<str> = []
+    let done = match op {
+        "checkpoint" => "Checkpoint saved", "branch" => "Both clients moved to a new branch",
+        "return" => "Both clients returned to the original world", _ => "",
+    }
+    if done != "" {
+        let elapsed = if field(v, "ms").is_null() { "" } else { " in ${num(v, "ms")} ms" }
+        lines.push("$done$elapsed.")
+    }
+    if txt(v, "note") != "" { lines.push(txt(v, "note")) }
+    let active = txt(worlds, "active")
+    for (key, title) in [("original", "Original"), ("branch", "Branch"), ("checkpoint", "Checkpoint")] {
+        let item = field(worlds, key)
+        let id = if worlds.get_view(key).is_some() && item.is_null() { "none" } else { control_value(item, "id", "unknown") }
+        let line = "${control_pad(title, 10)}  $id"
+        if active == key { line.push("  live") }
+        if key == "original" && field(worlds, "originalUnchanged").as_bool() is .Some(ok) {
+            line.push(if ok { "  unchanged" } else { "  CHANGED" })
+        }
+        if key == "branch" && field(worlds, "matched").as_bool() is .Some(ok) {
+            line.push(if ok { "  records match" } else { "  records differ" })
+        }
+        if key == "checkpoint" && !field(item, "phase").is_null() { line.push("  phase ${control_label(item, "phase", CONTROL_PHASE)}") }
+        lines.push(line)
+        if key == "branch" && !item.is_null() && field(worlds, "prefixMatched").as_bool() is .Some(matched) {
+            lines.push(if matched { "  restore matched the checkpoint" } else { "  restore did NOT match the checkpoint" })
+        }
+        control_stored(mut lines, item, key == "checkpoint")
+    }
+    let standby = txt(worlds, "standby")
+    if standby == "idle" || standby == "starting" || standby == "ready" { lines.push("Standby     $standby") }
+    let cut = field(worlds, "checkpoint")
+    let until = if txt(cut, "phase") == "stunned" { num(cut, "stunUntil") } else { 0u64 }
+    let live = "./rend live fractara --duo"
+    if active == "branch" { lines.push("Go back with $live return") }
+    else if flag(v, "checkpointNeedsUpdate") { lines.push("The build changed. Save a new checkpoint with $live checkpoint") }
+    else if until > 0 && until <= now { lines.push("The saved stun expired. Save a new checkpoint with $live checkpoint") }
+    else if !cut.is_null() { lines.push("Try another outcome with $live branch${if until > 0 { " before the stun ends" } else { "" }}") }
+    else if worlds.get_view("checkpoint").is_some() { lines.push("Save a checkpoint with $live checkpoint") }
+    std.text.join(lines, "\n")
+}

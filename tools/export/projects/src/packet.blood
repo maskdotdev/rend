@@ -90,7 +90,7 @@ priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: 
     packet_compress(packet_block(root, project, prefix, prepared)?)
 }
 
-priv fn packet_compress(raw: [u8]) -> Vec<u8> {
+pub fn packet_compress(raw: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     for shift in [0u64, 8, 16, 24] { out.push(((raw.len() >> shift) & 255).to_u8()) }
     let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)

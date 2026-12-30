@@ -1,0 +1,79 @@
+namespace fixture
+
+priv fn fresh_records() -> HuntRecords {
+    HuntRecords {
+        local_db: true, settled: true, granted: true, complete: true, strays: false,
+        seats: [HuntSeat { id: "B", bag: 0, ground: 0, bolas: 3 }, HuntSeat { id: "A", bag: 0, ground: 0, bolas: 3 }],
+        mob: .Some(HuntMob { hp: 173, stun_until: 0 }), kills: 0, ground: 0, receipts: [],
+    }
+}
+
+test "proof: the digest counts UTF-8 bytes, keeps duplicates, and sorts by UTF-16" {
+    let x = HuntReceipt { name: "kill", value: "a" }
+    let y = HuntReceipt { name: "reward", value: "€€€" }
+    let a = HuntReceipt { name: "kill", value: "\u{10000}" }
+    let b = HuntReceipt { name: "kill", value: "\u{e000}x" }
+    assert hunt_digest([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert hunt_digest([b, x.clone(), y.clone(), a]) == "e509077eb2bb3a3883062cf2931aebca8192c37f0f29a5b625f631cb13d7e293"
+    assert hunt_digest([x.clone(), y.clone()]) == hunt_digest([y, x.clone()])
+    assert hunt_digest([x.clone(), x.clone()]) != hunt_digest([x.clone()])
+    assert hunt_digest([x.clone()]) != hunt_digest([HuntReceipt { name: "kil", value: "la" }])
+}
+
+test "proof: time changes the phase but only a player changes the stored progress" {
+    let records = fresh_records()
+    let ready = hunt_judge(records, "A", "B")?
+    assert text_field(ready, "phase") == "ready" && field(ready, "owner").is_null()
+    records.mob = .Some(HuntMob { hp: 111, stun_until: 1800000000123 })
+    let stunned = hunt_judge(records, "A", "B")?
+    assert text_field(stunned, "phase") == "stunned" && same_progress(stunned, ready)
+    records.seats[1].bolas -= 1
+    assert !same_progress(stunned, hunt_judge(records, "A", "B")?)
+    records.mob = .Some(HuntMob { hp: 0, stun_until: 0 })
+    records.kills = 1
+    records.seats[0].ground = 24
+    records.ground = 24
+    records.receipts.push(HuntReceipt { name: "kill", value: "1" })
+    let dropped = hunt_judge(records, "A", "B")?
+    assert text_field(dropped, "phase") == "dropped" && text_field(dropped, "owner") == "web"
+    assert uint_field(field(field(dropped, "seats"), "native"), "bolas") == 2
+    assert uint_field(field(field(dropped, "seats"), "web"), "ground") == 24
+    assert text_field(hunt_judge(records, "B", "A")?, "owner") == "native"
+    records.ground = 0
+    records.seats[0].ground = 0
+    records.seats[0].bag = 24
+    let collected = hunt_judge(records, "A", "B")?
+    assert text_field(collected, "phase") == "collected" && !same_progress(dropped, collected)
+    records.receipts[0].value = "2"
+    assert !same_progress(collected, hunt_judge(records, "A", "B")?)
+}
+
+priv fn proof_refusal(records: HuntRecords) -> str {
+    try { let _ = hunt_judge(records, "A", "B")?; "" } catch { Fault { message } => message }
+}
+
+test "proof: reject unfinished records, wrong seats, and unaccounted rewards" {
+    assert proof_refusal(HuntRecords { local_db: false, ..fresh_records() }).contains("local playtest")
+    assert proof_refusal(HuntRecords { settled: false, ..fresh_records() }).contains("kill is not settled")
+    assert proof_refusal(HuntRecords { granted: false, ..fresh_records() }).contains("reward is not granted")
+    assert proof_refusal(HuntRecords { complete: false, ..fresh_records() }).contains("command is still in progress")
+    assert proof_refusal(HuntRecords { strays: true, ..fresh_records() }).contains("another mob")
+    assert proof_refusal(HuntRecords { mob: .None, ..fresh_records() }).contains("mob is missing")
+    let dead = HuntRecords { mob: .Some(HuntMob { hp: 0, stun_until: 0 }), ..fresh_records() }
+    assert proof_refusal(dead).contains("without a stored kill")
+    assert proof_refusal(HuntRecords { ground: 1, ..fresh_records() }).contains("neither player")
+    let extra = fresh_records()
+    extra.seats.push(HuntSeat { id: "C", bag: 0, ground: 0, bolas: 3 })
+    assert proof_refusal(extra).contains("exactly these two")
+    let wrong = fresh_records()
+    wrong.seats[0].id = "C"
+    assert proof_refusal(wrong).contains("exactly these two")
+    assert (try hunt_judge(fresh_records(), "A", "A")) is .Err(_)
+    let loot = fresh_records()
+    loot.seats[0].bag = 1
+    assert proof_refusal(loot).contains("without a kill")
+    loot.kills = 1
+    loot.seats[1].bag = 1
+    assert proof_refusal(loot).contains("exactly one owner")
+    assert proof_refusal(HuntRecords { kills: 1, ..fresh_records() }).contains("exactly one owner")
+}

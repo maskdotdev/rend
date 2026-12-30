@@ -1,0 +1,278 @@
+// live play sends the same commands as an operator, and only counts a key
+// after every addressed client has acted and its request has settled.
+namespace encounter_host
+
+priv const PLAY_WAIT: u64 = 60000
+priv const PLAY_WORLD: u64 = 240000 // one cold launch can take several minutes
+
+priv struct PlayMove { label: str, to: str, key: str }
+
+priv struct PlayRun {
+    target: str, duo: bool, watched: Vec<str> = [], targets: Vec<str> = [],
+    serials: Map<str, u64> = Map.new<str, u64>(), heroes: Map<str, str> = Map.new<str, str>(), world: str = "",
+    actions: Vec<std.json.Value> = [], encounters: Vec<std.json.Value> = [], cases: std.json.Value = .Null,
+    setup_ms: u64 = 0, ms: u64 = 0
+}
+
+priv fn play_list(values: [std.json.Value]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for v in values { items.push(v.clone()) }
+    .List { items }
+}
+
+priv fn play_items(data: std.json.Value) -> Vec<std.json.Value> {
+    [data.at(i) ?? .Null for i in 0..data.len()]
+}
+
+priv fn play_named(values: [std.json.Value], name: str) -> std.json.Value {
+    for item in values { if txt(item, "name") == name { return item.clone() } }
+    .Null
+}
+
+priv fn play_names(watched: [str], to: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in watched { if to == "all" || name.starts_with(to) { names.push(name.clone()) } }
+    names
+}
+
+priv fn play_check(values: [std.json.Value], expected: Vec<str>) fails { projects.Invalid } {
+    let names: Vec<str> = [txt(v, "name") for v in values]
+    names.sort()
+    let before = std.text.join(expected, ", ")
+    let after = std.text.join(names, ", ")
+    if before != after { fail invalid("The clients changed from $before to ${if after == "" { "none" } else { after }}") }
+}
+
+priv fn play_key(key: str) -> bool {
+    key == "Esc" || key == "Enter" || key == "1" || key == "2" || key.len() == 1 && key.byte(0) >= 'A' && key.byte(0) <= 'Z'
+}
+
+priv fn play_cli(duo: bool) -> str {
+    if duo { "./rend live fractara --duo" } else { "./rend live fractara --server" }
+}
+
+/// Validate the entire list before resetting a hunt or sending its first key.
+priv fn play_moves(keys: std.json.Value, target: str, duo: bool) -> Vec<PlayMove> fails { projects.Invalid } {
+    if keys.len() < 1 || keys.len() > 64 {
+        let example = if duo { "T native:B web:A" } else { "T B A" }
+        fail invalid("play needs 1 to 64 keys, for example ${play_cli(duo)} play $example")
+    }
+    let moves: Vec<PlayMove> = []
+    for v in play_items(keys) {
+        let label = v.as_str() ?? ""
+        if label.contains(":") {
+            let parts = label.split(":")
+            if parts.len() != 2 || (parts[0] != "native" && parts[0] != "web") || !play_key(parts[1]) {
+                fail invalid("Invalid move '$label'. Use native:KEY or web:KEY, for example native:B")
+            }
+            if !duo { fail invalid("$label needs a two-player world. Run ./rend dev fractara --duo --restart") }
+            if target != "all" { fail invalid("$label already names its player. Remove --target $target") }
+            moves.push(PlayMove { label, to: parts[0].clone(), key: parts[1].clone() })
+        } else {
+            if !play_key(label) { fail invalid("The key must be one letter, 1, 2, Esc or Enter, not '$label'") }
+            if duo && target == "all" && (label == "B" || label == "A" || label == "P" || label == "Enter") {
+                fail invalid("Choose who presses $label: native:$label or web:$label")
+            }
+            moves.push(PlayMove { to: target.clone(), key: label.clone(), label })
+        }
+    }
+    moves
+}
+
+priv fn play_time(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start + 500000) / 1000000 }
+
+priv fn play_wait(mut h: Host, deadline: u64, mut delay: u64, cap: u64, what: str, reason: str) needs { HostIo } fails { projects.Invalid } {
+    let next = std.sys.Clock.now() + delay * 1000000
+    if next > deadline {
+        let detail = if reason == "" { "" } else { ". $reason" }
+        fail invalid("Timed out waiting for $what$detail")
+    }
+    let now = std.sys.Clock.now()
+    while now < next {
+        h.advance((next - now + 999) / 1000)?
+        now = std.sys.Clock.now()
+    }
+    delay = std.num.min(delay * 3 / 2, cap)
+}
+
+priv fn play_call(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    h.advance(0)?
+    let reply = h.drive(req)?
+    if field(reply, "ok").as_bool() == .Some(false) { fail invalid(txt(reply, "error")) }
+    reply
+}
+
+priv fn play_request(op: str, target: str) -> std.json.Value {
+    obj([("op", string_value(op)), ("target", string_value(target))])
+}
+
+priv fn play_connect(mut h: Host, mut run: PlayRun, keys: std.json.Value) -> Vec<PlayMove> needs { HostIo } fails { projects.Invalid } {
+    let status = play_request("status", "all")
+    let preview = play_call(mut h, status)?
+    if txt(preview, "game") != "fractara" { fail invalid("play needs Fractara. Run ./rend dev fractara --server --restart") }
+    let moves = play_moves(keys, run.target, run.duo)?
+    let targets: Vec<str> = [v.as_str() ?? "" for v in play_items(field(preview, "targets"))]
+    let wanted: Vec<str> = if run.duo { ["native", "web"] } else if run.target == "all" { targets.clone() } else { [run.target.clone()] }
+    for name in wanted { if !targets.contains(name) { fail invalid("This preview was started without $name") } }
+    let deadline = std.sys.Clock.now() + PLAY_WAIT * 1000000
+    let delay = 20u64
+    let what = "${std.text.join(wanted, " and ")} to connect. Check ${play_cli(run.duo)} status"
+    loop {
+        let clients = play_items(field(play_call(mut h, status)?, "clients"))
+        let names: Vec<str> = [txt(v, "name") for v in clients]
+        let watched: Vec<str> = []
+        let waiting = false
+        for name in wanted {
+            let found = play_names(names, name)
+            if run.duo && found.len() > 1 { fail invalid("Two players need exactly one $name client. Close the extra one") }
+            if found.is_empty() { waiting = true }
+            for client in move found { watched.push(client) }
+        }
+        if !waiting && !watched.is_empty() {
+            watched.sort()
+            run.targets = play_names(watched, run.target)
+            run.watched = watched
+            return moves
+        }
+        play_wait(mut h, deadline, mut delay, 200, what, "")?
+    }
+}
+
+priv fn play_press(mut h: Host, mut run: PlayRun, req: std.json.Value, what: str) -> (Vec<std.json.Value>, std.json.Value) needs { HostIo } fails { projects.Invalid } {
+    let frames = play_items(field(play_call(mut h, req)?, "frames"))
+    play_check(frames, play_names(run.watched, txt(req, "target")))?
+    let clients: Vec<std.json.Value> = []
+    let sent = std.json.object()
+    for frame in frames {
+        let name = txt(frame, "name")
+        let activated = num(frame, "activated")
+        if activated == 0 {
+            let target = if name.starts_with("web") { "web" } else { "native" }
+            fail invalid("$name ignored $what. Check ${play_cli(run.duo)} inspect --target $target")
+        }
+        let pending = word(frame, 8) != 0
+        let serial = word(frame, 21)
+        if run.serials.lookup(name) is .Some(last) {
+            if serial != last + (if pending { 1 } else { 0 }) { fail invalid("Another input reached $name before $what") }
+        }
+        run.serials.insert(name.clone(), serial)
+        let client = obj([("name", string_value(name)), ("activated", number(activated))])
+        if pending { sent.push(name, number(serial)); client = put(client, "serial", number(serial)) }
+        clients.push(client)
+    }
+    (clients, (move sent).finish())
+}
+
+priv fn play_start(mut h: Host, mut run: PlayRun, fresh: bool) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let reset: std.json.Value = .Null
+    if fresh {
+        let (_, sent) = play_press(mut h, mut run, play_request("reset", run.target), "the reset")?
+        if sent.len() != run.targets.len() { fail invalid("The reset did not reach the server") }
+        play_settle(mut h, mut run, "the reset", sent, 2 * PLAY_WORLD)?
+        reset = sent
+    } else { play_settle(mut h, mut run, "the encounter to start", .Null, PLAY_WORLD)? }
+    if run.serials.len() != run.watched.len() {
+        let target = if run.duo { "all" } else { run.target.clone() }
+        let frames = play_items(field(play_call(mut h, play_request("inspect", target))?, "frames"))
+        play_check(frames, run.watched)?
+        for frame in frames {
+            let name = txt(frame, "name")
+            if !run.serials.contains(name) { run.serials.insert(name, word(frame, 21)) }
+        }
+    }
+    for seat in run.encounters { run.heroes.insert(txt(seat, "name"), txt(field(seat, "ids"), "hero")) }
+    if run.duo { run.world = txt(run.encounters[0], "world") }
+    reset
+}
+
+priv fn play_action(mut h: Host, mut run: PlayRun, key: PlayMove, what: str) -> bool needs { HostIo } fails { projects.Invalid } {
+    let start = std.sys.Clock.now()
+    if run.duo && key.key == "P" {
+        for seat in run.encounters {
+            if num(field(seat, "stored"), "ground") == 0 { continue }
+            let owner = txt(seat, "name")
+            if !owner.starts_with(key.to) { fail invalid("The drop belongs to $owner, so ${key.to} cannot use $what") }
+            break
+        }
+    }
+    let (clients, sent) = play_press(mut h, mut run, put(play_request("key", key.to), "key", string_value(key.key)), what)?
+    if sent.len() > 0 {
+        let before = run.encounters.clone()
+        play_settle(mut h, mut run, what, sent, PLAY_WAIT)?
+        if run.duo {
+            for seat in run.encounters {
+                let name = txt(seat, "name")
+                if !field(sent, name).is_null() { continue }
+                let had = num(field(play_named(before, name), "stored"), "bag")
+                let now = num(field(seat, "stored"), "bag")
+                if now != had { fail invalid("$name's stored bag changed from $had to $now during $what") }
+            }
+        }
+        for client in mut clients {
+            let seat = play_named(run.encounters, txt(client, "name"))
+            let request = play_order(seat, field(client, "serial"))
+            if !request.is_null() { client = put(client, "command", field(request, "command")) }
+        }
+    }
+    run.actions.push(obj([("key", string_value(key.label)), ("ms", number(play_time(start))), ("clients", play_list(clients))]))
+    sent.len() > 0
+}
+
+priv fn play_run(mut h: Host, mut run: PlayRun, req: std.json.Value) needs { HostIo } fails { projects.Invalid } {
+    let start = std.sys.Clock.now()
+    let moves = play_connect(mut h, mut run, field(req, "keys"))?
+    let reset = play_start(mut h, mut run, flag(req, "fresh"))?
+    run.setup_ms = play_time(start)
+    let ready = std.sys.Clock.now()
+    let settled = false
+    for i in 0..moves.len() {
+        let what = "${moves[i].label} (key ${i + 1} of ${moves.len()})"
+        settled = play_action(mut h, mut run, moves[i], what)?
+    }
+    if !settled { play_settle(mut h, mut run, "the last key", .Null, PLAY_WAIT)? }
+    run.ms = play_time(ready)
+    if flag(req, "save") {
+        let save = play_request("save", run.target)
+        if !reset.is_null() { save = put(save, "fromReset", reset) }
+        run.cases = field(play_call(mut h, save)?, "cases")
+        play_check(play_items(run.cases), run.targets)?
+    }
+    // Keep the recording even if storage disagrees, so the failure can be replayed.
+    for seat in run.encounters {
+        let name = txt(seat, "name")
+        for k in ["bag", "ground"] {
+            let shown = field(seat, k)
+            let stored = field(field(seat, "stored"), k)
+            if shown.as_u64() == stored.as_u64() { continue }
+            let file = txt(play_named(play_items(run.cases), name), "file")
+            let replay = if file == "" { "" } else { "\nReplay this failure with ${play_cli(run.duo)} replay \"$file\"" }
+            fail invalid("$name $k showed ${shown.encode()}, storage has ${stored.encode()}.$replay")
+        }
+    }
+}
+
+/// Errors carry the completed keys and last observation, including any saved cases.
+fn Host.play(mut h: Host, req: std.json.Value) -> std.json.Value needs { HostIo } fails { projects.Invalid } {
+    let target = txt(req, "target")
+    if target != "" && target != "all" && target != "native" && target != "web" {
+        fail invalid("Choose --target from native, web, all. Got '$target'")
+    }
+    let run = PlayRun { target: if target == "" { "all" } else { target }, duo: h.duo }
+    let out = std.json.object()
+    try {
+        play_run(mut h, mut run, req)?
+        out.push("ok", .Bool { value: true })
+        out.push("setupMs", number(run.setup_ms))
+        out.push("ms", number(run.ms))
+    } catch {
+        projects.Invalid { message } => {
+            out.push("ok", .Bool { value: false })
+            out.push("error", string_value(message))
+        }
+    }
+    out.push("targets", play_list([string_value(name) for name in run.targets]))
+    out.push("actions", play_list(run.actions))
+    out.push("encounters", play_list(run.encounters))
+    if !run.cases.is_null() { out.push("cases", run.cases) }
+    (move out).finish()
+}

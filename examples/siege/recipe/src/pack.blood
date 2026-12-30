@@ -1,0 +1,135 @@
+namespace siege_recipe
+
+// The player directly addresses a packed field. Only the build needs the full sheet.
+priv const FIELD_WIDTH: u64 = 1536
+priv const FIELD_HEIGHT: u64 = 864
+priv const FIELD_ROWS: u64 = 1024
+priv const FIELD_SPRITES: u64 = 132 // Four rows of 30 fighter poses, then 12 projectiles.
+priv const FIELD_PALETTE: u64 = 0xc000
+priv const FIELD_SPLIT: u64 = 1062 // The player can seek directly to the button and the second half of the glyphs.
+
+priv struct FieldSprites { rows: Vec<u32> = [], pixels: Vec<u32> = [] }
+priv struct FieldPanels { rows: Vec<u32> = [0], colors: Vec<u32> = [], tokens: Vec<u16> = [] }
+
+// Retain the full premultiplied color of each span down to its faintest pixel.
+priv fn field_sprites(sheet: [u32], legion: bool) -> FieldSprites fails { projects.Invalid } {
+    let out = FieldSprites {}
+    for sprite in 0..FIELD_SPRITES {
+        let at = (FIELD_HEIGHT + sprite / 30 * 32) * FIELD_WIDTH + sprite % 30 * 32
+        for y in 0..32u64 {
+            let start = at + y * FIELD_WIDTH
+            let left = 0u64
+            let end = 32u64
+            while end > 0 && sheet[start + end - 1] == 0 { end -= 1 }
+            while left < end && sheet[start + left] == 0 { left += 1 }
+            if legion && sprite < 30 {
+                // A close-up span is a whole number of SIMD groups, even at the right edge.
+                let width = (end - left + 3) / 4 * 4
+                left = std.num.min(left, 32 - width)
+                end = left + width
+            } else if legion && sprite < 102 {
+                // Small formations read tightly packed squares with a fixed inset per pose.
+                let inset = if (sprite - 30) % 18 >= 14 { 8u64 } else { 10u64 }
+                let active = y >= inset && y < 32 - inset
+                if end > 0 && (!active || left < inset || end > 32 - inset) {
+                    fail projects.Invalid { message: "Miniature $sprite exceeds its tile at row $y" }
+                }
+                if active { left = inset; end = 32 - inset }
+            }
+            out.rows.push((((end - left) << 5) | left).to_u32())
+            for x in left..end { out.pixels.push(sheet[start + x]) }
+        }
+    }
+    out
+}
+
+// Read horizontal runs twice so that even a noisy sheet needs no temporary list of runs.
+// Replace the sprites above with transparent pixels, and force a break at each control.
+priv fn field_run(row: [u32], y: u64, x: u64) -> (u32, u64) {
+    let skip = if y < 128 { 960u64 } else if y < 160 { 384u64 } else { 0u64 }
+    let color = if x < skip { 0u32 } else { row[x] }
+    let end = if x < skip { skip } else { x + 1 }
+    let limit = if (y < 160 || y >= 952) && x < FIELD_SPLIT { FIELD_SPLIT } else { FIELD_WIDTH }
+    while end < limit && row[end] == color { end += 1 }
+    (color, end - x)
+}
+
+priv fn field_panels(sheet: [u32]) -> FieldPanels fails { projects.Invalid } {
+    let panels = FieldPanels {}
+    let hits = Map.new<u32, u64>()
+    for y in 0..FIELD_ROWS {
+        let row = sheet[(FIELD_HEIGHT + y) * FIELD_WIDTH..]
+        let x = 0u64
+        while x < FIELD_WIDTH {
+            let (color, count) = field_run(row, y, x)
+            if !hits.contains(color) {
+                if panels.colors.len() == FIELD_PALETTE { fail projects.Invalid { message: "The siege overlay palette is full" } }
+                panels.colors.push(color)
+                hits.insert(color, 0)
+            }
+            if count >= 2 && count <= 8 { hits.insert(color, (hits.lookup(color) ?? 0) + 1) }
+            x += count
+        }
+    }
+    // The first 2048 colors save one token on every run of two through eight pixels.
+    panels.colors.sort_by({ (a: u32, b: u32) -> Ordering =>
+        let first = hits.lookup(a) ?? 0
+        let second = hits.lookup(b) ?? 0
+        if first == second { a.cmp(b) } else { second.cmp(first) }
+    })
+    let index = Map.new<u32, u16>()
+    for i in 0..panels.colors.len() { index.insert(panels.colors[i], i.to_u16()) }
+    for y in 0..FIELD_ROWS {
+        let row = sheet[(FIELD_HEIGHT + y) * FIELD_WIDTH..]
+        let x = 0u64
+        let start = panels.tokens.len()
+        while x < FIELD_WIDTH {
+            let (color, count) = field_run(row, y, x)
+            let id = index.lookup(color) ?? fail projects.Invalid { message: "Missing siege overlay color" }
+            if count == 1 { panels.tokens.push(id) }
+            else if count <= 8 && id < 2048 { panels.tokens.push(0xc000 + (count - 2).to_u16() * 2048 + id) }
+            else { panels.tokens.push((0xf800 + count - 1).to_u16()); panels.tokens.push(id) }
+            x += count
+        }
+        panels.rows.push((panels.tokens.len() - start).to_u32())
+    }
+    panels
+}
+
+pub fn pack_field(sheet: [u32], legion: bool, compact: bool) -> Vec<u8> fails { projects.Invalid } {
+    if sheet.len() != FIELD_WIDTH * (FIELD_HEIGHT + FIELD_ROWS) {
+        fail projects.Invalid { message: "Expected the complete 1536 by 1888 siege sheet" }
+    }
+    let stamps = field_sprites(sheet, legion)?
+    let panels = field_panels(sheet)?
+    let tiles = FIELD_WIDTH * FIELD_HEIGHT / 256
+    let palette = 10 + tiles * 12 + stamps.pixels.len()
+    let table = palette + panels.colors.len() + tiles * 32
+    let words = table + stamps.rows.len() + panels.rows.len() + (panels.tokens.len() + 1) / 2
+    if words > 524288 { fail projects.Invalid { message: "The siege field exceeds 2 MiB in memory" } }
+    let ground = encode_terrain(sheet[0..FIELD_WIDTH * FIELD_HEIGHT], FIELD_WIDTH, FIELD_HEIGHT)?
+    let encoded: Vec<u16> = if legion && compact { compact_indices(ground)? } else { [] }
+    let raw = std.bytes.Bytes.with_capacity(words * 4)
+    raw.push_str(if !legion { "FLD5" } else if encoded.is_empty() { "FLD6" } else { "FLD7" })
+    raw.push_u32_le(words.to_u32())
+    raw.push_u32_le(palette.to_u32())
+    raw.push_u32_le(panels.colors.len().to_u32())
+    let ink = 992 * FIELD_WIDTH + 400
+    for c in sheet[ink..ink + 6] { raw.push_u32_le(c) }
+    terrain_colors(ground, mut raw)
+    for c in stamps.pixels.view_of() { raw.push_u32_le(c) }
+    let previous = 0u32
+    for c in panels.colors.view_of() { raw.push_u32_le(c.wrapping_sub(previous)); previous = c }
+    if encoded.is_empty() { terrain_indices(ground, mut raw) }
+    else { for half in encoded.view_of() { raw.push_u16_le(half) } }
+    for span in stamps.rows.view_of() { raw.push_u32_le(span) }
+    for length in panels.rows.view_of() { raw.push_u32_le(length) }
+    for token in panels.tokens.view_of() { raw.push_u16_le(token) }
+    if panels.tokens.len() % 2 != 0 { raw.push_u16_le(0) }
+
+    // The lead word counts uncompressed 32-bit words. A standard zlib stream follows.
+    let out: Vec<u8> = []
+    for shift in [0u32, 8, 16, 24] { out.push(((words >> shift) & 255).to_u8()) }
+    let _ = std.compress.deflate.deflate_zlib_level_into(raw.view_of(), 9, mut out)
+    out
+}

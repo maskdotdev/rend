@@ -1,0 +1,97 @@
+namespace fixture
+
+// Three independent accounts of the same moment: held client frames,
+// histories and observations from both gateways, and a database proof.
+@derive(std.Eq)
+struct DuoMoment {
+    prefix: PairPrefix = PairPrefix {}, seen: Vec<std.json.Value> = [.Null, .Null]
+}
+
+struct DuoSave {
+    moment: DuoMoment = DuoMoment {}, image: Checkpoint = Checkpoint {}
+}
+
+priv fn duo_phase(proof: std.json.Value) -> u64 fails { Fault } {
+    let phase = text_field(proof, "phase")
+    if phase == "ready" { return 0 }
+    if phase == "stunned" { return 1 }
+    if phase == "dropped" { return 2 }
+    if phase == "collected" { return 3 }
+    fail Fault { message: "Unknown phase of the hunt." }
+}
+
+priv fn duo_check_views(id: str, prefix: PairPrefix, views: std.json.Value, proof: std.json.Value) fails { Fault } {
+    let phase = duo_phase(proof)?
+    for i in 0..2u64 {
+        let name = pair_name(i)
+        let v = field(views, name)
+        let stored = field(field(proof, "seats"), name)
+        let mismatch = Fault { message: "The $name view and the server are out of step. Let both players settle, then retry." }
+        if text_field(v, "world") != id || field(v, "hero").as_u64() != .Some(4 + i) ||
+            field(v, "phase").as_u64() != .Some(phase) ||
+            field(v, "serial").as_u64() != .Some(uint_field(prefix.seats[i], "lastSerial")) { fail mismatch }
+        for key in ["bag", "ground", "bolas"] {
+            if field(v, key).as_u64().is_none() || field(v, key) != field(stored, key) { fail mismatch }
+        }
+    }
+    if text_field(proof, "owner") != prefix.winner || prefix.collected != (phase == 3) {
+        fail Fault { message: "The server and the players disagree about the reward." }
+    }
+}
+
+fn Pair.moment(mut p: Pair, views: std.json.Value, proof: std.json.Value) -> DuoMoment needs { FixtureIo } fails { Fault } {
+    p.pump()?
+    let prefix = p.prefix()?
+    duo_check_views(p.world.id, prefix, views, proof)?
+    DuoMoment { prefix, seen: p.observations()? }
+}
+
+// A refusal may name fields, never ids or values.
+priv fn duo_changes(before: DuoMoment, after: DuoMoment) -> str {
+    let seats: Vec<str> = []
+    for i in 0..2u64 {
+        let kinds: Vec<str> = []
+        for (key, kind) in [("player", "character"), ("level", "level"), ("health", "health"), ("maxHealth", "health"),
+            ("gold", "gold"), ("bolas", "items"), ("bag", "items"), ("ground", "drop"), ("foe", "foe")] {
+            if field(before.seen[i], key) != field(after.seen[i], key) && !kinds.contains(kind) { kinds.push(kind.clone()) }
+        }
+        if before.prefix.seats[i] != after.prefix.seats[i] { kinds.push("request history") }
+        if !kinds.is_empty() { seats.push("${pair_name(i)} ${std.text.join(kinds, " and ")}") }
+    }
+    if seats.is_empty() { "shared reward" } else { std.text.join(seats, ", ") }
+}
+
+priv fn duo_deadline(proof: std.json.Value, now: u64) -> u64 fails { Fault } {
+    if text_field(proof, "phase") != "stunned" { return 0 }
+    let until = uint_field(proof, "stunUntil")
+    if until <= now { fail Fault { message: "The server stun expired. Save another checkpoint or replay the client recording offline." } }
+    until
+}
+
+fn DuoSave.verify(s: DuoSave, restored: PairPrefix, proof: std.json.Value, now: u64) fails { Fault } {
+    let before = s.image.proof
+    let _ = duo_deadline(before, now)?
+    if !same_progress(before, proof) || field(before, "phase") != field(proof, "phase") ||
+        field(before, "hp") != field(proof, "hp") || field(before, "stunUntil") != field(proof, "stunUntil") ||
+        restored != s.moment.prefix {
+        fail Fault { message: "The new server did not restore the checkpoint. The original is still live." }
+    }
+}
+
+priv fn duo_world(id: str, proof: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("id", string_value(id))
+    pair_fields(mut out, proof)
+    out.finish()
+}
+
+priv fn duo_image(image: Checkpoint) -> std.json.Value {
+    if image.id == "" { return .Null }
+    let out = std.json.object()
+    out.push("id", string_value(image.id))
+    out.push("tables", number(image.tables))
+    out.push("rows", number(image.rows))
+    out.push("atMs", number(image.at_ms))
+    pair_fields(mut out, image.proof)
+    out.finish()
+}

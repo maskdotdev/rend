@@ -29,6 +29,7 @@ priv const WASM_ENDLESS: u32 = 10
 
 /// The memory and the values of one running module. Several can share the module itself.
 pub struct WasmMachine {
+    priv fuel: u64,
     memory: Vec<u8>,
     globals: Vec<u64>,
     slots: Vec<u64>,
@@ -37,7 +38,14 @@ pub struct WasmMachine {
 
 /// Starts a module whose bytes were read into `m`.
 pub fn wasm_open(m: WasmModule, bytes: [u8]) -> WasmMachine fails { Invalid } {
+    wasm_open_with_fuel(m, bytes, WASM_FUEL)?
+}
+
+/// A shorter budget for a host that must remain responsive, including during
+/// the module's start function. Every subsequent call gets this same budget.
+priv fn wasm_open_with_fuel(m: WasmModule, bytes: [u8], fuel: u64) -> WasmMachine fails { Invalid } {
     let machine = WasmMachine {
+        fuel,
         memory: std.Vec.zeroed_u8(m.pages * WASM_PAGE),
         globals: [],
         slots: Vec.filled(WASM_SLOTS, 0u64),
@@ -75,7 +83,7 @@ priv fn wasm_play(m: WasmModule, mut machine: WasmMachine, index: u64, given: [u
     if given.len() != f.params.to_u64() { fail Invalid { message: "it takes ${f.params} values, not ${given.len()}" } }
     // The first frame. The rest of a call is the same as inside the module.
     for i in 0..given.len() { machine.slots[i] = given[i] }
-    let state = WasmState { pc: f.start.to_u64(), base: 0, depth: 0, fuel: WASM_FUEL }
+    let state = WasmState { pc: f.start.to_u64(), base: 0, depth: 0, fuel: machine.fuel }
     if !wasm_enter(f, m.pool, mut machine.slots, 0) { fail Invalid { message: wasm_reason(WASM_DEEP) } }
     loop {
         let stop = wasm_run(m.functions, m.ops, m.pool, m.table, mut machine.globals, mut machine.slots, mut machine.calls, mut machine.memory, mut state)
