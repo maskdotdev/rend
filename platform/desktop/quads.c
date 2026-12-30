@@ -280,8 +280,11 @@ static GLuint load_repeats(const QuadArt *packed, char *error) {
     int side = 0;
     for (unsigned i = 0; i < packed->repeating; i++) {
         SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(packed->repeats[i].bytes, packed->repeats[i].size), true);
-        SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
-        SDL_DestroySurface(decoded);
+        SDL_Surface *image = decoded;
+        if (decoded && decoded->format != SDL_PIXELFORMAT_RGBA32) {
+            image = SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32);
+            SDL_DestroySurface(decoded);
+        }
         if (image && !i) {
             side = image->w;
             glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, side, side, (GLsizei)packed->repeating, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);

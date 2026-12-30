@@ -156,14 +156,15 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
 }
 
 #ifdef REND_REPEATS
-// A shader takes the numbers as they are, so no color is multiplied by its alpha.
+// A shader takes the numbers as they are, so no color is multiplied by its alpha. Whoever asks makes the smaller copies.
 static id<MTLTexture> repeating(const QuadArt *packed, id<MTLSamplerState> *how) {
     id<MTLTexture> made = nil;
     for (unsigned i = 0; i < packed->repeating; i++) {
         const Part file = packed->repeats[i];
         CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)[NSData dataWithBytesNoCopy:(void *)file.bytes
                                                               length:file.size freeWhenDone:NO], NULL);
-        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0,
+            (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO}) : NULL;
         if (source) CFRelease(source);
         Image *plain = image ? image_pixels(image) : NULL;
         const NSUInteger side = image ? CGImageGetWidth(image) : 0;
@@ -181,18 +182,12 @@ static id<MTLTexture> repeating(const QuadArt *packed, id<MTLSamplerState> *how)
         if (plain) image_free(plain);
         if (!square || !made) return nil;
     }
-    id<MTLCommandBuffer> work = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
-    [copies generateMipmapsForTexture:made];
-    [copies endEncoding];
-    [work commit];
-    [work waitUntilCompleted];
     MTLSamplerDescriptor *form = [MTLSamplerDescriptor new];
     form.minFilter = form.magFilter = MTLSamplerMinMagFilterLinear;
     form.mipFilter = MTLSamplerMipFilterLinear;
     form.sAddressMode = form.tAddressMode = MTLSamplerAddressModeRepeat;
     *how = [card newSamplerStateWithDescriptor:form];
-    return copies && work.status == MTLCommandBufferStatusCompleted ? made : nil;
+    return made;
 }
 #endif
 
@@ -408,13 +403,21 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
                           packed.sharp ? 0 : LEVELS);
         if (!next[i]) return refuse(error, @"Could not load an atlas page. Check the pictures.");
     }
+#ifdef REND_REPEATS
+    id<MTLSamplerState> wrapping = nil;
+    id<MTLTexture> repeats = repeating(&packed, &wrapping);
+    if (!repeats || !wrapping) return refuse(error, @"Could not load the pictures that repeat.");
+#endif
     // Prepare all smaller copies in one pass while the CPU decodes the first background.
     id<MTLCommandBuffer> work = nil;
-    if (!packed.sharp) {
+    if (REPEATS || !packed.sharp) {
         work = [queue commandBuffer];
         id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
         if (!copies) return refuse(error, @"Could not start the atlas copies.");
-        for (unsigned i = 0; i <= packed.count; ++i) if (i != 1) [copies generateMipmapsForTexture:next[i]];
+        if (!packed.sharp) for (unsigned i = 0; i <= packed.count; ++i) if (i != 1) [copies generateMipmapsForTexture:next[i]];
+#ifdef REND_REPEATS
+        [copies generateMipmapsForTexture:repeats];
+#endif
         [copies endEncoding];
         [work commit];
     }
@@ -426,13 +429,12 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     }
     if (!next[1]) return refuse(error, @"Could not load the background. Check the picture.");
 #ifdef REND_REPEATS
-    id<MTLSamplerState> wrapping = nil;
-    id<MTLTexture> repeats = repeating(&packed, &wrapping);
-    if (!repeats || !wrapping) return refuse(error, @"Could not load the pictures that repeat.");
+    // A reload can bring more or fewer pages, and the place behind the old ones may hold a page now.
+    if (pages) samplers[pages + 1] = samplers[0];
     pictures[packed.count + 1] = repeats;
     samplers[packed.count + 1] = wrapping;
 #endif
-    for (unsigned i = packed.count + 1 + REPEATS; i <= pages; ++i) pictures[i] = nil;
+    for (unsigned i = packed.count + 1 + REPEATS; i <= pages + REPEATS; ++i) pictures[i] = nil;
     pages = packed.count;
     strips = packed.strips;
     for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];

@@ -670,7 +670,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     let previous = BAKED && Promise.resolve()
     const decoded = await Promise.allSettled(files.map(!ADAPTIVE && !BAKED && !REPEATS ? picture : (file, i) => {
       if (REPEATS && i >= files.length - repeats.pages.length) return numbers(file)
-      const blank = ADAPTIVE && start?.blank(file, i < sheets.length, files.length - sheets.length)
+      const blank = ADAPTIVE && start?.blank(file, i < sheets.length, REPEATS ? files.length - sheets.length - repeats.pages.length : files.length - sheets.length)
       if (blank) return blank
       if (!BAKED || !baked || i >= sheets.length) return picture(file)
       previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
