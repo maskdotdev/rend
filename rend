@@ -69,9 +69,7 @@ case " $* " in *" --json "*) json_command=${1:-}; exec 3>&1 ;; esac
 die() {
     if [ -n "$json_command" ]; then
         next="./rend help $json_command"
-        # The starter needs no Node.js, so its check says nothing about it.
         case $* in
-            *Node.js*) next='Install Node.js, then run the same command again' ;;
             *nstall*) next='Install the missing tool, then check with ./rend tools starter' ;;
         esac
         cause=$(printf '%s' "$*" | sed 's/\\/\\\\/g; s/"/\\"/g')
@@ -391,7 +389,8 @@ test_game() {
 # Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
 projects_key() (
     export LC_ALL=C
-    cd "$1" || exit 1
+    # select_tool reports this failure once, including on shells that diagnose cd.
+    cd "$1" 2>/dev/null || exit 1
     set -- package.blood
     for file in src/*.blood; do
         case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac

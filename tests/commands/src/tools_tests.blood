@@ -81,7 +81,7 @@ test "tools: an old Clang stops a build with its version, the needed one and a w
 }
 
 @timeout(ms: 120000)
-test "tools: the starter needs no Node, and the server of a game says that it does" {
+test "tools: the starter and server dispatch need no Node" {
     provide { std.sys.Host } {
         let root = home()?
         let dir = scratch(root, "tools")?
@@ -91,13 +91,15 @@ test "tools: the starter needs no Node, and the server of a game says that it do
         let own = pretended(dir, "without", [("clang", ubuntu("20.1.2")), ("wasm-ld", "LLD 20.1.2")])?
         prints(own, ["tools", "starter"], ready)?
         prints(pretended(dir, "with", [("clang", ubuntu("20.1.2")), ("wasm-ld", "LLD 20.1.2"), ("node", "")])?, ["tools", "starter"], ready)?
-        // A failure of the launcher is as readable for a program as one of the commands.
+        // With no Node, --server still reaches the Blood project tool lookup.
+        // This checkout deliberately lacks its sources. Report that once on each stream.
         let said = launched(own, ["dev", "moth", "--server", "--json"])?
         let answer = std.json.Value.parse(said.out) ?? fail broken("no report: ${said.out} ${said.err}")
         let cause = text(answer, "cause")
-        assert said.code == 1 && said.err == "rend: $cause" && cause.contains("requires Node.js")
+        assert cause == "could not read the sources of tools/export/projects"
+        assert said.code == 1 && said.err == "rend: $cause" && text(answer, "error") == cause
         assert text(answer, "feature") == "dev" && text(answer, "ok") == "false"
-        assert text(answer, "next") == "Install Node.js, then run the same command again"
+        assert text(answer, "next") == "./rend help dev"
     }
 }
 
