@@ -100,7 +100,6 @@ platform/web/buttons.mjs
 platform/web/checkpoints.mjs
 platform/web/clock.mjs
 platform/web/connection.mjs
-platform/web/darkroom.mjs
 platform/web/display.mjs
 platform/web/drill.mjs
 platform/web/event-sound.mjs
@@ -239,7 +238,6 @@ tests/games/dev.mjs
 tests/games/harbor/server.mjs
 tests/games/market/page.mjs
 tests/games/market/server.mjs
-tests/games/pictures.mjs
 tests/games/relay/server.mjs
 tests/installed-faults.mjs
 tests/installed-kill.mjs
@@ -280,7 +278,6 @@ tests/pixels/assessment-reference.mjs
 tests/pixels/backgrounds.mjs
 tests/pixels/baked.mjs
 tests/pixels/blocks.mjs
-tests/pixels/check.mjs
 tests/pixels/closeups.mjs
 tests/pixels/compare.mjs
 tests/pixels/display.mjs
@@ -314,8 +311,6 @@ tests/pixels/reference-fork.mjs
 tests/pixels/reference-practice.mjs
 tests/pixels/residency-time.mjs
 tests/pixels/residency.mjs
-tests/pixels/samples-web.mjs
-tests/pixels/samples.mjs
 tests/pixels/save-store.mjs
 tests/pixels/share.mjs
 tests/pixels/sharing.mjs
@@ -381,8 +376,6 @@ tests/riftfall/uncapped.mjs
 tests/riftfall/world.mjs
 tests/shade/chromium.mjs
 tests/shade/metal.mjs
-tests/shade/native.mjs
-tests/shade/painter.mjs
 tests/shade/scenes.mjs
 tests/shade/webgl.mjs
 tests/siege-agent.mjs
@@ -466,7 +459,6 @@ tools/pixels/presentation.mjs
 tools/pixels/press.mjs
 tools/pixels/project.mjs
 tools/pixels/quads.mjs
-tools/pixels/sample.mjs
 tools/pixels/server.mjs
 tools/pixels/sources.mjs
 tools/pixels/tape.mjs
@@ -494,8 +486,5 @@ tools/preview/serve.mjs
 tools/preview/targets.mjs
 tools/preview/verify.mjs
 tools/riftfall/plates.mjs
-tools/shade/compile.mjs
-tools/shade/glsl.mjs
-tools/shade/painter.mjs
 tools/siege/build.mjs
 tools/siege/rosters.mjs

@@ -1,4 +1,4 @@
-// Cuts the shaders of a game into words, numbers and signs for shade_read.blood. It follows tools/shade/glsl.mjs.
+// Cuts the shaders of a game into words, numbers and signs for shade_read.blood.
 namespace projects
 
 @derive(Copy, Eq)

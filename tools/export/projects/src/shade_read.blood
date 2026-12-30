@@ -1,4 +1,4 @@
-// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types, as tools/shade/glsl.mjs does. The
+// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types. The
 // rest is refused with its file and line. shade_write.blood turns the result into Blood and metal.blood into Metal's
 // language.
 //
@@ -781,6 +781,8 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
         fail shade_wrong(r, at, "$name takes a sampler2D and ($takes)")
     }
     let last = args[args.len() - 1]
+    // How far neighboring pixels read apart chooses the smaller copy.
+    if r.given.levels && name == "texture" && r.inside != SHADE_NONE { r.functions[r.inside].slopes = true }
     if r.given.levels && name == "textureLod" {
         let var = r.exprs[args[0]].var
         return shade_new(mut r, ShadeExpr { k: .Sample, of: shade_type(.Float, 4), at, op: name.clone(), a: args[1], b: last, var })

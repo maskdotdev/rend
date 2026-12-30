@@ -1,7 +1,7 @@
 namespace projects
 
 // Prepares shader text for a package. Keep every byte in step with quadShader and lean in
-// tools/pixels/packet-art.mjs, since the players and tools/shade count lines in the result.
+// tools/pixels/packet-art.mjs, since the players and shade_read.blood count lines in the result.
 
 priv const PACKET_NEXT: str = "#line 4\n"
 

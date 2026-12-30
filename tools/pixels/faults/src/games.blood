@@ -1,0 +1,215 @@
+// Small games that the tests beside this file break on purpose, to see whether ./rend check finds that and nothing else. The
+// typed one is the Moth of docs/worlds.md. The other one is in lamp.blood.txt and draws its own pixels.
+namespace faults
+
+/// Text that has to be there once, and what replaces it.
+pub struct Edit { pub from: str, pub to: str }
+
+/// One game folder. Later edits start from the sound game again and share its build cache.
+pub struct Game { pub root: str, pub home: str, pub name: str, pub rules: str, pub settings: str, file: str }
+
+pub struct Wrong {}
+
+/// A test only shows the type of an error, so this also says what happened.
+pub fn bad(message: str) -> Wrong needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    Wrong {}
+}
+
+fn wrong(e: std.sys.IoError, what: str) -> Wrong needs { std.sys.Stdio } { bad("Cannot use $what: ${e.kind}") }
+
+pub fn read(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch { e => fail wrong(e, path) }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch { e => fail wrong(e, path) }
+}
+
+/// The code of one file as the page shows it.
+fn shown(page: str, file: str) -> str needs { std.sys.Stdio } fails { Wrong } {
+    let head = "\n`$file`\n"
+    let at = page.find(head) ?? fail bad("docs/worlds.md no longer shows $file")
+    let rest = page[at + head.len()..]
+    let first = rest.find("```") ?? fail bad("$file has no code")
+    let line = rest[first..].find("\n") ?? fail bad("$file has no code")
+    let code = rest[first + line + 1..]
+    let end = code.find("\n```") ?? fail bad("$file never ends")
+    code[..end + 1].clone()
+}
+
+pub fn edited(text: str, edits: [Edit]) -> str needs { std.sys.Stdio } fails { Wrong } {
+    let out = text.clone()
+    for e in edits {
+        let pieces = out.split(e.from)
+        if pieces.len() != 2 { fail bad("The game no longer has '${e.from}' once") }
+        out = "${pieces[0]}${e.to}${pieces[1]}"
+    }
+    out
+}
+
+/// A name that no other run uses, taken from its private folder.
+fn named(kind: str, folder: str) -> str {
+    let sum: u32 = 2166136261
+    for b in std.bytes.of_str(folder) { sum = (sum ^ b.to_u32()).wrapping_mul(16777619) }
+    "${kind}_$sum"
+}
+
+fn opened(folder: str, kind: str) -> Game needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let root = try { std.sys.Fs.resolve(".")? } catch { e => fail wrong(e, "the checkout") }
+    let home = try { std.sys.Fs.resolve(folder)? } catch { e => fail wrong(e, folder) }
+    try { std.sys.Fs.make_dir_all("$home/src")? } catch { e => fail wrong(e, home) }
+    Game { root, name: named(kind, home), home, rules: "", settings: "", file: kind.clone() }
+}
+
+pub fn moth(folder: str) -> Game needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let g = opened(folder, "moth")?
+    let page = read("${g.root}/docs/worlds.md")?
+    g.rules = shown(page, "src/moth.blood")?
+    g.settings = shown(page, "export.json")?
+    g
+}
+
+pub fn lamp(folder: str) -> Game needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let g = opened(folder, "lamp")?
+    g.rules = read("${g.root}/tools/pixels/faults/lamp.blood.txt")?
+    g.settings = r#"{
+  "renderer": "pixels", "id": "org.example.lamp", "title": "Lamp", "display": "Lamp",
+  "description": "Catch the light in the middle with Space.", "width": 160, "height": 90, "words": 6, "keys": 8,
+  "bindings": { "Space": 8 },
+  "policies": ["steady", "hasty"],
+  "metrics": { "caught": "sum" }
+}
+"#
+    g
+}
+
+pub fn Game.put(g: Game, file: str, text: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } { write("${g.home}/$file", text)? }
+
+/// Writes the game with these changes and no earlier ones.
+pub fn Game.change(g: Game, rules: [Edit], settings: [Edit]) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    g.put("package.blood", "Package { name: \"${g.name}\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
+    g.put("src/${g.file}.blood", edited(edited(g.rules, rules)?, [Edit { from: "namespace ${g.file}\n", to: "namespace ${g.name}\n" }])?)?
+    g.put("export.json", edited(g.settings, settings)?)?
+}
+
+/// Settings that the game did not have. `text` is one or more members.
+pub fn more(text: str) -> Edit { Edit { from: "\"renderer\":", to: "$text, \"renderer\":" } }
+
+/// Removes what the commands kept for this game beside its folder.
+pub fn Game.close(g: Game) needs { std.sys.Fs } {
+    for kind in ["recorders", "workers", "pixels", "check"] { std.sys.Fs.remove_tree("${g.root}/.rend/$kind/${g.name}") ?? () }
+}
+
+pub struct Ran { pub status: i64, pub out: str, pub err: str }
+
+/// Runs ./rend with these words.
+pub fn rend(root: str, args: [str]) -> Ran needs { std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let command = std.sys.command("$root/rend")
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, root)
+    let output = try { std.sys.Process.run_status(command)? } catch { e => fail wrong(e, "./rend") }
+    let status = match output.status { .Code { code } => code.to_i64(), _ => -1 }
+    Ran { status, out: std.text.from_utf8_lossy(output.stdout), err: std.text.from_utf8_lossy(output.stderr) }
+}
+
+pub fn member(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? .Null }
+
+pub fn text(value: std.json.Value, name: str) -> str { member(value, name).as_str() ?? "" }
+
+/// The lines of one kind in a part of a report, such as `tried`.
+pub fn lines(part: std.json.Value, name: str) -> str {
+    let all = member(part, name)
+    std.text.join([(all.at(i) ?? .Null).as_str() ?? "" for i in 0..all.len()], "\n")
+}
+
+/// One check of a report.
+pub fn part(report: std.json.Value, id: str) -> std.json.Value {
+    let checks = member(report, "checks")
+    for i in 0..checks.len() {
+        let check = checks.at(i) ?? .Null
+        if text(check, "id") == id { return check.clone() }
+    }
+    .Null
+}
+
+/// The checks with this status, or with any other one.
+pub fn those(report: std.json.Value, status: str, same: bool = true) -> str {
+    let checks = member(report, "checks")
+    let out: Vec<str> = []
+    for i in 0..checks.len() {
+        let check = checks.at(i) ?? .Null
+        if (text(check, "status") == status) == same { out.push(text(check, "id")) }
+    }
+    std.text.join(out, " ")
+}
+
+/// What `./rend check` says. A build that fails is no report.
+pub fn Game.report(g: Game, files: [str]) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    // A replay must open a recording that this case made.
+    std.sys.Fs.remove_tree("${g.root}/.rend/check/${g.name}") ?? ()
+    let args: Vec<str> = ["check", g.home.clone(), "--json"]
+    for file in files { args.push(file.clone()) }
+    let ran = rend(g.root, args)?
+    if ran.out == "" { fail bad("No report. ${ran.err}") }
+    let report = try { std.json.Value.parse(ran.out)? } catch { _ => fail bad("Not a report.\n${ran.out}") }
+    let passed = member(report, "passed").as_bool() ?? false
+    if ran.status != (if passed { 0 } else { 1 }) { fail bad("Exit ${ran.status} for passed=$passed. ${ran.err}") }
+    let checks = member(report, "checks")
+    for i in 0..checks.len() {
+        let one = checks.at(i) ?? .Null
+        let status = text(one, "status")
+        if status == "clear" && member(one, "tried").len() == 0 { fail bad("${text(one, "title")} is clear without having tried anything") }
+        if status == "not checked" && member(one, "unchecked").len() == 0 { fail bad("${text(one, "title")} does not say why it was not checked") }
+    }
+    report
+}
+
+/// How a finding is expected. `stops` is for one whose recording ends in a trap and `web` for one that only WebAssembly
+/// repeats.
+pub struct Fault { pub id: str, pub says: str, pub count: u64 = 1, pub stops: bool = false, pub web: bool = false }
+
+/// Repeats a recording of this game in WebAssembly.
+pub fn Game.again(g: Game, file: str) -> projects.Repeated
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let bytes = try { std.sys.Fs.read("${g.root}/$file")? } catch { e => fail wrong(e, file) }
+    try { projects.moves_again(g.root, g.home, bytes)? } catch { projects.Invalid { message } => fail bad(message) }
+}
+
+/// Expects this check to be broken and no other. The commands of its findings must show it again.
+pub fn Game.finds(g: Game, fault: Fault) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let report = g.report([])?
+    let broken = those(report, "broken")
+    if broken != fault.id { fail bad("Expected ${fault.id} and found '$broken'.\n${report.encode()}") }
+    let findings = member(part(report, fault.id), "findings")
+    if findings.len() != fault.count { fail bad("Expected ${fault.count} findings.\n${findings.encode()}") }
+    if !text(findings.at(0) ?? .Null, "problem").contains(fault.says) { fail bad("Expected '${fault.says}'.\n${findings.encode()}") }
+    for i in 0..findings.len() {
+        let one = findings.at(i) ?? .Null
+        let commands = member(one, "commands")
+        if text(one, "sure") == "" || commands.len() == 0 { fail bad("A finding has no proof.\n${one.encode()}") }
+        for n in 0..commands.len() {
+            let words = ((commands.at(n) ?? .Null).as_str() ?? "").split(" ")
+            if words.len() < 4 || words[0] != "./rend" { fail bad("Not a command: ${one.encode()}") }
+            if words[1] == "playtest" && words[3] == "--policy" { continue }
+            if words[1] != "replay" { fail bad("Not a replay: ${one.encode()}") }
+            if fault.web {
+                let stopped = g.again(words[3])?.stopped
+                if stopped != "" { fail bad("${words[3]} did not repeat in WebAssembly. $stopped") }
+                continue
+            }
+            let again = rend(g.root, ["replay", words[2].clone(), words[3].clone()])?
+            if (again.status != 0) != fault.stops { fail bad("${words[3]} ended with ${again.status}.\n${again.out}${again.err}") }
+        }
+    }
+    report
+}
+
+/// Expects a report without findings.
+pub fn Game.passes(g: Game) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let report = g.report([])?
+    let broken = those(report, "broken")
+    if broken != "" || !(member(report, "passed").as_bool() ?? false) { fail bad("Expected nothing and found '$broken'.\n${report.encode()}") }
+    report
+}

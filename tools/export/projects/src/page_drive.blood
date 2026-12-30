@@ -204,9 +204,10 @@ fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys
     }
 }
 
-fn Chrome.size(mut c: Chrome, tab: str, size: [u64]) needs { std.sys.Process } fails { Invalid } {
+/// Gives a page a window of this size, on a screen with `sharp` times as many pixels each way.
+fn Chrome.size(mut c: Chrome, tab: str, size: [u64], sharp: u64 = 1) needs { std.sys.Process } fails { Invalid } {
     let kind = if c.kit { "\"fixedLayout\":false" } else { "\"mobile\":false" }
-    let _ = c.order(tab, "Emulation.setDeviceMetricsOverride", "{\"width\":${size[0]},\"height\":${size[1]},\"deviceScaleFactor\":1,$kind}")?
+    let _ = c.order(tab, "Emulation.setDeviceMetricsOverride", "{\"width\":${size[0]},\"height\":${size[1]},\"deviceScaleFactor\":$sharp,$kind}")?
 }
 
 /// An empty page of somebody who was never anywhere. `starts` runs in it before every page that it goes to.

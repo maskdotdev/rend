@@ -5,6 +5,8 @@
 //   2 words index width height 0 0 0     a background
 //   3 words width height x y w h         what a game drew. The picture has this size and the answer only this piece of it
 //   4 0 0 0 0 0 0 0                      draws all that was asked for since the last one
+//   5 words columns rows 0 0 0 0         from now on every answer has only the pixels where these columns and rows of the
+//                                        picture meet, row by row. The words are the columns and then the rows, ascending
 //
 // The answers come in the order of the questions, each as two words and bytes: 1, their number and the piece in RGBA, or 0, their
 // number and a sentence that says why there is none. camera.blood knows how one kind of game is drawn.
@@ -15,6 +17,7 @@ const PAGE: u32 = 1
 const BACK: u32 = 2
 const DRAW: u32 = 3
 const GO: u32 = 4
+const METER: u32 = 5
 
 struct Refused { message: str }
 
@@ -47,8 +50,8 @@ fn words(bytes: [u8]) -> Vec<u32> {
 }
 
 /// The rows of a shot as bytes.
-fn band(camera: Camera, shot: Shot, one: Band) -> Drawn {
-    try { Drawn { bytes: camera.draw(shot, one.first, one.last)? } } catch { Refused { message } => Drawn { wrong: message } }
+fn band(camera: Camera, shot: Shot, one: Band, metered: bool) -> Drawn {
+    try { Drawn { bytes: if metered { camera.spots(shot)? } else { camera.draw(shot, one.first, one.last)? } } } catch { Refused { message } => Drawn { wrong: message } }
 }
 
 /// Cuts a shot into bands for the lanes that are left over. A band starts on an even row of the picture, because the
@@ -64,10 +67,10 @@ fn cut(mut bands: Vec<Band>, shot: u64, one: Shot, lanes: u64) {
     }
 }
 
-fn answer(shots: [Shot], camera: Camera) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+fn answer(shots: [Shot], camera: Camera, metered: bool) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let bands: Vec<Band> = []
-    for i in 0..shots.len() { cut(mut bands, i, shots[i], (LANES + shots.len() - 1) / shots.len()) }
-    let done = std.tasks.par_map_dynamic(bands, 1, { one => band(camera, shots[one.shot], one) })
+    for i in 0..shots.len() { cut(mut bands, i, shots[i], if metered { 1 } else { (LANES + shots.len() - 1) / shots.len() }) }
+    let done = std.tasks.par_map_dynamic(bands, 1, { one => band(camera, shots[one.shot], one, metered) })
     let at = 0u64
     while at < bands.len() {
         let end = at
@@ -94,6 +97,7 @@ fn serve() needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoE
     let camera = Camera.new()
     let reader = Reader { bytes: std.bytes.Bytes.new() }
     let shots: Vec<Shot> = []
+    let metered = false
     while reader.wait(4 * HEAD)? {
         let head = words(reader.bytes.view_of()[0..4 * HEAD])
         let size = 4 * (HEAD + head[1].to_u64())
@@ -111,9 +115,16 @@ fn serve() needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoE
             GO => {
                 if !shots.is_empty() {
                     camera.ready()?
-                    answer(shots, camera)?
+                    answer(shots, camera, metered)?
                 }
                 shots = []
+            },
+            METER => {
+                let xs: Vec<u64> = [body[i].to_u64() for i in 0..at[0]]
+                let ys: Vec<u64> = [body[i].to_u64() for i in at[0]..body.len()]
+                if xs.is_empty() || ys.len() != at[1] || at[1] == 0 { fail Refused { message: "A measurement needs columns and rows" } }
+                camera.meter(xs, ys)
+                metered = true
             },
             _ => fail Refused { message: "Unknown message ${head[0]}" },
         }

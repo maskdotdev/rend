@@ -1,0 +1,73 @@
+namespace projects
+
+priv fn sample_test_format(hears: bool) -> TapeFormat {
+    TapeFormat {
+        magics: [7], names: "TST1", retired: [], keys: 15, profile: 3, width: 320, height: 180, down: 9, run: 17, hears, queue: 2, words: 4,
+        engine: [if kind == 3 { 6u32 } else { 0 } for kind in 0..16u64], first: 0,
+    }
+}
+
+priv fn sample_test_press(keys: u32, x: u32, y: u32) -> Press { Press { keys, x, y, start: 0, end: 0 } }
+
+priv fn sample_test_words(tape: Recording, tick: u32) -> Vec<u32> {
+    let press = tape.input(tick)
+    [word for word in tape.data[press.start..press.end]]
+}
+
+test "a written recording gives back every tick" {
+    let format = sample_test_format(false)
+    let note = tape_note(format, [])
+    // More equal ticks than one run can count, then two that differ only in the pointer.
+    for _ in 0..40000 { note.add(sample_test_press(3, 0, 0), [])? }
+    note.add(sample_test_press(3, 319, 179), [])?
+    note.add(sample_test_press(3, 318, 179), [])?
+    let tape = tape_open(format, note.file(7, 0xffffffff, 2, 99))?
+    assert tape.length == 40002 && tape.seed == 0xffffffff && tape.profile == 2 && tape.final_hash == 99
+    assert tape.input(0).keys == 3 && tape.input(39999).x == 0
+    let last = tape.input(40001)
+    assert last.keys == 3 && last.x == 318 && last.y == 179
+    assert tape.ends.len() == 4
+}
+
+test "messages keep their tick and the opening comes first" {
+    let format = sample_test_format(true)
+    let note = tape_note(format, [3, 1, 42])
+    note.add(sample_test_press(0, 0, 0), [16, 1, 5])?
+    note.add(sample_test_press(1, 0, 0), [])?
+    note.add(sample_test_press(1, 0, 0), [17, 0])?
+    let tape = tape_open(format, note.file(7, 1, 0, 5))?
+    assert sample_test_words(tape, 0) == [3, 1, 42, 16, 1, 5]
+    assert sample_test_words(tape, 1).is_empty()
+    assert sample_test_words(tape, 2) == [17, 0]
+}
+
+test "a player is one of the game's policies or a simple one" {
+    assert sample_own(2) == .Some(2)
+    assert sample_own(SAMPLE_STUMBLE + 1) == .Some(1)
+    assert sample_own(SAMPLE_SIMPLE) == .None && sample_own(SAMPLE_HOLD + 5) == .None
+}
+
+test "what the module played decides over the recorder" {
+    let native = parse_settings(r#"{"outcome":"win","inputs":90,"hash":1,"metrics":{},"bytes":"a.moth"}"#)?
+    let web = SamplePlayed { ran: true, outcome: "loss", inputs: 90, hash: 2, second: 2, metrics: parse_settings("{}")?, frames: 60 }
+    let joined = sample_joined(native, 0, "a.moth", web)
+    assert explain_text(joined, "outcome") == "loss" && typed_whole(joined, "hash") == 2 && typed_whole(joined, "frames") == 60
+    assert !has(joined, "differs")
+    web.second = 3
+    assert typed_flag(sample_joined(native, 0, "a.moth", web), "differs")
+    web.error = "It stopped"
+    web.tick = 12
+    let stopped = sample_joined(native, 0, "a.moth", web)
+    assert typed_flag(stopped, "wasmError") && typed_whole(stopped, "tick") == 12 && !has(stopped, "differs")
+    assert explain_text(stopped, "outcome") == "win"
+    // Without a module there is only the recorder.
+    assert sample_joined(native, 0, "a.moth", SamplePlayed {}) == native
+}
+
+test "a flash after the end names the recording that goes on" {
+    let native = parse_settings(r#"{"inputs":90,"bytes":"a.moth"}"#)?
+    let web = SamplePlayed { ran: true, inputs: 90, tail: [1], flash: .Some(parse_settings(r#"{"kind":"red","from":20,"to":29}"#)?) }
+    let before = field(sample_joined(native, 50, "a.moth", web), "flash")
+    assert explain_text(before, "bytes") == "a.moth" && typed_whole(before, "from") == 70 && typed_whole(before, "to") == 79
+    assert explain_text(field(sample_joined(native, 61, "a.moth", web), "flash"), "bytes") == "a.moth.web.tail"
+}

@@ -1,17 +1,23 @@
 namespace projects
 
-// These two vertex shaders leave packet geometry axis aligned. Reject a changed projection
-// until it has a corresponding rasterizer. The fragment program is generated from source.
-priv fn raster_program(root: str, project: std.json.Value) -> (str, bool, str) needs { std.sys.Fs } fails { Invalid } {
+/// The shaders of a game with packets.
+priv struct RasterProgram { code: str, smooth: bool, material: str, own: bool }
+
+/// Translates the shaders of a game. The two standard vertex shaders leave the edges of a packet where they are, so
+/// meter_packets.blood.in has what they do. Any other is translated too.
+priv fn raster_program(root: str, project: std.json.Value) -> RasterProgram needs { std.sys.Fs } fails { Invalid } {
     let files = packet_files(root, project, "")?
     let sprites = explain_text(project, "renderer") == "sprites"
-    let expected = if sprites { "c140bdf404ec29e7f7eb1d2542ea2292c842ca19be52727dd8124a9222c55fbd" }
+    let stock = if sprites { "c140bdf404ec29e7f7eb1d2542ea2292c842ca19be52727dd8124a9222c55fbd" }
         else { "d760f7c2a04cb85447a9107497669459d7395446f90b04e346ee759752972ab9" }
-    if build_hex(std.crypto.sha256(packet_read(root, files.vertex)?)) != expected[..24] {
-        fail Invalid { message: "${files.vertex}:1: the CPU draws only with the standard vertex shader" }
-    }
+    let vertex = packet_read(root, files.vertex)?
+    let own = build_hex(std.crypto.sha256(vertex)) != stock[..24]
     let parts: Vec<(str, str)> = []
-    let smooth = sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540
+    // Every player smooths the background when the program asks for the size of the stage. The standard vertex shader does
+    // for any size but 960 x 540, as packet.blood packs it.
+    let smooth = if draw_truthy(field(field(project, "presentation"), "vertex")) {
+        own && std.text.from_utf8_lossy(packet_code(root, files.vertex, 0, false)?).contains("uStage")
+    } else { sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540 }
     for file in files.fragment {
         let text = std.text.from_utf8_lossy(packet_code(root, file, 0, false)?)
         if text.contains("uStage") { smooth = true }
@@ -21,7 +27,9 @@ priv fn raster_program(root: str, project: std.json.Value) -> (str, bool, str) n
     for value in packet_material(root, field(project, "presentation"), files.material, sprites)? {
         terms.push("std.f32.from_bits(${value.to_bits()}u32)")
     }
-    (shade_compile(parts)?, smooth, "[${std.text.join(terms, ",")}]")
+    let code = shade_compile(parts)?
+    if own { code = "$code${shade_vertex([(files.vertex.clone(), std.text.from_utf8_lossy(vertex))])?}" }
+    RasterProgram { code, smooth, material: "[${std.text.join(terms, ",")}]", own }
 }
 
 priv fn raster_files(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
@@ -34,20 +42,37 @@ priv fn raster_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     names.insert("BACKGROUND", single_path(root, project, "background")?)
     files.insert("worker_entry/src/shade.blood", code)
     for name in ["meter_frames", "meter_packets", "meter_look"] {
-        files.insert("worker_entry/src/$name.blood", stage_fill(single_template(root, name)?, names)?)
+        let text = single_template(root, name)?
+        if name == "meter_packets" { text = raster_edges(text, names)? }
+        files.insert("worker_entry/src/$name.blood", stage_fill(text, names)?)
     }
     if single_textures(project) {
         files.insert("worker_entry/src/meter_images.blood", stage_fill(single_template(root, "meter_images")?, names)?)
     }
 }
 
+/// Keeps the lines of meter_packets.blood.in for the standard vertex shaders or those for a game's own.
+priv fn raster_edges(text: str, names: Map<str, str>) -> str fails { Invalid } {
+    let own = names.lookup("OWN") == .Some("true")
+    let out = text.clone()
+    for (name, keep) in [("STOCK", !own), ("OWN", own)] {
+        let before = out.split("        // @$name@\n")
+        if before.len() != 2 { fail Invalid { message: "meter_packets.blood.in needs one part called $name" } }
+        let after = before[1].split("        // @END_$name@\n")
+        if after.len() != 2 { fail Invalid { message: "meter_packets.blood.in needs an end for $name" } }
+        out = "${before[0]}${if keep { after[0].clone() } else { "" }}${after[1]}"
+    }
+    out
+}
+
 /// The compiled shaders of a game and what the templates of its renderer ask for.
 priv fn raster_values(root: str, project: std.json.Value) -> (str, Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
-    let (code, smooth, material) = raster_program(root, project)?
+    let RasterProgram { code, smooth, material, own } = raster_program(root, project)?
     let sprites = explain_text(project, "renderer") == "sprites"
     let names = Map.new<str, str>()
     names.insert("MATERIAL", material)
     names.insert("SMOOTH", "${smooth}")
+    names.insert("OWN", "$own")
     names.insert("AW", if sprites { "512" } else { "1024" })
     names.insert("AH", if sprites { "256" } else { "512" })
     names.insert("LARGE", "${typed_flag(field(project, "presentation"), "largeAtlas")}")
@@ -61,6 +86,6 @@ priv fn raster_painter(mut files: Map<str, str>, root: str, project: std.json.Va
     names.insert("WIDTH", "${single_number(project, "width")}")
     names.insert("HEIGHT", "${single_number(project, "height")}")
     files.insert("shade", code)
-    files.insert("meter_packets", stage_fill(single_template(root, "meter_packets")?, names)?)
+    files.insert("meter_packets", stage_fill(raster_edges(single_template(root, "meter_packets")?, names)?, names)?)
     files.insert("camera", stage_fill(path_read("$root/$PAINTER_HOME/packets.blood.in")?, names)?)
 }
