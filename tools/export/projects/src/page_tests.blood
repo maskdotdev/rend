@@ -24,8 +24,12 @@ fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool =
     tab
 }
 
-fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } {
-    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"rawKeyDown\",\"code\":\"$code\",\"key\":\"$code\"}")?
+fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
+fn Chrome.release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, "keyUp")? }
+
+priv fn Chrome.key(mut c: Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { Invalid } {
+    let more = if c.kit { ",\"modifiers\":0,\"windowsVirtualKeyCode\":0" } else { "" }
+    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"$code\",\"key\":\"$code\"$more}")?
 }
 
 /// The picture that the page shows, in RGBA.
