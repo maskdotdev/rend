@@ -113,6 +113,7 @@ For people who ask for calm the water keeps its look and stands still, so a view
 vec4 coastLook(bool fine, float deep, vec2 at, float scale, float turn, vec2 own) {
     if (deep < 0.0) return coastGround(); // land
     float line = fract(deep / 16.0 + 11.0 * turn);
+    line *= 1.0 - smoothstep(0.85, 1.0, line); // no hard edge
     return vec4(mix(coastGround().rgb, vec3(1.0), 0.3 * line * line), 1.0);
 }
 ```
@@ -126,7 +127,7 @@ vec4 coastLook(bool fine, float deep, vec2 at, float scale, float turn, vec2 own
 | `turn` | From 0 to 1 in 68 seconds. Multiply it only by whole numbers, or the water jumps once a minute |
 | `own` | `effect` and `extra` of `coast.Coast` as 0.0 to 1.0, such as rain and daylight |
 
-`coastGround()` reads the color. Open water that hides the ground need not call it. Let an effect begin from nothing at the shore, or single pixels flicker there. [Pictures that repeat](drawing.md#pictures-that-repeat) can be read with `repeated`. The shader handles the jump beside a bridge by itself.
+`coastGround()` reads the color. Open water that hides the ground need not call it. Let an effect begin from nothing at the shore, or single pixels flicker there. Give a line two soft sides for the same reason. At a hard edge the last bit of each graphics card decides. [Pictures that repeat](drawing.md#pictures-that-repeat) can be read with `repeated`. The shader handles the jump beside a bridge by itself. It mixes the four texels around a pixel of the shallows, because some drivers round a smooth texture to 8 bits and a line of foam would move. Open water and land take one read.
 
 [`tests/games/cove`](../tests/games/cove) is a small game with both looks.
 
