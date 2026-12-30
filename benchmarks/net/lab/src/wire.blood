@@ -77,16 +77,18 @@ pub fn Wire.close(move w: Wire) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-/// Reads what has come. Once the WebSocket is there, `opened` is true.
+/// Reads what has come. Once the WebSocket is there, `opened` is true. WebKit closes its half of the connection right behind
+/// its goodbye and still wants the answer.
 pub fn Wire.hear(mut w: Wire, mut all: Vec<Heard>) needs { std.sys.Net } {
+    let over = false
     while !w.dead {
         let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(w.fd, mut w.rx, 65536)?) } catch {
             std.sys.IoError { kind, path } => { w.dead = !waits(std.sys.IoError { kind, path }); .None }
         }
         let .Some(n) = got else { break }
-        if n == 0 { w.dead = true }
+        if n == 0 { over = true; break }
     }
-    if !w.opened && !w.upgrade() { return }
+    if !w.opened && !w.upgrade() { w.dead = w.dead || over; return }
     let at = 0u64
     while true {
         let decoded = http.ws_decode_frame(w.rx.view_of()[at..], 65536)
@@ -106,6 +108,8 @@ pub fn Wire.hear(mut w: Wire, mut all: Vec<Heard>) needs { std.sys.Net } {
         all.push(Heard { id: w.id, channel: frame.payload[0], bytes })
     }
     w.rx.consume(at)
+    let answers = w.leaving && w.goodbye is .Some(_) && w.sent < w.tx.len()
+    if over && !answers { w.dead = true }
 }
 
 /// Says goodbye. The other end answers, and then the line is dead. Nothing may follow a goodbye: Chromium calls the whole line
