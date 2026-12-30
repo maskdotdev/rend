@@ -1,5 +1,5 @@
 // The packages in here are put together by hand, so that a mistake in what writes them cannot hide one in what opens
-// them. tests/export-cli.mjs and tools/checks/src/describe.blood run the whole command.
+// them. tools/checks/src/portable.blood and tools/checks/src/describe.blood run the whole command.
 namespace projects
 
 priv fn export_told(line: str, system: str, arch: str) -> str {
@@ -49,9 +49,9 @@ test "export: targets, players and folders" {
 
 test "export: what it refuses before it builds anything" {
     export_expect("darwin", "arm64", [
-        ("", "Choose one game. Try ./rend export sunskip"),
-        ("moth ant", "Choose one game. Try ./rend export sunskip"),
-        ("check", "Choose one game. Try ./rend export sunskip"),
+        ("", "Choose one game. Try ./rend export foxfire"),
+        ("moth ant", "Choose one game. Try ./rend export foxfire"),
+        ("check", "Choose one game. Try ./rend export foxfire"),
         ("moth --speed 3", "Unknown option '--speed'. Run ./rend help export."),
         ("moth -v", "Unknown option '-v'. Run ./rend help export."),
         ("moth --version", "--version needs a value"),

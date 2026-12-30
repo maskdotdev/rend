@@ -13,9 +13,9 @@ priv fn describe(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     whole_catalog(b)?
     elsewhere_described(mut b)?
     fresh_settings(mut b)?
-    let parts = b.report(["games", "sunskip", "--json"])?
-    need(at(parts, "project.controls")? is .Object { .. }, "Sunskip has no controls")?
-    same(names_of(at(parts, "renderers")?, "")?, "sprites", "The renderers of a compact cartridge")?
+    let parts = b.report(["games", "foxfire", "--json"])?
+    need(at(parts, "project.controls")? is .Object { .. }, "Foxfire has no controls")?
+    same(names_of(at(parts, "renderers")?, "")?, "stage", "The renderers of Foxfire")?
     refused_early(mut b)?
     let usage = b.rend(["export", "--help"])?
     for one in DESCRIBE_TARGETS.split(", ") { need(usage.contains(one.split(" ")[0]), "The usage of ./rend export has no $one")? }
@@ -163,9 +163,9 @@ priv fn invalid(mut b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Rando
     b.refuses(["games", "nothing_here", "--json"], "No offline export")?
     b.refuses(["games", b.outside.clone(), "--json"], "There is no game at")?
     let twin = b.kept("twin")
-    copied("${b.root}/examples/quiver", twin)?
-    b.refuses(["games", twin, "--json"], "has the name of examples/quiver")?
-    let wrong: Vec<Vec<str>> = [["quiver"], ["--json", "--json"], ["quiver", "clash", "--json"], ["quiver", "clash"], ["--all"]]
+    copied("${b.root}/examples/foxfire", twin)?
+    b.refuses(["games", twin, "--json"], "has the name of examples/foxfire")?
+    let wrong: Vec<Vec<str>> = [["foxfire"], ["--json", "--json"], ["foxfire", "riftfall", "--json"], ["foxfire", "riftfall"], ["--all"]]
     for args in wrong {
         let all: Vec<str> = ["games"]
         for word in args { all.push(word.clone()) }

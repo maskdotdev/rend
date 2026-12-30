@@ -39,4 +39,7 @@ jobs:
         with:
           path: .rend/toolchain
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/bootstrap') }}
-      - run: ./tools/${{ matrix.script }}
+      - if: matrix.script == 'check'
+        run: ./tools/check --ci
+      - if: matrix.script == 'check-pixels'
+        run: ./tools/check-pixels

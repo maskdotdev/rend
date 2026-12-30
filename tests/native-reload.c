@@ -149,7 +149,7 @@ int main(void) {
     CHECK(interact(h, (Request){.op = OP_DOWN, .x = 906, .y = 48, .pointer = 1}, h->paused));
     CHECK(interact(h, (Request){.op = OP_UP, .x = 906, .y = 48, .pointer = 1}, h->paused));
     CHECK(h->activated == 3 && frame_hash(h->frame) == hashes[h->paused]);
-    // A spirit reports its command, and a failed swap keeps the old state and results.
+    // The first control reports its command, and a failed swap keeps the old state and results.
     CallCommand down = call_of(OP_DOWN, 345, 290, 9), up = call_of(OP_UP, 345, 290, 9);
     CHECK(call_game(h, 6, &down, err));
     memcpy(saved, h->frame, sizeof saved);

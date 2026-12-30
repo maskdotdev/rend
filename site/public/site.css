@@ -625,7 +625,6 @@ input:focus-visible {
   height: 51px;
   padding-inline: 20px;
 }
-#quiver,
 #draw {
   cursor: crosshair;
   image-rendering: pixelated;

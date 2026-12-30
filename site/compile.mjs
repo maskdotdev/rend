@@ -1,37 +1,12 @@
-// node site/compile.mjs HOME preview|web|macos [GAME]. HOME holds the package of one game, Quiver unless it is named.
-// The local server supplies two Blood files under fixed names, with the
-// checked-in zero-capability manifest. Preview executes only Wasm. Packaging
-// checks the Apple silicon app and its signature without launching the app.
-import { writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { execFileSync } from "node:child_process"
-import { compile, exportPage } from "../tools/pixels/build.mjs"
+import { compile } from "../tools/pixels/build.mjs"
 import { readGame } from "../tools/export/project.mjs"
 import { sources, workspace, writeFiles } from "../tools/pixels/sources.mjs"
 const home = process.argv[2]
-const project = { ...readGame(process.argv[4] ?? "quiver"), home }
+const project = { ...readGame(process.argv[4]), home }
 try {
-  const target = process.argv[3]
-  if (target === "preview") await compile(project, home, "web", true, home)
-  else {
-    if (target !== "web" && target !== "macos") throw Error("Unknown package")
-    const arch = target === "web" ? "wasm32" : "arm64"
-    const file = target === "web" ? "index.html" : "Quiver.zip"
-    const version = 2
-    const info = exportPage(project, target, version, resolve(home, file))
-    const receipt = {
-      format: "rend.export.1",
-      id: project.id,
-      version,
-      target,
-      arch,
-      renderer: "pixels",
-      controls: project.controls,
-      file,
-      ...info,
-    }
-    writeFileSync(join(home, "receipt.json"), JSON.stringify(receipt))
-  }
+  await compile(project, home, "web", true, home)
 } catch (error) {
   // The session's hook discovery can reject an incomplete program before
   // building it. Ask the compiler for the failing line in that case too.

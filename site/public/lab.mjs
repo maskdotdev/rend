@@ -130,7 +130,7 @@ export async function init() {
     $("measure").disabled = Boolean(running)
     const size = (n) => (n ? fmt(n / 1024, 1) + " KiB" : "None")
     const ms = (n) => (n === 0 ? "Below timer resolution" : fmt(n, 3) + " ms")
-    const packets = selected === "foxfire" || selected === "driftline"
+    const packets = selected === "foxfire"
     if (packets)
       $("samples").textContent = $("samples").textContent.replace("ms per draw", "ms to build draw list")
     $("plot").setAttribute(
@@ -143,7 +143,7 @@ export async function init() {
       packets
         ? ["Most draws in one frame", info ? fmt(Math.max(...info.packetCounts)) : "—"]
         : ["Wasm memory", info ? fmt(info.memoryBytes / 1048576, 2) + " MiB" : "—"],
-      ["Frame size", selected === "quiver" ? "320 × 180" : "960 × 540"],
+      ["Frame size", "960 × 540"],
       [
         packets ? "Median draw list time" : "Median draw time",
         info ? ms((sorted[59] + sorted[60]) / 2) : "—",
@@ -220,35 +220,6 @@ export async function init() {
   )
   $("saveBench").onclick = () =>
     download(JSON.stringify(Object.fromEntries(results), null, 2), "rend-measurements.json")
-  function native(memory) {
-    $("memory").setAttribute("aria-pressed", memory)
-    $("render").setAttribute("aria-pressed", !memory)
-    const values = memory
-      ? [
-          ["CPU", 9.08],
-          ["Metal", 62.33],
-        ]
-      : [
-          ["CPU raster", 51.5],
-          ["Metal submission to completion", 387.6],
-        ]
-    $("nativeBars").innerHTML = values
-      .map(
-        ([key, v]) =>
-          '<div class="pair"><span>' +
-          key +
-          "</span><strong>" +
-          v +
-          (memory ? " MiB" : " µs") +
-          '</strong></div><div class="bar"><i style="width:' +
-          (v / values[1][1]) * 100 +
-          '%"></i></div>',
-      )
-      .join("")
-  }
-  $("memory").onclick = () => native(true)
-  $("render").onclick = () => native(false)
-  native(true)
   render()
   const observer = new IntersectionObserver(
     (entries) => {

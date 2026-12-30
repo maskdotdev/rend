@@ -22,7 +22,7 @@ test "pack: an edit of a picture or a recipe makes another file, and undoing it 
         if run("/bin/mkdir", ["$dir/src", "$dir/assets"])?.code != 0 { fail broken("cannot make $dir") }
         write("$dir/package.blood", std.bytes.of_str("Package { name: \"$name\", caps: [] }\n"))?
         write("$dir/src/main.blood", std.bytes.of_str("namespace $name\n"))?
-        write("$dir/export.json", std.bytes.of_str(changed(read("$root/examples/quiver/export.json")?, "\"renderer\": \"pixels\",", "\"renderer\": \"pixels\", \"art\": true,")?))?
+        write("$dir/export.json", std.bytes.of_str(changed(read("$root/$COUNTER/export.json")?, "\"renderer\": \"pixels\",", "\"renderer\": \"pixels\", \"art\": true,")?))?
         let sheet = r#"{"sprites":[{"file":"sheet.png","width":8,"height":8}]}"#
         let packed: Vec<str> = []
         for (color, recipe) in [

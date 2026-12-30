@@ -1,6 +1,6 @@
 // Edits games while ./rend dev plays them in the real players. Rules and art must reach the
 // running session, and a refused edit must leave its world and picture alone. Works in a copy of the source.
-// Usage: node tests/pixels/preview.mjs [web|native|both] [quiver] [riftfall] [sunskip]. Keep the Mac window visible.
+// Usage: node tests/pixels/preview.mjs [web|native|both] [counter] [riftfall]. Keep the Mac window visible.
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
@@ -15,36 +15,22 @@ import { adopt } from "../../platform/web/pixel-preview.mjs"
 
 const SEED = 41, BUILD = 600000 // ms, for a compiler on a busy machine
 const games = {
-  sunskip: {
-    size: [32, 960 * 540],
-    clocks: [1], moving: [1, 7, 12],
-    stop: ["session.blood", ["    let op: u32 =", "    if s[1] >= 90 { return 1 }\n    let op: u32 ="]],
-    art: ["../../engine/shaders/sprites.frag", ["oColor = vColor;", "oColor = vColor * vec4(1.0, 0.4, 0.7, 1.0);"]],
-    rule: ["src/sunskip.blood", ["JUMP - g.jump) / 7", "JUMP - g.jump) / 9"]],
-    refused: {
-      "a bad shader": [/shader|compile|stage.frag/i, "../../engine/shaders/sprites.frag",
-        ["uniform sampler2D uAtlas;", "#error invalid shader"]],
-      "an empty draw that reports success": [/rend_draw refused/, "session.blood", ["rend.checkpoint.draw<Run>(s, mut packets)", "1 // forgot the packets"]],
-      "a broken draw": [/rend_draw refused/, "session.blood", ["rend.checkpoint.draw<Run>(s, mut packets)", "0 // refused draw"]],
-    },
-  },
-  quiver: {
-    size: [18, 320 * 180],
-    clocks: [1, 11], // all that moves while nobody plays
-    // Stops those clocks, so any later change to the world is a fault.
-    stop: ["src/quiver.blood", ["s[AGE] += 1\n", "if s[AGE] < 90 { s[AGE] += 1 }\n"],
-      ["s[CLOCK] += 1\n", "if s[CLOCK] < 90 { s[CLOCK] += 1 }\n"]],
-    art: ["src/view.blood", ["EARTH: u32 = 0x1a1433", "EARTH: u32 = 0x2f7a4a"]],
-    // The copy leaves the game out of its workspace and draws at a rate two packages away.
+  counter: {
+    size: [6, 64 * 48],
+    clocks: [0],
+    stop: ["src/counter.blood", ["s[TICKS] += 1\n", "if s[TICKS] < 90 { s[TICKS] += 1 }\n"]],
+    art: ["src/counter.blood", ["0x2468ac", "0x2f7a4a"]],
+    // The counter reads its increment through two packages outside the fixture.
     packages: { pace: ["tempo.rate()", "tempo"], tempo: ["1"] },
     wire: [["package.blood", [`Dep { name: "rend" }`, `Dep { name: "rend" }, Dep { name: "pace" }`]],
-      ["src/quiver.blood", ["s[DRAW] += 1\n", "s[DRAW] += pace.rate()\n"]]],
+      ["src/counter.blood", ["s[PRESSED] += 1\n", "s[PRESSED] += pace.rate()\n"], ["s[TICKS] >= 96", "s[TICKS] >= 216000"]]],
     rule: ["../tempo/src/tempo.blood", ["return 1\n", "return 3\n"]],
-    held: { key: "Space", clock: 11, word: 3, rates: [1, 3] }, // the string draws three times as fast
+    held: { key: "Space", clock: 0, word: 1, rates: [1, 3] },
     refused: {
-      "a rule that traps": [/rend_advance|unreachable|zero/, "src/quiver.blood",
-        ["let down = keys == SPACE\n", "let down = keys == SPACE\n    s[DRAW] = s[DRAW] / (s[HITS] - s[HITS])\n"]],
-      "a new state size": [/export.json changed words/, "export.json", [`"words": 18`, `"words": 19`]],
+      "a rule that traps": [/rend_advance|unreachable|zero/, "src/counter.blood",
+        ["s[HELD] = keys\n", "s[HELD] = keys\n    s[PRESSED] = s[PRESSED] / (s[CHANGES] - s[CHANGES])\n"]],
+      "a broken draw": [/rend_draw refused/, "src/counter.blood", ["    let background =", "    if s[SEED] == 41 { return 0 }\n    let background ="]],
+      "a new state size": [/export.json changed words/, "export.json", [`"words": 6`, `"words": 7`]],
     },
   },
   riftfall: {
@@ -188,9 +174,9 @@ async function play(name, browser) {
   })
 
   try {
-    for (const path of ["rend", "package.lock", "engine", "platform", "tools", join("examples", name)]) {
-      cpSync(join(root, path), join(copy, path), { recursive: true })
-    }
+    for (const path of ["rend", "package.lock", "engine", "platform", "tools"])
+      cpSync(join(root, path), join(copy, path), { recursive: true, filter: from => !from.includes("node_modules") })
+    cpSync(join(root, name === "counter" ? "tests/fixtures" : "examples", name), home, { recursive: true })
     const packages = Object.entries(game.packages ?? {})
     for (const [dependency, [value, ...deps]] of packages) {
       const folder = join(copy, "examples", dependency)
@@ -239,7 +225,7 @@ async function play(name, browser) {
       { cwd: copy, env, encoding: "utf8", timeout: BUILD, stdio: ["ignore", "pipe", "pipe"] }))
     const before = await steady(moving)
     const start = await accepted(() => {
-      if (name !== "sunskip") return change(game.stop)
+      if (name !== "counter") return change(game.stop)
       const saved = live("checkpoint")
       const original = live("step", "3")
       live("branch")
@@ -286,7 +272,7 @@ async function play(name, browser) {
       const { undo, errors } = await answers(() => change(edit))
       for (const error of errors) assert.match(error ?? "accepted", message, what)
       await same(what)
-      if (name === "sunskip") {
+      if (name === "counter") {
         const { clients, revision } = live("status")
         for (const result of Object.values(clients)) assert.notEqual(result.revision, revision)
         assert.throws(() => live("step"), /earlier revision|latest revision has not loaded/)

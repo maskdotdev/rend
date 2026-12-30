@@ -1,0 +1,1 @@
+Package { name: "arcade_probe", caps: [], deps: [Dep { name: "rend" }], test_deps: [Dep { name: "verify", source: .Blood }] }

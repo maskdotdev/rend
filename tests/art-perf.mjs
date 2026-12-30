@@ -28,7 +28,7 @@ if (home) {
   const dir = mkdtempSync(resolve(".rend/bench-art-"))
   try {
     mkdirSync(join(dir, "assets"))
-    copyFileSync("examples/sunskip/assets/favicon.png", join(dir, "assets/cell.png"))
+    copyFileSync("tests/fixtures/sprites/favicon.png", join(dir, "assets/cell.png"))
     copyFileSync(join(assets, "chambers/1.webp"), join(dir, "assets/room.webp"))
     for (const { file } of sprites) copyFileSync(join(assets, file), join(dir, "assets", file))
     console.log("Median ms | fresh canvas / Blood | warm canvas / Blood")

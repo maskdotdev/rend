@@ -22,7 +22,7 @@ const files = [
 const zip = Buffer.from("a stand-in for the download")
 const receipt = {
   format: "rend.export.1", player: "light", file: "Sunskip.zip", sha256: sha256(zip), files,
-  memory: projects("light-budget", ["examples/sunskip"], files),
+  memory: projects("light-budget", ["tests/fixtures/sprites"], files),
 }
 const headless = { bytes: 1 << 20 }
 const trials = [5, 7, 6].map(MiB => ({ bytes: MiB << 20 }))

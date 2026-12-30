@@ -46,7 +46,7 @@ priv fn settled(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process } fails
 priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     let project = b.project(b.home)?
     same(text(project, "name")?, name, "The name")?
-    same(b.ask(["find", "${b.root}/examples/quiver"], "")?, b.ask(["find", "quiver"], "")?, "A game by its folder")?
+    same(b.ask(["find", "${b.root}/examples/foxfire"], "")?, b.ask(["find", "foxfire"], "")?, "A game by its folder")?
     let packages = at(parsed(b.ask(["staged", "game"], project.encode())?)?, "packages")?
     let homes: Vec<str> = []
     for i in 0..packages.len() { homes.push(text(packages, "$i.home")?) }
@@ -54,7 +54,7 @@ priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.
         "The game is made of ${std.text.join(homes, ", ")}")?
 
     let manifest = read("${b.home}/package.blood")?
-    wrong_manifest(b, manifest.replace(name, "quiver"), "has the name of examples/quiver")?
+    wrong_manifest(b, manifest.replace(name, "foxfire"), "has the name of examples/foxfire")?
     wrong_manifest(b, manifest.replace(name, "Moth"), "needs a lowercase name")?
     // The name can stand anywhere in the record.
     write("${b.home}/package.blood", "// name: \"old\"\n${manifest.replace("name: \"$name\", ", "").replace("] }\n", "], name: \"$name\" }\n")}")?
@@ -73,7 +73,7 @@ priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.
     copied(b.home, twin)?
     let both = b.asked(["select", b.home.clone(), twin.clone()], "")?
     need(both.code != 0 && both.err.contains("are both called"), "Two games have one name: ${both.err}")?
-    same(parsed(b.ask(["select", b.home.clone(), b.home.clone(), "quiver"], "")?)?.len(), 3, "The games of a selection")?
+    same(parsed(b.ask(["select", b.home.clone(), b.home.clone(), "foxfire"], "")?)?.len(), 3, "The games of a selection")?
     // A folder can start with a capital letter, and the launcher still knows it for a game.
     b.refuses(["live", "Twin/.", "status"], "Start ./rend dev Twin/. --paused first")?
     try { std.sys.Fs.remove_tree(twin)? } catch { e => fail file_trouble(e) }

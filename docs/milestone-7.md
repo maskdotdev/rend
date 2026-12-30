@@ -1,5 +1,7 @@
 # Sunskip on the Blood player
 
+> This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+
 [Quickstart](../README.md) · [All export targets](milestone-6.md) · [The player loop](../platform/native/src/player.blood) · [Measurement code](../benchmarks/platform)
 
 ## Play on a Mac

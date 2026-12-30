@@ -3,7 +3,7 @@ namespace projects
 test "the native rasterizer follows the source of both shaders and refuses inputs that a packet does not have" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let raw = std.json.Value.parse(r#"{"home":"examples/wispwake","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0]}}"#)?
+        let raw = std.json.Value.parse(r#"{"home":"examples/foxfire","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0]}}"#)?
         let stage = raster_program(root, raw)?
         assert stage.code.contains("fn shade_square(") && !stage.code.contains("fn vertex_") && !stage.smooth && !stage.own
         let shaders = std.json.Value.parse(r#"{"material":[0,1,1,0],"fragment":["@engine/shaders/draw.frag","@engine/shaders/plain.frag"]}"#)?

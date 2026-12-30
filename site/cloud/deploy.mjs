@@ -27,18 +27,10 @@ delete env.REND_SITE_BATTLE
 delete env.REND_SITE_VERIFIED
 const run = (command, args) => execFileSync(command, args, { stdio: "inherit", env })
 const script = (name) => run(process.execPath, ["site/cloud/" + name + ".mjs"])
-const verified = join(root, "verified")
-if (last.quiver === current.quiver && existsSync(join(base, "verified/catalog.json"))) {
-  const folder = JSON.parse(readFileSync(join(base, "verified/catalog.json"))).sourceKey
-  assert(/^[a-f0-9]{64}$/.test(folder))
-  mkdirSync(verified)
-  cpSync(join(base, "verified/catalog.json"), join(verified, "catalog.json"))
-  cpSync(join(base, "verified", folder), join(verified, folder), { recursive: true })
-}
 let server
 try {
   if (fast) {
-    console.log("Reusing verified games and native downloads.")
+    console.log("Reusing verified game builds.")
     env.REND_SITE_VERIFIED = base
   } else {
     // Copy the signed-in machine's tools, never the machine's game outputs.
@@ -66,7 +58,6 @@ try {
       if (server.exitCode !== null || i >= 1500) throw Error("The local Rend build did not start")
       await delay(200)
     }
-    if (!existsSync(join(verified, "catalog.json"))) script("variants")
   }
   script("local-kit")
   script("assemble")
@@ -117,7 +108,7 @@ if (existsSync(join(base, "public"))) {
   for (const name of ["public", "assets.json", "verified-inputs.json"])
     if (existsSync(join(base, name))) renameSync(join(base, name), join(previous, name))
 }
-for (const name of ["public", "Rend-Studio.zip", "assets.json", "verified"])
+for (const name of ["public", "Rend-Studio.zip", "assets.json"])
   cpSync(join(root, name), join(base, name), { recursive: true })
 writeFileSync(join(base, "verified-inputs.json"), JSON.stringify({ ...current, sha }))
 console.log("Live and verified at", env.REND_SITE_URL, sha.slice(0, 12), "in", elapsed())

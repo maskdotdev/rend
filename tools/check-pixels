@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
+# Exercise the public interface with Riftfall, Foxfire and independent test fixtures.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 . ./tools/lib/checks.sh
@@ -35,9 +35,7 @@ esac
 check_phase 'Tools and game tests'
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood test tests/commands -k "tools:" --engine native --format=compact
-./rend test quiver --format=compact
 ./rend test riftfall --format=compact
-./rend test driftline --format=compact
 ./rend test foxfire --format=compact
 check_phase 'Project and worker builds'
 node tests/pixels/sources.mjs
@@ -46,8 +44,7 @@ node tests/pixels/compare.mjs
 check_phase 'Tapes, keys and agents'
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
-node tests/pixels/agent.mjs --players quiver riftfall
-node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
+node tests/pixels/agent.mjs --players foxfire riftfall
 check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
 check_phase 'Shaders, devices and renderer tests'
@@ -86,8 +83,6 @@ NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs t
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
 run_check prepared
 node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/riftfall/art.mjs
-check_phase 'Quiver'
-node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
     check_phase 'Live preview and GPU'

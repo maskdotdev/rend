@@ -4,7 +4,7 @@
 
 For a real server, [drive both Fractara players](milestone-4.md) with `./rend live play T native:B web:A web:P --fresh --save --json`. Use `./rend live branch` to ask an isolated server what happens next. Use `./rend live replay` to repeat a recorded client run without a server.
 
-Start a `play` process for each independent agent. Keep it open for as many requests as you need. There is no background clock. Waiting for a person or a model to think costs the game zero ticks. The current game is [Targets](../examples/targets/src/world.blood). Its server replies are synthetic.
+Start a `play` process for each independent agent. Keep it open for as many requests as you need. There is no background clock. Waiting for a person or a model to think costs the game zero ticks. The current game is [Targets](../tools/cli/targets/src/world.blood). Its server replies are synthetic.
 
 ## Pick a route
 
@@ -43,7 +43,7 @@ Run the search with the working rule to check up to 1,000,000 different seeds pe
 The checked-in case has six events. At event 2 the pointer holds B. At event 3 both controls return to idle and the client requests A.
 
 ```sh
-f=examples/targets/cases/wrong-target.rendcase
+f=tools/cli/targets/cases/wrong-target.rendcase
 ./rend inspect "$f" --at 2
 ./rend step "$f" --from 2
 ./rend seek "$f" 3
@@ -55,13 +55,13 @@ f=examples/targets/cases/wrong-target.rendcase
 - **Retry** verifies the recording, then runs a candidate against the original expectations. An incorrect command exits 1 with `code:"assertion_failed"`. The working candidate changes `command.target` from 1 to 2. The reply to A is withheld. `server_result:"unverified"` means no server confirmed the new request.
 - **Invalid input or an unusable recording** exits 2. Check `code`, `message`, `cursor`, and `next`. A missing event, unexpected reply, or changed historical rule can prevent reproduction. Preserve the original case and build.
 
-The sample bundles two rules side by side. To try your own fix, keep `.Faulty` available for old cases and edit the working behavior of [`Rule.target`](../examples/targets/src/world.blood). Repeat the last command. A fixed client can leave the new request unanswered, so assertions about subsequent requests may need a real server restore point.
+The sample bundles two rules side by side. To try your own fix, keep `.Faulty` available for old cases and edit the working behavior of [`Rule.target`](../tools/cli/targets/src/world.blood). Repeat the last command. A fixed client can leave the new request unanswered, so assertions about subsequent requests may need a real server restore point.
 
 ## Keep a case in memory
 
 ```sh
 ./rend play <<'JSON'
-{"op":"open","path":"examples/targets/cases/wrong-target.rendcase"}
+{"op":"open","path":"tools/cli/targets/cases/wrong-target.rendcase"}
 {"op":"seek","cursor":2}
 {"op":"observe"}
 {"op":"seek","cursor":6}

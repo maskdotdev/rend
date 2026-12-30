@@ -98,7 +98,7 @@ test "play: a mistake in the arguments is named" {
             ("ant --patch=", "--patch needs a file name"),
             ("ant --save old.moth", "/games/old.moth already exists. Choose a new file."),
             ("ant --patch p --trials 2 --watch", "--watch follows the game's own files. Apply the patch first"),
-            ("missing", "No offline export at examples/missing/export.json. Try sunskip or wispwake."),
+            ("missing", "No offline export at examples/missing/export.json. Try foxfire or riftfall."),
             ("./moth", "There is no game at /games/moth. Use the name of a game under examples/ or a folder with package.blood and export.json"),
         ])
     }

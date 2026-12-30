@@ -8,7 +8,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
-import { archery, refusal, report, runs, share } from "./sharing.mjs"
+import { counter, refusal, report, runs, share } from "./sharing.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), { resolve } = createRequire(import.meta.url)
 process.chdir(root)
@@ -17,13 +17,13 @@ mkdirSync(".rend/qa/runs", { recursive: true })
 const home = mkdtempSync(join(root, ".rend/qa/runs/share-"))
 const HOUR = 216000, LATER = 15000, SOON = 150 // ms between copies of an unfinished run, in the page and here
 
-// A copy of Quiver, which one check breaks. Its rule divides by zero once the bow is well drawn.
-const { game, source, original } = archery(mkdtempSync(join(home, "games-")))
-const fault = original.replace("s[DRAW] += 1\n", "s[DRAW] += 1\n        if s[DRAW] > 12 { s[DRAW] = s[DRAW] / (s[HITS] - s[HITS]) }\n")
+// One check breaks the counter after twelve ticks with Space held.
+const { game, source, original } = counter(mkdtempSync(join(home, "games-")))
+const fault = original.replace("s[PRESSED] += 1\n", "s[PRESSED] += 1\n        if s[PRESSED] > 12 { s[PRESSED] = s[PRESSED] / (s[CHANGES] - s[CHANGES]) }\n")
 assert.notEqual(fault, original, "the fault must fit the game")
 
-const server = await share([game, "driftline", "riftfall"], { home }), { said } = server
-assert.deepEqual(server.offered, ["archery", "driftline", "riftfall"], said.join("\n"))
+const server = await share([game, "foxfire", "riftfall"], { home }), { said } = server
+assert.deepEqual(server.offered, ["counter", "foxfire", "riftfall"], said.join("\n"))
 const browser = await chromium.launch()
 
 /** A phone held sideways, whose frames come when the test asks for them. */
@@ -62,33 +62,33 @@ async function until(what, ready) {
   }
   assert.fail(`${what} did not happen. The server said: ${said.join(" | ")}`)
 }
-const asked = name => name === "archery" ? game : name
+const asked = name => name === "counter" ? game : name
 const runsOf = name => report(home, asked(name)), textOf = name => runs(home, asked(name))
 const arrived = (name, what, fits) => until(what, async () => { const { runs } = await runsOf(name); return fits(runs) && runs })
 
 const checks = {
   async "a run, what the player said and the next run"() {
-    const { context, errors, open } = await phone(), { page, shoot, advance, touch, note } = await open("driftline")
+    const { context, errors, open } = await phone(), { page, shoot, advance, touch, note } = await open("foxfire")
     await shoot("start.png")
     assert.match(await note(), /Tap to start$/)
     assert.equal(await page.isVisible("#mark"), false, "there is no moment to mark yet")
     await touch()
     for (let i = 0; i < 60 && !/over/.test(await note()); i++) await advance(60)
     assert.match(await note(), /The run is over/)
-    const [lost] = await arrived("driftline", "the end of a run", runs => runs.length === 1)
+    const [lost] = await arrived("foxfire", "the end of a run", runs => runs.length === 1)
     assert.deepEqual([lost.outcome, lost.verified, lost.current, lost.device, lost.left], ["loss", true, true, "touch", false])
 
     await page.tap("#mark")
     await shoot("say.png")
-    await page.fill("#say input", "a wall of cars")
-    await page.keyboard.press("ArrowLeft") // moves in the text, not on the road
+    await page.fill("#say input", "a wall of thorns")
+    await page.keyboard.press("ArrowLeft") // move the caret
     await advance(120)
     await page.touchscreen.tap(20, 60) // beside the panel
-    await page.touchscreen.tap(50, 338) // where the button for left is
+    await page.touchscreen.tap(50, 338) // where the dash button is
     await page.tap("#say button:text-is('Unfair')")
     assert.equal(await page.locator("#say").count(), 0)
-    const [marked] = await arrived("driftline", "the mark", runs => runs[0].marks.length === 1)
-    assert.deepEqual(marked.marks, [{ at: lost.inputs, says: "Unfair", text: "a wall of cars", seconds: lost.seconds }])
+    const [marked] = await arrived("foxfire", "the mark", runs => runs[0].marks.length === 1)
+    assert.deepEqual(marked.marks, [{ at: lost.inputs, says: "Unfair", text: "a wall of thorns", seconds: lost.seconds }])
     assert.deepEqual([marked.inputs, marked.over, marked.verified], [lost.inputs, true, true], "a mark must not touch the run")
 
     await advance(60)
@@ -102,21 +102,21 @@ const checks = {
     await advance(1)
     assert.match(await note(), /Paused/)
     await page.goto("about:blank")
-    const [, second] = await arrived("driftline", "the run that was left", runs => runs[1]?.left)
+    const [, second] = await arrived("foxfire", "the run that was left", runs => runs[1]?.left)
     assert.ok(second.inputs > 60 && second.inputs <= 91, `${second.inputs} inputs. A held game must not go on`)
     assert.deepEqual([second.outcome, second.verified, second.marks], ["running", true, []])
-    const all = await runsOf("driftline")
+    const all = await runsOf("foxfire")
     assert.ok(all.runs[0].again >= 0)
     assert.deepEqual([all.browsers, all.visits], [1, 1])
-    console.log((await textOf("driftline")).split("\n").map(line => "    " + line).join("\n"))
+    console.log((await textOf("foxfire")).split("\n").map(line => "    " + line).join("\n"))
     assert.deepEqual(errors, [])
     await context.close()
   },
   async "the flag at each of its places"() {
-    assert.match(await refusal("quiver", "--flag", "right"), /--flag needs a place from top-left, top, bottom-left, bottom-right/)
+    assert.match(await refusal("foxfire", "--flag", "right"), /--flag needs a place from top-left, top, bottom-left, bottom-right/)
     const { context, errors, open } = await phone(), edge = 6, right = 844 - 44 - edge, bottom = 390 - 44 - edge
     // Without a place the page comes from a server that has run since before the flag could move.
-    await context.route(/\/quiver\/$/, async route => {
+    await context.route(/\/foxfire\/$/, async route => {
       const response = await route.fetch(), html = await response.text(), old = html.replace(',"flag":"top-left"', "")
       await route.fulfill({ response, body: older ? old : html })
       if (older) assert.notEqual(old, html)
@@ -124,8 +124,8 @@ const checks = {
     let older
     for (const [flag, x, y] of [[undefined, edge, edge], ["top-left", edge, edge], ["top", 400, edge], ["bottom-left", edge, bottom], ["bottom-right", right, bottom]]) {
       older = !flag
-      const other = await share(["quiver"], { home, flag })
-      const { page, shoot, advance, touch } = await open("quiver", other.url)
+      const other = await share(["foxfire"], { home, flag })
+      const { page, shoot, advance, touch } = await open("foxfire", other.url)
       await touch()
       await advance(3)
       if (flag) await shoot(`flag-${flag}.png`)
@@ -139,57 +139,57 @@ const checks = {
     await context.close()
   },
   async "a tab that dies without a word"() {
-    const { context, open } = await phone(), { page, advance } = await open("archery"), before = (await runsOf("archery")).runs.length
+    const { context, open } = await phone(), { page, advance } = await open("counter"), before = (await runsOf("counter")).runs.length
     await page.evaluate(() => { for (const type of ["pagehide", "visibilitychange"]) addEventListener(type, event => event.stopImmediatePropagation(), true) })
     await advance(50)
     await sleep(4 * SOON)
-    assert.equal((await runsOf("archery")).runs.length, before, "a page that was only opened is no run")
+    assert.equal((await runsOf("counter")).runs.length, before, "a page that was only opened is no run")
     await page.keyboard.press("Space")
     await advance(20)
-    const runs = await arrived("archery", "a copy of a run that goes on", runs => runs.length === before + 1)
+    const runs = await arrived("counter", "a copy of a run that goes on", runs => runs.length === before + 1)
     assert.deepEqual([runs.at(-1).left, runs.at(-1).over, runs.at(-1).verified], [false, false, true])
     await context.close()
   },
   async "a run without a network"() {
-    const { context, open } = await phone(), { page, advance } = await open("archery"), before = (await runsOf("archery")).runs.length
+    const { context, open } = await phone(), { page, advance } = await open("counter"), before = (await runsOf("counter")).runs.length
     let refused = 0
     await context.route("**/run", route => { refused++; return route.abort() })
     await page.keyboard.press("Space")
     await advance(40)
     await until("a failed copy", () => refused > 1)
-    assert.equal((await runsOf("archery")).runs.length, before)
+    assert.equal((await runsOf("counter")).runs.length, before)
     await context.unroute("**/run")
-    assert.ok((await arrived("archery", "the copy after that", runs => runs.length === before + 1)).at(-1).verified)
+    assert.ok((await arrived("counter", "the copy after that", runs => runs.length === before + 1)).at(-1).verified)
     assert.equal(await page.isVisible("#failure"), false)
     await context.close()
   },
   async "a game that stops"() {
     writeFileSync(source, fault)
     try {
-      const { context, open } = await phone(), { page, advance } = await open("archery"), before = (await runsOf("archery")).runs.length
+      const { context, open } = await phone(), { page, advance } = await open("counter"), before = (await runsOf("counter")).runs.length
       await advance(10)
       await page.keyboard.down("Space")
       await advance(60)
       assert.equal(await page.isVisible("#failure"), true)
-      const last = (await arrived("archery", "the run that stopped", runs => runs.length > before && runs.at(-1).error)).at(-1)
+      const last = (await arrived("counter", "the run that stopped", runs => runs.length > before && runs.at(-1).error)).at(-1)
       assert.equal(last.stopped?.at, last.inputs - 1, "a replay must stop at the same input")
       assert.equal(last.current, true)
       writeFileSync(source, original)
-      assert.equal((await runsOf("archery")).runs.at(-1).current, false, "the rules have changed since")
+      assert.equal((await runsOf("counter")).runs.at(-1).current, false, "the rules have changed since")
       await sleep(4 * SOON)
       await page.goto("about:blank")
-      await arrived("archery", "the last copy", runs => runs.at(-1).left)
-      assert.ok((await runsOf("archery")).runs.at(-1).error, "a later copy must still say what happened")
-      assert.match(await textOf("archery"), /the game stopped[^]*A replay stops there too, at input \d+/)
+      await arrived("counter", "the last copy", runs => runs.at(-1).left)
+      assert.ok((await runsOf("counter")).runs.at(-1).error, "a later copy must still say what happened")
+      assert.match(await textOf("counter"), /the game stopped[^]*A replay stops there too, at input \d+/)
       await context.close()
     } finally { writeFileSync(source, original) }
   },
   async "a run longer than a recording"() {
-    const { context, open } = await phone(), { page, advance } = await open("archery"), before = (await runsOf("archery")).runs.length
-    await page.keyboard.press("Space")
+    const { context, open } = await phone(), { page, advance } = await open("counter"), before = (await runsOf("counter")).runs.length
+    await page.keyboard.down("Space")
     for (let i = 0; i < 25; i++) await advance(HOUR / 24, 4)
     await page.goto("about:blank")
-    const last = (await arrived("archery", "the full recording", runs => runs.length > before && runs.at(-1).left)).at(-1)
+    const last = (await arrived("counter", "the full recording", runs => runs.length > before && runs.at(-1).left)).at(-1)
     assert.deepEqual([last.inputs, last.verified], [HOUR, true])
     await context.close()
   },

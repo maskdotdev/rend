@@ -1,7 +1,6 @@
 #!/bin/sh
 # Builds and runs tests/native-stage.c, and tests/native-stage-gl.c on macOS, with a stand-in game.
-# GAME is an optional Wispwake module, which must keep its fixed stage:
-#   blood build wispwake.frame --dev --emit cdylib -o game.dylib
+# GAME is an optional fixed-stage module.
 #   sh tests/native-stage.sh game.dylib
 set -eu
 [ $# -le 1 ] || { echo 'Usage: tests/native-stage.sh [GAME]' >&2; exit 2; }
@@ -26,8 +25,8 @@ cc $flags -I"$desktop" "$root/tests/native-stage.c" "$desktop/game.c" "$desktop/
 
 name() { printf '%s/%s.%s' "$dir" "$(printf '%016d' 0 | tr 0 "$1")" "$2"; }
 for letter in a b d; do cp "$dir/stand-in.$ext" "$(name $letter $ext)"; done
-cp "$root/examples/wispwake/assets/lake.png" "$(name 4 png)"
-cp "$root/examples/wispwake/assets/atlas.png" "$(name 5 png)"
+cp "$root/tests/fixtures/stage/assets/lake.png" "$(name 4 png)"
+cp "$root/tests/fixtures/stage/assets/atlas.png" "$(name 5 png)"
 cp "$root/engine/shaders/stage.vert" "$(name 7 vert)"
 cp "$root/engine/shaders/stage.frag" "$(name 7 frag)"
 

@@ -24,13 +24,13 @@ test("PNG and WebP paintings keep their mural words at full and reduced sizes", 
   const dir = mkdtempSync(".rend/paint-")
   try {
     for (const [file, size, expected] of [
-      ["foxfire/assets/bough.png", "172x90", "dda6ec918bb185fbc409ccb44fe680018c7c137171fc0df2585bff099d5d7895"],
-      ["riftfall/assets/chambers/1.webp", "480x270", "079b81a7fd7a154da4366ca3af98c036a02e387fef772946eb62203b5e8d1773"],
-      ["sunskip/assets/favicon.png", "128x128", "d257aabd055a8b53113bb29066f6d1bc0cd4a127935a73c3709374ba5f5051f0"],
-      ["foxfire/assets/bough.png", "320x180", "aaede6b224d7df376110c8bdec90194a1a7c44ba5c641c4dd5908fda6604e58d"],
+      ["examples/foxfire/assets/bough.png", "172x90", "dda6ec918bb185fbc409ccb44fe680018c7c137171fc0df2585bff099d5d7895"],
+      ["examples/riftfall/assets/chambers/1.webp", "480x270", "079b81a7fd7a154da4366ca3af98c036a02e387fef772946eb62203b5e8d1773"],
+      ["tests/fixtures/sprites/favicon.png", "128x128", "d257aabd055a8b53113bb29066f6d1bc0cd4a127935a73c3709374ba5f5051f0"],
+      ["examples/foxfire/assets/bough.png", "320x180", "aaede6b224d7df376110c8bdec90194a1a7c44ba5c641c4dd5908fda6604e58d"],
     ]) {
       const out = join(dir, "scene.mrl")
-      execFileSync(process.execPath, ["tools/art/plate.mjs", "examples/" + file, out, "--size", size])
+      execFileSync(process.execPath, ["tools/art/plate.mjs", file, out, "--size", size])
       assert.equal(digest(inflateSync(readFileSync(out))), expected)
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }

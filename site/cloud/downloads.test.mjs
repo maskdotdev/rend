@@ -38,34 +38,8 @@ for (const [engine, width, height] of [
     assert.equal(hash(readFileSync(await archive.path())), hash(kit))
     assert.deepEqual(downloads.splice(0), ["Rend-Studio.zip"])
     console.log(width, "Studio setup, advertised size and kit download verified")
-    await page.goto(base + "/#lab")
-    const link = page.locator('#packages a[href="/Quiver.html"]')
-    await link.waitFor()
-    const { builds } = await page.evaluate(() => fetch("/platforms.json").then((r) => r.json()))
-    // A bad file in the browser test only. It must not become a download.
-    await page.route("**/Quiver.html", (r) => r.fulfill({ status: 200, body: "unrelated document" }), {
-      times: 1,
-    })
-    await link.click()
-    await page.locator("#downloadStatus:visible").waitFor()
-    assert.match(await page.innerText("#downloadStatus"), /retry/)
-    assert.deepEqual(downloads, [])
-    for (const name of ["Quiver.html", "Quiver.zip", "Quiver.html"]) {
-      const [file] = await Promise.all([
-        page.waitForEvent("download"),
-        page.locator('#packages a[href="/' + name + '"]').click(),
-      ])
-      assert.equal(file.suggestedFilename(), name)
-      assert.equal(await file.failure(), null)
-      assert.equal(
-        hash(readFileSync(await file.path())),
-        builds.find((row) => row.target === (name.endsWith(".zip") ? "macos" : "web")).sha256,
-      )
-      assert(await page.isHidden("#downloadStatus"))
-    }
     assert.deepEqual(posts, [])
     assert.deepEqual(errors, [])
-    console.log(width, "mismatched file rejected, retry succeeded, web and Mac downloads match the receipts")
   } finally {
     await browser.close()
   }

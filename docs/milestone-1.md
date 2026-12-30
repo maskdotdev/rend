@@ -33,7 +33,7 @@ The resident case took 3.463 ms to open. Warm timings run from sending the reque
 
 Each defect issued an unexpected command. Each seed regenerated the same case byte for byte. The public CLI reproduced each smaller case 100 times. With the original guards in place, the same 4,096-seed search passed. A separate build that refused late replies returned `bad_reply` for seed 2 at event 42. Its suggested one-trial rerun gave the same error.
 
-The [Blood model check](../engine/src/verification_tests.blood) explores three held-control states and 18 transitions. It checks the emitted command as well as the state. A deliberately incorrect implementation produced a two-action witness, press B and release B. The [checked-in case](../examples/targets/cases/wrong-target.rendcase) also includes the initial frame and connection events. Its first wrong command is event 3. This shows how a small model and a runnable game case complement each other.
+The [Blood model check](../engine/src/verification_tests.blood) explores three held-control states and 18 transitions. It checks the emitted command as well as the state. A deliberately incorrect implementation produced a two-action witness, press B and release B. The [checked-in case](../tools/cli/targets/cases/wrong-target.rendcase) also includes the initial frame and connection events. Its first wrong command is event 3. This shows how a small model and a runnable game case complement each other.
 
 ## Reproduce the checks
 

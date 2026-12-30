@@ -1,16 +1,13 @@
 #!/bin/sh
-# Real Blood game, packaging, signatures, crash boundaries and both update stores.
-# The live checks create throwaway projects and never use a developer's installation.
+# The legacy shell uses a fixed-stage module and disposable stores. Signed session trials use check-updates.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
-usage() {
-    echo 'Usage: ./tools/check-ota [--live [--browser chromium|webkit] [--samples N] [--evidence DIR] | --kill [--evidence DIR]]'
-}
-case "${1:-}" in
-    "") ;;
-    --live) shift; exec node tests/installed.mjs "$@" ;;
-    --kill) shift; exec node tests/installed-kill.mjs "$@" ;;
-    --help|-h) usage; exit 0 ;;
+usage() { echo 'Usage: ./tools/check-ota [--live [--web] | --kill]'; }
+case "$#:${1:-}:${2:-}" in
+    0::) ;;
+    1:--kill:) exec node --test --test-timeout=120000 tests/ota-kill.mjs ;;
+    1:--live:|2:--live:--web) shift; exec ./tools/check-updates "$@" ;;
+    1:--help:|1:-h:) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
 command -v node >/dev/null 2>&1 || { echo 'Install Node.js 22.16 or newer.' >&2; exit 1; }
@@ -20,16 +17,13 @@ out=$(mktemp -d "$PWD/.rend/check-ota.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-# The tests copy the source without .rend, where the first build puts the linker.
+# The stub compiler runs in a checkout without .rend, but the launcher still checks for a linker.
 if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null 2>&1 && [ -x .rend/llvm/bin/wasm-ld ]; then
     export BLOOD_WASM_LD="$PWD/.rend/llvm/bin/wasm-ld"
 fi
-
-BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake --format=compact
-# Also exercise refusal paths a real game cannot trigger.
 # shellcheck disable=SC2046
 cc -std=c11 -O2 -Wall -Wextra -Werror -DREND_OTA -DSTAND_IN -Iplatform/desktop \
     tests/native-ota.c platform/desktop/frame.c platform/desktop/io.c \
     $(pkg-config --cflags --libs sdl3) -o "$out/host"
 "$out/host"
-REND_REAL_BUILD=1 node --test --test-concurrency=4 --test-timeout=120000 tests/ota-*.mjs
+node --test --test-concurrency=4 --test-timeout=120000 tests/ota-*.mjs

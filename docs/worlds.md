@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [All games and commands](games.md) · [Pixel games](pixels.md) · [Drawing](drawing.md) · [The plan](frontier.md)
 
-A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Driftline](../examples/driftline/src/road.blood) and [Foxfire](../examples/foxfire/src/trail.blood) use it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
+A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Foxfire](../examples/foxfire/src/trail.blood) uses it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
 
 ## Write the four files
 
@@ -206,35 +206,25 @@ The Moth's complete offline page fits in [a budget of 32,000 bytes](../tests/pix
 
 A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. What a [`rend.Server`](#know-what-the-server-knows) knows has the names of `export.json`. `server.goods[3][1]` is word 1 in the fourth row as the list stands, next to `server.goods.count` and `server.goods.total`. The recording is played to its end first, and one that ends in another world gets no answer.
 
-For example, Driftline's `daring` bot wins 199 of the first 200 seeds. Why does it lose seed 73?
+How late can the fox recover after missing a jump?
 
 ```sh
-./rend playtest driftline --policy daring --seed 73 --save lost.drf
-./rend inspect driftline lost.drf --when 'hearts changed'
-./rend inspect driftline lost.drf --why --policy daring
+run=$(mktemp -d)
+./rend playtest foxfire --policy idle --seed 9 --save "$run/idle.fox"
+./rend inspect foxfire "$run/idle.fox" --when 'hearts changed'
+./rend inspect foxfire "$run/idle.fox" --why --policy pilot
 ```
 
-The first question lists the crashes at moments 507, 1679, 1773 and 2576, and a heart won back at 859. The second plays on from earlier and earlier moments and prints this.
-
-```text
-Input 2575 lost it, 42.9 s, events 4. It changed
-  tick 2575 -> 2576  outcome 0 -> 1  hearts 1 -> 0  distance 35251 -> 35263  hurt 0 -> 80 ...
-The last input whose change wins is 2574, 42.9 s, 2 before the end.
-Hold primary+left there and not secondary, and daring, playing on from there, won after 4414 inputs, ...
-  ./rend fork driftline lost.drf --at 2574 --keys primary+left --policy daring
-Without a change, daring wins from no moment tried back to 0, skipping up to 38 between two tries.
-This is evidence from 359 tries with daring in 0.6 s, not proof. A better player might win from later.
-```
-
-Add `--save FILE` to that fork and `--against FILE` shows how the two runs part. When `pilot` drives on instead, the car is at `x` -2483 at moment 2576 instead of -2412, 4.4 pixels further left, and the crash becomes a close pass that scores. The bot leaves too little room when it pulls out of a slipstream with one heart left, 737 units before a checkpoint that would have given one back.
-
-The fork is certain, since anyone can repeat it. That nothing later wins is only true of this policy and the moments it tried. The search tries each of the last 128 and then ever fewer. It stops after five seconds, or `--seconds N`, and says so.
-
-**After an edit to the rules** an old recording ends in another world. `inspect` then names the kept build that still reproduces it. Pass that name to see the first field your edit changed.
+The fox loses hearts at moments 95, 203 and 275. The second question tries taking over earlier and earlier. A jump at input 272 still wins when `pilot` plays the rest. The agent can also win from that point without changing that input. Repeat the jump and compare the two recordings.
 
 ```sh
-./rend inspect driftline lost.drf --against fbbc006eabd5
+./rend fork foxfire "$run/idle.fox" --at 272 --keys primary --policy pilot --save "$run/jump.fox"
+./rend inspect foxfire "$run/idle.fox" --against "$run/jump.fox"
 ```
+
+The fork is repeatable. The latest recovery the search finds depends on the policy and the moments it tried. It tries each of the last 128 and then ever fewer. It stops after five seconds, or `--seconds N`, and says so.
+
+**After an edit to the rules** an old recording may end in another world. `inspect` then names the kept build that still reproduces it. Pass that name to `--against NAME` to see the first field your edit changed.
 
 `--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` answers only `--against` for them and names a field by its number, such as `words[2]`. Use `./rend replay GAME FILE --at N` for their metrics.
 
@@ -285,9 +275,9 @@ An agent can pass several `--practice` paths to compare scripts in one process. 
 Record a loss, then open it for practice. Use a new filename each time you record.
 
 ```sh
-./rend playtest driftline --policy idle --seed 9 --save loss.drf
-./rend replay driftline loss.drf --rematch --target web
-./rend replay driftline loss.drf --rematch --at 641 --target macos
+./rend playtest foxfire --policy idle --seed 9 --save loss.fox
+./rend replay foxfire loss.fox --rematch --target web
+./rend replay foxfire loss.fox --rematch --at 264 --target macos
 ```
 
 Choose `--target both` on an Apple silicon Mac to open both players. Each player verifies the entire recording, then waits just before the selected input. Without `--at` the start is three seconds before the end, or input zero on a shorter run. The first gameplay press also plays the first tick.
@@ -714,14 +704,14 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 
 - **`presentation`** is [the same for every stage](games.md#add-a-game-or-another-presenter). `draw.frag` holds [the shared functions](../engine/shaders/draw.frag) for a material of your own, and [the plain one](../engine/shaders/plain.frag) shows how to use them.
 - **`table`** is a JSON file with `cues`, a sound for each event id from 1 to 31, such as `{ "cues": { "1": { "tone": [587], "time": 0.3, "gain": 0.1 } } }`. A cue is one part or a list of parts. Each has a `tone`, a `noise` or a `sound`, and [the player](../platform/web/sound.mjs) explains the rest. [Lantern's table](../templates/lantern/sound.json) is a complete one. A mistake in it is named before anything is built. `recordings` names MP3 files. A cue with several takes, as in `{ "sound": ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
-- For sounds that never stop, `table` can name a JavaScript module instead. It exports `cues`, the function `voice` and `reads` with the fields of `World` that `voice` needs, as [Driftline's engine](../examples/driftline/sound.mjs) does.
+- For sounds that never stop, `table` can name a JavaScript module instead. It exports `cues`, the function `voice` and `reads` with the fields of `World` that `voice` needs.
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
-Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
+Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of Foxfire from these same files.
 
 ### Refresh a stage atlas
 
-Foxfire and Driftline play from the `assets/atlas.png` in each game's folder. To change one, run its Blood recipe from the repository root. `./rend art` prints a private folder under `.rend/art/` and leaves the game files untouched. The folder includes `inputs.json`, a list of the files the recipe read.
+Foxfire reads `assets/atlas.png` from its game folder. To change it, run the Blood recipe from the repository root. `./rend art` prints a private folder under `.rend/art/` and leaves the game files untouched. The folder includes `inputs.json`, a list of the files the recipe read.
 
 **Foxfire.** Start with the painted 1024 × 512 atlas and [342 × 190 bough](../examples/foxfire/assets/bough.png). The [recipe](../examples/foxfire/recipe/src/main.blood) uses the [painter](../examples/foxfire/art/painter/src) to replace the hanging branch and three crow poses, then stamps the capitals. It keeps the other sprites from the original atlas.
 
@@ -731,16 +721,6 @@ ls "$fox"
 ```
 
 Inspect `$fox/atlas.png`. To use it, copy it to `examples/foxfire/assets/atlas.png`. If the letter widths changed, replace the value of `FACE` in [Foxfire's scene](../examples/foxfire/src/scene.blood) with the expression in `$fox/letters.blood`.
-
-**Driftline.** The [recipe](../examples/driftline/recipe/src/main.blood) needs the vehicle renders and their coverage masks in `.rend/driftline-cars/`. To make them on a Mac, run `./scripts/bloodshot setup` in a [Bloodshot checkout](https://github.com/anomalyco/bloodshot), then run the [bake script](../tools/art/bloodshot/bake-driftline.sh) from Rend. It copies the [vehicle model](../tools/art/bloodshot/driftline_cars.blood) into that checkout and replaces the previous renders. Skip the first command if the renders are already current.
-
-```sh
-tools/art/bloodshot/bake-driftline.sh /path/to/bloodshot
-cars=$(./rend art driftline)
-ls "$cars"
-```
-
-Inspect `$cars/atlas.png` and `$cars/vehicles.blood` together. The table locates every view of each car in that atlas and places its lamps, exhausts and tires. To use the pair, copy the picture to `examples/driftline/assets/atlas.png` and the table to `examples/driftline/src/vehicles.blood`. Check `$cars/letters.blood` against `FACE` in [Driftline's scene](../examples/driftline/src/scene.blood) as well. Play the updated game with `./rend run driftline` or `./rend run foxfire`.
 
 ### Ask for a picture
 
@@ -992,7 +972,7 @@ Every game exports [the same functions](../tools/pixels/session.blood.in) with t
 
 A typed run waits while flag 1024 is set and ends with flag 16384 for a win or 32768 for a loss. `rend_rest` holds it until the next press. `rend_events` writes the two words of [events](preview-protocol.md#events-and-seeds) of the last tick for a project with `sounds` or `vibration`. A script may leave out the earlier world and never waits, and neither does a recording or a demo. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
 
-When you change the fields of a world, change `tape.magic` and give the reason an old recording no longer plays under `tape.retired`, as [Driftline](../examples/driftline/export.json) does.
+When you change the fields of a world, change `tape.magic` and give the reason an old recording no longer plays under `tape.retired`, as [Foxfire](../examples/foxfire/export.json) does.
 
 ### Pass messages with a tick
 

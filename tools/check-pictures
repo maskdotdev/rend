@@ -7,7 +7,6 @@ dir=$(mktemp -d "${TMPDIR:-/tmp}/rend-pictures.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 
 # Chromium draws on the processor and rounds like Blood. What is left are single levels and a few pixels one place over.
-# Wispwake has the most of these.
 compare() {
     ./rend playtest "$1" --policy "$2" --seed "$3" --save "$dir/$1-$2" > /dev/null
     ./rend replay "$1" "$dir/$1-$2" --target web --evidence .rend/qa/runs > "$dir/$1-$2.json"
@@ -24,13 +23,9 @@ while read -r game policy seed; do
     ran=1
     compare "$game" "$policy" "$seed" < /dev/null
 done <<GAMES
-clash parry 1
-driftline pilot 1
-driftline daring 2
 foxfire pilot 1
 foxfire survivor 2
 riftfall scout 1
-sunskip jump 1
-wispwake tune 1
+riftfall duelist 2
 GAMES
-[ "$ran" = 1 ] || { echo 'Name clash, driftline, foxfire, riftfall, sunskip or wispwake.' >&2; exit 2; }
+[ "$ran" = 1 ] || { echo 'Name foxfire or riftfall.' >&2; exit 2; }

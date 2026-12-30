@@ -154,9 +154,9 @@ priv fn beacon_refuses(b: Bench, args: [str], says: str) needs { std.sys.Process
 priv fn beacon_drawn(b: Bench, root: str, home: str, renderer: str, live: bool) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     if renderer != "pixels" {
-        let of = if renderer == "stage" { "wispwake" } else { "sunskip" }
+        let of = if renderer == "stage" { "stage/assets" } else { "sprites" }
         let files: Vec<str> = if renderer == "stage" { ["atlas.png", "lake.png", "material.json"] } else { ["atlas.png"] }
-        for file in files { copied("$root/examples/$of/assets/$file", "$home/assets/$file")? }
+        for file in files { copied("$root/tests/fixtures/$of/$file", "$home/assets/$file")? }
     }
     write("$home/export.json", BEACON_SETTINGS.replace("RENDERER", renderer))?
     // The game's own server hears which renderer was chosen, who sits where and the rest of the command.

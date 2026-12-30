@@ -1,8 +1,7 @@
 // Tests the preview verifier against a small contract mock with deliberate faults.
-// Set REND_WASM to a wispwake module to run the same receipt checks on the real game.
-// Usage: [REND_WASM=<wispwake.wasm>] node --test tests/preview-verify.mjs
+// Real module checks live in preview-encounter-verify.mjs.
+// Usage: node --test tests/preview-verify.mjs
 import { strict as assert } from "node:assert";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
@@ -232,26 +231,4 @@ test("receipts replay exactly and tampering is named", () => {
   const bytes = module();
   checkReceipts(mock.verifyFrame, { createGame, frameHash }, bytes);
   assert.equal(bytes.live, 0);
-});
-
-const wasm = process.env.REND_WASM;
-test("the real module passes the same checks", { skip: wasm ? false : "REND_WASM is not set" }, async () => {
-  const bytes = readFileSync(wasm);
-  const { checkModule, verifyFrame } = await import("../tools/preview/verify.mjs");
-  assert.equal(checkModule(bytes).ok, true);
-  const { createGameSync, frameHash } = await import("../platform/web/game.mjs");
-  checkReceipts(verifyFrame, { createGame: createGameSync, frameHash }, bytes);
-  const live = host({ createGame: createGameSync, frameHash }, bytes);
-  try {
-    const point = { ...IDLE, x: 906, y: 48, pointer: 1 };
-    live.call({ ...point, op: 1 });
-    const start = live.call();
-    const release = { ...point, op: 2 };
-    const end = live.call(release);
-    assert.equal(end.paused, false);
-    assert.equal(end.activated, 3);
-    assert.equal(verifyFrame(bytes, start, release, end).hash, live.call().hash);
-  } finally {
-    live.destroy();
-  }
 });

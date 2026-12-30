@@ -24,30 +24,16 @@ const runtime = [
   "site/public/play.mjs",
   "site/hosted.mjs",
   "site/compile.mjs",
-  "site/delivery.mjs",
   "site/editor.mjs",
-  "site/fork.mjs",
   "site/server.mjs",
   "site/package-lock.json",
-  "site/cloud/variants.mjs",
-]
-const quiver = [
-  "engine",
-  "examples/quiver",
-  "platform",
-  "tools",
-  "package.lock",
-  "rend",
-  "site/compile.mjs",
-  "site/delivery.mjs",
-  "site/cloud/variants.mjs",
 ]
 function stamp(commit, inputs) {
   const bytes = execFileSync("git", ["ls-tree", "-r", commit, "--", ...inputs])
   return createHash("sha256").update(bytes).digest("hex")
 }
 export function stamps(commit) {
-  return { runtime: stamp(commit, runtime), quiver: stamp(commit, quiver) }
+  return { runtime: stamp(commit, runtime) }
 }
 export function cached(name) {
   const root = process.env.REND_SITE_VERIFIED

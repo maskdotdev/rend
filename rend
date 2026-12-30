@@ -10,7 +10,7 @@
 #   ./rend plate PAINTING OUT.mrl   make a full-screen backdrop from a painting
 #   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend studio          edit, play and export a scene in the native Blood app
-#   ./rend dev             preview Wispwake with hot reload
+#   ./rend dev             preview Foxfire with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
 #   ./rend --renderer quads run GAME   select a second presentation declared by the game
@@ -30,9 +30,9 @@
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play the siege on Mac and web, search it or pack it to share
-#   ./rend live ARGS...    control Wispwake or a named game
+#   ./rend live ARGS...    control Foxfire or a named game
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
-#   ./rend ota ARGS...     try signed local updates of Wispwake
+#   ./rend ota ARGS...     try signed local updates of Foxfire
 #   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
@@ -313,7 +313,7 @@ fingerprint() (
 
 # Sets cli to a binary built from the current sources, or exits.
 select_cli() {
-    key=$(fingerprint engine examples/targets tools/cli) || die 'could not read the sources. Try again.'
+    key=$(fingerprint engine tools/cli) || die 'could not read the sources. Try again.'
     cli=$state/bin/$key/rend
 }
 

@@ -321,7 +321,7 @@ def check_corruption(rend):
     rend.cli("record", "wrong-target", "original.rendcase")
     text = (rend.folder / "original.rendcase").read_text()
     row = rend.cli("explain", "original.rendcase")["first_failure"] - 1
-    golden = pathlib.Path(__file__).resolve().parents[1] / "examples/targets/cases/wrong-target.rendcase"
+    golden = pathlib.Path(__file__).resolve().parents[1] / "tools/cli/targets/cases/wrong-target.rendcase"
     check(golden.read_text() == text, "the checked-in case and a new recording disagree")
 
     def write(name, content):

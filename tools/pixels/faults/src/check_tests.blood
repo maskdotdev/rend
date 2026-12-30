@@ -442,11 +442,11 @@ test "players: the module presses what machine code presses" {
 test "command: a game of this repository passes and mistakes are refused" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let ran = rend(root, ["check", "quiver", "--json"])?
+        let ran = rend(root, ["check", "foxfire", "--json"])?
         let report = std.json.Value.parse(ran.out)?
-        assert ran.status == 0 && (member(report, "passed").as_bool() ?? false) && text(report, "game") == "quiver" && (member(report, "format").as_u64() ?? 0) == 1
+        assert ran.status == 0 && (member(report, "passed").as_bool() ?? false) && text(report, "game") == "foxfire" && (member(report, "format").as_u64() ?? 0) == 1
         assert member(report, "score").is_null() && text(report, "meaning").contains("does not mean the game is good")
-        let wrong: [Vec<str>; 4] = [["check"], ["check", "quiver", "--trials", "3"], ["check", "nothing"], ["check", "quiver", "file"]]
+        let wrong: [Vec<str>; 4] = [["check"], ["check", "foxfire", "--trials", "3"], ["check", "nothing"], ["check", "foxfire", "file"]]
         for args in wrong {
             let refused = rend(root, args)?
             assert refused.status != 0 && refused.out == "" && refused.err.starts_with("rend: ")

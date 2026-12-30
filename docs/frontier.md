@@ -1,5 +1,7 @@
 # The frontier plan
 
+> The milestones below include historical targets and examples. See [the game catalog](games.md) for current projects and [the engineering plan](engineering-plan.md) for ongoing work.
+
 [Quickstart](../README.md) · [Architecture](architecture.md) · [Roadmap](roadmap.md) · [Delivery](delivery.md)
 
 **A Rend game is a pure function over one flat block of memory, so the engine can play it thousands of times between two frames.** Every ambitious feature below follows from that. Engines built on object graphs, floating point physics and wall-clock callbacks would have to break their existing games to follow.
@@ -99,7 +101,7 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 2. **Add CI.** [The workflow](../.github/workflows/check.yml) runs `./tools/check` and `./tools/check-pixels`. The [MIT license](../LICENSE) covers code and documentation text only. [Separate terms](../LICENSE-ASSETS.md) cover artwork and audio.
 3. **Finish the one-second loop.** `--watch` and `--against` work on Linux. The last build step costs about 0.68 s, nearly all of it LLVM optimizing the one unit that changed. Try smaller units first. Development builds compile in 0.23 to 0.29 s, but the runs then take at least that much longer. The curve search avoids the build. Compiling many copies of Driftline into one worker took 6.0 s for 4 and 9.0 s for 16, and one warm build for each setting about 1.2 s. Instead, one build reads the constants from a table in the executable, and writing another setting into those bytes takes 0.6 ms (all measured on a busy machine). Then measure it on a Mac, where the worker links with full LTO.
 4. **Play the games.** Put them on a phone with [`./rend share`](games.md#let-people-play), play what you feel like and fix what the runs show. This replaces the blind rating of about 20 variants, which is ready but paused.
-5. **One way to write a game.** The website plays [Driftline and Foxfire](worlds.md) through the same session as the terminal, and `cabinet` is gone. Each game's rules now stand directly on its `World`, 270 lines shorter in all and with modules about 9% smaller. Every tick, picture, recording and save stayed the same (483,000 ticks compared). Sunskip keeps the old one-button loop as [a file of its own](../examples/sunskip/src/arcade.blood). One piece is left. [`tools/siege/bridge`](../tools/siege/bridge) serves the window with 100,000 fighters, which draws on two cores. The shared Mac player draws on one, so moving now would give up the 120 Hz result. The draw list is ready for it.
+5. **One way to write a game.** The website plays [Driftline and Foxfire](worlds.md) through the same session as the terminal, and `cabinet` is gone. Each game's rules now stand directly on its `World`, 270 lines shorter in all and with modules about 9% smaller. Every tick, picture, recording and save stayed the same (483,000 ticks compared). Sunskip keeps the old one-button loop as [a file of its own](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/arcade.blood). One piece is left. [`tools/siege/bridge`](../tools/siege/bridge) serves the window with 100,000 fighters, which draws on two cores. The shared Mac player draws on one, so moving now would give up the 120 Hz result. The draw list is ready for it.
 
 ## What would change the plan
 

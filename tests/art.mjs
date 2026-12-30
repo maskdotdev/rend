@@ -117,7 +117,7 @@ test("the canvas reference installs the locked packages, but only for a valid re
 })
 
 test("native packing uses bitmap fonts and smoothing without installing canvas", () => {
-  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const png = readFileSync(join(root, "tests/fixtures/sprites/favicon.png"))
   const project = game({ sprites: [{ file: "a.png", width: 128, height: 128, scaled: [59, 61], smooth: true }],
     fonts: [{ family: "cinzel", size: 19 }, { family: "fira-sans", size: 16 }] }, { "a.png": png })
   const { run, log } = packBare(project)
@@ -259,7 +259,7 @@ test("quad adapters get the same trimmed sprite rows and glyphs directly from Bl
 })
 
 test("Blood resolves filter half ties at original size and handles resized PNG cells", drawing, async () => {
-  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const png = readFileSync(join(root, "tests/fixtures/sprites/favicon.png"))
   const project = game({ sprites: [{ file: "cell.png", width: 128, height: 128, smooth: true }] }, { "cell.png": png })
   for (const scaled of [[128, 128], [63, 60], [161, 158]]) {
     writeFileSync(join(project.home, "assets/pack.json"), JSON.stringify({
@@ -408,7 +408,7 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
   const project = game(recipe, { "click.wav": wav(tone(400)) }, audio(1))
   const { home } = project
   const name = "atlas_" + scratch.split("-").at(-1).toLowerCase()
-  const config = JSON.parse(readFileSync(join(root, "examples/quiver/export.json")))
+  const config = JSON.parse(readFileSync(join(root, "tests/fixtures/counter/export.json")))
   writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, art: true, audio: { rate: 11025 } }))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [] }`)
   mkdirSync(join(home, "src"))
@@ -441,7 +441,7 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     sheet.width = 256
     sheet.height = 128
     project.height = 256
-    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, height: 256, art: true, audio: { rate: 11025 } }))
+    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, width: 256, height: 256, art: true, audio: { rate: 11025 } }))
     const data = Buffer.alloc(256 * 256 * 4)
     for (let i = 0; i < 65536; i++) data.writeUInt32BE((i % 256) * 0x1010100 + (i >> 8), 4 * i)
     writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))

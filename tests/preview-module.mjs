@@ -339,7 +339,7 @@ test("loading asks for a same-origin file and checks the response", async (t) =>
 const compiled = process.env.REND_GAME_WASM;
 test("a compiled game follows the contract", { skip: compiled ? false : "set REND_GAME_WASM" }, async () => {
   const game = await createGame(readFileSync(compiled));
-  if (process.env.REND_REAL_BUILD) assert.equal(game.canStep, true, "Wispwake must export rend_step");
+  assert.equal(game.canStep, true, "The compiled game must export rend_step");
   let frame = game.frame(request());
   let state = frame.slice(0, 32);
   const hash = frameHash(frame);
@@ -353,7 +353,7 @@ test("a compiled game follows the contract", { skip: compiled ? false : "set REN
   }
   const rejected = [
     [{ abi: 1, state }, 2], [{ state: state.with(0, 2) }, 3], [{ expected: state[1] + 1, state }, 5],
-    [{ ticks: 9, state }, 6], [{ op: 8, state }, 6],
+    [{ ticks: 9, state }, 6], [{ op: 11, state }, 6],
   ];
   for (const [fields, code] of rejected) {
     assert.throws(() => game.frame(request(fields)), (error) => error.status === code, `status ${code}`);

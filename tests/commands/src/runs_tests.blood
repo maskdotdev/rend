@@ -6,21 +6,21 @@ namespace commands
 // must replay as it was played, even after the rules have changed. Everything here goes through the two real commands, and the
 // runs come from the other player. How a note is read and written is checked in runs_tests.blood beside the command.
 
-const HITS: u64 = 7
-const SHOTS: u64 = 6
-const CENTERS: u64 = 8
+const PRESSED: u64 = 1
+const TICKS: u64 = 0
+const CHANGES: u64 = 2
 
-/// A run of Quiver, or only its first ticks.
-fn shot(mut w: projects.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { projects.Invalid } {
-    let all = played(mut w, "QVR1", seed, [], policy, true)?
+/// A run of the counter fixture, or only its first ticks.
+fn counted_run(mut w: projects.Witness, seed: u32, policy: u32, limit: u64 = 1000000000) -> Run fails { projects.Invalid } {
+    let all = played(mut w, "CNT1", seed, [], policy, true)?
     if limit >= all.keys.len() { return all }
     let (keys, last) = (all.keys[..limit].to_vec(), all.worlds[limit].clone())
     let hash = hashed(last)
-    Run { seed, bytes: taped("QVR1", seed, keys, hash), keys, worlds: [last], outcome: "running", hash }
+    Run { seed, bytes: taped("CNT1", seed, keys, hash), keys, worlds: [last], outcome: "running", hash }
 }
 fn measured(run: Run) -> str {
     let last = run.worlds[run.worlds.len() - 1].clone()
-    "{\"hits\":${last[HITS]},\"shots\":${last[SHOTS]},\"centers\":${last[CENTERS]}}"
+    "{\"pressed\":${last[PRESSED]},\"ticks\":${last[TICKS]},\"changes\":${last[CHANGES]}}"
 }
 
 @timeout(ms: 600000)
@@ -29,9 +29,9 @@ test "runs: a page cannot make the computer keep something else" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, "quiver")?
-        let (rules, first) = (w.rules(), shot(mut w, 2, 0)?)
-        let s = shared(root, kept, ["quiver"])?
+        let w = projects.witness(root, COUNTER)?
+        let (rules, first) = (w.rules(), counted_run(mut w, 2, 0)?)
+        let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
         let run = sent(rules, first.bytes)
         let long = "x".repeat(201)
@@ -43,17 +43,17 @@ test "runs: a page cannot make the computer keep something else" {
             ("an endless text", "marks", "[{\"at\":1,\"says\":\"Dull\",\"text\":\"$long\"}]"), ("too many marks", "marks", "[$many]"), ("a time before the page", "began", "-5"),
             ("no screen", "screen", ""),
         ]
-        for body in ["null", "[]"] { assert s.asks("POST", "/quiver/run", s.own(), body)?.status == 400 }
-        for (what, name, value) in wrong { assert (what.clone(), s.sends("quiver", fields(run, [(name.clone(), value.clone())]))?) == (what.clone(), 400) }
+        for body in ["null", "[]"] { assert s.asks("POST", "/counter/run", s.own(), body)?.status == 400 }
+        for (what, name, value) in wrong { assert (what.clone(), s.sends("counter", fields(run, [(name.clone(), value.clone())]))?) == (what.clone(), 400) }
         assert files(kept)? == ["secret"]
         let until = std.sys.Clock.now() + PATIENCE
         loop {
-            let lines: Vec<str> = [line.clone() for line in s.it.said if line.starts_with("quiver refused a run. ")]
+            let lines: Vec<str> = [line.clone() for line in s.it.said if line.starts_with("counter refused a run. ")]
             if lines.len() == wrong.len() + 2 { break }
             s.it.hears(until)?
         }
         // The same run without a mistake is welcome.
-        assert s.sends("quiver", run)? == 200 && files(kept)? == ["quiver", "secret"]
+        assert s.sends("counter", run)? == 200 && files(kept)? == ["counter", "secret"]
     }
 }
 
@@ -63,22 +63,22 @@ test "runs: a run grows with its copies and an old copy changes nothing" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, "quiver")?
-        let (rules, first, half) = (w.rules(), shot(mut w, 2, 0)?, shot(mut w, 2, 0, 40)?)
+        let w = projects.witness(root, COUNTER)?
+        let (rules, first, half) = (w.rules(), counted_run(mut w, 2, 0)?, counted_run(mut w, 2, 0, 40)?)
         assert first.keys.len() > 40
-        let s = shared(root, kept, ["quiver"])?
+        let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
-        let file = "$kept/quiver/$VISIT-1"
-        assert s.sends("quiver", sent(rules, half.bytes))? == 200
+        let file = "$kept/counter/$VISIT-1"
+        assert s.sends("counter", sent(rules, half.bytes))? == 200
         assert text(std.json.Value.parse(read("$file.json")?)?, "inputs") == "40"
-        assert s.sends("quiver", fields(sent(rules, first.bytes), [("copy", "3"), ("left", "true"), ("extra", "\"ignored\"")]))? == 200
-        assert s.sends("quiver", fields(sent(rules, half.bytes), [("copy", "2")]))? == 200 // the page must not send it again
-        assert files("$kept/quiver")? == ["$VISIT-1.json", "$VISIT-1.qvr"]
-        assert bytes("$file.qvr")? == first.bytes
+        assert s.sends("counter", fields(sent(rules, first.bytes), [("copy", "3"), ("left", "true"), ("extra", "\"ignored\"")]))? == 200
+        assert s.sends("counter", fields(sent(rules, half.bytes), [("copy", "2")]))? == 200 // the page must not send it again
+        assert files("$kept/counter")? == ["$VISIT-1.cnt", "$VISIT-1.json"]
+        assert bytes("$file.cnt")? == first.bytes
 
         let note = std.json.Value.parse(read("$file.json")?)?
         let wanted: Vec<(str, str)> = [
-            ("format", "1"), ("game", "\"quiver\""), ("visit", quoted(VISIT)), ("run", "1"), ("copy", "3"), ("rules", quoted(rules)), ("metrics", "[\"hits\",\"shots\",\"centers\"]"),
+            ("format", "1"), ("game", "\"counter\""), ("visit", quoted(VISIT)), ("run", "1"), ("copy", "3"), ("rules", quoted(rules)), ("metrics", "[\"pressed\",\"ticks\",\"changes\"]"),
             ("player", "\"0123abcd\""), ("inputs", "${first.keys.len()}"), ("over", "false"), ("left", "true"), ("began", "1500"), ("last", "9000"), ("marks", "[]"),
             ("screen", "{\"width\":844,\"height\":390,\"touch\":true}"),
         ]
@@ -93,15 +93,15 @@ test "runs: the report says what happened, under the rules of each run" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let game = archery(root)?
+        let game = counter_copy(root)?
         defer { game.gone() }
-        write(game.source, std.bytes.of_str(harder(game)?))?
+        write(game.source, std.bytes.of_str(doubled(game)?))?
         let before = projects.witness(root, game.home)?
-        let (earlier, old) = (before.rules(), shot(mut before, 3, 1)?)
+        let (earlier, old) = (before.rules(), counted_run(mut before, 3, 1)?)
         write(game.source, std.bytes.of_str(game.original))?
         let w = projects.witness(root, game.home)?
-        let (rules, first, short) = (w.rules(), shot(mut w, 2, 0)?, shot(mut w, 4, 0, 30)?)
-        assert earlier != rules && old.hash != shot(mut w, 3, 1)?.hash // the edit must change this run
+        let (rules, first, short) = (w.rules(), counted_run(mut w, 2, 0)?, counted_run(mut w, 4, 0, 30)?)
+        assert earlier != rules && old.hash != counted_run(mut w, 3, 1)?.hash // the edit must change this run
 
         let s = shared(root, kept, [game.home.clone()])?
         defer share_end(move s)
@@ -124,7 +124,7 @@ test "runs: the report says what happened, under the rules of each run" {
         let look = at(found, "look")
         assert each(look, "run")[..3] == ["3", "1", "3"] && [what.split(" ")[0].clone() for what in each(look, "what")][..3] == ["Dull", "Fun", "left"]
         let commands = each(look, "command")
-        assert follow(commands[0], ["./rend replay ", " ", ".qvr --sheet ", "-25.png --at 0,25,30"]) && commands[0].starts_with("./rend replay ") && commands[0].ends_with(" --at 0,25,30")
+        assert follow(commands[0], ["./rend replay ", " ", ".cnt --sheet ", "-25.png --at 0,25,30"]) && commands[0].starts_with("./rend replay ") && commands[0].ends_with(" --at 0,25,30")
         assert commands[1].contains(" --rules ${earlier[..12]} --sheet ") && !commands[0].contains("--rules")
         for i in 0..commands.len() { for j in 0..i { assert commands[i] != commands[j] } }
         let words = runs(root, kept, [game.home.clone()])?
@@ -133,7 +133,7 @@ test "runs: the report says what happened, under the rules of each run" {
         assert !words.lower().contains("score")
         assert each(at(runs_report(root, kept, [game.home.clone(), "--last", "1"])?, "runs"), "visit") == [later]
 
-        assert runs(root, "$kept/nobody", [])?.contains("Nobody") && runs(root, "$kept/nobody", ["quiver"])?.contains("Nobody has played quiver")
+        assert runs(root, "$kept/nobody", [])?.contains("Nobody") && runs(root, "$kept/nobody", [COUNTER])?.contains("Nobody has played counter")
     }
 }
 
@@ -143,28 +143,28 @@ test "runs: opening the page again is another run and not the end" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, "quiver")?
-        let run = fields(sent(w.rules(), shot(mut w, 2, 0)?.bytes), [("left", "true"), ("began", "2000"), ("last", "12000")])
-        let s = shared(root, kept, ["quiver"])?
+        let w = projects.witness(root, "foxfire")?
+        let run = fields(sent(w.rules(), played(mut w, "FOX2", 2, [], 1, false)?.bytes), [("left", "true"), ("began", "2000"), ("last", "12000")])
+        let s = shared(root, kept, ["foxfire"])?
         defer share_end(move s)
         for (time, player) in [("0900", "0123abcd"), ("0901", "0123abcd"), ("0902", "ffff0000"), ("0950", "0123abcd")] {
-            assert s.sends("quiver", fields(run, [("visit", quoted("20261226-${time}00000-0000$time")), ("player", quoted(player))]))? == 200
+            assert s.sends("foxfire", fields(run, [("visit", quoted("20261226-${time}00000-0000$time")), ("player", quoted(player))]))? == 200
         }
-        let found = runs_report(root, kept, ["quiver"])?
+        let found = runs_report(root, kept, ["foxfire"])?
         assert each(at(found, "runs"), "again") == ["50", "null", "null", "null"] && each(at(found, "runs"), "back") == ["null", "2930", "null", "null"]
-        assert follow(runs(root, kept, ["quiver"])?, ["again after 50 s", "back after 49 min", "then left"])
+        assert follow(runs(root, kept, ["foxfire"])?, ["again after 50 s", "back after 49 min", "then left"])
         let (whats, numbers) = (each(at(found, "look"), "what"), each(at(found, "look"), "run"))
         assert [numbers[i].clone() for i in 0..whats.len() if whats[i].contains("stopped playing")] == ["4", "3", "2"]
 
         // All games at once, with one more run on the last page, where the game itself stopped.
         let ended = fields(run, [("visit", quoted("20261226-095000000-00000950")), ("run", "2"), ("began", "20000"), ("last", "30000"), ("error", "\"no more memory\""),
             ("marks", "[{\"at\":1,\"says\":\"Fun\"},{\"at\":9,\"says\":\"Dull\"}]")])
-        assert s.sends("quiver", ended)? == 200
+        assert s.sends("foxfire", ended)? == 200
         let every = runs_report(root, kept, [])?
-        assert each(every, "game") == ["quiver"] && each(every, "runs") == ["5"] && each(every, "browsers") == ["2"] && each(every, "visits") == ["4"]
+        assert each(every, "game") == ["foxfire"] && each(every, "runs") == ["5"] && each(every, "browsers") == ["2"] && each(every, "visits") == ["4"]
         assert each(every, "marks") == ["2"] && each(every, "stopped") == ["1"]
         let overview = runs(root, kept, [])?
-        assert overview.starts_with("quiver ") && follow(overview, ["5 runs ", "2 browsers, 4 visits, 2 marks, stopped 1 time"])
+        assert overview.starts_with("foxfire ") && follow(overview, ["5 runs ", "2 browsers, 4 visits, 2 marks, stopped 1 time"])
     }
 }
 
@@ -174,23 +174,23 @@ test "runs: earlier rules may have measured something else, or be gone" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let w = projects.witness(root, "quiver")?
-        let (rules, first) = (w.rules(), shot(mut w, 2, 0)?)
-        let s = shared(root, kept, ["quiver"])?
+        let w = projects.witness(root, COUNTER)?
+        let (rules, first) = (w.rules(), counted_run(mut w, 2, 0)?)
+        let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
-        assert s.sends("quiver", fields(sent(rules, first.bytes), [("marks", "[{\"at\":9,\"says\":\"Unfair\",\"practice\":true}]")]))? == 200
-        assert each(at(runs_report(root, kept, ["quiver"])?, "runs"), "metrics") == [measured(first)]
-        edit("$kept/quiver/$VISIT-1.json", "\"hits\"", "\"points\", \"hits\"")?
-        let found = runs_report(root, kept, ["quiver"])?
+        assert s.sends("counter", fields(sent(rules, first.bytes), [("marks", "[{\"at\":9,\"says\":\"Unfair\",\"practice\":true}]")]))? == 200
+        assert each(at(runs_report(root, kept, [COUNTER])?, "runs"), "metrics") == [measured(first)]
+        edit("$kept/counter/$VISIT-1.json", "\"pressed\"", "\"points\", \"pressed\"")?
+        let found = runs_report(root, kept, [COUNTER])?
         let all = at(found, "runs")
         assert each(all, "verified") == ["true"] && each(all, "outcome") == [first.outcome.clone()] && each(all, "metrics") == ["{}"]
-        assert runs(root, kept, ["quiver"])?.contains("Unfair in practice\n")
+        assert runs(root, kept, [COUNTER])?.contains("Unfair in practice\n")
         for what in each(at(found, "look"), "what") { assert !what.contains("Unfair") } // no picture of the run shows the practice
 
         // A run whose rules are gone is still listed.
-        assert s.sends("quiver", fields(sent("0".repeat(24), first.bytes), [("copy", "2")]))? == 200
-        assert follow(runs(root, kept, ["quiver"])?, ["cannot be replayed ", "\n", "No build of quiver"])
-        assert text(runs_report(root, kept, ["quiver"])?, "look") == "[]"
+        assert s.sends("counter", fields(sent("0".repeat(24), first.bytes), [("copy", "2")]))? == 200
+        assert follow(runs(root, kept, [COUNTER])?, ["cannot be replayed ", "\n", "No build of counter"])
+        assert text(runs_report(root, kept, [COUNTER])?, "look") == "[]"
     }
 }
 
@@ -201,11 +201,11 @@ test "runs: the server answers its own pages and nobody else" {
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
         // Two games in folders of their own. One does not compile.
-        let (game, bad) = (archery(root)?, archery(root, "fletcher")?)
+        let (game, bad) = (counter_copy(root)?, counter_copy(root, "fletcher")?)
         defer { game.gone(); bad.gone() }
         write(bad.source, std.bytes.of_str("namespace ${bad.name}\n\nfn nothing( {\n"))?
         let w = projects.witness(root, game.home)?
-        let first = shot(mut w, 2, 0)?
+        let first = counted_run(mut w, 2, 0)?
         let s = shared(root, kept, [game.home.clone(), bad.home.clone()])?
         defer share_end(move s)
         assert s.offered == [game.name.clone()]
@@ -259,12 +259,12 @@ test "runs: the server answers its own pages and nobody else" {
         tell(slow, raw[cut..])?
         tell(slow, std.bytes.of_str("\r\n0\r\n\r\n"))?
         assert heard(slow)?.status == 200
-        assert files("$kept/${game.name}")? == ["$visit-1.json", "$visit-1.qvr"]
+        assert files("$kept/${game.name}")? == ["$visit-1.cnt", "$visit-1.json"]
         assert text(std.json.Value.parse(read("$kept/${game.name}/$visit-1.json")?)?, "marks.0.text") == "olé"
         assert s.it.says("${game.name} $visit run 1, ")?.ends_with(" s, over, Fun")
 
         // An edit is in the next page. Its build must not hold up anyone else.
-        write(game.source, std.bytes.of_str(harder(game)?))?
+        write(game.source, std.bytes.of_str(doubled(game)?))?
         let waiting = dial(s)?
         defer std.sys.Net.close_quiet(move waiting)
         tell(waiting, std.bytes.of_str("${heading(s, "GET", "/${game.name}/", [])}\r\n"))?
@@ -291,14 +291,14 @@ test "runs: a wrong start says what to do" {
         let root = home()?
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
-        let s = shared(root, kept, ["quiver"])?
+        let s = shared(root, kept, [COUNTER])?
         defer share_end(move s)
         let wrong: Vec<(Vec<str>, str)> = [
-            (["quiver", "--port", "${s.port}"], "Something else uses this port. Choose another with --port\n"), (["quiver", "--port", "65536"], "--port must be a whole number from 0 to 65535\n"),
-            (["quiver", "--host", "0.0.0.0"], "--host needs one address of this computer"), (["quiver", "--host", "::"], "--host needs one address of this computer"),
-            (["quiver", "--host", "localhost"], "--host needs one address of this computer"), (["quiver", "--host", "300.1.1.1"], "--host needs one address of this computer"),
-            (["quiver", "--host", "192.0.2.1", "--port", "0"], "192.0.2.1 is no address of this computer. It has "),
-            (["quiver", "--flag", "right"], "--flag needs a place from top-left, top, bottom-left, bottom-right\n"), (["quiver", "--score"], "share has no --score option"),
+            ([COUNTER, "--port", "${s.port}"], "Something else uses this port. Choose another with --port\n"), ([COUNTER, "--port", "65536"], "--port must be a whole number from 0 to 65535\n"),
+            ([COUNTER, "--host", "0.0.0.0"], "--host needs one address of this computer"), ([COUNTER, "--host", "::"], "--host needs one address of this computer"),
+            ([COUNTER, "--host", "localhost"], "--host needs one address of this computer"), ([COUNTER, "--host", "300.1.1.1"], "--host needs one address of this computer"),
+            ([COUNTER, "--host", "192.0.2.1", "--port", "0"], "192.0.2.1 is no address of this computer. It has "),
+            ([COUNTER, "--flag", "right"], "--flag needs a place from top-left, top, bottom-left, bottom-right\n"), ([COUNTER, "--score"], "share has no --score option"),
         ]
         for (args, why) in wrong {
             let said = run("/usr/bin/env", joined(["REND_SHARE_DIR=$kept", "$root/rend", "share"], args), root, 60)? // one that starts would never end

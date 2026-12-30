@@ -32,7 +32,7 @@ function readPackage(folder) {
     throw Error("receipt.json does not describe the light player")
   }
   if (receipt.sha256 !== hash) throw Error("Sunskip.zip differs from its receipt")
-  if (!isDeepStrictEqual(receipt.memory, projects("light-budget", ["examples/sunskip"], receipt.files))) {
+  if (!isDeepStrictEqual(receipt.memory, projects("light-budget", ["tests/fixtures/sprites"], receipt.files))) {
     throw Error("The receipt's memory budget differs from this project")
   }
   return { sha256: hash, memory: receipt.memory }

@@ -45,7 +45,7 @@ priv fn screen(root: str, browser: bool, portable: bool)
 
 /// A game that asks for no screen has to pay for none in its page.
 priv fn screen_apart(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let page = read(b.page(b.project("quiver")?, "")?)?
+    let page = read(b.page(b.project("foxfire")?, "")?)?
     for part in ["visualViewport", "deltaMode", "deltaY", "first screen size", "id=\"safe\""] {
         need(!page.contains(part), "A page without a screen of its own has $part")?
     }

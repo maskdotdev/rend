@@ -65,7 +65,9 @@
   background: center/cover var(--scene);
   z-index: -1;
 }
+.gameCard img,
 .gameCard canvas {
+  object-fit: cover;
   width: 100%;
   height: 100%;
   display: block;
@@ -100,9 +102,6 @@
 }
 .gameCard[data-cartridge="foxfire"] {
   --scene: url(/art/foxfire.webp);
-}
-.gameCard[data-cartridge="driftline"] {
-  --scene: url(/art/driftline.webp);
 }
 .gameCard figure::after {
   content: "";
@@ -167,39 +166,6 @@
   .gameCard:focus-visible figure::after {
     animation: rendPlay 0.55s cubic-bezier(0.27, 0.6, 0.33, 0.95);
   }
-}
-#seeGames {
-  min-height: 40px;
-  min-width: 111px;
-  padding-inline: 15px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  color: var(--page);
-  background: var(--text);
-  font-size: 14px;
-  font-weight: 800;
-}
-#seeGames:hover {
-  color: white;
-  background: #de1732;
-  text-decoration: none;
-}
-#shaderUI:has(#leaveClash:not([hidden])) #seeGames,
-#shaderUI:has(#leaveClash[hidden]) .sceneBar #parry {
-  display: none;
-}
-#fx #parry {
-  width: 100%;
-  height: 36px;
-  margin-top: 12px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: 13px;
-}
-#fx #parry:hover {
-  background: var(--text);
-  color: var(--page);
 }
 #renderLayer {
   clip-path: polygon(0 0, calc(var(--wipe, 112%) + 8%) 0, calc(var(--wipe, 112%) - 8%) 100%, 0 100%);
@@ -367,71 +333,5 @@
   }
   #heartCount {
     right: 7px;
-  }
-}
-
-#shaderUI #lighting {
-  width: auto;
-  padding-inline: 9px;
-  gap: 8px;
-  display: inline-flex;
-  align-items: center;
-  text-transform: none;
-  font:
-    800 14px Manrope,
-    sans-serif;
-  letter-spacing: 0;
-}
-#strike span {
-  position: absolute;
-  white-space: nowrap;
-  top: 75%;
-  left: 50%;
-  transform: translate(-50%, 8px);
-  background: #19131bd9;
-  color: #fff;
-  padding: 7px 11px;
-  font: 12px var(--mono);
-  opacity: 0;
-  transition:
-    opacity 0.16s,
-    transform 0.2s;
-}
-#strike:hover span,
-#strike:focus-visible span {
-  opacity: 1;
-  transform: translate(-50%, 0);
-}
-#play:has(#leaveClash:not([hidden])) #strike span {
-  visibility: hidden;
-}
-@media (max-width: 850px) {
-  #shaderUI #lighting {
-    gap: 5px;
-    font-size: 12px;
-    padding-inline: 6px;
-  }
-  #shaderUI #lighting svg {
-    width: 16px;
-  }
-  #seeGames {
-    font-size: 12px;
-  }
-}
-@media (max-width: 385px) {
-  #shaderUI #lighting svg {
-    display: none;
-  }
-  #shaderUI #lighting {
-    font-size: 11px;
-    padding-inline: 2px;
-  }
-  #seeGames {
-    min-width: 0;
-    padding: 0 6px;
-  }
-  #shaderUI .sceneBar {
-    padding-left: 7px;
-    gap: 3px;
   }
 }

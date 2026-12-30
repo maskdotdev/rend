@@ -26,8 +26,8 @@ const { chromium } = createRequire(import.meta.url)(createRequire(import.meta.ur
 mkdirSync(".rend/qa/runs", { recursive: true })
 const shots = mkdtempSync(join(root, ".rend/qa/runs/packets-"))
 let light
-const games = { driftline: () => readGame("driftline"), foxfire: () => readGame("foxfire"), moth: () => light ??= moth() }
-const bots = { driftline: "pilot", foxfire: "survivor", moth: "dodger" }
+const games = { foxfire: () => readGame("foxfire"), moth: () => light ??= moth() }
+const bots = { foxfire: "survivor", moth: "dodger" }
 const PHONE = { width: 390, height: 844 }, SIDEWAYS = { width: 844, height: 390 }
 
 /** Opens the page with a clock of our own. Rasterizing waits for a picture, everything before it does not. */
@@ -329,9 +329,9 @@ async function vibration(browser) {
 
 /** Leaving a game stops it, and the keys that were down do not come back. */
 async function pauses(browser) {
-  const project = games.driftline(), player = await open(browser, await web(project))
+  const project = games.foxfire(), player = await open(browser, await web(project))
   const { page, advance, stats, note } = player
-  await page.keyboard.down("ArrowLeft")
+  await page.keyboard.down("ArrowRight")
   await advance(20)
   for (const leave of [() => page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")) }), () => page.keyboard.press("Escape")]) {
     const before = (await stats()).recorded
@@ -346,13 +346,13 @@ async function pauses(browser) {
   }
   await player.close()
 
-  // A click on the picture is a finger. The left side steers left.
+  // A click on the picture is a finger. The left third triggers a dash.
   const mouse = await open(browser, await web(project)), world = await machine(project)
   await mouse.page.mouse.move(100, 300)
   await mouse.page.mouse.down()
   await mouse.advance(30)
   world.reset(5)
-  for (let i = 0; i < 30; i++) world.tick(1)
+  for (let i = 0; i < 30; i++) world.tick(project.controls.secondary)
   assert.deepEqual(await mouse.world(), Uint32Array.from(world.s))
   await mouse.close()
 }
@@ -426,25 +426,25 @@ async function rematch(browser) {
 }
 
 async function replays(browser) {
-  const project = games.driftline(), world = await machine(project)
+  const project = games.foxfire(), world = await machine(project)
   const { bytes, inputs, hash } = playtest(world, { seed: 9, policy: 2 }), page = await web(project, { tape: bytes })
   const whole = await open(browser, page, { query: "?test" })
   assert.match(await whole.note(), /^$|^Replay/)
   await whole.advance(inputs)
   assert.equal(world.codec.worldHash(await whole.world()), hash)
-  assert.ok(Buffer.from(bytes).equals(await whole.save("watched.drf")), "the page recorded something else")
+  assert.ok(Buffer.from(bytes).equals(await whole.save("watched.fox")), "the page recorded something else")
   assert.equal((await whole.stats()).watching, false)
   await whole.close()
 
   const taken = await open(browser, page, { query: "?test" }), at = inputs >> 1, tape = world.codec.openTape(bytes)
   await taken.advance(at)
-  assert.match(await taken.note(), /^Replay\. Press ↑ to take over/)
+  assert.match(await taken.note(), /^Replay\. Press Space to take over/)
   await taken.shoot("replay")
   await taken.page.keyboard.down("ArrowRight")
   await taken.advance(90)
   assert.deepEqual([(await taken.stats()).watching, (await taken.stats()).recorded], [false, at + 90])
   world.reset(9)
-  for (let tick = 0; tick < at + 90; tick++) world.tick(tick < at ? tape.at(tick)[0] : 2)
+  for (let tick = 0; tick < at + 90; tick++) world.tick(tick < at ? tape.at(tick)[0] : project.controls.secondary)
   assert.deepEqual(await taken.world(), Uint32Array.from(world.s))
   await taken.close()
 }
@@ -464,7 +464,7 @@ async function realtime(browser, name) {
   await sleep(300)
   assert.equal((await stats()).recorded, 0)
   const began = performance.now()
-  await page.keyboard.press(name === "foxfire" ? "Space" : "ArrowLeft")
+  await page.keyboard.press("Space")
   await page.waitForFunction(() => window.rendTest.stats().recorded >= 120, undefined, { timeout: 20000 })
   const rate = (await stats()).recorded / (performance.now() - began) * 1000
   assert.ok(rate > 45 && rate < 66, `${rate.toFixed(1)} ticks a second`)
@@ -477,7 +477,7 @@ async function realtime(browser, name) {
   return `${rate.toFixed(1)} ticks a second, ended after ${ended}`
 }
 
-async function missing(browser) { for (const name of ["driftline", "moth"]) await lacking(browser, name) }
+async function missing(browser) { for (const name of ["foxfire", "moth"]) await lacking(browser, name) }
 async function lacking(browser, name) {
   const project = games[name]()
   const without = () => {
@@ -503,7 +503,7 @@ async function lacking(browser, name) {
     }
   }
   const player = await open(browser, await web(project), { prepare: remember })
-  await player.page.keyboard.down("ArrowLeft")
+  await player.page.keyboard.down("ArrowRight")
   await player.advance(60)
   await player.page.evaluate(() => {
     window.lose = window.graphics.getExtension("WEBGL_lose_context")
@@ -517,8 +517,8 @@ async function lacking(browser, name) {
   await player.shoot(name + "-restored")
   // The rules wait, so this is the picture from before, drawn again with new textures and shaders.
   if (project.presentation.quads) assert.ok(await player.page.evaluate(() => { window.redraw?.(); return window.rendTest.pixels().some((value, i) => i % 4 < 3 && value > 200) }), "nothing came back")
-  await player.page.keyboard.up("ArrowLeft")
-  await player.page.keyboard.down("ArrowLeft")
+  await player.page.keyboard.up("ArrowRight")
+  await player.page.keyboard.down("ArrowRight")
   await player.advance(10)
   assert.equal((await player.stats()).recorded, 70)
   await player.close()
@@ -527,7 +527,7 @@ async function lacking(browser, name) {
 /** Outside a test the picture has the pixels of the display. A demo plays the first policy, then gives way to a player. */
 async function display(browser) {
   const context = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 2 }), page = await context.newPage()
-  await page.goto(pathToFileURL(await web(games.driftline())).href + "?seed=5")
+  await page.goto(pathToFileURL(await web(games.foxfire())).href + "?seed=5")
   await page.waitForFunction(() => document.getElementById("game").width === 1400, undefined, { timeout: 15000 })
   assert.equal(await page.evaluate(() => document.getElementById("game").height), 788)
   await page.screenshot({ path: join(shots, "display.png") })
@@ -559,7 +559,7 @@ async function display(browser) {
 
 /** ./rend live on a typed game: pause, step, branch, return and verify, as on any other. */
 async function live(browser) {
-  const child = spawn("./rend", ["dev", "driftline", "--seed", "12", "--paused", "--no-open", "--target", "web"], { stdio: ["ignore", "pipe", "inherit"] })
+  const child = spawn("./rend", ["dev", "foxfire", "--seed", "12", "--paused", "--no-open", "--target", "web"], { stdio: ["ignore", "pipe", "inherit"] })
   let page
   try {
     const address = await new Promise((done, failed) => {
@@ -568,10 +568,10 @@ async function live(browser) {
     })
     page = await browser.newPage({ viewport: { width: 960, height: 540 } })
     await page.goto(address)
-    const say = async (...args) => JSON.parse((await exec("./rend", ["live", "driftline", ...args], { maxBuffer: 1 << 26 })).stdout).clients.web
-    const start = await say("status"), folder = mkdtempSync(join(shots, "live-")), first = join(folder, "first.drf"), back = join(folder, "back.drf")
+    const say = async (...args) => JSON.parse((await exec("./rend", ["live", "foxfire", ...args], { maxBuffer: 1 << 26 })).stdout).clients.web
+    const start = await say("status"), folder = mkdtempSync(join(shots, "live-")), first = join(folder, "first.fox"), back = join(folder, "back.fox")
     assert.deepEqual([start.paused, start.inputs, start.seed], [true, 0, 12])
-    assert.equal((await say("step", "90", "--keys", "ArrowLeft")).inputs, 90)
+    assert.equal((await say("step", "90", "--keys", "ArrowRight")).inputs, 90)
     const kept = await say("checkpoint")
     await say("step", "60", "--keys", "Space+ArrowRight")
     await say("record", "--save", first)
@@ -582,7 +582,7 @@ async function live(browser) {
     await say("return")
     await say("record", "--save", back)
     assert.ok(readFileSync(first).equals(readFileSync(back)), "the original run came back changed")
-    const report = JSON.parse((await exec("./rend", ["replay", "driftline", first])).stdout)
+    const report = JSON.parse((await exec("./rend", ["replay", "foxfire", first])).stdout)
     assert.deepEqual([report.verified, report.inputs], [true, 150])
     assert.equal((await say("resume")).paused, false)
   } finally {
@@ -591,10 +591,10 @@ async function live(browser) {
   }
 }
 
-/** Edits a copy of Driftline while ./rend dev plays it. */
+/** Edits a copy of Foxfire while ./rend dev plays it. */
 async function reload(browser) {
   mkdirSync(".rend/pixels", { recursive: true })
-  const copy = mkdtempSync(join(root, ".rend/pixels/reload-")), home = join(copy, "examples/driftline"), events = []
+  const copy = mkdtempSync(join(root, ".rend/pixels/reload-")), home = join(copy, "examples/foxfire"), events = []
   let child, page
   const env = { ...process.env, BLOOD: (await exec("./rend", ["blood-path"])).stdout.trim() }
   const linker = join(root, ".rend/llvm/bin/wasm-ld")
@@ -623,11 +623,11 @@ async function reload(browser) {
   const world = () => page.evaluate(() => Array.from(window.rendTest.snapshot()))
   const picture = async name => { await sleep(200); return page.screenshot({ path: join(shots, name + ".png") }) }
   try {
-    for (const path of ["rend", "package.lock", "engine", "platform", "tools", "examples/driftline", "examples/foxfire/assets"]) {
+    for (const path of ["rend", "package.lock", "engine", "platform", "tools", "examples/foxfire"]) {
       cpSync(join(root, path), join(copy, path), { recursive: true, filter: from => !from.includes("node_modules") })
     }
-    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/driftline"] }\n`)
-    child = spawn(join(copy, "rend"), ["dev", "driftline", "--seed", "41", "--no-open"], { cwd: copy, env, stdio: ["ignore", "pipe", "ignore"] })
+    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/foxfire"] }\n`)
+    child = spawn(join(copy, "rend"), ["dev", "foxfire", "--seed", "41", "--target", "web", "--no-open"], { cwd: copy, env, stdio: ["ignore", "pipe", "ignore"] })
     let address
     createInterface({ input: child.stdout }).on("line", line => {
       const [, target, error] = line.match(/^(web|build) +[0-9a-f]{12} (?:running|kept the running game\. (.*))$/) ?? []
@@ -646,17 +646,17 @@ async function reload(browser) {
     await sleep(200)
     const before = await world(), dusk = await picture("reload-before")
 
-    const shader = await answer(() => change("road.frag", "    base*=light;", "    base=vec3(.05,.6,.2);"))
+    const shader = await answer(() => change("forest.frag", "        vec3 view=texture(uLake,uv).rgb;", "        vec3 view=texture(uLake,uv).rgb*vec3(.05,.6,.2);"))
     assert.equal(shader.error, undefined)
     assert.deepEqual(await world(), before, "a new shader must not touch the run")
-    assert.ok(!dusk.equals(await picture("reload-shader")), "the road should be green")
+    assert.ok(!dusk.equals(await picture("reload-shader")), "the forest should be green")
 
-    const painted = await answer(() => { cpSync(join(copy, "examples/foxfire/assets/shrine.webp"), join(home, "assets/coast.webp")); return () => {} })
+    const painted = await answer(() => { cpSync(join(root, "tests/fixtures/stage/coast.webp"), join(home, "assets/shrine.webp")); return () => {} })
     assert.equal(painted.error, undefined)
     assert.deepEqual(await world(), before, "new art must not touch the run")
     await picture("reload-art")
 
-    const rules = await answer(() => change("src/road.blood", "        update(mut w, input.keys)\n", "        update(mut w, input.keys)\n        w.points = 777\n"))
+    const rules = await answer(() => change("src/trail.blood", "        w.points = std.num.min(w.points, MOST)\n", "        w.points = std.num.min(w.points, MOST)\n        w.points = 777\n"))
     assert.equal(rules.error, undefined)
     assert.deepEqual(await world(), before, "a swap must not play a tick")
 
@@ -667,27 +667,28 @@ async function reload(browser) {
       assert.equal((await answer(undo)).error, undefined, "undoing " + what)
     }
     // Both fields are u32, so the size stays and only the names tell.
-    await kept("two fields that trade places", /fields of World changed.*Refresh/, "src/road.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    await kept("two fields that trade places", /fields of World changed.*Refresh/, "src/trail.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
     // The build plays seed 7 itself, so only the running session meets this one.
-    await kept("a rule that traps", /unreachable|rend_advance/, "src/road.blood", "        w.points = 777\n", "        w.points = 777 / (if w.seed == 41 { w.hearts - w.hearts } else { 1 })\n")
-    await kept("a broken shader", /frag failed to compile: .*line \d/, "road.frag", "vec3 daylight(float hour){", "vec3 daylight(float hour){ nothing;")
-    await kept("a new control", /export.json changed keys/, "export.json", `"keys": 15`, `"keys": 31`)
+    await kept("a rule that traps", /unreachable|rend_advance/, "src/trail.blood", "        w.points = 777\n", "        w.points = 777 / (if w.seed == 41 { w.hearts - w.hearts } else { 1 })\n")
+    await kept("an empty draw", /rend_draw refused/, "src/trail.blood", "{ woods(w, mut c) }", "{ if w.seed != 41 { woods(w, mut c) } }")
+    await kept("a broken shader", /frag failed to compile: .*line \d/, "forest.frag", "vec4 lantern(vec2 uv){", "vec4 lantern(vec2 uv){ nothing;")
+    await kept("a new control", /export.json changed keys/, "export.json", `"keys": 12`, `"keys": 31`)
 
     events.length = 0
-    const mend = change("src/road.blood", "namespace driftline", "namespace = driftline")
+    const mend = change("src/trail.blood", "namespace foxfire", "namespace = foxfire")
     await until("compiler error", () => events.find(({ target }) => target === "build"))
     assert.ok(!events.some(({ target }) => target === "web"))
     mend()
 
-    await page.keyboard.press("ArrowLeft")
+    await page.keyboard.press("Space")
     await page.waitForFunction(tick => window.rendTest.snapshot()[0] > tick + 5, before[0])
     const after = await world()
-    assert.equal(after[3], 777, "the run should go on under the new rules")
+    assert.equal(after[4], 777, "the run should go on under the new rules")
     assert.ok(after[0] < before[0] + 600 && after[1] === 41, "the run started over")
     assert.deepEqual(wrong, [])
 
     // A refresh gets the new layout as a page of its own.
-    change("src/road.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    change("src/trail.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
     await until("answer", () => events.find(({ target, error }) => target === "web" && /fields of World/.test(error)))
     await page.reload()
     await page.waitForFunction(() => window.rendTest)
@@ -755,7 +756,6 @@ const checks = {
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
   vibration, pauses, replays, rematch, missing, display, live, reload, pages, clips,
-  "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }
 const chosen = process.argv.slice(2), left = chosen.length ? chosen : Object.keys(checks)

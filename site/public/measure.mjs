@@ -66,9 +66,9 @@ async function measurePackets(name) {
 }
 onmessage = async ({ data: name }) => {
   try {
-    if (name === "foxfire" || name === "driftline") return await measurePackets(name)
+    if (name === "foxfire") return await measurePackets(name)
     const world = await game(name),
-      policy = name === "quiver" ? 1 : world.project.policies.indexOf("duelist")
+      policy = world.project.policies.indexOf("duelist")
     const profile = world.startProfile(policy)
     let seed = 1
     function advance() {
@@ -89,8 +89,7 @@ onmessage = async ({ data: name }) => {
     } while (performance.now() - start < 750)
     const elapsed = performance.now() - start
     world.reset((seed = 1), profile)
-    // Coarse clocks can round a single fast Quiver draw to zero.
-    const drawsPerSample = name === "quiver" ? 32 : 6
+    const drawsPerSample = 6
     const times = [],
       inputs = []
     for (let i = 0; i < 120; i++) {

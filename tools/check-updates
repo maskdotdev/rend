@@ -1,5 +1,5 @@
 #!/bin/sh
-# Try signed updates of real games through ./rend ota game. Five games go through six releases each, and two of those are
+# Try signed updates of real games through ./rend ota game. Foxfire and Riftfall each go through six releases, two of them
 # broken on purpose. Web releases run in an installed Chromium, and WebKit is tried with small pages. On Apple silicon the
 # games also run as Mac apps, which opens small windows and needs an unlocked screen. Leave that out with --web.
 set -eu

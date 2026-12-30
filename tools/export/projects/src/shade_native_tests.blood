@@ -85,9 +85,9 @@ test "a wrong pixel is noticed" {
 // The shaders of the games. This shows that the compiler takes them, that they draw every kind of packet with no use
 // of the heap and that a square gives the same bits as its pixels, not that a game looks right.
 
-test "the Driftline shader runs" {
+test "the road shader fixture runs" {
     provide { std.sys.Host } {
-        assert shade_run("road", shade_files(["engine/shaders/draw.frag", "examples/driftline/road.frag"])?, SHADE_EVERYTHING) == "ok"
+        assert shade_run("road", shade_files(["engine/shaders/draw.frag", "engine/shaders/fixtures/road.frag"])?, SHADE_EVERYTHING) == "ok"
     }
 }
 test "the Foxfire shader runs" {

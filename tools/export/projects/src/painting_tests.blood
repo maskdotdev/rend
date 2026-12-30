@@ -181,12 +181,12 @@ test "a 16-bit painting and one beyond the pages of a game make the same plate a
 test "plates of PNG and WebP paintings keep their words at full and reduced sizes" {
     let home = provide { std.sys.Host } { std.sys.Fs.resolve(".")? }
     for (file, w, h, digest) in [
-        ("foxfire/assets/bough.png", 172u64, 90u64, "dda6ec918bb185fbc409ccb44fe680018c7c137171fc0df2585bff099d5d7895"),
-        ("foxfire/assets/bough.png", 320, 180, "aaede6b224d7df376110c8bdec90194a1a7c44ba5c641c4dd5908fda6604e58d"),
-        ("riftfall/assets/chambers/1.webp", 480, 270, "079b81a7fd7a154da4366ca3af98c036a02e387fef772946eb62203b5e8d1773"),
-        ("sunskip/assets/favicon.png", 128, 128, "d257aabd055a8b53113bb29066f6d1bc0cd4a127935a73c3709374ba5f5051f0"),
+        ("examples/foxfire/assets/bough.png", 172u64, 90u64, "dda6ec918bb185fbc409ccb44fe680018c7c137171fc0df2585bff099d5d7895"),
+        ("examples/foxfire/assets/bough.png", 320, 180, "aaede6b224d7df376110c8bdec90194a1a7c44ba5c641c4dd5908fda6604e58d"),
+        ("examples/riftfall/assets/chambers/1.webp", 480, 270, "079b81a7fd7a154da4366ca3af98c036a02e387fef772946eb62203b5e8d1773"),
+        ("tests/fixtures/sprites/favicon.png", 128, 128, "d257aabd055a8b53113bb29066f6d1bc0cd4a127935a73c3709374ba5f5051f0"),
     ] {
-        let bytes = provide { std.sys.Host } { std.sys.Fs.read("$home/examples/$file")? }
+        let bytes = provide { std.sys.Host } { std.sys.Fs.read("$home/$file")? }
         assert painting_digest(painting_words(painting_open(bytes, file)?, w, h, 76.0)?) == digest
     }
 }

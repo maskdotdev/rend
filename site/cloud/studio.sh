@@ -101,8 +101,6 @@ if [ ! -f site/Grand-Siege.html ] || [ ! -x ./rend ]; then
 fi
 [ -d tools/art/node_modules/@napi-rs/canvas ] || npm ci --prefix tools/art --no-audit --no-fund
 [ -x site/node_modules/.bin/playwright ] || npm ci --prefix site --no-audit --no-fund
-# Only the local rollback trial uses this browser. WebKit is optional for contributors running tests.
-site/node_modules/.bin/playwright install --only-shell chromium
 echo 'Preparing Blood and the game packages. The first compiler download is about 120 MB.'
 ./rend blood-path --prepare >/dev/null
 echo 'Building the local games…'

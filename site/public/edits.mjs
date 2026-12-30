@@ -9,14 +9,6 @@ export const projects = {
       ["Blue scarf", "scene", "0xe22818ff", "0x0879faff"],
     ],
   },
-  driftline: {
-    file: "road.blood",
-    locate: "const START_SPEED",
-    options: [
-      ["Faster start", "rules", "const START_SPEED: u32 = 160", "const START_SPEED: u32 = 238"],
-      ["Gold lights", "scene", "0x36cfffb4", "0xff8c19ff"],
-    ],
-  },
 }
 export function variant(name, source, mask) {
   const files = { ...source }

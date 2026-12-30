@@ -216,44 +216,42 @@ function projects() {
   assert.deepEqual([stage.atlas, stage.background, stage.material], [undefined, undefined, [0, 1, 1, 0]])
   const counted = gameProject({ ...settings, renderer: "stage", words: 9, buttons: { left: "L" } }, "export.json", root)
   assert.deepEqual([counted.typed, counted.words, counted.history, counted.buttons], [false, 9, 0, { left: "L" }])
-  // Two games may share a file, and every path becomes one from the repository.
-  assert.equal(readGame("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
+  // Paths resolve relative to the repository.
+  assert.equal(readGame("foxfire").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
   refused({ tape: { magic: ["ONE1", "TWO2"] } }, /exactly one tape magic/)
 }
 
 /** An earlier moment of a run comes back whole: the world, the bot's notes and the picture. The website rewinds this way. */
 async function moments() {
-  for (const [name, policy] of [["driftline", "hands"], ["foxfire", "pilot"]]) {
-    const project = readGame(name), world = await machine(project, true), bot = project.policies.indexOf(policy)
-    const on = ticks => { for (; ticks > 0; ticks--) world.tick(world.agent(bot)) }
-    const now = () => ({ world: world.s.slice(), notes: world.notes.slice(), picture: Buffer.from(world.draw()) })
-    world.reset(5)
-    on(301)
-    const early = now()
-    assert.ok(early.notes.some(Boolean), "this bot keeps notes")
-    on(120)
-    const late = now()
-    assert.ok(!late.picture.equals(early.picture))
-    world.restore(early.world)
-    world.notes.set(early.notes)
-    assert.deepEqual(now(), early, name)
-    on(120)
-    assert.deepEqual(now(), late, name + " must go on the same")
-  }
+  const project = readGame("foxfire"), world = await machine(project, true), bot = project.policies.indexOf("pilot")
+  const on = ticks => { for (; ticks > 0; ticks--) world.tick(world.agent(bot)) }
+  const now = () => ({ world: world.s.slice(), notes: world.notes.slice(), picture: Buffer.from(world.draw()) })
+  world.reset(5)
+  on(301)
+  const early = now()
+  assert.ok(early.notes.some(Boolean), "this bot keeps notes")
+  on(120)
+  const late = now()
+  assert.ok(!late.picture.equals(early.picture))
+  world.restore(early.world)
+  world.notes.set(early.notes)
+  assert.deepEqual(now(), early)
+  on(120)
+  assert.deepEqual(now(), late, "Foxfire must go on the same")
 }
 
 async function refusals() {
   const fails = (message, ...args) => assert.rejects(exec("./rend", args), error => error.code === 1 && message.test(error.stderr), args.join(" "))
-  const dir = mkdtempSync(join(root, ".rend/qa/refused-")), tape = join(dir, "run.drf"), old = join(dir, "old.drf")
+  const dir = mkdtempSync(join(root, ".rend/qa/refused-")), tape = join(dir, "run.fox"), old = join(dir, "old.fox")
   forget(dir)
-  await exec("./rend", ["playtest", "driftline", "--policy", "idle", "--save", tape])
+  await exec("./rend", ["playtest", "foxfire", "--policy", "idle", "--save", tape])
   const bytes = readFileSync(tape)
-  bytes.write("DRF1")
+  bytes.write("FOX1")
   writeFileSync(old, bytes)
-  const retired = /This is a DRF1 recording\. It comes from an earlier version of this game, whose world held other fields/
-  await Promise.all([fails(retired, "replay", "driftline", old, "--rematch", "--target", "web"),
-    fails(retired, "replay", "driftline", old), fails(retired, "inspect", "driftline", old), fails(retired, "fork", "driftline", old, "--recorded", "--at", "1", "--keys", "none"),
-    fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
+  const retired = /This is a FOX1 recording\. It comes from an earlier version of this game, whose world held other fields/
+  await Promise.all([fails(retired, "replay", "foxfire", old, "--rematch", "--target", "web"),
+    fails(retired, "replay", "foxfire", old), fails(retired, "inspect", "foxfire", old), fails(retired, "fork", "foxfire", old, "--recorded", "--at", "1", "--keys", "none"),
+    fails(/--browser goes with --evidence/, "replay", "foxfire", tape, "--target", "web", "--browser", "chromium")])
 }
 
 /** Several pages travel in one block of artwork and arrive in order. */
@@ -280,7 +278,7 @@ async function pages() {
   await assert.rejects(artwork(game), /b.png.*multiple of 8/)
 
   // The file and the one-element list are the very same recipe and export.
-  const single = moth(undefined, { presentation: { atlas: "@examples/sunskip/assets/atlas.png" } })
+  const single = moth(undefined, { presentation: { atlas: "@examples/foxfire/assets/atlas.png" } })
   const settings = JSON.parse(block("export.json"))
   const one = { ...single, ...gameProject({ ...settings, presentation: { atlas: [single.presentation.atlas] } }, "export.json", join(root, single.home)) }
   assert.deepEqual(one, single)
@@ -310,9 +308,9 @@ async function media() {
     const own = raw.subarray(0, at)
     return [own, ...[12, 16, 20, 24].map(word => raw.subarray(at, at += raw.readUInt32LE(tail + word)))]
   }
-  const [own, vert, frag, atlas, lake] = await parts(readGame("driftline"))
+  const [own, vert, frag, atlas, lake] = await parts(readGame("foxfire"))
   assert.equal(own.length, 0)
-  assert.ok(atlas.equals(readFileSync("examples/driftline/assets/atlas.png")) && lake.equals(readFileSync("examples/driftline/assets/coast.webp")))
+  assert.ok(atlas.equals(readFileSync("examples/foxfire/assets/atlas.png")) && lake.equals(readFileSync("examples/foxfire/assets/shrine.webp")))
   assert.match(frag.toString(), /#line 4\n/)
   assert.ok(!vert.includes("REND_SIZED_STAGE 1") && !frag.includes("//"), "comments only make a page larger")
   // A game without pictures gets empty ones of the size that every presenter expects.
@@ -323,10 +321,8 @@ async function media() {
   assert.ok(!quads.includes("REND_MATERIAL 1") && !quads.includes("//"))
   assert.deepEqual([small, none].map(size), [[8, 8], [1, 1]])
   // Every sound that a table names is in the package.
-  for (const name of ["driftline", "foxfire"]) {
-    const { sounds } = readGame(name), { cues } = await import(join(root, sounds.table))
-    assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort(), name)
-  }
+  const { sounds } = readGame("foxfire"), { cues } = await import(join(root, sounds.table))
+  assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort())
 }
 
 /** The same picture with the feature off, on but unused, and with a window left open for one tick. */
@@ -654,12 +650,10 @@ async function overlay() {
 async function packages() {
   const out = mkdtempSync(join(root, ".rend/qa/exports-")), rend = async (...args) => JSON.parse((await exec("./rend", args)).stdout)
   forget(out)
-  for (const name of ["driftline", "foxfire"]) {
-    const { exports: [made] } = await rend("export", name, "--version", "3", "--out", out, "--json")
-    assert.deepEqual([made.target, made.renderer, made.files.map(file => file.name)], ["web", "stage", ["game.wasm", "game.rpk"]])
-    const { results, play } = await rend("export", "check", name, "--version", "3", "--runs", "3", "--out", out, "--json")
-    assert.deepEqual([results.length, play.runs, results[0].sha256], [1, 3, made.sha256])
-  }
+  const { exports: [made] } = await rend("export", "foxfire", "--version", "3", "--out", out, "--json")
+  assert.deepEqual([made.target, made.renderer, made.files.map(file => file.name)], ["web", "stage", ["game.wasm", "game.rpk"]])
+  const { results, play } = await rend("export", "check", "foxfire", "--version", "3", "--runs", "3", "--out", out, "--json")
+  assert.deepEqual([results.length, play.runs, results[0].sha256], [1, 3, made.sha256])
   const page = join(out, "foxfire/v3/web/index.html"), text = readFileSync(page, "utf8")
   writeFileSync(page, text.replace("<title>", "<title >"))
   await assert.rejects(rend("export", "check", "foxfire", "--version", "3", "--out", out), /changed after export/)
@@ -683,8 +677,7 @@ async function packages() {
 
 const checks = {
   names, projects, media, pages, clips, renderers, demos, adoption, page, overlay, packages, example, broken, large, refusals,
-  notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
-  driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
+  notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },
   moments, practice, tries, arrivals,
 }

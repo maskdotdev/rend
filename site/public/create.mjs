@@ -6,8 +6,6 @@ import { projects, variant, match } from "./edits.mjs"
 import { portable } from "./offline.mjs"
 
 const local = $("gameStudio").dataset.studio === "local"
-const kit = document.querySelector(".kitLinks")
-const kitHome = kit?.parentElement
 const tabs = [...document.querySelectorAll("[data-project]")]
 const stored = new Map()
 const query = new URL(location.href).searchParams
@@ -29,8 +27,6 @@ const inputs = [
   "cartReset",
   "goLeft",
   "goRight",
-  "goDrift",
-  "goBoost",
 ]
 let current = null,
   nearby = false,
@@ -49,7 +45,6 @@ const error = (message) => {
 function setBusy(busy) {
   for (const key of inputs) $(key).disabled = busy
   for (const tab of tabs) tab.disabled = busy
-  $("moreStudio").disabled = busy
 }
 function cancel() {
   cancelAnimationFrame(frame)
@@ -65,9 +60,7 @@ function display(doc) {
     " · Tick " +
     world.tick +
     " · " +
-    (games[doc.name].speed
-      ? games[doc.name].speed(world) + " km/h"
-      : world.points + " " + games[doc.name].score)
+    world.points + " " + games[doc.name].score
   $("cartPause").textContent = over ? "Replay" : doc.paused ? "Resume" : "Pause"
   $("cartBot").textContent = bot && !over ? "Take over" : "Watch bot"
   doc.canvas.dataset.tick = world.tick
@@ -148,9 +141,7 @@ function sync(doc) {
 }
 function note(doc) {
   if (current === doc)
-    $("cartReport").textContent =
-      "Run the same bot with five different " +
-      (doc.name === "foxfire" ? "jump strengths." : "steering speeds.")
+    $("cartReport").textContent = "Run the same bot with five different jump strengths."
 }
 async function load(name) {
   const canvas = document.createElement("canvas")
@@ -213,8 +204,6 @@ async function load(name) {
   for (const [id, pad] of [
     ["goLeft", pads.left],
     ["goRight", pads.right],
-    ["goDrift", pads.alternate],
-    ["goBoost", pads.action],
   ])
     if (pad) buttons.touch($(id), () => (current === doc ? pad[0] : 0))
   canvas.addEventListener("keydown", buttons.keydown)
@@ -244,12 +233,7 @@ async function choose(name) {
   current?.buttons.clear()
   current = null
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(name === tab.dataset.project))
-  const workshop = name === "quiver"
-  $("workshop").hidden = !workshop
-  $("gameStudio").hidden = workshop
-  if (kit) (workshop ? kitHome : $("featureLaunch")).append(kit)
-  if (workshop || !nearby) return
-  const fox = name === "foxfire"
+  if (!nearby) return
   const { title, pads } = games[name]
   $("cartTitle").textContent = title + " / Play here"
   $("cartRules").textContent = projects[name].file
@@ -260,16 +244,12 @@ async function choose(name) {
   for (const [id, pad] of [
     ["goLeft", pads.left],
     ["goRight", pads.right],
-    ["goDrift", pads.alternate],
-    ["goBoost", pads.action],
   ]) {
     $(id).hidden = !pad
     if (pad) $(id).textContent = pad[1]
   }
   $("tweakIntro").textContent =
-    (fox
-      ? "Try Lower gravity and tap the fox to jump. "
-      : "Try Faster start, then steer and hold Drift through a bend. ") +
+    "Try Lower gravity and tap the fox to jump. " +
     (local
       ? "Edit the Blood code and apply it to the running game."
       : "Mix the two presets here. Download Studio to compile other edits.")
@@ -299,7 +279,7 @@ async function choose(name) {
     for (const key of inputs) $(key).disabled = true
     $("buildFlag").textContent = "Unavailable"
     error(
-      "This preview needs WebGL 2. Try the Quiver workshop or open the downloadable project. " + e.message,
+      "This preview needs WebGL 2. Open the downloadable project. " + e.message,
     )
   }
 }
@@ -336,23 +316,13 @@ async function apply(doc) {
     const bytes = await response.arrayBuffer()
     // Rules can give World other fields. The local compiler says which it has now.
     const world = JSON.parse(response.headers.get("X-Rend-World") ?? "null") ?? doc.stockWorld
-    const changedStart =
-      doc.name === "driftline" &&
-      files.rules.match(/const START_SPEED[^\n]*/)?.[0] !==
-        doc.built.rules.match(/const START_SPEED[^\n]*/)?.[0]
     const fresh = await doc.game.replace(bytes, world)
-    if (changedStart) {
-      const { bot } = doc.game.session
-      restart(doc)
-      doc.game.session.bot = bot
-    }
     doc.game.draw()
     doc.built = files
     doc.version++
     doc.paused = reduced.matches && wasPaused
     if (doc.game.session.over) doc.game.preview()
-    if (changedStart) status("New starting speed applied. The car is back at the start.")
-    else if (fresh) status("World has other fields in this build, so the run started over.")
+    if (fresh) status("World has other fields in this build, so the run started over.")
     else if (doc.paused)
       status("Changes applied at tick " + doc.game.world.tick + ". Press Resume to see them in motion.")
     note(doc)
@@ -477,11 +447,6 @@ $("runCartTest").onclick = async () => {
   }
 }
 for (const tab of tabs) tab.onclick = () => choose(tab.dataset.project)
-$("roundsLink").onclick = () => choose("quiver")
-$("moreStudio").onclick = () => {
-  choose("quiver")
-  $("build").scrollIntoView({ behavior: reduced.matches ? "instant" : "smooth" })
-}
 const observer = new IntersectionObserver(
   ([entry]) => {
     if (!entry.isIntersecting) return

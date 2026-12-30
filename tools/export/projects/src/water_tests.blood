@@ -25,15 +25,21 @@ priv fn pond_with(from: std.json.Value, name: str, value: std.json.Value) -> std
     out.finish()
 }
 
-/// Builds the pier, also with a part of its rules taken out.
-priv fn pond_build(root: str, without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+/// Builds the pier, optionally omitting a drawing call or extending a run for replay.
+priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let file = "tests/games/pier/src/pier.blood"
     let project = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
-    if without != "" {
+    if without != "" || course {
         let rules = path_read("$root/$file")?
-        if !rules.contains(without) { fail Invalid { message: "The rules have no such line any more" } }
+        if course {
+            // Both policies need at least 600 ticks and a visible change between samples even on Low, where the water is still.
+            rules = rules.replace("w.caught >= 3", "w.caught >= 8").replace("w.missed >= 3", "w.missed >= 24").replace("0..3u32", "0..24u32")
+        } else {
+            if !rules.contains(without) { fail Invalid { message: "The rules have no such line any more" } }
+            rules = rules.replace(without, "")
+        }
         let edits = std.json.object()
-        edits.push(file, .Str { value: rules.replace(without, "") })
+        edits.push(file, .Str { value: rules })
         project = pond_with(project, "edits", edits.finish())
     }
     let dir = player_checked(root, project, "web", "press")?
@@ -281,26 +287,16 @@ test "pond: a page shows on every tier what the painter draws" {
     }
 }
 
-// ---- Duskmere ----
-
-/// Builds a game of examples/ as it is.
-priv fn pond_game(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let project = resolve_game(root, Found { name: name.clone(), home: "examples/$name" }, .None, false, true)?.project.clone()
-    let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
-    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
-}
-
-priv fn pond_seed(seed: u64) -> Recording {
-    Recording { seed: seed.to_u32(), profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: 0, data: [], first: 0, ends: [], near: [], mail: [] }
-}
+// ---- Recorded runs ----
 
 /// The recording of a whole run of this bot, at most two minutes long, and its ticks.
 priv fn Pond.played(p: Pond, bot: u64) -> (Vec<u8>, u64) fails { Invalid } {
     let seed = bot + 1
     let format = tape_format(p.project)
-    let reel = picture_reel(p.module, p.bytes, p.project, [], pond_seed(seed), true)?
-    let note = tape_note(format, reel.seat.game.initial)
+    let opening = pond_tape(POND_WIDE)
+    opening.seed = seed.to_u32()
+    let reel = picture_reel(p.module, p.bytes, p.project, [], opening, true)?
+    let note = tape_note(format, opening.data)
     while reel.tick < 7200 && runs_outcome(p.module, mut reel.seat)? == "running" {
         let keys = p.press(mut reel, bot)?
         note.add(Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
@@ -342,10 +338,10 @@ priv fn pond_course(p: Pond, bot: u64, mut c: Chrome)
 }
 
 @tag("browser") @timeout(ms: 180000)
-test "duskmere: a page shows on every tier what the painter draws" {
+test "pond: two recorded runs agree with the painter across changes of tier" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let p = pond_game(root, "duskmere")?
+        let p = pond_build(root, "", true)?
         let c = chrome_open()?
         let done = try { for bot in 0..2u64 { pond_course(p, bot, mut c)? } }
         let thrown = chrome_close(move c)

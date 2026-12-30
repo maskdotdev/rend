@@ -56,7 +56,7 @@ priv fn create(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     same(text(config, "save.web")?, "$id.best", "The save of a page")?
     same(text(config, "save.mac")?, text(config, "title")?, "The save of a Mac")?
     let before = everything(b.home)?
-    for asked in [["my game"].to_vec(), ["new", "--name", "quiver"].to_vec(), ["new", "--name", "X!"].to_vec(), ["new", "--name", "fn"].to_vec(), ["new", "--quality", "ultra"].to_vec()] {
+    for asked in [["my game"].to_vec(), ["new", "--name", "foxfire"].to_vec(), ["new", "--name", "X!"].to_vec(), ["new", "--name", "fn"].to_vec(), ["new", "--quality", "ultra"].to_vec()] {
         let args = ["new"].to_vec()
         for word in asked { args.push(word.clone()) }
         args.push("--json")

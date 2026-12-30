@@ -1,5 +1,7 @@
 # Quiver platform evidence
 
+> This report includes retired examples and their original commands. See [the current game catalog](games.md) and [verification guide](verification.md) for commands to run today.
+
 27 December 2026 · [Engineering plan](engineering-plan.md#4--define-platform-support-by-what-players-can-do) · [Export and device commands](games.md)
 
 ## What was measured

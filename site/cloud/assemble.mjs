@@ -11,9 +11,6 @@ import { published } from "./publish-files.mjs"
 process.chdir(fileURLToPath(new URL("../..", import.meta.url)))
 const base = "http://127.0.0.1:" + (process.env.PORT || 4317)
 const home = resolve(".rend/site/release")
-const verified = join(home, "verified")
-const { sourceKey, webHash, builds, checked } = JSON.parse(readFileSync(join(verified, "catalog.json")))
-assert.equal(Object.keys(builds).length, 24)
 const scratch = mkdtempSync(join(home, "assemble-"))
 const files = {}
 const digest = (content) => createHash("sha256").update(content).digest("hex")
@@ -69,12 +66,7 @@ for (const name of [
   "buttons.mjs",
   "sound.mjs",
   ...[...recordings().keys()].map((name) => name + ".mp3"),
-  "clash.blood",
-  "scene.blood",
-  "art/atlas.png",
   "art/stage.vert",
-  "art/stage.frag",
-  "clash.wasm",
   "standalone.js",
   ...Object.keys(cartridges).map((name) => name + "-sound.mjs"),
   ...Object.keys(cartridges).flatMap((name) =>
@@ -96,18 +88,11 @@ for (const name of [
   "riftfall-pixels-player.mjs",
   "riftfall.rpk",
   "riftfall.json",
-  "quiver.wasm",
-  "quiver.json",
   "Grand-Siege.html",
-  "source.json",
-  "fork.json",
   "baseline.json",
   "tools.json",
-  "platforms.json",
-  "Quiver.html",
-  "Quiver.zip",
 ])
-  send(name, await local(name), name === "Quiver.html" ? webHash : null)
+  send(name, await local(name))
 // A kit with user edits starts without compiling the guided public builds.
 // Only this publishing pass needs all four combinations of each game's code.
 await Promise.all(
@@ -131,21 +116,9 @@ await Promise.all(
     }
   }),
 )
-assert(builds[files["source.json"].sha256], "The source has changed. Run variants.mjs again.")
-const stock = JSON.parse(readFileSync(join(scratch, "platforms.json")))
-assert.equal(stock.builds.find((b) => b.target === "macos").sha256, files["Quiver.zip"].sha256)
 const diagnosis = JSON.parse(await local("diagnose", {}))
 assert(diagnosis.retry.assertion_passed && diagnosis.retry.repeats === 100)
 send("case.json", JSON.stringify(diagnosis))
-send("builds.json", JSON.stringify({ webHash, builds, checked }))
-for (const [id, item] of Object.entries(builds)) {
-  const folder = resolve(verified, sourceKey, id)
-  const path = "builds/" + id + "/"
-  send(path + "game.wasm", readFileSync(join(folder, "game.wasm")), item.preview)
-  send(path + "web.bin", readFileSync(join(folder, "quiver/v2/web/index.html")), item.offline.sha256)
-  send(path + "mac.zip", readFileSync(join(folder, "quiver/v2/macos-arm64/Quiver.zip")), item.mac.sha256)
-  send(path + "trial.json", readFileSync(join(folder, "trial.json")), item.trial)
-}
 send("Rend-Studio.zip", kit)
 if (process.env.REND_COMMIT) {
   assert(/^[0-9a-f]{40}$/.test(process.env.REND_COMMIT))

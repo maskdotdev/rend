@@ -1,1 +1,0 @@
-Package { name: "sunskip_art", caps: [.Stdio, .Fs, .Env], entry: "sunskip_art.main" }

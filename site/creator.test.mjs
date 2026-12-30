@@ -53,12 +53,7 @@ for (const [b, width, height] of [
     await p.evaluate(() => document.fonts.ready)
     const hosted = (await p.getAttribute("#gameStudio", "data-studio")) === "public"
     assert.match(await p.innerText("#applyCart"), hosted ? /Apply preset/ : /Apply changes/)
-    for (const name of ["foxfire", "driftline"]) {
-      const fox = name === "foxfire"
-      if (!fox) {
-        await p.click('[data-project="driftline"]')
-        await ready()
-      }
+    for (const name of ["foxfire"]) {
       assert.equal(await p.getAttribute('[data-project="' + name + '"]', "aria-pressed"), "true")
       assert.match(await p.innerText("#cartTitle"), new RegExp(name, "i"))
       const original = await hash()
@@ -125,8 +120,8 @@ for (const [b, width, height] of [
       await q.waitForSelector('[data-mode="ready"]')
       await q.click("#pilotStart")
       await q.waitForFunction(() => Number(document.getElementById("game").dataset.tick) > 35)
-      if (phone) await q.tap(fox ? "#right" : "#left")
-      else await q.keyboard.press(fox ? "Space" : "ArrowLeft")
+      if (phone) await q.tap("#right")
+      else await q.keyboard.press("Space")
       await q.waitForSelector('#game[data-agent="0"]')
       await q.click("#toggle")
       await q.waitForSelector('[data-mode="paused"]')
@@ -141,9 +136,7 @@ for (const [b, width, height] of [
       )
     }
     await p.click("#roundsLink")
-    await p.waitForSelector("#workshop")
-    assert.equal(await p.getAttribute("#advancedStudio", "aria-pressed"), "true")
-    assert(await p.isVisible("#batch"))
+    await p.waitForSelector("#gameStudio")
     if (hosted) assert.deepEqual(posts, [])
     else assert(posts.includes("/compile-game"))
     assert.deepEqual(errors, [])

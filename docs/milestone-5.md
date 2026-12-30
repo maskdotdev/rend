@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [Delivery design](delivery.md) · [Verification](verification.md) · [Roadmap](roadmap.md)
 
-> **Historical walkthrough.** This milestone describes the original two-server lab and its tests. For the current Blood commands, follow [Try an update in Wispwake](pixels.md#try-an-update-in-wispwake). The example releases, ports and shell behavior below belong to the earlier implementation.
+> **Historical walkthrough.** This milestone describes the original two-server lab and its tests. For the current Blood commands, follow [Try an update in Foxfire](pixels.md#try-an-update-in-foxfire). The example releases, ports and shell behavior below belong to the earlier implementation.
 
 Install **Wispwake** once, change the lake and then change the scoring rule in Blood. Break the next update on purpose. Recover the first game's rules without losing the points you earned in the second.
 
@@ -37,7 +37,7 @@ You can tap the spirits instead of using the keys. `R` resets play. The release 
 
 ## Publish your own edit
 
-The examples build from a temporary view of the checkout. They leave source files alone. For your own game change, edit `points_per_hit` in [rules.blood](../examples/wispwake/src/rules.blood), save it and run `./rend ota publish`. Try 375 and check the increase on the next correct hit. You can also change the [lake](../examples/wispwake/assets/lake.png), [sprite atlas](../examples/wispwake/assets/atlas.png) or [material](../examples/wispwake/assets/material.json). The presets use the original score and restore functions as edit points. If you change either, publish your source directly.
+The examples build from a temporary view of the checkout. They leave source files alone. For your own game change, edit `points_per_hit` in [rules.blood](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/src/rules.blood), save it and run `./rend ota publish`. Try 375 and check the increase on the next correct hit. You can also change the [lake](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/assets/lake.png), [sprite atlas](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/assets/atlas.png) or [material](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/assets/material.json). The presets use the original score and restore functions as edit points. If you change either, publish your source directly.
 
 Rend compiles the game to scalar WebAssembly. Both shells use the same module. The [native host](../tools/build-ota-host) interprets it in an SDL window. The web game runs in the browser. The native executable, browser scripts, interpreter, shaders and platform permissions stay in the shell. A modified built-in shader needs a new shell. For immediate edits to those shaders, use [development hot reload](preview.md).
 
@@ -80,7 +80,7 @@ npm install --prefix .rend/qa playwright
 ./tools/check-ota --kill --evidence .rend/qa/runs
 ~~~
 
-The first command runs the Blood game and its [bounded update model](../examples/wispwake/src/ota_model_tests.blood), a desktop host with deliberately broken games, two cold builds, package checks, store tests and process interruptions. The model explores 846 states and 8,588 transitions. It must find a short counterexample for each of ten deliberately broken installers. `./tools/check --full` runs the generated tapes on 256 seeds.
+The first command runs the Blood game and its [bounded update model](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/wispwake/src/ota_model_tests.blood), a desktop host with deliberately broken games, two cold builds, package checks, store tests and process interruptions. The model explores 846 states and 8,588 transitions. It must find a short counterexample for each of ten deliberately broken installers. `./tools/check --full` runs the generated tapes on 256 seeds.
 
 The display tests create disposable installs and open real windows. Leave those windows untouched while the check runs. Each successful live run writes `index.html` with seven pairs of screenshots and `report.json` with the release identifiers, scores, logical frame hashes and file sizes. The harness compares each client's requests against the expected object list and checks that the installed files stayed identical. The fault tests read both saves while the server holds an image transfer open. They also check a forged signature, a damaged image, an interrupted response, retry and offline reopening. Chromium additionally uses a per-origin storage limit. Native storage failures are injected.
 

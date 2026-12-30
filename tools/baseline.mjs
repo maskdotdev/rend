@@ -14,7 +14,7 @@ import { flags, freshTrials } from "./pixels/worker.mjs"
 
 const FORMAT = "rend.baseline.1"
 const root = fileURLToPath(new URL("../", import.meta.url))
-const plays = ["quiver:lead", "quiver:snap", "riftfall:duelist", "riftfall:rush"]
+const plays = ["foxfire:pilot", "foxfire:survivor", "riftfall:duelist", "riftfall:rush"]
 const usage = `Usage
   node tools/baseline.mjs [--play GAME:POLICY]... [--export GAME] [--seed N] [--trials N] [--ticks N]
                           [--jobs N] [--repeats N] [--max-download BYTES] [--out DIR]
@@ -307,7 +307,7 @@ function options() {
     return gameArgument(name.slice(0, cut)) + name.slice(cut)
   }
   const settings = earlier?.settings ?? {
-    plays: [...new Set((values.play ?? plays).map(game))], export: gameArgument(values.export ?? "quiver"), seed: number("seed", 1, 0, 0xffffffff),
+    plays: [...new Set((values.play ?? plays).map(game))], export: gameArgument(values.export ?? "foxfire"), seed: number("seed", 1, 0, 0xffffffff),
     trials: number("trials", 1000, 1, 100000), ticks: number("ticks", 14400, 1, 36000), jobs: number("jobs", Math.min(4, availableParallelism()), 1, 64),
     repeats: number("repeats", 3, 2, 100),
   }

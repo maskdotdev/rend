@@ -182,15 +182,6 @@ h1 i {
   align-items: center;
   gap: 1cqw;
 }
-#speed {
-  position: absolute;
-  bottom: 5%;
-  right: 3%;
-  font-size: 1.55cqw;
-}
-#speed b {
-  font-size: 5.75cqw;
-}
 #watching {
   position: absolute;
   left: 3%;
@@ -543,9 +534,6 @@ footer span {
   #watching {
     font-size: 10px;
   }
-  #speed {
-    font-size: 9px;
-  }
   .buttons {
     gap: 4px;
   }
@@ -673,9 +661,6 @@ header .actions {
 :is(#deck:fullscreen, #deck.expanded) .actions button:hover {
   background: #30303d;
 }
-:is(#deck:fullscreen, #deck.expanded) #speed {
-  bottom: max(13%, 62px);
-}
 #watching {
   max-width: 57%;
   line-height: 1.35;
@@ -770,14 +755,6 @@ body:has(#deck.expanded) {
   overflow: hidden;
 }
 
-/* Steering for one thumb and the other two buttons for the other. */
-#pad.two #right {
-  margin-right: 5%;
-}
-#pad.two button {
-  padding: 30px 4px;
-  font-size: 16px;
-}
 /* In full screen the pad lies over the picture and the page's own buttons make room for it. */
 :is(#deck:fullscreen, #deck.expanded) #pad {
   position: absolute;
@@ -797,21 +774,11 @@ body:has(#deck.expanded) {
   font-size: 17px;
   pointer-events: auto;
 }
-:is(#deck:fullscreen, #deck.expanded) #pad.two #right {
-  margin-right: auto;
-}
 :is(#deck:fullscreen, #deck.expanded) #pad button:active {
   background: #ffffff66;
 }
 #deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) header {
   inset: 56px 6px auto auto;
-}
-#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) header {
-  inset: 56px auto auto 6px;
-}
-#deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) #speed {
-  bottom: auto;
-  top: 13%;
 }
 #deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) #watching {
   bottom: auto;
@@ -837,15 +804,8 @@ body:has(#deck.expanded) {
     color: #fff;
     pointer-events: auto;
   }
-  #deck:not(.expanded, :fullscreen) #pad.two #right {
-    margin-right: auto;
-  }
   #deck:not(.expanded, :fullscreen) #pad button:active {
     background: #6b5f7a;
-  }
-  #deck:not(.expanded, :fullscreen):has(#pad:not([hidden])) #speed {
-    bottom: auto;
-    top: 13%;
   }
   #deck:not(.expanded, :fullscreen):has(#pad:not([hidden])) #watching {
     bottom: auto;

@@ -2,7 +2,7 @@ namespace projects
 
 test "ota: shortcuts keep the selected target and browser through activation" {
     let play = ota_asked(["start", "--browser=webkit", "--dir", "test path", "--json"])?
-    assert play.game == "wispwake" && play.command == "start" && play.browser == "webkit" && play.json && play.dir == "test path"
+    assert play.game == "foxfire" && play.command == "start" && play.browser == "webkit" && play.json && play.dir == "test path"
     let trial = ota_asked(["start", "--no-open", "--target", "macos"])?
     assert trial.command == "trial" && trial.targets == ["macos"] && trial.target == "macos"
     let publish = ota_asked(["publish", "--targets=web,macos", "--example", "source"])?

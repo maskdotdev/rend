@@ -13,7 +13,7 @@ import { everything, frameOf, painting, pairs, programs } from "./scenes.mjs"
 import { differ, withChromium } from "./webgl.mjs"
 
 // Both sides round to 32 bits on their own, so a step such as floor falls to the other side in a few pixels. The most that
-// any scene here shows is an average of 0.027 and 0.007% of the pixels. Driftline's road grain
+// any scene here shows is an average of 0.027 and 0.007% of the pixels. The road shader's grain
 // differs in up to 0.026% of them on Apple silicon and 0.002% on x86, so only Apple silicon has the wider limit.
 const MEAN = 0.05, OFF = process.platform === "darwin" && process.arch === "arm64" ? 0.0004 : 0.0002
 const lake = painting(700, 500), wanted = process.argv.slice(2)

@@ -80,7 +80,7 @@ test("an even number of repeats has its median between the two in the middle", (
 
 test("a worker that could not be built supplies no platform evidence", async () => {
   const folder = join(dir, "unbuilt")
-  await fails(["--play", "quiver:missing", "--export", "nonexistent", "--out", folder], /has no policy 'missing'/)
+  await fails(["--play", "foxfire:missing", "--export", "nonexistent", "--out", folder], /has no policy 'missing'/)
   const report = read(folder)
   assert.equal(report.passed, false)
   assert.equal(report.platforms[`${process.platform}-${process.arch} simulation`].status, "not measured")

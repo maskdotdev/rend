@@ -332,7 +332,7 @@ test "one tiny sprite is enough, alone or before letters and sounds" {
 
 test "every way to cut, scale, smooth and trim a sheet gives what a canvas gave" {
     let (icon, room, knight) = provide { std.sys.Host } {
-        (std.sys.Fs.read(std.sys.Fs.resolve("examples/sunskip/assets/favicon.png")?)?,
+        (std.sys.Fs.read(std.sys.Fs.resolve("tests/fixtures/sprites/favicon.png")?)?,
             std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/chambers/1.webp")?)?,
             std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/knight.webp")?)?)
     }

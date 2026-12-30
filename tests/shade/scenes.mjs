@@ -51,7 +51,7 @@ export const everything = (width, height, tick) => frameOf(width, height, tick, 
 /** The shader pairs in this repository, as the presentation of a game. */
 export const pairs = {
   plain: { fragment: ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"] },
-  driftline: { fragment: ["@engine/shaders/draw.frag", "@examples/driftline/road.frag"] },
+  road: { fragment: ["@engine/shaders/draw.frag", "@engine/shaders/fixtures/road.frag"] },
   foxfire: { fragment: ["@engine/shaders/draw.frag", "@examples/foxfire/forest.frag"] },
   stage: { fragment: ["@engine/shaders/stage.frag"], material: [1, 1.2, 0.9, 0.4] },
   fractara: { vertex: "@examples/fractara/shaders/stage.vert", fragment: ["@examples/fractara/shaders/stage.frag"], material: [1, 1.1, 1, 0.2] },

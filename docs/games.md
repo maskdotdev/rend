@@ -9,29 +9,22 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 ```sh
 ./rend games
 ./rend games --json
-./rend run clash --seed 12 --target web
-./rend dev sunskip --target web
+./rend run foxfire --seed 12 --target web
+./rend dev foxfire --target web
 ```
 
 `dev` watches a disposable session until you press Ctrl-C. `run` without a seed uses the game's own save when it declares one. `--demo` uses the first policy and starts another game when `outcome` reports a win or loss. A game can supply `spectator` for custom timing or set `"demo": false` to opt out. Without a policy, a demo needs `"demo": true` and `spectator`. Run `./rend test GAME --format=compact` to test one game's Blood sources, including games outside the root workspace.
 
 | Game | Picture | Try this | Recording |
 | --- | --- | --- | --- |
-| [Clash](../examples/clash) | Stage | Parry with Space | `.cls` |
-| [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. In a mobile app use the bottom third for left, right, drift and boost in that order. | `.drf` |
-| [Duskmere](../examples/duskmere) | Quads | Gather eight fireflies and row them to the gate. Change Detail and Less motion in the settings. | `.dusk` |
 | [Emberfall](milestone-9.md) | Pixels | Defend the gate with 1,000 fighters | `.emb` |
 | [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
 | [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
 | [Grand Siege](grand-siege.md) | Pixels | Command 100,000 fighters | `.gsg` |
 | [Legions](legions.md) | Pixels | Command 10,000 fighters | `.leg` |
-| [Quiver](../examples/quiver) | Pixels | Hold to draw, release to shoot | `.qvr` |
 | [Riftfall](milestone-10.md) | Quads (default), Pixels | Press C at the title to explore ten dungeons, or replay a fight and try another dodge | `.rfr` |
-| [Sunskip](../examples/sunskip) | Sprites | Tap to jump a crab | `.sun` |
-| [Targets](playtesting.md) | Pixels | Withhold a reply and check for a pending request | `.tgt` |
-| [Wispwake](preview.md) | Stage | Edit the water shader during play | `.wsp` |
 
-Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftline/src/road.blood) and [Foxfire](../examples/foxfire/src/trail.blood) are the largest examples. Targets, Sunskip and Wispwake are frozen. They keep running and keep their recordings, but use older formats of their own, so do not copy them.
+Write a new game as [a typed world](worlds.md). See [Foxfire’s rules](../examples/foxfire/src/trail.blood) for a complete example. The [Targets fixture](playtesting.md) exercises the headless CLI separately.
 
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
@@ -54,7 +47,7 @@ Rend reads the manifests and asset settings on each request. The catalog checks 
 | `recording` | The longest recording in ticks and the most bytes that a recording file may have |
 | `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
 
-`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/export/projects/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile. The [compact players](#build-and-update) of Sunskip and Wispwake are not listed.
+`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/export/projects/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile.
 
 ## Keep a game in its own folder
 
@@ -94,14 +87,14 @@ Inputs are numbered from zero. `--at 60` inspects the state just before that inp
 
 ```sh
 cat > "$run/commands.json" <<'JSON'
-[{"keys":"KeyA"},{"keys":"none"},{"keys":"Space"},{"keys":"none","ticks":3}]
+[{"keys":"none","ticks":20},{"keys":"Space","ticks":12},{"keys":"none","ticks":20}]
 JSON
-./rend playtest targets --inputs "$run/commands.json" --save "$run/reply.tgt"
-./rend fork targets "$run/reply.tgt" --at 2 --keys KeyC --recorded --save "$run/disconnected.tgt"
-./rend replay targets "$run/disconnected.tgt"
+./rend playtest foxfire --inputs "$run/commands.json" --save "$run/jump.fox"
+./rend fork foxfire "$run/jump.fox" --at 20 --keys none --recorded --save "$run/later.fox"
+./rend replay foxfire "$run/later.fox"
 ```
 
-The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
+The fork delays the jump by one tick. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
 
 With [fingers](worlds.md#follow-several-fingers), add `"fingers": [[0,100,80],[1,200,80]]` to a step for two touches, each `[id,x,y]`. Move them apart in the next step, omit the field to hold them or use `[]` to lift both.
 
@@ -120,7 +113,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 
 [The painter](../tools/pixels/painter/src/painter.blood) runs the game's own shaders on the processor. It covers the usual GLSL, with functions, loops, arrays, matrices, `discard` and `fwidth`. It refuses the rest with its file and line, such as `struct`, `switch`, `#if` and variables outside functions. A game with quads gets its [own materials](drawing.md#a-shader-of-your-own) drawn the same way. A [vertex shader](pixels.md#look-closely-at-a-movement) may move and grow packets but not turn or bend them. WebGL has the last word on what is valid, since the painter accepts a few things that it does not.
 
-`./tools/check-pictures` plays eight recordings of Clash, Driftline, Foxfire, Riftfall, Sunskip and Wispwake in the real pages of Chromium and WebKit. It compares eight moments of each with the pictures that Blood draws from the same frames. In Chromium the average difference was at most 0.03 of 255 levels in five of the games. It was 0.13 in Wispwake, whose pixel art is stretched by uneven amounts, so 0.3% of its pixels show the edge of a texel one place over. GL leaves that to the driver, so real graphics cards differ there too. WebKit draws on the graphics card and was up to 0.4 levels away. Fractara needs its own artwork for a picture and says so.
+`./tools/check-pictures` plays two recordings each of Foxfire and Riftfall in Chromium and WebKit. It compares eight moments of each with the pictures that Blood draws from the same frames. Fractara needs its own artwork for a picture and says so.
 
 Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
@@ -130,9 +123,9 @@ Blood decodes still WebP backgrounds without installing canvas. For a constant w
 
 ```sh
 ./rend share                              # every game that builds here, for this computer
-./rend share driftline --host 192.168.1.20   # one game, for a phone on the same network
+./rend share foxfire --host 192.168.1.20   # one game, for a phone on the same network
 ./rend runs                               # what was played
-./rend runs driftline                     # what happened, and which moments to look at
+./rend runs foxfire                     # what happened, and which moments to look at
 ```
 
 Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key, at the top left. If it covers something of the game there, choose `--flag top`, `bottom-left` or `bottom-right`. Buttons on the screen are usually at the bottom and a headline at the top.
@@ -140,7 +133,7 @@ Open the address on a phone and play. **Runs come back as ordinary recordings**,
 `runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
 
 ```sh
-./rend replay driftline .rend/share/driftline/RUN.drf --rules NAME --sheet moment.png --at 1704,1764,1824
+./rend replay foxfire .rend/share/foxfire/RUN.fox --rules NAME --sheet moment.png --at 1704,1764,1824
 ```
 
 - **Edit while they play.** A page has the latest rules when it opens. After an edit, open it again. A broken edit leaves the last page that worked. `--rules` replays a run from before the edit for as long as that build is in `.rend/pixels`.
@@ -154,10 +147,10 @@ A page from `./rend export` contains none of this. Saves work as in ordinary pla
 ## Play the same on every device
 
 ```sh
-./rend devices quiver                                  # machine code, Windows and three browser engines
-./rend devices quiver --on native,windows,chrome       # only these
+./rend devices foxfire                                  # machine code, Windows and three browser engines
+./rend devices foxfire --on native,windows,chrome       # only these
 ./rend devices --on page --host 100.64.0.7             # any phone that opens the address it prints
-./rend devices quiver --on android-app --host 100.64.0.7   # machine code on an Android phone without a cable
+./rend devices foxfire --on android-app --host 100.64.0.7   # machine code on an Android phone without a cable
 ./rend devices foxfire --recording run.fox --draw 10,0,1    # a recording, drawn every 10 ticks, never and always
 ```
 
@@ -185,7 +178,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ## Measure how smoothly it runs
 
 ```sh
-./rend pace quiver                               # Chrome on this computer, with its graphics card
+./rend pace foxfire                               # Chrome on this computer, with its graphics card
 ./rend pace swarm --on mac                       # the Mac player, over the whole screen for the time it takes
 ./rend pace swarm --on page --host 100.64.0.7    # any phone that opens the address it prints
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
@@ -254,6 +247,8 @@ Battery power and Low Power Mode slow a Mac down, so name them with the result. 
 
 ## Prove it on real devices
 
+These examples assume you have [created Lantern](first-game.md#create-and-play) under `examples/lantern` with `./rend new examples/lantern`. Substitute your own game or its folder to check a different release.
+
 ```sh
 ./rend export lantern --targets macos,web --version 3
 ./rend export check lantern --version 3 --runs 100
@@ -319,29 +314,29 @@ Consoles always show as blocked. Each one needs approved access and its own proo
 
 ## Control a live game
 
-Start this in one terminal. The first frame stays at tick zero. Omit the game name in both `dev` and `live` for [Wispwake](preview.md).
+Start this in one terminal. The first frame stays at tick zero. Omit the game name in both `dev` and `live` for [Foxfire](preview.md).
 
 ```sh
-./rend dev quiver --seed 12 --paused --target web
+./rend dev foxfire --seed 12 --paused --target web
 ```
 
-Leave the tab visible. In another terminal, try two shots from the same draw.
+Leave the tab visible. In another terminal, try two jumps from the same checkpoint.
 
 ```sh
 run=$(mktemp -d)
-./rend live quiver step 30 --keys Space
-./rend live quiver checkpoint
-./rend live quiver step 15 --keys none
-./rend live quiver record --save "$run/first.qvr"
-./rend live quiver branch
-./rend live quiver step 6 --keys Space
-./rend live quiver step 15 --keys none
-./rend live quiver verify --out "$run"
-./rend live quiver worlds
-./rend live quiver return
-./rend live quiver record --save "$run/returned.qvr"
-cmp "$run/first.qvr" "$run/returned.qvr"
-./rend live quiver resume
+./rend live foxfire step 30 --keys Space
+./rend live foxfire checkpoint
+./rend live foxfire step 15 --keys none
+./rend live foxfire record --save "$run/first.fox"
+./rend live foxfire branch
+./rend live foxfire step 6 --keys Space
+./rend live foxfire step 15 --keys none
+./rend live foxfire verify --out "$run"
+./rend live foxfire worlds
+./rend live foxfire return
+./rend live foxfire record --save "$run/returned.fox"
+cmp "$run/first.fox" "$run/returned.fox"
+./rend live foxfire resume
 ```
 
 `pause` stops a running clock. `step` holds one input for 1 to 600 ticks. `capture` pauses and reads the player's current surface. `verify` also reconstructs the run from its recording in a fresh simulation and checks the final state. `record` and `checkpoint` require the same verification. A restore replays the saved inputs in the real client and checks the resulting hash. `reset` starts again with the preview seed and clears its restore points. Reset after adopting a code change before recording again. Inputs that span two builds cannot prove either one. While a branch is open, edits wait until you return or reset. Verification uses the module from that preview revision, even if the source on disk has changed.
@@ -352,7 +347,7 @@ A preview can run on `macos`, `web` or `both`. Each window has its own clock, in
 
 Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project in this checkout can declare `"server": { "seats": ["native", "web"] }` and supply a Blood package in `host/`. The [launcher](../tools/export/projects/src/server_command.blood) builds that package's `main` and passes it the Rend root, the resolved project as JSON, the operation (`dev` or `live`) and the remaining arguments. `./rend dev GAME --server` starts the host. `./rend live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat host. The host owns the connection, credentials, private replies and any server checkpoint or restore operation.
 
-[Fractara's host](../examples/fractara/host/src) runs its [art recipe](../examples/fractara/recipe/src) and starts a [multiplayer worker](../examples/fractara/server/src). All three run in Blood without Node.js or Bun. The worker builds the local Go gateway and creates disposable PostgreSQL worlds. With the [required tools and data](milestone-3.md#start-a-hunt), try [two outcomes of one hunt](milestone-4.md).
+[Fractara's host](../examples/fractara/host/src) runs its [art recipe](../examples/fractara/recipe/src) and starts a [multiplayer worker](../examples/fractara/server/src). All three run in Blood without Node.js or Bun. The worker builds the real Go server from the local Fractara checkout and creates disposable PostgreSQL worlds. With the [required tools and data](milestone-3.md#start-a-hunt), try [two outcomes of one hunt](milestone-4.md).
 
 ```sh
 ./rend dev fractara --duo
@@ -365,7 +360,7 @@ Two local windows running a game independently are useful for comparisons. A sha
 ./rend live fractara --duo return
 ```
 
-These commands check the game and two-seat mode before acting on the disposable world. Keep the game and `--duo` on every command. An unnamed `./rend live COMMAND` controls Wispwake. Verify both private inventories, the actual drop and the original receipts after returning. For solo play use `./rend dev fractara --server` and `./rend live fractara --server COMMAND`. Stop the host in either mode with `./rend dev --server --stop`.
+These commands check the game and two-seat mode before acting on the disposable world. Keep the game and `--duo` on every command. An unnamed `./rend live COMMAND` controls Foxfire. Verify both private inventories, the actual drop and the original receipts after returning. For solo play use `./rend dev fractara --server` and `./rend live fractara --server COMMAND`. Stop the host in either mode with `./rend dev --server --stop`.
 
 The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Use [the host's offline replay commands](milestone-3.md#replay-a-failure) for older `.rendcase` files.
 
@@ -382,7 +377,7 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 For a game with multiple [presentations](drawing.md), select one before the command, for example `./rend --renderer pixels run riftfall`. The manifest's `renderer` is the default. A world of words supplies `draw` for quads and `paint` for pixel and packet renderers.
 
-The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tools/checks/src/switch.blood).
+The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tools/checks/src/switch.blood).
 
 Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
 
@@ -395,13 +390,13 @@ The [manifest reader](../tools/export/projects/src/resolve.blood) creates one pr
 ## Build and update
 
 ```sh
-./rend export clash --targets macos,web --version 1
-./rend export check clash --version 1 --runs 100
-./rend export sunskip --target web --version 2
-./rend export check sunskip --version 2 --runs 100
+./rend export riftfall --targets macos,web --version 1
+./rend export check riftfall --version 1 --runs 100
+./rend export foxfire --target web --version 2
+./rend export check foxfire --version 2 --runs 100
 ```
 
-New releases use the session player automatically. Sunskip and Wispwake also offer `--player cartridge` for the original compact downloads. Their four-field manifests and separate `session.json` keep those builds reproducible. Adding a target to an existing version preserves its format. Use a new version or output folder to switch between compact and session packages. An export contains the game, its player and selected assets. The debugger and publisher stay out of the download.
+New releases use the session player automatically. An export contains the game, its player and selected assets. The debugger and publisher stay out of the download.
 
 | Target | Player and checks |
 | --- | --- |
@@ -415,9 +410,9 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 
 Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `export check` examines finished files, runs the packaged game code and compares simulation and drawing results. This happens in Blood and needs no Node.js. A Mac app is unpacked, its signature is verified and its own program plays. For portable packages it extracts the module and plays it the same way as the one of a page. Launch the app separately to verify native display, controls, sound, persistence and platform behavior. The portable desktop executable accepts `--watch PATH` to verify a tape and exit, or `--replay PATH` to take over. Press **V** to save a recording with a keyboard.
 
-For [Wispwake](pixels.md#try-an-update-in-wispwake), `./rend ota start` creates a local installation and follows its signed offers. For any session game on Mac or web, [sign and install updates](pixels.md#test-a-signed-update-locally) with `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
+For [Foxfire](pixels.md#try-an-update-in-foxfire), `./rend ota start` creates a local installation and follows its signed offers. For any session game on Mac or web, [sign and install updates](pixels.md#test-a-signed-update-locally) with `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
-If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
+If an earlier build used different controls or capabilities, choose a separate `--dir` from `create` onward. The earlier installation and save can stay in place.
 
 ### Put a game on a site
 
@@ -438,7 +433,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 
 - `./tools/checks/run contract NAME...` checks only those games, so several can run side by side.
 - `./tools/checks/run describe` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
-- `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
+- `./tools/check --full` includes `./tools/check-games --full`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `./tools/check-pictures [GAME...]` compares the pages of Chromium and WebKit with the pictures that Blood draws.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.

@@ -2,7 +2,7 @@ namespace faults
 
 // ./rend render takes frames from a pipe and gives their pixels. Run these with ./tools/check-faults render.
 
-/// Words of a frame of Sunskip and Wispwake.
+/// Capacity of a sprite or stage frame, including the 40-word header.
 priv const WORDS: u64 = 12328
 priv const SIZE: u64 = 960 * 540 * 4
 
@@ -84,10 +84,24 @@ fn several(frames: [Vec<u8>], order: [u64], head: [u8] = []) -> Vec<u8> {
 
 /// Draws three frames of a game and then the same ones in other orders and batches. An earlier painter in JavaScript, which
 /// shared no code with this one, gave the same bytes as `pins`. What the shaders have to draw is in shade_native_tests.blood.
-fn pinned(game: str, pins: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { Wrong, std.sys.IoError } {
+fn pinned(renderer: str, pins: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { Wrong, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("rend-render")?
     defer { temp.close() ?? () }
     let dir = temp.path()
+    // Only the presenter reads these packets. Keep the original textures and material
+    // with the renderer fixtures so that the independent pixel hashes stay valid.
+    let g = moth(dir)?
+    defer { g.close() }
+    let game = g.home.clone()
+    g.change([], [
+        Edit { from: r#""renderer": "quads""#, to: "\"renderer\": \"$renderer\"" },
+        Edit { from: "\"width\": 320", to: "\"width\": 960" },
+        Edit { from: "\"height\": 180", to: "\"height\": 540" },
+    ])?
+    std.sys.Fs.make_dir_all("$game/assets")?
+    let assets = if renderer == "stage" { "stage/assets" } else { "sprites" }
+    let files: Vec<str> = if renderer == "stage" { ["atlas.png", "lake.png", "material.json"] } else { ["atlas.png"] }
+    for file in files { std.sys.Fs.write("$game/assets/$file", std.sys.Fs.read("${g.root}/tests/fixtures/$assets/$file")?)? }
     let frames = [everything(0), everything(333), frame(WORDS, 960, 540, 1, [Shape { x: 1, y: 3, w: 51, h: 31, color: 0xc0104080 }])]
     let one = drawn(dir, game, several(frames, [0, 1, 2]))?
     if one.status != 0 || one.pixels.len() != 3 * SIZE { fail bad("$game ended with ${one.status} and ${one.pixels.len()} bytes. ${one.err}") }
@@ -123,13 +137,13 @@ fn pinned(game: str, pins: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.S
 }
 
 @tag("faults")
-test "render: sprites" { provide { std.sys.Host } { pinned("sunskip", [
+test "render: sprites" { provide { std.sys.Host } { pinned("sprites", [
         "97afc74c25f237ce245d701a2e088dfc13c3d25fec5308211aafc6bb5c6a9d83",
         "97afc74c25f237ce245d701a2e088dfc13c3d25fec5308211aafc6bb5c6a9d83",
         "8bbac7dc70bbdeba245310f794d932eb2d1fc596a9717b6d254084386ca749ce",
     ])? } }
 @tag("faults")
-test "render: a stage" { provide { std.sys.Host } { pinned("wispwake", [
+test "render: a stage" { provide { std.sys.Host } { pinned("stage", [
         "77243a10624472bd86c46c67d00480f564123d7ae9e5944054a0b4eb71d7422d",
         "91b3dfd7d69626992f0adf19b2ebf07c0ff8523440dffda1dc382147209a11f6",
         "8bbac7dc70bbdeba245310f794d932eb2d1fc596a9717b6d254084386ca749ce",

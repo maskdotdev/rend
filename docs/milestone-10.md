@@ -154,7 +154,7 @@ The timing report covers combat after two seconds of warm-up. The host's callbac
 
 ## How Riftfall connects to Rend
 
-[Riftfall’s project](../examples/riftfall/export.json) declares both renderers along with resources, input bindings, observations and policies. Its [game code](../examples/riftfall/src) supplies Blood functions. Rend generates the platform bindings and uses the same players, recorder and playtest worker as [Quiver](../examples/quiver). See the [game interface](pixels.md) to make a new project.
+[Riftfall’s project](../examples/riftfall/export.json) declares both renderers along with resources, input bindings, observations and policies. Its [game code](../examples/riftfall/src) supplies Blood functions. Rend generates the platform bindings and uses the same players, recorder and playtest worker as [Foxfire](../examples/foxfire). See the [game interface](pixels.md) to make a new project.
 
 For example, [the spectator](../examples/riftfall/src/spectator.blood) chooses the Duelist and waits 95 ticks at a draft. Neither player has to understand a draft. The [session](../engine/src/pixels.blood) calls the spectator, sends its inputs to the game and keeps the demo out of the player’s save. Changing the delay only changes Blood code.
 
