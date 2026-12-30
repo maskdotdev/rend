@@ -619,7 +619,7 @@ vec4 grain = repeated(0, uv * 4.0, 0.0); // the first picture, four times across
 
 `level` chooses a smaller copy, as `textureLod` does: 0 is the picture itself, 1 is half as large, and so on down to one texel. Pass the logarithm of how many texels fall on one pixel of the screen, or 0 where the picture is never shrunk. With a level that is too low distant noise flickers and a phone reads more memory.
 
-Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
+Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A page opens them as image elements, because an `ImageBitmap` of WebKit on Linux loses colors under a small alpha. A site with a `Content-Security-Policy` has to allow `img-src blob:` for them. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
 
 ## Numbers for one picture
 
@@ -938,7 +938,7 @@ For adaptive streamed pictures without clipping or custom materials, Blood can c
 
 In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
 
-[Pictures that repeat](#pictures-that-repeat) stand at the start of the background part: `RPR1`, then their number and the byte length of each as little-endian 32-bit words, followed by the PNG files in order with no gaps. Right behind them follows the background part of a game without any. A player must not multiply their colors by alpha.
+[Pictures that repeat](#pictures-that-repeat) stand at the start of the background part: `RPR1`, then their number and the byte length of each as little-endian 32-bit words, followed by the PNG files in order with no gaps. Right behind them follows the background part of a game without any. A player must not multiply their colors by alpha, also not on the way to the graphics card.
 
 A list of backgrounds occupies the background part of the same RPA1 artwork. It starts with `RBG1`, then the number of pictures and the byte length of each as little-endian 32-bit words, followed by the pictures in order with no gaps. One background file still travels as its original bytes. The page applies to `backdrop` and materials sampling `uBack`. Older packets cannot select a nonzero page.
 

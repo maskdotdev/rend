@@ -125,7 +125,12 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         else if sprites { [] } else { packet_empty(1, 1) }
     if files.repeats.len() > 0 {
         let images: Vec<Vec<u8>> = []
-        for file in files.repeats { images.push(packet_texture(root, file, false)?) }
+        for file in files.repeats {
+            let bytes = packet_texture(root, file, false)?
+            // A browser says nothing about a damaged file, so it must not get that far.
+            let _ = texture_png(bytes, file)?
+            images.push(move bytes)
+        }
         lake = packet_repeated(images, lake)?
     }
     let atlas = packet_atlas(pages)?
