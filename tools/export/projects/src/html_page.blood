@@ -15,7 +15,7 @@ priv fn html_squeeze(plan: HtmlPlan, raw: [u8]) -> Vec<u8> fails { Invalid } { i
 
 priv fn html_boot(early: bool) -> str { if early { "platform/web/boot-early.html" } else { "platform/web/boot.html" } }
 
-priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pages: Pages, module: str, art: str, strips: str) -> str
+priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pages: Pages, module: str, art: str, strips: str, painter: str) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let project = plan.project.clone()
     let ask = plan.ask
@@ -50,6 +50,11 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
         inline.push_str(shown.text)
         late = shown.late.clone()
         settings.push("pictures", shown.settings)
+    }
+    if plan.pieces {
+        let painted = html_pieces(root, plan, painter, beside)?
+        inline.push_str(painted.text)
+        settings.push("pieces", painted.settings)
     }
     if plan.baked { inline.push_str(html_atlases(plan, pages, parts.images)?) }
     let score = ""
@@ -207,6 +212,27 @@ priv fn html_picture_list(root: str, project: std.json.Value, pages: Pages, earl
     out
 }
 
+/// The program that paints pieces and the files that it reads, each deflated, as files in `beside` or as elements. `files` has
+/// the length of each, and where it lies if it is no element. The program is the first.
+priv fn html_pieces(root: str, plan: HtmlPlan, painter: str, beside: str) -> HtmlFiles needs { std.sys.Fs } fails { Invalid } {
+    let pieces = field(plan.project, "pieces")
+    let settings = std.json.object()
+    html_pick(mut settings, pieces, ["side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside"])
+    let text = std.bytes.Bytes.new()
+    let rows: Vec<std.json.Value> = []
+    let paths: Vec<str> = [painter.clone()]
+    for file in stage_strings(field(pieces, "files")) { paths.push("$root/$file") }
+    for i in 0..paths.len() {
+        let raw = player_bytes(paths[i])?
+        let row: Vec<std.json.Value> = [std.json.Value.from_u64(raw.len())]
+        let packed = html_squeeze(plan, raw)?
+        if beside != "" { row.push(string_value(html_beside(beside, packed, ".bin")?)) } else { html_element(mut text, "application/octet-stream", "piece$i", "", packed) }
+        rows.push(media_list(move row))
+    }
+    settings.push("files", media_list(move rows))
+    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), late: [], settings: (move settings).finish() }
+}
+
 /// The pages of the atlas as blocks for the graphics card.
 priv fn html_atlases(plan: HtmlPlan, pages: Pages, images: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
     let text = std.bytes.Bytes.new()
@@ -268,7 +294,7 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
     let out = Map.new<str, str>()
     for (name, on) in [("PACKETS", plan.shown), ("VARIANTS", plan.adaptive), ("QUADS", plan.quads),
         ("SPRITES", explain_text(project, "renderer") == "sprites"), ("LARGE", draw_truthy(field(presentation, "largeAtlas"))),
-        ("PICTURES", plan.pictures), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
+        ("PICTURES", plan.pictures), ("PIECES", plan.pieces), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
         ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
         ("SETTINGS", plan.panel), ("DETAIL", draw_truthy(field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", draw_truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }

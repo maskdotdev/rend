@@ -69,14 +69,15 @@ test "pieces: sides have to be whole eighths up to 2048" {
 }
 
 test "pieces: an order keeps drafts, tiles, pictures and numbers apart" {
-    let orders = [Order { of: GROUND, refused: 0, drafts: 0, shrinks: [0; 4], ends: [0; 4], filed: 0, files: [0; 16],
-        keys: [TileKey { z: 0, x: 0, y: 0 }; 64], count: 0, words: [0; 16_384] }]
-    orders[0].begin(GROUND)
+    let orders = [Order.new(GROUND)]
     assert orders[0].whole() && orders[0].shrink(0) == 0 && orders[0].length() == 289
     let key = TileKey { z: 4, x: 2, y: 3 }
     orders[0].draft([key], 3)
-    orders[0].draft([key, key], 1)
-    orders[0].final([key, key, key])
+    let other = TileKey { z: 5, x: 4, y: 6 }
+    orders[0].draft([other, key], 1)
+    assert orders[0].tiles(0) == [key] && orders[0].tiles(1) == [other, key] && orders[0].tiles(2).len() == 0
+    orders[0].final([key, other, other])
+    assert orders[0].tiles(2) == [key, other, other] && orders[0].tiles(3) == orders[0].tiles(2) && orders[0].tiles(1) == [other, key]
     orders[0].file(2)
     orders[0].data([1, 2])
     orders[0].data([3])

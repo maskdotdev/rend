@@ -235,3 +235,27 @@ test "source plans isolate the game's tests, worker tests and cartridge adapter"
         assert field(worker, "packages").encode() == packages.encode()
     }
 }
+
+test "a painter may use what lies in the folder of its game and nothing beyond" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/away/world/painter/src/painter.blood", "paint")?
+        path_put("/away/world/ground/package.blood", "Package { name: \"ground\", caps: [], deps: [] }")?
+        path_put("/away/world/ground/src/ground.blood", "ground")?
+        path_put("/away/other/package.blood", "Package { name: \"other\", caps: [], deps: [] }")?
+        path_put("/away/other/src/other.blood", "other")?
+        let painter = Found { name: "painter", home: "../away/world/painter" }
+        let own = "../away/world"
+        for (dep, wanted) in [("ground", ""), ("other", "../away/other/package.blood must be in this repository or the game's folder, without links")] {
+            let way = if dep == "ground" { "../ground" } else { "../../other" }
+            path_put("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"$dep\", source: .Path { path: \"$way\" } }] }")?
+            let said = try { source_plan("/repo", painter, "game", .Some(own.clone()))?.encode() } catch { Invalid { message } => message }
+            if wanted == "" { assert said.contains("\"../away/world/ground/src/ground.blood\"") } else { assert said == wanted }
+        }
+        // By itself it has no game around it.
+        path_put("/away/world/painter/package.blood", "Package { name: \"painter\", caps: [], deps: [Dep { name: \"ground\", source: .Path { path: \"../ground\" } }] }")?
+        let alone = try { source_plan("/repo", painter, "game")?.encode() } catch { Invalid { message } => message }
+        assert alone.contains("must be in this repository or the game's folder")
+        assert stage_path("/repo", "world", own, "../away/world/ground/src/ground.blood") == "games/world/ground/src/ground.blood"
+    }
+}

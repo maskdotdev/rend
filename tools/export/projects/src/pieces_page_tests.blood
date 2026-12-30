@@ -1,0 +1,173 @@
+// Plays the pages of games with painted pieces in Chromium, see page_tests.blood.
+namespace projects
+
+priv const PIECES_WIDE: [u64; 2] = [640, 360]
+priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && p.used >= 10 ? 'still' : JSON.stringify(p))(rendPieces())"
+
+priv struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
+
+/// The museum, with one line of a file changed if `from` names one.
+priv fn pieces_game(root: str, file: str = "", from: str = "", to: str = "") -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = resolve_game(root, Found { name: "museum", home: "tests/games/museum" }, .None, false, true)?.project.clone()
+    if file != "" {
+        let path = "tests/games/museum/$file"
+        let text = path_read("$root/$path")?
+        if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
+        let edits = std.json.object()
+        edits.push(path, string_value(text.replace(from, to)))
+        project = pond_with(project, "edits", edits.finish())
+    }
+    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+}
+
+/// The hash of the world after these keys, played without a page and without a painter.
+priv fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { Invalid } {
+    let tape = pond_tape(PIECES_WIDE)
+    tape.seed = 5
+    tape.data = []
+    tape.until = 0
+    let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
+    for (held, ticks) in keys { for _ in 0..ticks { runs_step(g.module, mut reel.seat, Press { keys: held, x: 0, y: 0, start: 0, end: 0 }, [])? } }
+    runs_hash(reel.seat)
+}
+
+priv fn pieces_world(mut c: Chrome, tab: str) -> u32 needs { std.sys.Process } fails { Invalid } {
+    let words = c.words(tab, "rendTest.snapshot()")?
+    module_fold_words(2166136261, words, 0, words.len() / 4)
+}
+
+/// Lets time pass for the painters but none for the game, until every piece in view and those that show soon are finished.
+priv fn pieces_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    loop {
+        let said = c.say(tab, "advance(1, 0); $PIECES_STILL")?
+        if said == "still" { break }
+        if std.sys.Clock.now() > end { fail Invalid { message: "$what never came to rest: $said" } }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
+}
+
+/// How many pixels of the drawers show their bare wood, which only an empty one does.
+priv fn pieces_bare(picture: [u8]) -> u64 {
+    let n = 0u64
+    for i in 0..picture.len() / 4 { if picture[4 * i] == 28 && picture[4 * i + 1] == 20 && picture[4 * i + 2] == 16 { n += 1 } }
+    n
+}
+
+priv fn pieces_release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } {
+    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"code\":\"$code\",\"key\":\"$code\"}")?
+}
+
+priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = pieces_game(root)?
+    let tab = c.visit(g.url, PIECES_WIDE, true)?
+    c.hold(tab, "ArrowRight")?
+    // The very first picture shows empty drawers. The rims around them are of the same wood.
+    let first = html_unbase64(c.say(tab, "advance(1); new Uint8Array(rendTest.pixels()).toBase64()")?) ?? []
+    let start = pieces_bare(first)
+    if start < 100_000 { fail Invalid { message: "The first picture waited for its pieces, only $start pixels are bare" } }
+    let seen = ""
+    let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    while seen == "" {
+        seen = c.say(tab, "advance(1, 0); rendPieces().empty ? '' : (advance(1, 0), new Uint8Array(rendTest.pixels()).toBase64())")?
+        if std.sys.Clock.now() > end { fail Invalid { message: "No draft came" } }
+    }
+    let draft = html_unbase64(seen) ?? []
+    pieces_rest(mut c, tab, "the start")?
+    let final = c.look(tab)?
+    let by = pond_apart(draft, final, PIECES_WIDE[0])
+    std.sys.Stdio.eprintln("${by.off} pixels changed from the draft to the finished pieces")
+    if by.off < 2000 { fail Invalid { message: "No draft came before the finished pieces" } }
+    let rims = pieces_bare(final)
+    if rims > 11_000 { fail Invalid { message: "$rims pixels of a finished picture are bare" } }
+
+    // At the pace of a walk everything is there before it shows.
+    let late = 0u64
+    for _ in 0..100u64 {
+        let empty = c.ask(tab, "advance(1); rendPieces().empty")?.as_u64() ?? 99
+        if empty != 0 { late += 1 }
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
+
+    // Another version replaces the old one only when it is whole.
+    pieces_release(mut c, tab, "ArrowRight")?
+    let _ = c.ask(tab, "advance(1)")?
+    pieces_rest(mut c, tab, "the walk")?
+    let dark = c.look(tab)?
+    let edge = pieces_bare(dark)
+    c.hold(tab, "Space")?
+    let _ = c.ask(tab, "advance(1)")?
+    pieces_release(mut c, tab, "Space")?
+    end = std.sys.Clock.now() + 20 * SERVE_SECOND
+    while c.say(tab, "advance(1, 0); $PIECES_STILL")? != "still" {
+        let bare = pieces_bare(c.look(tab)?)
+        if bare > edge + 50 { fail Invalid { message: "A drawer lost its old version before the new one was there: $bare pixels of wood after $edge" } }
+        if std.sys.Clock.now() > end { fail Invalid { message: "The new version never came" } }
+    }
+    let _ = c.ask(tab, "advance(2, 0)")?
+    let lit = c.look(tab)?
+    let turned = pond_apart(dark, lit, PIECES_WIDE[0])
+    if turned.off < 2000 { fail Invalid { message: "The new version changed only ${turned.off} pixels" } }
+
+    // A lost graphics card has nothing left. Everything is painted again, without a change to a single byte.
+    c.lose(tab)?
+    pieces_rest(mut c, tab, "the graphics card that came back")?
+    if c.look(tab)? != lit { fail Invalid { message: "The pieces came back changed" } }
+
+    // The run knows nothing of all this.
+    let ticks = c.ask(tab, "rendTest.stats().ticks")?.as_u64() ?? 0
+    let world = pieces_world(mut c, tab)?
+    let walked = c.ask(tab, "rendTest.snapshot()[2] / 6")?.as_u64() ?? 0
+    if g.world([(1, walked), (0, ticks - walked - 1), (4, 1)])? != world && g.world([(1, walked), (0, ticks - walked - 2), (4, 1), (0, 1)])? != world {
+        fail Invalid { message: "The painted pieces changed the run of $ticks ticks" }
+    }
+    let used = c.say(tab, "(p => [p.used, p.cells, p.sent].join(' '))(rendPieces())")?
+    std.sys.Stdio.eprintln("pieces, places and bytes sent: $used")
+}
+
+priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    // One room has no paper. Its drawers stay empty, and the game and all others go on.
+    let g = pieces_game(root, "painter/src/painter.blood", "if given.data.len() != 3 { return .Failed }", "if given.data.len() != 3 || job.piece.place == 2 { return .Failed }")?
+    let tab = c.visit(g.url, PIECES_WIDE, true)?
+    let _ = c.ask(tab, "advance(2)")?
+    c.until(tab, "advance(1, 0); String(rendPieces().empty)", "1")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    let _ = c.ask(tab, "advance(30)")?
+    if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(1) { fail Invalid { message: "One broken piece took others along" } }
+    if c.ask(tab, "rendTest.stats().ticks")?.as_u64() == .Some(0) { fail Invalid { message: "One broken piece stopped the game" } }
+
+    // A program that stops takes its painter along, and the next one begins anew.
+    let bad = pieces_game(root, "painter/src/painter.blood", "let seed = mix(", "if job.piece.place == 2 { let none = p.papers[99].number; if none == 7 { return .Failed } }\n        let seed = mix(")?
+    let other = c.visit(bad.url, PIECES_WIDE, true)?
+    let _ = c.ask(other, "advance(2)")?
+    c.until(other, "advance(1, 0); String(rendPieces().empty)", "1")?
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: a page shows drafts, finished pieces and new versions without a hole and paints all again for a new card" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = chrome_open()?
+        let done = try { pieces_walk(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: a painter that fails or stops leaves only its own piece empty" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = chrome_open()?
+        let done = try { pieces_fail(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
