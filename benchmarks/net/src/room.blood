@@ -17,7 +17,8 @@ struct Seat {
     shots: Vec<Shot> = [],
     gold: u32 = GOLD,
     items: u32 = 0,
-    bought: u32 = 0
+    bought: u32 = 0,
+    judged: u32 = 0 // shots
 }
 
 pub struct Room {
@@ -48,6 +49,7 @@ pub fn Room.new(seed: u64, repeats: bool) -> Room {
 pub fn Room.gold(r: Room, seat: u64) -> u32 { r.seats[seat].gold }
 pub fn Room.items(r: Room, seat: u64) -> u32 { r.seats[seat].items }
 pub fn Room.bought(r: Room, seat: u64) -> u32 { r.seats[seat].bought }
+pub fn Room.judged(r: Room, seat: u64) -> u32 { r.seats[seat].judged }
 pub fn Room.late(r: Room, seat: u64) -> u32 { r.seats[seat].steering.late }
 /// How many connections this player has had.
 pub fn Room.epoch(r: Room, seat: u64) -> u32 { r.seats[seat].session.epoch }
@@ -215,6 +217,7 @@ fn Room.shoot(mut r: Room, seat: u64) {
             let aim = Body { x: shot.x.to_i32(), y: shot.y.to_i32() }
             if there.generation != shot.generation { GONE } else if apart(there, aim) <= REACH { HIT } else { MISSED }
         }
+        r.seats[seat].judged += 1
         let answer = std.bytes.Bytes.new()
         answer.push_u32_le(shot.number)
         answer.push_byte(verdict)

@@ -1,0 +1,70 @@
+namespace net_lab
+
+struct Broken { why: str }
+
+const PORT: u16 = 4433
+const TAIL: u32 = 300 // ticks after the play in which the last answers can still come
+
+/// What every program of one run gets told, as words like seed=3.
+@derive(Copy)
+struct Job {
+    number: u32 = 1, // names the network of this run
+    setup: net_bench.Setup,
+    line: net_bench.Line = net_bench.Line {},
+    trouble: u8 = net_bench.NONE,
+    seat: u8 = 0
+}
+
+fn Job.dir(j: Job) -> str { "/tmp/runs/${j.number}" }
+fn Job.last(j: Job) -> u32 { j.setup.start + j.setup.steps + TAIL }
+
+fn Job.words(j: Job) -> Vec<str> {
+    let s = j.setup
+    [
+        "number=${j.number}", "way=${s.way}", "repeats=${if s.repeats { 1 } else { 0 }}", "seed=${s.seed}", "start=${s.start}",
+        "steps=${s.steps}", "zero=${s.zero}", "round=${j.line.round}", "loss=${j.line.loss}",
+        "bursts=${if j.line.bursts { 1 } else { 0 }}", "trouble=${j.trouble}", "seat=${j.seat}"
+    ]
+}
+
+fn word(words: [str], name: str, otherwise: u64) -> u64 fails { Broken } {
+    for w in words {
+        if w.starts_with("${name}=") { return std.num.parse_u64(w[name.len() + 1..]) catch { _ => fail Broken { why: "${w} is no number" } } }
+    }
+    otherwise
+}
+
+fn read_job(words: [str]) -> Job fails { Broken } {
+    let steps = word(words, "steps", 3600)?.to_u32()
+    Job {
+        number: word(words, "number", 1)?.to_u32(),
+        setup: net_bench.Setup {
+            way: word(words, "way", 2)?.to_u8(), repeats: word(words, "repeats", 0)? == 1, seed: word(words, "seed", 1)?,
+            start: word(words, "start", 480)?.to_u32(), steps, zero: word(words, "zero", 0)?
+        },
+        line: net_bench.Line { round: word(words, "round", 50)?.to_u32(), loss: word(words, "loss", 0)?.to_u32(), bursts: word(words, "bursts", 0)? == 1 },
+        trouble: word(words, "trouble", 0)?.to_u8(),
+        seat: word(words, "seat", 0)?.to_u8()
+    }
+}
+
+/// What one network card has counted. In a lab every player has one of its own.
+fn traffic(card: str) -> net_bench.Traffic needs { std.sys.Fs } fails { Broken } {
+    let text = std.sys.Fs.read_text("/proc/self/net/dev") catch { e => fail Broken { why: "${e}" } }
+    for line in text.split("\n") {
+        let words = std.text.split_whitespace(line.replace(":", ": "))
+        if words.len() < 11 || words[0] != "${card}:" { continue }
+        let n: Vec<u64> = []
+        for w in words[1..] { n.push(std.num.parse_u64(w) catch { _ => fail Broken { why: "${w} is no count" } }) }
+        return net_bench.Traffic { received: n[0], packets_in: n[1], sent: n[8], packets_out: n[9] }
+    }
+    fail Broken { why: "there is no card ${card}" }
+}
+
+fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Broken } {
+    std.sys.Fs.write_atomic(path, bytes) catch { e => fail Broken { why: "${e}" } }
+}
+
+fn address(text: str) -> std.sys.SocketAddr fails { Broken } {
+    std.sys.SocketAddr.parse_ip(text, PORT) catch { _ => fail Broken { why: "${text} is no address" } }
+}

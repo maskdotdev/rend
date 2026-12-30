@@ -1,0 +1,151 @@
+namespace net_lab
+
+// One end of a QUIC connection. Every channel has a stream of its own in each direction, whose first byte names it, so a
+// loss on one never holds up another. What may get lost travels in datagrams.
+
+struct Thread { channel: Option<u8>, id: Option<quic.StreamId>, tx: std.bytes.Bytes, cutter: net.Cutter }
+
+/// What both ends have in common.
+struct Threads { outs: Vec<Thread> = [], ins: Vec<Thread> = [], loose: Option<std.bytes.Bytes> = .None }
+
+fn Threads.say(mut t: Threads, channel: u8, move bytes: std.bytes.Bytes) {
+    // Only the newest movement waits. Behind a slow line an old one would only be in its way.
+    if channel == net.LOOSE { t.loose = .Some(move bytes); return }
+    let at = 0u64
+    while at < t.outs.len() && t.outs[at].channel != .Some(channel) { at += 1 }
+    if at == t.outs.len() {
+        let tx = std.bytes.Bytes.new()
+        tx.push_byte(channel)
+        t.outs.push(Thread { channel: .Some(channel), id: .None, tx, cutter: net.Cutter.new() })
+    }
+    net.frame(bytes.view_of(), mut t.outs[at].tx)
+}
+
+/// Takes in what a stream brought and hands on every message that is complete.
+fn Threads.hear(mut t: Threads, conn: u64, stream: quic.StreamId, bytes: [u8], mut all: Vec<Heard>) -> bool {
+    if bytes.len == 0 { return true }
+    let at = 0u64
+    while at < t.ins.len() && t.ins[at].id != .Some(stream) { at += 1 }
+    if at == t.ins.len() { t.ins.push(Thread { channel: .None, id: .Some(stream), tx: std.bytes.Bytes.new(), cutter: net.Cutter.new() }) }
+    let from = 0u64
+    if t.ins[at].channel is .None { t.ins[at].channel = .Some(bytes[0]); from = 1 }
+    t.ins[at].cutter.put(bytes[from..])
+    while t.ins[at].cutter.next() is .Some(message) { all.push(Heard { id: conn, channel: t.ins[at].channel ?? net.LOOSE, bytes: message }) }
+    !t.ins[at].cutter.is_broken()
+}
+
+fn Threads.is_waiting(t: Threads) -> bool {
+    for out in t.outs { if out.tx.len() > 0 { return true } }
+    t.loose is .Some(_)
+}
+
+/// Whether a datagram of this size would leave at once.
+fn has_room(s: quic.ConnStats, len: u64) -> bool { s.bytes_in_flight + len + 80 <= s.cwnd }
+
+fn transport() -> quic.TransportConfig {
+    quic.TransportConfig { enable_datagrams: true, max_idle_timeout_ms: 10_000, congestion_control: .Cubic }
+}
+
+const ALPN: str = "rend-net"
+
+/// The player's end.
+pub linear struct Link {
+    pub fd: std.os.Fd,
+    priv tls: quic.ClientTlsCtx,
+    priv conn: quic.Connection,
+    priv local: std.sys.SocketAddr,
+    priv to: std.sys.SocketAddr,
+    priv threads: Threads = Threads {},
+    priv packet: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub opened: bool = false,
+    pub dead: bool = false
+}
+
+pub fn link_dial(to: std.sys.SocketAddr, authority: [u8], now: u64) -> Link needs { quic.Native, std.sys.Net } fails { Broken } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0)) catch { e => fail Broken { why: "${e}" } }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let port = 0u16
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        // From now on it sends from one address, as a socket on a phone does.
+        std.sys.Net.connect_fd(fd, to)?
+        port = std.sys.Net.local_port(fd)?
+    } catch { e => fail Broken { why: "${e}" } }
+    let local = std.sys.SocketAddr.unspecified(port)
+    let pem = std.bytes.Bytes.new()
+    pem.push_bytes(authority)
+    let config = quic.ClientConfig { server_name: "room.test", alpn: [ALPN.clone()], ca_pem: .Some(pem), transport: transport() }
+    let tls = quic.ClientTlsCtx.new(config) catch { e => fail Broken { why: "${e}" } }
+    errdefer tls.close()
+    let conn = quic.Connection.client_with_tls(tls, "room.test", transport(), local, to, now) catch { e => fail Broken { why: "${e}" } }
+    Link { fd: move fd, tls: move tls, conn: move conn, local, to }
+}
+
+pub fn Link.close(move l: Link) needs { quic.Native, std.sys.Net } {
+    let Link { fd, tls, conn, .. } = move l
+    conn.destroy()
+    tls.close()
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Link.hear(mut l: Link, now: u64, mut all: Vec<Heard>) needs { quic.Native, std.sys.Net } {
+    while !l.dead {
+        l.packet.clear()
+        // Nobody at the other end, or no way there, may pass. The connection's own clock decides when it is over.
+        let got = std.sys.Net.recv_from(l.fd, mut l.packet, 2048) catch { _ => break }
+        l.conn.read_packet(l.packet.view_of()[0..got.len], l.local, l.to, now) catch { _ => l.dead = true }
+    }
+    if !l.dead && (l.conn.next_expiry_ns() ?? std.u64.MAX) <= now { l.conn.handle_expiry(now) catch { _ => l.dead = true } }
+    let streams: Vec<quic.StreamId> = []
+    let moved = false
+    while l.conn.next_event() is .Some(event) {
+        match event {
+            .HandshakeCompleted => l.opened = true,
+            .StreamReadable { id, .. } => { if !streams.contains(id) { streams.push(id) } },
+            .DatagramReceived => moved = true,
+            .ConnectionClosed { .. } => l.dead = true,
+            _ => ()
+        }
+    }
+    // First who comes and goes, then where they are.
+    for id in streams {
+        l.packet.clear()
+        while (l.conn.stream_read(id, mut l.packet, 65536) catch { _ => break }).bytes_read > 0 {}
+        if !l.threads.hear(0, id, l.packet.view_of(), mut all) { l.dead = true }
+    }
+    while moved && !l.dead {
+        let bytes = std.bytes.Bytes.new()
+        if (l.conn.recv_datagram(mut bytes) catch { _ => break }) is .None { break }
+        all.push(Heard { id: 0, channel: net.LOOSE, bytes })
+    }
+}
+
+pub fn Link.say(mut l: Link, channel: u8, move bytes: std.bytes.Bytes) { l.threads.say(channel, move bytes) }
+
+pub fn Link.flush(mut l: Link, now: u64) needs { quic.Native, std.sys.Net } {
+    if l.dead { return }
+    if l.opened {
+        for i in 0..l.threads.outs.len() {
+            if l.threads.outs[i].id is .None { l.threads.outs[i].id = .Some(l.conn.open_uni_stream() catch { _ => { l.dead = true; return } }) }
+            let id = l.threads.outs[i].id ?? return
+            while l.threads.outs[i].tx.len() > 0 {
+                let took = l.conn.stream_write(id, l.threads.outs[i].tx.view_of(), false) catch { _ => { l.dead = true; return } }
+                if took == 0 { break }
+                l.threads.outs[i].tx.consume(took)
+            }
+        }
+        if l.threads.loose is .Some(bytes) && has_room(l.conn.stats(), bytes.len()) {
+            l.conn.send_datagram(bytes.view_of()) catch { _ => l.dead = true }
+            l.threads.loose = .None
+        }
+    }
+    while !l.dead {
+        l.packet.clear()
+        let n = l.conn.write_packet(mut l.packet, now) catch { _ => { l.dead = true; 0 } }
+        if n == 0 { break }
+        std.sys.Net.send(l.fd, l.packet.view_of()[0..n]) catch { _ => () }
+    }
+}
+
+pub fn Link.expiry(l: Link) -> Option<u64> needs { quic.Native } { l.conn.next_expiry_ns() }
+pub fn Link.is_waiting(l: Link) -> bool { l.opened && l.threads.is_waiting() }

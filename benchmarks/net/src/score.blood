@@ -15,9 +15,9 @@ pub struct Score {
     pub errors: Vec<u32> = [], // how far off each of the others was
     pub own: Vec<u32> = [], // and how far off its own reckoning
     pub hits: Vec<u32> = [], // from a shot to its confirmed hit
-    pub shots: u32 = 0,
+    pub shots: u32 = 0, // that the play asks for
     pub denied: u32 = 0, // answered, but not as a hit
-    pub unanswered: u32 = 0,
+    pub unanswered: u32 = 0, // or never fired, because there was no connection yet
     pub up: u64 = 0, // bytes a second of one player, with every header and repetition
     pub down: u64 = 0,
     pub late: u32 = 0, // ticks that were settled without the player's own command
@@ -39,11 +39,11 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
     for tick in 1..truth.times.len() { behind.push(((truth.times[tick] - truth.setup.zero - tick * TICK_NS) / 1000).to_u32()) }
     for seat in 0..players.len() {
         let latest = 0u32
-        let first: Option<u64> = .None
+        let pictures = 0u32
         let (p, _, notes) = replay_player(players[seat].view_of(), { p, now =>
             if p.step() is .Some(_) {
                 // Pictures come at the same distance as ticks, but at a moment of their own.
-                if first is .None { first = .Some(now) }
+                pictures += 1
                 while latest + 1 < truth.ticks() && truth.times[latest.to_u64() + 1] <= now { latest += 1 }
                 s.ages.push(((now - truth.times[p.held.to_u64()]) / 1000).to_u32())
                 for place in 0..PLACES {
@@ -57,12 +57,17 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
                 if p.tick < truth.ticks() { s.own.push(apart(p.own, truth.at(p.tick, seat)).to_u32()) }
             }
         })?
+        let answered = 0u32
         for shot in p.fired {
-            s.shots += 1
+            if shot.verdict != 0 { answered += 1 }
             if shot.verdict == HIT { s.hits.push(((shot.answered - shot.at) / 1000).to_u32()) }
-            else if shot.verdict == 0 { s.unanswered += 1 }
-            else { s.denied += 1 }
+            else if shot.verdict != 0 { s.denied += 1 }
         }
+        let wanted = 0u32
+        for step in play(truth.setup.seed, seat, truth.setup.steps.to_u64()) { if step.shoots != 255 { wanted += 1 } }
+        s.shots += wanted
+        s.unanswered += wanted - answered
+        if pictures != truth.setup.steps { s.wrongs.push("player ${seat + 1} saw ${pictures} of ${truth.setup.steps} pictures") }
         if notes.len() == 2 && truth.notes.len() == 2 * players.len() {
             s.up += rate(notes[0].sent, notes[1].sent, notes[1].packets_out - notes[0].packets_out, truth.setup.steps) / 2
             let (a, b) = (truth.notes[seat], truth.notes[players.len() + seat])
@@ -83,6 +88,7 @@ fn amiss(truth: Truth, p: Player, seat: u64) -> Vec<str> {
     let who = "player ${seat + 1}"
     if truth.bought[seat] != p.wanted { all.push("${who} bought ${p.wanted} times and the room sold ${truth.bought[seat]}") }
     if truth.gold[seat] != GOLD - p.wanted * PRICE { all.push("${who} has ${truth.gold[seat]} gold and should have ${GOLD - p.wanted * PRICE}") }
+    if truth.judged[seat].to_u64() > p.fired.len() { all.push("${who} shot ${p.fired.len()} times and the room judged ${truth.judged[seat]} shots") }
     if p.receipts != p.wanted { all.push("${who} got ${p.receipts} receipts for ${p.wanted} purchases") }
     if p.gold != truth.gold[seat] || p.items != truth.items[seat] { all.push("${who} believes in ${p.gold} gold and ${p.items} items") }
     all

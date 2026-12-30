@@ -17,7 +17,7 @@ struct Table {
     room: RoomTape, players: Vec<PlayerTape>,
     flights: Vec<Flight> = [], queues: Vec<Queue> = [],
     lines: Vec<u64> = [], airs: Vec<u64> = [], ready: Vec<u64> = [],
-    next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false
+    next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false, moves: u64 = 0, dialed: u64 = 0
 }
 
 const MS: u64 = 1_000_000
@@ -29,7 +29,9 @@ fn table(s: Setup, delay: u64, loss: u64, seed: u64) -> Table {
 }
 
 fn Table.send(mut t: Table, up: bool, seat: u64, id: u64, part: u8, channel: u8, move bytes: std.bytes.Bytes, now: u64) {
-    let blocked = now >= t.trouble.from && now < t.trouble.to && (if up { t.trouble.up } else { t.trouble.down })
+    // Trouble is for the first player only. Whoever moved gets nothing on a connection from before.
+    if seat == 0 && t.moves != 0 && now >= t.moves && t.dialed < t.moves { return }
+    let blocked = seat == 0 && now >= t.trouble.from && now < t.trouble.to && (if up { t.trouble.up } else { t.trouble.down })
     let lost = t.rng.below(1000) < t.loss
     let over_udp = part == AIR || t.players[seat].player.way == QUIC
     if channel == net.LOOSE && over_udp && (lost || blocked) { return }
@@ -83,6 +85,7 @@ fn Table.pass(mut t: Table, now: u64) {
 fn Table.dial(mut t: Table, seat: u64, now: u64) {
     for old in [t.lines[seat], t.airs[seat]] { if old != 0 { t.room.closed(old, now) } }
     t.players[seat].dials(now)
+    if seat == 0 { t.dialed = now }
     t.lines[seat] = 0
     t.airs[seat] = 0
     t.ready[seat] = now + 4 * t.delay * MS
@@ -91,7 +94,7 @@ fn Table.dial(mut t: Table, seat: u64, now: u64) {
 fn Table.join(mut t: Table, seat: u64, now: u64) {
     t.ready[seat] = 0
     let way = t.players[seat].player.way
-    if way == QUIC && t.no_udp { return }
+    if way == QUIC && t.no_udp && seat == 0 { return }
     t.lines[seat] = t.next
     t.room.opened(t.next, now)
     t.players[seat].opened(if way == BOTH { LINE } else { WHOLE }, now)
@@ -122,15 +125,17 @@ fn Table.run(mut t: Table, millis: u64) {
     }
 }
 
-fn Table.score(t: Table) -> Score fails { Parted } {
+fn Table.tapes(t: Table) -> Vec<std.bytes.Bytes> {
     let tapes: Vec<std.bytes.Bytes> = []
     for p in t.players {
         let copy = std.bytes.Bytes.new()
         copy.push_bytes(p.bytes())
         tapes.push(copy)
     }
-    score(Line { round: 0 }, t.room.bytes(), tapes.view_of())?
+    tapes
 }
+fn Table.score(t: Table) -> Score fails { Parted } { score(Line { round: 0 }, t.room.bytes(), t.tapes().view_of())? }
+fn Table.exam(t: Table, trouble: u8) -> Exam fails { Parted } { examine(trouble, t.room.bytes(), t.tapes().view_of())? }
 
 fn setup(way: u8, repeats: bool, seed: u64) -> Setup { Setup { way, repeats, seed, start: 200, steps: 600, zero: 77 * MS } }
 
@@ -168,12 +173,15 @@ test "a direction that is blocked for a while ends a connection and not the sess
     t.trouble = Trouble { from: 7000 * MS, to: 10500 * MS, up: seed >= 4, down: seed < 4 }
     t.run(19000)
     let s = t.score()?
-    assert s.dials >= (if seed < 4 { 2u32 } else { 0 })
+    assert s.dials >= (if seed < 4 { 1u32 } else { 0 })
     assert s.unanswered == 0 && s.wrongs == [] && s.misplaced == 0
 }
 
 test "without UDP the same session goes on over a WebSocket" {
-    let t = table(setup(QUIC, false, 3), 25, 0, 1)
+    // Giving UDP up takes two tries of two seconds, so this play begins later.
+    let late = setup(QUIC, false, 3)
+    late.start = 480
+    let t = table(late, 25, 0, 1)
     t.no_udp = true
     t.run(20000)
     let s = t.score()?
@@ -202,4 +210,19 @@ test "a tape plays again on its own, and one changed byte is noticed" {
     assert found >= 10
     let cut = try { let _ = replay_room(room.view_of()[0..room.len() - 5])?; false } catch { Parted { why, .. } => why == CUT }
     assert cut
+}
+
+test "each trouble is found on the tapes, and so is its absence" (seed: u64) {
+    let trouble = (seed % 6).to_u8() + 1
+    let s = Setup { way: if seed % 2 == 0 { QUIC } else { WEBSOCKET }, seed: seed + 40, start: 480, steps: 1500, zero: 77 * MS }
+    let w = window(trouble, s) ?? return
+    for real in [true, false] {
+        let t = table(s, 25, 0, seed + 1)
+        if real && trouble == MOVED { t.moves = w.from }
+        else if real && trouble == NO_UDP { t.no_udp = s.way == QUIC }
+        else if real { t.trouble = Trouble { from: w.from, to: w.to, up: trouble == MUTE || trouble == RELEASE, down: trouble == DEAF || trouble == RECEIPT } }
+        t.run((480 + 1500 + 300) * 1000 / 60)
+        let exam = t.exam(trouble)?
+        if real { assert exam.wrongs == [] } else if trouble != NO_UDP || s.way == QUIC { assert !exam.wrongs.is_empty() }
+    }
 }

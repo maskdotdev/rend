@@ -1,0 +1,159 @@
+namespace net_lab
+
+// Runs the room over real sockets, WebSocket and QUIC at once, and keeps its tape. A connection's number is even for QUIC
+// and odd for a WebSocket.
+
+struct Caller { conn: u64, threads: Threads = Threads {} }
+
+linear struct Host {
+    tape: net_bench.RoomTape,
+    server: quic.Server,
+    door: std.os.Fd,
+    wires: Vec<Wire>,
+    callers: Vec<Caller> = [],
+    next: u64 = 1
+}
+
+fn Host.end(mut h: Host, id: u64, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = 0u64
+    while at < h.wires.len() && h.wires[at].id != id { at += 1 }
+    if at < h.wires.len() {
+        let w = h.wires.swap_remove(at) ?? return
+        w.close()
+        h.tape.closed(id, now)
+    }
+    let before = h.callers.len()
+    h.callers.retain { c => c.conn * 2 != id }
+    if h.callers.len() < before {
+        h.server.close_conn(id / 2, 0, "") catch { _ => () }
+        h.tape.closed(id, now)
+    }
+}
+
+/// Ends the connections that lost their seat.
+fn Host.dismiss(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    for id in std.mem.replace(mut h.tape.room.ended, []) { h.end(id, now) }
+}
+
+fn Host.hear_wires(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Broken } {
+    while wire_accept(h.door, h.next * 2 + 1)? is .Some(w) {
+        h.tape.opened(w.id, now)
+        h.wires.push_linear(move w)
+        h.next += 1
+    }
+    let heard: Vec<Heard> = []
+    let over: Vec<u64> = []
+    for i in 0..h.wires.len() {
+        h.wires[i].hear(mut heard)
+        if h.wires[i].dead { over.push(h.wires[i].id) }
+    }
+    for m in heard { h.tape.heard(m.id, m.channel, m.bytes.view_of(), now) }
+    for id in over { h.end(id, now) }
+    h.dismiss(now)
+}
+
+fn Host.hear_callers(mut h: Host, now: u64) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let heard: Vec<Heard> = []
+    let streams: Vec<(u64, quic.StreamId)> = []
+    let moved: Vec<u64> = []
+    let over: Vec<u64> = []
+    while h.server.next_event() is .Some(event) {
+        match event {
+            .PeerConnected { conn_id, .. } => { h.callers.push(Caller { conn: conn_id }); h.tape.opened(conn_id * 2, now) },
+            .StreamReadable { conn_id, stream_id, .. } => { if !streams.contains((conn_id, stream_id)) { streams.push((conn_id, stream_id)) } },
+            .DatagramReceived { conn_id } => { if !moved.contains(conn_id) { moved.push(conn_id) } },
+            .PeerClosed { conn_id, .. } => over.push(conn_id),
+            _ => ()
+        }
+    }
+    let bytes = std.bytes.Bytes.new()
+    for (conn, stream) in streams {
+        bytes.clear()
+        while (h.server.stream_read(conn, stream, mut bytes, 65536) catch { _ => break }).bytes_read > 0 {}
+        for i in 0..h.callers.len() {
+            if h.callers[i].conn == conn { if !h.callers[i].threads.hear(conn * 2, stream, bytes.view_of(), mut heard) { over.push(conn) } }
+        }
+    }
+    for conn in moved {
+        while true {
+            let one = std.bytes.Bytes.new()
+            if (h.server.recv_datagram(conn, mut one) catch { _ => break }) is .None { break }
+            heard.push(Heard { id: conn * 2, channel: net.LOOSE, bytes: one })
+        }
+    }
+    for m in heard { h.tape.heard(m.id, m.channel, m.bytes.view_of(), now) }
+    for conn in over { h.end(conn * 2, now) }
+    h.dismiss(now)
+}
+
+/// Hands out what the room has said since the last time.
+fn Host.speak(mut h: Host) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Broken } {
+    let parcels = std.mem.replace(mut h.tape.room.out, [])
+    if parcels.len() > 0 { for i in 0..h.wires.len() { h.wires[i].begin() } }
+    for parcel in move parcels {
+        if parcel.to % 2 == 1 {
+            for i in 0..h.wires.len() { if h.wires[i].id == parcel.to { h.wires[i].say(parcel.channel, move parcel.bytes); break } }
+        } else {
+            for i in 0..h.callers.len() { if h.callers[i].conn * 2 == parcel.to { h.callers[i].threads.say(parcel.channel, move parcel.bytes); break } }
+        }
+    }
+    for i in 0..h.wires.len() { h.wires[i].flush() }
+    for i in 0..h.callers.len() {
+        let conn = h.callers[i].conn
+        for k in 0..h.callers[i].threads.outs.len() {
+            if h.callers[i].threads.outs[k].id is .None { h.callers[i].threads.outs[k].id = .Some(h.server.open_uni_stream(conn) catch { _ => break }) }
+            let id = h.callers[i].threads.outs[k].id ?? break
+            while h.callers[i].threads.outs[k].tx.len() > 0 {
+                let took = h.server.stream_write(conn, id, h.callers[i].threads.outs[k].tx.view_of(), false) catch { _ => 0 }
+                if took == 0 { break }
+                h.callers[i].threads.outs[k].tx.consume(took)
+            }
+        }
+        if h.callers[i].threads.loose is .Some(bytes) {
+            let stats = h.server.conn_stats(conn) catch { _ => continue }
+            if has_room(stats, bytes.len()) {
+                h.server.send_datagram(conn, bytes.view_of()) catch { _ => () }
+                h.callers[i].threads.loose = .None
+            }
+        }
+    }
+    h.server.flush_all() catch { e => fail Broken { why: "${e}" } }
+}
+
+fn play_host(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { Broken } {
+    let config = quic.ServerConfig {
+        cert_pem: std.bytes.Bytes.from_vec(std.sys.Fs.read("/tmp/runs/cert.pem") catch { e => fail Broken { why: "${e}" } }),
+        key_pem: std.bytes.Bytes.from_vec(std.sys.Fs.read("/tmp/runs/key.pem") catch { e => fail Broken { why: "${e}" } }),
+        alpn: [ALPN.clone()], transport: transport()
+    }
+    let here = std.sys.SocketAddr.unspecified(PORT)
+    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Broken { why: "${e}" } }
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true) catch { e => fail Broken { why: "${e}" } }
+    let server = quic.Server.bind(here, config) catch { e => fail Broken { why: "${e}" } }
+    let h = Host { tape: net_bench.RoomTape.new(job.setup), server: move server, door: move door, wires: Vec.new_linear<Wire>() }
+    defer {
+        let Host { server: done, door: shut, wires, .. } = move h
+        done.close()
+        std.sys.Net.close_quiet(move shut)
+        wires.drain_with { move w => w.close() }
+    }
+    while h.tape.room.tick < job.last() {
+        let due = job.setup.zero + (h.tape.room.tick.to_u64() + 1) * net_bench.TICK_NS
+        let left = due.saturating_sub(std.sys.Clock.now())
+        // It wakes up at least every millisecond, so that both kinds of connection wait equally long for it.
+        h.server.drive_once(if left > 1_200_000 { 1 } else { 0 }) catch { e => fail Broken { why: "${e}" } }
+        let now = std.sys.Clock.now()
+        h.hear_wires(now)?
+        h.hear_callers(now)
+        if now >= due {
+            h.tape.turn(now)
+            let tick = h.tape.room.tick
+            if tick == job.setup.start || tick == job.setup.start + job.setup.steps {
+                for seat in 0..net_bench.SEATS { h.tape.note(traffic("way${seat + 1}")?, now) }
+            }
+        }
+        h.speak()?
+    }
+    save("${job.dir()}/room", h.tape.bytes())?
+}

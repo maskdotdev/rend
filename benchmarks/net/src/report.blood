@@ -1,0 +1,97 @@
+namespace net_bench
+
+// Puts the runs with different seeds together and holds them against the limits of the plan.
+
+/// One way under one condition, over all seeds.
+struct Row { way: u8, repeats: bool, line: Line, runs: Vec<Score> }
+
+pub fn way_name(way: u8, repeats: bool) -> str {
+    let name = if way == WEBSOCKET { "WebSocket" } else if way == QUIC { "QUIC" } else { "side by side" }
+    if repeats { "${name}, shots repeated" } else { name }
+}
+
+pub fn Line.name(l: Line) -> str {
+    let loss = if l.loss % 10 == 0 { "${l.loss / 10}" } else { "${l.loss / 10}.${l.loss % 10}" }
+    "${l.round} ms, ${loss}%${if l.bursts { " in bursts" } else { "" }}"
+}
+
+fn gather(scores: [Score]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for s in scores {
+        let at = 0u64
+        while at < rows.len() && !(rows[at].way == s.setup.way && rows[at].repeats == s.setup.repeats && rows[at].line == s.line) { at += 1 }
+        if at == rows.len() { rows.push(Row { way: s.setup.way, repeats: s.setup.repeats, line: s.line, runs: [] }) }
+        rows[at].runs.push(s.clone())
+    }
+    rows.sort_by_key { r => (r.line.round * 10_000 + r.line.loss * 10 + (if r.line.bursts { 1u32 } else { 0 })) * 10 + r.way.to_u32() * 2 + (if r.repeats { 1u32 } else { 0 }) }
+    rows
+}
+
+fn Row.pooled(r: Row, of: (Score) -> Vec<u32>, thousandths: u64) -> u32 {
+    let all: Vec<u32> = []
+    for s in r.runs { for n in of(s) { all.push(n) } }
+    all.sort()
+    share(all, thousandths)
+}
+
+/// The lowest and the highest that any single run had.
+fn Row.spread(r: Row, of: (Score) -> Vec<u32>, thousandths: u64) -> (u32, u32) {
+    let (low, high) = (std.u32.MAX, 0u32)
+    for s in r.runs {
+        let all = of(s)
+        all.sort()
+        let n = share(all, thousandths)
+        low = std.num.min(low, n)
+        high = std.num.max(high, n)
+    }
+    (low, high)
+}
+
+fn Row.sum(r: Row, of: (Score) -> u64) -> u64 { let n = 0u64; for s in r.runs { n += of(s) }; n }
+
+fn ms(us: u32) -> str { "${(us + 500) / 1000}" }
+fn units(sixteenths: u32) -> str { "${sixteenths / 16}.${sixteenths % 16 * 10 / 16}" }
+fn kib(bytes: u64) -> str { "${bytes / 1024}.${bytes % 1024 * 10 / 1024}" }
+
+/// Every condition and way, as a table in Markdown. In brackets is what the single runs had.
+pub fn board(scores: [Score]) -> str {
+    let out = "| Line | Way | Age, ms | Worst 1% | Off by, units | Worst 1% | Hit, ms | Worst 1% | Answered late or wrong | Never | KiB/s down | up | Runs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+    for r in gather(scores) {
+        let (age_low, age_high) = r.spread({ s => s.ages.clone() }, 990)
+        let (hit_low, hit_high) = r.spread({ s => s.hits.clone() }, 500)
+        let runs = r.runs.len()
+        let shots = r.sum { s => s.shots.to_u64() }
+        out = "${out}| ${r.line.name()} | ${way_name(r.way, r.repeats)} | ${ms(r.pooled({ s => s.ages.clone() }, 500))} | ${ms(r.pooled({ s => s.ages.clone() }, 990))} (${ms(age_low)}–${ms(age_high)}) | ${units(r.pooled({ s => s.errors.clone() }, 500))} | ${units(r.pooled({ s => s.errors.clone() }, 990))} | ${ms(r.pooled({ s => s.hits.clone() }, 500))} (${ms(hit_low)}–${ms(hit_high)}) | ${ms(r.pooled({ s => s.hits.clone() }, 990))} | ${r.sum { s => s.denied.to_u64() }} of ${shots} | ${r.sum { s => s.unanswered.to_u64() }} | ${kib(r.sum { s => s.down } / runs)} | ${kib(r.sum { s => s.up } / runs)} | ${runs} |\n"
+    }
+    out
+}
+
+/// One limit and whether it held.
+pub struct Judged { pub said: str, pub holds: bool }
+
+/// The limits of the plan at 150 ms and 2% loss, for QUIC or for both side by side against the WebSocket.
+pub fn judge(scores: [Score], way: u8, repeats: bool) -> Vec<Judged> {
+    let line = Line { round: 150, loss: 20 }
+    let rows = gather(scores)
+    let old: Option<Row> = .None
+    let new: Option<Row> = .None
+    for r in rows {
+        if r.line != line { continue }
+        if r.way == WEBSOCKET && !r.repeats { old = .Some(r.clone()) }
+        if r.way == way && r.repeats == repeats { new = .Some(r.clone()) }
+    }
+    let .Some(a) = old else { return [] }
+    let .Some(b) = new else { return [] }
+    let name = way_name(way, repeats)
+    let (age_a, age_b) = (a.pooled({ s => s.ages.clone() }, 990), b.pooled({ s => s.ages.clone() }, 990))
+    let all: Vec<Judged> = [Judged { said: "worst 1% of position ages: ${name} ${ms(age_b)} ms, WebSocket ${ms(age_a)} ms, at most half is asked for", holds: age_b * 2 <= age_a }]
+    for (share_of, what) in [(500u64, "the middle"), (990u64, "the worst 1%")] {
+        let (hit_a, hit_b) = (a.pooled({ s => s.hits.clone() }, share_of), b.pooled({ s => s.hits.clone() }, share_of))
+        all.push(Judged { said: "shot to confirmed hit, ${what}: ${name} ${ms(hit_b)} ms, WebSocket ${ms(hit_a)} ms, no slower is asked for", holds: hit_b <= hit_a })
+    }
+    let never = b.sum { s => s.unanswered.to_u64() }
+    all.push(Judged { said: "shots without an answer: ${name} ${never} of ${b.sum { s => s.shots.to_u64() }}, WebSocket ${a.sum { s => s.unanswered.to_u64() }}, none is asked for", holds: never == 0 })
+    let (denied_a, denied_b) = (a.sum { s => s.denied.to_u64() }, b.sum { s => s.denied.to_u64() })
+    all.push(Judged { said: "hits that the room did not confirm: ${name} ${denied_b}, WebSocket ${denied_a}, none is asked for", holds: denied_b == 0 })
+    all
+}

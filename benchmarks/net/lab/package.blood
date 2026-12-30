@@ -1,0 +1,17 @@
+Package {
+    name: "net_lab"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    entry: "net_lab.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "net" }
+        Dep { name: "net_bench", caps: [.Fs, .Stdio, .Env, .Process, .Clock] }
+        Dep { name: "quic", source: .Blood, caps: [.Clock, .Fs, .Net], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,99 @@
+namespace net_bench
+
+// What goes wrong on purpose for the first player, and how to tell from the tapes that everything ended as it should. A
+// trouble that never reached the player proves nothing, so that counts as wrong too.
+
+pub const NONE: u8 = 0
+pub const DEAF: u8 = 1 // nothing reaches the player for a while
+pub const MUTE: u8 = 2 // nothing that the player says arrives
+pub const MOVED: u8 = 3 // the player gets another address and loses the old one
+pub const RELEASE: u8 = 4 // the player lets go of a key and the room never hears of it
+pub const RECEIPT: u8 = 5 // the player pays and the answer is lost
+pub const NO_UDP: u8 = 6 // UDP does not get through at all
+pub const TROUBLES: [str; 7] = ["nothing", "a blocked way down", "a blocked way up", "a changed address", "a lost release of a key", "a lost answer to a purchase", "no UDP"]
+
+const SECOND: u64 = 1_000_000_000
+const FRESH_US: u32 = 500_000 // how old a picture may be at the end, once everything is over
+
+/// When the trouble begins and ends, on the clock of the lab, and the step of the play that it is about.
+@derive(Copy, Eq)
+pub struct Window { pub from: u64, pub to: u64, pub step: u64 = 0 }
+
+fn Setup.when(s: Setup, step: u64) -> u64 { s.zero + (s.start.to_u64() + step) * TICK_NS }
+
+/// `.None` if this play has no moment for it.
+pub fn window(trouble: u8, s: Setup) -> Option<Window> {
+    if trouble == RELEASE {
+        // Somewhere in the middle of the play the player has to let go of everything. The last commands before that are
+        // lost as well, because a command leaves some time before its tick.
+        let steps = play(s.seed, 0, s.steps.to_u64())
+        for i in 240..steps.len().saturating_sub(480) {
+            if steps[i].keys == 0 && steps[i - 1].keys != 0 { return .Some(Window { from: s.when(i) - SECOND / 5, to: s.when(i) + 3 * SECOND, step: i }) }
+        }
+        return .None
+    }
+    if trouble == RECEIPT { return .Some(Window { from: s.when(400) - SECOND / 20, to: s.when(400) + 3 * SECOND, step: 400 }) }
+    if trouble == MOVED { return .Some(Window { from: s.when(300), to: s.when(300) }) }
+    if trouble == NO_UDP { return .Some(Window { from: s.zero, to: s.when(s.steps.to_u64()) + 100 * SECOND }) }
+    .Some(Window { from: s.when(300), to: s.when(300) + 6 * SECOND, step: 300 })
+}
+
+/// What the tapes say about a run with trouble: what is wrong, and in words what happened.
+pub struct Exam { pub wrongs: Vec<str>, pub story: str }
+
+pub fn examine(trouble: u8, room: [u8], players: [std.bytes.Bytes]) -> Exam fails { Parted } {
+    let s = score(Line {}, room, players)?
+    let truth = replay_room(room)?
+    let w = window(trouble, truth.setup) ?? fail Parted { at: 0, why: "this play has no moment for that trouble" }
+    let all = s.wrongs.clone()
+    if s.unanswered > 0 { all.push("${s.unanswered} of ${s.shots} shots have no answer") }
+    if s.misplaced > 0 { all.push("${s.misplaced} positions belong to somebody else") }
+    let end = truth.setup.zero + (truth.setup.start + truth.setup.steps).to_u64() * TICK_NS
+    let story = ""
+    for seat in 0..SEATS {
+        let oldest = 0u32
+        let stale = 0u32
+        let receipts: Vec<u64> = []
+        let (p, _, _) = replay_player(players[seat].view_of(), { p, now =>
+            while receipts.len() < p.receipts.to_u64() { receipts.push(now) }
+            if p.step() is .Some(_) {
+                let age = ((now - truth.times[p.held.to_u64()]) / 1000).to_u32()
+                oldest = std.num.max(oldest, age)
+                if now + 2 * SECOND > end { stale = std.num.max(stale, age) }
+            }
+        })?
+        if stale > FRESH_US { all.push("at the end player ${seat + 1} still sees pictures that are ${stale / 1000} ms old") }
+        if seat == 1 {
+            // Trouble on one line is no trouble on another.
+            if oldest > FRESH_US { all.push("the other player waited ${oldest / 1000} ms too") }
+            continue
+        }
+        story = "oldest picture ${oldest / 1000} ms, ${truth.late[0]} ticks without a command, ${p.dials} connections"
+        if (trouble == DEAF || trouble == MOVED || trouble == RECEIPT) && oldest < 1_500_000 { all.push("the trouble never reached the player") }
+        if (trouble == MUTE || trouble == RELEASE) && truth.late[0] < 60 { all.push("the room never missed a command") }
+        if (trouble == MOVED || trouble == RECEIPT) && truth.epochs[0] < 2 { all.push("there was never a second connection") }
+        if trouble == NO_UDP && p.way != WEBSOCKET { all.push("the player never gave UDP up") }
+        if trouble == RELEASE {
+            let tick = truth.setup.start + w.step.to_u32()
+            if truth.at(tick, 0) == truth.at(tick - 1, 0) { all.push("the room knew at once that the key was up") }
+            let still = tick + net.HELD
+            let last = tick
+            while last < truth.ticks() && truth.times[last.to_u64()] < w.to { if truth.at(last, 0) != truth.at(last - 1, 0) { still = last + 1 }; last += 1 }
+            if still > tick + net.HELD { all.push("without news the player walked on for ${still - tick} ticks") }
+            story = "${story}, stood still ${still - tick} ticks after the release"
+        }
+        if trouble == RECEIPT {
+            let nth = 0u64
+            for step in play(truth.setup.seed, 0, w.step) { if step.buys { nth += 1 } }
+            let sold: Vec<u32> = []
+            for (tick, who) in truth.sales { if who == 0 { sold.push(tick) } }
+            if nth >= sold.len() || nth >= receipts.len() { all.push("that purchase has no answer") } else {
+                let when = truth.times[sold[nth].to_u64()]
+                if when > w.to { all.push("the purchase itself was late, not its answer") }
+                if receipts[nth] < when + SECOND { all.push("the answer was never lost") }
+                story = "${story}, sold at once and known ${(receipts[nth] - when) / 1_000_000} ms later"
+            }
+        }
+    }
+    Exam { wrongs: all, story }
+}

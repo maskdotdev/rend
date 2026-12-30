@@ -1,0 +1,147 @@
+namespace net_lab
+
+// Runs one player over real sockets and keeps its tape.
+
+linear struct Guest {
+    tape: net_bench.PlayerTape,
+    poller: std.sys.Poller,
+    room: std.sys.SocketAddr,
+    authority: Vec<u8>,
+    wires: Vec<Wire>, // one of them at most
+    links: Vec<Link>,
+    told: bool = false, // that the wire is open
+    linked: bool = false,
+    dialed: u64 = 0,
+    kind: str = "" // of congestion control
+}
+
+const NEVER: u64 = 18_446_744_073_709_551_615
+
+fn Guest.hang_up(mut g: Guest) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    while g.wires.len() > 0 {
+        let w = g.wires.pop() ?? return
+        std.sys.Poll.deregister_fd(mut g.poller, w.fd.borrow()) ?? ()
+        w.close()
+    }
+    while g.links.len() > 0 {
+        let l = g.links.pop() ?? return
+        std.sys.Poll.deregister_fd(mut g.poller, l.fd.borrow()) ?? ()
+        l.close()
+    }
+    g.told = false
+    g.linked = false
+}
+
+fn Guest.dial(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.os.Libc } fails { Broken } {
+    g.hang_up()
+    g.dialed = now
+    g.tape.dials(now)
+    let way = g.tape.player.way
+    // Without any way out a call fails at once. Then the player's patience ends this try like any other.
+    if way != net_bench.QUIC {
+        let dialed: Option<()> = try {
+            let w = wire_dial(g.room, now)?
+            std.sys.Poll.register_fd(mut g.poller, w.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
+            g.wires.push_linear(move w)
+            .Some(())
+        } catch { Broken { .. } => .None }
+        let _ = dialed
+    }
+    if way != net_bench.WEBSOCKET {
+        let dialed: Option<()> = try {
+            let l = link_dial(g.room, g.authority.view_of(), now)?
+            std.sys.Poll.register_fd(mut g.poller, l.fd.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable)) ?? ()
+            g.links.push_linear(move l)
+            .Some(())
+        } catch { Broken { .. } => .None }
+        let _ = dialed
+    }
+}
+
+fn Guest.hear(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
+    let both = g.tape.player.way == net_bench.BOTH
+    let heard: Vec<Heard> = []
+    let line = if both { net_bench.LINE } else { net_bench.WHOLE }
+    let over = false
+    for i in 0..g.wires.len() {
+        g.wires[i].hear(mut heard)
+        if g.wires[i].opened && !g.told {
+            g.told = true
+            if g.kind == "" { g.kind = g.wires[i].congestion() }
+            g.tape.opened(line, now)
+        }
+        for h in heard { g.tape.heard(line, h.channel, h.bytes.view_of(), now) }
+        over = over || g.wires[i].dead
+    }
+    heard.clear()
+    let part = if both { net_bench.AIR } else { net_bench.WHOLE }
+    for i in 0..g.links.len() {
+        g.links[i].hear(now, mut heard)
+        if g.links[i].opened && !g.linked { g.linked = true; g.tape.opened(part, now) }
+        for h in heard { g.tape.heard(part, h.channel, h.bytes.view_of(), now) }
+        over = over || g.links[i].dead
+    }
+    if over && !g.tape.player.anew { g.tape.lost(now) }
+}
+
+fn Guest.speak(mut g: Guest, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
+    let parcels = std.mem.replace(mut g.tape.player.out, [])
+    if parcels.len() > 0 { for i in 0..g.wires.len() { g.wires[i].begin() } }
+    let way = g.tape.player.way
+    for parcel in move parcels {
+        let over_link = way == net_bench.QUIC || parcel.to == net_bench.AIR.to_u64()
+        if over_link { if g.links.len() > 0 { g.links[0].say(parcel.channel, move parcel.bytes) } }
+        else if g.wires.len() > 0 { g.wires[0].say(parcel.channel, move parcel.bytes) }
+    }
+    for i in 0..g.wires.len() { g.wires[i].flush() }
+    for i in 0..g.links.len() { g.links[i].flush(now) }
+}
+
+fn Guest.rest(g: Guest, due: u64, now: u64) -> u64 needs { quic.Native } {
+    let at = due
+    for w in g.wires { if w.is_waiting() { at = std.num.min(at, now + 1_000_000) } }
+    for l in g.links {
+        if l.is_waiting() { at = std.num.min(at, now + 1_000_000) }
+        at = std.num.min(at, l.expiry() ?? NEVER)
+    }
+    at.saturating_sub(now)
+}
+
+fn play_guest(job: Job) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc } fails { Broken } {
+    let poller = std.sys.Poll.open() catch { e => fail Broken { why: "${e}" } }
+    let g = Guest {
+        tape: net_bench.PlayerTape.new(job.setup, job.seat), poller, room: address("10.77.${job.seat + 1}0.1")?,
+        authority: std.sys.Fs.read("/tmp/runs/cert.pem") catch { e => fail Broken { why: "${e}" } },
+        wires: Vec.new_linear<Wire>(), links: Vec.new_linear<Link>()
+    }
+    defer {
+        g.hang_up()
+        let Guest { poller: done, wires, links, .. } = move g
+        std.sys.Poll.close(mut done) ?? ()
+        wires.drain_with { move w => w.close() }
+        links.drain_with { move l => l.close() }
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    // Its pictures come at the same distance as the room's ticks and at a moment of their own.
+    let first = job.setup.zero + net_bench.mix(job.setup.seed, 8000, job.seat.to_u64()) % net_bench.TICK_NS
+    let frame = 0u64
+    let playing = false
+    while frame < job.last().to_u64() {
+        let due = first + frame * net_bench.TICK_NS
+        let now = std.sys.Clock.now()
+        if g.tape.player.anew && now >= first && now >= g.dialed + 250_000_000 { g.dial(now)? }
+        g.hear(now)
+        if now >= due {
+            g.tape.frame(now)
+            frame += 1
+            let plays = g.tape.player.step() is .Some(_)
+            if plays != playing { playing = plays; g.tape.note(traffic("way")?, now) }
+        }
+        g.speak(now)
+        let next = first + frame * net_bench.TICK_NS
+        let rest = g.rest(next, std.sys.Clock.now())
+        if rest > 0 { let _ = std.sys.Poll.wait(mut g.poller, mut events, .Some(rest)) catch { e => fail Broken { why: "${e}" } } }
+    }
+    save("${job.dir()}/player${job.seat + 1}", g.tape.bytes())?
+    if g.kind != "" { save("${job.dir()}/congestion", g.kind.as_bytes())? }
+}
