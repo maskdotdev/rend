@@ -93,6 +93,29 @@ The macOS process power estimate fell in 15 pairs. CPU use fell in 13 but rose i
 
 The player cut the surface limit from three to two five times. It restored three after just two submissions every time. Fourteen missed refreshes came in the three frames following these cuts. Another 22 fell within six frames before or one frame after the three increases from the initial limit, including the frame of the increase. Five fell outside both windows. These are timing associations. The trace does not tell us when the compositor released a surface.
 
+### Timing the surface from callback arrival
+
+The player checks a presentation with 16 good answers left before reducing the surface limit. In the five runs that tried this reduction, the picture 16 submissions earlier took 24.372 to 24.694 ms from submission to presentation. Counting from callback arrival gave 25.054 to 25.431 ms. All five cross the 25 ms threshold at 120 Hz when frame preparation counts. We know when these pictures appeared. We cannot recover when the handler received the result.
+
+In `1835e24f` the timer starts at callback arrival. Above 80 Hz two successive requests that cost a refresh each while a draw list is free can open a third surface. A single late request counts once even when it takes several refreshes. The new Metal tests failed three assertions on the earlier player and passed at 30, 60, 80, 90 and 120 Hz after this change.
+
+**All results for this revision are offscreen.** We ran four pairs per condition at 960 × 540, comparing `ea19f09a` with `1835e24f`. Each launch ran for eight seconds after a one-second warm-up. Metal drew the recorded game. Under pressure the harness held the next surface until 1.9 periods after an offer at two surfaces, then returned it promptly at three. For the first three rows it cycled through the five observed callback ages when the player asked for a presentation time.
+
+| Condition at 120 Hz | Callbacks without submission | Missed GPU intervals | Reductions to two | Runs ending at two |
+| --- | ---: | ---: | ---: | ---: |
+| Four walls, recorded delays | 36 → 8 | 44 → 10 | 6 → 0 | 0 → 0 |
+| Six walls, recorded delays | 40 → 8 | 45 → 8 | 7 → 0 | 0 → 0 |
+| Eight walls, recorded delays | 42 → 8 | 43 → 11 | 8 → 0 | 0 → 0 |
+| Six walls, three late offers in 24 | 38 → 8 | 41 → 9 | 0 → 0 | 0 → 0 |
+| Four walls, first 40 slots only | 24 → 8 | 25 → 9 | 4 → 4 | 4 → 4 |
+| Four walls, first four seconds only | 24 → 8 | 25 → 11 | 4 → 4 | 4 → 4 |
+| Four walls, one late offer in 20 | 185 → 184 | 231 → 227 | 0 → 0 | 4 → 4 |
+| Four walls, sustained pressure | 26 → 9 | 28 → 12 | 0 → 0 | 0 → 0 |
+
+All 12 pairs using the recorded delays improved on both submission and completion gaps. The revised build finished 11,494 of 11,520 slots on time, up from 11,399. The player requested 21 → 94 presentation samples under this sustained load. The only skipped callbacks in the 120 Hz controls were two on the revised build in the first-four-seconds test. The column for callbacks without a submission excludes these skips.
+
+At 30 and 60 Hz, the sustained and clustered delays produced the same submission counts within all 16 pairs. Missed GPU intervals were 164 → 164 and 273 → 271 respectively. Across these 96 launches all 51,824 per-tick state checks agreed. Run `node tests/pixels/metal.mjs pacing masks cpu` for the policy and image checks. The offscreen test can reproduce bad decisions about the number of surfaces. **Physical 120 Hz pacing after the change remains unverified.**
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
