@@ -39,6 +39,8 @@ extern void (*quads_receipt)(const uint32_t *bgra, size_t count);
 id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]);
 extern void (^quads_timed)(double seconds); // Hears how long the card worked on each picture, on a thread of its own.
 extern void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>); // Just before a display submission.
+// A controlled presentation timestamp for the surface policy test.
+extern void (*quads_sample)(double submission, void (^report)(id<MTLDrawable>));
 extern double quads_waited; // Seconds spent waiting for the card or the display. The stopwatch sets it back.
 typedef struct {
     double list, longest; // The longest single wait can be much shorter than the sum over several refreshes.

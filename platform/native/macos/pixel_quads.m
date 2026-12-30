@@ -61,6 +61,7 @@ static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // 
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure, quiet_left, quiet_goal;
 static double fast_period; // Only on displays faster than 80 Hz.
+static double checked; // Submission whose reported presentation can still postpone a reduction.
 static double reduced; // Last reduction on this active layer. Growth and trimming clear it.
 static dispatch_block_t pending_draw;
 static double pending_deadline;
@@ -68,6 +69,7 @@ static bool listening_for_frame;
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
+void (*quads_sample)(double submission, void (^report)(id<MTLDrawable>));
 double quads_waited;
 QuadDelays quads_delays;
 unsigned quads_masked;
@@ -216,7 +218,7 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
-    reduced = 0; // A hidden or idle layer gets a fresh assessment on its return.
+    checked = reduced = 0; // A hidden or idle layer gets a fresh assessment on its return.
     pending_draw = nil;
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
@@ -633,6 +635,7 @@ static void size_pool(CAMetalLayer *layer) {
             quiet_left = MIN(quiet_goal, quiet_left + 8); // A recovery within this refresh cancels eight good answers.
         else if (!--quiet_left) {
             layer.maximumDrawableCount = 2;
+            checked = 0;
             reduced = sent;
         }
     }
@@ -728,6 +731,24 @@ uint32_t *quads_list(CAMetalLayer *layer, double seconds) {
     return lists[turn].contents;
 }
 
+// Both lists can be free while the compositor still holds three refreshes of
+// work. Sample once near the end of a quiet spell, with time for the answer.
+// No wait, retained drawable, or callback on the ordinary two-surface path.
+static void sample_display(id<CAMetalDrawable> next) {
+    const double start = checked = sent;
+    const double late = start + 3 * fast_period;
+    void (^report)(id<MTLDrawable>) = ^(id<MTLDrawable> frame) {
+        if (frame.presentedTime < late) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (checked == start && fast_period && quiet_left) quiet_left = quiet_goal;
+        });
+    };
+#ifdef REND_QA
+    if (quads_sample) { quads_sample(start, report); return; }
+#endif
+    [next addPresentedHandler:report];
+}
+
 bool quads_show(char error[512]) {
     @autoreleasepool {
         *error = 0;
@@ -740,6 +761,7 @@ bool quads_show(char error[512]) {
         if (quads_receipt && !receipt(work, next, error)) return false;
 #endif
         sent = CACurrentMediaTime();
+        if (quiet_left == 16 && fast_period) sample_display(next);
 #ifdef REND_QA
         if (resuming) ++quads_delays.resumed;
         if (quads_watch) quads_watch(work, next);

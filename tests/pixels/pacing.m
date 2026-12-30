@@ -209,6 +209,53 @@ static void clusters(int hz) {
     else expect(ok && display.maximumDrawableCount == 2, "a slower clock keeps the original pressure threshold");
 }
 
+// A quiet GPU alone does not tell us that the display can release its third surface.
+// Give real submissions known presentation times, without opening a window.
+@interface Sample : NSObject
+@property double presentedTime;
+@end
+@implementation Sample
+@end
+
+static int samples;
+static double delivery;
+static void report_sample(double submission, void (^report)(id<MTLDrawable>)) {
+    ++samples;
+    Sample *item = [Sample new];
+    item.presentedTime = submission + delivery;
+    report((id<MTLDrawable>)item);
+}
+
+static void steady_layer(void) {
+    quads_sample = report_sample;
+    quads_watch = remember;
+    bool ok = true;
+    delivery = 3.5 / 120;
+    int n = 0;
+    while (n < 480 && display.maximumDrawableCount == 3) {
+        quads_deadline(0, 1.0 / 120, 0, false);
+        const int checked = samples;
+        [display free];
+        if (!show(0.5)) { ok = false; break; }
+        [finishing waitUntilCompleted];
+        finishing = nil;
+        if (samples != checked) {
+            __block bool heard = false;
+            dispatch_async(dispatch_get_main_queue(), ^{ heard = true; });
+            for (int i = 0; i < 500 && !heard; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+            if (!heard) { ok = false; break; }
+        }
+        if (++n == 320) {
+            expect(samples >= 2 && samples < 5, "a busy compositor is sampled sparsely");
+            delivery = 2.5 / 120;
+        }
+    }
+    expect(ok && n > 320, "three refreshes in flight keep the third surface even when both lists are free");
+    expect(n < 480 && display.maximumDrawableCount == 2, "prompt presentations let the player retire the extra surface");
+    quads_sample = NULL;
+    quads_watch = NULL;
+}
+
 // A compositor can still need three surfaces just as the player tries two.
 // Hold the first request across many callbacks. Only a second distinct late
 // surface should cut the trial short. Keep the layer active between draws.
@@ -366,7 +413,7 @@ int main(int argc, char **argv) {
         clusters(30);
         clusters(60);
         clusters(120);
-        quiet_display();
+        steady_layer();
         quads_deadline(0, 1.0 / 60, 0, false);
         expired_surfaces();
         quiet_display();
