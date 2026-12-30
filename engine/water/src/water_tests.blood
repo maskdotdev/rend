@@ -125,8 +125,8 @@ test "only high uses materials, and less detail means fewer quads" {
         for q in c.shown()[..last.to_u64()] { assert q.kind & 255 < 128 }
     }
     let c = sheet(.High)
-    all(Water { first: 5, ..pond(5000) }, mut c)
-    assert c.shown()[0].kind & 255 == 133 && c.shown()[c.drawn().to_u64() - 1].kind & 255 == 134
+    all(pond(5000), mut c)
+    assert c.shown()[0].kind & 255 == 128 + MATERIAL + MIRROR && c.shown()[c.drawn().to_u64() - 1].kind & 255 == 128 + MATERIAL + SURFACE
 }
 
 test "a color survives its few bits, also a dark one" {

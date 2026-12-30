@@ -416,12 +416,20 @@ let sway = if c.calm() { 0 } else { time }   // movement that carries no news
 
 | Host | Detail | Calm |
 | --- | --- | --- |
-| Web page | A slider in the settings, kept in the browser | A box in the settings. It starts as the system's reduced motion says |
+| Web page | A slider in the settings, kept in the browser. Until someone moves it, the page [chooses](#less-detail-by-itself) | A box in the settings. It starts as the system's reduced motion says |
 | Mac player | `.High` | As the system's reduced motion says |
 | `./rend replay --frame` and `--sheet` | `--detail high`, `balanced` or `low` | `--calm` |
 | Other players | `.High` | false |
 
 A host passes the choice to `rend_draw` in the upper half of `alpha`. Bits 0 to 15 are the way between two ticks, 0 to 256 as before. Bits 16 and 17 are 0 for high, 1 for balanced and 2 for low. Bit 18 is calm. Any other bit or the value 3 refuses the picture, and so does every bit above 15 in a game without `detail`. The rest of the call and the list stay as they are. No renderer needs to know.
+
+### Less detail by itself
+
+A page starts with high detail on a computer and balanced on a device whose main pointer is a finger. When too many pictures come late it goes one step down, and later perhaps another. It never goes up again during a visit, and the next visit starts anew. The slider shows where it stands. Whoever moves the slider has decided: from then on, and on every later visit, the page changes nothing.
+
+`rend.ease` in `engine/src/detail.blood` decides, from the time between pictures alone. A picture is late after more than 23 ms, so 48, 60 or 120 pictures a second are all quick enough. A stretch of 120 pictures is bad with 30 late ones, and two bad stretches in a row cost one step. A game that stays at 20 pictures a second has less detail after three seconds. The first 45 pictures after a pause or a change do not count, and neither does the time in which the picture stays the same. A browser that saves power may give no more than 30 even pictures a second. Such a visit loses one step and keeps the other.
+
+A late picture has other causes too, such as a slow tick or another program. Less detail then helps less or not at all. `./rend pace` stays at the detail it began with, so that one measurement describes one picture. On a phone that is balanced.
 
 ## Water that mirrors
 
