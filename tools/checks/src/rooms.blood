@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 72] = [
+priv const ROOM_GUARDS: [Guard; 76] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -63,6 +63,10 @@ priv const ROOM_GUARDS: [Guard; 72] = [
     Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
     Guard { name: "a late room takes nobody else", file: "rooms/host", from: "        if h.level >= 3 { return .Some(.Busy) }\n", to: "", finds: "a room that is late" },
     Guard { name: "a slow line gets less", file: "rooms/host", from: "if h.places[seat].jams >= 4 {", to: "if false {", finds: "a line that cannot take everything" },
+    Guard { name: "a line that recovered gets everything again", file: "rooms/host", from: "    h.eased(seat)\n", to: "", finds: "a line that cannot take everything" },
+    Guard { name: "a line that still has trouble does not", file: "rooms/host", from: "    h.places[seat].ease = 0\n    if h.places[seat].jams >= 4", to: "    if h.places[seat].jams >= 4", finds: "a line that cannot take everything" },
+    Guard { name: "trouble that is over is forgotten", file: "rooms/host", from: "    h.places[seat].jams = 0\n    h.places[seat].level = h.places[seat].level.saturating_sub(1)\n", to: "    h.places[seat].level = h.places[seat].level.saturating_sub(1)\n", finds: "a line that cannot take everything" },
+    Guard { name: "what was left out counts as old", file: "rooms/judge", from: "        for tick in g.old { j.ages.push(us(g.at.saturating_sub(played[tick.to_u64() - 1]))) }\n", to: "", finds: "what was left out of a picture" },
 
     // The store and the recording.
     Guard { name: "only an answer that is missing counts", file: "rooms/host", from: "!h.open.contains(number) || ", to: "", finds: "an answer that nobody waits for" },

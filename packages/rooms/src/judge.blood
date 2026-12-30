@@ -10,7 +10,7 @@ pub struct Judge {
     pub ticks: u32 = 0,
     pub compared: u64 = 0, // complete pictures that were compared with what `view` shows this seat in that tick
     pub different: Vec<(u8, u32)> = [], // seats and ticks where they were not the same
-    pub ages: Vec<u32> = [], // how old each picture was, in microseconds
+    pub ages: Vec<u32> = [], // how old each position in each picture was, in microseconds
     pub errors: Vec<u32> = [], // how far off each player drew themselves, in thousandths of a unit
     pub newcomers: Vec<u32> = [], // from the tick that first shows somebody until they are in a picture, in microseconds
     pub unseen: u32 = 0, // newcomers that never were in a picture while they were there
@@ -92,7 +92,9 @@ pub fn Judge.compare(mut j: Judge, n: Notes, played: [u64], from: u64) {
         if g.at < from || g.held == 0 || g.held.to_u64() > played.len() { continue }
         seat = g.seat
         let age = us(g.at.saturating_sub(played[g.held.to_u64() - 1]))
-        j.ages.push(age)
+        for _ in 0..g.fresh { j.ages.push(age) }
+        // What had been left out of the picture is older than the picture.
+        for tick in g.old { j.ages.push(us(g.at.saturating_sub(played[tick.to_u64() - 1]))) }
         worst = std.num.max(worst, age)
         if g.stands && g.steers > 0 {
             if j.at(g.steers, g.seat) is .Some(t) { if t.stands { j.errors.push(apart(g.x - t.x, g.y - t.y)) } }

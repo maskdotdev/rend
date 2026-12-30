@@ -49,6 +49,8 @@ pub struct Count {
     pub ignored: u64 = 0, // messages of those who have no say
     pub squeezed: u64 = 0, // rows that did not fit
     pub plain: u64 = 0, // ticks without decoration, for each seat
+    pub thin: u64 = 0, // ticks without what is in the distance, for each seat
+    pub jams: u64 = 0, // ticks in which a line had not even sent the one before
     pub slips: u64 = 0 // moments that the server did not play, because it could not keep up
 }
 
@@ -323,9 +325,19 @@ pub fn Host.answered<R: Room>(mut h: Host<R>, number: u32, kind: u8, words: [u32
 pub fn Host.jammed<R: Room>(mut h: Host<R>, id: u64) {
     let i = h.peer(id) ?? return
     let seat = h.peers[i].seat ?? return
+    h.count.jams += 1
     h.places[seat].jams += 1
     h.places[seat].ease = 0
     if h.places[seat].jams >= 4 { h.places[seat].jams = 0; h.places[seat].level = std.num.min(h.places[seat].level + 1, 2) }
+}
+
+/// After three seconds in which the line took everything the seat gets back what was left out last.
+fn Host.eased<R: Room>(mut h: Host<R>, seat: u64) {
+    h.places[seat].ease += 1
+    if h.places[seat].ease < h.plan.within(3000) { return }
+    h.places[seat].ease = 0
+    h.places[seat].jams = 0
+    h.places[seat].level = h.places[seat].level.saturating_sub(1)
 }
 
 /// Notes how late the server is. It takes a quarter of a second to leave something out and three to bring it back.
@@ -403,6 +415,7 @@ pub fn Host.late<R: Room>(h: Host<R>, seat: u64) -> u32 { h.places[seat].steers.
 // ---- what a seat is told
 
 fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
+    h.eased(seat)
     let level = std.num.max(h.level, h.places[seat].level)
     if level > 0 { h.count.plain += 1 }
     let v = View {}
@@ -428,6 +441,7 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
     }
     // In the distance everything still moves, only not in every tick.
     let near = level >= 2 && (h.tick + seat.to_u32()) % 4 != 0
+    if near { h.count.thin += 1 }
     let heard = h.places[seat].session.heard()
     let out = std.bytes.Bytes.new()
     out.push_u32_le(h.tick)

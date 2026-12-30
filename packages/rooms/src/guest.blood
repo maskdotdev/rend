@@ -9,8 +9,11 @@ const PAUSE_NS: u64 = 125_000_000 // before the second call of a row. Each pause
 const AGE_NS: u64 = 4_000_000_000 // after which a measurement of the way is replaced, because ways change
 
 /// What a picture showed, for whoever judges it later.
-@derive(Copy)
-pub struct Glance { pub at: u64, pub seat: u8, pub held: u32, pub steers: u32, pub x: i32 = 0, pub y: i32 = 0, pub stands: bool = false }
+pub struct Glance {
+    pub at: u64, pub seat: u8, pub held: u32, pub steers: u32, pub x: i32 = 0, pub y: i32 = 0, pub stands: bool = false,
+    pub fresh: u8 = 0, // how many positions are those of the tick that it shows
+    pub old: Vec<u32> = [] // for each of the others, the tick that it is from
+}
 
 /// The picture of a tick was complete, and this was its digest.
 @derive(Copy)
@@ -237,6 +240,7 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     if g.logs && g.seen.tick > 0 {
         let look = Glance { at: now, seat: g.seen.seat.to_u8(), held: g.seen.tick, steers: g.seen.steers }
         if B.stand(g.seen) is .Some((x, y)) { look = Glance { x, y, stands: true, ..look } }
+        g.seen.dated(mut look)
         g.glances.push(look)
     }
 }

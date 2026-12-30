@@ -37,6 +37,9 @@ fn Sheet.write(s: Sheet) -> std.bytes.Bytes {
             out.push_byte(g.seat)
             out.push_byte(if g.stands { 1 } else { 0 })
             for n in [g.held, g.steers, signed(g.x), signed(g.y)] { out.push_u32_le(n) }
+            out.push_byte(g.fresh)
+            out.push_u16_le(g.old.len().to_u16())
+            for n in g.old { out.push_u32_le(n) }
         }
         out.push_u32_le(p.notes.wholes.len().to_u32())
         for w in p.notes.wholes {
@@ -68,7 +71,9 @@ fn sheet_of(bytes: [u8]) -> Option<Sheet> {
             let at = r.u64_le()?
             let seat = r.u8()?
             let stands = r.u8()? == 1
-            p.notes.glances.push(rooms.Glance { at, seat, stands, held: r.u32_le()?, steers: r.u32_le()?, x: r.i32_le()?, y: r.i32_le()? })
+            let look = rooms.Glance { at, seat, stands, held: r.u32_le()?, steers: r.u32_le()?, x: r.i32_le()?, y: r.i32_le()?, fresh: r.u8()? }
+            for _ in 0..r.u16_le()? { look.old.push(r.u32_le()?) }
+            p.notes.glances.push(look)
         }
         for _ in 0..r.u32_le()? {
             let at = r.u64_le()?

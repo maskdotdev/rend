@@ -208,7 +208,7 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
     let o = std.json.object()
     for (name, n) in [
         ("ticks", s.host.tick.to_u64()), ("joined", c.joined), ("cameBack", c.back), ("cutOff", c.cut), ("refused", c.refused), ("outsideLimits", c.wrong), ("ignored", c.ignored),
-        ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms()), ("busiest", s.lines.busiest()),
+        ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("withoutDistance", c.thin), ("slowLines", c.jams), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms()), ("busiest", s.lines.busiest()),
         ("busyMs", busy_ms()), ("notWrittenDown", s.books.refused), ("playedMs", (closed - began) / 1_000_000)
     ] { o.push(name, std.json.Value.from_u64(n)) }
     if s.shelf.why is .Some(why) { o.push("recordingEnded", .Str { value: why.clone() }) }

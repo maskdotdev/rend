@@ -90,6 +90,14 @@ fn Seen.moved(mut s: Seen, move now: Table, whole: bool, keeps: u32) {
     s.stirred = move stirred
 }
 
+/// Notes from which tick each position in this picture is. Decoration does not count, as nobody plays by it.
+fn Seen.dated(s: Seen, mut look: Glance) {
+    for i in 0..s.newest.rows.len() {
+        if s.shapes[s.newest.rows[i].kind.to_u64() - 1].decoration { continue }
+        if s.stirred[i] == s.tick { look.fresh = look.fresh.saturating_add(1) } else { look.old.push(s.stirred[i]) }
+    }
+}
+
 /// Takes in one message of changes. False if it makes no sense.
 fn Seen.changed(mut s: Seen, body: [u8]) -> bool {
     let at = 32u64

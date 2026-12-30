@@ -231,7 +231,7 @@ pub fn Match.tape<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) ->
 /// What this player noted, in the server's time.
 pub fn Match.notes<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, guest: u64) -> Notes {
     let n = Notes {}
-    for g in m.guests[guest].glances { n.glances.push(Glance { at: g.at - m.offsets[guest], ..g }) }
+    for g in m.guests[guest].glances { n.glances.push(Glance { at: g.at - m.offsets[guest], ..g.clone() }) }
     for w in m.guests[guest].wholes { n.wholes.push(Whole { at: w.at - m.offsets[guest], ..w }) }
     n
 }
