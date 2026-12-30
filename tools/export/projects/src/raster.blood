@@ -57,7 +57,12 @@ priv fn raster_values(root: str, project: std.json.Value) -> (str, Map<str, str>
 
 /// The same renderer for the painter, which gets its pictures from the host and has no files.
 priv fn raster_painter(mut files: Map<str, str>, root: str, project: std.json.Value) needs { std.sys.Fs } fails { Invalid } {
-    let (code, names) = raster_values(root, project)?
+    // An atlas that a program makes has no name here. Whether there is one is all that the templates ask.
+    let shown = field(project, "presentation")
+    let made = field(shown, "atlas").is_object()
+    let named = if made { assess_with(project, "presentation", assess_with(shown, "atlas", .Null)) } else { project.clone() }
+    let (code, names) = raster_values(root, named)?
+    if made { names.insert("HASATLAS", "true") }
     names.insert("WIDTH", "${single_number(project, "width")}")
     names.insert("HEIGHT", "${single_number(project, "height")}")
     files.insert("shade", code)

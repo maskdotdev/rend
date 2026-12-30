@@ -10,7 +10,7 @@ fn army(mut b: easel.Board, source: Source) fails { projects.Invalid } {
         let guard = kind < 3
         let image = source.pictures[GUARDS+kind]
         let size = [25u64, 23, 25, 24, 22, 26][kind]
-        let idle = sprite(image, trim(image)?, size, size)?
+        let idle = sprite(image, easel.trim(image, 24)?, size, size)?
         for pose in 0..5 {
             let cell = easel.Board.new(32, 32)
             if guard && pose > 0 {

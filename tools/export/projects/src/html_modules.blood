@@ -1,0 +1,42 @@
+// Which files a JavaScript module is made of. A page is packed from the parts of platform/web/ that it needs, and is
+// packed again when one of these files changes.
+namespace projects
+
+/// A module and every file that it imports by a relative path, in the order in which they are found.
+priv fn html_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let found: Vec<str> = [file.clone()]
+    let next = 0u64
+    while next < found.len() {
+        let from = found[next].clone()
+        next += 1
+        for name in html_imported(path_read("$root/$from")?) {
+            let path = path_join(path_folder(from), name)
+            if !core_among(found, path) { found.push(path) }
+        }
+    }
+    found
+}
+
+/// The relative paths in `from "./x"`, `import "./x"` and `import("./x")`.
+priv fn html_imported(source: str) -> Vec<str> {
+    let text = std.bytes.of_str(source)
+    let out: Vec<str> = []
+    for word in ["from", "import"] {
+        for start in html_words(text, word) {
+            let at = noise_gap(text, start + word.len())
+            if at < text.len() && text[at] == 40 { at = noise_gap(text, at + 1) }
+            if at + 1 >= text.len() || text[at] != 34 && text[at] != 39 || text[at + 1] != 46 { continue }
+            let end = at + 1
+            while end < text.len() && text[end] != 34 && text[end] != 39 { end += 1 }
+            if end < text.len() && end > at + 2 { out.push(std.text.from_utf8_lossy(text[at + 1..end])) }
+        }
+    }
+    out
+}
+
+/// Where a word starts that is not the end of a longer one.
+priv fn html_words(text: [u8], word: str) -> Vec<u64> {
+    let bytes = std.bytes.of_str(word)
+    if text.len() < bytes.len() { return [] }
+    [at for at in 0..text.len() - bytes.len() + 1 if text[at] == bytes[0] && text[at..at + bytes.len()] == bytes && (at == 0 || !noise_word(text[at - 1]))]
+}

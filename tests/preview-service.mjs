@@ -21,7 +21,7 @@ const replaced = {
   'node:fs': fake('watch', 'mkdirSync', 'readFileSync', 'renameSync', 'rmSync', 'unlinkSync', 'writeFileSync'),
   'node:fs/promises': fake('access', 'mkdir', 'readFile', 'rename', 'stat', 'writeFile'),
   'node:http': fake('createServer'),
-  './art.mjs': fake('pack'),
+  '../../tools/export/resolver.mjs': fake('artFiles'),
   './build.mjs': fake('createBuilder', 'buildDesktop'),
   './preview.mjs': fake('preview'), // Only serve.mjs imports it by this name.
   './replay.mjs': fake('replay'),
@@ -688,7 +688,7 @@ function fixtureProcess() {
 function fractaraService(t) {
   const s = service(t, { game: 'fractara' })
   s.fixture = fixtureProcess()
-  Object.assign(fakes, { access: async () => {}, pack: async () => {}, spawn: () => s.fixture })
+  Object.assign(fakes, { access: async () => {}, artFiles: async () => {}, spawn: () => s.fixture })
   return s
 }
 
@@ -738,7 +738,7 @@ test('a fixture that could not be spawned has nothing to clean up', async t => {
 test('closing during preparation stops the fixture that follows', async t => {
   const s = fractaraService(t)
   const art = deferred(), done = t.mock.fn()
-  fakes.pack = () => art.promise
+  fakes.artFiles = () => art.promise
   const starting = s.app.start()
   await settle()
   const closing = s.app.close()

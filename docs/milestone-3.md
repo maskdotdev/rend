@@ -13,7 +13,6 @@ Run these commands from the Rend checkout. Set either path only if its default d
 ```sh
 export FRACTARA_ROOT="$HOME/code/games/fractara"
 export FRACTARA_PLAYTEST_POSTGRES_BIN="$PWD/.rend/deps/pg16/bin"
-npm ci --prefix tools/art
 ./rend dev --game fractara --restart
 ```
 
@@ -116,6 +115,6 @@ The eight-second stun samples count buffer swaps and WebGL draws. WebKit also su
 ## What runs where
 
 - [Blood](../examples/fractara/src) owns input, targeting, command decisions, the two layouts, animation, text and render packets. [The stun shader](../examples/fractara/shaders/stage.frag) runs in OpenGL and WebGL 2. Edit gameplay, shaders or `examples/fractara/assets/material.json` and save to reload in place.
-- [The art packer](../examples/fractara/art.mjs) reads the authorized character rig, weapon, enemy, vegetation and item sprites. It packs those with Cinzel and Fira Sans into a local 1024 × 512 atlas. The original painted backdrop stages the Mediterranean Scrub encounter. Actor spacing favors clear taps. The distance label comes from server positions. This is one clearing, without the full geographic renderer. Repack with `npm run art --prefix examples/fractara` after source art changes.
+- [The art program](../examples/fractara/art/src/main.blood) reads the authorized character rig, weapon, enemy, vegetation and item sprites. It paints those and the letters of Cinzel and Fira Sans into a local 1024 × 512 atlas. The preview and `./rend export` run it again when the program or one of these files changes. The original painted backdrop stages the Mediterranean Scrub encounter. Actor spacing favors clear taps. The distance label comes from server positions. This is one clearing, without the full geographic renderer.
 - [The Bun adapter](../examples/fractara/server) builds the real Go seeder and gateway from the configured checkout. It uses the generated AOI v3 catalog, a local Phoenix connection and one database per client. A private PostgreSQL cluster hosts a prepared template. Cloning saves seeding work between hunts. New opens refresh the template after ten minutes. All gameplay decisions about stun, kill, loot and inventory come from the server.
 - Generated assets, toolchains, cached local server binaries and QA output live under `.rend/`. These are development tools. The tested release Wasm module is about 92 KiB before compression, excluding textures, the browser host and tools. Production distribution, physical device budgets, a shared multiplayer world and balance are separate work.

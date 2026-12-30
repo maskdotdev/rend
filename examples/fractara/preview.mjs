@@ -9,6 +9,7 @@ import { homedir } from "node:os"
 import { createInterface } from "node:readline"
 import { IDLE } from "../../tools/preview/actions.mjs"
 import { History } from "../../tools/preview/history.mjs"
+import { artFiles } from "../../tools/export/resolver.mjs"
 
 async function requireFile(path, advice) {
   try { await access(path) } catch { throw Error(advice + " Missing " + path) }
@@ -21,10 +22,8 @@ export async function prepare({ root, enqueue, load, duo = false }) {
   const bin = resolve(process.env.FRACTARA_PLAYTEST_POSTGRES_BIN || join(root, ".rend/deps/pg16/bin"))
   await requireFile(join(source, "packages/client/tests/playtest/geodata.ts"), "Set FRACTARA_ROOT to a prepared local Fractara checkout.")
   await requireFile(join(bin, "initdb"), "Set FRACTARA_PLAYTEST_POSTGRES_BIN to the PostgreSQL 16 bin directory.")
-  await requireFile(join(root, "tools/art/node_modules/@napi-rs/canvas/package.json"), "Run npm ci --prefix tools/art.")
-  const { pack } = await import("./art.mjs")
   const branches = duo && (await import("./branches.mjs")).branches
-  await pack(source)
+  await artFiles("fractara", join(work, "assets"))
   const driver = spawn("bun", ["--no-env-file", join(game, "server/worker.ts"), source, bin, join(work, "cache"), ...(duo ? ["duo"] : [])], {
     cwd: root, stdio: ["pipe", "pipe", "inherit"],
     // The upstream fixture uses a whitelist too. Never pass live account or DB settings.

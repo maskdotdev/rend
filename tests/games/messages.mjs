@@ -25,7 +25,7 @@ const rows = [first, null, second, null, batch(0xffffffff, 3, 5, 6, 7)]
 
 async function check() {
   for (const file of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
-    "platform/course", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
+    "platform/course", "tools/preview", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine"] }\n')

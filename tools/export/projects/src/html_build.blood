@@ -26,7 +26,7 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     }
     let imports = html_imports(plan)
     let files: Vec<str> = [HTML_HOST.clone(), HTML_PAGE.clone(), HTML_TAPE.clone(), HTML_UNPACK.clone(), HTML_OPEN.clone(), html_boot(plan.adaptive), "rend"]
-    for one in imports { for file in art_modules(root, one.file)? { if !core_among(files, file) { files.push(file.clone()) } } }
+    for one in imports { for file in html_modules(root, one.file)? { if !core_among(files, file) { files.push(file.clone()) } } }
     files.append_move(html_styles(plan))
     files.append_move(html_recordings(project))
     if plan.pictures { files.append_move(stage_strings(field(pictures, "files"))) }

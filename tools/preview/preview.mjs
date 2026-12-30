@@ -221,7 +221,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
       observe('.', /^(workspace\.blood|package\.lock)$/)
       observe(dirname(profile.vert), /^stage\.(frag|vert)$/)
       for (const folder of new Set([dirname(profile.material), dirname(profile.atlas)])) {
-        observe(folder, /^(lake\.png|atlas\.png|material\.json)$/)
+        observe(folder, /^(lake\.png|scrub\.png|atlas\.png|material\.json)$/)
       }
       const result = await reload()
       for (const name of apps) {

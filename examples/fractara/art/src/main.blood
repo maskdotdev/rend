@@ -1,0 +1,18 @@
+// The sprites and letters of the encounter in one picture, from the source art in a Fractara checkout. Its characters,
+// items and typefaces are those of the game's own client. Only the picture gets into a build.
+namespace fractara_art
+
+/// Makes atlas.png. tools/art/easel/src/job.blood says how such a program is started.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } { try { draw()?; 0 } catch { projects.Invalid { message } => easel.stop(message) } }
+}
+
+priv fn draw() needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let job = easel.Job.open()?
+    let board = easel.Board.new(WIDTH, HEIGHT)
+    letters(mut job, mut board)?
+    sprites(mut board, open(mut job)?)?
+    projects.smooth_plain(mut board.image)
+    job.write("atlas.png", projects.png_file(board.image)?)?
+    (move job).finish()?
+}

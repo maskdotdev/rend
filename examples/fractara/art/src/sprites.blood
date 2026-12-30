@@ -1,0 +1,88 @@
+// The characters, items and plants. Trimming them here once lets touch areas and art agree on every device.
+namespace fractara_art
+
+const WIDTH: u64 = 1024
+const HEIGHT: u64 = 512
+// The order of the pictures below.
+const BODY: u64 = 0
+const ROWAN: u64 = 1 // hair behind, face and hair in front
+const BRIAR: u64 = 4
+const WEAPON: u64 = 7
+const MOTES: u64 = 8
+const BOLAS: u64 = 9
+const PLAIN: u64 = 10
+
+fn open(mut job: easel.Job) -> Vec<projects.Texture> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let art = job.checkout(job.variable("FRACTARA_ROOT"), "code/games/fractara", "assets/runtime-source")
+    if art == "" { fail projects.Invalid { message: "Fractara's artwork needs a checkout of the game. Set FRACTARA_ROOT to its folder." } }
+    let made = "$art/assets/runtime-source"
+    let files = ["$made/character-rig/modular-v1/body.png"].to_vec()
+    for who in ["male-body-2", "female-body-4"] {
+        for layer in ["hair-back", "faces", "hair-front"] { files.push("$made/character-rig/otherglass-v1/$layer/$who.png") }
+    }
+    for name in ["equipment-layers/weapons/iron-sword-starter-v2.png", "item-atlases/items/fracture-point/fracture-point-items-v1.webp",
+        "item-atlases/crafting/crafting-items-atlas-v3.webp", "mob-atlases/source/approved/mobs/phase_skitterer.png",
+        "items/starter-weapons/iron-sword-v1.png"] { files.push("$made/$name") }
+    for name in ["items/common/gold-pile-v1", "items/common/pouch-v1", "items/approved/lightning-core-v1",
+        "environment/biome-trees/mediterranean-olive-v1", "environment/healing-spruce-v2", "environment/vegetation/sunsage",
+        "environment/calibration/field-rock-v1", "items/common/sunsage-leaves-v1"] { files.push("$art/packages/client/public/sprites/$name.png") }
+    job.pictures(files)?
+}
+
+/// Where a sprite is in the atlas, with a free edge of `pad` pixels.
+@derive(Copy)
+struct Place { x: u64, y: u64, w: u64, h: u64, pad: u64 = 3 }
+
+// The pictures from PLAIN on, one place each.
+const PLACES: [Place; 10] = [
+    Place { x: 160, y: 0, w: 160, h: 160, pad: 13 }, Place { x: 544, y: 0, w: 112, h: 112 },
+    Place { x: 656, y: 0, w: 80, h: 80 }, Place { x: 736, y: 0, w: 80, h: 80 }, Place { x: 912, y: 0, w: 80, h: 80 },
+    Place { x: 320, y: 112, w: 160, h: 144 }, Place { x: 480, y: 112, w: 160, h: 144 }, Place { x: 640, y: 112, w: 96, h: 96 },
+    Place { x: 736, y: 112, w: 96, h: 96 }, Place { x: 832, y: 112, w: 96, h: 96 },
+]
+
+fn sprites(mut b: easel.Board, art: [projects.Texture]) fails { projects.Invalid } {
+    // Both characters fit in the same texture. The first one keeps the place that it had alone.
+    fit(mut b, stack(art, [ROWAN, BODY, ROWAN+1, ROWAN+2, WEAPON])?, Place { x: 0, y: 0, w: 160, h: 192 })?
+    fit(mut b, stack(art, [BRIAR, BODY, BRIAR+1, BRIAR+2, WEAPON])?, Place { x: 928, y: 112, w: 96, h: 144, pad: 2 })?
+    fit(mut b, stack(art, [ROWAN, ROWAN+1, ROWAN+2])?, Place { x: 816, y: 0, w: 96, h: 96 })?
+    fit(mut b, stack(art, [BRIAR, BRIAR+1, BRIAR+2])?, Place { x: 200, y: 166, w: 80, h: 80 })?
+    fit(mut b, cell(art[MOTES], 4, 2, 1, 1)?, Place { x: 320, y: 0, w: 112, h: 112 })?
+    fit(mut b, cell(art[BOLAS], 4, 4, 3, 0)?, Place { x: 432, y: 0, w: 112, h: 112 })?
+    for i in 0..PLACES.len() { fit(mut b, art[PLAIN+i], PLACES[i])? }
+}
+
+// Pictures of one size on top of each other.
+priv fn stack(art: [projects.Texture], layers: [u64]) -> projects.Texture fails { projects.Invalid } {
+    let first = art[layers[0]]
+    let out = easel.Board.of(first.clone())
+    for i in 1..layers.len() {
+        let next = art[layers[i]]
+        if next.width != first.width || next.height != first.height {
+            fail projects.Invalid { message: "The layers of Fractara's characters have different sizes" }
+        }
+        out.picture(next, 0.0, 0.0, 1.0)
+    }
+    (move out).image
+}
+
+// One of the square items of a sheet.
+priv fn cell(image: projects.Texture, columns: u64, rows: u64, column: u64, row: u64) -> projects.Texture fails { projects.Invalid } {
+    let size = image.width/columns
+    if size*columns != image.width || size*rows != image.height {
+        fail projects.Invalid { message: "The layout of Fractara's item sheets changed" }
+    }
+    let out = projects.Texture { width: size, height: size, pixels: Vec.with_capacity<u32>(size*size) }
+    for y in row*size..(row+1)*size { out.pixels.append_cloned(image.pixels[y*image.width+column*size..y*image.width+(column+1)*size].to_vec()) }
+    out
+}
+
+// Draws what is in a picture as large as its place allows.
+priv fn fit(mut b: easel.Board, image: projects.Texture, place: Place) fails { projects.Invalid } {
+    let part = easel.trim(image, 12)?
+    let scale = std.num.min((place.w-2*place.pad).to_f64()/part[2].to_f64(), (place.h-2*place.pad).to_f64()/part[3].to_f64())
+    let w = (part[2].to_f64()*scale+0.5).to_u64()
+    let h = (part[3].to_f64()*scale+0.5).to_u64()
+    let small = projects.smooth_draw(image, part, w, h, w, h)?
+    b.picture(small, (place.x+(place.w-w+1)/2).to_f64(), (place.y+(place.h-h+1)/2).to_f64(), 1.0)
+}

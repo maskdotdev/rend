@@ -25,7 +25,7 @@ const PATHS = {
   fractara: {
     vert: "examples/fractara/shaders/stage.vert",
     frag: "examples/fractara/shaders/stage.frag",
-    lake: ".rend/fractara/assets/lake.png",
+    lake: "examples/fractara/assets/scrub.png",
     atlas: ".rend/fractara/assets/atlas.png",
     material: "examples/fractara/assets/material.json",
   },
@@ -227,7 +227,7 @@ test("Fractara art and material meet the same limits", async (t) => {
   const cases = [
     [atlas, png(1024, 1024), /\.rend\/fractara\/assets\/atlas\.png is 1024x1024, expected 1024x512/],
     [atlas, png(...ATLAS_SIZE).subarray(0, 46), /atlas\.png is not a complete PNG/],
-    [lake, png(4097, 10), /\.rend\/fractara\/assets\/lake\.png is 4097x10/],
+    [lake, png(4097, 10), /examples\/fractara\/assets\/scrub\.png is 4097x10/],
     [frag, "", /examples\/fractara\/shaders\/stage\.frag is 0 bytes/],
     [material, "[]", /examples\/fractara\/assets\/material\.json must be an object/],
     [material, '{ "water": 9, "glow": 1, "exposure": 1, "hue": 0 }', /fractara\/assets\/material\.json: water must be/],

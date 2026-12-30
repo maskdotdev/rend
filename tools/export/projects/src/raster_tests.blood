@@ -19,6 +19,23 @@ test "the native rasterizer follows the fragment source and refuses a changed pr
     }
 }
 
+test "the painter needs no file name for an atlas that a program makes" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let raw = std.json.Value.parse(r#"{"home":"examples/wispwake","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0],"atlas":"assets/atlas.png"}}"#)?
+        let made = assess_with(raw, "presentation", std.json.Value.parse(r#"{"material":[0,1,1,0],"atlas":{"from":"wispwake","art":"atlas.png"}}"#)?)
+        let expected = Map.new<str, str>()
+        raster_painter(mut expected, root, raw)?
+        let files = Map.new<str, str>()
+        raster_painter(mut files, root, made)?
+        assert build_names(files) == ["camera", "meter_packets", "shade"].to_vec()
+        for name in build_names(files) { assert files.lookup(name) == expected.lookup(name) }
+        let bare = Map.new<str, str>()
+        raster_painter(mut bare, root, assess_with(raw, "presentation", std.json.Value.parse(r#"{"material":[0,1,1,0]}"#)?))?
+        assert bare.lookup("meter_packets") != expected.lookup("meter_packets")
+    }
+}
+
 test "an unsupported material names its part and line" {
     let refused = try {
         let _ = shade_compile([("header.frag", "out vec4 oColor;"), ("game.frag", "void main(){\n  switch(1){}\n}")])?

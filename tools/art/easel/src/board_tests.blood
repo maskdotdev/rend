@@ -178,6 +178,11 @@ test "letters stand on their line, as wide as the font says, and a missing one i
         let moved = Board.new(128, 64)
         moved.fill(face.words("H", 64.0, 32.3, Print { size: 40.0, align: .Center })?, flat(rgb(WHITE)))
         assert moved.image.pixels == b.image.pixels
+        // On the line itself they end where the text is placed.
+        let based = Board.new(128, 64)
+        based.fill(face.words("H", 64.0, 50.0, Print { size: 40.0, align: .Center, line: .Base })?, flat(rgb(WHITE)))
+        let low = [y for y in 0u64..64 if [x for x in 0u64..128 if alpha(based, x, y) > 200].len() > 4]
+        assert low.len() == rows.len() && low[low.len()-1] == 49
         let why = ""
         try { let _ = face.words("a\u{4e00}", 0.0, 0.0, print)? } catch { projects.Invalid { message } => { why = message } }
         assert why == "The font fira-sans has no letter for code 19968"

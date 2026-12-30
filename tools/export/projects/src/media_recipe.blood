@@ -3,7 +3,7 @@ namespace projects
 // Finds and reads assets/pack.json. packet_parts.blood says what a recipe holds and checks the rest of it.
 
 const MEDIA_MAX_SOUNDS: u64 = 12
-// The word of a packed block where its table of sounds starts. tools/art/pack.mjs writes it.
+// The word of a packed block where its table of sounds starts. packet_own.blood writes it.
 const MEDIA_SOUND_TABLE: u64 = 24
 
 /// A recipe whose fields are known. `cues` counts the clips of prepared art.

@@ -96,6 +96,8 @@ priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { I
     Found { name: name.clone(), home: if measured { "benchmarks/$name" } else { "examples/$name" } }
 }
 
+priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+
 priv fn path_resolve(folder: str, path: str) -> str {
     if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
 }

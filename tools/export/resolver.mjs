@@ -81,8 +81,8 @@ export function readPictureCells(project) {
   return { tiles, type }
 }
 
-/** The program that examples/NAME/art compiles to, for that folder's art.mjs. */
-export const artGenerator = name => building("art-generator", [name])
+/** Puts everything that examples/NAME/art makes into a folder. */
+export const artFiles = (name, folder) => building("art-files", [name, folder])
 /** A finished game.rpk with nothing but the presentation of a project. */
 export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
 export function packCells(input) { return packBinary("pack-cells", input) }

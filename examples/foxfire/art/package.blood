@@ -1,1 +1,2 @@
-Package { name: "foxfire_art", caps: [.Stdio], entry: "foxfire_art.main" }
+Package { name: "foxfire_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "foxfire_art.main",
+    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

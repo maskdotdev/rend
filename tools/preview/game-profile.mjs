@@ -1,6 +1,6 @@
 // Where each demo keeps the files a preview is built from. Paths are relative to
 // the project root unless noted.
-const profile = (name, { shaders, art, store }) => {
+const profile = (name, { shaders, art, store, lake = `${art}/lake.png` }) => {
   const home = `examples/${name}`
   return Object.freeze({
     name,
@@ -11,7 +11,7 @@ const profile = (name, { shaders, art, store }) => {
     store,
     vert: `${shaders}/stage.vert`,
     frag: `${shaders}/stage.frag`,
-    lake: `${art}/lake.png`,
+    lake,
     atlas: `${art}/atlas.png`,
     material: `${home}/assets/material.json`,
     packages: Object.freeze(["workspace.blood", "package.lock", "engine/package.blood", `${home}/package.blood`]),
@@ -26,6 +26,7 @@ const PROFILES = {
   fractara: profile("fractara", {
     shaders: "examples/fractara/shaders",
     art: ".rend/fractara/assets",
+    lake: "examples/fractara/assets/scrub.png",
     store: ".fractara",
   }),
 }

@@ -1,0 +1,38 @@
+// Pictures that an art program starts from.
+namespace easel
+
+/// Opens PNG and WebP files, all at once.
+pub fn Job.pictures(mut job: Job, files: [str]) -> Vec<projects.Texture> needs { std.tasks.Tasks, std.sys.Fs } fails { projects.Invalid } {
+    let read = [(file.clone(), job.read(file)?) for file in files]
+    let out: Vec<projects.Texture> = []
+    let opened = std.tasks.par_map_dynamic(read, 1, { item => unpack(item.1, item.0) })
+    while opened.try_remove(0) is .Some(result) {
+        match move result { .Ready { image } => out.push(image), .Broken { why } => fail projects.Invalid { message: why } }
+    }
+    out
+}
+
+priv enum Unpacked { Ready { image: projects.Texture }, Broken { why: str } }
+
+priv fn unpack(bytes: [u8], name: str) -> Unpacked {
+    try { .Ready { image: projects.smooth_open(bytes, name)? } } catch { projects.Invalid { message } => .Broken { why: message } }
+}
+
+/// The part of a picture with something in it: left, top, width and height. What is thinner than `least` of 255 is dust.
+pub fn trim(image: projects.Texture, least: u32) -> [u64; 4] fails { projects.Invalid } {
+    let left = image.width
+    let top = image.height
+    let right = 0u64
+    let bottom = 0u64
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if image.pixels[y*image.width+x] >> 24 < least { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x+1)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y+1)
+        }
+    }
+    if right <= left { fail projects.Invalid { message: "A sprite is empty" } }
+    [left, top, right-left, bottom-top]
+}

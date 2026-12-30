@@ -21,7 +21,6 @@ priv struct ArtProgram { kernel: Kernel, names: Vec<str>, revision: str }
 /// of the files that it read. `project` only names the game and its renderer.
 priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if path_exists("$root/examples/$from/art.mjs") { return art_script(root, project, from)? }
     let module = "examples/$from/art"
     let package = "$module/package.blood"
     if from.len() > 48 || !media_name(from, "_") || !path_exists("$root/$package") || !art_plain(root, package) {
@@ -52,6 +51,16 @@ priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
 priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
     for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
     fail Invalid { message: "${made.module} made no $name" }
+}
+
+/// Copies the art into a folder. Each file appears there whole, since a preview may be reading the one before it.
+priv fn art_place(made: ArtMade, to: str) needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    build_make(to)?
+    for entry in path_list(made.dir)? {
+        let stage = "$to/.${entry.name}-${std.sys.Process.pid()}"
+        export_copy("${made.dir}/${entry.name}", stage)?
+        let _ = build_rename(stage, "$to/${entry.name}")?
+    }
 }
 
 /// Whether a file of the repository is where its name says.

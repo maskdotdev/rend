@@ -90,8 +90,8 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'tools/pixels', 'tools/lib', 'tools/export', 'platform/web', 'platform/desktop', 'engine', game]) {
       await cp(join(root, path), here(path), { recursive: true, filter: src => basename(src) !== 'node_modules' })
     }
-    await symlink(dependencies, here('tools/art/node_modules'))
-    await writeFile(here('workspace.blood'), gameProfile('fractara').workspace)
+    // The art program needs its own packages beside the game's.
+    await writeFile(here('workspace.blood'), gameProfile('fractara').workspace.replace(']', ', "examples/fractara/art", "tools/art/easel", "tools/export/projects"]'))
     if (pace) await instrument(scratch)
     // Only share validated compiler outputs, never a running process, a session
     // or a database. The cache publishes by atomic rename on one filesystem.

@@ -13,9 +13,13 @@ priv struct Knot { x: f64, y: f64, on: bool }
 @derive(Copy)
 pub enum Align { Left, Center, Right }
 
-/// The size of letters in pixels, which side of a text its place is on and how much space follows every letter.
+/// Which height of a text its place is on: the middle, or the line that letters stand on.
 @derive(Copy)
-pub struct Print { pub size: f64, pub align: Align = .Left, pub spacing: f64 = 0.0 }
+pub enum Line { Middle, Base }
+
+/// The size of letters in pixels, where the place of a text is on it and how much space follows every letter.
+@derive(Copy)
+pub struct Print { pub size: f64, pub align: Align = .Left, pub line: Line = .Middle, pub spacing: f64 = 0.0 }
 
 /// The font tools/art/strikes/NAME.rfo.
 pub fn Job.face(mut job: Job, name: str) -> Face needs { std.sys.Fs } fails { projects.Invalid } {
@@ -23,7 +27,7 @@ pub fn Job.face(mut job: Job, name: str) -> Face needs { std.sys.Fs } fails { pr
     face_read(name, job.read(file)?) ?? fail projects.Invalid { message: "$file isn't a font from ./rend font outlines" }
 }
 
-/// The letters of a text as one shape. Its middle is as high as `y`.
+/// The letters of a text as one shape.
 pub fn Face.words(face: Face, text: str, x: f64, y: f64, print: Print) -> Shape fails { projects.Invalid } {
     let line: Vec<u64> = []
     for c in text.chars() {
@@ -33,7 +37,8 @@ pub fn Face.words(face: Face, text: str, x: f64, y: f64, print: Print) -> Shape 
     let shift = match print.align { .Left => 0.0f64, .Center => 0.5, .Right => 1.0 }
     let at = x-shift*face.wide(line, print)
     // Letters stand on whole pixels, which keeps them crisp. A browser rounds the heights above and below that line too.
-    let base = (y+((face.rise*scale).round()+(face.fall*scale).round())/2.0+0.5).floor()
+    let middle = ((face.rise*scale).round()+(face.fall*scale).round())/2.0
+    let base = (y+if print.line is .Base { 0.0 } else { middle }+0.5).floor()
     let out = Shape.new()
     for i in 0..line.len() {
         face.letters[line[i]].draw(mut out, at, base, scale)

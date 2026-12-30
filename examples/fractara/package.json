@@ -4,7 +4,6 @@
   "type": "module",
   "description": "Development tools for the disposable Fractara encounter",
   "scripts": {
-    "art": "node art.mjs",
     "test": "bun --no-env-file test server"
   }
 }

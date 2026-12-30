@@ -1,0 +1,47 @@
+// The letters from space to ~ in two sizes, 32 in a row. examples/fractara/src/type.blood draws with them, and
+// metrics.blood beside it has their widths, so a build without this art still lays out its text.
+namespace fractara_art
+
+const CELL: u64 = 32
+const ROW: u64 = 42
+const METRICS: str = "examples/fractara/src/metrics.blood"
+
+fn letters(mut job: easel.Job, mut b: easel.Board) needs { std.sys.Fs } fails { projects.Invalid } {
+    let sans = grid(mut b, job.face("fira-sans")?, 256, 33.0, 0.95)?
+    let serif = grid(mut b, job.face("cinzel")?, 382, 32.0, 0.91)?
+    let text = metrics(sans, serif)
+    if std.text.from_utf8_lossy(job.read("${job.root}/$METRICS")?) != text {
+        fail projects.Invalid { message: "The letters have other widths now. Write this into $METRICS and look at the layout again:\n\n$text" }
+    }
+}
+
+// Draws the letters `scale` times as wide as the font has them, and returns their widths.
+fn grid(mut b: easel.Board, face: easel.Face, top: u64, size: f64, scale: f64) -> Vec<u64> fails { projects.Invalid } {
+    let print = easel.Print { size, line: .Base }
+    let widths: Vec<u64> = []
+    for i in 0u64..95 {
+        let letter = std.text.from_utf8_lossy([(i+32).to_u8()])
+        let whole = face.width(letter, print)
+        let wide = std.num.min(29u64, (whole*scale+0.5).to_u64())
+        widths.push(wide)
+        let place = b.shift((i%CELL*CELL+1).to_f64(), (top+i/CELL*ROW).to_f64())
+        let room = b.only([easel.Area { x: -1, y: 1, w: 32, h: 40 }])
+        b.shift(0.0, 32.0)
+        b.scale(std.num.min(1.0f64, wide.to_f64()/whole), 1.0)
+        b.fill(face.words(letter, 0.0, 0.0, print)?, easel.flat(easel.rgb(0xffffff)))
+        b.room = room
+        b.at = place
+    }
+    widths
+}
+
+fn metrics(sans: [u64], serif: [u64]) -> str {
+    let out = "namespace fractara\n\n// The widths of the letters in the atlas. See ../art/src/letters.blood and type.blood.\n"
+    for (name, widths) in [("SANS", sans), ("SERIF", serif)] {
+        if name != "SANS" { out.push("\n") }
+        out.push("const ${name}_ADVANCE: [i32; 95] = [")
+        for i in 0..widths.len() { out.push(if i%16 == 0 { "\n    ${widths[i]}," } else { " ${widths[i]}," }) }
+        out.push("\n]\n")
+    }
+    out
+}

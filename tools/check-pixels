@@ -80,10 +80,12 @@ node tests/pixels/tune.mjs
 check_phase 'Replay inspection'
 node tests/pixels/inspect.mjs
 check_phase 'Art and codecs'
-NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
+NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
-node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs
+node --test tests/pixels/packet-pack.mjs tests/art.mjs
 ./rend blood test examples/riftfall/art --format=compact
+./rend blood test examples/foxfire/art --format=compact
+./rend blood test examples/fractara/art --skip-tag fractara --format=compact
 ./rend blood test tools/art/easel --format=compact
 if [ -d tools/art/node_modules/@fontsource ]; then ./rend blood test tools/art/fonts --format=compact
 else

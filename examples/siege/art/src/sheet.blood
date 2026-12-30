@@ -40,19 +40,7 @@ fn open(mut job: easel.Job) -> Source needs { std.tasks.Tasks, std.sys.Fs, std.s
     for name in ["assets/skill-art/war-banner-v1", "assets/pet-skill-art/dragon-fire-v1", "sprites/items/approved/tidal-core-v1",
         "assets/skill-art/mark-v1"] { files.push("$art/packages/client/public/$name.png") }
     files.push("$made/structures/citadel-structures/citadel-core-stone-arch-v2.webp")
-    let read = [(file.clone(), job.read(file)?) for file in files.view_of()]
-    let pictures: Vec<projects.Texture> = []
-    let opened = std.tasks.par_map_dynamic(read, 1, { item => unpack(item.1, item.0) })
-    while opened.try_remove(0) is .Some(result) {
-        match move result { .Ready { image } => pictures.push(image), .Broken { why } => fail projects.Invalid { message: why } }
-    }
-    Source { pictures, sans: job.face("fira-sans")?, serif: job.face("cinzel")? }
-}
-
-priv enum Unpacked { Ready { image: projects.Texture }, Broken { why: str } }
-
-priv fn unpack(bytes: [u8], name: str) -> Unpacked {
-    try { .Ready { image: projects.smooth_open(bytes, name)? } } catch { projects.Invalid { message } => .Broken { why: message } }
+    Source { pictures: job.pictures(files)?, sans: job.face("fira-sans")?, serif: job.face("cinzel")? }
 }
 
 fn paint(source: Source, size: Size) -> easel.Board fails { projects.Invalid } {
@@ -71,25 +59,6 @@ fn paint(source: Source, size: Size) -> easel.Board fails { projects.Invalid } {
     interface(mut board, source, size)?
     if size.large() { legions(mut board)? }
     board
-}
-
-// The part of a picture with something in it: left, top, width and height.
-fn trim(image: projects.Texture) -> [u64; 4] fails { projects.Invalid } {
-    let left = image.width
-    let top = image.height
-    let right = 0u64
-    let bottom = 0u64
-    for y in 0..image.height {
-        for x in 0..image.width {
-            if image.pixels[y*image.width+x] >> 24 < 24 { continue }
-            left = std.num.min(left, x)
-            right = std.num.max(right, x+1)
-            top = std.num.min(top, y)
-            bottom = std.num.max(bottom, y+1)
-        }
-    }
-    if right <= left { fail projects.Invalid { message: "Empty sprite in the siege atlas" } }
-    [left, top, right-left, bottom-top]
 }
 
 // The largest picture of a part that fits into `width` by `height`. It gets smaller in steps, since a single one from
@@ -115,7 +84,7 @@ fn soften(image: projects.Texture) -> projects.Texture fails { projects.Invalid 
 
 // An icon for the Mac app. It holds PNG files, so building it needs no icon compiler.
 priv fn icon(tower: projects.Texture) -> Vec<u8> fails { projects.Invalid } {
-    let part = trim(tower)?
+    let part = easel.trim(tower, 24)?
     let all = std.bytes.Bytes.new()
     for (kind, size) in [("icp5", 32u64), ("icp6", 64), ("ic07", 128), ("ic08", 256)] {
         let building = sprite(tower, part, size, size)?

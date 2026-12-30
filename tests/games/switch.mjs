@@ -85,11 +85,11 @@ pub fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut fram
 
 try {
   for (const path of ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
-    "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates", "platform/quads",
+    "tools/art/easel", "platform/web", "platform/updates", "platform/quads",
     ...(live ? ["platform/native/macos", "platform/desktop"] : [])]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
   }
-  put("workspace.blood", 'Workspace { members: ["engine", "platform/quads"] }\n')
+  put("workspace.blood", 'Workspace { members: ["engine", "platform/quads", "examples/beacon/art", "tools/art/easel", "tools/export/projects"] }\n')
   put("examples/beacon/package.blood", 'Package { name: "beacon", caps: [], deps: [Dep { name: "rend" }] }\n')
   put("examples/beacon/src/beacon.blood", game)
   assert.throws(() => cli("games", "--json"), /needs export.json/)
@@ -105,11 +105,18 @@ export function control(game, args) {
 `)
   put("buttons.json", JSON.stringify([{ keys: "Space", ticks: 5 }, { keys: "none", ticks: 3 }, { keys: 1 }]))
   put("examples/beacon/assets/pack.json", JSON.stringify({ prepared: { from: "beacon", art: "game.rpk" } }))
-  put("examples/beacon/art.mjs", `import { copyFileSync } from "node:fs"
-import { join } from "node:path"
-export function packArt(out) {
-  copyFileSync("custom", join(out, "game.rpk"))
-  return ["custom"]
+  put("examples/beacon/art/package.blood", `Package { name: "beacon_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
+    deps: [Dep { name: "easel", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
+        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }
+`)
+  put("examples/beacon/art/src/main.blood", `namespace beacon_art
+pub fn main() -> u8 {
+    provide { std.sys.Host } { try { copy()?; 0 } catch { projects.Invalid { message } => easel.stop(message) } }
+}
+priv fn copy() needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let job = easel.Job.open()?
+    job.write("game.rpk", job.read("\${job.root}/custom")?)?
+    (move job).finish()?
 }
 `)
   put("custom", Buffer.concat([Buffer.from([2, 0, 0, 0]), deflateSync(Buffer.from([16, 0, 0, 0, 42, 0, 0, 0]))]))

@@ -70,7 +70,7 @@ function hour(world) {
 
 async function check() {
   for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
-    "tools/shade", "tools/art/prepare.mjs", "platform/web", "platform/quads", "platform/course"]) {
+    "tools/shade", "platform/web", "platform/quads", "platform/course"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')

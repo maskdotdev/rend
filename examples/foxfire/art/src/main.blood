@@ -1,8 +1,29 @@
+// Draws the hanging bough and the three crow poses into Foxfire's atlas. Everything else in it stays as it is painted.
+//
+//   ./rend blood build foxfire_art.main --release -o .rend/foxfire-art
+//   .rend/foxfire-art
+//
+// The letters beside them come from
+//
+//   ./rend font letters examples/foxfire/assets/atlas.png '{"x":664,"y":0,"w":20,"h":27,"columns":18}'
+//
+// which also prints their table for examples/foxfire/src/scene.blood. The committed atlas comes from the tool before
+// this one. It looks the same, but its edges are rounded differently, so the first run writes it anew.
 namespace foxfire_art
+
+priv const ASSETS: str = "examples/foxfire/assets"
+const WIDTH: u64 = 1024
+const HEIGHT: u64 = 512
+const BOUGH_WIDTH: u64 = 342
+const BOUGH_HEIGHT: u64 = 190
+// Where the poses start, one beside the other.
+const CROW_TOP: u64 = 248
+const CROW_WIDTH: u64 = 112
+const CROW_HEIGHT: u64 = 88
 
 // Turn the branch through 60 degrees, sampling its edge colors with
 // premultiplied alpha. Clip only the destination square.
-priv fn bough(src: [u8], x: u64, y: u64) -> u32 {
+priv fn bough(src: projects.Texture, x: u64, y: u64) -> u32 {
     let px = (x.to_f64()+0.5-221.0)/0.82
     let py = (y.to_f64()+0.5+22.0)/0.82
     let u = px*0.5+py*0.8660254037844386-0.5
@@ -17,10 +38,10 @@ priv fn bough(src: [u8], x: u64, y: u64) -> u32 {
         for i in 0..2 {
             let sx = left+i.to_f64()
             if sx < 0.0 || sx >= 342.0 { continue }
-            let at = 4*(sy.to_u64()*342+sx.to_u64())
-            let a = src[at+3].to_f64()*(1.0-(sx-u).abs())*(1.0-(sy-v).abs())
+            let p = src.pixels[sy.to_u64()*BOUGH_WIDTH+sx.to_u64()]
+            let a = (p>>24).to_f64()*(1.0-(sx-u).abs())*(1.0-(sy-v).abs())
             color[3] += a
-            for c in 0..3 { color[c] += a*src[at+c].to_f64() }
+            for c in 0..3 { color[c] += a*((p>>(8*c).to_u32())&255).to_f64() }
         }
     }
     if color[3] < 0.5 { return 0 }
@@ -28,40 +49,68 @@ priv fn bough(src: [u8], x: u64, y: u64) -> u32 {
     for c in 0..3 { pixel |= (color[c]/color[3]+0.5).to_u32()<<(8*c).to_u32() }
     pixel
 }
-priv fn draw(mut atlas: Vec<u8>, branch: [u8]) {
+
+fn draw(mut atlas: projects.Texture, branch: projects.Texture) fails { projects.Invalid } {
+    if atlas.width != WIDTH || atlas.height != HEIGHT || branch.width != BOUGH_WIDTH || branch.height != BOUGH_HEIGHT {
+        fail projects.Invalid { message: "Expected an atlas of ${WIDTH}x$HEIGHT and a bough of ${BOUGH_WIDTH}x$BOUGH_HEIGHT" }
+    }
     for y in 0..238 {
         for x in 0..342 {
-            let at = 4*(y*1024+x)
-            if x >= 100 && x < 338 { atlas.put_u32_le(at,bough(branch,x,y)) }
-            else if y < 138 || (x < 40 && y < 186) { atlas.put_u32_le(at,0) }
+            if x >= 100 && x < 338 { atlas.pixels[y*WIDTH+x] = bough(branch,x,y) }
+            else if y < 138 || (x < 40 && y < 186) { atlas.pixels[y*WIDTH+x] = 0 }
         }
     }
     let poses = [-38.0f64,-6.0,34.0]
     for i in 0..3 {
         let frame = crow(poses[i])
-        for y in 0..88 {
-            for x in 0..112 {
-                let at = 4*((248+y)*1024+i*112+x)
-                let p = frame[y*112+x]
-                atlas[at] = ((p>>16)&255).to_u8()
-                atlas[at+1] = ((p>>8)&255).to_u8()
-                atlas[at+2] = (p&255).to_u8()
-                atlas[at+3] = (p>>24).to_u8()
+        for y in 0..CROW_HEIGHT {
+            for x in 0..CROW_WIDTH {
+                let p = frame[y*CROW_WIDTH+x]
+                atlas.pixels[(CROW_TOP+y)*WIDTH+i*CROW_WIDTH+x] = (p&0xff00ff00)|((p>>16)&255)|((p&255)<<16)
             }
         }
     }
 }
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    try {
-        let size = 1024u64*512*4
-        let data = std.sys.Stdio.read_all_bytes(size+342*190*4)?
-        if data.len() != size+342*190*4 {
-            std.sys.Stdio.eprintln("Expected the Foxfire atlas and bough in RGBA")
+
+priv fn picture(file: str) -> projects.Texture needs { std.sys.Fs } fails { projects.Invalid } {
+    let bytes = try { std.sys.Fs.read(file)? } catch {
+        std.sys.IoError { kind, .. } => fail projects.Invalid { message: "Cannot read $file: ${kind.message()}" }
+    }
+    projects.texture_png(bytes, file)?
+}
+
+/// Brings the atlas in a folder up to date and says whether that changed it.
+fn update(folder: str) -> bool needs { std.sys.Fs } fails { projects.Invalid } {
+    let file = "$folder/atlas.png"
+    let atlas = picture(file)?
+    let before = atlas.pixels.clone()
+    draw(mut atlas, picture("$folder/bough.png")?)?
+    if atlas.pixels == before { return false }
+    let bytes = projects.png_file(atlas)?
+    try { std.sys.Fs.write_atomic(file, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail projects.Invalid { message: "Cannot write $file: ${kind.message()}" }
+    }
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() > 1 || args.len() == 1 && args[0].starts_with("-") {
+            std.sys.Stdio.eprintln("Usage: foxfire-art [FOLDER]\nDraw the bough and the crows into atlas.png of $ASSETS or FOLDER.")
             return 1
         }
-        let atlas = data.view_of()[0..size].to_vec()
-        draw(mut atlas,data.view_of()[size..])
-        std.sys.Stdio.write_out(atlas)?
-        0
-    } catch { std.sys.IoError { .. } => 2 }
+        let folder = if args.is_empty() { ASSETS.clone() } else { args[0].clone() }
+        try {
+            let state = if update(folder)? { "written" } else { "unchanged" }
+            std.sys.Stdio.write_out("$folder/atlas.png $state\n")?
+            0
+        } catch {
+            projects.Invalid { message } => {
+                std.sys.Stdio.eprintln("foxfire-art: $message")
+                1
+            },
+            std.sys.IoError { .. } => 2,
+        }
+    }
 }

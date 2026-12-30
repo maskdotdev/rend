@@ -1,7 +1,7 @@
 // node tests/games/loading.mjs [--browser] [--cost]
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
@@ -22,14 +22,13 @@ const both = words(4, 4, 0, 1, 1, 2)
 
 try {
   for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
-    "platform/course", "platform/quads", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
+    "platform/course", "platform/quads", "tools/preview", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')
   cpSync("tests/games/walk", home, { recursive: true })
   const { loadCanvas } = await import("../../tools/art/pack.mjs")
   const canvas = loadCanvas()
-  symlinkSync(join(root, "tools/art/node_modules"), join(dir, "tools/art/node_modules"), "dir")
   const { readGame } = await load("export/project")
   if (process.argv.includes("--cost")) await cost(readGame, canvas)
   else {

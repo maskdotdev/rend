@@ -95,7 +95,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return app_build(root, field(asked, "project"), field(asked, "options"))?
     }
     if op == "metal-shaders" && args.len() == 3 { return metal_request(player_settings()?)? }
-    if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
     if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     if settings || (op == "targets" && args.len() == 4) {
@@ -115,7 +114,14 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         out.push("home", string_value(found.home))
         return out.finish().encode()
     }
-    if op != "game" && op != "project" { fail Invalid { message: USAGE } }
+    if op != "game" && op != "project" && op != "art-files" { fail Invalid { message: USAGE } }
+    if op == "art-files" {
+        // `art-files GAME FOLDER` makes the art of a game and puts it there.
+        if args.len() != 5 { fail Invalid { message: USAGE } }
+        let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+        art_place(art_made(root, project, found.name)?, path_resolve(root, args[4]))?
+        return ""
+    }
     let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { renderer_for(root, found) }
     resolve_game(root, found, override, op == "project", true)?.project.encode()
 }

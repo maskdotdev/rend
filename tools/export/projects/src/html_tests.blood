@@ -329,3 +329,22 @@ test "music comes from the project and never through a link" {
         }
     }
 }
+
+test "the files that a module imports are found once each, however it asks for them" {
+    let source = r#"import { a } from "./a.mjs"
+import "../b.mjs"
+export * from '../../tools/c.mjs'
+const { d } = await import( "./d.mjs" )
+import { join } from "node:path"
+const platform = "./no.mjs", reimport = "./no.mjs"
+import "../b.mjs"
+"#
+    assert html_imported(source) == ["./a.mjs", "../../tools/c.mjs", "../b.mjs", "./d.mjs", "../b.mjs"]
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        build_make("/work/web/parts")?
+        build_write("/work/web/page.mjs", "import { x } from \"./parts/x.mjs\"\nimport \"./y.mjs\"")?
+        build_write("/work/web/parts/x.mjs", "import \"../y.mjs\"\nimport \"../page.mjs\"")?
+        build_write("/work/web/y.mjs", "")?
+        assert html_modules("/work", "web/page.mjs")? == ["web/page.mjs", "web/parts/x.mjs", "web/y.mjs"]
+    } }
+}

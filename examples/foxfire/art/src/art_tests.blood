@@ -1,0 +1,70 @@
+namespace foxfire_art
+
+priv fn asset(name: str) -> projects.Texture needs { std.sys.Fs } fails { projects.Invalid } {
+    picture("$ASSETS/$name.png")?
+}
+
+// Red, green, blue and alpha, as a person reads a color.
+priv fn color(image: projects.Texture, x: u64, y: u64) -> u32 {
+    let p = image.pixels[y*WIDTH+x]
+    (p&255)<<24|((p>>8)&255)<<16|((p>>16)&255)<<8|p>>24
+}
+
+test "three poses and the hanging bough are drawn and the painted sprites stay" {
+    provide { std.sys.Host } {
+        let painted = asset("atlas")?
+        let branch = asset("bough")?
+        let atlas = painted.clone()
+        // The committed atlas has a bough and crows already. Nothing of what was there may show through.
+        for y in 0..238 { for x in 100..338 { atlas.pixels[y*WIDTH+x] = 0xff00ff00 } }
+        for y in 248..336 { for x in 0..336 { atlas.pixels[y*WIDTH+x] = 0xff00ff00 } }
+        draw(mut atlas,branch)?
+        let wood = 0u64
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let p = color(atlas,x,y)
+                if x >= 100 && x < 338 && y < 238 {
+                    if p&255 > 127 { wood += 1 }
+                    assert p != 0x00ff00ff
+                } else if x < 342 && y < 138 || x < 40 && y < 186 { assert p == 0 }
+                else if x < 336 && y >= 248 && y < 336 { assert p != 0x00ff00ff }
+                else { assert atlas.pixels[y*WIDTH+x] == painted.pixels[y*WIDTH+x] }
+            }
+        }
+        assert wood > 1000
+        let wings = Vec.new<u64>()
+        for i in 0..3 {
+            let x = i*CROW_WIDTH
+            assert color(atlas,x+28,CROW_TOP+38) == 0xffe9a8ff
+            let top = 0
+            while top < CROW_HEIGHT && color(atlas,x+76,CROW_TOP+top)&255 == 0 { top += 1 }
+            wings.push(top)
+        }
+        assert wings[0] < wings[1] && wings[1] < wings[2] && wings[2] < CROW_HEIGHT
+        let again = atlas.clone()
+        draw(mut again,branch)?
+        assert again.pixels == atlas.pixels
+    }
+}
+
+test "the atlas is written only when it changes and never after a mistake" {
+    let pictures = provide { std.sys.Host } { (std.sys.Fs.read("$ASSETS/atlas.png")?, std.sys.Fs.read("$ASSETS/bough.png")?) }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("art")?
+        std.sys.Fs.write("art/atlas.png",pictures.0)?
+        let missing = try { update("art")?; "" } catch { projects.Invalid { message } => message }
+        assert missing.starts_with("Cannot read art/bough.png: ")
+        std.sys.Fs.write("art/bough.png",pictures.0)?
+        let wrong = try { update("art")?; "" } catch { projects.Invalid { message } => message }
+        assert wrong == "Expected an atlas of 1024x512 and a bough of 342x190"
+        assert std.sys.Fs.read("art/atlas.png")? == pictures.0
+        std.sys.Fs.write("art/bough.png",pictures.1)?
+        update("art")?
+        let written = std.sys.Fs.read("art/atlas.png")?
+        assert !update("art")?
+        assert std.sys.Fs.read("art/atlas.png")? == written
+        let expected = provide { std.sys.Host } { asset("atlas")? }
+        draw(mut expected,projects.texture_png(pictures.1,"bough")?)?
+        assert picture("art/atlas.png")?.pixels == expected.pixels
+    }
+}

@@ -46,7 +46,7 @@ priv fn plate(mut b: easel.Board, x: f64, y: f64, w: f64, h: f64, tint: u32, tri
 }
 
 priv fn art(mut b: easel.Board, image: projects.Texture, x: f64, y: f64, size: u64) fails { projects.Invalid } {
-    let icon = sprite(image, trim(image)?, size, size)?
+    let icon = sprite(image, easel.trim(image, 24)?, size, size)?
     b.picture(soften(icon)?, x-(icon.width/2).to_f64(), y-(icon.height/2).to_f64(), 1.0)
 }
 

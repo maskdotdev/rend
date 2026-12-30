@@ -1,0 +1,113 @@
+// Where letters and sprites are in the atlas. examples/fractara/src draws by these places.
+namespace fractara_art
+
+priv fn alpha(b: easel.Board, x: u64, y: u64) -> u32 { b.image.pixels[y*b.image.width+x] >> 24 }
+
+// Where a rectangle has something in it: left, top, right and bottom.
+priv fn found(b: easel.Board, x: u64, y: u64, w: u64, h: u64) -> [u64; 4] {
+    let box = [w, h, 0u64, 0]
+    for j in 0..h {
+        for i in 0..w {
+            if alpha(b, x+i, y+j) == 0 { continue }
+            box = [std.num.min(box[0], i), std.num.min(box[1], j), std.num.max(box[2], i+1), std.num.max(box[3], j+1)]
+        }
+    }
+    box
+}
+
+// A picture with a colored rectangle in it.
+priv fn block(width: u64, height: u64, x: u64, y: u64, w: u64, h: u64, color: u32) -> projects.Texture {
+    let out = projects.Texture { width, height, pixels: Vec.filled<u32>(width*height, 0) }
+    for j in y..y+h { for i in x..x+w { out.pixels[j*width+i] = color } }
+    out
+}
+
+test "every letter stands in its own cell on one line, and the game knows its width" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let job = easel.Job.at(root, "", "")
+        let b = easel.Board.new(WIDTH, HEIGHT)
+        letters(mut job, mut b)?
+        for top in [256u64, 382] {
+            for i in 0u64..95 {
+                let box = found(b, i%CELL*CELL, top+i/CELL*ROW, CELL, ROW)
+                if i == 0 { assert box[2] == 0; continue }
+                assert box[2] > box[0]
+                // Drawing reads a letter with one pixel around it, so that much stays free.
+                assert box[0] >= 0 && box[2] <= 32 && box[1] >= 1 && box[3] <= 41
+                // H ends exactly on the line, and p goes below it.
+                if i+32 == 72 { assert box[3] == 32 && box[1] < 12 }
+                if i+32 == 112 && top == 256 { assert box[3] > 34 }
+            }
+        }
+        // The rest of the picture belongs to the sprites.
+        assert found(b, 0, 0, WIDTH, 256)[2] == 0
+        assert found(b, 0, 508, WIDTH, 4)[2] == 0
+    }
+}
+
+test "other widths stop the program and show what to write" {
+    provide { std.sys.Host } {
+        let sans: Vec<u64> = Vec.filled<u64>(95, 7)
+        let serif: Vec<u64> = Vec.filled<u64>(95, 12)
+        let text = metrics(sans, serif)
+        assert text.starts_with("namespace fractara\n\n")
+        assert text.contains("const SANS_ADVANCE: [i32; 95] = [\n    7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7,\n    7,")
+        assert text.contains("]\n\nconst SERIF_ADVANCE: [i32; 95] = [\n    12, 12,")
+        assert text.ends_with(" 12,\n]\n")
+    }
+}
+
+test "a sprite fills its place in the middle, without the empty part of its picture" {
+    let b = easel.Board.new(200, 100)
+    fit(mut b, block(64, 64, 10, 20, 40, 20, 0xff0000ff), Place { x: 0, y: 0, w: 100, h: 100, pad: 10 })?
+    let wide = found(b, 0, 0, 100, 100)
+    assert wide == [10u64, 30, 90, 70]
+    assert b.image.pixels[50*200+50] == 0xff0000ff
+    fit(mut b, block(64, 64, 0, 0, 10, 40, 0xff00ff00), Place { x: 100, y: 0, w: 100, h: 100 })?
+    // 94 high and 23.5 wide: 24 pixels, 38 from both sides.
+    assert found(b, 100, 0, 100, 100) == [38u64, 3, 62, 97]
+    assert try { fit(mut b, block(8, 8, 0, 0, 8, 8, 0x0b000000), Place { x: 0, y: 0, w: 50, h: 50 })?; false } catch { projects.Invalid { .. } => true }
+}
+
+test "a character is its layers in their order, and an item is its cell of the sheet" {
+    let art = [block(4, 4, 0, 0, 4, 4, 0xff0000ff), block(4, 4, 1, 1, 2, 2, 0xff00ff00), block(5, 4, 0, 0, 1, 1, 0xffffffff)].to_vec()
+    let both = stack(art, [0, 1])?
+    assert both.pixels[0] == 0xff0000ff
+    assert both.pixels[5] == 0xff00ff00
+    assert stack(art, [1, 0])?.pixels[5] == 0xff0000ff
+    assert try { stack(art, [0, 2])?; false } catch { projects.Invalid { .. } => true }
+    let sheet = block(16, 8, 8, 4, 4, 4, 0xffabcdef)
+    assert cell(sheet, 4, 2, 2, 1)?.pixels == Vec.filled<u32>(16, 0xffabcdef)
+    assert cell(sheet, 4, 2, 1, 1)?.pixels == Vec.filled<u32>(16, 0)
+    assert try { cell(sheet, 4, 4, 0, 0)?; false } catch { projects.Invalid { .. } => true }
+    assert try { cell(sheet, 3, 2, 0, 0)?; false } catch { projects.Invalid { .. } => true }
+}
+
+// The places as examples/fractara/src knows them.
+priv const SEEN: [[u64; 5]; 16] = [
+    [0, 0, 160, 192, 3], [160, 0, 160, 160, 13], [200, 166, 80, 80, 3], [320, 0, 112, 112, 3], [432, 0, 112, 112, 3], [544, 0, 112, 112, 3],
+    [656, 0, 80, 80, 3], [736, 0, 80, 80, 3], [816, 0, 96, 96, 3], [912, 0, 80, 80, 3], [320, 112, 160, 144, 3], [480, 112, 160, 144, 3],
+    [640, 112, 96, 96, 3], [736, 112, 96, 96, 3], [832, 112, 96, 96, 3], [928, 112, 96, 144, 2],
+]
+
+@tag("fractara")
+test "every sprite of the game reaches the edge of its place, and nothing is outside" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let job = easel.Job.at(std.sys.Fs.resolve(".")?, "", "")
+        let b = easel.Board.new(WIDTH, HEIGHT)
+        sprites(mut b, open(mut job)?)?
+        let inside = 0u64
+        for place in SEEN {
+            let (x, y, w, h, pad) = (place[0], place[1], place[2], place[3], place[4])
+            let box = found(b, x, y, w, h)
+            assert box[0] >= pad && box[1] >= pad && box[2]+pad <= w && box[3]+pad <= h
+            assert box[2]-box[0]+2*pad == w || box[3]-box[1]+2*pad == h
+            for j in y..y+h { for i in x..x+w { if alpha(b, i, j) > 0 { inside += 1 } } }
+        }
+        let all = 0u64
+        for p in b.image.pixels.view_of() { if p >> 24 > 0 { all += 1 } }
+        assert inside == all
+        assert all > 60000
+    }
+}

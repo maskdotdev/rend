@@ -1,0 +1,44 @@
+// Opening pictures and finding what is in them.
+namespace easel
+
+priv fn plain(width: u64, height: u64, color: u32) -> projects.Texture {
+    projects.Texture { width, height, pixels: Vec.filled<u32>(width*height, color) }
+}
+
+test "the part of a picture that shows leaves out its empty edge and dust" {
+    let image = plain(9, 7, 0x05ffffff)
+    image.pixels[2*9+3] = 0x0c0000ff
+    image.pixels[5*9+6] = 0xff0000ff
+    assert trim(image, 12)? == [3u64, 2, 4, 4]
+    assert trim(image, 13)? == [6u64, 5, 1, 1]
+    assert trim(image, 5)? == [0u64, 0, 9, 7]
+    assert try { trim(plain(4, 4, 0x04ffffff), 5)?; false } catch { projects.Invalid { .. } => true }
+}
+
+test "pictures open together, stay in their order and are on the list of what was read" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/art")?
+        std.sys.Fs.make_dir_all("/out")?
+        let names: Vec<str> = []
+        for i in 1u64..20 {
+            names.push("/art/$i.png")
+            std.sys.Fs.write("/art/$i.png", projects.png_file(plain(i, 3, 0xff000000|i.to_u32()))?)?
+        }
+        let job = Job.at("/", "/out", "")
+        let opened = job.pictures(names)?
+        assert opened.len() == 19
+        for i in 0..opened.len() {
+            assert opened[i].width == i+1 && opened[i].height == 3
+            assert opened[i].pixels[0] == 0xff000001+i.to_u32()
+        }
+        (move job).finish()?
+        let list = std.text.from_utf8_lossy(std.sys.Fs.read("/out/inputs.json")?)
+        for name in names { assert list.contains("\"$name\"") }
+
+        std.sys.Fs.write("/art/7.png", std.bytes.of_str("no picture"))?
+        let next = Job.at("/", "/out", "")
+        let why = try { next.pictures(names)?; "" } catch { projects.Invalid { message } => message }
+        assert why.contains("/art/7.png")
+        assert try { next.pictures(["/art/none.png"])?; false } catch { projects.Invalid { .. } => true }
+    }
+}
