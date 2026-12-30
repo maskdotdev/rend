@@ -109,7 +109,8 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     let safe = if draw_truthy(field(project, "screen")) { "<div id=\"safe\"></div>" } else { "" }
     let note = if plan.typed { "\n  <p id=\"note\" role=\"status\" hidden></p>" } else { "" }
     let pads = if plan.pads { "\n  <div id=\"pads\" hidden></div>" } else { "" }
-    values.insert("COVER", "$safe$note$pads")
+    let saver = if core_saver(project) { "\n  <button id=\"save\">Save replay</button>" } else { "" }
+    values.insert("COVER", "$safe$note$pads$saver")
     html_fill(HTML_PAGE, path_read("$root/$HTML_PAGE")?, values)?
 }
 
@@ -302,7 +303,7 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
     for (name, on) in [("PACKETS", plan.shown), ("VARIANTS", plan.adaptive), ("QUADS", plan.quads),
         ("SPRITES", explain_text(project, "renderer") == "sprites"), ("LARGE", draw_truthy(field(presentation, "largeAtlas"))),
         ("PICTURES", plan.pictures), ("PIECES", plan.pieces), ("LIBRARY", plan.library), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
-        ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
+        ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads), ("SHIFT", core_shift(project)), ("SAVER", core_saver(project)),
         ("SETTINGS", plan.panel), ("DETAIL", draw_truthy(field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", draw_truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
     for name in ["WHEEL", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {

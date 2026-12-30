@@ -129,7 +129,7 @@ priv fn html_styles(plan: HtmlPlan) -> Vec<str> {
     let project = plan.project.clone()
     let screen = draw_truthy(field(project, "screen"))
     let rows: Vec<(bool, str)> = [
-        (plan.typed || plan.pads, "overlay"), (plan.typed, "hints"), (plan.pads, "pads"), (plan.panel, "settings"),
+        (plan.typed || plan.pads, "overlay"), (plan.typed, "hints"), (plan.pads, "pads"), (plan.panel, "settings"), (core_saver(project), "saver"),
         (draw_truthy(field(project, "reader")), "reader"), (draw_truthy(field(project, "typing")), "typing"),
         (screen, "screen"), (screen && plan.pads, "screen-pads"),
     ]

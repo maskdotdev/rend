@@ -158,7 +158,8 @@ export async function playWeb(project, engine, signal, play) {
     async function save(folder, expected) {
       mkdirSync(folder, { recursive: true })
       const download = page.waitForEvent("download", { timeout: 10000 })
-      await page.keyboard.press("KeyV")
+      const button = page.locator("#save") // a game with V has one instead
+      await (await button.count() ? button.click() : page.keyboard.press("KeyV"))
       await (await download).saveAs(join(folder, "recording." + project.tape.extension))
       await page.evaluate(() => window.redraw())
       await page.screenshot({ path: join(folder, "final.png") })

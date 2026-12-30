@@ -78,6 +78,8 @@ export function decodeWebP(input) {
 
 /** cartridge.h of the portable player, for the checks that compile one by hand. */
 export const sessionHeader = async project => await building("session-header", [], project) + "\n"
+/** project.h of the Mac player, for the same. */
+export const appHeader = async project => await building("app-header", [], project) + "\n"
 /** The artwork of a game with sprites as a package with the portable player carries it, which reads no WebP. */
 export const portableArt = raw => packBinary("portable-art", raw)
 

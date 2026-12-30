@@ -202,6 +202,7 @@ function play(cues, delay) {
 // Input
 
 const down = new Set(); // held key codes
+const otherShift = @SHIFT@ && { ShiftLeft: "ShiftRight", ShiftRight: "ShiftLeft" };
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
 let iconPressed = 0, focused = true;
@@ -1112,6 +1113,19 @@ function attach() {
   if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
   listen(canvas, "contextrestored", @MESSAGES@ ? restoredPicture : () => { dirty = true; });
 
+  // Windows and most browsers on a Mac report one release for two held Shift keys, so there it lets go of both. Linux
+  // reports each side, but Chrome there calls Shift released with the first. Any other event tells whether a release got
+  // lost, except for a finger, which never knows of the keyboard.
+  if (@SHIFT@) listen(window, "keydown keyup pointerdown pointermove", ({ type, code, shiftKey, pointerType }) => {
+    if (shiftKey || pointerType === "touch" || type === "keyup" && otherShift[code] && navigator.platform.startsWith("Linux")) return;
+    for (const side in otherShift) down.delete(side);
+  });
+  if (@SAVER@) {
+    const save = document.getElementById("save");
+    listen(save, "mousedown", event => event.preventDefault()); // the keyboard stays with the game
+    listen(save, "keydown", event => { if (/Enter|Space/.test(event.code)) event.stopPropagation(); });
+    listen(save, "click", () => { save.blur(); download(); });
+  }
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
     const { code, repeat } = event, key = bindings[code], idle = demo || watch;
@@ -1123,7 +1137,8 @@ function attach() {
     if (repeat || down.has(code)) return;
     if (@PRACTICE@ && !key && practiceKeys[code]) return practiceKey(code);
     if (code === "KeyF" && !key) return toggleFullscreen();
-    if (code === "KeyV") return download();
+    if (!@SAVER@ && code === "KeyV") return download();
+    if (@SHIFT@ && idle && otherShift[code]) return; // it may begin a shortcut of the system
     if (@VIBRATION@ && code === "KeyH" && !key) return vibration.toggle();
     if (@VIBRATION@ && key) vibration.device(null);
     if (@MUSIC@ && code === "KeyM" && !key) { music.mute(); if (!@SOUNDS@) return; }
@@ -1135,7 +1150,8 @@ function attach() {
       return;
     }
     down.add(code);
-    pace[TAPS] |= key;
+    // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
+    pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
   });
   if (@MUSIC@) listen(window, "pointerup keydown", () => {
     if (!watch && !demo) music.unlock();
@@ -1261,7 +1277,8 @@ async function start() {
     if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
-  if (@TYPED@) hints = createHints(project);
+  if (@TYPED@) hints = createHints(@SHIFT@ ? { ...project, // Shift takes over no replay, so the words never name it
+    bindings: Object.fromEntries(Object.entries(bindings).filter(([code]) => !otherShift[code])) } : project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);

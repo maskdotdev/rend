@@ -311,7 +311,7 @@ Choose `--target both` on an Apple silicon Mac to open both players. Each player
 | `[` or `]` | Move the checkpoint earlier or later by 60 inputs, stopping at the first or last playable input. |
 | **R** | Return to the checkpoint and wait for a new press. A restart after a win or loss also returns here. |
 | **Escape** | Show the verified original loss. **R** reopens the same checkpoint. |
-| **V** | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
+| **V**, or the [other way to save](pixels.md#use-shift-and-v) if the game binds it | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
 
 If a game uses one of the practice keys, use the page’s touch buttons or hold **Option** with the key on Mac. A rematch never opens the live save or connects to a live message service. Messages recorded at the chosen input arrive on the first changed tick. Later play uses the player's own inputs. The same game can still play normally without any practice setting in its manifest.
 

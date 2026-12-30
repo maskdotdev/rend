@@ -53,6 +53,8 @@ priv fn app_defines(project: std.json.Value, prefix: str, keys: Vec<str>) -> str
         out.push(("GAME_ID", app_quoted(explain_text(project, "id"))))
         out.push(("SAVE_SCHEMA", "${app_number(save, "schema", 0)}u"))
     }
+    if core_shift(project) { out.push(("SHIFT", "1")) }
+    if core_saver(project) { out.push(("SAVER", "1")) }
     for one in APP_CONTROLS { out.push((one.0.clone(), "${app_number(field(project, "controls"), one.1, 0)}u")) }
     let text = "#pragma once\n"
     for one in out { text = "$text#define ${prefix}_${one.0} ${one.1}\n" }

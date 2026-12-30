@@ -1,0 +1,7 @@
+/* The way to save a recording in a game that binds V. */
+#save { position: fixed; z-index: 3; top: max(.4em, env(safe-area-inset-top)); left: max(.4em, env(safe-area-inset-left));
+  min-height: 32px; padding: 0 .7em; border: 1px solid #ffedcc55; border-radius: 6px; background: #050912c0; color: inherit;
+  font: 12px system-ui; touch-action: manipulation }
+#save:is(:hover, :focus-visible) { background: #050912; border-color: #ffedcc }
+/* The flag of a playtest and the bar of a practice come first. On a phone that bar has three rows. */
+#app:has(#mark, #practice) #save { top: 11em }

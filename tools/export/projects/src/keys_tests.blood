@@ -1,0 +1,111 @@
+// Shift and V as keys of a game: the settings, what each player is compiled with, and the finished page. ./tools/checks/run keys
+// presses them in browsers and in the SDL player.
+//
+//     ./rend blood test tools/export/projects -k "keys: "
+namespace projects
+
+priv const KEYS_ALL: str = r#"{"bindings":{"Space":1,"ShiftLeft":2,"ShiftRight":4,"KeyV":8}}"#
+
+test "keys: every game can bind either Shift and V" {
+    for code in ["ShiftLeft", "ShiftRight", "KeyV"] {
+        assert core_typed(",\"bindings\":{\"$code\":1}").contains("\"bindings\":{\"$code\":1}")
+        assert core_worded(",\"bindings\":{\"$code\":1}").contains("\"bindings\":{\"$code\":1}")
+    }
+    core_expect(core_typed(r#","bindings":{"Shift":1}"#), "Shift is not a key every player can bind")
+    core_says(core_typed(r#","bindings":{"KeyV":8}"#), "needs a mask for KeyV from 1 to 7")
+}
+
+test "keys: a native player learns of them only from a game that binds them" {
+    let plain = [try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }, portable_said("{}", [])]
+    for text in plain { assert !text.contains("_SHIFT") && !text.contains("_SAVER") }
+    let mac = try { app_header(app_changed(KEYS_ALL))? } catch { Invalid { message } => message.clone() }
+    for line in ["REND_KEYS {[49] = 1u, [56] = 2u, [60] = 4u, [9] = 8u}\n", "REND_SHIFT 1\n", "REND_SAVER 1\n"] { assert mac.contains(line) }
+    let sdl = portable_said(KEYS_ALL, [])
+    for line in ["SESSION_KEYS {[SDL_SCANCODE_SPACE] = 1u, [SDL_SCANCODE_LSHIFT] = 2u, [SDL_SCANCODE_RSHIFT] = 4u, [SDL_SCANCODE_V] = 8u}\n",
+        "SESSION_SHIFT 1\n", "SESSION_SAVER 1\n"] { assert sdl.contains(line) }
+    let one = portable_said(r#"{"bindings":{"ShiftRight":1}}"#, [])
+    assert one.contains("SESSION_SHIFT 1\n") && !one.contains("SESSION_SAVER")
+}
+
+priv fn keys_game(root: str, bindings: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let game = resolve_game(root, Found { name: "guestbook", home: "tests/games/guestbook" }, .None, false, true)?.project.clone()
+    pond_with(pond_with(game, "keys", std.json.Value.from_u64(15)), "bindings", html_json(bindings))
+}
+
+@timeout(ms: 180000)
+test "keys: only a page that needs them ships the button and the code" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (bindings, shift, saver) in [(r#"{"KeyA":1,"Space":2}"#, false, false), (r#"{"ShiftLeft":1,"Space":2}"#, true, false),
+            (r#"{"KeyV":1,"Space":2}"#, false, true)] {
+            let page = path_read(html_build(root, keys_game(root, bindings)?, std.json.object().finish())?)?
+            let host = export_host(page)?
+            // The settings name what is bound, so ask for the side that is not.
+            assert host.contains("ShiftRight") == shift
+            assert page.contains("<button id=\"save\">Save replay</button>") == saver && page.contains("#save {") == saver
+        }
+    }
+}
+
+/// Builds tests/pixels/keys.m with the view of the Mac player.
+priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = resolve_game(root, Found { name: "relay", home: "tests/games/relay" }, .None, false, true)?.project.clone()
+    project = pond_with(pond_with(project, "keys", std.json.Value.from_u64(15)), "bindings", html_json(bindings))
+    let game = player_checked(root, project, "native", "")?
+    let project = html_sized(project, game)?
+    build_write("$dir/project.h", app_header(project)?)?
+    build_write("$dir/pixel_tape_format.h", app_tape(project))?
+    let _ = app_run("xcrun", ["clang", "-std=gnu11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-I", dir.clone(), "-I", game.clone(),
+        "$root/tests/pixels/keys.m", "$game/game.a", "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "IOSurface", "-lz", "-o", "$dir/keys"], root)?
+}
+
+/// Gives the view these events and returns the mask of each tick and the number of save panels.
+priv fn keys_told(root: str, dir: str, events: str, demo: str = "0") -> str needs { std.sys.Process } fails { Invalid } {
+    let args: Vec<str> = [demo.clone()]
+    for event in events.split(" ") { args.push(event.clone()) }
+    let said = html_json(app_run("$dir/keys", args, root)?)
+    let ticks = field(said, "ticks")
+    let masks: Vec<str> = ["${typed_at(explain_item(ticks, i), 0)}" for i in 0..ticks.len()]
+    "${std.text.join(masks, " ")}, ${typed_whole(said, "saves")} saved, ${typed_at(field(said, "window"), 2)} moved"
+}
+
+/// 56 and 60 are the Shift keys, 55 is Command and 9 is V. The flags have bit 17 for Shift, 18 for Control, 19 for Option, 20 for Command
+/// and bits 1 and 2 for the sides, which some keyboards leave out. A percent sign is the item of the menu.
+@tag("metal") @timeout(ms: 180000)
+test "keys: the view of the Mac player follows each Shift and leaves V to the game" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let dir = "$root/.rend/qa/keys-mac-${std.sys.Process.pid()}"
+        build_make(dir)?
+        defer { let _ = try build_clear(dir) }
+        keys_mac(root, r#"{"ShiftLeft":1,"ShiftRight":2,"KeyV":4,"Space":8}"#, dir)?
+        for (events, told) in [
+            ("49+ . 49- . 56=20002 . 60=20006 . 56=20004 . 60=0 .", "8 0 1 3 2 0, 0 saved, 0 moved"),
+            ("49+ 49- . 56=20002 9+ . 9* . 9- 56=0 .", "8 5 5 0, 0 saved, 0 moved"),
+            // A shortcut lets go of everything, and what stays down behind it is no new press.
+            ("49+ 49- . 56=20002 . 55=120002 . 55=20002 . 56=0 .", "8 1 0 0 0, 0 saved, 0 moved"),
+            // Another window takes the release with it, and the game waits.
+            ("49+ 49- . 56=20002 . ~ 56=0 49+ .", "8 1 8, 0 saved, 0 moved"),
+            // Without the bits of the sides, the key that changed went the other way.
+            ("49+ 49- . 56=20000 . 60=20000 . 56=20000 . 60=0 .", "8 1 3 2 0, 0 saved, 0 moved"),
+            // A release behind a shortcut is no press either.
+            ("49+ 49- . 56=20000 60=20000 . 55=120000 . 55=20000 56=20000 . 60=0 .", "8 3 0 0 0, 0 saved, 0 moved"),
+            // Shift and V in a shortcut are no press, with Control as with Option.
+            ("49+ 49- . 59=40000 56=60002 . 9+ . 9- 56=40000 59=0 . 58=80000 56=a0002 . 9+ . 9- 56=80000 58=0 .", "8 0 0 0 0 0 0, 0 saved, 0 moved"),
+            // A click with Shift plays. V is held while the menu saves.
+            ("49+ 49- . 56=20002 @8,8 !8,8 . ^8,8 56=0 . 9+ . % .", "8 9 0 4 4, 1 saved, 0 moved"),
+        ] {
+            let got = keys_told(root, dir, events)?
+            assert "$events: $got" == "$events: $told"
+        }
+        // Shift alone leaves a demo running.
+        assert keys_told(root, dir, "56=20002 . 56=0 .", "1")? == "0 0, 0 saved, 0 moved"
+        keys_mac(root, r#"{"ShiftLeft":1,"ShiftRight":1,"Space":8}"#, dir)?
+        // On one bit the second side never interrupts the first. V saves again.
+        assert keys_told(root, dir, "49+ 49- . 56=20002 . 60=20006 . 56=20004 . 60=0 . 9+")? == "8 1 1 1 0, 1 saved, 0 moved"
+        keys_mac(root, r#"{"KeyV":4,"Space":8}"#, dir)?
+        // Without a binding for it, a click with Shift moves the window.
+        assert keys_told(root, dir, "49+ 49- . 56=20002 @8,8 !8,8 . ^8,8 56=0 . 9+ .")? == "8 0 0 4, 0 saved, 1 moved"
+    }
+}

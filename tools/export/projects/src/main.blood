@@ -100,6 +100,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
     if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
+    if op == "app-header" && args.len() == 3 { return app_header(player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
     if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return frame_command(root, cwd, player_settings()?, args[3..])? }
