@@ -1,0 +1,32 @@
+namespace weir
+
+fn row(gauge: u32, level: i32, flow: i32) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for word in [gauge, level.to_u32(), flow.to_u32()] { out.push_u32_le(word) }
+    out
+}
+
+test "gauges become rows and a request becomes a line" {
+    let output: [u8; 24] = [9; 24]
+    assert codec(READ, b"7 -120 35\n8 40 0\n", mut output) == .Some(24)
+    let rows = row(7, -120, 35)
+    rows.push_bytes(row(8, 40, 0).view_of())
+    assert output[..] == rows.view_of()
+    let asked = Vec.new<u8>()
+    asked.push_u32_le(7)
+    asked.push_u32_le(60)
+    assert codec(OPEN, asked, mut output) == .Some(10)
+    assert output[..10] == b"open 7 60\n"
+    assert codec(READ, b"", mut output) == .Some(0)
+}
+
+test "damaged, long and unknown input is refused" {
+    let output: [u8; 23] = [0; 23]
+    for bad in ["7 -120\n", "7 -120 35", "7  120 35\n", "- 1 2\n", "7 1234567890 1\n", "7 1 2 3\n", "7 1 2\n8 1 2\n", "é 1 2\n"] {
+        assert codec(READ, std.bytes.of_str(bad), mut output) == .None
+    }
+    assert codec(OPEN, b"seven..", mut output) == .None
+    assert codec(3, b"", mut output) == .None
+    let short: [u8; 5] = [0; 5]
+    assert codec(OPEN, b"\x07\0\0\0\x3c\0\0\0", mut short) == .None
+}

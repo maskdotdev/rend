@@ -1,0 +1,13 @@
+{
+  "renderer": "pixels",
+  "id": "games.test.weir",
+  "title": "Weir",
+  "display": "Weir",
+  "description": "Opens gates by the levels that old gauges report.",
+  "width": 32,
+  "height": 32,
+  "keys": 1,
+  "bindings": { "Space": 1 },
+  "controls": { "primary": 1 },
+  "tape": { "magic": ["WEI1"], "extension": "wei" }
+}

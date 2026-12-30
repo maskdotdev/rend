@@ -298,11 +298,12 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
     let frame = if has(project, "frameWords") { typed_whole(project, "frameWords") } else { typed_whole(project, "width") * typed_whole(project, "height") }
     let adapter = if draw_truthy(field(messages, "connection")) { "withConnection(connectMessages)" }
         else if draw_truthy(field(messages, "adapter")) { "connectMessages" } else { "null" }
+    if draw_truthy(field(messages, "codec")) { adapter = "(link => $adapter({ ...link, codec }))" }
     let out = Map.new<str, str>()
     for (name, on) in [("PACKETS", plan.shown), ("VARIANTS", plan.adaptive), ("QUADS", plan.quads),
         ("SPRITES", explain_text(project, "renderer") == "sprites"), ("LARGE", draw_truthy(field(presentation, "largeAtlas"))),
         ("PICTURES", plan.pictures), ("PIECES", plan.pieces), ("LIBRARY", plan.library), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
-        ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
+        ("CODEC", draw_truthy(field(messages, "codec"))), ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
         ("SETTINGS", plan.panel), ("DETAIL", draw_truthy(field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", draw_truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
     for name in ["WHEEL", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {

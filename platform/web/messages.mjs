@@ -82,3 +82,33 @@ export function createMessages({ words, queue }, connect, fail) {
     },
   };
 }
+
+// The game's own codec, for an adapter. Bytes go in and out as copies, so nobody outside gets a view of the module's memory.
+// `module` gives the exports to use now, since a reload brings others. A codec that stops leaves its module broken, so `stopped`
+// hears of it. Each call may have grown the memory, which `after` can look at.
+export function createCodec({ input, output }, module, after, stopped) {
+  let owner, at;
+  return (operation, bytes) => {
+    if (!Number.isInteger(operation) || operation < 0 || operation > 0xffffffff) throw Error("Use a codec operation from 0 to 4294967295.");
+    if (!(bytes instanceof Uint8Array)) throw Error("Pass a Uint8Array to codec.");
+    if (bytes.length > input) throw Error(`The codec got ${bytes.length} bytes and takes ${input}. Raise messages.codec.input or send less.`);
+    const game = module();
+    let used;
+    try {
+      if (owner !== game) {
+        at = game.blood_alloc(input + output, 16) >>> 0;
+        if (!at) throw Error("Could not allocate the codec.");
+        owner = game;
+      }
+      new Uint8Array(game.memory.buffer, at, bytes.length).set(bytes);
+      used = game.rend_codec(operation, at, bytes.length, at + input, output) >>> 0;
+    } catch (error) {
+      stopped(error);
+      throw error;
+    }
+    after?.();
+    if (used === 0xffffffff) return null;
+    if (used > output) throw Error(`The codec returned more than the ${output} bytes of messages.codec.output.`);
+    return new Uint8Array(game.memory.buffer, at + input, used).slice();
+  };
+}

@@ -24,6 +24,9 @@ priv fn player_asks(project: std.json.Value, key: str) -> bool { !core_empty(fie
 
 priv fn player_quads(project: std.json.Value) -> bool { player_asks(field(project, "presentation"), "quads") }
 
+/// Whether the game has a codec for its adapter.
+priv fn player_codec(project: std.json.Value) -> bool { player_asks(field(project, "messages"), "codec") }
+
 /// A whole number from the settings. Without a value it is 0, unless the game cannot do without.
 priv fn player_count(project: std.json.Value, holder: std.json.Value, key: str, most: u64, needed: bool = false) -> u64 fails { Invalid } {
     let value = field(holder, key)
@@ -35,7 +38,7 @@ priv fn player_count(project: std.json.Value, holder: std.json.Value, key: str, 
 
 /// What the project asks for, as the functions it must define.
 priv fn player_required(job: PlayerJob) -> Vec<str> {
-    if job.typed { return ["World"] }
+    if job.typed { return if player_codec(job.project) { ["World", "codec"] } else { ["World"] } }
     let project = job.project
     let policies = field(project, "policies").len() > 0
     let out: Vec<str> = ["reset", "tick", if player_quads(project) { "draw" } else { "paint" }]
@@ -172,6 +175,10 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     }
     if field(field(field(project, "messages"), "server"), "facts").len() > 0 {
         out.push(player_export("rend_facts", "(mut r: [World], mut h: [u32]) -> u32 { rend.play.facts<World>(mut r, mut h) }"))
+    }
+    if web && player_codec(project) {
+        // It gets no world. What an earlier call left in the output must not reach this one, and a length that is too long no host.
+        out.push(player_export("rend_codec", "(operation: u32, input: [u8], mut output: [u8]) -> u32 {\n    for byte in mut output { byte = 0 }\n    let .Some(used) = codec(operation, input, mut output) else { return 0xffffffff }\n    if used > output.len() { 0xfffffffe } else { used.to_u32() }\n}"))
     }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
     if job.developer != "" { out.push(player_answers(job, defines)) }

@@ -24,6 +24,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          a server on the page of the game, with every word of it recorded
   facts [--browser] [--portable] [--cost]
                          what a game asks of a server and what it knows from it. --cost only measures
+  codec [--browser]      a game's own reader and writer of what an old server speaks, in a page and in a client without one
   online [--browser] [--cost]
                          a page with its files beside it, its updates and broken downloads. --cost only measures
   loading [--browser] [--cost]
@@ -83,6 +84,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "messages" if players => messages(root, browser, portable)?,
         "facts" if players => facts(root, browser, portable, false)?,
         "facts" if costs => facts(root, true, false, true)?,
+        "codec" if known => codec(root, browser)?,
         "online" if known => online(root, browser, false)?,
         "online" if costs => online(root, false, true)?,
         "bell" if options.is_empty() || options.len() == 1 && has(options, "--write") => bell(root, !options.is_empty())?,
