@@ -161,18 +161,21 @@ test "library: a damaged table, a damaged list and a memory for less than two la
     assert all[0].open([5, 2048 | 2048 << 16, 0], 43520, false) == 2
     assert all[0].open([5, 1025 | 700 << 16, 0], 21760, false) == 2 && (all[0].wide, all[0].high) == (256, 128)
     assert all[0].open([10, 60 | 41 << 16, 0], 16384, false) == 2
-    // In blocks they need a quarter of the memory. No layer lies behind the end of the map.
-    let large: Vec<u32> = []
-    for i in 0..60u32 { large.append_move([i + 1, 2048 | 2048 << 16, 0]) }
-    assert all[0].open(large, 10879, true) == 0 && all[0].open(large, 10880, true) == 2
-    assert all[0].open(large, 524288, true) == LAYERS && all[0].map.len() == (LAYERS * all[0].high * (all[0].wide / 32)).to_u64()
-    assert all[0].open([10, 60 | 41 << 16, 0], 16384, false) == 2
     let list = frames(all[0], [(0, 0)])
     list[HEAD + 3] = 11
     assert all[0].settle(mut list, 1000, 1000, 0)
     assert list[HEAD + 2] == 0 && all[0].missing() == 0
     list[32] = 2
     assert !all[0].settle(mut list, 1000, 1000, 0)
+}
+
+// Each of these tests is short, because its frame holds a library for every assertion, half a megabyte each.
+test "library: in blocks pictures need a quarter of the memory, and no layer lies behind the end of the map" {
+    let all = library_of([(60, 41)], 16384)
+    let large: Vec<u32> = []
+    for i in 0..60u32 { large.append_move([i + 1, 2048 | 2048 << 16, 0]) }
+    assert all[0].open(large, 10879, true) == 0 && all[0].open(large, 10880, true) == 2
+    assert all[0].open(large, 524288, true) == LAYERS && all[0].map.len() == (LAYERS * all[0].high * (all[0].wide / 32)).to_u64()
 }
 
 test "library: what is drawn small takes little of the card and gets sharper when it grows" {
