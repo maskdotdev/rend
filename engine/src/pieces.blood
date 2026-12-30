@@ -80,6 +80,11 @@ pub fn Order.data(mut o: Order, words: [u32]) {
     o.count += words.len().to_u32()
 }
 
+/// An empty one, for a test or a host of its own. It is large, so begin the same one anew for the next piece.
+pub fn Order.new(p: Piece) -> Order {
+    Order { of: p, refused: 0, drafts: 0, shrinks: [0; 4], ends: [0; 4], filed: 0, files: [0; 16], keys: [TileKey { z: 0, x: 0, y: 0 }; 64], count: 0, words: [0; 16_384] }
+}
+
 /// Empties it for this piece.
 pub fn Order.begin(mut o: Order, p: Piece) {
     o.of = p
@@ -96,6 +101,11 @@ pub fn Order.whole(o: Order) -> bool { o.refused == 0 && o.of.sound() }
 pub fn Order.asked(o: Order) -> Piece { o.of }
 /// How often the sides of a draft are halved, 0 for the finished piece.
 pub fn Order.shrink(o: Order, stage: u32) -> u32 { if stage < o.drafts { o.shrinks[stage.to_u64()] } else { 0 } }
+/// The tiles of a stage, in the order of the call. The drafts are the stages from 0, and any later one is the finished piece.
+pub fn Order.tiles(o: Order, stage: u32) -> [TileKey] {
+    if stage >= o.drafts { return o.keys[o.last()..std.num.max(o.last(), o.ends[DRAFTS].to_u64())] }
+    o.keys[if stage == 0 { 0 } else { o.ends[stage.to_u64() - 1].to_u64() }..o.ends[stage.to_u64()].to_u64()]
+}
 /// The numbers of the files it asked for.
 pub fn Order.filed(o: Order) -> [u32] { o.files[..o.filed.to_u64()] }
 pub fn Order.given(o: Order) -> [u32] { o.words[..o.count.to_u64()] }

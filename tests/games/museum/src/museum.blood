@@ -1,0 +1,84 @@
+namespace museum
+
+// A hall of drawers to walk along. A program beside the game paints what lies in them, see painter/. This is the smallest game
+// with painted pieces: some to show, some that show soon, a draft first, another version of all when the lamp changes, and a
+// material that reads the second texture.
+
+const COLUMNS: i32 = 24
+const ROWS: i32 = 2
+const IN_ROOM: i32 = 8 // columns
+const STEP: i32 = 168 // from one drawer to the next
+const SIDE: i32 = 160
+const WIDTH: i32 = 640
+const PACE: i32 = 6 // in a tick
+const LONG: u32 = 3600
+
+const BELL: rend.Rect = rend.Rect { x: 0, y: 0, w: 48, h: 48 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, x: i32 = 0, lamp: u32 = 0, held: u32 = 0 }
+
+fn far() -> i32 { COLUMNS * STEP - WIDTH }
+fn World.over(w: World) -> bool { w.x >= far() || w.tick >= LONG }
+fn World.drawer(w: World, column: i32, row: i32) -> rend.Piece {
+    rend.Piece { place: (column * ROWS + row).to_u32(), version: w.lamp, width: 256, height: 256 }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if input.keys & 1 != 0 { w.x = std.num.min(w.x + PACE, far()) }
+        if input.keys & 2 != 0 { w.x = std.num.max(w.x - PACE, 0) }
+        if input.keys & ~w.held & 4 != 0 { w.lamp ^= 1 }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 0 || w.tick % 90 < 60 { 1 } else if w.tick % 90 == 70 { 4 } else { 2 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.x >= far() { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.x.to_u32()
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {
+        let room = p.place.to_i32() / ROWS / IN_ROOM
+        o.data([room.to_u32(), w.seed, if p.version == 0 { 0x30241c } else { 0x40c8f0 }])
+        o.draft([], 3)
+        o.final([])
+    }
+
+    fn soon(w: Self, mut ahead: rend.Ahead) {
+        let last = (w.x + WIDTH - 1) / STEP
+        for i in 1..=3i32 {
+            if last + i >= COLUMNS { break }
+            for row in 0..ROWS { ahead.add(w.drawer(last + i, row), (((last + i) * STEP - w.x - WIDTH) * 1000 / (PACE * 60)).to_u32()) }
+        }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, WIDTH, 360), 0x3a2c24ff)
+        let first = w.x / STEP
+        for column in first..std.num.min((w.x + WIDTH - 1) / STEP + 1, COLUMNS) {
+            for row in 0..ROWS {
+                let at = rend.area(column * STEP - w.x, 16 + row * STEP, SIDE, SIDE)
+                c.solid(rend.area(at.x - 2, at.y - 2, SIDE + 4, SIDE + 4), 0x1c1410ff)
+                // The upper row lies still, the lower one shines.
+                if row == 0 { c.piece(w.drawer(column, row), at) } else { c.piece_material(0, w.drawer(column, row), at, w.tick) }
+            }
+        }
+        c.put(BELL, rend.Put { x: far() + WIDTH - w.x - 24, y: 180 })
+    }
+}

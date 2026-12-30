@@ -216,8 +216,15 @@ pub fn State.expect(mut s: State, painter: u32, place: u32, version: u32, size: 
     s.entries[e].ahead = s.frame
 }
 
-/// How many pieces of the last picture are not there as they should be.
-pub fn State.missing(s: State) -> u32 {
+/// How many pieces of the last picture show nothing at all.
+pub fn State.empty(s: State) -> u32 {
+    let n = 0u32
+    for e in s.entries { if e.painter != 0 && e.seen == s.frame && e.stage == EMPTY && e.covered != s.frame { n += 1 } }
+    n
+}
+
+/// How many pieces of the last picture are drafts, older versions or nothing.
+pub fn State.unfinished(s: State) -> u32 {
     let n = 0u32
     for e in s.entries { if e.painter != 0 && e.seen == s.frame && e.stage != FINAL { n += 1 } }
     n

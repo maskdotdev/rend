@@ -54,17 +54,59 @@ priv fn pieces_number(p: std.json.Value, name: str, usual: u64, least: u64, most
     if has(p, name) { core_whole(field(p, name), "pieces.$name", least, most, config)? } else { usual }
 }
 
+/// Adds the package that decides what is painted and shown when. The game's own package depends on it.
+priv fn player_pieces_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+    for file in ["package", "src/policy", "src/session"] { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
+}
+
+priv fn player_pieces(project: std.json.Value) -> bool { !core_empty(field(project, "pieces")) }
+
+/// What a host calls for them.
+priv const PIECES_DESK: str = r#"
+@export("rend_desk_size")
+pub fn rend_desk_size() -> u32 { std.mem.size_of<pieces.Desk>().to_u32() }
+
+@export("rend_desk_open")
+pub fn rend_desk_open(mut d: [pieces.Desk], cells: u32, painters: u32) -> u32 { d[0].open(cells, painters) }
+
+@export("rend_desk_settle")
+pub fn rend_desk_settle(r: [World], mut d: [pieces.Desk], mut list: [u32], now: u32) -> u32 { pieces.settle<World>(r, mut d[0], mut list, now) }
+
+@export("rend_desk_budget")
+pub fn rend_desk_budget(mut d: [pieces.Desk], busy: u32, gap: u32, most: u32) { d[0].state.budget(busy, gap, most) }
+
+@export("rend_desk_next")
+pub fn rend_desk_next(r: [World], mut d: [pieces.Desk], now: u32, busy: u32) -> u32 { pieces.next<World>(r, mut d[0], now, busy) }
+
+@export("rend_desk_painted")
+pub fn rend_desk_painted(mut d: [pieces.Desk], ticket: u32, rows: u32, soft: u32) -> u32 { if d[0].state.painted(ticket, rows, soft != 0) { 1 } else { 0 } }
+
+@export("rend_desk_ended")
+pub fn rend_desk_ended(mut d: [pieces.Desk], worker: u32, ticket: u32, failed: u32, now: u32) { d[0].ended(worker, ticket, failed != 0, now) }
+
+@export("rend_desk_lost")
+pub fn rend_desk_lost(mut d: [pieces.Desk], cells: u32) { d[0].state.lost(cells) }
+
+@export("rend_desk_empty")
+pub fn rend_desk_empty(d: [pieces.Desk]) -> u32 { d[0].state.empty() }
+
+@export("rend_desk_unfinished")
+pub fn rend_desk_unfinished(d: [pieces.Desk]) -> u32 { d[0].state.unfinished() }
+
+@export("rend_desk_used")
+pub fn rend_desk_used(d: [pieces.Desk]) -> u32 { d[0].state.used() }
+"#
+
 /// The module that a player's workers paint with.
 priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.sys.Fs } fails { Invalid } {
     let home = explain_text(field(project, "pieces"), "painter")
     let manifest = path_read(path_resolve(root, "$home/package.blood"))?
     let parts = manifest.split("name: \"")
     let name = if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }
-    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "game")?
+    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "game", .Some(explain_text(project, "home")))?
     // The painter reads the same engine as its game, so both agree on every struct between them.
     let files = Map.new<str, str>()
-    let as_game = pieces_as(project, name, home)
-    let members = stage_game(root, as_game, plan, false, mut files)?
+    let members = stage_game(root, project, plan, false, mut files)?
     let names: Vec<str> = []
     for package in player_items(plan, "packages") { names.push(explain_text(package, "name")) }
     if !core_among(names, "rend") { fail Invalid { message: "$home/package.blood needs Dep { name: \"rend\" }" } }
@@ -81,15 +123,6 @@ priv fn kernel_pieces(root: str, project: std.json.Value) -> Kernel needs { std.
     stage.files.insert("workspace.blood", stage_workspace(stage.members))
     Kernel { home: "${explain_text(project, "name")}/painter", title: "The painter of ${explain_text(project, "title")}", files: stage.files,
         entry: "painting.rend_painter_new", target: "web", args: [], output: "painter.wasm" }
-}
-
-/// The project with its painter in the place of the game, so the same code stages both.
-priv fn pieces_as(project: std.json.Value, name: str, home: str) -> std.json.Value {
-    let out = std.json.object()
-    for key in core_keys(project) { if key != "name" && key != "home" { out.push(key, field(project, key).clone()) } }
-    out.push("name", string_value(name))
-    out.push("home", string_value(home))
-    out.finish()
 }
 
 /// The painter lies in a box that the host only has a number for, inside a list so that taking it out moves next to nothing.

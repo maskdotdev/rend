@@ -26,16 +26,14 @@ const uint ADD = 1u << 28u, FINE = 1u << 29u;
 const vec3 OUTLINE = vec3(1.0, 0.90, 0.48);
 
 vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
-
-// Where a painted piece lies. The host has put the layer into the lower half of `from`, and above it how often the sides of
-// what is there are halved. `place` counts in texels of the whole piece all the same.
+// @PIECES@ // Where a painted piece lies. The host has put the layer into the lower half of `from`, and above it how often the
+// @PIECES@ // sides of what is there are halved. `place` counts in texels of the whole piece all the same.
 // @PIECES@ vec3 painted(vec2 place, vec2 sheet) {
 // @PIECES@     float halved = exp2(float(vQuad.x >> 16u & 15u));
 // @PIECES@     vec2 part = halves(vQuad.y), rim = min(vec2(0.5 * halved), 0.5 * part);
 // @PIECES@     return vec3(clamp(place, rim, part - rim) / (halved * sheet), float(vQuad.x & 65535u));
 // @PIECES@ }
-
-// What a painter left beside the color of this place, from 0 to 1. It is 1 for anything else.
+// @BESIDE@ // What a painter left beside the color of this place, from 0 to 1. It is 1 for anything else.
 // @BESIDE@ float beside(vec2 place) {
 // @BESIDE@     if (vPage != 14u || (vQuad.x >> 24u & 1u) == 0u) return 1.0;
 // @BESIDE@     return textureLod(uBeside, painted(place, vec2(textureSize(uBeside, 0).xy)), 0.0).r;

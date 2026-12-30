@@ -64,12 +64,13 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
     let renderer = (project.get("renderer") ?? .Null).as_str() ?? ""
     let folder = draw_folder(location.root, location.home)
     let pictures = draw_truthy(project.get("pictures") ?? .Null)
+    let painted = !core_empty(field(project, "pieces"))
     let rows: Vec<std.json.Value> = []
 
     let .Some(choices) = project.get_view("presentations") else {
         if requested != renderer { fail draw_bad(config, "does not declare a '${requested}' presentation") }
         let settings = project.get("presentation") ?? std.json.object().finish()
-        let shown = draw_shown(renderer, settings, pictures, typed, config, folder)?
+        let shown = draw_shown(renderer, settings, pictures, painted, typed, config, folder)?
         rows.push(draw_row(renderer, true, backdrop, shown))
         return Views { selected: draw_selected(shown, .None), renderers: draw_list(rows) }
     }
@@ -90,7 +91,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
         for key in core_keys(value) {
             if key != "backdrop" { settings.push(key, value.get(key) ?? .Null) }
         }
-        let shown = draw_shown(name, settings.finish(), pictures, typed, config, folder)?
+        let shown = draw_shown(name, settings.finish(), pictures, painted, typed, config, folder)?
         if name == requested { selected = .Some(draw_selected(shown, .Some(own))) }
         rows.push(draw_row(name, name == renderer, own, shown))
     }
@@ -98,7 +99,7 @@ pub fn presentations(project: std.json.Value, config: str, location: Location, r
     Views { selected: chosen, renderers: draw_list(rows) }
 }
 
-priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, typed: bool, config: str, folder: str) -> DrawShown
+priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, painted: bool, typed: bool, config: str, folder: str) -> DrawShown
     needs { std.sys.Fs } fails { Invalid } {
     let quads = renderer == "quads"
     let stage = renderer == "stage"
@@ -189,7 +190,7 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, typed: 
         if squares { out.push("squares", .Bool { value: true }) }
         if detail { out.push("detail", .Bool { value: true }) }
         // The list of rend.Canvas, a header and then the quads.
-        let slots = if clips { DRAW_CLIP_SLOTS } else { 0 }
+        let slots = if clips { DRAW_CLIP_SLOTS } else { 0 } + if painted { STAGE_PIECES } else { 0 }
         return DrawShown { words: .Some(40 + 8 * (most + slots)), span: true, settings: .Some(out.finish()) }
     }
     if stage {

@@ -33,9 +33,16 @@ fn bench(order: rend.Order, stage: u32, from: u32, to: u32, table: [u32], bytes:
     .Some(Bench { job: rend.Job { piece, shrink, width, height, from, to }, files, count })
 }
 
-/// Writes the numbers of the files that this stage needs besides those in `table` and returns how many. More than `FILES` in all
-/// is REFUSED_FILES.
+/// Writes the numbers of the files that this stage needs besides those in `table` and returns how many. A host begins with an
+/// empty table, gets those of the order first and asks again until there are none. More than `FILES` in all is REFUSED_FILES.
 pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u32], bytes: [u8], mut out: [u32]) -> u32 {
+    let had = table.len() / 3
+    let filed = order.filed()
+    if had < filed.len() {
+        if !order.whole() || filed.len() - had > out.len() { return REFUSED_FILES }
+        for i in had..filed.len() { out[i - had] = filed[i] }
+        return (filed.len() - had).to_u32()
+    }
     let .Some(b) = bench(order, stage, 0, 1, table, bytes) else { return REFUSED_FILES }
     let none: [rend.Tile; 0] = []
     let wish = rend.More.new()

@@ -54,7 +54,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 // Memory
 
 let context, game, presenter, hints, screenPad, ear, music, vibration, settings, witness, stopwatch;
-let reader, readerAt, deferred, pictures;
+let reader, readerAt, deferred, pictures, pieces, deskAt;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
@@ -79,6 +79,7 @@ function look() {
   if (@SCREEN@) stage.bind(buffer, historyAt);
   if (@FINGERS@) fingers.bind(buffer, historyAt);
   if (@PICTURES@) pictures.bind(buffer, historyAt);
+  if (@PIECES@) pieces.bind(buffer, deskAt);
   if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
@@ -567,6 +568,7 @@ let detail = 0, calm = 0;
 function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+  if (@PIECES@) pieces.settle(pixelsAt, @FRAME@);
   if (@PACE@) stopwatch.mark("draw");
 }
 
@@ -637,6 +639,7 @@ const frame = guard((now) => {
     return;
   }
   if (@PICTURES@) pictures.upload();
+  if (@PIECES@) pieces.upload(now);
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
     if (!@VARIANTS@) resizeSurface();
@@ -980,11 +983,16 @@ function install({ game: next, at, size }, paths) {
     formAt = next.blood_alloc(form.size * 4, 16) >>> 0;
     if (!formAt) throw Error("Could not allocate the text fields.");
   }
+  if (@PIECES@) {
+    deskAt = next.blood_alloc(next.rend_desk_size(), 16) >>> 0;
+    if (!deskAt) throw Error("Could not allocate the painted pieces.");
+  }
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
+  if (@PIECES@) pieces.open(runAt, deskAt);
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
     reader.reset(readerAt, buffer);
@@ -1180,10 +1188,16 @@ async function start() {
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
     @VARIANTS@ && { game, at:allocate(160), worker:decoder.worker, mips });
+  if (@PIECES@) {
+    pieces = createPieces(project.pieces, ask, () => { dirty = true; });
+    showPieces(pieces);
+    deskAt = allocate(game.rend_desk_size() / 4);
+  }
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
   look();
+  if (@PIECES@) pieces.open(runAt, deskAt);
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
@@ -1261,6 +1275,7 @@ async function start() {
         recorded: capture.length, watching: !!watch, played, ...(@PRACTICE@ ? { practiceAt: practice.start.at } : {}) }),
     });
   }
+  if (@PIECES@ && testing) window.rendPieces = pieces.stats;
   wait();
   if (@SOUNDS@) ear.fetch(); // the first picture did not wait for them
   if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter, control }));
