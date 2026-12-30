@@ -27,8 +27,15 @@ priv struct ShadeWriter {
     gone: str = "",
     versions: Vec<ShadeVersion> = [],
     loops: Map<str, str>,
+    tables: Map<str, str>,
+    arrays: Map<u64, str>,
     vertex: bool = false,
 }
+
+/// The longest array that has a variable for each number and is read by comparing the index with every place. A longer one
+/// is a single array in Blood, and only the places that the lanes name are touched. Blood resolves some 500 lets in one
+/// chain of blocks, so nothing here may take a let for each place.
+priv const SHADE_SHORT: u64 = 8
 
 /// Translates a fragment shader, whose parts are pairs of a file name and its text, into the source of a file in
 /// `namespace worker_entry` with fn shade_pixel(p: ShadeInputs) -> u32. What Rend cannot draw exactly is Invalid with
@@ -44,7 +51,7 @@ priv fn shade_emit(r: ShadeReader, inputs: str) -> str {
 
 /// The functions of a shader. Those of a `vertex` shader have names of their own, so both can be in one file.
 priv fn shade_functions(r: ShadeReader, vertex: bool) -> str {
-    let w = ShadeWriter { out: std.bytes.Bytes.new(), cells: Map.new<u64, Vec<ShadeCell>>(), pictures: Map.new<u64, str>(), loops: Map.new<str, str>(), vertex }
+    let w = ShadeWriter { out: std.bytes.Bytes.new(), cells: Map.new<u64, Vec<ShadeCell>>(), pictures: Map.new<u64, str>(), loops: Map.new<str, str>(), tables: Map.new<str, str>(), arrays: Map.new<u64, str>(), vertex }
     let main = r.main
     w.versions.push(ShadeVersion { key: "$main", name: "${shade_side(w)}_main", to: main, fixed: Map.new<u64, ShadeCell>() })
     let next = 0u64
@@ -52,11 +59,12 @@ priv fn shade_functions(r: ShadeReader, vertex: bool) -> str {
         shade_function(mut w, r, next)
         next = next + 1
     }
-    let ShadeWriter { out, loops, .. } = move w
+    let ShadeWriter { out, loops, tables, .. } = move w
     let guards = std.bytes.Bytes.new()
     for name in loops.keys() {
         guards.push_str("\n/// ${loops.lookup(name) ?? ""}: this loop turns more than 65,536 times for one pixel.\nfn $name(turns: u32) { assert turns <= 65536u32 }\n")
     }
+    for table in tables.keys() { guards.push_str("\nconst ${tables.lookup(table) ?? ""}: $table\n") }
     "${guards.into_str_lossy()}${out.into_str_lossy()}"
 }
 
@@ -294,6 +302,42 @@ priv fn shade_copies(mut w: ShadeWriter, stem: str, from: [ShadeCell]) -> Vec<Sh
     out
 }
 
+/// One array for a long value, with these numbers or 0, and its name.
+priv fn shade_array(mut w: ShadeWriter, stem: str, of: ShadeType, from: [ShadeCell]) -> str {
+    let name = shade_fresh(mut w, "${stem}_")
+    let start = if from.len() > 0 { std.text.join([one.text.clone() for one in from], ", ") } else { "${shade_zero(of.base).text}; ${shade_size(of)}" }
+    shade_line(mut w, "let $name = [$start]")
+    name
+}
+priv fn shade_places(name: str, of: ShadeType) -> Vec<ShadeCell> { [ShadeCell { text: "$name[$i]", base: of.base } for i in 0..shade_size(of)] }
+
+/// The array that holds a long variable, or "" for anything else.
+priv fn shade_array_of(w: ShadeWriter, r: ShadeReader, e: u64) -> str { if r.exprs[e].k == .Name { w.arrays.lookup(r.exprs[e].var) ?? "" } else { "" } }
+
+priv fn shade_all_known(cells: [ShadeCell]) -> bool {
+    for one in cells { if !one.known { return false } }
+    true
+}
+
+/// Gives a variable its first value. What never changes stays as known as it is, so that whatever it decides is decided now.
+priv fn shade_start(mut w: ShadeWriter, r: ShadeReader, var: u64, from: [ShadeCell]) {
+    let v = r.vars[var].clone()
+    if v.of.count <= SHADE_SHORT {
+        w.cells.insert(var, if v.fixed { shade_copies(mut w, v.name, from) } else { shade_locals(mut w, v.name, v.of, from) })
+        return
+    }
+    let same = v.fixed || !v.written && from.len() > 0
+    if same && shade_all_known(from) {
+        w.cells.insert(var, [one.clone() for one in from])
+        return
+    }
+    let name = shade_array(mut w, v.name, v.of, from)
+    let cells = shade_places(name, v.of)
+    if same { for i in 0..cells.len() { if from[i].known { cells[i] = from[i].clone() } } }
+    w.cells.insert(var, cells)
+    w.arrays.insert(var, name)
+}
+
 // ---- Masks ----
 
 priv fn shade_now(w: ShadeWriter) -> str { if w.regions.len() == 0 { "" } else { w.regions[w.regions.len() - 1].mask.clone() } }
@@ -389,6 +433,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
     let sent = shade_output_fields(r, outputs)
     w.cells = Map.new<u64, Vec<ShadeCell>>()
     w.pictures = Map.new<u64, str>()
+    w.arrays = Map.new<u64, str>()
     w.regions = []
     w.depth = 1
     w.names = 0
@@ -463,8 +508,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
     w.regions.push(ShadeRegion { kind: .Function, mask: "", early: false })
     for var in shade_constants(r, f.uses) {
         let from = shade_eval(mut w, r, r.vars[var].init)
-        let cells = shade_copies(mut w, r.vars[var].name, from)
-        w.cells.insert(var, cells)
+        shade_start(mut w, r, var, from)
     }
     for i in 0..f.params.len() {
         let p = f.params[i]
@@ -547,11 +591,8 @@ priv fn shade_write_step(mut w: ShadeWriter, r: ShadeReader, s: u64) {
     match one.s {
         .Block => shade_steps(mut w, r, one.list),
         .Let => {
-            let v = r.vars[one.var].clone()
             let from = if one.e == SHADE_NONE { [] } else { shade_eval(mut w, r, one.e) }
-            // A constant stays as it is, so that whatever it decides is decided now.
-            let cells = if v.fixed { shade_copies(mut w, v.name, from) } else { shade_locals(mut w, v.name, v.of, from) }
-            w.cells.insert(one.var, cells)
+            shade_start(mut w, r, one.var, from)
         },
         .Set => {
             let from = shade_eval(mut w, r, one.e)
@@ -657,10 +698,19 @@ priv fn shade_set(mut w: ShadeWriter, r: ShadeReader, to: u64, move from: Vec<Sh
     let var = r.exprs[base].var
     let target = w.cells.lookup(var) ?? []
     // In p.xy = p.yx the first store must not reach the second.
+    let array = shade_array_of(w, r, base)
+    let copy = ""
     for i in 0..from.len() {
-        let own = false
-        for cell in target { own = own || cell.text == from[i].text }
-        if own { from[i] = shade_keep(mut w, from[i].base, from[i].text.clone()) }
+        let own = SHADE_NONE
+        for k in 0..target.len() { if target[k].text == from[i].text { own = k } }
+        if own == SHADE_NONE { continue }
+        if array == "" {
+            from[i] = shade_keep(mut w, from[i].base, from[i].text.clone())
+            continue
+        }
+        // One copy of a long array serves all of them.
+        if copy == "" { copy = shade_keep(mut w, from[i].base, array.clone()).text }
+        from[i] = ShadeCell { text: "$copy[$own]", base: from[i].base }
     }
     let parts: Vec<Option<ShadeCell>> = [.Some(one.clone()) for one in from]
     shade_set_part(mut w, r, to, parts)
@@ -682,6 +732,11 @@ priv fn shade_set_part(mut w: ShadeWriter, r: ShadeReader, e: u64, parts: [Optio
         for i in 0..parts.len() { whole[k.to_u64() * n + i] = parts[i].clone() }
     } else {
         let at = shade_eval(mut w, r, r.exprs[e].b)[0].clone()
+        let array = shade_array_of(w, r, a)
+        if array != "" {
+            shade_scatter(mut w, array, r.exprs[a].of, at, parts)
+            return
+        }
         let old = shade_eval(mut w, r, a)
         for i in 0..whole.len() {
             if parts[i % n] is .Some(cell) {
@@ -833,6 +888,7 @@ priv fn shade_eval_item(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> Vec
     if x.known is .Some(k) { return [from[k.to_u64() * n + i].clone() for i in 0..n] }
     // Outside an array anything may come. Here it is the nearest end.
     let at = shade_eval(mut w, r, x.b)[0].clone()
+    if from.len() / n > SHADE_SHORT { return shade_gather(mut w, from, n, at, shade_array_of(w, r, x.a)) }
     let there: Vec<ShadeCell> = []
     for k in 1..from.len() / n { there.push(shade_op(mut w, ">=", at, shade_known(at.base, k.to_u32()))) }
     let out: Vec<ShadeCell> = []
@@ -842,6 +898,68 @@ priv fn shade_eval_item(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> Vec
         out.push(found)
     }
     out
+}
+
+/// The nearest place in a long array for each lane, as an index in Blood.
+priv fn shade_nearest(mut w: ShadeWriter, at: ShadeCell, rows: u64) -> Vec<str> {
+    let row = shade_use(mut w, at.base, "min_${shade_suffix(at.base)}", [at.clone(), shade_known(at.base, (rows - 1).to_u32())])
+    if at.base == .Int { row = shade_use(mut w, .Int, "max_i", [row, shade_zero(.Int)]) }
+    ["${row.text}.lane($k)${if at.base == .Int { ".to_u32()" } else { "" }}.to_u64()" for k in 0..4]
+}
+
+/// Reads parts with `n` numbers from a long value, which is in `array` if it has one. Outside, the nearest end counts.
+priv fn shade_gather(mut w: ShadeWriter, from: [ShadeCell], n: u64, at: ShadeCell, array: str) -> Vec<ShadeCell> {
+    let base = from[0].base
+    let kind = match base { .Int => "i32", .Uint => "u32", .Bool => "bool", _ => "f32" }
+    let rows = from.len() / n
+    let lanes = shade_nearest(mut w, at, rows)
+    let known = shade_all_known(from)
+    let list = array.clone()
+    if !known && list == "" { list = shade_keep(mut w, base, "[${std.text.join([one.text.clone() for one in from], ", ")}]").text }
+    let out: Vec<ShadeCell> = []
+    for i in 0..n {
+        if known { list = shade_table(mut w, [from[k * n + i].clone() for k in 0..rows], kind) }
+        let parts: Vec<str> = []
+        for k in 0u64..4 {
+            let one = if known { "$list[${lanes[k]}]" } else { "$list[${shade_index(lanes[k], n, i)}].lane($k)" }
+            parts.push(if known && base == .Float { "std.f32.from_bits($one)" } else { one })
+        }
+        out.push(shade_keep(mut w, base, "std.simd.${kind}x4.from_array([${std.text.join(parts, ", ")}])"))
+    }
+    out
+}
+priv fn shade_index(row: str, n: u64, i: u64) -> str { if n == 1 { row.clone() } else { "$row * $n + $i" } }
+
+/// Stores these parts in the place of a long array that each lane names. Nothing is stored outside it.
+priv fn shade_scatter(mut w: ShadeWriter, array: str, of: ShadeType, at: ShadeCell, parts: [Option<ShadeCell>]) {
+    let inside = shade_op(mut w, "<", at, shade_known(at.base, of.count.to_u32()))
+    if at.base == .Int {
+        let above = shade_op(mut w, ">=", at, shade_zero(.Int))
+        inside = shade_and(mut w, inside, above)
+    }
+    let now = shade_now(w)
+    if now != "" { inside = shade_and(mut w, inside, ShadeCell { text: now, base: .Bool }) }
+    let lanes = shade_nearest(mut w, at, of.count)
+    for i in 0..parts.len() {
+        if parts[i] is .Some(cell) {
+            for k in 0u64..4 {
+                let to = "$array[${shade_index(lanes[k], of.n, i)}]"
+                let one = std.text.join(["${lane == k}" for lane in 0u64..4], ", ")
+                shade_line(mut w, "$to = shade_pick_${shade_suffix(of.base)}(${inside.text} & std.simd.boolx4.from_array([$one]), ${cell.text}, $to)")
+            }
+        }
+    }
+}
+
+/// The name of a constant with these known numbers. Fractions are stored as their bits, so that none is rounded.
+priv fn shade_table(mut w: ShadeWriter, cells: [ShadeCell], kind: str) -> str {
+    let base = cells[0].base
+    let list = [match base { .Int => "${one.bits.to_i32()}", .Bool => "${one.bits != 0}", _ => "${one.bits}" } for one in cells]
+    let table = "[${if base == .Float { "u32" } else { kind }}; ${cells.len()}] = [${std.text.join(list, ", ")}]"
+    if w.tables.lookup(table) is .Some(name) { return name }
+    let name = "${shade_side(w)}_table${w.tables.len()}"
+    w.tables.insert(table, name.clone())
+    name
 }
 
 priv fn shade_eval_two(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> Vec<ShadeCell> {
