@@ -9,9 +9,9 @@ const FULL_CLIPS: u32 = 5
 // since the same box may be open several times. finish packs just the edges, two boxes to a slot.
 @inline(always)
 fn Canvas.room(c: Canvas) -> u64 {
-    let spare = CLIPS
-    let spare = CLIPS + PIECE_SLOTS // with pieces
-    c.quads.len() - spare
+    let end = c.quads.len() - CLIPS
+    let end = end - PIECE_SLOTS // with pieces
+    end
 }
 
 /// Opens a window on the stage. Its edges stay in place through later changes of camera.

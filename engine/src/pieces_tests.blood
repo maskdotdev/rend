@@ -46,8 +46,6 @@ test "pieces: 128 different ones fit into a full list and the next one refuses i
         if clips { for i in 0..CLIPS { c.clip(area(0, 0, 399 - i.to_i32(), 300)); c.piece(Piece { place: 1, ..GROUND }, area(100, 0, 199, 9)); c.unclip(); c.count -= 1 } }
         for i in 0..128u32 { c.piece(Piece { place: i, ..GROUND }, area(0, 0, 9, 9)) }
         assert c.count == 1024 && c.refused == 0
-        let more = Canvas.open()
-        for i in 0..c.quads.len() { more.quads[i] = c.quads[i] }
         assert c.finish() && c.rest[1] == 128
         for i in 0..128u64 { assert row_of(c, i)[2] == 0 && row_of(c, i)[3] == 512 | 256 << 16 }
         if !clips { for i in 0..128u64 { assert row_of(c, i)[1] == i.to_u32() } }
