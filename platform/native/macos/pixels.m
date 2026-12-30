@@ -140,6 +140,9 @@ static bool practice;                      // Set at launch and kept until exit.
 static bool at_loss;                       // The recorded end is on screen. Nothing moves there.
 static uint32_t stale_pad;                 // Controller input held since before this try.
 static CATextLayer *hint;
+#ifdef REND_TYPING
+static uint32_t practice_words; // What the recording heard at that input, until the first press takes it.
+#endif
 #endif
 
 static const uint32_t key_masks[HARDWARE_KEYS] = REND_KEYS; // By position, so controls keep their shape on every layout.
@@ -173,6 +176,10 @@ static bool read_front(uint32_t *bgra); // Copies the picture shown last.
 
 #if TAPE_QUEUE
 static void report_rest(void); // Tells whoever speaks for the server that play stopped or goes on.
+#endif
+#ifdef REND_TYPING
+static void typing_fit(void); // Text fields follow the picture.
+static void line_next(id from, bool back);
 #endif
 
 static _Noreturn void die(NSString *why) {
@@ -484,6 +491,9 @@ static uint32_t deliver_opening(void) {
 #if TAPE_QUEUE
 #include "pixel_messages.h"
 #endif
+#ifdef REND_TYPING
+#include "pixel_typing.h"
+#endif
 
 static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
@@ -516,6 +526,10 @@ static void reset_game(void) {
 #if TAPE_QUEUE
     report_rest();
 #endif
+#ifdef REND_TYPING
+    typing_open();
+    typing_read();
+#endif
 }
 
 static void take_over(bool home) {
@@ -528,7 +542,12 @@ static void take_over(bool home) {
         opening_words = 0;
 #endif
         reset_game();
+        return;
     }
+#ifdef REND_TYPING
+    typing_open();
+    typing_read();
+#endif
 }
 
 // Use a system file chooser only on request. The display link may keep
@@ -710,6 +729,9 @@ static void practice_start(void) {
     // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
     history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
+#ifdef REND_TYPING
+    practice_words = history[ARRIVED];
+#endif
 #endif
     PixelTape input = checkpoint_input;
     uint32_t keys;
@@ -720,6 +742,10 @@ static void practice_start(void) {
     set_pace();
     show_practice();
     dirty = true;
+#ifdef REND_TYPING
+    typing_open();
+    typing_read();
+#endif
 }
 
 static void practice_cancel(void) {
@@ -731,6 +757,9 @@ static void practice_cancel(void) {
     set_pace();
     show_practice();
     dirty = true;
+#ifdef REND_TYPING
+    typing_open();
+#endif
 }
 
 // A forward seek reuses the checkpoint. Only a backward seek must replay from the start.
@@ -840,6 +869,14 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
+#ifdef REND_TYPING
+#ifdef REND_TYPED_PRACTICE
+    if (practice && !watching) n = history[ARRIVED] = practice_words;
+    const bool typed = source == PLAYER && !practice_words;
+#else
+    const bool typed = source == PLAYER;
+#endif
+#endif
 #if TAPE_QUEUE
 #ifdef REND_TYPED_PRACTICE
     const bool live = source == PLAYER && !practice;
@@ -847,6 +884,12 @@ static void tick(void) {
     const bool live = source == PLAYER;
 #endif
     if (live) n = messages_take(keys);
+#endif
+#ifdef REND_TYPING
+    const uint32_t told = n;
+    if (typed) n = typing_take();
+#endif
+#if TAPE_QUEUE
     const uint32_t advanced = rend_advance(keys, px, py, source, SESSION);
     if (advanced != 1) messages_refused();
     must("rend_advance", advanced);
@@ -880,6 +923,15 @@ static void tick(void) {
 #endif
 #if TAPE_QUEUE
     if (live && (flags & RECORD)) messages_taken();
+#endif
+#ifdef REND_TYPING
+    if (flags & RECORD) {
+        if (n > told) typing_taken();
+#ifdef REND_TYPED_PRACTICE
+        if (!watching) practice_words = 0;
+#endif
+        typing_read();
+    }
 #endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
@@ -1079,6 +1131,10 @@ static void reload(void) {
     if (preview_refresh(&session)) {
         pixel_audio_start(art, art_words);
         recording.failed = true; // It would mix two sets of rules.
+#ifdef REND_TYPING
+        typing_open(); // The new rules make their own.
+        typing_read();
+#endif
         dirty = true;
         buttons_shown = 0;
         last = 0; // Loading does not count as play.
@@ -1180,6 +1236,9 @@ static void restored(void) {
     const CGFloat span = MIN(NSWidth(self.bounds), 480);
     hint.frame = NSMakeRect(floor((NSWidth(self.bounds) - span) / 2), 8, span, 18);
     hint.contentsScale = MAX(1, self.window.backingScaleFactor);
+#endif
+#ifdef REND_TYPING
+    typing_fit();
 #endif
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
@@ -1294,6 +1353,12 @@ static void restored(void) {
 #ifdef REND_TYPED_PRACTICE
     if (at_loss) return;
 #endif
+#ifdef REND_TYPING
+    if (code == kVK_Tab && !mask) {
+        line_next(nil, event.modifierFlags & NSEventModifierFlagShift);
+        return;
+    }
+#endif
     key_held[code] = mask;
     pace[TAPS] |= mask;
 }
@@ -1315,6 +1380,9 @@ static void restored(void) {
 - (void)toggleFullScreen:(id)sender { (void)sender; toggle_fullscreen(); }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(performClose:)) return YES;
+#ifdef REND_TYPING
+    if (item.action == @selector(undo:) || item.action == @selector(redo:)) return [super validateMenuItem:item];
+#endif
     return !self.miniaturized && !(fullscreen && item.action == @selector(miniaturize:));
 }
 @end
@@ -1322,6 +1390,9 @@ static void restored(void) {
 static void open_menus(void) {
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
     [bar addItemWithTitle:@REND_TITLE action:nil keyEquivalent:@""].submenu = app;
+#ifdef REND_TYPING
+    typing_menu(bar);
+#endif
     [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = view;
     [app addItemWithTitle:@"Quit " REND_TITLE action:@selector(terminate:) keyEquivalent:@"q"];
     [view addItemWithTitle:@"Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]
@@ -1389,7 +1460,11 @@ static void open_window(void) {
     const NSTrackingAreaOptions tracking =
         NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
     [stage addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking owner:stage userInfo:nil]];
+#ifdef REND_TYPING
+    window.contentView = typing_views(content);
+#else
     window.contentView = stage;
+#endif
     [stage fit]; // The view has no display scale until it joins the window.
     [window makeFirstResponder:stage];
     [window center];
@@ -1464,6 +1539,9 @@ static void show_test_window(void) {
 #ifdef REND_PREVIEW
     reload();
 #endif
+#ifdef REND_TYPING
+    typing_show();
+#endif
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -1493,6 +1571,9 @@ static void show_test_window(void) {
     pixel_audio_start(art, art_words);
     const CFTimeInterval now = CACurrentMediaTime();
     refresh(now, now + 1.0 / TICK_RATE); // The window opens on the game, not on black.
+#ifdef REND_TYPING
+    typing_show();
+#endif
 #ifdef REND_PREVIEW
     preview_listen();
 #endif
@@ -1541,7 +1622,16 @@ static void show_test_window(void) {
     set_pace();
 }
 
+#ifdef REND_TYPING
+- (void)windowDidResignKey:(NSNotification *)note { (void)note; typing_leave(true); lose_focus(); pointer_left(); }
+- (void)windowDidBecomeKey:(NSNotification *)note { (void)note; typing_leave(false); }
+- (id)windowWillReturnFieldEditor:(NSWindow *)sender toObject:(id)client {
+    (void)sender;
+    return [client isKindOfClass:Line.class] ? editor : nil;
+}
+#else
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; lose_focus(); pointer_left(); }
+#endif
 - (void)windowDidChangeScreen:(NSNotification *)note { (void)note; set_pace(); }
 - (void)applicationDidHide:(NSNotification *)note { (void)note; update_visibility(); }
 - (void)applicationDidUnhide:(NSNotification *)note { (void)note; restored(); }

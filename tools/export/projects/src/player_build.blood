@@ -69,6 +69,12 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         deps.push("image_stream")
         members.push(STREAM_HOME.clone())
     }
+    if player_types(job) {
+        if core_among(names, "editing") || core_among(members, TYPING_HOME) { fail Invalid { message: "editing belongs to the Mac player's text fields" } }
+        player_typing_files(job, mut files)?
+        deps.push("editing")
+        members.push(TYPING_HOME.clone())
+    }
     if job.developer == "press" {
         // Only this one file. The rest of the worker needs threads and a clock.
         if core_among(names, "trials") { fail Invalid { message: "The package name trials belongs to the worker" } }
@@ -216,7 +222,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
-    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}")?
+    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${if player_types(job) { TYPING_BRIDGE } else { "" }}")?
     build_make(dir)?
     let header = "$dir/game.h"
     let module = player_module(job.target)

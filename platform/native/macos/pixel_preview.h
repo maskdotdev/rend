@@ -27,8 +27,14 @@ enum {
 #else
 #define PREVIEW_FACTS(X)
 #endif
+#ifdef REND_TYPING
+#define PREVIEW_TYPING(X) X(fields) X(desk_close) X(desk_turn) X(desk_accept) X(desk_focus) X(desk_edit) X(desk_take) X(desk_taken) \
+    X(desk_shows)
+#else
+#define PREVIEW_TYPING(X)
+#endif
 #define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
-    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X)
+    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -56,6 +62,17 @@ static PreviewGame preview_game = {
 #define rend_window_draw preview_game.window_draw
 #ifdef REND_FACTS
 #define rend_facts preview_game.facts
+#endif
+#ifdef REND_TYPING
+#define rend_fields preview_game.fields
+#define rend_desk_close preview_game.desk_close
+#define rend_desk_turn preview_game.desk_turn
+#define rend_desk_accept preview_game.desk_accept
+#define rend_desk_focus preview_game.desk_focus
+#define rend_desk_edit preview_game.desk_edit
+#define rend_desk_take preview_game.desk_take
+#define rend_desk_taken preview_game.desk_taken
+#define rend_desk_shows preview_game.desk_shows
 #endif
 
 // The host's own buffers. A reload replaces the art, the wall and the output in place.
@@ -118,6 +135,11 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
             if (g->buttons_draw(i / 4, i % 2, i / 2 % 2, 1, panel, PREVIEW_PANEL) != 1)
                 return preview_refuse(g, "buttons_draw");
         }
+#ifdef REND_TYPING
+        static rend_Form form;
+        if (!tick) memset(&form, 0, sizeof form);
+        if (g->fields(run, s->world, &form, 1) > 1 || (g->trap() && *g->trap())) return preview_refuse(g, "fields");
+#endif
         if (last) return true;
         if (g->advance(0, 0, 0, source, run, s->world, history, s->history_words, previous, s->world,
                        o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "advance");

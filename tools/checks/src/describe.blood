@@ -137,7 +137,7 @@ priv fn refused_early(mut b: Bench) needs { std.sys.Fs, std.sys.Env, std.sys.Pro
             let want = if refused == "" { "/no/compiler" } else { refused }
             need(err.contains(want), "The export of ${entry.encode()} should say '$want' and says $err")?
         }
-        if moth.name == typing.name { same(std.text.join(open, " "), "web online", "The targets of a game with typed text")? }
+        if moth.name == typing.name { same(std.text.join(open, " "), "web online macos", "The targets of a game with typed text")? }
         else {
             same(player_of(game, "macos", "arm64")?, "session", "The player of a Mac with Apple silicon")?
             same(player_of(game, "macos", "x64")?, "portable", "The player of an Intel Mac")?

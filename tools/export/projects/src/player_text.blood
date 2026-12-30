@@ -164,7 +164,7 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if web && player_asks(project, "reader") {
         out.push(player_export("rend_read", "(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }"))
     }
-    if web && player_asks(project, "typing") {
+    if (web || job.target == "native") && player_asks(project, "typing") {
         out.push(player_export("rend_fields", "(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }"))
     }
     if field(field(field(project, "messages"), "server"), "facts").len() > 0 {

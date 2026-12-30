@@ -52,6 +52,13 @@ test "only a game with messages has their part of the player" {
     assert asks == "$plain#define REND_CONTINUOUS 1\n#define REND_SERVER 40\n#define REND_ASKS 9\n#define REND_FACTS 2\n#define REND_FACT_WORDS 7\n#define REND_ROWS {3, 0}\n#define REND_WIDE {2, 1}\n"
 }
 
+test "only a game with typed text has text fields in its player" {
+    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
+    let typing = try { app_header(app_changed(r#"{"typing":{"kind":3,"fields":2,"bytes":19,"words":8},"messages":{"queue":0}}"#))? } catch { Invalid { message } => message.clone() }
+    assert !plain.contains("TYPING")
+    assert typing == "$plain#define REND_TYPING 3\n#define REND_TYPING_FIELDS 2\n#define REND_TYPING_BYTES 19\n"
+}
+
 test "a Mac app that cannot exist is refused" {
     let cases: Vec<(str, str, str)> = [
         ("{}", "{}", "version 1"), ("{}", r#"{"version":99999999}"#, "version 99999999"),
@@ -61,7 +68,7 @@ test "a Mac app that cannot exist is refused" {
         (r#"{"typed":true}"#, r#"{"rematch":true,"preview":true}"#, "Practice needs a standalone recording"),
         ("{}", r#"{"rematch":true,"preview":true}"#, "version 1"),
         (r#"{"save":{"words":2}}"#, r#"{"updates":true}"#, "The Mac update trial cannot isolate bounded saves yet."),
-        (r#"{"typing":{"kind":3}}"#, "{}", "The Mac player has no text fields yet. Use --target web."),
+        (r#"{"typing":{"kind":3,"fields":1,"bytes":9}}"#, "{}", "version 1"),
         (r#"{"pictures":{}}"#, "{}", "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web."),
         (r#"{"messages":{"queue":2}}"#, "{}", "version 1"),
     ]

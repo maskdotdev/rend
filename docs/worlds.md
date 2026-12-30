@@ -622,7 +622,7 @@ The rules for coming back need no real server and no waiting. [The connection's 
 
 **A password never belongs in a field. Sign in on the page before the game.** Recordings contain the text, including edits the player later erases. Keep private information out. A [playtest page](games.md#let-people-play) stops sending the run before its first text message. A recording saved with **V** still includes the text.
 
-In `export.json`, give a typed world room for 1 to 64 fields and 1 to 4,096 UTF-8 bytes per line. Only the web player has fields. Headless play and replay work without a keyboard.
+In `export.json`, give a typed world room for 1 to 64 fields and 1 to 4,096 UTF-8 bytes per line. The web player and the native Mac player have fields, and either replays what somebody typed in the other. Headless play and replay work without a keyboard.
 
 ```json
 "typing": { "fields": 4, "bytes": 200 }
@@ -647,17 +647,18 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 
 - List the visible fields after each tick. Keep a different positive id for each one. Give it a label of up to 256 UTF-8 bytes and its current value. Both can be string literals. A new scene id in `describe` or removing the field closes the editor.
 - Use `"text"` (the default), `"number"`, `"search"` or `"email"` to suggest a keyboard. Search asks for a Search key. The others ask for Done. Check the contents yourself. A player can paste anything.
-- Draw the whole line inside its rectangle every time, even while the player types. The page puts a transparent input over it. On focus the input paints its own opaque background, text and caret over the game. On blur it becomes transparent again. Use the same background and letter size in stage pixels in both places.
-- The page's line starts at the left of its rectangle, in the letters of the device. Set `middle` to center it and `bold` for heavy letters. A focused field has an outline in its text color. Set `framed` when the game draws its own.
-- Tapping the input opens the phone keyboard. Selection, paste and composition belong to the browser. Held game keys release on focus. Tab visits fields in order, then the [reader controls](#let-someone-read-the-screen). Play keeps its usual clock. While waiting for a press, the game gets the text when play resumes.
+- Draw the whole line inside its rectangle every time, even while the player types. The player puts a transparent input over it. On focus the input paints its own opaque background, text and caret over the game. On blur it becomes transparent again. Use the same background and letter size in stage pixels in both places.
+- The player's line starts at the left of its rectangle, in the letters of the device. Set `middle` to center it and `bold` for heavy letters. A focused field has an outline in its text color. Set `framed` when the game draws its own.
+- Tapping the input opens the phone keyboard. Selection, undo, paste, accents and the composition of Japanese, Chinese or Korean belong to the browser or to macOS. Held game keys release on focus. Tab visits fields in order, then the [reader controls](#let-someone-read-the-screen) of a page or the game in the Mac window. Play keeps its usual clock. While waiting for a press, the game gets the text when play resumes.
 - Before `step`, `typed` gets the whole line as borrowed UTF-8 bytes. Copy what you need. The state is `.Editing` for changes, `.Finished` for Enter or `.Left` for Escape, Tab or a tap away. Composition waits for commitment. Edits to one line before a tick travel together as its latest value. Finishing or leaving ends that group. Up to 64 groups can wait, one delivered per tick.
 - `fn focused(mut w: Self, field: u32)` is called when somebody taps into a field, before the first letter. Use it to make room for the keyboard. It has no text because the field still shows what the world says.
 - An unfocused input follows the world. During editing, an unchanged world leaves the player alone. A change after delivery replaces the line, unless a newer edit or composition is waiting. After Enter or leaving, the world has the last word. For example, clear a chat line in `.Finished`. See [Guestbook](../tests/games/guestbook/src/guestbook.blood).
-- The page cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
+- The player cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
+- If another window takes the keyboard, the game hears `.Left`. The Mac player goes on in the same field when its window is back. VoiceOver reads the label, the text and whether a field searches, in the order of the form. The keyboard kinds do nothing on a Mac.
 
 ## Let someone read the screen
 
-The web player can put real controls over a canvas. Tab reaches them, a keyboard shows a focus ring and a finger still reaches the picture. The Mac and SDL players have no screen reader support.
+The web player can put real controls over a canvas. Tab reaches them, a keyboard shows a focus ring and a finger still reaches the picture. On a Mac VoiceOver reads only the [text fields](#let-someone-type) of the native player, and the SDL players have no screen reader support.
 
 Give the page room in `export.json`.
 

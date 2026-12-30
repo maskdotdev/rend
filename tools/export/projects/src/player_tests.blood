@@ -153,6 +153,24 @@ test "a build stages the game, its packages and what the target needs" {
     }
 }
 
+test "only an app for the Mac gets the rules of its text fields" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let rules = "$TYPING_HOME/src/editing.blood"
+        let typing = std.json.Value.parse(r#"{"fields":2,"bytes":19,"kind":3}"#)?
+        let job = player_changed(root, "foxfire", "native", "", ("typing", typing.clone()))?
+        let app = player_files(job)?
+        let text = app.files.lookup(rules) ?? ""
+        for line in ["FIELDS: u64 = 2\n", "BYTES: u64 = 19\n", "lines: [Line; 2] = [Line {}; 2]", "shown: [u8; 19] = [0; 19]", "text: [u8; 19] = [0; 19]"] { assert text.contains(line) }
+        assert !text.contains("200") && !text.contains("; 4]")
+        assert (app.files.lookup("workspace.blood") ?? "").contains("\"$TYPING_HOME\"") && (app.files.lookup("examples/foxfire/package.blood") ?? "").contains("\"editing\"")
+        assert player_text(job, [])?.contains("@export(\"rend_fields\")")
+        for target in ["web", "portable", "ios-arm64"] { assert !player_files(player_changed(root, "foxfire", target, "", ("typing", typing.clone()))?)?.files.contains(rules) }
+        assert !player_files(player_sample(root, "foxfire", "native", "")?)?.files.contains(rules)
+        assert !player_text(player_sample(root, "foxfire", "native", "")?, [])?.contains("rend_fields")
+    }
+}
+
 test "a build says what it cannot stage" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
