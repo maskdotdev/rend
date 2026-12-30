@@ -333,6 +333,44 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
+/// A page whose decoder cannot open files, as in some WebKits, and that opens them itself, but only when the test says so.
+priv const ALBUM_HOLD: str = """
+window.waiting = []; window.holding = false; window.warnings = 0
+{
+  const open = createImageBitmap, warn = console.warn, Plain = Blob
+  console.warn = (...all) => { warnings++; warn(...all) }
+  window.createImageBitmap = (...all) => holding ? new Promise(go => waiting.push(() => go(open(...all)))) : open(...all)
+  window.Blob = class extends Plain {
+    constructor(parts, kind) { super(kind?.type === "text/javascript" ? ["self.createImageBitmap = () => Promise.reject(Error());", ...parts] : parts, kind) }
+  }
+}
+"""
+
+/// A picture that the page opened for one card never reaches the decoder of the next, where its ticket means another picture.
+priv fn album_late(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root, "{}", 0, true)?
+    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", "")}\n$ALBUM_HOLD")?
+    c.go(tab, "file://${g.url}?seed=5&test")?
+    c.until(tab, PAGE_READY, "ready")?
+    let _ = c.ask(tab, "holding = true; advance(1)")?
+    c.until(tab, "advance(1, 0); String(waiting.length)", "1")?
+    c.hold(tab, "ArrowUp")?
+    let _ = c.ask(tab, "hidden = 'compress'; (window.lost = $PAGE_CARD.getExtension('WEBGL_lose_context')).loseContext()")?
+    c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let _ = c.ask(tab, "window.lost.restoreContext()")?
+    c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+    c.until(tab, "advance(1, 0); String(waiting.length)", "2")?
+    let _ = c.ask(tab, "waiting[0]()")?
+    for _ in 0..30u64 { let _ = c.ask(tab, "advance(1, 0)")?; std.sys.Clock.sleep(std.time.millis(10)) }
+    let said = c.say(tab, "waiting.length + ' ' + warnings")?
+    if said != "2 0" { fail Invalid { message: "The new decoder got a picture of the old one: $said" } }
+    let _ = c.ask(tab, "holding = false; waiting[1]()")?
+    album_rest(mut c, tab, "the next card")?
+    g.agrees(root, mut c, tab, "the next card")?
+    if c.say(tab, "String(warnings)")? != "0" { fail Invalid { message: "A picture failed on the next card" } }
+}
+
 priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let done = try {
         let root = std.sys.Fs.resolve(".") ?? "."
@@ -343,6 +381,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "fail" => album_fail(root, mut c)?,
             "both" => album_both(root, mut c)?,
             "blocks" => album_blocks(root, mut c)?,
+            "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
         let thrown = chrome_close(move c)
@@ -388,3 +427,9 @@ test "album: blocks take less of the card, look the same and give way to pixels 
 
 @tag("browser") @timeout(ms: 180000)
 test "album: WebKit: blocks take less of the card, look the same and give way to pixels on one that has none" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "blocks") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: what the page itself opened for one card never reaches the next" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "late") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: WebKit: what the page itself opened for one card never reaches the next" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("webkit", "late") } }

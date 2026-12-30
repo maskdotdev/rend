@@ -30,7 +30,7 @@ pub fn library_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, fo
         let n = size >> (2 * level)
         if level >= first {
             if painted_blocks(mut pixels[from..from + n], width >> level, height >> level, 4) == 0 { return 0 }
-            for i in 0..n / 4 { pixels[to + i] = pixels[from + i] }
+            if to != from { for i in 0..n / 4 { pixels[to + i] = pixels[from + i] } }
             to += n / 4
         }
         from += n

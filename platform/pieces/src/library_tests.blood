@@ -518,3 +518,23 @@ test "library: in blocks nothing takes the place of an old picture that begins b
     assert all[0].worn(4, 4, 4, 50) is .None
     assert all[0].worn(4, 4, 2, 50) == .Some(Gap { at: Spot { x: 2, y: 0, layer: 0 }, w: 4, h: 4 })
 }
+
+test "library: in blocks one that is halved does not lie where whole ones begin, and an old large one gives up its middle" {
+    let all = library_of([(32, 32), (64, 64), (1024, 1024)], 16384, true)
+    assert all[0].layers >= 2
+    assert all[0].free(4, 4, 4) == .Some(Spot { x: 0, y: 0, layer: 0 })
+    for grid in [1u32, 2] { assert all[0].free(2, 2, grid) == .Some(Spot { x: 0, y: 0, layer: all[0].layers - 1 }) }
+    // A picture of 8 squares each way begins at the second square of a layer. The first place inside of it for a whole one is the fourth.
+    for i in 0..3u64 {
+        all[0].held[i].place = Spot { x: if i == 1 { 2 } else { 0 }, y: if i == 1 { 2 } else { 0 }, layer: 0 }.place(0)
+        all[0].held[i].seen = if i == 1 { 5 } else { 90 }
+        all[0].kept[i] = i.to_u16()
+    }
+    all[0].count = 3
+    all[0].layers = 1
+    assert all[0].worn(4, 4, 4, 50) == .Some(Gap { at: Spot { x: 4, y: 4, layer: 0 }, w: 4, h: 4 })
+    assert all[0].worn(8, 8, 4, 50) is .None
+    // Decoded rows end with a block of every copy.
+    all[0].loads[0] = Load { ticket: 7, picture: 2, state: 2 }
+    assert !all[0].arrived(7, 8) && all[0].arrived(7, 32)
+}

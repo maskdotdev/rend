@@ -1573,9 +1573,14 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   function heard({ data }) {
     const { ticket, blob, error, port, rows, more } = data, job = jobs.get(ticket)
     if (blob && job) {
-      return createImageBitmap(blob, options).then(bitmap => worker.postMessage({ place: 0, ticket, bitmap, base: job.base, format: packing(job.base) }, [bitmap]), error => {
+      const asked = worker
+      return createImageBitmap(blob, options).catch(error => ({ error })).then(bitmap => {
+        // After `open` another worker decodes, and tickets begin anew.
+        if (worker !== asked) return bitmap.close?.()
+        if (!bitmap.error && jobs.get(ticket) === job) return worker.postMessage({ place: 0, ticket, bitmap, base: job.base, format: packing(job.base) }, [bitmap])
+        bitmap.close?.()
         decoding = 0
-        failed(ticket, error)
+        if (bitmap.error) failed(ticket, bitmap.error)
         decode()
       })
     }
