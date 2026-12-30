@@ -107,6 +107,8 @@ sea.draw(mut c, source, area, x, y, span) // both halves lie side by side in the
 
 For people who ask for calm the water keeps its look and stands still, so a view at rest draws nothing. Otherwise a view at rest changes 30 times a second. While the camera moves it follows the display. A game that draws no piece with water in view should pass a time that stands still.
 
+Night needs no look of its own. Draw ground and water first and then [`dusk` and `light`](drawing.md#light-and-dark), which fall on both alike. More lights do not make the water dearer, since they are drawn once into a small picture of their own.
+
 `presentation.packages.coast` has two settings. `reach` is how many pixels of the world the shallows are wide, usually 128, and at most 512 pixels of a piece. `look` names a `.frag` file of the game that draws water and land in its own way:
 
 ```glsl
