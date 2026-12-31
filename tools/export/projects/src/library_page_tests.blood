@@ -340,6 +340,27 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
+/// Blocks that a driver names and then refuses give way to the next kind, after one try each.
+priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
+    for (formats, loses, tries) in [("0x8e8c", false, 1u64), ("0x8e8c", true, 1), ("0x8e8c, 0x93b0, 0x83f3, 0x9278", false, 4)] {
+        let what = "with a driver that refuses $formats${if loses { " and loses the card" } else { "" }}"
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${pieces_refuse(formats, loses)}")?
+        c.go(tab, url)?
+        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, "advance(1, 0); String(tried.length)", "$tries")?
+        c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+        let (shown, now) = album_views(mut c, tab, what)?
+        for i in 0..3u64 {
+            let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
+            if by.mean > 1500 || (tries == 4) != (album_level(exact[i], shown[i]) <= 1) { fail Invalid { message: "Picture $i is ${by.mean} apart $what" } }
+        }
+        if (tries == 4) != (album_room(now) == album_room(plain)) { fail Invalid { message: "The card has ${album_room(now)} texels $what" } }
+        if c.ask(tab, "tried.length")?.as_u64() != .Some(tries) { fail Invalid { message: "The page tried again $what" } }
+    }
+}
+
 /// A page whose decoder cannot open files, as in some WebKits, and that opens them itself, but only when the test says so.
 priv const ALBUM_HOLD: str = """
 window.waiting = []; window.holding = false; window.warnings = 0
@@ -388,6 +409,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "fail" => album_fail(root, mut c)?,
             "both" => album_both(root, mut c)?,
             "blocks" => album_blocks(root, mut c)?,
+            "refused" => album_refused(root, mut c)?,
             "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
@@ -398,6 +420,9 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
     assert said == ""
 }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: blocks that a driver names and then refuses give way to others" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "refused") } }
 
 @tag("browser") @timeout(ms: 90000)
 test "album: a page brings pictures while they show, makes room for others and has them all again on a new card" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "walk") } }
