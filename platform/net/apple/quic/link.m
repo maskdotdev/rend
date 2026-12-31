@@ -264,6 +264,9 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     nw_protocol_options_t options = nw_ws_create_options(nw_ws_version_13);
     nw_ws_options_set_auto_reply_ping(options, true);
     nw_ws_options_set_maximum_message_size(options, LONGEST);
+    // The request would name the address. Whoever stands in front of several servers needs the name.
+    NSString *site = port == (sealed ? 443 : 80) ? name : [NSString stringWithFormat:@"%@:%u", name, port];
+    if (name.length) nw_ws_options_add_additional_header(options, "Host", site.UTF8String);
     nw_protocol_stack_prepend_application_protocol(nw_parameters_copy_default_protocol_stack(parameters), options);
     nw_endpoint_t to = nw_endpoint_create_url(there.UTF8String);
     if (!to || !(web = nw_connection_create(to, parameters))) return NO;

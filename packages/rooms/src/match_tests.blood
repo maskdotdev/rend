@@ -230,6 +230,16 @@ test "UDP that does not get through ends in a WebSocket, and the same session go
     let _ = pond_after(mut m, 3_000_000_000)
 }
 
+test "without UDP a WebSocket is there soon enough that one more loss still fits into five seconds" {
+    // A lost first packet costs a second, over QUIC and over TCP.
+    let m = pond_match(6, 2, Road { delay_ms: 75 })
+    m.muted = 1
+    m.cut(1, 1_100)
+    m.run(4_150, pond_words)
+    assert m.guests[0].plain && m.guests[0].playing() && m.guests[0].dials == 3
+    assert !m.guests[1].plain && m.guests[1].playing() && m.guests[1].dials == 1
+}
+
 test "a room that is late leaves out the decoration first, then turns away who is new, and still answers everybody" {
     let m = pond_match(8, 3, Road { delay_ms: 20 })
     m.run(3000, pond_words)

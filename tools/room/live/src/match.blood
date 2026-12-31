@@ -192,9 +192,9 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
     way.push("overWebSocket", whole(plain))
     way.push("calls", whole(dials))
     if plain > 0 {
-        let longest = 0u32
-        for s in sheets { longest = std.num.max(longest, s.whole) }
-        way.push("overWebSocketAfterMs", std.json.Value.from_f64(longest.to_f64() / 1000.0))
+        let after = [s.whole for s in sheets if s.whole > 0]
+        way.push("overWebSocketHalfMs", std.json.Value.from_f64(rooms.share_of(after, 500).to_f64() / 1000.0))
+        way.push("overWebSocketAfterMs", std.json.Value.from_f64(rooms.share_of(after, 1000).to_f64() / 1000.0))
     }
     let (answers, silent): (Vec<u32>, u64) = ([], 0)
     for s in sheets { for n in s.calls { if n == 0xffff_ffff { silent += 1 } else { answers.push(n) } } }

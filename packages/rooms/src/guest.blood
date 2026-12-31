@@ -4,6 +4,9 @@ namespace rooms
 
 const SPARE: u32 = 2 // ticks that a hold arrives before its own, on an ordinary day
 const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the line is gone
+// A call over QUIC may lose its first packet, which is repeated after a second. Two calls have to leave a second of the five
+// until a WebSocket, because a computer repeats the first packet of that one no sooner either.
+const CALL_NS: u64 = 1_700_000_000
 const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
 const PAUSE_NS: u64 = 125_000_000 // before the second call of a row. Each pause is twice as long as the one before
 const AGE_NS: u64 = 4_000_000_000 // after which a measurement of the way is replaced, because ways change
@@ -219,7 +222,8 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
 /// what they did.
 pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     if !(g.refused is .None) { return }
-    if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
+    let patience = if g.welcomed == 0 && !g.plain { CALL_NS } else { QUIET_NS }
+    if !g.anew && g.dials > 0 && now > g.since + patience {
         if g.welcomed == 0 {
             g.failed += 1
             // If UDP does not get through here, the same session goes on over a WebSocket. If that does not either, the server

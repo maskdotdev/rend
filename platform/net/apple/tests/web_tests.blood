@@ -79,24 +79,31 @@ test "where nobody listens a WebSocket is over at once" {
     provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { nobody()? } catch { Trouble { why } => why }) == "" }
 }
 
-/// The first byte that a server gets from a player who was given no certificate.
-fn greeting() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+/// The first that a server gets from a player who expects this certificate, or whom the system has to protect.
+fn greeting(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
     let door = wire_listen(home(0))?
     defer std.sys.Net.close_quiet(move door)
     let l = Line.new()?
     defer l.close()
     let end = std.sys.Clock.now() + 3000 * MS
-    l.dial(home(std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }), true, "room.test", [], std.sys.Clock.now())
+    let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
+    l.dial(home(port), true, "room.test", authority, std.sys.Clock.now())
     let w = caller(door, end)?
     defer w.close()
     let first = std.bytes.Bytes.new()
     while first.len() == 0 && std.sys.Clock.now() < end { let _ = std.sys.Net.recv_upto(w.fd, mut first, 1000) ?? 0; pause(1) }
     if first.len() == 0 { return "nothing" }
-    if first.view_of()[0] == 0x16 { "encrypted" } else { "readable by everybody" }
+    if first.view_of()[0] == 0x16 { return "encrypted" }
+    let asked = std.text.from_utf8_lossy(first.view_of())
+    if asked.starts_with("GET /play HTTP/1.1\r\n") && asked.contains("\r\nHost: room.test:$port\r\n") { "a request to room.test" } else { asked.clone() }
 }
 
 test "a WebSocket is encrypted unless the lab says which certificate is right" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting()? } catch { Trouble { why } => why }) == "encrypted" }
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting([])? } catch { Trouble { why } => why }) == "encrypted" }
+}
+
+test "a request names the server and not only its address" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting(LAB)? } catch { Trouble { why } => why }) == "a request to room.test" }
 }
 
 /// What a server says waits on the way until the program has taken what came before.

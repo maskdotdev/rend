@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 76] = [
+priv const ROOM_GUARDS: [Guard; 78] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -58,6 +58,8 @@ priv const ROOM_GUARDS: [Guard; 76] = [
     Guard { name: "a room that began anew has another clock", file: "rooms/guest", from: "    g.base = .None\n", to: "", finds: "a room that began anew" },
     Guard { name: "nothing is asked twice in a room that began anew", file: "rooms/guest", from: "    g.lost += g.session.lanes[0].waiting()\n    g.session = net.Session.new(LANES)\n", to: "    g.lost += g.session.lanes[0].waiting()\n    g.session.lanes[0].restart()\n", finds: "a room that began anew" },
     Guard { name: "without UDP there is another way", file: "rooms/guest", from: "            if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
+    Guard { name: "a call over QUIC gives up in time for a WebSocket", file: "rooms/guest", from: "const CALL_NS: u64 = 1_700_000_000", to: "const CALL_NS: u64 = 2_000_000_000", finds: "without UDP a WebSocket" },
+    Guard { name: "a call over QUIC waits for a packet that is repeated", file: "rooms/guest", from: "const CALL_NS: u64 = 1_700_000_000", to: "const CALL_NS: u64 = 1_000_000_000", finds: "without UDP a WebSocket" },
 
     // A room that is late, and a line that is slow.
     Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
@@ -271,7 +273,7 @@ priv fn copied_over(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { w
 
 /// The same for the calls of a Mac. All of them are in platform/net/apple. Those of the WebSocket come last, because most
 /// of their tests need no server in the container.
-priv const MAC_GUARDS: [Guard; 20] = [
+priv const MAC_GUARDS: [Guard; 21] = [
     Guard { name: "another certificate opens nothing", file: "quic/link.m", from: "say(chain.count && !memcmp(hash, pin.bytes, HASH));", to: "say(chain.count);", finds: "a server with another certificate is refused" },
     Guard { name: "the system judges a certificate without a hash", file: "quic/link.m", from: "say(good); }) != errSecSuccess", to: "say(good || true); }) != errSecSuccess", finds: "without a hash the system decides" },
     Guard { name: "nobody waits for a call whose first packet got lost", file: "quic/link.m", from: "    if (more) dispatch_after(", to: "    if (more > TRIES) dispatch_after(", finds: "a call whose first packet gets lost" },
@@ -285,6 +287,7 @@ priv const MAC_GUARDS: [Guard; 20] = [
     Guard { name: "a call closes what it opened", file: "quic/link.m", from: "        call->left = YES;\n        close(call->wake);\n", to: "        call->left = YES;\n", finds: "calls leave nothing behind" },
     Guard { name: "an encrypted WebSocket is as careful as QUIC", file: "quic/link.m", from: "[self guard:nw_tls_copy_sec_protocol_options(options) name:name pin:pin];", to: "(void)options;", finds: "an encrypted WebSocket opens only" },
     Guard { name: "a WebSocket is encrypted outside the lab", file: "sockets/src/air.blood", from: "authority.len == 0, pin) }", to: "false, pin) }", finds: "a WebSocket is encrypted unless" },
+    Guard { name: "a request names the server", file: "quic/link.m", from: "    if (name.length) nw_ws_options_add_additional_header(options, \"Host\", site.UTF8String);\n", to: "    (void)site;\n", finds: "a request names the server" },
     Guard { name: "a WebSocket that nobody takes is over", file: "quic/link.m", from: "if (state == nw_connection_state_waiting || state", to: "if (state", finds: "where nobody listens a WebSocket is over" },
     Guard { name: "words end a WebSocket", file: "quic/link.m", from: "kind != nw_ws_opcode_binary || ", to: "", finds: "whatever is no message of a room" },
     Guard { name: "a longer message than any ends a WebSocket", file: "quic/link.m", from: "    nw_ws_options_set_maximum_message_size(options, LONGEST);\n", to: "", finds: "whatever is no message of a room" },
