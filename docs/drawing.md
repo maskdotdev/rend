@@ -207,8 +207,25 @@ itself. A larger one ends the picture with an error. `memoryMiB` is what the pie
 how many work at once, 1 to 4 and usually 2. A native player takes fewer if the pieces that wait for the card could fill more than
 half of `memoryMiB`. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
-begins anew for its next job, and its memory is free until then. A native player has all files in one that it maps, so there neither
-limit applies and a painter keeps what it wants. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+begins anew for its next job, and its memory is free until then. What counts is looked at after each job, so a single one can take more meanwhile. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+
+A native player keeps to both numbers in its own way.
+
+- **`filesMiB`**: all files lie in one, `pieces.bin`, and a painter reads them where they are. On macOS, iOS and Linux that file is
+  mapped, so its length is no memory that the player holds. The system reads the pages that a painter touches and can drop them again. On Windows
+  and Android the whole file is loaded once for all painters, whatever `filesMiB` says. A job that asks for more fails as in a page.
+- **`stateMiB`**: Blood counts what a painter asked for and not what it gave back, so a native painter begins anew after the job with which
+  it *asked* for more than this. It can never keep more than it asked for. As in a page, what `begin` itself keeps comes on top, because a new
+  painter would have it too. So do the rounding of the system's allocator and the player's copy of a job's tiles.
+- **Working space counts too**, also when it goes after each job, which a page does not mind. A painter that keeps 1 MiB and asks for another
+  1 MiB with each job begins anew after every third one with a `stateMiB` of 4, and works out again what it had. In a test with small pieces that took
+  7.5 times as long, and it can be far more if what it keeps is slower to work out. Keep such space in the struct and use it again. Else give a `stateMiB` that is many times what one job asks for.
+- **A painter that traps**, such as by an index that is too large, cannot be cleaned up beside the player. Blood does not free what the call
+  had, and a page throws its whole memory away instead. So this stage of this piece, with its place, version and size, is never painted again
+  until the game starts anew, by no painter. What was shown of it stays, and all other pieces go on with a new painter. The log has the trap with
+  its file and line. Once the painters that trapped had asked for more than four times `stateMiB` together, or more than 60 pieces did it,
+  nothing is painted any more, and the log says that as well. Each painter that is busy at that moment can still lose what it has. Return
+  `.Failed` for data that may be wrong. That gives everything back, and the piece is tried again after a while.
 
 `"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
 and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than

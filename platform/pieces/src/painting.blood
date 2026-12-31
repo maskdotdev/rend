@@ -78,10 +78,12 @@ pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u3
 }
 
 /// Fills `table` for a stage from all files of the project, which lie in `bytes`. `places` has where each one begins and how long it
-/// is, the one of number 1 first. Returns how many the stage needs, or REFUSED_FILES.
+/// is, the one of number 1 first. Returns how many the stage needs, or REFUSED_FILES, also when they have more than `room` bytes
+/// together. Nothing is copied here, but a page has no more room for them, and a piece has to work on both.
 pub fn gather<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, places: [u32], bytes: [u8], spans: [u32], tiled: [u8],
-                               mut table: [u32]) -> u32 {
+                               room: u64, mut table: [u32]) -> u32 {
     let count = 0u64
+    let need = 0u64
     // Every file can name others. As often as a page does it, so that a painter works on both or on neither.
     for _ in 0..6 {
         let asked = [0u32; 16]
@@ -91,6 +93,11 @@ pub fn gather<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, places: 
         for number in asked[..n.to_u64()] {
             if number == 0 || 2 * number.to_u64() > places.len() { return REFUSED_FILES }
             let at = 2 * (number.to_u64() - 1)
+            // An order can name a file twice, which takes its room once.
+            let twice = false
+            for i in 0..count { if table[3 * i] == number { twice = true } }
+            if !twice { need += places[at + 1].to_u64() }
+            if need > room { return REFUSED_FILES }
             table[3 * count] = number
             table[3 * count + 1] = places[at]
             table[3 * count + 2] = places[at + 1]

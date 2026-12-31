@@ -1,0 +1,35 @@
+namespace pieces
+
+// The pieces that stopped a native painter. A page throws such a painter away with all of its memory. Beside a player Blood cannot free
+// what the call had, so no piece may do that twice, and all of them together only until too much is lost.
+
+const TRAPS: u64 = 64
+const BUSY: u64 = 4 // painters, and the others may each be at one more when the last one is allowed
+pub const OPEN: u32 = 0
+pub const BARRED: u32 = 1
+pub const OVER: u32 = 2
+
+@derive(Copy) @repr(C)
+struct Trapped { piece: rend.Piece, stage: u32 }
+
+/// Begins as zeros. All painters of a player share it.
+@repr(C)
+pub struct Traps { lost: u64, count: u32, over: u32, rows: [Trapped; 64] }
+
+/// Whether this stage of a piece may be painted: OPEN, BARRED after it stopped a painter, or OVER when nothing is painted any more.
+pub fn Traps.bar(t: Traps, piece: rend.Piece, stage: u32) -> u32 {
+    if t.over != 0 { return OVER }
+    for i in 0..t.count.to_u64() { if t.rows[i].stage == stage && t.rows[i].piece == piece { return BARRED } }
+    OPEN
+}
+
+/// This stage stopped a painter that had asked for `bytes`, so no more than those are lost. More than `most` in all ends it, and so do
+/// too many pieces. Returns the number of its row.
+pub fn Traps.add(mut t: Traps, piece: rend.Piece, stage: u32, bytes: u64, most: u64) -> u32 {
+    let row = std.num.min(t.count, TRAPS.to_u32() - 1)
+    t.rows[row.to_u64()] = Trapped { piece, stage }
+    t.count = row + 1
+    t.lost = t.lost.saturating_add(bytes)
+    if t.lost > most || t.count.to_u64() + BUSY > TRAPS { t.over = 1 }
+    row
+}

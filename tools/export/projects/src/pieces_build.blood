@@ -259,11 +259,12 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     if core_among(names, PIECES_TARGET) || core_among(names, "pieces") { fail Invalid { message: "The package names pieces and painting belong to the engine" } }
     files.insert("$PIECES_HOME/package.blood", path_read("$root/$PIECES_HOME/package.blood")?)
     for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
+    if target != "web" { files.insert("$PIECES_HOME/src/traps.blood", path_read("$root/$PIECES_HOME/src/traps.blood")?) }
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let blocks = draw_truthy(field(field(project, "pieces"), "blocks"))
     let tiles = pieces_tiled(project)
     files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" },
-        if target == "web" { "" } else { PIECES_GATHER.replace("@NAME@", name) }, if tiles && target != "web" { PIECES_UNPACK.clone() } else { "" }], ""))
+        if target == "web" { "" } else { pieces_native(name, field(project, "pieces")) }, if tiles && target != "web" { PIECES_UNPACK.clone() } else { "" }], ""))
     if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
     members.push(PIECES_HOME.clone())
     members.push("painting")
@@ -338,18 +339,40 @@ pub fn rend_paint(box: u64, orders: [rend.Order], stage: u32, from: u32, to: u32
 "#
 
 /// A program has all files in its memory, so nothing has to be fetched or moved. `places` has where each one begins and its length.
+/// Blood counts what a thread asked for and never what it gave back. All that a painter keeps was asked for since it began, so it
+/// cannot keep more than that. Working space that goes after each job counts as well. What `begin` asked for does not, as in a page,
+/// because a new painter asks for the same. After a trap it does.
 priv const PIECES_GATHER: str = r#"
 @export("rend_gather")
 pub fn rend_gather(box: u64, orders: [rend.Order], stage: u32, places: [u32], bytes: [u8], spans: [u32], tiled: [u8], mut table: [u32]) -> u32 {
     let .Some(all) = std.hot.try_box_take<Vec<@NAME@.Painter>>(box) else { return pieces.REFUSED_FILES }
-    let got = pieces.gather<@NAME@.Painter>(mut all[0], orders[0], stage, places, bytes, spans, tiled, mut table)
+    let got = pieces.gather<@NAME@.Painter>(mut all[0], orders[0], stage, places, bytes, spans, tiled, @FILES@, mut table)
     let _ = std.hot.try_box_put<Vec<@NAME@.Painter>>(box, move all)
     got
 }
 
 @export("rend_painter_drop")
 pub fn rend_painter_drop(box: u64) { let _ = std.hot.try_box_drop<Vec<@NAME@.Painter>>(box) }
+
+@export("rend_painter_heap")
+pub fn rend_painter_heap() -> u64 { std.perf.heap_bytes() }
+
+@export("rend_painter_full")
+pub fn rend_painter_full(began: u64) -> bool { std.perf.heap_bytes() - began > @STATE@ }
+
+@export("rend_painter_bar")
+pub fn rend_painter_bar(traps: [pieces.Traps], orders: [rend.Order], stage: u32) -> u32 { traps[0].bar(orders[0].asked(), stage) }
+
+@export("rend_painter_trapped")
+pub fn rend_painter_trapped(mut traps: [pieces.Traps], orders: [rend.Order], stage: u32, before: u64) -> u32 {
+    traps[0].add(orders[0].asked(), stage, std.perf.heap_bytes() - before, @LOST@)
+}
 "#
+
+priv fn pieces_native(name: str, settings: std.json.Value) -> str {
+    PIECES_GATHER.replace("@NAME@", name).replace("@FILES@", "${typed_whole(settings, "filesMiB") << 20}")
+        .replace("@STATE@", "${typed_whole(settings, "stateMiB") << 20}").replace("@LOST@", "${typed_whole(settings, "stateMiB") << 22}")
+}
 
 /// What a server packed without saying so. It answers with the length, 0xfffffffe for more than `out` holds and 0xffffffff for
 /// damage.
