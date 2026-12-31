@@ -114,6 +114,9 @@ static void trial_refresh(void) {
     pieces_told(counts);
     if (counts[1] && trial_refreshes < TRIAL_PAINTED) return;
 #endif
+#ifdef REND_LIBRARY
+    if (!named_resting() && trial_refreshes < TRIAL_PAINTED) return; // Any of them may still turn out to be damaged.
+#endif
     picture.framebufferOnly = NO;
     trial_copying = true;
     quads_receipt = trial_received;

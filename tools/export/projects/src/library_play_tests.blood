@@ -51,13 +51,24 @@ priv fn album_native_all(root: str, dir: str, kind: str) needs { std.sys.Fs, std
     for i in 0..told.len() { album_agrees(root, g, told[i], "The $kind player with every cover at step $i")? }
 }
 
-/// A picture that is damaged in the file leaves only its own place empty.
-priv fn album_native_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let g = album_game(root)?
-    pieces_made(root, dir, kind, g.project)?
-    let path = if kind == "metal" { "$dir/library.bin" } else { "$dir/bundle/game/library.bin" }
+/// The folder of an opener with another line in its place. No file that is known stops the real one.
+priv fn album_opener(root: str, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let kernel = kernel_opener(root, "native", false)?
+    let source = kernel.files.lookup("src/opener.blood") ?? ""
+    if source.split(from).len() != 2 { fail Invalid { message: "opener.blood no longer has one $from" } }
+    kernel.files.insert("src/opener.blood", source.replace(from, to))
+    path_folder(kernel_built(root, kernel)?)
+}
+
+/// One that stops in the middle of a file that does not begin as it should, where the real one refuses it.
+priv fn album_stopping(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    album_opener(root, "!= 0x32495052 { fail vp_bad() }", "!= 0x32495052 { return data[data.len()].to_u32() }")?
+}
+
+/// Damages two of the stamps that a walk of 60 ticks shows, the first one at its beginning.
+priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let file = player_bytes(path)?
-    let all = library_pictures(root, g.project)?
+    let all = library_pictures(root, project)?
     let count = module_word(file, 0, 0)
     let head = (4 + 20 * count + 15) & ~15
     for (name, off) in [("stamps/plain_08", 1u64), ("stamps/plain_11", 40)] {
@@ -65,6 +76,13 @@ priv fn album_native_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, st
         for i in 0..count { if module_word(file, 4, 3 * i) == one { file[head + module_word(file, 4 + 12 * count, 2 * i) + off] ^= 255 } }
     }
     packet_publish(path, file)?
+}
+
+/// A picture that is damaged in the file, or at which the opener stops, leaves only its own place empty.
+priv fn album_native_fail(root: str, dir: str, kind: str, opener: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    pieces_made(root, dir, kind, g.project, opener)?
+    album_hurt(root, if kind == "metal" { "$dir/library.bin" } else { "$dir/bundle/game/library.bin" }, g.project)?
     let told = album_play(root, dir, kind, [(1, 60, 4, "now"), (0, 200, 4, "now")])?
     if told[1].empty != 2 { fail Invalid { message: "Two damaged pictures left ${told[1].empty} missing" } }
     let wanted = g.paint(root, told[1].world)?
@@ -80,6 +98,31 @@ priv fn album_native_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, st
     }
     std.sys.Stdio.eprintln("$kind: $hidden pixels are hidden and $wrong wrong")
     if hidden < 2000 || hidden > 45_000 || wrong > 100 { fail Invalid { message: "Damaged pictures hide $hidden pixels and $wrong are wrong" } }
+}
+
+/// The trial of an update ends at a damaged picture. One that the player keeps open and one on a computer without memory go on.
+priv fn album_mac_trial(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    let trial: Vec<str> = ["REND_TRIAL_FILE=$dir/receipt"]
+    pieces_mac_made(root, dir, g.project, "{\"updates\":true}")?
+    album_hurt(root, "$dir/library.bin", g.project)?
+    album_mac_tried(root, dir, [], "2 ")?
+    album_mac_tried(root, dir, ["REND_TRIAL_FILE=$dir/receipt", "REND_TRIAL_KEEP=1"], "2 ")?
+    album_mac_tried(root, dir, trial, "")?
+    build_clear(dir)?
+    pieces_mac_made(root, dir, g.project, "{\"updates\":true}", album_opener(root, "pub fn rend_opener_new() -> u64 {", "pub fn rend_opener_new() -> u64 {\n    if OPENED != 0 { return 0 }")?)?
+    album_mac_tried(root, dir, trial, "9 ")?
+}
+
+/// Walks over the damaged stamps and expects a line that begins with `told`, how many are missing, or with "" the end of the trial.
+priv fn album_mac_tried(root: str, dir: str, env: Vec<str>, told: str) needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    let args: Vec<str> = ["MTL_DEBUG_LAYER=1"]
+    for word in env { args.push(word.clone()) }
+    for word in ["$dir/pieces", "$dir/art", ALBUM_HOLE.clone(), "1", "60", "4", "now", "$dir/0", "0", "200", "4", "now", "$dir/1"] { args.push(word.clone()) }
+    let done = build_run("/usr/bin/env", args, root)?
+    std.sys.Stdio.eprintln("${std.text.join(env, " ")}: ${done.status} ${done.out}${done.err}")
+    let good = if told == "" { done.status == 1 && done.err.contains("pieces: A picture of the library is damaged") } else { done.status == 0 && done.out.contains("\n$told") }
+    if !good { fail Invalid { message: "A trial with '${std.text.join(env, " ")}' ended with ${done.status}: ${done.out}${done.err}" } }
 }
 
 /// Blocks look like the files, and more pictures fit.
@@ -113,7 +156,9 @@ priv fn album_native_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, s
     let done = try { match what {
         "walk" => album_native_walk(root, dir, kind)?,
         "all" => album_native_all(root, dir, kind)?,
-        "fail" => album_native_fail(root, dir, kind)?,
+        "fail" => album_native_fail(root, dir, kind, "")?,
+        "stop" => album_native_fail(root, dir, kind, album_stopping(root)?)?,
+        "trial" => album_mac_trial(root, dir)?,
         "blocks" => album_native_blocks(root, dir, kind)?,
         _ => album_native_both(root, dir, kind)?,
     } }
@@ -140,6 +185,9 @@ test "named: the portable player leaves out the largest copies of what does not 
 test "named: a damaged picture leaves only its own place empty in the portable player" { provide { std.sys.Host } { assert album_native_said("compiled", "fail") == "" } }
 
 @tag("opengl") @timeout(ms: 600000)
+test "named: an opener that stops at a picture opens all others in the portable player" { provide { std.sys.Host } { assert album_native_said("compiled", "stop") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
 test "named: the portable player takes blocks for its library where its card has them" { provide { std.sys.Host } { assert album_native_said("compiled", "blocks") == "" } }
 
 @tag("opengl") @timeout(ms: 600000)
@@ -153,6 +201,12 @@ test "named: the Mac player leaves out the largest copies of what does not fit t
 
 @tag("metal") @timeout(ms: 600000)
 test "named: a damaged picture leaves only its own place empty in the Mac player" { provide { std.sys.Host } { assert album_native_said("metal", "fail") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: an opener that stops at a picture opens all others in the Mac player" { provide { std.sys.Host } { assert album_native_said("metal", "stop") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: the trial of an update on a Mac ends at a damaged picture and not without memory" { provide { std.sys.Host } { assert album_native_said("metal", "trial") == "" } }
 
 @tag("metal") @timeout(ms: 600000)
 test "named: the Mac player takes blocks for its library" { provide { std.sys.Host } { assert album_native_said("metal", "blocks") == "" } }

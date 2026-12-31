@@ -376,3 +376,28 @@ test "real updates: tiles that never come in a browser" { provide { std.sys.Host
 @target(os: "macos")
 @timeout(ms: 600000)
 test "real updates: tiles that never come on a Mac" { provide { std.sys.Host } { assert real_short("mosaic", "macos") == "" } }
+
+/// A release whose program for the pictures of its library takes none of them.
+priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    let it = real_new("album", "macos")?
+    defer real_end(move it)
+    let _ = real_rend(it, ["create"])?
+    real_sign(it, 1)?
+    let _ = real_works(it, "0 installed 1/1 -")?
+    let path = "${it.tree}/platform/stream/src/opener.blood"
+    let text = path_read(path)?
+    if text.split("!= 0x32495052 {").len() != 2 { fail Invalid { message: "opener.blood looks for the beginning of a file elsewhere" } }
+    build_write(path, text.replace("!= 0x32495052 {", "== 0x32495052 {"))?
+    real_sign(it, 2)?
+    let (said, status) = real_rend(it, ["activate", "--target", "macos"])?
+    if real_word(said, status) != "1 rolled-back 1/2 -" || !explain_text(said, "reason").contains("picture of the library is damaged") { fail Invalid { message: said.encode() } }
+}
+
+@tag("app")
+@target(os: "macos")
+@timeout(ms: 600000)
+test "real updates: pictures that do not open on a Mac" {
+    provide { std.sys.Host } {
+        assert (try { real_unopened()?; "" } catch { Invalid { message } => message, Unshown { message } => "not shown: $message" }) == ""
+    }
+}

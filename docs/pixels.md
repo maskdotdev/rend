@@ -464,7 +464,7 @@ With the window open, edit the game and run the sign command again in a second t
 
 Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available.
 
-A release may bring another [painter](drawing.md#paint-parts-of-the-picture), other pictures for a [library](drawing.md#show-pictures-by-name) or other settings for them. Its trial also fails when a painter fails or when a rule stops while it says what a piece needs. In a trial each tile counts as one that the server does not have, so a painter has to manage without it.
+A release may bring another [painter](drawing.md#paint-parts-of-the-picture), other pictures for a [library](drawing.md#show-pictures-by-name) or other settings for them. Its trial also fails when a painter fails or when a rule stops while it says what a piece needs. On a Mac it fails when a picture of the library that it asked for is damaged, but not when the computer had no memory for one. In a trial each tile counts as one that the server does not have, so a painter has to manage without it.
 
 After two or more releases, offer the first again under a new sequence with the following commands.
 

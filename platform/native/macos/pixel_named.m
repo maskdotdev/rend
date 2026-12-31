@@ -47,7 +47,16 @@ static bool refuse(char *error, const char *why) {
 }
 
 uint64_t library_clock(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-void library_say(const char *what) { NSLog(@"%s: %s", REND_NAME, what); }
+
+void library_say(const char *what, bool damaged) {
+    NSLog(@"%s: %s", REND_NAME, what);
+#ifdef REND_TRIAL
+    // library_fill says it, so the call that is running ends the trial. That this computer has no memory is no fault of the release.
+    if (damaged && getenv("REND_TRIAL_FILE") && !getenv("REND_TRIAL_KEEP")) refuse(problem, what);
+#else
+    (void)damaged;
+#endif
+}
 
 bool library_read(size_t at, size_t size, void *bytes) {
     for (size_t got = 0; got < size;) {
@@ -166,6 +175,8 @@ bool named_fill(double began, char error[512]) {
     copies = nil;
     return shown;
 }
+
+bool named_resting(void) { return library_resting(); }
 
 void named_told(uint32_t counts[3]) {
     counts[0] = rend_library_missing(state, 1);

@@ -20,18 +20,18 @@ priv fn pieces_mac(root: str, dir: str, kind: str, changes: [(str, str, str)] = 
     PieceMac { game, root: root.clone(), dir: dir.clone(), kind: kind.clone() }
 }
 
-/// The same for any game.
-priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    if kind == "metal" { pieces_mac_made(root, dir, project)? } else { pieces_gl_made(root, dir, project, kind == "interpreted")? }
+/// The same for any game. `opener` is the folder of one that takes the place of its own.
+priv fn pieces_made(root: str, dir: str, kind: str, project: std.json.Value, opener: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if kind == "metal" { pieces_mac_made(root, dir, project, "{}", opener)? } else { pieces_gl_made(root, dir, project, kind == "interpreted", opener)? }
 }
 
 /// tests/pixels/pieces.m for this game.
-priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str = "{}", other: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let own = player_checked(root, plain, "native", "")?
     let project = html_sized(plain, own)?
     let painter = if player_pieces(project) { path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
     let blocks = draw_truthy(field(field(project, "library"), "blocks"))
-    let opener = if library_of(project) { path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
+    let opener = if other != "" { other.clone() } else if library_of(project) { path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
     build_make(dir)?
     let art = packet_prefix(player_bytes(art_build(root, project)?)?)?
     let files = packet_files(root, assess_with(project, "presentation", assess_with(field(project, "presentation"), "atlas", .Null)), "")?
