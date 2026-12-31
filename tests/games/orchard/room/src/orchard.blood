@@ -39,13 +39,17 @@ pub struct Trunk { pub x: i32 = 0, pub y: i32 = 0, pub apples: u32 = 0, pub grow
 @derive(Copy, Eq) @repr(C)
 pub struct Spot { pub x: i32 = 0, pub y: i32 = 0 }
 
+/// Where somebody was in a tick, and whether they crouched.
+@derive(Copy) @repr(C)
+pub struct Trace { pub x: i32 = 0, pub y: i32 = 0, pub crouches: u32 = 0 }
+
 @derive(Copy) @repr(C)
 pub struct Orchard {
     pub seed: u64 = 0, pub tick: u32 = 0,
     pub refused: u32 = 0, // wishes that the rules did not allow
     pub people: [Person; 16] = [Person {}; 16],
     pub trunks: [Trunk; 24] = [Trunk {}; 24],
-    pub past: [Spot; 512] = [Spot {}; 512] // where everybody was, tick by tick
+    pub past: [Trace; 512] = [Trace {}; 512] // where everybody was, tick by tick
 }
 
 impl rooms.Room for Orchard {
@@ -76,7 +80,7 @@ impl rooms.Room for Orchard {
             z.people[i].y = at.y
             z.people[i].crouches = if s.hold.keys & CROUCH != 0 { 1 } else { 0 }
         }
-        for i in 0..16u64 { z.past[(z.tick.to_u64() % PAST) * 16 + i] = Spot { x: z.people[i].x, y: z.people[i].y } }
+        for i in 0..16u64 { z.past[(z.tick.to_u64() % PAST) * 16 + i] = z.people[i].trace() }
         for l in mail { z.reads(l, mut store) }
         for i in 0..24u64 { if z.trunks[i].apples < 3 && z.tick >= z.trunks[i].grows { z.trunks[i].apples += 1; z.trunks[i].grows = z.tick + GROWS } }
     }
@@ -86,12 +90,13 @@ impl rooms.Room for Orchard {
         for i in 0..16u64 {
             let w = z.people[i]
             if w.there == 0 { continue }
-            let far = apart(me.x, me.y, w.x, w.y)
-            if far > SIGHT || (i != seat && w.crouches != 0 && grass(w.x, w.y) && far > HIDES) { continue }
+            let hides = hidden(me.trace(), w.trace())
+            // Whoever threw hears that they hit, also when the grass hides it by now.
+            if w.hit == z.tick && (!hides || w.by.to_u64() == seat) { out.show(Splash { seat: i.to_u32(), by: w.by }) }
+            if hides { continue }
             let row = Walker { seat: i.to_u32(), x: w.x.to_u32(), y: w.y.to_u32(), crouches: w.crouches }
-            if far > NEAR { out.far(row) } else { out.show(row) }
+            if apart(me.x, me.y, w.x, w.y) > NEAR { out.far(row) } else { out.show(row) }
             if w.hat > 0 { out.show(Hat { seat: i.to_u32(), hat: w.hat }) }
-            if w.hit == z.tick { out.show(Splash { seat: i.to_u32(), by: w.by }) }
         }
         for i in 0..24u64 { let t = z.trunks[i]; if apart(me.x, me.y, t.x, t.y) <= SIGHT { out.show(Tree { number: i.to_u32(), x: t.x.to_u32(), y: t.y.to_u32(), apples: t.apples }) } }
         for i in 0..16u64 {
@@ -136,17 +141,20 @@ fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
         z.people[i].order = store.ask(Buy { who: me.who, hat: w.hat })
     }
     if l.read<Throw>() is .Some(t) {
-        // It hits whoever was there in the picture that the player threw at. What fell out of their hands since then, they had
-        // already thrown. The pause is longer than anybody may look back, so that helps them once.
+        // It hits whoever was there in the picture that the player threw at, and flies over whoever the grass hid in it. What
+        // fell out of their hands since then, they had already thrown. The pause is longer than anybody may look back, so that
+        // helps them once.
         let then = z.tick.saturating_sub(l.back)
+        let row = (then.to_u64() % PAST) * 16
         if (me.apples == 0 && me.fell <= then) || z.tick < me.ready || (t.x == 0 && t.y == 0) { z.refused += 1; return }
         z.people[i].apples = me.apples.saturating_sub(1)
         z.people[i].ready = z.tick + COOL
         let best = FLIGHT + 1
         let whom: Option<u64> = .None
         for k in 0..16u64 {
-            if k == i || z.people[k].there == 0 || z.people[k].since > then { continue }
-            if struck(Spot { x: me.x, y: me.y }, z.past[(then.to_u64() % PAST) * 16 + k], t) is .Some(far) { if far < best { best = far; whom = .Some(k) } }
+            let at = z.past[row + k]
+            if k == i || z.people[k].there == 0 || z.people[k].since > then || hidden(z.past[row + i], at) { continue }
+            if struck(Spot { x: me.x, y: me.y }, Spot { x: at.x, y: at.y }, t) is .Some(far) { if far < best { best = far; whom = .Some(k) } }
         }
         if whom is .Some(k) {
             z.people[k].hits += 1
@@ -155,6 +163,14 @@ fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
             if z.people[k].apples > 0 { z.people[k].apples -= 1; z.people[k].fell = z.tick }
         }
     }
+}
+
+fn Person.trace(p: Person) -> Trace { Trace { x: p.x, y: p.y, crouches: p.crouches } }
+
+/// Whether `me` does not see somebody, because they are too far away or crouch in the high grass.
+fn hidden(me: Trace, at: Trace) -> bool {
+    let far = apart(me.x, me.y, at.x, at.y)
+    far > SIGHT || (at.crouches != 0 && grass(at.x, at.y) && far > HIDES)
 }
 
 /// One tick on foot. The room and the player's own picture use the same lines, so they agree.

@@ -1,14 +1,14 @@
-// ./tools/checks/run rooms [--live] [--lab]
+// ./tools/checks/run rooms [--live | --lab]
 // Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
 // Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
 // pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
-// and QUIC, for apps and for browsers, which need Linux in Docker.
+// and QUIC, for apps and for browsers, which need Linux in Docker. --preview does it with the room of ./rend dev --players.
 namespace checks
 
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 110] = [
+priv const ROOM_GUARDS: [Guard; 114] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -100,6 +100,8 @@ priv const ROOM_GUARDS: [Guard; 110] = [
     Guard { name: "a hidden window leaves after a minute", file: "rooms/player", from: "    if now > p.last + STAYS_NS { p.rests = true; p.closes = true; g.anew = false; g.welcomed = 0; return }\n", to: "", finds: "a hidden window stays in the room" },
     Guard { name: "whoever comes back begins at the newest picture", file: "rooms/player", from: "    if p.queue.len() > BEHIND { p.anew = true }\n", to: "", finds: "a hidden window stays in the room" },
     Guard { name: "what lay there while a page stood still says nothing about the line", file: "rooms/player", from: "h.what == PICTURE && !stood", to: "h.what == PICTURE", finds: "a page that stood still" },
+    Guard { name: "a line that got better is noticed", file: "rooms/player", from: "if p.easy > EASY { 64 } else { 512 }", to: "512", finds: "after a bad line" },
+    Guard { name: "pictures that come late make nobody late without end", file: "rooms/player", from: "std.num.min(p.late + tick / 16, tick * LATE_TICKS)", to: "p.late + tick / 16", finds: "after a bad line" },
     Guard { name: "what a page forgot is skipped at once", file: "rooms/player", from: "    if now > next + AT_ONCE_NS { return now - (AT_ONCE_NS - STEP_NS) }\n", to: "", finds: "a page that stood still" },
     Guard { name: "the room hangs up after a goodbye", file: "rooms/player", from: "(g.anew || now > p.parts + PARTS_NS)", to: "true", finds: "whoever leaves gives the seat back" },
     Guard { name: "a goodbye frees the seat", file: "rooms/host", from: "    if channel == net.CONTROL && bytes.len() == 1 && bytes[0] == LEAVES { h.freed(i, seat, now); return }\n", to: "", finds: "whoever leaves gives the seat back" },
@@ -125,7 +127,9 @@ priv const ROOM_GUARDS: [Guard; 110] = [
     Guard { name: "whoever threw in time has thrown, although their apple was gone", file: "orchard/orchard", from: "(me.apples == 0 && me.fell <= then)", to: "me.apples == 0", finds: "whoever threw before they could see" },
     Guard { name: "apples go into the own basket", file: "orchard/orchard", from: "let at = home(i)\n        if d.basket.to_u64() != i || ", to: "let at = home(d.basket.to_u64())\n        if ", finds: "apples count only in the thrower's own basket" },
     Guard { name: "a hat costs what it costs", file: "orchard/till", from: "p.coins >= price(b.hat) && ", to: "p.coins + 99 >= price(b.hat) && ", finds: "a hat is paid for" },
-    Guard { name: "the high grass hides", file: "orchard/orchard", from: "(i != seat && w.crouches != 0 && grass(w.x, w.y) && far > HIDES)", to: "false", finds: "whoever crouches in the high grass" },
+    Guard { name: "the high grass hides", file: "orchard/orchard", from: "(at.crouches != 0 && grass(at.x, at.y) && far > HIDES)", to: "false", finds: "whoever crouches in the high grass" },
+    Guard { name: "an apple flies over whom the thrower could not see", file: "orchard/orchard", from: " || hidden(z.past[row + i], at)", to: "", finds: "an apple flies over somebody" },
+    Guard { name: "whoever hits somebody who hides hears of it", file: "orchard/orchard", from: "(!hides || w.by.to_u64() == seat)", to: "!hides", finds: "whoever hits somebody who hides" },
 
     // Sockets.
     Guard { name: "a player who left ends no program", file: "sockets/lines+line", from: "    std.sys.Process.ignore_sigpipe()\n", to: "", finds: "whoever talks to somebody who has just gone" },

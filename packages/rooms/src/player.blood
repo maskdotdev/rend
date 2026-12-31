@@ -13,6 +13,8 @@ const LOOKS_NS: u64 = 300_000_000 // without a step for this long, nobody looks
 const PARTS_NS: u64 = 1_000_000_000 // that a room has to hang up after a goodbye
 const NODS_NS: u64 = 250_000_000 // how often somebody who does not look says that they stand still
 const BEHIND: u64 = 200 // messages after which it is easier to tell the world everything anew
+const LATE_TICKS: u64 = 6 // nobody is drawn later than this because pictures come late
+const EASY: u32 = 128 // pictures in a row that were no later than expected. Then the line is better than it was
 const AT_ONCE: u64 = 8 // things that happened, in one step. A world has no places for more
 pub const NEWS_WORDS: u64 = 1040 // the longest message to the world
 
@@ -35,6 +37,7 @@ pub struct Player {
     priv clock: u64 = 0, // goes on evenly with the steps, whenever those are called
     priv shown: u64 = 0, // the moment that is drawn, in the room's time
     priv late: u64 = 0, // how much later than the fastest a picture usually comes
+    priv easy: u32 = 0, // pictures since the last one that was later than that
     priv due: Option<(u32, u32)> = .None, // the ticks that the player steers in this step
     priv beats: bool = false, // a tick has gone by, so the room gets a message
     priv tick: u32 = 0,
@@ -155,14 +158,16 @@ fn Player.watches<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
 /// Takes over what came in, and notes how late it usually is. What lay there while the page `stood` still says nothing about
 /// the line. If it counted, everybody would be drawn late for seconds after every such moment.
 fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
-    if g.begun != p.begun { p.begun = g.begun; p.anew = true; p.queue.clear(); p.late = 0; p.shown = 0 }
+    if g.begun != p.begun { p.begun = g.begun; p.anew = true; p.queue.clear(); p.late = 0; p.easy = 0; p.shown = 0 }
     let tick = g.plan.tick_ns()
     for h in move std.mem.replace(mut g.handed, []) {
         p.word = std.num.max(p.word, h.at)
         if h.what == PICTURE && !stood {
             let late = (g.pace.passed(h.at) ?? 0).saturating_sub(h.tick.to_u64() * tick)
-            // Small steps up and far smaller ones down end where one picture in 33 is later.
-            if late > p.late { p.late += tick / 16 } else { p.late = p.late.saturating_sub(tick / 512) }
+            // Small steps up and far smaller ones down end where one picture in 33 is later. After a bad moment that would
+            // take minutes, so the steps down are longer when none of many pictures was later.
+            if late > p.late { p.late = std.num.min(p.late + tick / 16, tick * LATE_TICKS); p.easy = 0 }
+            else { p.easy += 1; p.late = p.late.saturating_sub(tick / if p.easy > EASY { 64 } else { 512 }) }
         }
         p.queue.push(move h)
     }
@@ -180,7 +185,7 @@ fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
 fn Player.looks<B: Bot>(mut p: Player, g: Guest<B>, now: u64) {
     let tick = g.plan.tick_ns()
     let passed = g.pace.passed(now) ?? return
-    p.shown = turned(p.shown, passed.saturating_sub(tick + std.num.min(tick, 20_000_000) + std.num.min(p.late, tick * 6)))
+    p.shown = turned(p.shown, passed.saturating_sub(tick + std.num.min(tick, 20_000_000) + p.late))
 }
 
 fn Player.state<B: Bot>(p: Player, g: Guest<B>, now: u64) -> u32 {

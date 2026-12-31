@@ -86,6 +86,39 @@ test "whoever threw before they could see that their apple was gone has thrown i
     assert z.people[1].hits == 1 && z.people[0].apples == 0
 }
 
+test "an apple flies over somebody whom the grass hid from the thrower, and hits whoever they saw" {
+    let (z, seats, store) = planted()
+    // Both stand in one line in the high grass. The nearer one crouches.
+    z.people[0].x = 7000; z.people[0].y = 9000; z.people[0].apples = 2
+    z.people[1].x = 9000; z.people[1].y = 9000
+    z.people[2].x = 10500; z.people[2].y = 9000
+    seats[1].hold = rooms.Hold { keys: CROUCH }
+    Orchard.step(mut z, seats, [], mut store)
+    let near = z
+    Orchard.step(mut z, seats, [rooms.letter(0, Throw { x: 127, y: 0 })], mut store)
+    assert z.people[1].hits == 0 && z.people[2].hits == 1
+    // From close by they are seen, so they are in the way.
+    near.people[0].x = 8200
+    Orchard.step(mut near, seats, [], mut store)
+    Orchard.step(mut near, seats, [rooms.letter(0, Throw { x: 127, y: 0 })], mut store)
+    assert near.people[1].hits == 1 && near.people[2].hits == 0
+}
+
+test "whoever hits somebody who hides at once hears of it, and nobody else does" {
+    let (z, seats, store) = planted()
+    z.people[0].x = 7000; z.people[0].y = 9000; z.people[0].apples = 2
+    z.people[1].x = 9000; z.people[1].y = 9000
+    z.people[2].x = 11000; z.people[2].y = 9000
+    Orchard.step(mut z, seats, [], mut store)
+    seats[1].hold = rooms.Hold { keys: CROUCH }
+    for _ in 0..4 { Orchard.step(mut z, seats, [], mut store) }
+    Orchard.step(mut z, seats, [rooms.letter(0, Throw { x: 127, y: 0 }, 5)], mut store)
+    assert z.people[1].hits == 1
+    let (mine, other) = (rooms.look(z, 0), rooms.look(z, 2))
+    assert mine.all<Splash>() == [Splash { seat: 1, by: 0 }] && !mine.all<Walker>().any({ w => w.seat == 1 })
+    assert other.all<Splash>().is_empty()
+}
+
 test "apples count only in the thrower's own basket, and coins go to nobody else" {
     let (z, seats, store) = planted()
     z.people[0].apples = 3

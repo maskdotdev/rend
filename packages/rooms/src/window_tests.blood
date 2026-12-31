@@ -207,6 +207,36 @@ test "a page that stood still now and then draws the others no later than before
     }
 }
 
+/// How old everybody else was in each picture of two seconds, `after` so many milliseconds on a good line, after ten seconds
+/// on a line that is so much longer and keeps some messages for so much longer still.
+priv fn shaken(longer: u64, sway: u64, after: u64) -> Vec<u32> {
+    let e = evening(5, 4, Road { delay_ms: 75, sway_ms: 5, loss: 500 })
+    e.presses(4000, JOINS)
+    e.m.road.delay_ms = 75 + longer
+    e.m.road.sway_ms = sway
+    e.run(10_000)
+    e.m.road.delay_ms = 75
+    e.m.road.sway_ms = 5
+    e.run(after)
+    let from = e.moments.len()
+    e.run(2000)
+    let ages: Vec<u32> = []
+    for n in from..e.moments.len() { let o = e.moments[n]; assert o.state == PLAYING; ages.push(((o.at - e.m.ticks[0]).saturating_sub(o.shown) / 1000).to_u32() + 16_667) }
+    assert ages.len() > 100 && e.strange == 0 && e.replays()
+    ages
+}
+
+test "after a bad line the others are drawn as early as before within seconds" {
+    let calm = shaken(0, 5, 8000)
+    for (longer, sway) in [(0u64, 150u64), (0, 400), (250, 5)] {
+        let after = shaken(longer, sway, 8000)
+        assert share_of(after, 500) < share_of(calm, 500) + 5000
+        assert share_of(after, 990) < 150_000
+        // However bad it was, nobody is drawn more than six ticks later for it, once what was on its way has arrived.
+        assert share_of(shaken(longer, sway, 500), 990) < share_of(calm, 500) + 105_000
+    }
+}
+
 /// A message in which nobody has moved.
 priv fn brief(fresh: u32, due: u32, steers: u32) -> [u32; 4] { [PLAYING | fresh | due << 16, steers, 0, 0] }
 
