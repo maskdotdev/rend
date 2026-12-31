@@ -219,8 +219,9 @@ The same with all 16 players on the Mac itself, over the QUIC of its own system:
 - **A room with 20 ticks a second misses the age** at 150 ms and 5% loss. Arena has 166 ms there, because every lost packet costs 50 ms more.
 - **A WebSocket misses it too.** TCP holds everything back behind a loss: 493 ms, and the own body was off by 2.5 bodies. It is the way out where UDP does not get through, and it is no equal.
 - **Without any delay a player sends up to 10.2 KiB/s**, because QUIC then confirms almost every packet by itself. From 20 ms on it is 7.2 or less. A Mac sends about 9 at every delay and up to 9.7 at 5% loss, which is close to the limit of 10.
-- **Without UDP a player is on the WebSocket after 3.8 seconds.** If the first packet of that one gets lost, it takes a second longer. At 5% loss two or three of 48 needed longer than the five seconds that are allowed, 6.3 at most.
-- **If UDP stops in the middle of a match, the picture stands still for 6 seconds**, because the player first waits two seconds and calls twice over QUIC. Whoever goes over sooner leaves QUIC after every short gap.
+- **Without UDP a player is on the WebSocket after 3.4 seconds.** Everybody first calls over UDP for 2.2 seconds and once more for 0.8. If the first packet of the WebSocket gets lost, it takes a second longer. At 5% loss one of 192 needed longer than the five seconds that are allowed, 5.8. In memory it is 1 of 40, and 1 of 15 if the WebSocket is encrypted, because that takes two more ways there and back.
+- **One of 100 to 200 players whose UDP works ends on a WebSocket** at 5% loss, because both calls lost something. They stay there for the whole match. Giving UDP up sooner sends more players there, and later lets more of the others wait for longer than five seconds. [The counts](../packages/rooms/src/joins_tests.blood) are of thousands of players in memory.
+- **If UDP stops in the middle of a match, the picture stands still for 5.6 seconds**, because the player first waits two seconds and then calls twice over UDP. Whoever goes over sooner leaves QUIC after every short gap.
 - **A computer that slept for 15 seconds** has the room back in the picture 0.3 to 0.8 seconds after it woke. One that gets another address keeps its line and misses the age for a moment: 244 ms, with a new address every 8 seconds.
 
 ## Recordings

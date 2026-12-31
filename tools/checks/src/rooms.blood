@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 119] = [
+priv const ROOM_GUARDS: [Guard; 123] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -59,7 +59,11 @@ priv const ROOM_GUARDS: [Guard; 119] = [
     Guard { name: "a room that began anew has another clock", file: "rooms/guest", from: "    g.base = .None\n", to: "", finds: "a room that began anew" },
     Guard { name: "nothing is asked twice in a room that began anew", file: "rooms/guest", from: "    g.lost += g.session.lanes[0].waiting()\n    g.session = net.Session.new(LANES)\n", to: "    g.lost += g.session.lanes[0].waiting()\n    g.session.lanes[0].restart()\n", finds: "a room that began anew" },
     Guard { name: "without UDP there is another way", file: "rooms/guest", from: "    if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
-    Guard { name: "a first call over QUIC waits for a packet that is repeated", file: "rooms/guest", from: "{ AGAIN_NS } else { QUIET_NS }", to: "{ AGAIN_NS } else if g.welcomed == 0 && !g.plain { AGAIN_NS } else { QUIET_NS }", finds: "without UDP a WebSocket" },
+    Guard { name: "a first call over QUIC waits for a packet that is repeated", file: "rooms/guest", from: "FIRST_NS: u64 = 2_200_000_000", to: "FIRST_NS: u64 = 1_900_000_000", finds: "joins: whose UDP loses" },
+    Guard { name: "a second call over QUIC has the time for a long way", file: "rooms/guest", from: "AGAIN_NS: u64 = 800_000_000", to: "AGAIN_NS: u64 = 500_000_000", finds: "joins: whose UDP loses" },
+    Guard { name: "UDP is given up in time for a WebSocket that loses something", file: "rooms/guest", from: "AGAIN_NS: u64 = 800_000_000", to: "AGAIN_NS: u64 = 1_300_000_000", finds: "joins: without UDP nobody" },
+    Guard { name: "a player steers as soon as the way is known", file: "rooms/guest", from: "if g.answers >= WARM { WARM_NS } else { COLD_NS }", to: "COLD_NS", finds: "a player steers as soon as" },
+    Guard { name: "a player does not steer by the first answers alone", file: "rooms/guest", from: "if g.answers >= WARM { WARM_NS } else { COLD_NS }", to: "WARM_NS", finds: "a player steers as soon as" },
 
     // A room that is late, and a line that is slow.
     Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
@@ -113,7 +117,7 @@ priv const ROOM_GUARDS: [Guard; 119] = [
 
     // A page, and its one line.
     Guard { name: "a line that nobody answers counts as failed", file: "rooms/guest", from: "    if !g.anew && g.welcomed == 0 { g.fails() }\n", to: "", finds: "where UDP does not get through" },
-    Guard { name: "the second try over UDP is a short one", file: "rooms/guest", from: "if g.welcomed == 0 && !g.plain && g.failed % 2 == 1 { AGAIN_NS } else { QUIET_NS }", to: "QUIET_NS", finds: "where UDP does not get through" },
+    Guard { name: "the second try over UDP is a short one", file: "rooms/guest", from: " else if g.failed % 2 == 1 { AGAIN_NS }", to: "", finds: "where UDP does not get through" },
     Guard { name: "a new ticket tries the better way again", file: "rooms/guest", from: "    if g.failed > 0 { g.failed = 0; g.plain = false }\n", to: "", finds: "where UDP does not get through" },
     Guard { name: "an earlier line has no say", file: "web_line/line", from: "line != l.number || ", to: "", finds: "what an earlier line still brings" },
     Guard { name: "only the newest movement waits in a page", file: "web_line/line", from: "if l.waits > 0 || ", to: "if ", finds: "in a page only the newest" },

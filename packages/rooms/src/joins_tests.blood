@@ -1,0 +1,97 @@
+namespace rooms
+
+// How long somebody looks at a title screen, and how many players the waits in guest.blood send the wrong way, counted over
+// thousands of calls. The way takes 75 ms and loses one packet in twenty in each direction. The match in memory repeats what
+// is lost almost at once. Real computers wait for a whole second if the very first packet of a call stays without an answer
+// (RFC 6298 for TCP, RFC 9002 for QUIC), and that decides here.
+
+@derive(Copy, Eq)
+priv enum Call { Native, Page, Socket, Sealed }
+
+/// The packets of each flight until the line is there, up and down by turns. Those of a page are longer, because its
+/// session begins after HTTP/3 has said what it can. An encrypted WebSocket has the greeting of TLS in the middle.
+priv fn Call.flights(c: Call) -> Vec<u64> {
+    match c { .Native => [2, 2], .Page => [2, 2, 1, 1, 1, 1], .Socket => [1, 1, 1, 1], .Sealed => [1, 1, 2, 3, 1, 1] }
+}
+
+priv const BUSY: u64 = 100 // ms that both computers take for a call
+priv const LOST: u64 = 500 // of 10,000 packets
+
+/// After how many milliseconds a flight has arrived. All that is lost of it is sent again, each time after twice as long.
+priv fn flight(mut rng: std.rand.Rng, packets: u64, patience: u64) -> u64 {
+    let (left, wait, ms) = (packets, patience, 75u64)
+    while true {
+        let lost = 0u64
+        for _ in 0..left { if rng.below(10_000) < LOST { lost += 1 } }
+        if lost == 0 { return ms }
+        ms += wait
+        wait *= 2
+        left = lost
+    }
+    ms
+}
+
+/// One player from the first call to the welcome, in milliseconds, and whether it was a WebSocket that got them there.
+/// Nothing comes back over UDP if `mute`.
+priv fn joined(seed: u64, udp: Call, tcp: Call, mute: bool) -> (u64, bool) {
+    let rng = std.rand.seeded(seed)
+    let g: Guest<Diver> = Guest.new(Plan { seats: 4, shapes: pond_shapes() }, seed)
+    g.admit(Secret { a: seed, b: seed | 1 })
+    let begin = 1_000 + rng.below(17)
+    let (opens, answers) = (0u64, 0u64)
+    for ms in begin..begin + 60_000 {
+        let now = ms * MS
+        if opens == ms { g.opened(); g.out.clear() }
+        if answers == ms { g.heard(net.CONTROL, Welcome { seat: 0, fresh: true, epoch: g.epoch, tick: 1, token: Secret { a: 1, b: 1 }, asks: 0, talk: 0 }.write().view_of(), now) }
+        if g.playing() { return (ms - begin, g.plain) }
+        if ms * 60 / 1000 == (ms - 1) * 60 / 1000 { continue }
+        if g.calls(now) {
+            g.dialed(now)
+            opens = 0
+            answers = 0
+            if g.plain || !mute {
+                let flights = (if g.plain { tcp } else { udp }).flights()
+                let at = ms + BUSY
+                // From the third flight on both sides know how long the way is.
+                for i in 0..flights.len() { at += flight(mut rng, flights[i], if i < 2 { 1000 } else { 450 }) }
+                opens = at
+                for _ in 0..2u64 { at += flight(mut rng, 1, 450) }
+                answers = at
+            }
+        }
+        g.frame(now)
+        g.out.clear()
+    }
+    (60_000, g.plain)
+}
+
+/// How many of 4,000 are welcomed later than after `ms`, how many are on the WebSocket, and after how long half of them are in.
+priv fn joins(udp: Call, tcp: Call, mute: bool, ms: u64) -> (u64, u64, u64) {
+    let (late, plain, waits) = (0u64, 0u64, Vec.with_capacity<u64>(4000))
+    for i in 0..4000u64 {
+        let (wait, whole) = joined(1 + i, udp, tcp, mute)
+        if wait > ms { late += 1 }
+        if whole { plain += 1 }
+        waits.push(wait)
+    }
+    waits.sort()
+    (late, plain, waits[2000])
+}
+
+test "joins: without UDP nobody waits for the WebSocket longer than for what gets lost on it" {
+    // A window shows the room 0.3 seconds after the welcome. An encrypted WebSocket needs eleven packets for that.
+    let (late, plain, half) = joins(.Native, .Sealed, true, 4700)
+    assert plain == 4000
+    assert half <= 3800
+    assert late <= 560 // 14%. That of the lab is not encrypted and needs six
+    let (late, _, _) = joins(.Page, .Socket, true, 4700)
+    assert late <= 160
+}
+
+test "joins: whose UDP loses one packet in twenty is hardly ever sent to the WebSocket" {
+    let (_, plain, half) = joins(.Page, .Sealed, false, 5000)
+    assert plain <= 80 // 2%, and half of them because a third call is due after two that lost something
+    assert half <= 900
+    let (_, plain, _) = joins(.Native, .Sealed, false, 5000)
+    assert plain <= 40
+}

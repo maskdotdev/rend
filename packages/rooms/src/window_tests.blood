@@ -334,6 +334,14 @@ test "a window that is away for a moment says so and goes on" {
 }
 
 test "whoever leaves gives the seat back at once, and can go in again" {
+    // One goodbye in five is lost at first, so a few of these evenings show whether somebody waits for it.
+    for seed in 20..28u64 {
+        let e = evening(seed, 2, Road { delay_ms: 40, sway_ms: 5, loss: 2000 })
+        e.presses(4000, JOINS)
+        let seat = e.seat() ?? { assert false; return }
+        e.presses(1000, LEAVING)
+        assert e.w.inside.state == OUT && !e.m.host.places[seat].taken && e.m.host.count.left == 1
+    }
     let e = evening(9, 2, Road { delay_ms: 40, sway_ms: 5, loss: 200 })
     e.presses(4000, JOINS)
     let seat = e.seat() ?? 9

@@ -240,6 +240,19 @@ test "without UDP a WebSocket is there soon enough that one more loss still fits
     assert !m.guests[1].plain && m.guests[1].playing() && m.guests[1].dials == 1
 }
 
+test "a player steers as soon as the way is known, and not before" {
+    let m = pond_match(6, 2, Road { delay_ms: 75 })
+    while !m.guests[0].playing() || !m.guests[1].playing() { m.run(1, pond_words) }
+    // One of them hears an answer or two and then nothing for a while.
+    m.run(200, pond_words)
+    m.cut(1, 500)
+    assert m.guests[0].base is .None && m.guests[1].answers > 0
+    m.run(200, pond_words)
+    assert !(m.guests[0].base is .None) && m.guests[1].base is .None
+    m.run(700, pond_words)
+    assert !(m.guests[1].base is .None)
+}
+
 test "a room that is late leaves out the decoration first, then turns away who is new, and still answers everybody" {
     let m = pond_match(8, 3, Road { delay_ms: 20 })
     m.run(3000, pond_words)

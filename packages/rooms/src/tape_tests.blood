@@ -179,7 +179,17 @@ test "a full piece waits for nobody: no tick packs more than one part of it" {
     assert most == 1 && m.host.tape.done.len() == 2 && steps >= 8
 }
 
-/// Two players, of whom one buys. The fork changes what the first one holds from tick 500 on.
+/// Three players who ask for bread one after the other, a third of a second apart, and a store that needs a little longer
+/// than that. So one answer is on its way whenever somebody asks, and it comes just after the next question.
+priv fn slowly(seed: u64, ms: u64) -> std.bytes.Bytes {
+    let m = pond_match(seed, 3, Road { delay_ms: 30 })
+    m.shop_ms = 350
+    for i in 1..3u64 { m.stall(i, 333 * i) }
+    m.run(ms, pond_words)
+    m.tape(pond_words)
+}
+
+/// The fork changes what the first one holds from tick 500 on.
 priv fn forked(tape: [u8], turn: Turn, until: u32) -> Fork<Pond, Baker> {
     let (all, _) = pieces(tape)
     let f: Fork<Pond, Baker> = Fork.new(pond_plan(4), all, 500, 5, pond_from, pond_words) catch { e => { assert e.why == ""; return forked([], turn, 0) } }
@@ -188,7 +198,7 @@ priv fn forked(tape: [u8], turn: Turn, until: u32) -> Fork<Pond, Baker> {
 }
 
 test "a fork that changes nothing ends like the recording, and one that does is a recording of its own" {
-    let tape = recorded(3, 17_000)
+    let tape = slowly(3, 17_000)
     let (all, _) = pieces(tape.view_of())
     let end = Replay.new(pond_plan(4), all.clone(), 1, pond_from) catch { e => { assert e.why == ""; return } }
     let _ = try { while end.next(pond_words)? { end.play(pond_words)? } } catch { e => assert e.why == "" }

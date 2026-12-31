@@ -4,8 +4,11 @@ namespace rooms
 
 const SPARE: u32 = 2 // ticks that a hold arrives before its own, on an ordinary day
 const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the line is gone
-const AGAIN_NS: u64 = 1_000_000_000 // the second try in a row over UDP gets no longer than this
-const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
+const FIRST_NS: u64 = 2_200_000_000 // that a first call over UDP waits for its welcome
+const AGAIN_NS: u64 = 800_000_000 // that a second one in a row waits
+const WARM_NS: u64 = 300_000_000 // of measuring the way before the first step
+const WARM: u32 = 10 // answers that measure it. Fewer are enough after a second
+const COLD_NS: u64 = 1_000_000_000
 const PAUSE_NS: u64 = 125_000_000 // before the second call of a row. Each pause is twice as long as the one before
 const AGE_NS: u64 = 4_000_000_000 // after which a measurement of the way is replaced, because ways change
 
@@ -39,6 +42,7 @@ pub struct Guest<B: Bot> {
     priv drift: u32 = 0,
     priv since: u64 = 0, // when the room last moved something, or when this try began
     priv welcomed: u64 = 0, // when, or 0
+    priv answers: u32 = 0, // that measured the way since then
     priv failed: u32 = 0,
     priv called: u64 = 0,
     priv tries: u32 = 0, // since the last welcome
@@ -132,6 +136,7 @@ pub fn Guest.heard<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8], now: u64) 
         g.secret = w.token
         g.ticket = false
         g.welcomed = now
+        g.answers = 0
         g.since = now
         g.failed = 0
         g.tries = 0
@@ -200,7 +205,7 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
     if stamp != 0 && rested != 65535 {
         let went = (((now / 1000) & 0xffff_ffff).to_u32() | 1).wrapping_sub(stamp).to_u64() * 1000
         let there = rested.to_u64() * 4000
-        if went >= there && went < now { g.pace.answered(now - (went - there), now); g.next_pace.answered(now - (went - there), now) }
+        if went >= there && went < now { g.answers += 1; g.pace.answered(now - (went - there), now); g.next_pace.answered(now - (went - there), now) }
     }
     let used = 0u64
     let rows = unpack_rows(bytes[27..], g.seen.shapes, mut used) ?? return false
@@ -271,9 +276,11 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     }
 }
 
-/// The first try has the time to send a lost packet again. That both tries lose one is rare, and most who come to the
-/// second are where UDP does not get through. They look at a title screen until the WebSocket has its turn.
-fn Guest.patience<B: Bot>(g: Guest<B>) -> u64 { if g.welcomed == 0 && !g.plain && g.failed % 2 == 1 { AGAIN_NS } else { QUIET_NS } }
+/// How long this try may still stay without a word. The two calls over UDP have three seconds together, because whoever has no
+/// UDP looks at a title screen for so long before the WebSocket has its turn. A computer repeats the first packet of a call
+/// only after a whole second, so the first call has nearly all of the time and the second just enough for a way of 250 ms on
+/// which nothing gets lost. joins_tests.blood counts how many players each division sends the wrong way.
+fn Guest.patience<B: Bot>(g: Guest<B>) -> u64 { if g.welcomed > 0 || g.plain { QUIET_NS } else if g.failed % 2 == 1 { AGAIN_NS } else { FIRST_NS } }
 
 /// Notices a line that is gone and a way that has become another one.
 fn Guest.watch<B: Bot>(mut g: Guest<B>, now: u64) {
@@ -311,7 +318,7 @@ fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
 /// is measured, and several after the room turned out to be ahead.
 fn Guest.turns<B: Bot>(mut g: Guest<B>, now: u64) -> Option<(u32, u32)> {
     let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
-    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
+    if g.base is .None && g.welcomed > 0 && now > g.welcomed + if g.answers >= WARM { WARM_NS } else { COLD_NS } {
         // A player may have been waiting for longer than the room exists, so this can be below zero.
         if wants is .Some(tick) { g.base = .Some(tick.wrapping_sub(g.beats.to_u32())) }
     }
