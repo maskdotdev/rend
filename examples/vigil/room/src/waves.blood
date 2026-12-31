@@ -6,17 +6,18 @@ namespace rules
 struct Wave { moths: u32, skitters: u32 = 0, sentinels: u32 = 0, lords: u32 = 0, within: u32 }
 
 pub const WAVES: u32 = 8
+const BURNS_FOR: u32 = 1000 // what one ember gives. A bearer alone needs one in three seconds
 
 fn wave(n: u32) -> Wave {
     match n {
-        1 => Wave { moths: 7, within: 900 },
-        2 => Wave { moths: 0, skitters: 6, within: 900 },
-        3 => Wave { moths: 8, skitters: 4, within: 960 },
-        4 => Wave { moths: 6, sentinels: 1, within: 840 },
-        5 => Wave { moths: 22, within: 780 }, // a cloud of them
-        6 => Wave { moths: 0, skitters: 7, sentinels: 2, within: 1080 },
-        7 => Wave { moths: 12, skitters: 7, sentinels: 1, within: 1080 },
-        _ => Wave { moths: 14, skitters: 0, lords: 1, within: 1800 }
+        1 => Wave { moths: 10, within: 1100 },
+        2 => Wave { moths: 4, skitters: 7, within: 1200 },
+        3 => Wave { moths: 16, skitters: 6, within: 1400 },
+        4 => Wave { moths: 10, skitters: 3, sentinels: 2, within: 1400 },
+        5 => Wave { moths: 44, within: 1200 }, // a cloud of them
+        6 => Wave { moths: 6, skitters: 14, sentinels: 3, within: 1600 },
+        7 => Wave { moths: 26, skitters: 12, sentinels: 3, within: 1800 },
+        _ => Wave { moths: 30, skitters: 6, lords: 1, within: 2400 }
     }
 }
 
@@ -31,14 +32,17 @@ fn Vigil.goes(mut z: Vigil) {
         z.crew = 0
         for i in 0..16u64 { z.crew += z.people[i].there }
         let w = wave(z.wave)
-        // Four together do more than four times as much as one, but not by much.
         let more = z.crew.saturating_sub(1)
-        z.to_come = [w.moths + w.moths * more * 6 / 10, w.skitters + w.skitters * more * 6 / 10, w.sentinels + w.sentinels * more / 4, w.lords]
+        z.to_come = [w.moths + w.moths * more * 9 / 10, w.skitters + w.skitters * more * 9 / 10, w.sentinels + w.sentinels * more / 3, w.lords]
         z.gap = std.num.max(w.within / std.num.max(z.left(), 1), 4)
         z.comes = z.tick + 1
         z.moves = z.tick
         return
     }
+    // It burns, and more so with many around it, who bring more too.
+    z.burnt += 7 * (5 + z.wave) * z.crew / (z.crew + 10)
+    if z.burnt >= BURNS_FOR { z.burnt -= BURNS_FOR; z.light = z.light.saturating_sub(1) }
+    z.low = std.num.min(z.low, z.light)
     if z.to_come[0] + z.to_come[1] + z.to_come[2] + z.to_come[3] > 0 { if z.tick >= z.comes && z.alive < 60 { z.enters(); z.comes = z.tick + z.gap } }
     else if z.alive == 0 {
         z.waves[(z.wave - 1).to_u64()] = z.tick - z.until

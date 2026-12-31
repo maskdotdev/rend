@@ -308,7 +308,7 @@ fn World.person(w: World, l: Look, k: u64, mut c: rend.Canvas) {
         return
     }
     let pose = if b.dash > 9 { 2 } else if b.dash > 3 { 10 } else if b.dash > 0 { 11 } else if l.runs[k] { 4 + w.time / 5 % 4 } else { w.time / 36 % 2 }
-    let up = 33 * P
+    let up = 25 * P
     let flash = std.num.min(w.hurts[k] * 40, 900)
     // Nothing hurts whoever flickers.
     let seen = if b.safe > 0 && b.dash == 0 && w.time / 4 % 2 == 0 { 450u32 } else { 1000 }

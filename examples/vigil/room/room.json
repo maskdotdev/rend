@@ -3,7 +3,7 @@
   "room": "Vigil", "bot": "Keeper",
   "seats": 16, "ticks": 60, "back": 100, "asked": 4, "body": 512,
   "keys": ["strike"], "me": "Bearer", "glances": 6, "skills": ["new", "fair", "good"],
-  "tells": { "state": "state", "wave": "wave", "light": "light", "hurts": "hurts", "downs": "downs", "saves": "saves", "dimmed": "dimmed", "spent": "spent", "parries": "parries",
+  "tells": { "state": "state", "wave": "wave", "light": "light", "low": "low", "fed": "fed", "dropped": "dropped", "hurts": "hurts", "downs": "downs", "saves": "saves", "dimmed": "dimmed", "spent": "spent", "parries": "parries",
     "wave1": "waves[0]", "wave2": "waves[1]", "wave3": "waves[2]", "wave4": "waves[3]", "wave5": "waves[4]", "wave6": "waves[5]", "wave7": "waves[6]", "wave8": "waves[7]" },
   "shows": {
     "Bearer": { "as": "newest", "key": 1, "smooth": ["x", "y"], "fields": {

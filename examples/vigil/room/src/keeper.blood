@@ -147,7 +147,8 @@ fn Keeper.cuts(mut b: Keeper, me: Bearer, foes: [Foe], tick: u32) -> Option<room
 fn Keeper.wants(mut b: Keeper, seen: rooms.Seen, me: Bearer, foes: [Foe], tick: u32) -> Wish {
     let (x, y) = (me.x.to_i32(), me.y.to_i32())
     let light = (seen.one<Night>() ?? Night {}).light.to_i32()
-    let best = Wish { x: SEAL_X, y: SEAL_Y + 40 * POINT, worth: 1 }
+    let post = place(me.seat.to_u64())
+    let best = Wish { x: post.x, y: post.y, worth: 1 }
     // Embers go to the light at once if it is low, and otherwise when there are enough of them, or nothing else to do.
     if me.embers == 0 || light >= 100 { b.gives = false }
     if me.embers > 0 && light < 100 && (me.embers >= 5 || light < 35 || foes.len() < 3) { b.gives = true }
@@ -162,7 +163,7 @@ fn Keeper.wants(mut b: Keeper, seen: rooms.Seen, me: Bearer, foes: [Foe], tick: 
         let far = apart(x, y, at.x, at.y) / 16
         // Every seat has a side of its own that it would rather look after.
         let mine = (f.number * 5 + me.seat * 3) % 16
-        let worth = 420 - far + mine.to_i32() * 6 + match f.kind { MOTH => std.num.max(200 - apart(at.x, at.y, SEAL_X, SEAL_Y) / 16, 0), SKITTER => 20, SENTINEL => 60, _ => 90 }
+        let worth = 420 - far + mine.to_i32() * 14 + match f.kind { MOTH => std.num.max(200 - apart(at.x, at.y, SEAL_X, SEAL_Y) / 16, 0), SKITTER => 20, SENTINEL => 60, _ => 90 }
         if worth <= best.worth { continue }
         let to = at
         if b.skill > 0 && f.kind == SENTINEL && f.does(tick) != RESTS {

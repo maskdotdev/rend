@@ -147,7 +147,8 @@ fn World.hears(mut w: World) {
         w.said[c.seat.to_u64()] = c.what
     }
     let night = w.room.night() ?? return
-    if night.light < w.light { w.dims = 30 } else if night.light > w.light { w.gains = 20 }
+    // One at a time is only the burning.
+    if night.light + 1 < w.light { w.dims = 30 } else if night.light > w.light { w.gains = 20 }
     w.light = night.light
     w.dawn = if night.state == rules.DAWN { std.num.min(w.dawn + 1, 240) } else { 0 }
     w.rested = if night.state == rules.REST { w.rested + 1 } else { 0 }

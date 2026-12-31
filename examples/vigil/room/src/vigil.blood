@@ -70,6 +70,9 @@ pub struct Vigil {
     pub news: [News; 48] = [News {}; 48], pub told: u32 = 0,
     // For whoever simulates it.
     pub hurts: u32 = 0, pub downs: u32 = 0, pub saves: u32 = 0, pub dimmed: u32 = 0, pub spent: u32 = 0, pub parries: u32 = 0,
+    pub burnt: u32 = 0, // since the light last lost some by itself
+    pub low: u32 = 100, // the least light there ever was
+    pub fed: u32 = 0, pub dropped: u32 = 0, // embers
     pub ended: u32 = 0, pub waves: [u32; 8] = [0u32; 8] // how long each one took
 }
 
@@ -187,7 +190,10 @@ fn Vigil.falls(mut z: Vigil, n: u64, by: u64) {
     z.bearers[by].sparks = std.num.min(z.bearers[by].sparks + 1, SPARKS)
     if z.bearers[by].sparks == SPARKS { z.bearers[by].wait = 0 }
     z.tells(News { kind: N_SLAIN, a: kind, b: at.x.to_u32(), c: at.y.to_u32(), d: by.to_u32(), e: n.to_u32() })
-    let many = match kind { MOTH => z.roll(2), SKITTER => 1, SENTINEL => 4, _ => 12 }
+    // The more there are to cut them down, the fewer of the small ones leave something.
+    let some = if z.roll(5 + z.crew) < 6 { 1u32 } else { 0 }
+    let many = match kind { MOTH => some * z.roll(2), SKITTER => some, SENTINEL => 4, _ => 12 }
+    z.dropped += many
     z.scatters(at, many)
 }
 
@@ -246,6 +252,7 @@ fn Vigil.gathers(mut z: Vigil) {
         if z.people[i].there == 0 || b.hearts == 0 || b.embers == 0 || z.light >= 100 || !near(b.x.to_i32(), b.y.to_i32(), SEAL_X, SEAL_Y, HEARTH) { continue }
         z.bearers[i].embers -= 1
         z.people[i].fed += 1
+        z.fed += 1
         z.light += 1
     }
 }
