@@ -20,15 +20,29 @@ fn Desk.open(here: std.sys.SocketAddr, key: str, life: u64) -> Desk needs { std.
 }
 
 fn Desk.port(d: Desk) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(d.door) ?? 0 }
+fn Desk.door_fd(d: Desk) -> std.os.BorrowedFd { d.door.borrow() }
+
+/// Earliest customer timeout, or `.None` when nobody is waiting at the desk.
+fn Desk.next_due(d: Desk) -> Option<u64> {
+    let best: Option<u64> = .None
+    for c in d.customers {
+        let exp = c.at + DESK_NS + 1
+        best = match best { .Some(cur) => .Some(std.num.min(cur, exp)), .None => .Some(exp) }
+    }
+    best
+}
 
 fn waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
 
 /// Hands out a ticket to everybody who asked for one in the right way.
-fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut h: rooms.Host<R>, now: u64) needs { std.sys.Net } {
-    while d.customers.len() < DESK_MOST {
-        let fd = std.sys.Net.accept_nonblocking(d.door) catch { _ => break }
-        std.sys.Net.set_nonblocking(fd, true) ?? ()
-        d.customers.push_linear(Customer { fd: move fd, at: now })
+fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut lines: sockets.Lines, mut h: rooms.Host<R>, now: u64, accept: bool, customer_token: u64) needs { std.sys.Net, std.sys.Poll } {
+    if accept {
+        while d.customers.len() < DESK_MOST {
+            let fd = std.sys.Net.accept_nonblocking(d.door) catch { _ => break }
+            std.sys.Net.set_nonblocking(fd, true) ?? ()
+            lines.watch(fd.borrow(), customer_token) catch { _ => () }
+            d.customers.push_linear(Customer { fd: move fd, at: now })
+        }
     }
     let i = 0u64
     while i < d.customers.len() {
@@ -56,6 +70,7 @@ fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut h: rooms.Host<R>, no
         if d.customers[i].done {
             let c = d.customers.swap_remove(i) ?? return
             let Customer { fd, .. } = move c
+            lines.unwatch(fd.borrow())
             std.sys.Net.close_quiet(move fd)
         } else { i += 1 }
     }

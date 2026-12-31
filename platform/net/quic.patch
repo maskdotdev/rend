@@ -1,0 +1,97 @@
+--- a/endpoint.blood
++++ b/endpoint.blood
+@@ -663,6 +663,29 @@ pub fn Server.bind(
+ /// Returns the bound local UDP address (with assigned ephemeral port when bound to port `0`).
+ pub fn Server.local_addr(s: Server) -> std.sys.SocketAddr { s.local }
+ 
++/// Returns the borrowed UDP socket descriptor so callers can register it in a shared `Poller`.
++pub fn Server.fd(s: Server) -> std.os.BorrowedFd { s.sock.borrow() }
++
++/// Returns the number of active QUIC peer slots (including handshaking peers).
++pub fn Server.peer_count(s: Server) -> u64 { s.peers.len() }
++
++/// Returns whether queued `ServerEvent`s are waiting to be drained.
++pub fn Server.has_events(s: Server) -> bool { s.event_head < s.events.len() }
++
++/// Returns the earliest QUIC timer expiry across active peers, or `.None` when there are none.
++pub fn Server.next_expiry_ns(s: Server) -> Option<u64> needs { Native } {
++    let best: Option<u64> = .None
++    for i in 0..s.peers.len() {
++        if s.peers[i].conn.next_expiry_ns() is .Some(exp) {
++            best = match best {
++                .Some(cur) => .Some(if exp < cur { exp } else { cur }),
++                .None => .Some(exp),
++            }
++        }
++    }
++    best
++}
++
+ priv fn compact_events(mut events: Vec<ServerEvent>, mut event_head: u64) {
+     if event_head == 0u64 { return }
+     if event_head >= events.len() {
+@@ -900,7 +923,11 @@ priv fn Server.slot_for(s: Server, conn_id: u64) -> u64 fails { Error } {
+ 
+ /// Flushes pending outgoing packets across all active server connections.
+ pub fn Server.flush_all(mut s: Server) needs { Native, std.sys.Net, std.sys.Clock } fails { Error } {
+-    let now = std.sys.Clock.now()
++    if s.peers.len() == 0 { return }
++    s.flush_all_at(std.sys.Clock.now())?
++}
++
++priv fn Server.flush_all_at(mut s: Server, now: u64) needs { Native, std.sys.Net } fails { Error } {
+     let i: u64 = 0
+     while i < s.peers.len() {
+         if !s.peers[i].tx_dirty {
+@@ -1155,6 +1182,51 @@ pub fn Server.drive_once(
+     }
+     s.flush_all()?
+ }
++
++/// Processes incoming UDP packets (when `readable`) and expired QUIC timers at `now` without polling.
++pub fn Server.step(
++    mut s: Server,
++    readable: bool,
++    now: u64,
++) needs { Native, std.sys.Net } fails { Error } {
++    let worked = false
++    if readable {
++        if s.drain_rx_now(now)? > 0 { worked = true }
++    }
++    let i: u64 = 0
++    while i < s.peers.len() {
++        let expired = match s.peers[i].conn.next_expiry_ns() {
++            .Some(exp) => exp <= now,
++            .None => false,
++        }
++        if expired {
++            worked = true
++            s.peers[i].tx_dirty = true
++            s.peers[i].events_dirty = true
++            let exp_res: Result<(), Error> = try {
++                s.peers[i].conn.handle_expiry(now)?
++                .Ok(())
++            } catch { e => .Err(e) }
++            s.drain_peer_events(i)
++            if exp_res is .Err(_) {
++                s.remove_slot(i, true)
++            } else {
++                if conn_active_remote_addr(s.peers[i].conn) is .Some(active) {
++                    s.peers[i].remote = active
++                }
++                let _ = flush_slot_best_effort(mut s, i, now)
++                s.drain_peer_events(i)
++                i += 1
++            }
++        } else {
++            i += 1
++        }
++    }
++    if worked {
++        s.flush_all_at(now)?
++    }
++}
++
+ /// Opens a server-initiated bidirectional stream (`1, 5, 9, ...`) on `conn_id`.
+ pub fn Server.open_bidi_stream(mut s: Server, conn_id: u64) -> StreamId needs { Native } fails { Error } {
+     let slot = s.slot_for(conn_id)?

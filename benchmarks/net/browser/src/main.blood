@@ -79,7 +79,7 @@ const BUILD: str = r#"cp -r /stage /lab && mkdir /tmp/page && cp /lab/transport.
 
 /// Without the patch's look at the session, a stream of an unknown one would pass. Its tests have to notice that.
 /// The library is alone in its workspace here, because five of its tests open real lines and the others there may not call C.
-const PATCH: str = r#"cp -r /stage /lab && cd /lab && sed -i 's/members: .*/members: ["h3"]/' workspace.blood && blood test h3 --format=compact > /tmp/sound 2>&1; tail -1 /tmp/sound; grep -q '^ok ' /tmp/sound || { grep -E '^refused|  fail ' /tmp/sound | cut -c1-300; exit 1; }
+const PATCH: str = r#"cp -r /stage /lab && cd /lab && sed -i 's/members: .*/members: ["quic", "h3"]/' workspace.blood && blood test h3 --format=compact > /tmp/sound 2>&1; tail -1 /tmp/sound; grep -q '^ok ' /tmp/sound || { grep -E '^refused|  fail ' /tmp/sound | cut -c1-300; exit 1; }
 sed -i 's/if !state_wt_session_open(s, number) {/if false {/' h3/webtransport.blood && ! cmp -s h3/webtransport.blood /stage/h3/webtransport.blood || exit 1
 blood test h3 --format=compact > /tmp/broken 2>&1; grep -E ' passed=[0-9]+ failed=[1-9]' /tmp/broken && echo 'The tests noticed a server that takes streams of unknown sessions'"#
 
@@ -121,7 +121,9 @@ fn stage() needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stuck } {
     let _ = ask("rm", ["-rf", STAGE.clone()])?
     let _ = ask("mkdir", ["-p", "${STAGE}/bench", "${STAGE}/lab", "${STAGE}/page", "${STAGE}/sockets", "${STAGE}/hall", OUT.clone()])?
     let here = ask("pwd", [])?
-    let _ = ask("cp", ["-R", ask(ask("./rend", ["projects-path"])?, [here.clone(), here.clone(), "h3"])?, "${STAGE}/h3"])?
+    let projects = ask("./rend", ["projects-path"])?
+    let _ = ask("cp", ["-R", ask(projects.clone(), [here.clone(), here.clone(), "quic"])?, "${STAGE}/quic"])?
+    let _ = ask("cp", ["-R", ask(projects, [here.clone(), here.clone(), "h3"])?, "${STAGE}/h3"])?
     for (from, to) in [
         ("packages/net", "net"), ("platform/net/page", "line"), ("platform/net/package.blood", "sockets/"), ("platform/net/src", "sockets/src"), ("platform/net/hall/package.blood", "hall/"), ("platform/net/hall/src", "hall/src"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
         ("${HERE}/page/package.blood", "page/"), ("${HERE}/page/src", "page/src"), ("benchmarks/net/lab/src", "lab/src"),

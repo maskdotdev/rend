@@ -100,6 +100,21 @@ pub fn Hall.close(move h: Hall) needs { quic.Native, std.sys.Net, std.sys.Clock,
 }
 
 pub fn Hall.port(h: Hall) -> u16 { h.server.local_addr().port() }
+pub fn Hall.fd(h: Hall) -> std.os.BorrowedFd { h.server.fd() }
+pub fn Hall.is_idle(h: Hall) -> bool { h.server.peer_count() == 0 && h.calls.is_empty() && h.visits.is_empty() }
+
+/// Earliest timer deadline of this hall (QUIC or empty-connection timeout), or `.None` when idle.
+pub fn Hall.next_due(h: Hall) -> Option<u64> needs { quic.Native } {
+    if h.is_idle() { return .None }
+    let best = h.server.next_expiry_ns()
+    for c in h.calls {
+        if c.since is .Some(at) {
+            let due = at + h.empty_ns + 1
+            best = match best { .Some(cur) => .Some(std.num.min(cur, due)), .None => .Some(due) }
+        }
+    }
+    best
+}
 
 /// The paths of those that were turned away since the last time.
 pub fn Hall.turned_away(mut h: Hall) -> Vec<str> { std.mem.replace(mut h.refused, []) }
@@ -224,9 +239,19 @@ fn Hall.tell(mut h: Hall, what: What, conn: u64, session: quic.StreamId, stream:
 /// Waits for the network, but no longer than `ms`, and collects what has happened.
 pub fn Hall.hear(mut h: Hall, ms: u64) -> Vec<News> needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
     h.server.drive_once(ms) catch { e => fail sockets.Trouble { why: "${e}" } }
+    h.drain(std.sys.Clock.now())
+}
+
+/// Processes incoming packets (when `readable`) and due timers without polling.
+pub fn Hall.step(mut h: Hall, readable: bool, now: u64) -> Vec<News> needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Random } fails { sockets.Trouble } {
+    h.server.step(readable, now) catch { e => fail sockets.Trouble { why: "${e}" } }
+    h.drain(now)
+}
+
+fn Hall.drain(mut h: Hall, now: u64) -> Vec<News> needs { quic.Native, std.sys.Net, std.sys.Clock } {
     while h.server.next_event() is .Some(event) {
         match event {
-            .PeerConnected { conn_id, peer_addr } => h.calls.push(Call { conn: conn_id, network: sockets.network_of(peer_addr), since: .Some(std.sys.Clock.now()) }),
+            .PeerConnected { conn_id, peer_addr } => h.calls.push(Call { conn: conn_id, network: sockets.network_of(peer_addr), since: .Some(now) }),
             .Headers { conn_id, stream_id, headers, .. } => h.asked(conn_id, stream_id, headers),
             .Data { conn_id, stream_id, data, fin } => h.capsule(conn_id, stream_id, data.view_of(), fin),
             .Finished { conn_id, stream_id } => h.capsule(conn_id, stream_id, [], true),
@@ -248,7 +273,6 @@ pub fn Hall.hear(mut h: Hall, ms: u64) -> Vec<News> needs { quic.Native, std.sys
     }
     let events = h.server.last_drained()
     h.peak = std.num.max(h.peak, events)
-    let now = std.sys.Clock.now()
     let useless: Vec<u64> = []
     if events >= h.most_events {
         // Somebody flooded the server, and nobody can say whose word was dropped. So every visit ends here. The players call
@@ -312,6 +336,7 @@ pub fn Hall.leave(mut h: Hall, visit: u64, code: u32, reason: str) needs { quic.
 
 /// Sends what there is room for.
 pub fn Hall.flush(mut h: Hall) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { sockets.Trouble } {
+    if h.is_idle() { return }
     for v in 0..h.visits.len() {
         let (conn, session) = (h.visits[v].conn, h.visits[v].session)
         for i in 0..h.visits[v].pending.len() {

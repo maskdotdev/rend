@@ -9,6 +9,10 @@ const SILENT: u64 = SECOND * 10 // without a word from a line, and it is over
 const PORT: u16 = 4433 // in the lab, where the room has a network of its own. The desk has the next one and WebTransport the one after it
 const WAY: str = "/room" // that a session of WebTransport asks for
 const MOMENTS: [str; 4] = ["after an order was written down and before anybody was told", "with half of the players told about the tick", "with half a piece of the recording written", "between two ticks"]
+const TOKEN_HALL: u64 = sockets.EXTRA_TOKEN_BASE
+const TOKEN_DESK_DOOR: u64 = sockets.EXTRA_TOKEN_BASE + 2
+const TOKEN_LEASH: u64 = sockets.EXTRA_TOKEN_BASE + 4
+const TOKEN_DESK_CUST: u64 = sockets.EXTRA_TOKEN_BASE + 6
 
 struct Reply { at: u64, order: rooms.Order }
 
@@ -29,26 +33,6 @@ linear struct Server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>
     flushed: u64 = 0,
     judged: bool = true, // somebody reads the notes about ticks and bytes afterwards
     dying: bool = false
-}
-
-/// The other end of this program's input belongs to whoever started it, and closes with them, however they end. So nobody
-/// has to find and stop a room that was left behind.
-linear struct Leash { poller: std.sys.Poller, input: std.os.Fd, on: bool, events: Vec<std.sys.PollEvent> = [] }
-
-fn Leash.open(on: bool) -> Leash needs { std.sys.Poll } fails { Stuck } {
-    let poller = std.sys.Poll.open() catch { e => fail Stuck { why: "${e}" } }
-    let input = std.os.from_raw(0)
-    if on { std.sys.Poll.register_fd(mut poller, input.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) catch { e => { let _ = std.os.into_raw(move input); fail Stuck { why: "A room for people needs an input that stays open: ${e}" } } } }
-    Leash { poller, input: move input, on }
-}
-
-/// Whether the other end has gone. Nobody ever writes anything there.
-fn Leash.is_loose(mut l: Leash) -> bool needs { std.sys.Poll } { l.on && (std.sys.Poll.wait(mut l.poller, mut l.events, .Some(0)) catch { _ => 0 }) > 0 }
-
-fn Leash.close(move l: Leash) needs { std.sys.Poll } {
-    let Leash { poller, input, .. } = move l
-    std.sys.Poll.close(mut poller) ?? ()
-    let _ = std.os.into_raw(move input)
 }
 
 /// The end of the process without a last word, as if somebody had pulled the plug.
@@ -102,10 +86,16 @@ fn Server.ends<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s
     s.said.retain { e => e.0 != id }
 }
 
-fn Server.hears<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s: Server<R, S>) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Stuck } {
+fn Server.hears<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(
+    mut s: Server<R, S>,
+    now: u64,
+    hall_ready: bool,
+    hall_due: Option<u64>
+) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Stuck } {
     let news = s.lines.hear()
-    s.browsers.hear(mut news) catch { sockets.Trouble { why } => fail Stuck { why } }
-    let now = std.sys.Clock.now()
+    if hall_ready || (hall_due is .Some(at) && now >= at) {
+        s.browsers.step(hall_ready, now, mut news) catch { sockets.Trouble { why } => fail Stuck { why } }
+    }
     for c in news.opened { if s.host.opened(c.id, c.network, c.whole, now) { s.said.push((c.id, now)) } else { s.hangs_up(c.id) } }
     for m in news.heard {
         s.host.heard(m.id, m.channel, m.bytes.view_of(), now)
@@ -230,6 +220,16 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     let folder = if job.shelf == "" { dir.clone() } else { job.shelf.clone() }
     let s = Server<R, S> { host, lines: move lines, browsers: move browsers, desk: move desk, books: move books, room, shelf: Shelf.open("${folder}/server-${job.life}.rpc"), ticks: Shelf.open("${dir}/server-${job.life}.ticks"), taps: Shelf.open("${dir}/server-${job.life}.taps"), judged: !job.open }
     defer s.close()
+    // Watch the desk, WebTransport and (when open) the parent's stdin on the same poller as QUIC and WebSockets.
+    s.lines.watch(s.desk.door_fd(), TOKEN_DESK_DOOR) catch { sockets.Trouble { why } => fail Stuck { why } }
+    if s.browsers.fd() is .Some(fd) {
+        s.lines.watch(fd, TOKEN_HALL) catch { sockets.Trouble { why } => fail Stuck { why } }
+    }
+    if job.open {
+        let leash = std.os.from_raw(0)
+        s.lines.watch(leash.borrow(), TOKEN_LEASH) catch { sockets.Trouble { why } => { let _ = std.os.into_raw(move leash); fail Stuck { why: "A room for people needs an input that stays open: ${why}" } } }
+        let _ = std.os.into_raw(move leash)
+    }
     save("${dir}/room-${job.life}", std.bytes.of_str("${room}").view_of())?
     save("${dir}/port", std.bytes.of_str("${s.lines.port()}").view_of())?
     let desk_port = s.desk.port()
@@ -240,14 +240,13 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     for i in 1..job.players + 1 { ways.push(traffic("way${i}").1) }
     let due = std.num.max(job.zero, std.sys.Clock.now())
     let began = due
-    let leash = Leash.open(job.open)?
-    defer leash.close()
     let bot_port = 0u16
     let empty = job.open
+    let extra: Vec<u64> = []
+    let leash_loose = false
     while true {
         let now = std.sys.Clock.now()
-        if now >= job.end() || s.host.over { break }
-        if leash.is_loose() { break }
+        if now >= job.end() || s.host.over || leash_loose { break }
         // The first tick waits for the first person. Tickets need their random numbers before that.
         if empty {
             while s.host.thirsty() { s.host.drink(secret()?) }
@@ -258,10 +257,29 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
             }
             if empty { due = now + tick } else { began = now; due = now }
         }
-        s.lines.rest(due.saturating_sub(now)) catch { sockets.Trouble { why } => fail Stuck { why } }
-        s.hears()?
+        let hall_due = s.browsers.next_due()
+        let desk_due = s.desk.next_due()
+        let until = std.num.min(due, job.end())
+        if s.replies.front() is .Some(first) { until = std.num.min(until, first.at) }
+        if hall_due is .Some(at) { until = std.num.min(until, at) }
+        if desk_due is .Some(at) { until = std.num.min(until, at) }
+        extra.clear()
+        s.lines.rest_until(until, now, mut extra) catch { sockets.Trouble { why } => fail Stuck { why } }
+        let hall_ready = false
+        let desk_door = false
+        let desk_cust = false
+        for raw in extra {
+            if raw == TOKEN_HALL { hall_ready = true }
+            else if raw == TOKEN_DESK_DOOR { desk_door = true }
+            else if raw == TOKEN_DESK_CUST { desk_cust = true }
+            else if raw == TOKEN_LEASH { leash_loose = true }
+        }
+        if leash_loose { break }
         now = std.sys.Clock.now()
-        s.desk.work(mut s.host, now)
+        s.hears(now, hall_ready, hall_due)?
+        if desk_door || desk_cust || (desk_due is .Some(at) && now >= at) {
+            s.desk.work(mut s.lines, mut s.host, now, desk_door, TOKEN_DESK_CUST)
+        }
         while s.replies.front() is .Some(first) {
             if first.at > now { break }
             let a = s.replies.pop_front() ?? break
@@ -274,15 +292,22 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
             s.turn(job, due, words)?
             due += tick
         } else if s.host.out.len() > 0 { let _ = s.sends(now, false)? }
-        else if empty { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
+        else if empty || s.lines.has_pending() { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
     }
     let closed = std.sys.Clock.now()
     s.host.close(closed)
     let _ = s.sends(closed, false)?
     // Long enough for the last word to arrive.
     while std.sys.Clock.now() < closed + SECOND / 2 {
-        s.lines.rest(5_000_000) catch { sockets.Trouble { .. } => break }
-        s.hears() catch { Stuck { .. } => break }
+        let now = std.sys.Clock.now()
+        let hall_due = s.browsers.next_due()
+        let until = closed + SECOND / 2
+        if hall_due is .Some(at) { until = std.num.min(until, at) }
+        extra.clear()
+        s.lines.rest_until(until, now, mut extra) catch { sockets.Trouble { .. } => break }
+        let hall_ready = extra.contains(TOKEN_HALL)
+        let after = std.sys.Clock.now()
+        s.hears(after, hall_ready, hall_due) catch { Stuck { .. } => break }
         s.flush() catch { Stuck { .. } => break }
     }
     if s.host.tape.on {

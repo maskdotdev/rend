@@ -6,9 +6,9 @@ priv const ROOM_LAB: str = "benchmarks/net/lab/Dockerfile"
 priv const ROOM_NET: str = "platform/net"
 priv const ROOM_LIVE: str = "tools/room/live"
 /// `quic` belongs to a build only if the computer has ngtcp2. The other one gets an empty package of that name.
-priv const ROOM_QUIC: str = "Dep { name: \"quic\", source: .Blood, caps: [.Clock, .Fs, .Net], allow_ffi: true }"
+priv const ROOM_QUIC: str = "Dep { name: \"quic\", caps: [.Clock, .Fs, .Net], allow_ffi: true }"
 priv const ROOM_APPLE: str = "Dep { name: \"quic\", allow_ffi: true }"
-priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// Whose QUIC a match gets: ngtcp2's, the one of Apple's systems, or nobody's. Then both sides speak WebSocket.
 priv enum RoomQuic { None, Ngtcp2, Apple }
@@ -26,7 +26,9 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
     let quic = way is .Ngtcp2
     if quic {
         files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_QUIC))
+        quic_files(root, mut files)?
         hall_files(root, "hall", mut files)?
+        members.push("quic")
         members.push("h3")
     } else {
         let home = "$root/$ROOM_NET/${if way is .Apple { "apple" } else { "plain" }}"
@@ -45,7 +47,7 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
     files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc, room_live.Usage"))
     members.push("entry")
     files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()}, grants: $ROOM_GRANTS }\n")
-    files.insert("package.lock", path_read("$root/$ROOM_LIVE/${if quic { "quic" } else { "plain" }}.lock")?)
+    files.insert("package.lock", path_read("$root/$ROOM_LIVE/plain.lock")?)
     files
 }
 
