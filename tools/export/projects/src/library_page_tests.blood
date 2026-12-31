@@ -287,10 +287,10 @@ priv fn album_level(a: [u8], b: [u8]) -> u32 {
     most.to_u32()
 }
 
-/// How many texels all layers have.
+/// How many texels the card has room for.
 priv fn album_room(now: std.json.Value) -> u64 {
     let n = 1u64
-    for side in ["layers", "wide", "high"] { n *= field(now, side).as_u64() ?? 0 }
+    for side in ["wide", "high"] { n *= field(now, side).as_u64() ?? 0 }
     n
 }
 
@@ -340,6 +340,69 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     }
 }
 
+/// Blocks that a driver names and then refuses give way to the next kind, after one try each.
+priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
+    for (formats, loses, tries) in [("0x8e8c", false, 1u64), ("0x8e8c", true, 1), ("0x8e8c, 0x93b0, 0x83f3, 0x9278", false, 4)] {
+        let what = "with a driver that refuses $formats${if loses { " and loses the card" } else { "" }}"
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${pieces_refuse(formats, loses)}")?
+        c.go(tab, url)?
+        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, "advance(1, 0); String(tried.length)", "$tries")?
+        c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+        let (shown, now) = album_views(mut c, tab, what)?
+        for i in 0..3u64 {
+            let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
+            if by.mean > 1500 || (tries == 4) != (album_level(exact[i], shown[i]) <= 1) { fail Invalid { message: "Picture $i is ${by.mean} apart $what" } }
+        }
+        if (tries == 4) != (album_room(now) == album_room(plain)) { fail Invalid { message: "The card has ${album_room(now)} texels $what" } }
+        if c.ask(tab, "tried.length")?.as_u64() != .Some(tries) { fail Invalid { message: "The page tried again $what" } }
+    }
+}
+
+/// A driver that loses without a word all blocks of an array that do not begin at the top of a layer. The library has none.
+priv fn album_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$PIECES_DROPS")?
+    c.go(tab, "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test")?
+    c.until(tab, PAGE_READY, "ready")?
+    let (shown, now) = album_views(mut c, tab, "with a driver that drops blocks")?
+    for i in 0..3u64 {
+        let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
+        if by.mean > 1500 { fail Invalid { message: "Picture $i is ${by.mean} apart with a driver that drops ${c.say(tab, "String(dropped)")?} blocks" } }
+    }
+    if album_room(now) <= album_room(plain) { fail Invalid { message: "The card got no blocks" } }
+}
+
+/// A card whose textures end at 4,096 texels. Its three layers lie below each other, so covers are read from far down.
+priv fn album_narrow(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    let tab = c.open([1280, 720], "$PAGE_CLOCK\n$ALBUM_NARROW")?
+    c.go(tab, "file://${g.url}?seed=5&test")?
+    c.until(tab, PAGE_READY, "ready")?
+    let _ = c.ask(tab, "advance(1)")?
+    album_rest(mut c, tab, "the start")?
+    for i in 1..5u64 {
+        c.hold(tab, "Space")?
+        let _ = c.ask(tab, "advance(1)")?
+        album_rest(mut c, tab, "cover $i")?
+        g.agrees(root, mut c, tab, "cover $i of a narrow card", [1280, 720])?
+        c.release(tab, "Space")?
+        let _ = c.ask(tab, "advance(1)")?
+    }
+    let lowest = c.ask(tab, "lowest")?.as_u64() ?? 0
+    if lowest < 2048 { fail Invalid { message: "No picture lies below row $lowest" } }
+}
+priv const ALBUM_NARROW: str = """
+window.lowest = 0
+{
+  const P = WebGL2RenderingContext.prototype, ask = P.getParameter, send = P.texSubImage2D
+  P.getParameter = function(name) { return name === 0x0D33 ? 4096 : ask.call(this, name) }
+  P.texSubImage2D = function(way, level, x, y, ...rest) { if (!level) lowest = Math.max(lowest, y); send.call(this, way, level, x, y, ...rest) }
+}
+"""
+
 /// A page whose decoder cannot open files, as in some WebKits, and that opens them itself, but only when the test says so.
 priv const ALBUM_HOLD: str = """
 window.waiting = []; window.holding = false; window.warnings = 0
@@ -388,6 +451,9 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "fail" => album_fail(root, mut c)?,
             "both" => album_both(root, mut c)?,
             "blocks" => album_blocks(root, mut c)?,
+            "refused" => album_refused(root, mut c)?,
+            "dropped" => album_dropped(root, mut c)?,
+            "narrow" => album_narrow(root, mut c)?,
             "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
@@ -398,6 +464,14 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
     assert said == ""
 }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: a driver that keeps blocks of an array only at the top of a layer loses none" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "dropped") } }
+@tag("browser") @timeout(ms: 90000)
+test "album: a card with short textures shows the same from far down its sheet" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "narrow") } }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: blocks that a driver names and then refuses give way to others" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "refused") } }
 
 @tag("browser") @timeout(ms: 90000)
 test "album: a page brings pictures while they show, makes room for others and has them all again on a new card" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "walk") } }

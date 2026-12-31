@@ -5,7 +5,7 @@ priv const PACE_ROWS: u64 = 48 << 20
 priv const PACE_PICTURE: u64 = 128 << 20
 priv const PACE_LOOK: u64 = SERVE_SECOND / 5 // how often to see whether the browser still runs
 priv struct PacePage { html: Vec<u8>, build: str, start: str }
-priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true }
+priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true, told: u64 = 0, beside: PaceBeside = PaceBeside {} }
 
 /// The command accepts one address of this machine, never all interfaces.
 priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { Invalid } {
@@ -37,7 +37,7 @@ priv fn pace_page(job: PaceJob) -> PacePage
     let html = player_bytes(file)?
     let build = export_sha(html)
     let play = if job.tape.is_empty() { "seed=1&demo&" } else { "" }
-    PacePage { html: move html, build, start: "/?${play}seconds=${job.options.seconds}" }
+    PacePage { html: move html, build, start: "/?${play}seconds=${job.options.seconds}${if job.options.touch { "&touch" } else { "" }}" }
 }
 
 priv fn pace_plain(text: str) -> std.json.Value {
@@ -47,6 +47,16 @@ priv fn pace_plain(text: str) -> std.json.Value {
         if c >= 32 && c <= 126 { out.push_char(c) }
     }
     string_value(out)
+}
+
+/// What a page says went wrong, line by line. It comes from another computer, so nothing in it can steer the terminal.
+priv fn pace_said(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        if out.len() == 4000 { break }
+        if b == '\n' { out.push_str("\n    ") } else if b >= 32 && b <= 126 { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
 }
 
 priv fn pace_web_numbers(array: std.json.Value) -> bool {
@@ -102,6 +112,12 @@ priv fn pace_web_read(bytes: [u8], agent: str, build: str, recorded: bool) -> st
             out.push("startup", (move first).finish())
         }
     }
+    if field(sent, "touched").as_u64() is .Some(n) && n <= rows.len() { out.push("touched", std.json.Value.from_u64(n)) }
+    if sent.get_view("stock") is .Some(stock) {
+        if !pace_stock_whole(stock, rows.len()) { fail bad }
+        out.push("stock", stock)
+        out.push("lost", std.json.Value.from_u64(typed_whole(sent, "lost")))
+    }
     if recorded { out.push("replay", field(sent, "replay")) }
     (move out).finish()
 }
@@ -139,10 +155,19 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
             redirect.headers.push(("Location", "$prefix${page.start}"))
             return redirect
         }
+        visit.beside = PaceBeside {} // a phone may open the page again
+        visit.told = 0
+        if visit.on == "page" { std.sys.Stdio.eprintln("Opened by ${pace_said(std.bytes.of_str(request.agent))}") }
         let reply = pace_served(page.html)
         // The display worker may keep time even for a game without streamed pictures.
         reply.headers = serve_headers("$SERVE_POLICY; worker-src blob:")
         return reply
+    }
+    if request.method == "GET" && job.options.files != "" { return pace_beside(job.options.files, path, mut visit.beside) }
+    if request.method == "POST" && path == "/trouble" {
+        visit.told += 1
+        if visit.told <= 20 { std.sys.Stdio.eprintln("${visit.on}: ${pace_said(request.body.view_of())}") }
+        return serve_plain(200, "")
     }
     if request.method != "POST" || visit.done { return serve_plain(404, "Not found.") }
     let local = visit.on != "page"
@@ -150,6 +175,7 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
         if request.body.len() > PACE_ROWS { return serve_plain(413, "Too large.") }
         if local && visit.waiting { return serve_plain(409, "Already measured.") }
         let found = pace_web_read(request.body.view_of(), request.agent, page.build, !job.tape.is_empty())?
+        if job.options.files != "" { found = assess_with(found, "beside", pace_beside_told(visit.beside)) }
         let result = pace_take(job, visit.on, found, visit.watch)?
         let text = pace_reply(result)
         if local {

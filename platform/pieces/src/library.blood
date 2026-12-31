@@ -3,8 +3,9 @@ namespace pieces
 // Decides which pictures of a library lie on the graphics card, how sharp each one is there and where. docs/drawing.md says what a
 // game may expect. As with painted pieces there is no clock, no card and no game in here, and no world learns about any of it.
 //
-// All cards keep one array of equal layers with three smaller copies. A picture takes a rectangle of one layer, in squares of
-// 8 by 8 texels, so each of its smaller copies has whole texels too. One that is drawn small, or that finds no room, leaves its
+// All cards keep one sheet with three smaller copies. It is cut into equal layers that lie beside and below each other, and not
+// into those of an array, as Chrome on an Adreno 830 loses blocks in there without a word. A picture takes a rectangle of one layer,
+// in squares of 8 by 8 texels, so each of its smaller copies has whole texels too. One that is drawn small, or that finds no room, leaves its
 // largest copies out: `halved` says how many. Nothing on the card ever moves. What replaces a picture goes somewhere else first.
 //
 // A card can keep them in blocks of 4 by 4 texels. A picture is then filled up to 32 texels, so that all of its copies end with whole
@@ -17,6 +18,7 @@ const KEPT: u64 = 1024 // most pictures on the card
 const COMING: u64 = 8
 const LAYERS: u32 = 32
 const SQUARES: u32 = 128 // along the side of a layer with 1,024 texels. A side can have twice as many
+const SHEET: u32 = 16384 // most texels along a side of the sheet, whatever a card can do
 const COPIES: u32 = 4
 const STAYS: u32 = 1000 // milliseconds that a load goes on after its picture left the view
 const QUIET: u32 = 2000 // and how long the room has to suffice until a picture that gave some up gets sharper again
@@ -58,6 +60,7 @@ struct Left { picture: u32 = 0, place: u32 = 0 }
 pub struct Library {
     act: [u32; 8],
     pictures: u32, wide: u32, high: u32, layers: u32, // the sides of a layer in squares
+    columns: u32, limit: u32, // how many layers lie beside each other, and the longest side of a sheet in squares
     unit: u32, // how many squares each side of a picture is a multiple of: 4 in blocks, else 1
     frame: u32, now: u32, tickets: u32, shown: u32, count: u32, tight: u32, // `tight` is when the room last did not suffice, and 1
     near: u32, full: u32, // how many of `soon` there are, and when there was no room for them, and 1
@@ -80,6 +83,13 @@ fn Spot.place(s: Spot, halved: u32) -> u32 { HERE | halved << 21 | s.layer << 16
 fn spot_of(place: u32) -> Spot { Spot { x: place & 255, y: place >> 8 & 255, layer: place >> 16 & 31 } }
 fn halved_of(place: u32) -> u32 { place >> 21 & 3 }
 
+/// What a list and a host learn of a place: left and top on the sheet in squares, 11 bits each, then 2 for how often the sides of the
+/// picture are halved there. The bit above tells it from no place.
+fn Library.on_sheet(l: Library, place: u32) -> u32 {
+    let s = spot_of(place)
+    1 << 24 | halved_of(place) << 22 | (s.layer / l.columns * l.high + s.y) << 11 | s.layer % l.columns * l.wide + s.x
+}
+
 /// The sides of a picture in squares.
 fn Library.across(l: Library, h: Held, halved: u32) -> u32 { squares(h.size & 0xffff, halved, l.unit) }
 fn Library.down(l: Library, h: Held, halved: u32) -> u32 { squares(h.size >> 16, halved, l.unit) }
@@ -92,14 +102,15 @@ fn squares(side: u32, halved: u32, unit: u32) -> u32 {
 fn Library.grid(l: Library, halved: u32) -> u32 { std.num.max(l.unit >> halved, 1) }
 
 /// `table` has three words for each picture, in the order of their numbers: the number, the size and the average color, or 0 for one
-/// with holes. Returns how many layers the card needs, no more than fit into the memory, or 0 for a damaged table or when
-/// not even two fit. With `blocks` the card keeps them in blocks of a byte for each texel.
-pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32, blocks: bool) -> u32 {
+/// with holes. Returns how many layers the card needs, no more than fit into the memory and on a sheet with sides of `most` texels,
+/// or 0 for a damaged table or when not even two fit. With `blocks` the card keeps them in blocks of a byte for each texel.
+pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32, blocks: bool, most: u32) -> u32 {
     let n = table.len() / 3
     if n == 0 || n > PICTURES || table.len() != 3 * n { return 0 }
     l.wide = SQUARES
     l.high = SQUARES
     l.unit = if blocks { 4 } else { 1 }
+    l.limit = std.num.min(most, SHEET) / 8
     for i in 0..n {
         let size = table[3 * i + 1]
         if i > 0 && table[3 * i] <= table[3 * i - 3] || size & 0xffff == 0 || size >> 16 == 0 { return 0 }
@@ -121,20 +132,26 @@ pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32, blocks: bool)
     for i in 0..n { all += l.room_of(l.held[i], 0).to_u64() }
     let needs = all * 5 / 4 / (l.wide * l.high).to_u64() + 1
     layers = std.num.min(std.num.min(layers, LAYERS.to_u64()), std.num.max(needs, 2))
-    if layers < 2 { return 0 }
     l.pictures = n.to_u32()
     l.lost(layers.to_u32())
+    if l.layers < 2 { return 0 }
     l.frame = 1
     l.pace = Pace {}
     l.layers
 }
 
-/// The width or height of a layer in texels.
-pub fn Library.side(l: Library, down: bool) -> u32 { 8 * if down { l.high } else { l.wide } }
+/// The width or height of the sheet in texels.
+pub fn Library.side(l: Library, down: bool) -> u32 { 8 * if down { l.layers / l.columns * l.high } else { l.columns * l.wide } }
 
-/// The card lost what it had, or has room for fewer layers.
+/// The card lost what it had, or has room for fewer layers. As many of them as fill a sheet are used, as close to a square as that allows.
 pub fn Library.lost(mut l: Library, layers: u32) {
-    l.layers = std.num.min(layers, LAYERS)
+    let count = std.num.min(layers, LAYERS)
+    l.layers = 0
+    l.columns = 1
+    for rows in 1..std.num.min(count, l.limit / l.high) + 1 {
+        let columns = std.num.min(count / rows, l.limit / l.wide)
+        if columns * rows > l.layers || columns * rows == l.layers && rows <= columns { l.layers = columns * rows; l.columns = columns }
+    }
     for i in 0..l.pictures.to_u64() { l.held[i].place = 0; l.held[i].load = 0 }
     for i in 0..COMING { l.loads[i] = Load {} }
     l.leaving = 0
@@ -163,8 +180,7 @@ fn Library.find(l: Library, id: u32) -> u64 {
 }
 
 /// Begins a picture with a finished list for a screen of so many pixels. Each quad with a picture of the library gets its place on
-/// the card: left and top in squares of 8 texels in the lowest two bytes, then 5 bits for the layer and 2 for how often its sides
-/// are halved there. One that is not there yet becomes its average color, or loses its size. Returns false for a damaged list.
+/// the card, see `on_sheet`. One that is not there yet becomes its average color, or loses its size. Returns false for a damaged list.
 @overflow(wrap)
 pub fn Library.settle(mut l: Library, mut list: [u32], width: u32, height: u32, now: u32) -> bool {
     l.frame += 1
@@ -208,7 +224,7 @@ pub fn Library.settle(mut l: Library, mut list: [u32], width: u32, height: u32, 
             average = e.average
             l.held[n] = e
         }
-        if place != 0 { list[at + 3] = place; continue }
+        if place != 0 { list[at + 3] = l.on_sheet(place); continue }
         list[at + 3] = 0
         list[at + 4] = 0
         list[at + 6] &= 0xff000000
@@ -502,7 +518,7 @@ fn Library.urgency(l: Library, e: Held) -> u64 {
 fn Library.calm(l: Library) -> bool { l.tight == 0 || !early(l.now, l.tight + QUIET) }
 
 /// What to do now. `busy` is how long this frame has been at it, in microseconds. Answers NOTHING, DROP with the ticket of a load
-/// that is over, LIBRARY_LOAD or UPLOAD with the ticket, the first row and the rows in texels of the whole picture, its place,
+/// that is over, LIBRARY_LOAD or UPLOAD with the ticket, the first row and the rows in texels of the whole picture, its place as in a list,
 /// its width filled up to whole squares, and whether that was the last of it.
 pub fn Library.next(mut l: Library, now: u32, busy: u32) -> u32 {
     let gone = l.drop(now)
@@ -698,7 +714,7 @@ fn Library.upload(mut l: Library, now: u32, busy: u32) -> bool {
     l.pace.spend(rows / least_rows * bytes)
     l.loads[best].sent += rows
     let last = o.sent + rows == l.down(l.held[n], 0) * 8
-    l.act = [o.ticket, o.sent, rows, o.place, width, if last { 1 } else { 0 }, high, 0]
+    l.act = [o.ticket, o.sent, rows, l.on_sheet(o.place), width, if last { 1 } else { 0 }, high, 0]
     if last {
         if l.held[n].place != 0 {
             l.left[l.leaving.to_u64()] = Left { picture: n.to_u32(), place: l.held[n].place }

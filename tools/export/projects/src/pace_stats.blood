@@ -231,6 +231,7 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     if pace_three(found, rows.len()) is .Some(allowed) { out.push("allowedThree", std.json.Value.from_u64(allowed)) }
     if found.get_view("receipts") is .Some(receipts) && receipts.is_array() { pace_presented(mut out, receipts, refresh) }
     if found.get_view("samples") is .Some(samples) && samples.len() > 1 { out.push("resources", pace_resources(samples)) }
+    if found.get_view("stock") is .Some(stock) { out.push("streamed", pace_stream(stock, rows)) }
     out.push("typical", media_number(beat))
     out.push("p95", media_number(pace_rank(gaps, 0.95)))
     out.push("over100", std.json.Value.from_u64(over))

@@ -21,12 +21,14 @@ bool quads_cells(Quads *q, unsigned side, unsigned cells, const uint32_t pack[2]
 void quads_piece(Quads *q, bool beside, unsigned cell, unsigned y, unsigned width, unsigned rows, const void *data);
 #endif
 #ifdef REND_LIBRARY
-// Pictures that a game shows by name, see docs/drawing.md. The number of the encoder for the best blocks that the card knows, or 0.
+// Pictures that a game shows by name, see docs/drawing.md. The number of the encoder for the best blocks that the card names, or 0.
 uint32_t quads_library_pack(void);
-// Makes room for equal layers with three smaller copies. False without any change if the card has none.
-bool quads_library(Quads *q, unsigned wide, unsigned high, unsigned layers, uint32_t pack);
-// Writes a rectangle of one layer, in texels of that copy. Those of blocks begin and end with whole ones.
-void quads_library_part(Quads *q, unsigned level, unsigned x, unsigned y, unsigned layer, unsigned width, unsigned rows, const void *data);
+// The longest side that a texture of this card can have.
+unsigned quads_side(void);
+// Makes room for one sheet with three smaller copies. False without any change if the card has none.
+bool quads_library(Quads *q, unsigned wide, unsigned high, uint32_t pack);
+// Writes a rectangle, in texels of that copy. Those of blocks begin and end with whole ones.
+void quads_library_part(Quads *q, unsigned level, unsigned x, unsigned y, unsigned width, unsigned rows, const void *data);
 #endif
 void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.
 

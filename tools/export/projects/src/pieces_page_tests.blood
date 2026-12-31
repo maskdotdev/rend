@@ -7,11 +7,12 @@ priv const PIECES_STILL: str = "(p => p.unfinished === 0 && p.painting === 0 && 
 struct PieceGame { project: std.json.Value, bytes: Vec<u8>, module: WasmModule, url: str }
 
 /// The museum, with some lines of its files changed, or the mosaic with the tiles of a server.
-priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "") -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = "", blocks: bool = false, library: str = "", side: u64 = 0) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let name = if server == "" { "museum" } else { "mosaic" }
     let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
     if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if side != 0 { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "side", std.json.Value.from_u64(side))) }
     if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
     let texts = Map.new<str, str>()
     for (file, from, to) in changes {
@@ -200,6 +201,18 @@ test "painted: WebKit: a painter that fails or stops leaves only its own piece e
 /// Stands in for a card that does not know these, until `hidden` names others.
 priv const PIECES_CARD: str = r#"var hidden = "@"; { const ask = WebGL2RenderingContext.prototype.getExtension
   WebGL2RenderingContext.prototype.getExtension = function(name) { return hidden && RegExp(hidden).test(name) ? null : ask.call(this, name) } }"#
+/// A driver that names these blocks and then refuses a texture of them, as the one of a phone does. That one also loses the card.
+priv const PIECES_REFUSES: str = r#"var tried = []; for (const name of ["texStorage2D", "texStorage3D"]) { const store = WebGL2RenderingContext.prototype[name]
+  WebGL2RenderingContext.prototype[name] = function(way, levels, format, ...size) {
+    if (![@].includes(format)) return store.call(this, way, levels, format, ...size)
+    tried.push(format)
+    store.call(this, way, levels, 1, ...size)
+    if (!%) return
+    const card = this.getExtension("WEBGL_lose_context")
+    card.loseContext()
+    setTimeout(() => card.restoreContext(), 100)
+  } }"#
+priv fn pieces_refuse(formats: str, loses: bool) -> str { PIECES_REFUSES.replace("@", formats).replace("%", "$loses") }
 priv const PIECES_KNOWS: str = "(gl => ['bptc', 'rgtc'].map(n => gl.getExtension('EXT_texture_compression_' + n) ? 1 : 0).concat(['astc', 'etc'].map(n => gl.getExtension('WEBGL_compressed_texture_' + n) ? 1 : 0), gl.getError()).join(''))($PAGE_CARD)"
 
 priv fn pieces_card(mut c: Chrome, url: str, hidden: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
@@ -252,7 +265,7 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
         c.close_tab(original)?
         let url = pieces_game(root, changes, "", true)?.url
         // The names that the card does not know, and the bytes of 20 pixels with what lies beside them.
-        for (hidden, bytes) in [("", 30u64), ("bptc|rgtc", 30), ("bptc|rgtc|etc", 40), ("bptc|astc", 90), ("compress", 100)] {
+        for (hidden, bytes) in [("", 30u64), ("bptc|rgtc", 30), ("etc", 30), ("bptc|rgtc|etc", 40), ("bptc|astc", 90), ("compress", 100)] {
             let (tab, picture, now) = pieces_start(mut c, url, hidden, drafts)?
             let known = c.say(tab, PIECES_KNOWS)?
             c.close_tab(tab)?
@@ -292,6 +305,59 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
         }
     }
 }
+
+/// Blocks that a driver refuses give way to the next kind, after one try each.
+priv fn pieces_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (_, exact, _) = pieces_start(mut c, pieces_game(root, [])?.url, "", false)?
+    let url = pieces_game(root, [], "", true)?.url
+    // EAC, then BC4 too, BC7, all four, and a card that is lost over EAC. With the tries come the bytes of 20 pixels.
+    for (formats, loses, tries, bytes) in [("0x9270", false, 1u64, 30u64), ("0x9270, 0x8dbb", false, 2, 40), ("0x8e8c", false, 1, 30),
+        ("0x8e8c, 0x93b0, 0x9270, 0x8dbb", false, 4, 100), ("0x9270", true, 1, 30), ("0x8e8c, 0x9270", true, 2, 30)] {
+        let what = "with a driver that refuses $formats${if loses { " and loses the card" } else { "" }}"
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${pieces_refuse(formats, loses)}")?
+        c.go(tab, url)?
+        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, "advance(1, 0); String(tried.length)", "$tries")?
+        c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+        let _ = c.ask(tab, "advance(1)")?
+        pieces_rest(mut c, tab, what)?
+        let by = pond_apart(exact, c.look(tab)?, PIECES_WIDE[0])
+        if by.mean > 1500 || bytes == 100 && by.mean != 0 { fail Invalid { message: "The picture is ${by.mean} apart $what" } }
+        let cells = c.ask(tab, "rendPieces().cells")?.as_u64() ?? 0
+        if cells != (16u64 << 20) / (256 * 256 * bytes / 20) { fail Invalid { message: "There are $cells places $what" } }
+        if c.ask(tab, "tried.length")?.as_u64() != .Some(tries) { fail Invalid { message: "The page tried again $what" } }
+    }
+}
+
+/// Chrome on an Adreno 830 keeps blocks only when they begin at the top of a layer, and reports no error for the others.
+const PIECES_DROPS: str = r#"var dropped = 0, kept = 0; { const send = WebGL2RenderingContext.prototype.compressedTexSubImage3D
+  WebGL2RenderingContext.prototype.compressedTexSubImage3D = function(way, level, x, y, ...rest) {
+    if (y) dropped++
+    else { kept++; send.call(this, way, level, x, y, ...rest) }
+  } }"#
+
+/// These pieces are so large that a painter makes them in four bands.
+priv fn pieces_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let large = ("src/museum.blood", "width: 256, height: 256", "width: 512, height: 512")
+    let (_, exact, _) = pieces_start(mut c, pieces_game(root, [large.clone()], "", false, "", 512)?.url, "", false)?
+    let url = pieces_game(root, [large], "", true, "", 512)?.url
+    for hidden in ["", "bptc|rgtc"] {
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", hidden)}\n$PIECES_DROPS")?
+        c.go(tab, url)?
+        c.until(tab, PAGE_READY, "ready")?
+        let _ = c.ask(tab, "advance(1)")?
+        pieces_rest(mut c, tab, "with a driver that drops blocks")?
+        let by = pond_apart(exact, c.look(tab)?, PIECES_WIDE[0])
+        if (c.ask(tab, "kept")?.as_u64() ?? 0) == 0 { fail Invalid { message: "No blocks went to the card" } }
+        if by.mean > 1500 { fail Invalid { message: "The picture is ${by.mean} apart with a driver that drops ${c.say(tab, "String(dropped)")?} blocks" } }
+    }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: large pieces of blocks are whole with a driver that keeps only what begins at the top" { provide { std.sys.Host } { pieces_in("chromium", "dropped") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: blocks that a driver names and then refuses give way to others" { provide { std.sys.Host } { pieces_in("chromium", "refused") } }
 
 @tag("browser") @timeout(ms: 180000)
 test "painted: blocks take less of the card, look the same and give way to bytes on one that has none" { provide { std.sys.Host } { pieces_in("chromium", "blocks") } }
@@ -602,6 +668,8 @@ priv fn pieces_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys
             "walk" => pieces_walk(root, mut c)?,
             "fail" => pieces_fail(root, mut c)?,
             "blocks" => pieces_blocks(root, mut c)?,
+            "refused" => pieces_refused(root, mut c)?,
+            "dropped" => pieces_dropped(root, mut c)?,
             _ => pieces_served(root, mut c)?,
         } }
         let thrown = chrome_close(move c)

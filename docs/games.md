@@ -192,6 +192,28 @@ The game plays itself at the full resolution of the screen. After three seconds 
 
 **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
+Nobody sees the console of a phone. The command therefore prints which browser opened the page and what went wrong in it: a shader that does not compile, a painter that stopped, a lost graphics card or a picture that has one color all over.
+
+To measure what people see while they play, add `--touch` to `--on page`. The page then asks for a finger that keeps moving. The game never hears of it, so the bot plays on, and the report counts the pictures with a finger on the screen.
+
+**A game with [painted pieces](drawing.md#paint-parts-of-the-picture) or a [library](drawing.md#show-pictures-by-name)** also hears in a browser whether they came in time:
+
+```text
+  nothing to show for a place on 0 pictures, at most 0 at once and 0 ms on end
+  something coarser on 14 pictures, at most 3 at once and 90 ms on end
+  painted pieces: at most 127 cells taken, 48.0 MiB on the card, 57.0 MiB sent there while measuring
+  sending 0.05 ms a picture, at most 0.30, on top of the work, tiles kept 6.4 MiB, script memory 12.8 MiB, at most 24.6
+```
+
+The bytes on the card are those of the textures that the player asked for. A page cannot see how much memory the card has or what a driver adds. Script memory comes from browsers that tell it and leaves out the workers that paint. Tiles with a relative address need a server beside the page. `--files FOLDER` serves the files of a folder there, and the report says how many the page fetched.
+
+[`benchmarks/voyage`](../benchmarks/voyage/src/make.blood) makes three games for this, one with painted ground from tiles, one with a library that does not fit into memory and one with both. They travel over a made-up sea by themselves, slowly, fast and with jumps, once around in a minute.
+
+```sh
+./rend blood run voyage.main -- .rend/voyage
+./rend pace ./.rend/voyage/both --files .rend/voyage/tiles --on chrome --seconds 60
+```
+
 Compare missed intervals against a fixed target. A steady 30 pictures a second misses one interval per picture at 60 Hz (`lateAt60`) and three at 120 Hz. The Mac also reports `lateAtMax` against the screen's stated maximum (`refresh`). A variable refresh screen can run below that maximum. These counts estimate missed opportunities from gaps between submissions. They cannot tell you how often the panel actually refreshed. The median interval gives the observed rhythm (`display` in Hz), so a steady 30 can show zero misses against its own rhythm (`late`).
 
 The portable player asks the graphics driver for vertical sync. If the driver refuses, Rend asks SDL to schedule callbacks at the display's current rate, or 60 Hz when the rate is unknown. It checks again on a screen change or resume and respects an explicit `SDL_MAIN_CALLBACK_RATE`. Some platforms control the callback loop themselves and ignore this hint.

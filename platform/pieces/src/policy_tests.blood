@@ -441,16 +441,47 @@ test "pieces: a card that keeps blocks gets as many bytes in a frame, which are 
             all[0].budget(0, 0, 2)
             frames += 1
             let now = 0u32
+            let whole = false
             while all[0].upload() is .Some(u) {
-                assert u.width == 512 && u.rows % 8 == 0 && u.y / band(512) == (u.y + u.rows - 1) / band(512)
+                assert u.width == 512
+                if packed & (if u.beside { PACKED_BESIDE } else { PACKED_COLOR }) != 0 { assert u.y == 0 && u.rows == 512; whole = true }
+                else { assert u.rows % 8 == 0 && u.y / band(512) == (u.y + u.rows - 1) / band(512) }
                 now += u.rows * 512 * (if u.beside { beside } else { color }) / 2
                 last = u.last
             }
-            assert now <= 2 * UNIT
+            assert whole || now <= 2 * UNIT
             bytes += now
         }
-        assert last && bytes == 512 * 512 * (color + beside) / 2 && frames == (bytes + 2 * UNIT - 1) / (2 * UNIT)
+        assert last && bytes == 512 * 512 * (color + beside) / 2
+        // The colors are four units in blocks and 16 without, what lies beside two and four.
+        assert frames == (if packed == 0 { 10u32 } else if packed == PACKED_COLOR { 3 } else if packed == PACKED_BESIDE { 9 } else { 2 })
     }
+}
+
+test "pieces: blocks wait for the whole piece, and a frame that sent something has no room for one that is too large" {
+    let all = states(4, 1)
+    assert all[0].open(4, 2, 0, PACKED_COLOR | PACKED_BESIDE)
+    let list = shows([(1, 0, 100), (2, 0, 90)])
+    assert all[0].settle(mut list, 0)
+    let tickets = [0u32, 0]
+    for i in 0..2u64 {
+        let .Some(n) = all[0].next() else { assert false; return }
+        tickets[i] = all[0].start(n, 0)
+    }
+    for i in 0..3u64 {
+        assert all[0].painted(tickets[1], 128, false)
+        all[0].budget(0, 0, 5)
+        assert all[0].upload() is .None
+    }
+    assert all[0].painted(tickets[1], 128, false)
+    for _ in 0..4 { assert all[0].painted(tickets[0], 128, true) }
+    let order: Vec<(u32, bool, u32)> = []
+    for frame in 0..3u32 {
+        all[0].budget(0, 0, 5)
+        while all[0].upload() is .Some(u) { assert u.y == 0 && u.rows == 512; order.push((u.ticket, u.beside, frame)) }
+    }
+    // Five units hold the four of one piece, and not the two beside it as well.
+    assert order.len() == 3 && order[0].2 == 0 && order[1].2 == 1 && order[2].2 == 2
 }
 
 test "pieces: another card can have more places, and drafts of any width have room for whole blocks" {

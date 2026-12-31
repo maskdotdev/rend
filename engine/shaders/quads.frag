@@ -5,7 +5,7 @@
 uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
 // @PIECES@ uniform highp sampler2DArray uPieces; // painted while the game runs, one level
-// @LIBRARY@ uniform highp sampler2DArray uLibrary; // pictures that a game shows by name, with smaller copies
+// @LIBRARY@ uniform highp sampler2D uLibrary; // pictures that a game shows by name, with smaller copies
 // @BESIDE@ #define REND_BESIDE 1
 // @BESIDE@ uniform highp sampler2DArray uBeside;
 // @PAGES@ flat in uint vPage;
@@ -52,11 +52,11 @@ vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 // above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
     // @PIECES@ if (vPage == 14u) return textureLod(uPieces, painted(place), 0.0);
-    // @LIBRARY@ float halved = float(vPage >> 9u); // see quads.vert, and 0 on any other page
+    // @LIBRARY@ float halved = float(vPage >> 10u); // see quads.vert, and 0 on any other page
     // @LIBRARY@ level = max(level, halved);
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
     place = clamp(place, from + rim, from + part - rim);
-    // @LIBRARY@ if ((vPage & 15u) == 15u) return textureLod(uLibrary, vec3(place / vSheet, float(vPage >> 4u & 31u)), level - halved);
+    // @LIBRARY@ if ((vPage & 15u) == 15u) return textureLod(uLibrary, (place + vec2((uvec2(vPage >> 4u, vPage >> 7u) & 7u) << (11u + (vPage >> 10u)))) / vSheet, level - halved);
     // @PICK@ return textureLod(uPage@N@, place / vSheet, level);
     return textureLod(uAtlas, place / vSheet, level);
 }

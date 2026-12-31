@@ -164,7 +164,7 @@ priv const LIBRARY_DESK: str = r#"
 pub fn rend_library_size() -> u32 { std.mem.size_of<pieces.Library>().to_u32() }
 
 @export("rend_library_open")
-pub fn rend_library_open(mut l: [pieces.Library], table: [u32], memory_kib: u32, blocks: u32) -> u32 { l[0].open(table, memory_kib, blocks != 0) }
+pub fn rend_library_open(mut l: [pieces.Library], table: [u32], memory_kib: u32, blocks: u32, most: u32) -> u32 { l[0].open(table, memory_kib, blocks != 0, most) }
 
 @export("rend_library_side")
 pub fn rend_library_side(l: [pieces.Library], down: u32) -> u32 { l[0].side(down != 0) }

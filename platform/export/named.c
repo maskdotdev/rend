@@ -39,7 +39,7 @@ bool library_room(size_t size, LibraryRoom *room) { return (room->bytes = malloc
 void library_leave(LibraryRoom room) { free(room.bytes); }
 
 void library_copy(LibraryRoom room, const LibraryCopy *c) {
-    quads_library_part(n.quads, c->level, c->x, c->y, c->layer, c->width, c->height, room.bytes + c->at);
+    quads_library_part(n.quads, c->level, c->x, c->y, c->width, c->height, room.bytes + c->at);
 }
 
 uint32_t library_ask(LibraryCall call, uint32_t a, uint32_t b, uint32_t act[8]) {
@@ -75,10 +75,10 @@ bool named_open(Game *game, Slice world, const char *folder, char *error) {
     return true;
 }
 
-// The policy begins with an empty card that has blocks or not. The answer is the most layers that the game lets it have.
+// The policy begins with an empty card that has blocks or not. The answer is the most layers that the game and the card let it have.
 static uint32_t begin(void) {
     memset(vm_view(n.game, n.state), 0, (size_t)n.state.words * 4);
-    return ASK(VM_LIBRARY_OPEN, STATE, n.table.at, n.table.words, SESSION_LIBRARY_MEMORY * 1024, n.pack != 0);
+    return ASK(VM_LIBRARY_OPEN, STATE, n.table.at, n.table.words, SESSION_LIBRARY_MEMORY * 1024, n.pack != 0, quads_side());
 }
 
 bool named_show(Quads *quads, char *error) {
@@ -97,15 +97,19 @@ bool named_show(Quads *quads, char *error) {
     }
     for (;;) {
         if (n.layers < 2) return refuse("Give library.memoryMiB room for at least two layers");
-        const uint32_t wide = ASK(VM_LIBRARY_SIDE, STATE, 0), high = ASK(VM_LIBRARY_SIDE, STATE, 1);
-        if (*error) return false;
-        while (n.layers > 1 && !quads_library(quads, wide, high, n.layers, n.pack)) n.layers = n.layers == 3 ? 2 : n.layers / 2;
-        if (n.layers > 1) break;
+        bool made = false;
+        while (n.layers > 1) {
+            ASK(VM_LIBRARY_LOST, STATE, n.layers);
+            const uint32_t wide = ASK(VM_LIBRARY_SIDE, STATE, 0), high = ASK(VM_LIBRARY_SIDE, STATE, 1);
+            if (*error) return false;
+            if ((made = quads_library(quads, wide, high, n.pack))) break;
+            n.layers = n.layers == 3 ? 2 : n.layers / 2;
+        }
+        if (made) break;
         if (!n.pack) return refuse("The graphics card has no memory for the pictures of the library");
-        n.pack = 0; // A driver may name blocks that it does not take in such a texture.
+        n.pack = 0; // A driver may name blocks that it does not take.
         n.layers = begin();
     }
-    ASK(VM_LIBRARY_LOST, STATE, n.layers);
     library_card(n.pack);
     return n.begun = !*error;
 }
