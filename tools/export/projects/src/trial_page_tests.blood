@@ -175,10 +175,35 @@ priv const PROBE_TILES: str = "tiles:[{address:\"https://Tiles.invalid/day/{z}/{
 test "trial page: the addresses of tiles are known by their numbers" {
     let tiles = page_tiles(PROBE_TILES)
     assert std.text.join(tiles, " ") == "https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1 near/{y}-{x}-{z} ../a b/{z}/{x}/{y}"
-    assert page_tile(tiles, "https://Tiles.invalid/day/3/40/5.bin?key=1") && page_tile(tiles, "near/1-2-3")
+    let paths = [page_fixed(page_sample(tile, "1"), page_sample(tile, "2")) for tile in tiles]
+    assert page_tile(paths, "https://Tiles.invalid/day/3/40/5.bin?key=1") && page_tile(paths, "near/1-2-3")
     for url in ["https://Tiles.invalid/day/3/40/5.bin", "https://Tiles.invalid/day/3/40/.bin?key=1", "https://Tiles.invalid/day/3/40/5.bin?key=12", "https://Tiles.invalid/Day/3/40/5.bin?key=1", "https://Tiles.invalid/night/3/40/5.bin?key=1", ""] {
-        assert !page_tile(tiles, url)
+        assert !page_tile(paths, url)
     }
+}
+
+test "trial page: read escaped tile names exactly as the page reads them" {
+    let host = r#"tiles:[{address:"q\"s/{x}/{y}/{z}",mostKiB:8},{address:"a\\b/{z}/{x}/{y}",mostKiB:8},{address:"caf\u00e9/{z}/{x}/{y}",mostKiB:8}]"#
+    let names = page_tiles(host)
+    assert names.len() == 3 && names[0] == "q\"s/{x}/{y}/{z}" && names[1] == "a\\b/{z}/{x}/{y}" && names[2] == "café/{z}/{x}/{y}"
+    assert page_tiles("{address:\"broken\\").is_empty()
+    assert page_tiles(r#"{address:"\q",mostKiB:8},{noaddress:"elsewhere",mostKiB:8}"#).is_empty()
+}
+
+test "trial page: a coordinate ends before the first digit of a suffix" {
+    let tiles = [page_fixed("tiles/10/11.bin", "tiles/20/22.bin")]
+    assert page_tile(tiles, "tiles/30/415.bin")
+    assert !page_tile(tiles, "tiles/3/415.bin") && !page_tile(tiles, "tiles/30/4.bin")
+}
+
+test "trial page: only the coordinate positions may vary" {
+    let addresses = [page_fixed("https://rend-x.invalid/rend-z/1/1?tag=rend-y#one", "https://rend-x.invalid/rend-z/2/2?tag=rend-y#one")]
+    assert page_tile(addresses, "https://rend-x.invalid/rend-z/40/5?tag=rend-y")
+    assert !page_tile(addresses, "https://rend-x.invalid/999/40/5?tag=rend-y")
+    assert !page_tile(addresses, "https://rend-x.invalid/rend-z/40/4294967296?tag=rend-y")
+    assert page_sample("p/{x}/{z}/{x}/{y}", "1") == "p/1/1/{x}/1"
+    assert page_fixed("a/1", "a/3").is_empty()
+    assert page_fixed("a/1", "a/22").is_empty()
 }
 
 /// Asks for something from the page or from a worker and complains about any answer but an empty tile.
@@ -202,22 +227,43 @@ test "trial page: each tile counts as one that the server does not have, and all
                 // Beside the page, where a file of the same name is not read. Nor is it when a page names it in full.
                 ("near/5-40-3", ""), ("../a b/3/40/5", ""), ("near/5-40-x", "asked for https://page.invalid/near/5-40-x"), ("SECRET", "refused"),
             ] {
-                let made = lab_new()?
-                defer lab_end(move made)
-                try { std.sys.Fs.create_dir_mode("${made.dir}/near", STORE_FOLDER)? } catch { std.sys.IoError { .. } => fail Invalid { message: "no folder" } }
-                for name in ["5-40-3", "5-40-x"] { build_write("${made.dir}/near/$name", "private")? }
-                let code = PROBE_ASKS.replace("WORKER", worker).replace("PLACE", if place == "SECRET" { "file://${made.dir}/near/5-40-3" } else { place })
-                let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
-                let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
-                    .Ran { .. } => ""
-                    .Broke { message } => message
-                    .Unseen { message } => "unseen: $message"
-                }
-                // Each browser has its own words for a file that it does not read.
-                if place == "SECRET" && done != "" && !done.starts_with("unseen") && !done.contains("a tile came as 2") { done = "refused" }
-                assert "$kind $worker ${if said != "" && done.contains(said) { said } else { done }}" == "$kind $worker $said"
+                probe_place(host, kind, worker, place, said)?
             }
         } }
+    }
+}
+
+priv fn probe_place(host: str, kind: str, worker: str, place: str, said: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    try { std.sys.Fs.create_dir_mode("${made.dir}/near", STORE_FOLDER)? } catch { std.sys.IoError { .. } => fail Invalid { message: "no folder" } }
+    for name in ["5-40-3", "5-40-x"] { build_write("${made.dir}/near/$name", "private")? }
+    let code = PROBE_ASKS.replace("WORKER", worker).replace("PLACE", if place == "SECRET" { "file://${made.dir}/near/5-40-3" } else { place })
+    let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
+    let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
+        .Ran { .. } => ""
+        .Broke { message } => message
+        .Unseen { message } => "unseen: $message"
+    }
+    // Each browser has its own words for a file that it does not read.
+    if place == "SECRET" && done != "" && !done.starts_with("unseen") && !done.contains("a tile came as 2") { done = "refused" }
+    assert "$kind $worker ${if said != "" && done.contains(said) { said } else { done }}" == "$kind $worker $said"
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: each tile keeps the literals the browser sees" {
+    provide { std.sys.Host } {
+        let tiles = r#"tiles:[{address:"tiles/rend-x/{z}/{x}/{y}",mostKiB:8},{address:"https://REND-X.invalid/{z}/{x}/{y}",mostKiB:8},{address:"tiles/{z}/{x}/{y}?tag=rend-z",mostKiB:8},{address:"rend-x/{z}/../{x}/{y}",mostKiB:8},{address:"q\"s/{z}/{x}/{y}",mostKiB:8},{address:"a\\b/{z}/{x}/{y}",mostKiB:8},{address:"map/{z}0/{x}{y}#here",mostKiB:8},{address:"https://tile.invalid:{z}/{x}/{y}",mostKiB:8}]"#
+        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(html_deflate(std.bytes.of_str(tiles)))}</script>"
+        for kind in ["chromium", "webkit"] {
+            for place in ["tiles/rend-x/3/40/5", "https://rend-x.invalid/3/40/5", "tiles/3/40/5?tag=rend-z", "rend-x/40/5", "q%22s/3/40/5", "a/b/3/40/5", "map/30/405#here", "https://tile.invalid:3434/40/5"] {
+                probe_place(host, kind, "false", place, "")?
+            }
+            for place in ["999/40/5", "tiles/3/40/5?tag=3", "map/3/405"] {
+                probe_place(host, kind, "true", place, "asked for https://page.invalid/$place")?
+            }
+        }
     }
 }
 

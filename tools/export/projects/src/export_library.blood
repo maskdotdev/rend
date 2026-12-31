@@ -19,14 +19,20 @@ fn ExportLiteral.takes(mut r: ExportLiteral, sign: str) -> bool {
     true
 }
 
+/// Read one string from bundled settings without copying the rest of the page.
+priv fn export_quoted(text: str, from: u64) -> (str, u64) fails { Invalid } {
+    if from >= text.len() || text.byte(from) != 34 { fail export_unread() }
+    let at = from + 1
+    while at < text.len() && text.byte(at) != 34 { at += if text.byte(at) == 92 { 2 } else { 1 } }
+    if at >= text.len() { fail export_unread() }
+    let value = std.json.Value.parse(text[from..at + 1]) ?? fail export_unread()
+    (value.as_str() ?? fail export_unread(), at + 1)
+}
+
 fn ExportLiteral.string(mut r: ExportLiteral) -> str fails { Invalid } {
-    let from = r.at
-    if !r.takes("\"") { fail export_unread() }
-    while r.at < r.text.len() && r.text.byte(r.at) != 34 { r.at += if r.text.byte(r.at) == 92 { 2 } else { 1 } }
-    if r.at >= r.text.len() { fail export_unread() }
-    r.at += 1
-    let value = std.json.Value.parse(r.text[from..r.at]) ?? fail export_unread()
-    value.as_str() ?? fail export_unread()
+    let (word, after) = export_quoted(r.text, r.at)?
+    r.at = after
+    word
 }
 
 fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { Invalid } {

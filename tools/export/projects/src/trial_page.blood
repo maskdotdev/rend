@@ -17,9 +17,9 @@ priv const PAGE_FAR: str = "^(?!file:|data:|blob:|about:)"
 /// Where a page with tiles seems to lie. No browser fetches from beside a file, not even to be told that nothing is there. The name
 /// can never belong to a server, and every request to it is answered or refused here.
 priv const PAGE_HOME: str = "https://page.invalid/"
-/// The addresses of tiles as the browser will ask for them. Words stand in for the numbers, since it would encode the braces.
+/// Let the browser resolve ordinary URLs, including dot segments, escaped paths and port numbers.
 priv const PAGE_PLACES: str = r#"function () {
-    return { places: TILES.map(tile => new URL(tile.replace('{z}', 'rend-z').replace('{x}', 'rend-x').replace('{y}', 'rend-y'), HOME).href) }
+    return { places: TILES.map(tile => new URL(tile, HOME).href) }
 }"#
 /// Copies the canvas after some frames. Only the game can choose its context, and the buffer of a WebGL one may be gone as soon as
 /// the picture is on the screen. Then a screenshot counts, but only of a canvas that fills the page.
@@ -69,8 +69,8 @@ priv struct TrialPage {
     /// Hears the orders: a session of Chromium, or a page of WebKit in `context` whose target is in `targets`.
     page: str = "", context: str = "", targets: Vec<(str, str)> = [],
     patience: u64 = PAGE_PATIENCE, frames: u64 = PAGE_FRAMES,
-    /// Where the tiles of painted pieces lie, as the browser asks for them. Each one counts as a tile that the server does not have.
-    tiles: Vec<str> = [],
+    /// The addresses from the page and the fixed parts of each one after the browser has resolved it.
+    tiles: Vec<str> = [], places: Vec<Vec<str>> = [],
     loaded: bool = false,
     /// The window was closed, or the whole browser ended.
     gone: bool = false, ended: bool = false,
@@ -473,12 +473,12 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
             let before = p.page.clone()
             let request = field(params, "requestId").encode()
             p.page = of.clone()
-            let _ = if page_tile(p.tiles, explain_text(field(params, "request"), "url")) {
+            let _ = if page_tile(p.places, explain_text(field(params, "request"), "url")) {
                 page_send(mut p, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":204,\"responseHeaders\":[{\"name\":\"access-control-allow-origin\",\"value\":\"*\"}]}")?
             } else { page_send(mut p, "Fetch.continueRequest", "{\"requestId\":$request}")? }
             p.page = before
         }
-        "Network.requestIntercepted" => if page_tile(p.tiles, explain_text(field(params, "request"), "url")) {
+        "Network.requestIntercepted" => if page_tile(p.places, explain_text(field(params, "request"), "url")) {
             let _ = page_send(mut p, "Network.interceptRequestWithResponse", "{\"requestId\":${field(params, "requestId").encode()},\"content\":\"\",\"base64Encoded\":false,\"mimeType\":\"text/plain\",\"status\":204,\"statusText\":\"No Content\",\"headers\":{\"access-control-allow-origin\":\"*\"}}")?
         } else {
             page_asked(mut p, explain_text(field(params, "request"), "url"))
@@ -498,47 +498,82 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
 
 priv fn page_asked(mut p: TrialPage, url: str) {
     for near in ["file:", "data:", "blob:", "about:"] { if url.starts_with(near) { return } }
-    if page_tile(p.tiles, url) { return }
+    if page_tile(p.places, url) { return }
     p.problems.push("the game asked for $url")
 }
 
 /// The addresses in the settings of a page's painted pieces, such as `https://host/{z}/{x}/{y}`.
 priv fn page_tiles(host: str) -> Vec<str> {
     let out: Vec<str> = []
-    let from = export_find(host, "address:\"", 0)
-    while from < host.len() {
-        let at = from + 9
-        let end = export_find(host, "\"", at)
-        if host[end..].starts_with("\",mostKiB:") { out.push(host[at..end].clone()) }
-        from = export_find(host, "address:\"", at)
+    let key = "{address:"
+    let at = export_find(host, key, 0)
+    while at < host.len() {
+        at += key.len()
+        let (address, after) = export_quoted(host, at) ?? ("", at)
+        if address != "" && host[after..].starts_with(",mostKiB:") { out.push(address) }
+        at = export_find(host, key, after)
     }
     out
 }
 
-/// Gives every address its host, by the rules of the browser that will ask for it.
-priv fn page_places(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
-    if p.tiles.is_empty() { return }
-    let tiles = "[${std.text.join([string_value(tile).encode() for tile in p.tiles], ",")}]"
-    let said = page_look(mut p, PAGE_PLACES.replace("HOME", string_value(PAGE_HOME).encode()).replace("TILES", tiles), PAGE_ANSWER)?
-    p.tiles = [(one.as_str() ?? "").replace("rend-z", "{z}").replace("rend-x", "{x}").replace("rend-y", "{y}") for one in player_items(said, "places")]
+/// Like the player, replace the first occurrence of each coordinate.
+priv fn page_sample(tile: str, digit: str) -> str {
+    let out = tile.clone()
+    for name in ["{z}", "{x}", "{y}"] {
+        let at = export_find(out, name, 0)
+        if at < out.len() { out = "${out[..at]}$digit${out[at + name.len()..]}" }
+    }
+    out
 }
 
-/// Whether one of the addresses becomes `url` with numbers for {z}, {x} and {y}.
-priv fn page_tile(tiles: [str], url: str) -> bool {
-    for tile in tiles {
-        let parts = tile.split("{")
-        if parts.len() != 4 || !url.starts_with(parts[0]) { continue }
-        let at = parts[0].len()
-        let fits = true
-        for part in parts[1..] {
-            let first = at
-            while at < url.len() && url.byte(at) >= '0' && url.byte(at) <= '9' { at += 1 }
-            let rest = part[export_find(part, "}", 0) + 1..]
-            if at == first || !url[at..].starts_with(rest) { fits = false; break }
-            at += rest.len()
-        }
-        if fits && at == url.len() { return true }
+/// Only the digits that change between two requests stand for numbers. A literal in the path, host or query cannot
+/// turn into a coordinate, even if another component went away with a "..". Fragments never reach the server.
+priv fn page_fixed(a: str, b: str) -> Vec<str> {
+    let end = export_find(a, "#", 0)
+    if end != export_find(b, "#", 0) || end == 0 { return [] }
+    let parts: Vec<str> = []
+    let at: u64 = 0
+    for i in 0..end {
+        if a.byte(i) == b.byte(i) { continue }
+        if a.byte(i) != '1' || b.byte(i) != '2' || parts.len() >= 3 { return [] }
+        parts.push(a[at..i].clone())
+        at = i + 1
     }
+    parts.push(a[at..end].clone())
+    parts
+}
+
+priv fn page_places(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
+    if p.tiles.is_empty() { return }
+    let samples: Vec<str> = []
+    for tile in p.tiles { for digit in ["1", "2"] { samples.push(string_value(page_sample(tile, digit)).encode()) } }
+    let tiles = "[${std.text.join(samples, ",")}]"
+    let said = page_look(mut p, PAGE_PLACES.replace("HOME", string_value(PAGE_HOME).encode()).replace("TILES", tiles), PAGE_ANSWER)?
+    let places = player_items(said, "places")
+    if places.len() != samples.len() { fail Invalid { message: "the browser did not resolve the tile addresses" } }
+    p.places = [page_fixed(places[2 * i].as_str() ?? "", places[2 * i + 1].as_str() ?? "") for i in 0..p.tiles.len()]
+}
+
+/// At most three u32 numbers. A literal may start with digits and two numbers may be side by side.
+priv fn page_matches(parts: [str], url: str) -> bool {
+    if parts.len() == 0 || !url.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    if parts.len() == 1 { return url.len() == at }
+    let number: u64 = 0
+    for i in at..std.num.min(at + 10, url.len()) {
+        let d = url.byte(i)
+        if d < '0' || d > '9' { break }
+        number = number * 10 + (d - '0').to_u64()
+        if number > 0xffffffff { break }
+        if page_matches(parts[1..], url[i + 1..]) { return true }
+        if number == 0 { break }
+    }
+    false
+}
+
+priv fn page_tile(places: [Vec<str>], url: str) -> bool {
+    let end = export_find(url, "#", 0)
+    for parts in places { if page_matches(parts, url[..end]) { return true } }
     false
 }
 
