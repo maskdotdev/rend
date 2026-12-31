@@ -10,8 +10,6 @@ priv const REPEAT_MOST: u64 = 8
 priv const REPEAT_PAGES: u64 = 11 // with them, as a phone reads 16 textures in all
 priv const PACKET_SIZED: str = "#define REND_SIZED_STAGE 1\n"
 priv const PACKET_MATERIAL: str = "#define REND_MATERIAL 1\n"
-/// The last part of every PNG, which is empty and has its checksum.
-priv const PACKET_PNG_END: [u8; 12] = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]
 priv const PACKET_PNG: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
 
 /// The files of a package from the repository. An empty name stands for a picture that the game does not have.
@@ -298,11 +296,26 @@ priv fn packet_repeated(images: [Vec<u8>], back: [u8]) -> Vec<u8> fails { Invali
         if side < 64 || side > 1024 || side & (side - 1) != 0 || packet_side(image, 20) != side { fail packet_invalid("Pictures that repeat are squares of 64, 128, 256, 512 or 1024 pixels a side") }
         if side != packet_side(images[0], 16) { fail packet_invalid("Pictures that repeat need the same size") }
         if image[24] != 8 || image[25] != 6 { fail packet_invalid("Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha") }
-        if image[image.len() - 12..] != PACKET_PNG_END { fail packet_invalid("A picture that repeats is cut short. Save it again.") }
+        packet_ended(image)?
     }
     let table = packet_table("RPR1", images, "Reduce the pictures that repeat to fit the 16 MiB artwork limit")?
     for byte in back { table.push(byte) }
     table
+}
+
+/// Every part of a PNG but the last is whole when a file was cut there or goes on, so no checksum tells.
+priv fn packet_ended(image: [u8]) fails { Invalid } {
+    let at = 8u64
+    while at + 12 <= image.len() {
+        let next = at + 12 + packet_side(image, at)
+        if packet_has(image, at + 4, "IEND") {
+            if next != at + 12 { fail packet_invalid("A picture that repeats has data in its last part, which has to be empty. Save it again.") }
+            if next != image.len() { fail packet_invalid("A picture that repeats has data after its end. Save it again.") }
+            return
+        }
+        at = next
+    }
+    fail packet_invalid("A picture that repeats is cut short. Save it again.")
 }
 
 /// The pictures that repeat and where the backgrounds begin behind them.
