@@ -11,6 +11,8 @@ bool named_settle(uint32_t *list, uint32_t words, uint32_t width, uint32_t heigh
 // Sends what fits into this refresh, before anything is drawn. `began` is when the first upload for it did, on the clock of
 // CACurrentMediaTime. Returns whether a picture has to be drawn again.
 bool named_fill(double began, char error[512]);
+// Whether every picture that the game asked for has come or failed.
+bool named_resting(void);
 void named_close(void);
 #ifdef REND_PREVIEW
 // Like pieces_try and pieces_exchange.

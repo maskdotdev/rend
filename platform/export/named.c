@@ -29,7 +29,7 @@ static bool refuse(const char *why) {
 static uint32_t milliseconds(void) { return (uint32_t)SDL_GetTicks(); }
 
 uint64_t library_clock(void) { return SDL_GetTicksNS(); }
-void library_say(const char *what) { SDL_Log("%s: %s", SESSION_NAME, what); }
+void library_say(const char *what, bool damaged) { (void)damaged; SDL_Log("%s: %s", SESSION_NAME, what); }
 
 bool library_read(size_t at, size_t size, void *to) {
     return SDL_SeekIO(n.file, (Sint64)at, SDL_IO_SEEK_SET) >= 0 && SDL_ReadIO(n.file, to, size) == size;

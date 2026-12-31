@@ -18,6 +18,8 @@ bool library_fill(bool drawn, uint64_t began);
 void library_sent(void);
 // The policy just learned what the next picture needs. What it asks for begins at once.
 void library_settled(void);
+// Whether nothing is on its way and the policy wanted nothing more, which it says after each picture.
+bool library_resting(void);
 // Waits for the strip that is being opened.
 void library_close(void);
 
@@ -37,4 +39,6 @@ void library_copy(LibraryRoom room, const LibraryCopy *copy);
 typedef enum { LIBRARY_BUDGET, LIBRARY_NEXT, LIBRARY_DECODE, LIBRARY_ARRIVED, LIBRARY_FAILED } LibraryCall;
 uint32_t library_ask(LibraryCall call, uint32_t a, uint32_t b, uint32_t act[8]);
 uint64_t library_clock(void); // Nanoseconds.
-void library_say(const char *what);
+// Once for each kind of trouble until the library is opened again. `damaged` is the fault of a picture or of the opener, and otherwise this
+// computer has no memory or cannot read.
+void library_say(const char *what, bool damaged);

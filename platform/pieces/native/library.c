@@ -18,21 +18,24 @@ enum {
 
 typedef struct { LibraryRoom room; uint32_t rows; } Strip;
 
+// Why a picture does not come. Only the last one is the fault of the picture or of what opens it.
+typedef enum { FINE, REFUSED, DAMAGED } Trouble;
+
 // A picture on its way. `turn` is its place in the queue of the thread or 0. `got` are the rows that it opened, `told` those that the policy knows.
 typedef struct {
     uint32_t ticket, picture, base, turn, wide, high, got, told;
-    bool failed;
+    Trouble failed;
     Strip strips[STRIPS];
 } Job;
 
 static Job jobs[COMING];
 static uint32_t *words; // The table, and behind it `places`.
-static const uint32_t *places;
+static uint32_t *places; // The thread alone uses them once it runs.
 static size_t count, head, waiting; // `head` are the bytes in front of the pictures and `waiting` those of strips.
 static uint32_t format, turns, spent; // Microseconds.
 static uint64_t last, start; // of the uploads for one picture on the screen.
 static uint64_t rested; // When the policy wanted nothing and nothing was on its way, or 0 since then.
-static bool started, closing, steady, spoke;
+static bool started, closing, steady, spoke[DAMAGED + 1];
 static pthread_t thread;
 static pthread_mutex_t door = PTHREAD_MUTEX_INITIALIZER; // For the jobs and `waiting`.
 static pthread_cond_t moved = PTHREAD_COND_INITIALIZER;
@@ -78,25 +81,34 @@ static void finish(uint32_t ticket) {
     pthread_cond_signal(&moved);
 }
 
-static uint8_t *file_of(uint32_t picture) {
+// The caller frees `data`.
+static Trouble file_of(uint32_t picture, uint8_t **data) {
     const size_t at = places[2 * picture], size = places[2 * picture + 1];
     const uint32_t *row = words + 3 * picture;
-    uint8_t *data = size < 16 ? NULL : malloc(size);
     uint32_t sides[2];
-    if (data && library_read(head + at, size, data)) {
-        memcpy(sides, data + 4, sizeof sides);
-        if (sides[0] == (row[1] & 0xffff) && sides[1] == row[1] >> 16) return data;
-    }
-    free(data);
-    return NULL;
+    if (size < 16) return DAMAGED;
+    if (!(*data = malloc(size)) || !library_read(head + at, size, *data)) return REFUSED;
+    memcpy(sides, *data + 4, sizeof sides);
+    return sides[0] == (row[1] & 0xffff) && sides[1] == row[1] >> 16 ? FINE : DAMAGED;
+}
+
+// The opener gave no strip, because it takes the file for damaged or because it stopped. Then it has lost its box and all of its memory, so
+// the next picture gets a new one. The same file would stop it again and is left alone until the library is opened anew.
+static Trouble stopped(uint32_t picture, uint64_t *box) {
+    if (!opener_last_trap_code()) return DAMAGED;
+    const bool full = strstr(opener_last_trap_msg(), "_memory"); // arena_out_of_memory or host_memory_limit
+    rend_opener_drop(*box);
+    *box = 0;
+    if (!full) places[2 * picture + 1] = 0;
+    return full ? REFUSED : DAMAGED;
 }
 
 // Opens the picture of `job` until its end, or until nobody wants it. The door is shut here except while a strip is being opened.
-static bool open_rows(const Job job, const uint8_t *data, uint64_t *box, uint32_t **scratch) {
+static Trouble open_rows(const Job job, const uint8_t *data, uint64_t *box, uint32_t **scratch) {
     const uint32_t kind = format ? format | job.base << 4 : 0, most = strip_rows(job.wide);
     for (uint32_t y = 0; y < job.high;) {
         while (!closing && job_at(job.turn) && waiting >= WAITING) pthread_cond_wait(&moved, &door);
-        if (closing || !job_at(job.turn)) return true;
+        if (closing || !job_at(job.turn)) return FINE;
         const uint32_t rows = job.high - y < most ? job.high - y : most;
         const size_t pixels = (size_t)job.wide * rows / 64 * 85, whole = strip_size(job.wide, rows, job.base, NULL);
         waiting += whole;
@@ -105,34 +117,35 @@ static bool open_rows(const Job job, const uint8_t *data, uint64_t *box, uint32_
         LibraryRoom room = {0};
         if (kind && !*scratch) *scratch = malloc(STRIP / 64 * 85 * 4);
         if (!*box) *box = rend_opener_new();
-        bool good = *box && (!kind || *scratch) && library_room(whole, &room);
-        if (good) {
+        Trouble trouble = *box && (!kind || *scratch) && library_room(whole, &room) ? FINE : REFUSED;
+        if (!trouble) {
             uint32_t *out = kind ? *scratch : (uint32_t *)(void *)room.bytes;
-            good = rend_opener_strip(*box, data, places[2 * job.picture + 1], y == 0, kind, out, pixels) == rows;
-            if (good && kind) memcpy(room.bytes, out, whole);
+            if (rend_opener_strip(*box, data, places[2 * job.picture + 1], y == 0, kind, out, pixels) != rows) trouble = stopped(job.picture, box);
+            else if (kind) memcpy(room.bytes, out, whole);
         }
         pthread_mutex_lock(&door);
         Job *now = job_at(job.turn);
-        if (!good || !now) {
+        if (trouble || !now) {
             waiting -= whole;
             if (room.bytes) library_leave(room);
-            return !now;
+            return trouble;
         }
         now->strips[y / most] = (Strip){room, rows};
         now->got = y += rows;
     }
-    return true;
+    return FINE;
 }
 
 static void open_one(const Job job, uint64_t *box, uint32_t **scratch) {
     pthread_mutex_unlock(&door);
-    uint8_t *data = file_of(job.picture);
+    uint8_t *data = NULL;
+    Trouble trouble = file_of(job.picture, &data);
     pthread_mutex_lock(&door);
-    const bool good = data && open_rows(job, data, box, scratch);
+    if (!trouble) trouble = open_rows(job, data, box, scratch);
     free(data);
     Job *now = job_at(job.turn);
     if (!now) return;
-    now->failed = !good;
+    now->failed = trouble;
     now->turn = 0;
 }
 
@@ -183,7 +196,7 @@ static void feed(void) {
         pthread_attr_setstacksize(&how, STACK);
         started = !pthread_create(&thread, &how, work, NULL);
         pthread_attr_destroy(&how);
-        if (!started) { job->turn = 0; job->failed = true; return; }
+        if (!started) { job->turn = 0; job->failed = REFUSED; return; }
     }
 }
 
@@ -197,11 +210,12 @@ static bool hear(uint32_t now) {
         if (rows) {
             job->told += rows;
             heard = true;
-            if (!library_ask(LIBRARY_ARRIVED, ticket, rows, NULL)) job->failed = true;
+            if (!library_ask(LIBRARY_ARRIVED, ticket, rows, NULL)) job->failed = DAMAGED;
         }
         if (!job->failed) continue;
-        if (!spoke) library_say("A picture of the library is damaged or found no memory");
-        spoke = heard = true;
+        const bool damaged = job->failed == DAMAGED;
+        if (!spoke[job->failed]) library_say(damaged ? "A picture of the library is damaged" : "A picture of the library found no memory or could not be read", damaged);
+        spoke[job->failed] = heard = true;
         finish(ticket);
         library_ask(LIBRARY_FAILED, ticket, now, NULL);
     }
@@ -285,7 +299,7 @@ bool library_open(size_t size) {
         const uint32_t at = places[2 * i], wide = words[3 * i + 1] & 0xffff, high = words[3 * i + 1] >> 16;
         good = at <= size - head && places[2 * i + 1] <= size - head - at && wide && high && wide <= 2048 && high <= 2048;
     }
-    closing = started = spoke = false;
+    closing = started = spoke[REFUSED] = spoke[DAMAGED] = false;
     if (good) return true;
     library_close();
     return false;
@@ -329,6 +343,8 @@ bool library_fill(bool drawn, uint64_t began) {
     pthread_mutex_unlock(&door);
     return shown;
 }
+
+bool library_resting(void) { return rested != 0; }
 
 void library_settled(void) {
     pthread_mutex_lock(&door);
