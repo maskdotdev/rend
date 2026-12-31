@@ -60,7 +60,7 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
 
     // Warm up a live match for 3 seconds so every player is seated and playing, then record `sample_ticks` of real inputs.
     let warm: Match<R, B, S> = Match.new(plan.clone(), seed, players, Road { delay_ms: road.delay_ms, sway_ms: road.sway_ms, loss: road.loss })
-    warm.host.tape = Tape.new(plan.clone(), seed, 1, 60)
+    warm.host.tape = Tape.new(plan, seed, 1, 60)
     warm.run(3000, words)
     let start_tick = warm.host.tick
     warm.run((sample_ticks * 1000 / plan.ticks) + 200, words)
@@ -360,7 +360,7 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     // 10. tape (turn + check + end + work, amortized per tick)
     let s_tape: Vec<Sample> = []
     for _ in 0..rounds {
-        let tape = Tape.new(plan.clone(), seed, 1, 60)
+        let tape = Tape.new(plan, seed, 1, 60)
         let sp = std.perf.Span.begin_with(hw)
         for t in 0..n_ticks {
             if tape.begins() { tape.begin(start_tick + t.to_u32() + 1, words(states[t]), 1) }
@@ -388,8 +388,8 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     let full_ticks = 1u64
     for round in 0..rounds {
         let sp_m = std.perf.Span.begin_with(hw)
-        let m: Match<R, B, S> = Match.new(plan.clone(), seed, players, road)
-        m.host.tape = Tape.new(plan.clone(), seed, 1, 60)
+        let m: Match<R, B, S> = Match.new(plan, seed, players, road)
+        m.host.tape = Tape.new(plan, seed, 1, 60)
         m.listens = true
         for i in 0..players { m.guests[i].logs = true }
         m.run(seconds * 1000, words)

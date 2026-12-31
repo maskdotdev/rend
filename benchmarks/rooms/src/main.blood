@@ -13,8 +13,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     let rounds = 5u64
     for a in args {
         if a == "orchard" || a == "horde" || a == "all" { which = a.clone() }
-        else if a.starts_with("seconds=") { seconds = std.num.parse_u64(a[8..]) catch { _ => 10 } }
-        else if a.starts_with("rounds=") { rounds = std.num.parse_u64(a[7..]) catch { _ => 5 } }
+        else if number(a, "seconds=") is .Some(n) { seconds = n }
+        else if number(a, "rounds=") is .Some(n) { rounds = n }
+        else { std.sys.Stdio.eprintln("Usage: [orchard|horde|all] [seconds=10] [rounds=5], not $a"); return 2 }
     }
     let road = rooms.Road { delay_ms: 75, sway_ms: 0, loss: 500 }
     provide { OrchardMem, HordeMem } {
@@ -34,7 +35,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     0
 }
 
-fn say(line: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$line\n") catch { _ => () } }
+/// The number behind a name like `seconds=`, from 1 on.
+fn number(text: str, name: str) -> Option<u64> {
+    if !text.starts_with(name) { return .None }
+    let n = std.num.parse_u64(text[name.len()..]) ?? 0
+    if n > 0 { .Some(n) } else { .None }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { _ => () } }
 
 fn pad(s: str, width: u64) -> str {
     if s.len() >= width { return s.clone() }
