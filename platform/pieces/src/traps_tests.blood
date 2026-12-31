@@ -1,0 +1,24 @@
+namespace pieces
+
+fn traps() -> Traps { Traps { lost: 0, count: 0, over: 0, rows: [Trapped { piece: rend.Piece { place: 0, width: 0, height: 0 }, stage: 0 }; 64] } }
+fn plate(place: u32) -> rend.Piece { rend.Piece { place, width: 8, height: 8 } }
+
+test "traps: only the stage of the piece that stopped a painter is barred" {
+    let t = traps()
+    assert t.bar(plate(1), 3) == OPEN
+    assert t.add(plate(1), 3, 100, 1000) == 0
+    assert t.bar(plate(1), 3) == BARRED && t.bar(plate(1), 0) == OPEN && t.bar(plate(2), 3) == OPEN
+    assert t.bar(rend.Piece { version: 1, ..plate(1) }, 3) == OPEN && t.bar(rend.Piece { width: 16, ..plate(1) }, 3) == OPEN
+}
+
+test "traps: all of them end when too much is lost or too many pieces did it" {
+    let t = traps()
+    for i in 0..10u32 { let _ = t.add(plate(i), 3, 100, 1000); assert t.bar(plate(99), 3) == OPEN }
+    let _ = t.add(plate(10), 3, 1, 1000)
+    assert t.bar(plate(99), 3) == OVER && t.bar(plate(1), 3) == OVER
+    let many = traps()
+    for i in 0..60u32 { assert many.add(plate(i), 3, 0, 1000) == i && many.bar(plate(99), 3) == OPEN }
+    // The other painters may still be at one each.
+    for i in 60..64u32 { assert many.add(plate(i), 3, 0, 1000) == i && many.bar(plate(99), 3) == OVER }
+    assert many.add(plate(64), 3, 0xffffffffffffffff, 1000) == 63 && many.add(plate(65), 3, 5, 1000) == 63 && many.lost == 0xffffffffffffffff
+}

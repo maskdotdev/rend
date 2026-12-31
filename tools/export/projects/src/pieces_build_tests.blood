@@ -36,7 +36,7 @@ test "pieces: the settings have limits and usual values" {
 
 test "pieces: the painter of a native player has the limits of its project" {
     let text = pieces_native("ink", std.json.Value.parse(r#"{"filesMiB":3,"stateMiB":5}"#) ?? .Null)
-    assert text.contains("tiled, 3145728, mut table)") && text.contains("- began > 5242880 }") && !text.contains("@STATE@") && !text.contains("@NAME@")
+    assert text.contains("tiled, 3145728, mut table)") && text.contains("- began > 5242880 }") && text.contains("- before, 20971520)") && !text.contains("@STATE@") && !text.contains("@NAME@")
 }
 
 priv fn pieces_calls(more: str) -> str { pieces_desk(std.json.Value.parse("{\"pieces\":{\"painter\":\"p\"$more}}") ?? .Null) }
