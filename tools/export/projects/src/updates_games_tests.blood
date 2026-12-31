@@ -339,21 +339,39 @@ priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 }
 
 /// A game whose server nobody reaches is still a good release. Its painter gets empty tiles in a trial, so a broken one shows.
-priv fn real_mosaic(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+/// Its addresses begin at the page unless `host` gives them a server.
+priv fn real_mosaic(target: str, host: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
     let it = real_new("mosaic", target)?
     defer real_end(move it)
-    for name in ["day", "night"] { let _ = real_edit(it, RealEdit { file: "export.json", from: "\"stones/$name/", to: "\"https://tiles.invalid/$name/" })? }
+    if host != "" { for name in ["day", "night"] { let _ = real_edit(it, RealEdit { file: "export.json", from: "\"stones/$name/", to: "\"$host/$name/" })? } }
     let _ = real_rend(it, ["create"])?
     real_sign(it, 1)?
     let _ = real_works(it, "0 installed 1/1 -")?
+    // On the web the other browser starts the good release too, and it is the one that has to notice the broken one.
+    let activate: Vec<str> = ["activate", "--target", target.clone()]
+    if target == "web" {
+        activate.append_move(["--browser", "webkit"])
+        let installed = real_open(it)?
+        defer installation_close(move installed)
+        let browser = page_browser("webkit", false)?
+        let started = installation_start(mut installed) { one => real_trial(UpdatesAsk { target: target.clone(), browser: "webkit" }, browser, one) }?
+        if lab_word(started) != "started 1/1 -" { fail Invalid { message: "webkit: ${lab_word(started)} ${started.reason}" } }
+    }
     let _ = real_edit(it, it.game.badArt)?
     real_sign(it, 2)?
-    let (said, status) = real_rend(it, ["activate", "--target", target.clone()])?
+    let (said, status) = real_rend(it, activate)?
     if real_word(said, status) != "1 rolled-back 1/2 -" || !explain_text(said, "reason").contains("ainter") { fail Invalid { message: said.encode() } }
 }
 
 priv fn real_short(name: str, target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    try { if name == "album" { real_album(target)? } else { real_mosaic(target)? }; "" } catch {
+    try {
+        match name {
+            "album" => real_album(target)?
+            "beside" => real_mosaic(target, "")?
+            _ => real_mosaic(target, "https://tiles.invalid")?
+        }
+        ""
+    } catch {
         Invalid { message } => message
         Unshown { message } => "not shown: $message"
     }
@@ -371,6 +389,10 @@ test "real updates: pictures by name on a Mac" { provide { std.sys.Host } { asse
 @tag("browser")
 @timeout(ms: 600000)
 test "real updates: tiles that never come in a browser" { provide { std.sys.Host } { assert real_short("mosaic", "web") == "" } }
+
+@tag("browser")
+@timeout(ms: 600000)
+test "real updates: tiles beside the page in a browser" { provide { std.sys.Host } { assert real_short("beside", "web") == "" } }
 
 @tag("app")
 @target(os: "macos")
