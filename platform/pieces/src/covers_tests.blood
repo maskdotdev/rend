@@ -3,11 +3,11 @@ namespace pieces
 priv const WIDE: u32 = 256 | 256 << 16
 
 priv const SLAB: u32 = 0x2201 // a fine sprite that hides what is under it, and its page
-priv const SHEET: u32 = 0xe00000
+priv const COVER_SHEET: u32 = 0xe00000
 
 /// One quad. Its sides are edges in 128ths of the stage, as the engine keeps them.
 @derive(Copy)
-priv struct Tile { kind: u32 = SLAB, left: i32, top: i32, right: i32, bottom: i32, row: u32 = 0, color: u32 = 0xffffffff, more: u32 = SHEET }
+priv struct Tile { kind: u32 = SLAB, left: i32, top: i32, right: i32, bottom: i32, row: u32 = 0, color: u32 = 0xffffffff, more: u32 = COVER_SHEET }
 
 /// These quads and a row for each of `rows` pieces.
 priv fn floor(tiles: [Tile], rows: u32, width: u32, height: u32) -> Vec<u32> {

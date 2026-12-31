@@ -86,6 +86,8 @@ test "named site: every row of the table fits its file, and every file has a row
             // Settings that no bundle has.
             ("name:\"moth\"", "name:\"mole\"", unread.clone()),
             ("half:.5", "half:x", unread.clone()),
+            ("width:640", "width:é", unread.clone()),
+            ("half:.5", "half:.5界", unread.clone()),
             ("half:.5", "half:.5.5", unread.clone()),
             ("half:.5", "half:\"", unread.clone()),
             ("half:.5", "pad:.5", unread.clone()),

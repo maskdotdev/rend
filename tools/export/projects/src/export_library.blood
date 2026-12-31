@@ -46,7 +46,11 @@ fn ExportLiteral.name(mut r: ExportLiteral) -> str fails { Invalid } {
 fn ExportLiteral.number(mut r: ExportLiteral) -> std.json.Value fails { Invalid } {
     let sign = if r.takes("-") { "-" } else { "" }
     let from = r.at
-    while r.at < r.text.len() && "0123456789.eE+-".contains(r.text[r.at..r.at + 1]) { r.at += 1 }
+    while r.at < r.text.len() {
+        let c = r.text.byte(r.at)
+        if !std.text.is_ascii_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '+' && c != '-' { break }
+        r.at += 1
+    }
     let digits = r.text[from..r.at].clone()
     std.json.Value.parse("$sign${if digits.starts_with(".") { "0" } else { "" }}$digits") ?? fail export_unread()
 }
