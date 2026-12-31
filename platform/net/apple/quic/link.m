@@ -1,22 +1,25 @@
-// One QUIC connection of a player, over Apple's Network framework. It carries bytes and knows no rule about them.
+// One line of a player over Apple's Network framework: a QUIC connection, or a WebSocket where UDP does not get through. It
+// carries bytes and knows no rule about them.
 //
-// The framework calls back on a queue of its own. What comes waits here until the program takes it, and a byte in a pipe
-// says that there is something, so the program can rest on it as on any socket.
+// The framework calls back on a queue of its own. What comes waits here until the program takes it, and whoever rests is
+// woken by it.
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
 #import <Security/Security.h>
-#include <fcntl.h>
 #include <os/lock.h>
+#include <sys/event.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { CALLING, OPEN, OVER };
-enum { CHANNELS = 16, PIECE = 65536, LOOSE_KEPT = 256, HASH = CC_SHA256_DIGEST_LENGTH };
+enum { CHANNELS = 16, PIECE = 65536, LOOSE_KEPT = 256, WHOLE_KEPT = 64, LONGEST = 4096 + 1, HASH = CC_SHA256_DIGEST_LENGTH };
 /// The first message of a call takes two packets. If the first of them gets lost, the system repeats it in a packet of
 /// 1,038 bytes, which every server has to throw away (RFC 9000, 14.1), and the call never comes to anything. So another
 /// call begins beside one that nobody has answered in this time, and the first to be answered stays.
 enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
 #define LOOSE UINT64_MAX
+#define WHOLE (UINT64_MAX - 1) // a message of a WebSocket. Its first byte is the channel
 
 @interface RendPiece : NSObject {
 @public
@@ -35,21 +38,24 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     NSMutableArray<nw_connection_group_t> *tries; // calls that nobody has answered yet
     nw_connection_group_t group; // the one that was answered
     nw_connection_t streams[CHANNELS], flow; // the flow takes the datagrams
+    nw_connection_t web; // a WebSocket, which takes the place of all these
     NSMutableArray<nw_connection_t> *heard;
     NSMutableArray<RendPiece *> *pieces;
-    int stage, wake[2], loose; // the program owns the end of the pipe that it reads
-    BOOL woken, sending, left;
+    int stage, wake, loose;
+    size_t sending; // bytes of a WebSocket that the system has not taken yet, or 1 while a datagram has not left
+    BOOL left;
     uint64_t streams_heard;
 }
 @end
 
 @implementation RendCall
-- (void)dealloc { close(wake[1]); }
 
 /// With the lock held.
 - (void)wake {
-    if (woken || left) return;
-    woken = write(wake[1], "", 1) == 1;
+    if (left) return;
+    struct kevent64_s now;
+    EV_SET64(&now, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, 0, 0, 0);
+    kevent64(wake, &now, 1, NULL, 0, 0, NULL);
 }
 
 - (void)become:(int)now {
@@ -87,6 +93,25 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
         BOOL some = data && dispatch_data_get_size(data);
         [call keep:data from:from next:more ? ^{ [weak read:stream from:from]; } : nil];
         if (more && !some) [call read:stream from:from];
+    });
+}
+
+/// Takes the messages of a WebSocket. A few may wait here, and only then does the server have to.
+- (void)listen {
+    __weak RendCall *weak = self;
+    nw_connection_receive_message(web, ^(dispatch_data_t data, nw_content_context_t context, bool complete, nw_error_t error) {
+        RendCall *call = weak;
+        if (!call) return;
+        nw_protocol_metadata_t about = context ? nw_content_context_copy_protocol_metadata(context, nw_protocol_copy_ws_definition()) : nil;
+        nw_ws_opcode_t kind = about ? nw_ws_metadata_get_opcode(about) : nw_ws_opcode_invalid;
+        // The framework has answered a ping before it shows it.
+        if (!error && (kind == nw_ws_opcode_ping || kind == nw_ws_opcode_pong)) { [call listen]; return; }
+        if (error || !complete || kind != nw_ws_opcode_binary || !data || !dispatch_data_get_size(data)) { [call become:OVER]; return; }
+        os_unfair_lock_lock(&call->lock);
+        BOOL full = call->pieces.count >= WHOLE_KEPT - 1;
+        os_unfair_lock_unlock(&call->lock);
+        [call keep:data from:WHOLE next:full ? ^{ [weak listen]; } : nil];
+        if (!full) [call listen];
     });
 }
 
@@ -149,8 +174,18 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     CFRelease(trust);
 }
 
-- (nw_parameters_t)parameters:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
+/// Whom to believe, for both kinds of line.
+- (void)guard:(sec_protocol_options_t)security name:(NSString *)name pin:(NSData *)pin {
     __weak RendCall *weak = self;
+    sec_protocol_options_set_tls_server_name(security, name.UTF8String);
+    sec_protocol_options_set_verify_block(security, ^(sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t done) {
+        (void)metadata;
+        RendCall *call = weak;
+        if (call) [call judge:trust name:name pin:pin done:done]; else done(false);
+    }, queue);
+}
+
+- (nw_parameters_t)parameters:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
     nw_parameters_t parameters = nw_parameters_create_quic(^(nw_protocol_options_t options) {
         nw_quic_add_tls_application_protocol(options, protocol.UTF8String);
         // The connection itself carries the datagrams, and streams are opened beside them. The other numbers are those of
@@ -164,13 +199,7 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
         nw_quic_set_initial_max_stream_data_bidirectional_local(options, PIECE);
         nw_quic_set_initial_max_stream_data_bidirectional_remote(options, PIECE);
         nw_quic_set_initial_max_data(options, PIECE * 4);
-        sec_protocol_options_t security = nw_quic_copy_sec_protocol_options(options);
-        sec_protocol_options_set_tls_server_name(security, name.UTF8String);
-        sec_protocol_options_set_verify_block(security, ^(sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t done) {
-            (void)metadata;
-            RendCall *call = weak;
-            if (call) [call judge:trust name:name pin:pin done:done]; else done(false);
-        }, self->queue);
+        [self guard:nw_quic_copy_sec_protocol_options(options) name:name pin:pin];
     });
     nw_parameters_set_service_class(parameters, nw_service_class_responsive_data);
     return parameters;
@@ -206,39 +235,108 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     return YES;
 }
 
-- (BOOL)call:(const char *)host port:(uint16_t)port name:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
-    if (pipe(wake)) { wake[1] = -1; return NO; }
-    for (int i = 0; i < 2; i++) { fcntl(wake[i], F_SETFL, O_NONBLOCK); fcntl(wake[i], F_SETFD, FD_CLOEXEC); fcntl(wake[i], F_SETNOSIGPIPE, 1); }
+- (BOOL)begin {
+    lock = OS_UNFAIR_LOCK_INIT;
+    wake = kqueue();
+    if (wake < 0) return NO;
+    struct kevent64_s bell;
+    EV_SET64(&bell, 1, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, 0, 0, 0);
+    kevent64(wake, &bell, 1, NULL, 0, 0, NULL);
     queue = dispatch_queue_create("rend.net", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     pieces = [NSMutableArray new];
     heard = [NSMutableArray new];
     tries = [NSMutableArray new];
+    return YES;
+}
+
+- (BOOL)call:(const char *)host port:(uint16_t)port name:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
     __weak RendCall *weak = self;
     nw_endpoint_t to = nw_endpoint_create_host(host, [NSString stringWithFormat:@"%u", port].UTF8String);
-    if ([self try:to with:^{ return [weak parameters:name protocol:protocol pin:pin]; } left:TRIES - 1]) return YES;
-    close(wake[0]);
-    return NO;
+    return [self try:to with:^{ return [weak parameters:name protocol:protocol pin:pin]; } left:TRIES - 1];
+}
+
+- (BOOL)web:(const char *)host port:(uint16_t)port name:(NSString *)name sealed:(BOOL)sealed pin:(NSData *)pin {
+    NSString *there = [NSString stringWithFormat:strchr(host, ':') ? @"%@://[%s]:%u/play" : @"%@://%s:%u/play", sealed ? @"wss" : @"ws", host, port];
+    nw_parameters_configure_protocol_block_t tls = NW_PARAMETERS_DISABLE_PROTOCOL;
+    if (sealed) tls = ^(nw_protocol_options_t options) { [self guard:nw_tls_copy_sec_protocol_options(options) name:name pin:pin]; };
+    nw_parameters_t parameters = nw_parameters_create_secure_tcp(tls, ^(nw_protocol_options_t options) { nw_tcp_options_set_no_delay(options, true); });
+    nw_parameters_set_service_class(parameters, nw_service_class_responsive_data);
+    nw_protocol_options_t options = nw_ws_create_options(nw_ws_version_13);
+    nw_ws_options_set_auto_reply_ping(options, true);
+    nw_ws_options_set_maximum_message_size(options, LONGEST);
+    nw_protocol_stack_prepend_application_protocol(nw_parameters_copy_default_protocol_stack(parameters), options);
+    nw_endpoint_t to = nw_endpoint_create_url(there.UTF8String);
+    if (!to || !(web = nw_connection_create(to, parameters))) return NO;
+    __weak RendCall *weak = self;
+    nw_connection_set_queue(web, queue);
+    nw_connection_set_state_changed_handler(web, ^(nw_connection_state_t state, nw_error_t error) {
+        (void)error;
+        if (state == nw_connection_state_ready) { [weak become:OPEN]; [weak listen]; }
+        // One that waits was refused. The framework would try again when the network changes, but when to call is a rule.
+        if (state == nw_connection_state_waiting || state == nw_connection_state_failed) [weak become:OVER];
+    });
+    nw_connection_start(web);
+    return YES;
+}
+
+/// Puts a whole message into the WebSocket, behind the byte that names its channel.
+- (void)send:(NSData *)message {
+    nw_content_context_t context = nw_content_context_create("message");
+    nw_content_context_set_metadata_for_protocol(context, nw_ws_create_metadata(nw_ws_opcode_binary));
+    dispatch_data_t data = dispatch_data_create(message.bytes, message.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    __weak RendCall *weak = self;
+    nw_connection_send(web, data, context, true, ^(nw_error_t error) {
+        RendCall *call = weak;
+        if (!call) return;
+        if (error) [call become:OVER];
+        os_unfair_lock_lock(&call->lock);
+        call->sending -= message.length;
+        os_unfair_lock_unlock(&call->lock);
+    });
+}
+
+/// How many bytes of a WebSocket the server has not confirmed yet.
+- (uint64_t)waits {
+    os_unfair_lock_lock(&lock);
+    uint64_t here = sending;
+    os_unfair_lock_unlock(&lock);
+    nw_protocol_metadata_t tcp = nw_connection_copy_protocol_metadata(web, nw_protocol_copy_tcp_definition());
+    // What it calls available are the bytes that nobody has confirmed, as its header says.
+    return here + (tcp ? nw_tcp_get_available_send_buffer(tcp) : 0);
 }
 @end
 
 static RendCall *call_of(uint64_t call) { return (__bridge RendCall *)(void *)call; }
 
+static uint64_t begun(size_t pin_size, BOOL (^dial)(RendCall *)) {
+    if (pin_size && pin_size != HASH) return 0;
+    RendCall *call = [RendCall new];
+    if (![call begin]) return 0;
+    if (dial(call)) return (uint64_t)CFBridgingRetain(call);
+    close(call->wake);
+    return 0;
+}
+
 uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pin, size_t pin_size);
+uint64_t rend_quic_web(const char *host, uint16_t port, const char *name, bool sealed, const uint8_t *pin, size_t pin_size);
 void rend_quic_close(uint64_t call);
-int32_t rend_quic_wakes(uint64_t call);
+void rend_quic_rest(uint64_t call, uint64_t ns);
 uint32_t rend_quic_state(uint64_t call);
 int64_t rend_quic_take(uint64_t call, uint8_t *out, size_t room, uint64_t *from);
 void rend_quic_say(uint64_t call, uint8_t channel, const uint8_t *bytes, size_t size);
 bool rend_quic_loose(uint64_t call, const uint8_t *bytes, size_t size);
+uint64_t rend_quic_waits(uint64_t call);
 void rend_quic_hash(const uint8_t *bytes, size_t size, uint8_t *out, size_t room);
 
 uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pin, size_t pin_size) {
     @autoreleasepool {
-        if (pin_size && pin_size != HASH) return 0;
-        RendCall *call = [RendCall new];
-        call->lock = OS_UNFAIR_LOCK_INIT;
-        if (![call call:host port:port name:@(name) protocol:@(protocol) pin:pin_size ? [NSData dataWithBytes:pin length:pin_size] : nil]) return 0;
-        return (uint64_t)CFBridgingRetain(call);
+        return begun(pin_size, ^BOOL(RendCall *call) { return [call call:host port:port name:@(name) protocol:@(protocol) pin:pin_size ? [NSData dataWithBytes:pin length:pin_size] : nil]; });
+    }
+}
+
+uint64_t rend_quic_web(const char *host, uint16_t port, const char *name, bool sealed, const uint8_t *pin, size_t pin_size) {
+    @autoreleasepool {
+        return begun(pin_size, ^BOOL(RendCall *call) { return [call web:host port:port name:@(name) sealed:sealed pin:pin_size ? [NSData dataWithBytes:pin length:pin_size] : nil]; });
     }
 }
 
@@ -248,11 +346,13 @@ void rend_quic_close(uint64_t number) {
         os_unfair_lock_lock(&call->lock);
         call->stage = OVER;
         call->left = YES;
+        close(call->wake);
         os_unfair_lock_unlock(&call->lock);
         // Everything that touches the framework happens on its queue, also the end.
         dispatch_async(call->queue, ^{
             for (int i = 0; i < CHANNELS; i++) if (call->streams[i]) nw_connection_cancel(call->streams[i]);
             if (call->flow) nw_connection_cancel(call->flow);
+            if (call->web) nw_connection_cancel(call->web);
             for (nw_connection_t stream in call->heard) nw_connection_cancel(stream);
             for (nw_connection_group_t one in call->tries) nw_connection_group_cancel(one);
             if (call->group) nw_connection_group_cancel(call->group);
@@ -260,7 +360,13 @@ void rend_quic_close(uint64_t number) {
     }
 }
 
-int32_t rend_quic_wakes(uint64_t call) { return call_of(call)->wake[0]; }
+/// Rests until something happens, or for so many nanoseconds. Without a call nothing can happen.
+void rend_quic_rest(uint64_t call, uint64_t ns) {
+    struct timespec most = {(time_t)(ns / NSEC_PER_SEC), (long)(ns % NSEC_PER_SEC)};
+    struct kevent64_s rung;
+    if (call) kevent64(call_of(call)->wake, NULL, 0, &rung, 1, 0, &most);
+    else nanosleep(&most, NULL);
+}
 
 uint32_t rend_quic_state(uint64_t number) {
     RendCall *call = call_of(number);
@@ -275,7 +381,6 @@ int64_t rend_quic_take(uint64_t number, uint8_t *out, size_t room, uint64_t *fro
         RendCall *call = call_of(number);
         RendPiece *piece;
         os_unfair_lock_lock(&call->lock);
-        if (call->woken) { char byte; if (read(call->wake[0], &byte, 1) == 1) call->woken = NO; }
         piece = call->pieces.firstObject;
         if (piece && piece->bytes.length <= room) {
             [call->pieces removeObjectAtIndex:0];
@@ -293,6 +398,15 @@ int64_t rend_quic_take(uint64_t number, uint8_t *out, size_t room, uint64_t *fro
 void rend_quic_say(uint64_t number, uint8_t channel, const uint8_t *bytes, size_t size) {
     @autoreleasepool {
         RendCall *call = call_of(number);
+        if (call->web) {
+            NSMutableData *message = [NSMutableData dataWithBytes:&channel length:1];
+            [message appendBytes:bytes length:size];
+            os_unfair_lock_lock(&call->lock);
+            call->sending += message.length;
+            os_unfair_lock_unlock(&call->lock);
+            dispatch_async(call->queue, ^{ [call send:message]; });
+            return;
+        }
         if (channel >= CHANNELS || !size) return;
         dispatch_data_t data = dispatch_data_create(bytes, size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
         dispatch_async(call->queue, ^{
@@ -308,8 +422,8 @@ bool rend_quic_loose(uint64_t number, const uint8_t *bytes, size_t size) {
     @autoreleasepool {
         RendCall *call = call_of(number);
         os_unfair_lock_lock(&call->lock);
-        BOOL busy = call->sending;
-        call->sending = YES;
+        BOOL busy = call->sending > 0;
+        call->sending = 1;
         os_unfair_lock_unlock(&call->lock);
         if (busy) return false;
         dispatch_data_t data = dispatch_data_create(bytes, size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
@@ -319,13 +433,17 @@ bool rend_quic_loose(uint64_t number, const uint8_t *bytes, size_t size) {
             nw_connection_send(call->flow, data, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, true, ^(nw_error_t error) {
                 (void)error; // one that is lost is replaced by the next
                 os_unfair_lock_lock(&call->lock);
-                call->sending = NO;
+                call->sending = 0;
                 [call wake];
                 os_unfair_lock_unlock(&call->lock);
             });
         });
         return true;
     }
+}
+
+uint64_t rend_quic_waits(uint64_t number) {
+    @autoreleasepool { return [call_of(number) waits]; }
 }
 
 void rend_quic_hash(const uint8_t *bytes, size_t size, uint8_t *out, size_t room) {

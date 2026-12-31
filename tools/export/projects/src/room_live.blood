@@ -30,6 +30,7 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
         members.push("quic")
         if way is .Apple {
             files.insert("quic/link.m", path_read("$home/quic/link.m")?)
+            files.insert("sockets/src/line.blood", path_read("$home/line.blood")?)
             files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_APPLE).replace("caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }", "caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }"))
         }
     }

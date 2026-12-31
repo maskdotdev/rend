@@ -1,0 +1,77 @@
+namespace sockets
+
+// Stands where src/line.blood stands on a computer of Apple's, with the same calls. There the system carries both ways and
+// wakes the program itself. Blood's own sockets would make an app larger by four times as much as all of this.
+
+/// It is either open or not, and it can be dialed as often as somebody wants.
+pub linear struct Line {
+    priv links: Vec<Link>, // one, at most
+    priv sent: u64 = 0,
+    priv heard: u64 = 0
+}
+
+pub fn Line.new() -> Line fails { Trouble } { Line { links: Vec.new_linear<Link>() } }
+
+pub fn Line.close(move l: Line) needs { quic.Native } {
+    let Line { links, .. } = move l
+    links.drain_with { move k => k.close() }
+}
+
+pub fn Line.hang_up(mut l: Line) needs { quic.Native } {
+    while l.links.len() > 0 {
+        let k = l.links.pop() ?? return
+        l.sent += k.sent_bytes
+        l.heard += k.heard_bytes
+        k.close()
+    }
+}
+
+/// Hangs up and calls anew, over QUIC or over a WebSocket. `name` is what the server's certificate has to say, and
+/// `authority` the certificate or its SHA-256. Without one the system decides whom it trusts. Nobody at the other end is no
+/// trouble yet. The line only never opens.
+pub fn Line.dial(mut l: Line, to: std.sys.SocketAddr, whole: bool, name: str, authority: [u8], now: u64) needs { quic.Native } {
+    l.hang_up()
+    try { l.links.push_linear(link_dial(to, whole, name, authority)?) } catch { Trouble { .. } => () }
+}
+
+pub fn Line.is_open(l: Line) -> bool {
+    for k in l.links { return k.opened }
+    false
+}
+
+/// Whether it is certain that nothing will come any more. A line can be gone for a long time before this is true.
+pub fn Line.is_dead(l: Line) -> bool {
+    for k in l.links { return k.dead }
+    true
+}
+
+pub fn Line.hear(mut l: Line, now: u64) -> Vec<Message> needs { quic.Native } {
+    let all: Vec<Message> = []
+    for i in 0..l.links.len() { l.links[i].hear(mut all) }
+    all
+}
+
+pub fn Line.begin(mut l: Line) {}
+
+pub fn Line.say(mut l: Line, channel: u8, move bytes: std.bytes.Bytes) { if l.links.len() > 0 { let _ = l.links[0].say(channel, move bytes) } }
+
+pub fn Line.flush(mut l: Line, now: u64) needs { quic.Native } { for i in 0..l.links.len() { l.links[i].flush() } }
+
+/// Rests until something comes or this moment is there.
+pub fn Line.rest(mut l: Line, until: u64, now: u64) needs { quic.Native } fails { Trouble } {
+    let at = until
+    let call: Option<quic.Call> = .None
+    for k in l.links {
+        call = .Some(k.call)
+        // Nobody says when a WebSocket has room again.
+        if k.whole && k.loose is .Some(_) { at = std.num.min(at, now + 1_000_000) }
+    }
+    if at > now { quic.Native.rest(call, at - now) }
+}
+
+/// Bytes sent and received, without what IP, TCP and UDP add.
+pub fn Line.bytes(l: Line) -> (u64, u64) {
+    let (out, back) = (l.sent, l.heard)
+    for k in l.links { out += k.sent_bytes; back += k.heard_bytes }
+    (out, back)
+}

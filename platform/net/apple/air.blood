@@ -23,10 +23,21 @@ fn Air.flush(mut a: Air) fails { Trouble } {}
 /// What comes on one stream of the server's.
 struct Inlet { from: u64, channel: Option<u8> = .None, cutter: net.Cutter = net.Cutter.new() }
 
+/// The numbers under which the system hands over what did not come on a stream.
+const DATAGRAM: u64 = std.u64.MAX
+const WHOLE: u64 = std.u64.MAX - 1
+
+/// The system does not tell what of a WebSocket has left, only what has not been confirmed. On a long way that is never
+/// nothing, so this many movements may be under way at once. If there are more, the line is slow, and a newer one takes the
+/// place of the one that waits. A TCP connection begins with about as many packets.
+const UNDER_WAY: u64 = 8
+const AROUND: u64 = 40 // bytes that a WebSocket and its encryption put around a movement
+
+/// A line of a player's, over QUIC or as a WebSocket.
 linear struct Link {
-    fd: std.os.Fd, // readable when something has happened
     call: quic.Call,
-    outs: Vec<(u8, std.bytes.Bytes)> = [],
+    whole: bool,
+    outs: Vec<(u8, std.bytes.Bytes)> = [], // for every channel all that waits, or one message after the other in a WebSocket
     ins: Vec<Inlet> = [],
     loose: Option<std.bytes.Bytes> = .None,
     piece: Vec<u8> = Vec.filled(65_536, 0u8), // the most that comes at once
@@ -52,30 +63,34 @@ fn pin_of(authority: [u8]) -> Option<Vec<u8>> needs { quic.Native } fails { Trou
     .Some(hash)
 }
 
-fn link_dial(to: std.sys.SocketAddr, name: str, authority: [u8], now: u64) -> Link needs { quic.Native, std.sys.Net } fails { Trouble } {
+/// A WebSocket is encrypted whenever the system has to trust the server. Only the lab says itself which certificate is
+/// right, and there nothing stands in front of the room that could end the encryption.
+fn link_dial(to: std.sys.SocketAddr, whole: bool, name: str, authority: [u8]) -> Link needs { quic.Native } fails { Trouble } {
     let pin = pin_of(authority)? ?? []
     let (host, port) = match to { .V4 { ip, port } => ("${ip}", port), .V6 { ip, port } => ("${ip}", port) }
     let made = provide { std.mem.Arena } {
-        try { quic.Native.open(std.ffi.CStr.from_str(host)?, port, std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(ALPN)?, pin) } catch { std.Malformed { .. } => .None }
+        try {
+            if whole { quic.Native.web(std.ffi.CStr.from_str(host)?, port, std.ffi.CStr.from_str(name)?, authority.len == 0, pin) }
+            else { quic.Native.open(std.ffi.CStr.from_str(host)?, port, std.ffi.CStr.from_str(name)?, std.ffi.CStr.from_str(ALPN)?, pin) }
+        } catch { std.Malformed { .. } => .None }
     }
-    let call = made ?? fail Trouble { why: "The system cannot call $name" }
-    Link { fd: std.os.from_raw(quic.Native.wakes(call)), call }
+    Link { call: made ?? fail Trouble { why: "The system cannot call $name" }, whole }
 }
 
-fn Link.close(move l: Link) needs { quic.Native, std.sys.Net } {
-    let Link { fd, call, .. } = move l
+fn Link.close(move l: Link) needs { quic.Native } {
+    let Link { call, .. } = move l
     quic.Native.close(call)
-    std.sys.Net.close_quiet(move fd)
 }
 
-fn Link.hear(mut l: Link, now: u64, mut all: Vec<Message>) needs { quic.Native, std.sys.Net } {
+fn Link.hear(mut l: Link, mut all: Vec<Message>) needs { quic.Native } {
     while !l.dead {
         let from = 0u64
         let size = quic.Native.take(l.call, mut l.piece, mut from)
         if size < 0 { break }
         l.heard_bytes += size.to_u64()
         let bytes = l.piece[0..size.to_u64()]
-        if from == std.u64.MAX { all.push(Message { id: 0, channel: net.LOOSE, bytes: std.bytes.Bytes.from_vec(bytes.to_vec()) }); continue }
+        if from == DATAGRAM { all.push(Message { id: 0, channel: net.LOOSE, bytes: std.bytes.Bytes.from_vec(bytes.to_vec()) }); continue }
+        if from == WHOLE { all.push(Message { id: 0, channel: bytes[0], bytes: std.bytes.Bytes.from_vec(bytes[1..].to_vec()) }); continue }
         let at = 0u64
         while at < l.ins.len() && l.ins[at].from != from { at += 1 }
         if at == l.ins.len() { l.ins.push(Inlet { from }) }
@@ -95,6 +110,7 @@ fn Link.hear(mut l: Link, now: u64, mut all: Vec<Message>) needs { quic.Native, 
 fn Link.say(mut l: Link, channel: u8, move bytes: std.bytes.Bytes) -> bool {
     // Only the newest movement waits. Behind a slow line an old one would only be in its way.
     if channel == net.LOOSE { let late = l.loose is .Some(_); l.loose = .Some(move bytes); return !late }
+    if l.whole { l.outs.push((channel, move bytes)); return true }
     let at = 0u64
     while at < l.outs.len() && l.outs[at].0 != channel { at += 1 }
     if at == l.outs.len() {
@@ -106,7 +122,7 @@ fn Link.say(mut l: Link, channel: u8, move bytes: std.bytes.Bytes) -> bool {
     true
 }
 
-fn Link.flush(mut l: Link, now: u64) needs { quic.Native, std.sys.Net } {
+fn Link.flush(mut l: Link) needs { quic.Native } {
     if l.dead || !l.opened { return }
     for i in 0..l.outs.len() {
         if l.outs[i].1.len() == 0 { continue }
@@ -114,11 +130,16 @@ fn Link.flush(mut l: Link, now: u64) needs { quic.Native, std.sys.Net } {
         l.sent_bytes += l.outs[i].1.len()
         l.outs[i].1.clear()
     }
+    if l.whole { l.outs.clear() }
     if l.loose is .Some(bytes) {
-        // The system says when the last one has left, and wakes the program with it.
-        if quic.Native.loose(l.call, bytes.view_of()) { l.sent_bytes += bytes.len(); l.loose = .None }
+        let gone = if l.whole {
+            let room = quic.Native.waits(l.call) <= (bytes.len() + AROUND) * UNDER_WAY
+            if room { quic.Native.say(l.call, net.LOOSE, bytes.view_of()) }
+            room
+        } else {
+            // The system says when the last one has left, and wakes the program with it.
+            quic.Native.loose(l.call, bytes.view_of())
+        }
+        if gone { l.sent_bytes += bytes.len(); l.loose = .None }
     }
 }
-
-fn Link.expiry(l: Link) -> Option<u64> { .None }
-fn Link.is_waiting(l: Link) -> bool { false }

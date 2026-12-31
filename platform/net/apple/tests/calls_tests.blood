@@ -1,11 +1,9 @@
 namespace sockets
 
-// A Mac calls a server of ngtcp2's over the QUIC of its own system.
-
-const MS: u64 = 1_000_000
+// A Mac calls a server of ngtcp2's over the QUIC of its own system. `MS` and the like are in sockets_tests.blood.
 
 /// Opens a line and waits until it says that it is open or over, or for so many milliseconds.
-fn called(mut l: Line, port: u16, name: str, authority: [u8], ms: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { Trouble } {
+fn called(mut l: Line, port: u16, name: str, authority: [u8], ms: u64) needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let end = std.sys.Clock.now() + ms * MS
     l.dial(std.sys.SocketAddr.localhost(port), false, name, authority, std.sys.Clock.now())
     while !l.is_open() && !l.is_dead() && std.sys.Clock.now() < end {
@@ -15,7 +13,7 @@ fn called(mut l: Line, port: u16, name: str, authority: [u8], ms: u64) needs { q
 }
 
 /// What comes in so many milliseconds, or until there are so many messages.
-fn heard(mut l: Line, most: u64, ms: u64) -> Vec<Message> needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { Trouble } {
+fn heard(mut l: Line, most: u64, ms: u64) -> Vec<Message> needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let all: Vec<Message> = []
     let end = std.sys.Clock.now() + ms * MS
     while all.len() < most && std.sys.Clock.now() < end {
@@ -26,9 +24,7 @@ fn heard(mut l: Line, most: u64, ms: u64) -> Vec<Message> needs { quic.Native, s
     all
 }
 
-fn text(bytes: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(bytes)) }
-
-fn channels() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn channels() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
@@ -53,11 +49,11 @@ fn channels() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clo
 }
 
 test "the system's own QUIC carries every channel both ways" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { channels()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { channels()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// Whether anything comes of a call that expects this certificate.
-fn trusts(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn trusts(authority: [u8]) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     called(mut l, PORT, "room.test", authority, 3000)?
@@ -66,7 +62,7 @@ fn trusts(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Poll
 
 test "a server with another certificate is refused" {
     if PORT > 0 {
-        provide { quic.Native, std.sys.Host, std.os.Libc } {
+        provide { quic.Native, std.sys.Host } {
             let hash = (try { pin_of(std.bytes.of_str(SHOWN))? } catch { Trouble { .. } => .None }) ?? []
             assert hash.len() == 32
             assert (try { trusts(hash)? } catch { Trouble { why } => why }) == "open"
@@ -78,11 +74,11 @@ test "a server with another certificate is refused" {
 
 test "without a hash the system decides whom it trusts" {
     // The server has made its certificate itself, so nobody the system knows has signed it.
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { trusts([])? } else { "refused" } } catch { Trouble { why } => why }) == "refused" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { trusts([])? } else { "refused" } } catch { Trouble { why } => why }) == "refused" }
 }
 
 /// The first packet of the first call gets lost, and what the system repeats is refused by every server.
-fn lossy() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn lossy() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     let began = std.sys.Clock.now()
@@ -91,36 +87,36 @@ fn lossy() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock,
     if std.sys.Clock.now() < began + 300 * MS { return "nothing got lost, so this says nothing" }
     // A second call was made beside the first. Now only one of them may be left.
     let _ = heard(mut l, 1, 1500)?
-    l.say(1, text("how many"))
+    l.say(1, bytes_of("how many"))
     let back = heard(mut l, 1, 2000)?
     if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "1" { "" } else { "the server has other lines too" }
 }
 
 test "a call whose first packet gets lost is made again" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { lossy()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { lossy()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// Everybody who was called has answered by the end. Only one of them may still think that somebody is there.
-fn alone(port: u16) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn alone(port: u16) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     called(mut l, port, "room.test", std.bytes.of_str(SHOWN), 3000)?
     if !l.is_open() { return "never opened" }
     let _ = heard(mut l, 1, 1500)?
-    l.say(1, text("how many"))
+    l.say(1, bytes_of("how many"))
     let back = heard(mut l, 1, 3000)?
     if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "1" { "" } else { "one player has several lines" }
 }
 
 test "whoever was answered calls no more" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { alone(ALONE)? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { alone(ALONE)? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 test "over a slow line only one of two calls stays" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { alone(SLOW)? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { alone(SLOW)? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
-fn ends() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn ends() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     // One of them has said something, the other has only listened so far.
     let l = Line.new()?
     defer l.close()
@@ -129,18 +125,18 @@ fn ends() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, 
     called(mut l, LEAVING, "room.test", std.bytes.of_str(SHOWN), 3000)?
     called(mut quiet, LEAVING, "room.test", std.bytes.of_str(SHOWN), 3000)?
     if !quiet.is_open() { return "never opened" }
-    l.say(1, text("bye"))
+    l.say(1, bytes_of("bye"))
     let _ = heard(mut l, 1, 500)?
     let _ = heard(mut quiet, 1, 500)?
     if !l.is_dead() { "who had said something noticed nothing" } else if !quiet.is_dead() { "who had only listened noticed nothing" } else { "" }
 }
 
 test "a server that hangs up ends the line at once" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { ends()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { ends()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// Says one datagram after the other and never listens. Of what comes back, only the newest may be kept.
-fn deaf() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn deaf() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
@@ -160,11 +156,11 @@ fn deaf() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, 
 }
 
 test "whoever does not listen keeps only the newest movements" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { deaf()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { deaf()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// What a server says on a stream waits there until the program has taken what came before.
-fn full() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.os.Libc } fails { Trouble } {
+fn full() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
@@ -178,17 +174,17 @@ fn full() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, 
 }
 
 test "a stream waits until the program has read what came" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { full()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { full()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// Calls again and again, as a player without a network does.
-fn many() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+fn many() -> str needs { quic.Native, std.sys.Clock, std.sys.Fs } fails { Trouble } {
     let l = Line.new()?
     defer l.close()
     let before = open_files()?
     for i in 0..60 {
         if i % 2 == 0 { called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?; if !l.is_open() { return "call ${i} never opened" } }
-        else { l.dial(std.sys.SocketAddr.localhost(1), false, "room.test", [], std.sys.Clock.now()) }
+        else { l.dial(std.sys.SocketAddr.localhost(1), i % 4 == 1, "room.test", [], std.sys.Clock.now()) }
     }
     l.hang_up()
     std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
@@ -201,5 +197,5 @@ fn open_files() -> u64 needs { std.sys.Fs } fails { Trouble } {
 }
 
 test "calls leave nothing behind" {
-    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if PORT > 0 { many()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { many()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
