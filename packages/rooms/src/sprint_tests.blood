@@ -58,6 +58,8 @@ test "a sprint and a guest both look by seat and hold between looks" {
     let p = pond_plan(4)
     p.glances = 5
     let m: Sprint<Pond, HungryDuck, Baker> = Sprint.new(p, 2, 0, 7)
+    m.run(8, pond_words)
+    assert m.seats[0].hold.x == 1 && m.seats[1].hold.x == 1
     m.run(10, pond_words)
     assert m.bots[0].steer == 10 && m.bots[1].steer == 11
     assert m.seats[0].hold.x == 2 && m.seats[1].hold.x == 1
@@ -97,4 +99,27 @@ test "the same divers in a sprint and a match buy much the same bread" {
         quick += m.shop.slices
     }
     assert bought > 800 && quick * 10 >= bought * 9 && quick * 10 <= bought * 11
+}
+
+test "a sprint reads the same records as a whole picture, also with bad and unordered keys" {
+    let s = Seen { shapes: pond_shapes() }
+    let v = View {}
+    v.show(Swims { seat: 1, x: 15 })
+    v.show(Owns { bread: 8 })
+    v.show(Quack { seat: 1 })
+    v.far(Swims { seat: 2, x: 75 })
+    v.show(Swims { seat: 3, x: 1001 })
+    for pass in 0..2 {
+        if pass == 1 {
+            v.show(Swims { seat: 0, x: 5 })
+            v.show(Swims { seat: 1, x: 900 })
+            v.show(Quack { seat: 0 })
+        }
+        s.picture(v)
+        let full = sight(v, s.shapes, true)
+        let reference = Seen { shapes: s.shapes.clone(), newest: full.newest, kept: full.kept, once: full.once }
+        assert s.all<Swims>() == reference.all<Swims>()
+        assert s.all<Owns>() == reference.all<Owns>()
+        assert s.all<Quack>() == reference.all<Quack>()
+    }
 }

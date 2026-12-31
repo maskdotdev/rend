@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 140] = [
+priv const ROOM_GUARDS: [Guard; 142] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
@@ -21,6 +21,8 @@ priv const ROOM_GUARDS: [Guard; 140] = [
     Guard { name: "a bot holds between decisions", file: "rooms/sprint", from: "m.turns[at].holds[i] = m.turns[last].holds[i]", to: "let _ = last", finds: "a sprint and a guest" },
     Guard { name: "a guest looks as often as in a sprint", file: "rooms/guest", from: "if g.plan.looks(g.seen.seat, tick)", to: "if true", finds: "a sprint and a guest" },
     Guard { name: "a sprint records its final piece", file: "rooms/sprint", from: "        m.tape.end(words(m.room))\n", to: "", finds: "a sprint recording replays" },
+    Guard { name: "a sprint sees only records inside their limits", file: "rooms/sprint", from: "        if !shape.allows(words) { continue }", to: "", finds: "a sprint reads the same records" },
+    Guard { name: "a sprint sorts and drops duplicate keys", file: "rooms/sprint", from: "if last[k] != 0 {", to: "if last[k] == 999999 {", finds: "a sprint reads the same records" },
 
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
