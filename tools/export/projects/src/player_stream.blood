@@ -43,6 +43,12 @@ pub fn rend_take_waiting(elapsed: f64, mut p: [u32]) -> u32 {
 @export("rend_link_wait")
 pub fn rend_link_wait(polls: u32, query: u32) -> u32 { image_stream.link_wait(polls,query) }
 
+@export("rend_opening_refresh")
+pub fn rend_opening_refresh(frame: u32, preserved: u32, antialias: u32, current: u32, lost: u32, hidden: u32,
+    w: u32, h: u32, across: u32, down: u32) -> u32 {
+    image_stream.opening_refresh(frame,preserved,antialias,current,lost,hidden,w,h,across,down)
+}
+
 @export("rend_black_page")
 pub fn rend_black_page(file: [u8]) -> u32 { image_stream.black_page(file) }
 "#

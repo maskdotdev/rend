@@ -1319,7 +1319,7 @@ async function start() {
     // The first list chooses the program and, for a small opaque picture,
     // can go straight to the surface while that program links.
     packFrame(256);
-    const first = firstFrame(game, picture, scratch, () => { dirty = true; });
+    const first = firstFrame(game, picture, scratch, () => { dirty = true; }, listeners.signal);
     const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, first);
     await page.commit();
     showFrame(256);

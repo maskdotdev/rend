@@ -23,14 +23,15 @@ export function startDecoder(tag) {
   } catch (error) { release(); throw error }
 }
 
-export function firstFrame(game, words, scratch, redraw) {
-  function paint(gl) {
+export function firstFrame(game, words, scratch, redraw, signal) {
+  function paint(quads) {
+    const { gl } = quads
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight
     const [x,y,w,h] = fit(across,down,words[36],words[37])
     const count = game.rend_opening(words.byteOffset,words.length,scratch,40,w,h)
     if (!count) return
-    // Retain only the commands. Rebind after memory growth if a
-    // non-preserving canvas asks for a synchronous capture.
+    // Only the commands survive. Rebind after memory growth for a
+    // later refresh or a synchronous capture.
     function replay() {
       const plan = new Uint32Array(game.memory.buffer,scratch,5*count)
       const whole = !x && !y && !plan[0] && !plan[1] && plan[2] === across && plan[3] === down
@@ -53,6 +54,22 @@ export function firstFrame(game, words, scratch, redraw) {
     }
     replay()
     gl.flush()
+    // Linux WebKit can present the preceding buffer (WebKit 324549).
+    // The picture may outlive its link job, even a very fast one.
+    const attributes = navigator.platform.startsWith("Linux") && navigator.vendor.startsWith("Apple") && gl.getContextAttributes()
+    if (attributes) {
+      quads.held = replay
+      function refresh(frame) {
+        const current = quads.held === replay
+        const action = game.rend_opening_refresh(frame, attributes.preserveDrawingBuffer, attributes.antialias,
+          current && !signal.aborted, gl.isContextLost(), document.hidden, across, down, gl.drawingBufferWidth, gl.drawingBufferHeight)
+        if (action === 1) return requestAnimationFrame(() => refresh(frame + 1))
+        if (action === 3) return document.addEventListener("visibilitychange", () => refresh(0), { once:true, signal })
+        if (current) quads.held = undefined
+        if (action === 2) replay()
+      }
+      refresh(0)
+    }
     return replay
   }
 
@@ -83,7 +100,7 @@ export function firstFrame(game, words, scratch, redraw) {
   function begin(quads, vertex, fragment, simple, fail) {
     const { gl } = quads
     if (gl.isContextLost()) return
-    const replay = simple && paint(gl), wait = monitor(gl)
+    const replay = simple && paint(quads), wait = monitor(gl)
     let job = quads.begin(vertex, fragment, simple)
     let changed = false
     // Submit before decoding. Wait for the driver only after textures
