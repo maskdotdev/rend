@@ -1,0 +1,119 @@
+// ./tools/checks/run pieces
+// Takes one safeguard after the other out of a private copy of what writes and reads recordings in pieces, and a test has to
+// notice each of them. The writer and the reader are tested alone. What plays them is tested from outside, with the commands
+// of a private checkout.
+namespace checks
+
+/// The writer and the reader, which are small packages here.
+priv const PIECE_GUARDS: [Guard; 26] = [
+    Guard { name: "memory that is too small is refused", file: "pieces/pieces", from: "    if m.len < s.least(size - HEAD) { return false }\n", to: "", finds: "a piece ends before the longest tick" },
+    Guard { name: "a piece ends before the longest tick has no room", file: "pieces/pieces", from: " || size + ENTRY + s.most.to_u64() > end", to: "", finds: "a piece ends before the longest tick" },
+    Guard { name: "a piece ends after its ticks", file: "pieces/pieces", from: "    m[TICKS] >= s.ticks || size", to: "    size", finds: "a piece ends after its ticks" },
+    Guard { name: "only a tick without messages lengthens an entry", file: "pieces/pieces", from: "    if batch.len == 0 && last != 0", to: "    if last != 0", finds: "a piece ends before the longest tick" },
+    Guard { name: "an entry counts only as far as its bits", file: "pieces/pieces", from: " && m[last + 1] >> s.run != 0xffffffff >> s.run", to: "", finds: "an entry is as long as its bits allow" },
+    Guard { name: "a new piece has an entry of its own", file: "pieces/pieces", from: "    m[m.len - 1] = 0\n", to: "", finds: "a piece ends after its ticks" },
+    Guard { name: "a piece names the world at its end", file: "pieces/pieces", from: "    m[FINAL] = hash(world)\n", to: "", finds: "the words of a piece" },
+    Guard { name: "a piece has a checksum", file: "pieces/pieces", from: "    m[SUM] = hash(m[..size])\n", to: "", finds: "the words of a piece" },
+    Guard { name: "a piece without a tick is none", file: "pieces/pieces", from: "    if m[TICKS] == 0 { return 0 }\n", to: "", finds: "saving does not end a piece" },
+    Guard { name: "a later piece says how much came before", file: "pieces/pieces", from: "m[BEFORE] + m[TICKS], world", to: "m[BEFORE], world", finds: "a piece ends after its ticks" },
+
+    Guard { name: "a damaged piece is none", file: "reader/tape_pieces", from: "    if sum != head[12] { return .None }\n", to: "", finds: "damage is named" },
+    Guard { name: "a piece is no longer than the file", file: "reader/tape_pieces", from: "    if words > left || ", to: "    if ", finds: "damage is named" },
+    Guard { name: "the ticks of a piece have to add up", file: "reader/tape_pieces", from: "entry != words || ticks == 0 || ticks != head[7].to_u64()", to: "ticks == 0", finds: "a piece that contradicts itself" },
+    Guard { name: "an entry does not begin behind the end", file: "reader/tape_pieces", from: "        if entry + 3 > words { return .None }\n", to: "", finds: "a piece that contradicts itself" },
+    Guard { name: "a file full of beginnings is not searched for ever", file: "reader/tape_pieces", from: " && tries < TAPE_TRIES", to: "", finds: "a file full of beginnings" },
+    Guard { name: "damage before the first piece is named", file: "reader/tape_pieces", from: "    if first.torn { fail", to: "    if false { fail", finds: "damage is named" },
+    Guard { name: "a missing piece is named", file: "reader/tape_pieces", from: "        if part.number > old.number && (", to: "        if false && (", finds: "damage is named" },
+    Guard { name: "damage after the last piece is named", file: "reader/tape_pieces", from: "    if found.torn { fail", to: "    if false { fail", finds: "damage is named" },
+    Guard { name: "pieces have the same seed and rules", file: "reader/tape_pieces", from: "        if !same || part.before", to: "        if part.before", finds: "only pieces of one run" },
+    Guard { name: "a piece begins where the one before ended", file: "reader/tape_pieces", from: " || part.before != old.before + old.ticks", to: "", finds: "only pieces of one run" },
+    Guard { name: "a piece begins in the world in which the one before ended", file: "reader/tape_pieces", from: " || hash != old.hash {", to: " {", finds: "only pieces of one run" },
+    Guard { name: "a recording has at most an hour", file: "reader/tape_pieces", from: "        if ticks > TAPE_TICKS { fail", to: "        if false { fail", finds: "a recording has at most an hour" },
+    Guard { name: "the first piece begins the run", file: "reader/tape_pieces", from: "    if first.number == 1 && first.before != 0 { fail", to: "    if false { fail", finds: "only pieces of one run" },
+    Guard { name: "a player gets no recording without its beginning", file: "reader/tape_pieces", from: "    if t.reel.number > 1 {", to: "    if false {", finds: "a recording has at most an hour" },
+    Guard { name: "a missing piece cannot be chosen", file: "reader/tape_pieces", from: "    if !begun || to != 0 && last != to {", to: "    if false {", finds: "a part of a recording begins" },
+    Guard { name: "a chosen piece has nothing of the others", file: "reader/tape_pieces", from: " || to != 0 && part.number > to { continue }", to: " { continue }", finds: "a part of a recording begins" },
+]
+
+/// What plays them: the native recorder, the module of a page in Blood, and what a branch is saved as.
+priv const PLAYED_GUARDS: [Guard; 7] = [
+    Guard { name: "a later piece goes on in its own world", file: "tools/pixels/worker/replay.blood.in", from: "    if t.reel.number > 1 { replay_adopt(mut run, t.reel)? }\n", to: "", finds: "every piece plays alone" },
+    Guard { name: "the world is compared where a piece begins", file: "tools/pixels/worker/replay.blood.in", from: "    if hash != joint.hash {", to: "    if false {", finds: "damage, a gap and another build" },
+    Guard { name: "a world with other fields is refused", file: "tools/pixels/worker/replay.blood.in", from: "    if reel.world != world || reel.rest != REPLAY_REST || reel.state.len() != out + run.output.len() {", to: "    if false {", finds: "damage, a gap and another build" },
+    Guard { name: "a later piece brings what a server was asked", file: "tools/pixels/worker/replay.blood.in", from: "    for i in 0..REPLAY_REST { run.notes[kept + i] = reel.state[world + i] }\n", to: "", finds: "what a server was asked" },
+    Guard { name: "a branch is saved in pieces again", file: "tools/pixels/worker/branch.blood.in", from: "    if t.reel.number != 0 { bytes = reel_write(bytes, t.reel)? }\n", to: "", finds: "a branch of any piece" },
+    Guard { name: "the picture of a later piece is drawn in its own world", file: "tools/export/projects/src/runs_play.blood", from: "    if tape.reel.number > 1 { runs_adopt(mut s, tape.reel)? }\n", to: "", finds: "every piece plays alone" },
+    Guard { name: "a player is told why it cannot begin there", file: "tools/export/projects/src/launch.blood", from: "    if tape_pieced(tape) {", to: "    if false {", finds: "damage, a gap and another build" },
+]
+
+priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "pieces", false)?
+    defer bench_close(whole)
+    whole.home = root.clone()
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let sound = whole.kept("sound")
+    pieces_staged(root, sound)?
+    for name in ["pieces", "reader"] {
+        let done = ran(blood, ["test", name.clone(), "--format=compact"], sound, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])?
+        need(done.code == 0, "The tests of the $name fail before anything is taken out:\n${done.out}${done.err}")?
+    }
+    let jobs: Vec<u64> = []
+    for i in 0..PIECE_GUARDS.len { jobs.push(i) }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { piece_without(whole, blood, sound, job)? } })
+    let missed: Vec<str> = []
+    for i in 0..done.len() {
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => if !piece_noticed(PIECE_GUARDS[i], ran)? { missed.push(PIECE_GUARDS[i].name.clone()) }
+        }
+    }
+
+    // The commands share the builds of a checkout, so these go one after the other.
+    let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "platform/web", "platform/quads", "tests/commands", "tests/games/market", "docs/worlds.md", "examples/foxfire"],
+        "\"engine\", \"engine/pieces\", \"platform/quads\", \"tools/export/projects\", \"tests/commands\"")?
+    let all = piece_asked(b, blood, "pieces:")?
+    need(all.code == 0, "The commands fail before anything is taken out:\n${all.out}${all.err}")?
+    for g in PLAYED_GUARDS {
+        edited("${b.root}/${g.file}", g.from, g.to)?
+        if !piece_noticed(g, piece_asked(b, blood, g.finds)?)? { missed.push(g.name.clone()) }
+        copied_over("$root/${g.file}", "${b.root}/${g.file}")?
+    }
+    need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
+    say("The tests noticed all ${PIECE_GUARDS.len + PLAYED_GUARDS.len} missing safeguards.")
+}
+
+/// The writer as it is, and the reader as a package with nothing else of the project tools.
+priv fn pieces_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    try { std.sys.Fs.make_dir_all("$place/reader/src")? } catch { e => fail file_trouble(e) }
+    copied("$root/engine/pieces", "$place/pieces")?
+    for name in ["tape", "tape_pieces", "tape_tests", "tape_pieces_tests"] { copied_over("$root/tools/export/projects/src/$name.blood", "$place/reader/src/$name.blood")? }
+    write("$place/reader/src/invalid.blood", "namespace projects\n\npub struct Invalid { message: str }\n")?
+    write("$place/reader/package.blood", "Package { name: \"projects\", caps: [] }\n")?
+    write("$place/workspace.blood", "Workspace { members: [\"pieces\", \"reader\"] }\n")?
+}
+
+priv fn piece_without(b: Bench, blood: str, sound: str, job: u64) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let g = PIECE_GUARDS[job].clone()
+    let place = b.kept("without$job")
+    copied(sound, place)?
+    let slash = g.file.find("/") ?? fail Wrong { message: "No file: ${g.file}" }
+    edited("$place/${g.file[..slash]}/src/${g.file[slash + 1..]}.blood", g.from, g.to)?
+    let done = ran(blood, ["test", g.file[..slash].clone(), "-k", g.finds.clone(), "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+    try { std.sys.Fs.remove_tree(place)? } catch { e => fail file_trouble(e) }
+    done
+}
+
+priv fn piece_asked(b: Bench, blood: str, word: str) -> Ran needs { std.sys.Process } fails { Wrong } {
+    let env = b.env.clone()
+    for one in ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_TEST_TIMEOUT_MS=600000"] { env.push(one.clone()) }
+    ran(blood, ["test", "tests/commands", "-k", word.clone(), "--engine", "native", "--format=compact"], b.root, env)?
+}
+
+/// Whether the test that a safeguard names failed without it. A build that fails proves nothing.
+priv fn piece_noticed(g: Guard, done: Ran) -> bool needs { std.sys.Stdio } fails { Wrong } {
+    let told = "${done.out}${done.err}"
+    need(told.contains("picked=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
+    if done.code == 0 || !told.contains("failed=1 ") { return false }
+    say("Without \"${g.name}\": noticed by \"${g.finds}\"")
+    true
+}

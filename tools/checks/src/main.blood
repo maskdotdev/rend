@@ -31,6 +31,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
+  pieces                 check that a test notices each missing safeguard of recordings in pieces
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
   rooms [--live] [--lab] check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
@@ -91,6 +92,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
         "typing" if known => typing(root, browser)?,
+        "pieces" if options.is_empty() => piece_guards(root)?,
         "preview-play" if options.is_empty() => preview_play(root)?,
         "recorder" if options.is_empty() => recorder_faults(root)?,
         "rooms" if options.is_empty() => room_guards(root)?,
