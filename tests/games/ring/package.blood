@@ -1,0 +1,1 @@
+Package { name: "ring_window", caps: [], deps: [Dep { name: "rend" }, Dep { name: "rooms" }, Dep { name: "ring", source: .Path { path: "../arena/room" } }] }

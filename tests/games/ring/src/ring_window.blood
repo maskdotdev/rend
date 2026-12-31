@@ -1,0 +1,105 @@
+namespace ring_window
+
+// Arena with a window. Arrows or WASD walk, and with a mouse or a finger: hold to walk there. The rules are those of
+// tests/games/arena/room, and they decide who was hit. This picture says so for the own body at once, because it knows where
+// that body will be when the circle closes.
+
+// Painted capitals from Foxfire.
+const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 18, widths: [
+        6, 7, 9, 14, 14, 17, 18, 6, 11, 11, 9, 11, 7, 9, 6, 10, 16, 10, 15, 14,
+        15, 13, 15, 13, 14, 15, 6, 7, 12, 11, 11, 11, 18, 16, 16, 18, 18, 15, 14, 18,
+        18, 10, 10, 18, 15, 18, 18, 18, 16, 18, 18, 15, 16, 18, 16, 18, 17, 16, 15,
+    ] }
+const PRESS: u32 = 16 // a finger, or the button of a mouse. Where it is stands in x and y
+const GO: u32 = 64
+const FINE: i32 = 64 // of the room's measure in one point of the picture
+const FLASH: u32 = 24 // steps that a blow shows after it has landed
+
+/// A blow that has landed on this picture.
+@derive(Copy, Eq) @repr(C)
+pub struct Burst { pub left: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub r: i32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    pub room: ring.Window = ring.Window.new(),
+    pub held: u32 = 0,
+    pub last: u32 = 0, // the number of the last blow that landed here, counted from one
+    pub burst: Burst = Burst {},
+    pub blows: u32 = 0, // that landed while this player was in the ring
+    pub felt: u32 = 0, // how many of them this picture had on the player
+    pub hits: u32 = 0, // what the room says about that
+    pub before: u32 = 0, pub knows: u32 = 0 // hits from before this window looked
+}
+
+fn World.holds(w: World, input: rend.play.Input) -> rooms.Hold {
+    let x: i32 = 0
+    let y: i32 = 0
+    if input.keys & 1 != 0 { x -= 100 }
+    if input.keys & 2 != 0 { x += 100 }
+    if input.keys & 4 != 0 { y -= 100 }
+    if input.keys & 8 != 0 { y += 100 }
+    if input.keys & PRESS != 0 && w.room.own() is .Some(me) {
+        let (dx, dy) = (input.x.to_i32() - me.x.to_i32() / FINE, input.y.to_i32() - me.y.to_i32() / FINE)
+        let long = (dx * dx + dy * dy).to_u32().isqrt().to_i32()
+        // Close to the finger it slows down and does not tremble around it.
+        if long > 3 { let speed = std.num.min(long * 8, 100); x = dx * speed / long; y = dy * speed / long }
+    }
+    rooms.Hold { x: x.to_i8(), y: y.to_i8() }
+}
+
+/// Lets a blow land in the tick that the room chose for it. The own body is where the room will have it then.
+fn World.lands(mut w: World) {
+    for n in 0..2u64 {
+        let b = w.room.blow(n) ?? continue
+        if b.number < w.last || w.room.tick < b.lands { continue }
+        w.last = b.number + 1
+        w.burst = Burst { left: FLASH, x: b.x.to_i32(), y: b.y.to_i32(), r: b.r.to_i32() }
+        w.blows += 1
+        let me = w.room.own() ?? continue
+        let (dx, dy) = ((me.x.to_i32() - b.x.to_i32() * FINE).to_i64(), (me.y.to_i32() - b.y.to_i32() * FINE).to_i64())
+        let r = (b.r.to_i32() * FINE).to_i64()
+        if dx * dx + dy * dy < r * r { w.felt += 1 }
+    }
+    let look = w.room.look(w.room.seat.to_u64()) ?? return
+    if w.knows == 0 { w.knows = 1; w.before = look.hits }
+    w.hits = look.hits - std.num.min(w.before, look.hits)
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn receive(mut w: Self, kind: u32, words: [u32]) { w.room.receive(kind, words) }
+    fn send(w: Self, mut words: [u32]) -> u32 { w.room.send(mut words) }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        let fresh = input.keys & (w.held ^ 0xffffffff)
+        w.held = input.keys
+        let s = w.room.state
+        if (s == rooms.OUT || s == rooms.FULL || s == rooms.OVER || s == rooms.TAKEN) && fresh & (GO | PRESS) != 0 { w.room.join(); w.last = 0; w.knows = 0 }
+        w.room.step(w.holds(input))
+        if w.burst.left > 0 { w.burst.left -= 1 }
+        if w.room.state == rooms.PLAYING { w.lands() }
+    }
+
+    /// 0 runs from the circles, 1 stands still.
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.room.state != rooms.PLAYING { return if w.held == 0 && w.room.state == rooms.OUT { GO } else { 0 } }
+        if policy == 1 { return 0 }
+        let me = w.room.own() ?? return 0
+        let (x, y) = (me.x.to_i32() / FINE, me.y.to_i32() / FINE)
+        for n in 0..2u64 {
+            let b = w.room.blow(n) ?? continue
+            let (dx, dy) = (x - b.x.to_i32(), y - b.y.to_i32())
+            let r = b.r.to_i32() + 16
+            if b.number < w.last || dx * dx + dy * dy > r * r { continue }
+            return (if dx < 0 && x > 40 || x > 600 { 1u32 } else { 2u32 }) | (if dy < 0 && y > 40 || y > 320 { 4u32 } else { 8u32 })
+        }
+        notes[0] += 1
+        // A stroll, different for every seat.
+        match (notes[0] / 40 + w.room.seat * 3) % 8 { 0 => 1, 1 => 5, 2 => 4, 3 => 6, 4 => 2, 5 => 10, 6 => 8, _ => 9 }
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.blows; fields[1] = w.felt; fields[2] = w.hits; 3 }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { w.shows(before, blend, mut c) }
+}

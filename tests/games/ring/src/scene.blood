@@ -1,0 +1,59 @@
+namespace ring_window
+
+// How the arena looks. Nothing here changes the world.
+
+fn World.shows(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    c.solid(rend.area(0, 0, 640, 360), 0x20263aff)
+    for x in 0..16i32 { for y in 0..9i32 { if (x + y) % 2 == 0 { c.solid(rend.area(x * 40, y * 40, 40, 40), 0x252c43ff) } } }
+    for n in 0..2u64 {
+        let b = w.room.blow(n) ?? continue
+        if b.number < w.last { continue }
+        let (x, y, r) = (b.x.to_i32(), b.y.to_i32(), b.r)
+        // The circle fills up until it lands, by the tick that the player steers.
+        let left = std.num.min(b.lands - std.num.min(w.room.tick, b.lands), ring.WARNING)
+        let full = r * (ring.WARNING - left) / ring.WARNING
+        c.disc(x, y, r, 0xf0584a40)
+        c.disc(x, y, full, 0xf0584a70)
+        c.ring(rend.around(x, y, r.to_i32()), 0xff8a70ff, 3)
+    }
+    let f = w.burst
+    if f.left > 0 {
+        c.disc(f.x, f.y, f.r.to_u32(), rend.fade(0xffd9a0ff, f.left * 700 / FLASH))
+        c.ring(rend.around(f.x, f.y, f.r + (FLASH - f.left).to_i32()), rend.fade(0xffffffff, f.left * 1000 / FLASH), 3)
+    }
+    for k in 0..16u64 {
+        let now = w.room.body(k) ?? continue
+        let was = before.room.body(k) ?? now
+        let look = w.room.look(k) ?? continue
+        // Eighths of a point, because somebody who walks slowly moves less than one in a picture.
+        let x = rend.between(was.x.to_i32(), now.x.to_i32(), blend) / 8
+        let y = rend.between(was.y.to_i32(), now.y.to_i32(), blend) / 8
+        c.look(rend.Camera { x: 2560, y: 1440, unit: 8 })
+        c.ellipse(rend.area(x - 112, y + 40, 224, 88), 0x00000060)
+        if k == w.room.seat.to_u64() { c.disc(x, y, 136, 0xffffffff) }
+        c.disc(x, y, 112, look.color << 8 | 255)
+        c.disc(x - 36, y - 20, 20, 0x10141eff)
+        c.disc(x + 36, y - 20, 20, 0x10141eff)
+        c.stage()
+        let _ = c.number(FACE, look.hits, x / 8 - 5, y / 8 - 34, 14, 0xffffffd0)
+    }
+    w.board(mut c)
+}
+
+/// What a title screen says.
+fn World.board(w: World, mut c: rend.Canvas) {
+    if w.room.state == rooms.PLAYING { return }
+    let (said, next) = match w.room.state {
+        rooms.OUT => ("ARENA", "TAP TO PLAY"),
+        rooms.CONNECTING => ("CONNECTING", ""),
+        rooms.AWAY => ("COMING BACK", ""),
+        rooms.FULL => ("THE ARENA IS FULL", "TAP TO TRY AGAIN"),
+        rooms.OVER => ("THE MATCH IS OVER", "TAP FOR ANOTHER"),
+        rooms.GONE => ("NOBODY ANSWERS", "STILL TRYING"),
+        rooms.TAKEN => ("YOU PLAY ELSEWHERE", "TAP TO PLAY HERE"),
+        _ => ("THERE IS A NEW VERSION", "LOAD THE PAGE AGAIN")
+    }
+    c.solid(rend.area(0, 136, 640, 88), 0x10141ee0)
+    c.centered(FACE, said, 320, 150, 28, 0xffffffff)
+    if next != "" { c.centered(FACE, next, 320, 190, 18, 0xffd9a0ff) }
+}

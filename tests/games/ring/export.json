@@ -1,0 +1,13 @@
+{
+  "id": "games.test.ring", "title": "Arena", "display": "Arena",
+  "description": "Stay out of the circles. Whoever stands in one when it closes has been hit.",
+  "renderer": "quads", "width": 640, "height": 360, "room": "../arena/room",
+  "presentation": { "atlas": "@examples/foxfire/assets/atlas.png" },
+  "keys": 127, "touch": false,
+  "bindings": { "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "ArrowUp": 4, "KeyW": 4, "ArrowDown": 8, "KeyS": 8, "Space": 64 },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8, "primary": 16, "point": 32 }, "buttons": {},
+  "waits": "It waits for its room.",
+  "policies": ["dodger", "sleeper"],
+  "metrics": { "blows": "last", "felt": "last", "hits": "last" },
+  "tape": { "magic": ["RNG1"], "extension": "rng" }
+}

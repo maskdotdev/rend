@@ -3,7 +3,8 @@ namespace orchard_window
 // Orchard with a window. The rules are in the folder `room`, and this only shows them and says what the player holds.
 //
 // Arrows or WASD walk, C crouches, Space throws at whoever is nearest in front, H buys the next hat. With a mouse or a
-// finger: hold to walk there, tap to throw there. Apples are picked and put into the basket by walking up to them.
+// finger: hold to walk there, tap to throw there, and tap the words about a hat to buy it. On a touch screen a button hides.
+// Apples are picked and put into the basket by walking up to them.
 
 // Painted capitals from Foxfire.
 const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 18, widths: [
@@ -13,10 +14,10 @@ const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 1
     ] }
 const COLORS: [u32; 16] = [0xe8565cff, 0x4f9de0ff, 0xf2b134ff, 0x9b6be0ff, 0x3fc48fff, 0xf07fb4ff, 0x59d0e0ff, 0xc98b52ff,
     0xb8d64aff, 0xd8dde6ff, 0xe07a3cff, 0x6f7fe8ff, 0xc7539bff, 0x7fae5eff, 0xf4e07aff, 0x8f99a8ff]
-const THROW: u32 = 16
-const POINT: u32 = 32
+const PRESS: u32 = 16 // a finger, or the button of a mouse. Where it is stands in x and y
 const CROUCH: u32 = 64
 const HAT: u32 = 128
+const THROW: u32 = 256
 const UNIT: i32 = 32 // of the room's measure in one point of the picture
 const TAP: u32 = 9 // steps. A press that lasts longer is walking
 const HANDS: u32 = 15 // steps between two wishes for an apple or the basket
@@ -70,7 +71,7 @@ fn World.holds(mut w: World, input: rend.play.Input) -> rooms.Hold {
     if input.keys & 2 != 0 { x += 127 }
     if input.keys & 4 != 0 { y -= 127 }
     if input.keys & 8 != 0 { y += 127 }
-    if input.keys & POINT != 0 && w.pressed > TAP {
+    if input.keys & PRESS != 0 && w.pressed > TAP {
         let (dx, dy) = w.pointed(input)
         if orchard.apart(0, 0, dx, dy) > orchard.BODY { let (tx, ty) = toward(dx, dy); x = tx; y = ty }
     }
@@ -148,11 +149,11 @@ impl rend.play.Game for World {
 
     fn step(mut w: Self, input: rend.play.Input) {
         let fresh = input.keys & (w.held ^ 0xffffffff)
-        let tapped = w.held & POINT != 0 && input.keys & POINT == 0 && w.pressed <= TAP
+        let tapped = w.held & PRESS != 0 && input.keys & PRESS == 0 && w.pressed <= TAP
         w.held = input.keys
         let away = w.room.state != rooms.PLAYING && w.room.state != rooms.CONNECTING && w.room.state != rooms.AWAY && w.room.state != rooms.GONE
-        if away && fresh & (THROW | POINT) != 0 { w.room.join() }
-        w.pressed = if input.keys & POINT != 0 { w.pressed + 1 } else { 0 }
+        if away && fresh & (THROW | PRESS) != 0 { w.room.join() }
+        w.pressed = if input.keys & PRESS != 0 { w.pressed + 1 } else { 0 }
         let hold = w.holds(input)
         w.room.step(hold)
         if w.flight.left > 0 { w.flight.left -= 1 }
@@ -161,8 +162,14 @@ impl rend.play.Game for World {
         if w.hands > 0 { w.hands -= 1 }
         if w.room.state != rooms.PLAYING { return }
         if fresh & THROW != 0 { let (x, y) = w.ahead(); w.throws(x, y) }
-        if tapped { let (x, y) = w.pointed(input); let (tx, ty) = toward(x, y); w.throws(tx, ty) }
-        w.reaches(fresh & HAT != 0)
+        // The words about the hat are a button too, and nobody is thrown at behind them.
+        let sold = tapped && w.offers() && input.x < 190 && input.y >= 38 && input.y < 66
+        if tapped && !sold { let (x, y) = w.pointed(input); let (tx, ty) = toward(x, y); w.throws(tx, ty) }
+        w.reaches(sold || fresh & HAT != 0)
+    }
+
+    fn pad(rules: rend.play.Rules, screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 {
+        match button { 0 | 2 | 9 => THROW, 1 => CROUCH, 3 => HAT, 12 => 4, 13 => 8, 14 => 1, 15 => 2, _ => 0 }
     }
 
     /// 0 picks apples, carries them home and throws at whoever comes near.
@@ -180,11 +187,14 @@ impl rend.play.Game for World {
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { w.shows(before, blend, mut c) }
 }
 
+/// Whether the next hat can be paid for.
+fn World.offers(w: World) -> bool { if w.room.purse() is .Some(p) { p.hat < 9 && p.coins >= orchard.price(p.hat + 1) } else { false } }
+
 /// Picks, puts down and buys. All of it only asks, and the room may say no.
 fn World.reaches(mut w: World, hat: bool) {
     let me = w.room.own() ?? return
     let purse = w.room.purse() ?? return
-    if hat && purse.busy == 0 && purse.hat < 9 && purse.coins >= orchard.price(purse.hat + 1) { let _ = w.room.ask(orchard.Want { hat: purse.hat + 1 }) }
+    if hat && purse.busy == 0 && w.offers() { let _ = w.room.ask(orchard.Want { hat: purse.hat + 1 }) }
     if w.hands > 0 { return }
     let home = orchard.home(w.room.seat.to_u64())
     if purse.apples > 0 && purse.busy == 0 && orchard.apart(me.x.to_i32(), me.y.to_i32(), home.x, home.y) < orchard.REACH {

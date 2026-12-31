@@ -232,6 +232,61 @@ priv fn dev_says(mut dev: PictureHost, words: str) -> str needs { std.sys.Proces
     loop { let line = page_line(mut dev)?; if line.contains(words) { return line } }
 }
 
+/// The numbers at the start of a world, as a page has it now. In Orchard they are state, seat and tick, five for every
+/// walker, four for every leaf, five for every tree and every basket, three for every hat and then what the player has.
+priv fn dev_numbers(mut c: Chrome, tab: str) -> Vec<i64> needs { std.sys.Process } fails { Invalid } {
+    [std.num.parse_i64(word) ?? 0 for word in c.say(tab, "[...rendTest.snapshot().slice(0, 360)].join()")?.split(",")]
+}
+
+priv const DEV_TREES: u64 = 107
+/// Whether the second walker crouches, or cannot be seen at all, which is what crouching in the grass is for.
+priv const DEV_HIDES: str = "(w => w[8] && !w[12] ? '0' : '1')(rendTest.snapshot())"
+priv const DEV_APPLES: u64 = 356
+
+/// Where a point of the picture is on the page. The buttons for a finger may have made the picture smaller.
+priv fn dev_place(mut c: Chrome, tab: str, x: i64, y: i64) -> (u64, u64) needs { std.sys.Process } fails { Invalid } {
+    let said = c.say(tab, "(r => [r.x + $x * r.width / 640, r.y + $y * r.height / 360].map(Math.round).join())(document.querySelector('canvas').getBoundingClientRect())")?.split(",")
+    if said.len() != 2 { fail Invalid { message: "The page has no picture" } }
+    (std.num.parse_u64(said[0]) ?? 0, std.num.parse_u64(said[1]) ?? 0)
+}
+
+/// The second player has nothing but a finger. They walk to a tree, throw what they picked there and hide, and the first
+/// one sees them hide.
+priv fn dev_picks(mut c: Chrome, tab: str, other: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let kind = "touchStart"
+    for _ in 0..60u64 {
+        let w = dev_numbers(mut c, tab)?
+        if w[DEV_APPLES] > 0 { break }
+        let (x, y) = (w[10], w[11])
+        let best = std.i64.MAX
+        let to: (i64, i64) = (320, 180)
+        for n in 0..24u64 {
+            let t = DEV_TREES + n * 5
+            if w[t] == 0 || w[t + 4] == 0 { continue }
+            let far = (w[t + 2] - x).abs() + (w[t + 3] - y).abs()
+            if far < best { best = far; to = ((w[t + 2] - std.num.clamp(x, 10240, 21760)) / 32 + 320, (w[t + 3] - std.num.clamp(y, 5760, 13440)) / 32 + 180) }
+        }
+        let (px, py) = dev_place(mut c, tab, std.num.clamp(to.0, 5, 634), std.num.clamp(to.1, 5, 354))?
+        dev_finger(mut c, tab, kind, px, py)?
+        kind = "touchMove"
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    dev_finger(mut c, tab, "touchEnd", 0, 0)?
+    if dev_numbers(mut c, tab)?[DEV_APPLES] == 0 { fail Invalid { message: "Whoever walks with a finger never came to a tree" } }
+    page_want("what was thrown before the tap", c.say(tab, "'' + rendTest.snapshot().at(-4)")?, "0")?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let (px, py) = dev_place(mut c, tab, 320, 60)?
+    dev_finger(mut c, tab, "touchStart", px, py)?
+    dev_finger(mut c, tab, "touchEnd", 0, 0)?
+    c.until(tab, "'' + rendTest.snapshot().at(-4)", "1")?
+    let button = c.say(tab, "[...document.querySelectorAll('button')].filter(b => b.textContent === 'Hide').map(b => (r => [r.x + r.width / 2, r.y + r.height / 2].map(Math.round).join())(b.getBoundingClientRect())).join()")?.split(",")
+    if button.len() != 2 { fail Invalid { message: "A finger finds no button to hide with" } }
+    dev_finger(mut c, tab, "touchStart", std.num.parse_u64(button[0]) ?? 0, std.num.parse_u64(button[1]) ?? 0)?
+    c.until(other, DEV_HIDES, "1")?
+    dev_finger(mut c, tab, "touchEnd", 0, 0)?
+    c.until(other, DEV_HIDES, "0")?
+}
+
 priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let first = html_json(dev_says(mut dev, "\"urls\"")?)
     let urls = stage_strings(field(first, "urls"))
@@ -241,6 +296,7 @@ priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: st
         tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
         dev_enters(mut c, tabs[i], "$i")?
     }
+    dev_picks(mut c, tabs[1], tabs[0])?
     // The first one walks, and every page shows it somewhere else afterwards.
     let before = c.look(tabs[1])?
     c.hold(tabs[0], "ArrowRight")?
@@ -297,5 +353,68 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
         assert said == ""
         let left: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list("$root/.rend/pixels/rooms/orchard")? if entry.name.starts_with("dev-")]
         assert left.is_empty()
+    }
+}
+
+/// A finger on the picture, whose measure this is, or none.
+priv fn dev_finger(mut c: Chrome, tab: str, kind: str, x: u64, y: u64) needs { std.sys.Process } fails { Invalid } {
+    let _ = c.order(tab, "Input.dispatchTouchEvent", "{\"type\":\"$kind\",\"touchPoints\":[${if kind == "touchEnd" { "" } else { "{\"x\":$x,\"y\":$y}" }}]}")?
+}
+
+/// Where a player of the arena stands, as a page has it now. Behind state, seat and tick a world has four words for every
+/// body: whether it is there, whose it is, and where.
+priv fn dev_stands(mut c: Chrome, tab: str, seat: u64) -> (i64, i64) needs { std.sys.Process } fails { Invalid } {
+    let said = c.say(tab, "[...rendTest.snapshot().slice(${seat * 4 + 3}, ${seat * 4 + 7})].join()")?.split(",")
+    if said.len() != 4 || said[0] != "1" { fail Invalid { message: "Seat $seat is not in the picture" } }
+    (std.num.parse_i64(said[2]) ?? 0, std.num.parse_i64(said[3]) ?? 0)
+}
+
+/// Fails unless a body is within six points of a place, in the arena's measure.
+priv fn dev_near(who: str, at: (i64, i64), x: i64, y: i64) fails { Invalid } {
+    if (at.0 / 64 - x).abs() > 6 || (at.1 / 64 - y).abs() > 6 { fail Invalid { message: "$who should be at $x,$y and is at ${at.0 / 64},${at.1 / 64}" } }
+}
+
+priv fn dev_ring(mut c: Chrome, mut dev: PictureHost, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let urls = stage_strings(field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
+    let tabs: Vec<str> = []
+    for i in 0..4u64 {
+        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        if i != 1 { dev_enters(mut c, tabs[i], "$i")?; continue }
+        // The second one has no keys.
+        c.until(tabs[1], DEV_STATE, "0,0")?
+        dev_finger(mut c, tabs[1], "touchStart", 320, 300)?
+        c.until(tabs[1], DEV_STATE, "2,1")?
+        dev_finger(mut c, tabs[1], "touchEnd", 0, 0)?
+    }
+    // One runs into the lower right corner, one follows a finger, and somebody else sees both of them there.
+    c.hold(tabs[0], "ArrowRight")?
+    c.hold(tabs[0], "ArrowDown")?
+    dev_finger(mut c, tabs[1], "touchStart", 100, 60)?
+    std.sys.Clock.sleep(std.time.millis(4500))
+    for i in 0..4u64 { build_save("$pictures/ring-${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
+    dev_near("Whoever holds two keys", dev_stands(mut c, tabs[3], 0)?, 626, 346)?
+    dev_near("Whoever follows a finger", dev_stands(mut c, tabs[3], 1)?, 100, 60)?
+    dev_near("The own body under the finger", dev_stands(mut c, tabs[1], 1)?, 100, 60)?
+    dev_finger(mut c, tabs[1], "touchEnd", 0, 0)?
+}
+
+@tag("browser") @timeout(ms: 120000)
+test "dev room: a second game takes the same way, with keys and with a finger" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let pictures = "$root/.rend/qa/dev-room"
+        build_make(pictures)?
+        let dev = picture_host(root, "$root/rend", ["dev", "./tests/games/ring", "--players", "4", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { chrome_open()? } {
+            .Err(Invalid { message }) => message,
+            .Ok(c) => {
+                let done = try { dev_ring(mut c, mut dev, pictures)? }
+                let thrown = chrome_close(move c)
+                "${pond_said(done)}$thrown"
+            },
+        }
+        std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
+        picture_leave(move dev)
+        assert said == ""
     }
 }

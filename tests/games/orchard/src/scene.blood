@@ -90,7 +90,7 @@ fn World.board(w: World, mut c: rend.Canvas) {
         for n in 0..5u32 { c.disc(24 + n.to_i32() * 16, 23, 6, if n < p.apples { 0xf05a4aff } else { 0xffffff30 }) }
         c.disc(118, 23, 8, 0xf6c945ff)
         let _ = c.number(FACE, p.coins, 131, 13, 18, 0xffffffff)
-        if p.hat < 9 && p.coins >= orchard.price(p.hat + 1) { let _ = c.text(FACE, "H: A NEW HAT", 14, 44, 14, 0xffe9a8ff) }
+        if w.offers() { c.solid(rend.area(8, 40, 176, 24), 0x14241aaa); let _ = c.text(FACE, "H: A NEW HAT", 14, 44, 14, 0xffe9a8ff) }
     }
     if w.room.state == rooms.PLAYING { return }
     let (said, next) = match w.room.state {

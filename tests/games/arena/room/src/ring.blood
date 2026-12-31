@@ -11,7 +11,7 @@ const EDGE: i32 = 14
 const SPEED: i32 = 9 // in one of the 20 ticks of a second
 const FINE: i32 = 64 // parts of a point, so that a slow step counts too
 const EVERY: u32 = 80
-const WARNING: u32 = 30 // ticks in which everybody knows where the blow will land
+pub const WARNING: u32 = 30 // ticks in which everybody knows where the blow will land
 
 @derive(Copy) @repr(C)
 pub struct Fighter { pub there: u32 = 0, pub life: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub color: u32 = 0, pub hits: u32 = 0 }
