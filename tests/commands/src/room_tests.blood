@@ -135,6 +135,11 @@ test "room: a server that is killed starts again, and what belongs to Linux is r
         }
         assert refused(root, ["room", ORCHARD, "--save", file])?.contains("Choose a new file")
         assert refused(root, ["replay", ORCHARD, "$dir/none.rpc"])?.contains("There is no recording at $dir/none.rpc")
-        assert refused(root, ["replay", ORCHARD, "$root/$ORCHARD/room/room.json"])?.contains("is no recording of a room")
+        // A game with a window has recordings of a player as well, so whatever is no room's goes to their reader.
+        assert refused(root, ["replay", ORCHARD, "$root/$ORCHARD/room/room.json"])?.contains("incomplete run")
+        let bare = "$dir/bare"
+        if run("/bin/mkdir", [bare.clone()])?.code != 0 || run("/bin/cp", ["-R", "$root/$ORCHARD/room", bare.clone()])?.code != 0 { fail broken("cannot copy the room") }
+        assert refused(root, ["replay", bare.clone(), "$bare/room/room.json"])?.contains("is no recording of a room")
+        assert refused(root, ["replay", bare.clone(), "$bare/none.rpc"])?.contains("There is no recording at $bare/none.rpc")
     }
 }

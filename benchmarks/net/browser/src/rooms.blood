@@ -119,7 +119,8 @@ fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { s
     // The program of the lab takes minutes to build, so it stays until one of its sources changes.
     let print = ask("sh", ["-c", "cd ${STAGE} && find . -type f | LC_ALL=C sort | xargs shasum | shasum"])?[..16].clone()
     let lab = "${folder}/lab-${print}"
-    if !(std.sys.Fs.exists(lab) catch { _ => false }) {
+    let built = std.sys.Fs.exists(lab) catch { e => fail Stuck { why: "${lab}: ${e}" } }
+    if !built {
         std.sys.Stdio.eprintln("Building the lab's program")
         let _ = ask("sh", ["-c", "rm -f ${folder}/lab-*"])?
         let _ = ask("docker", ["run", "--rm", "--name", "rend-net-browser-build", "--network", "none", "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${folder}:/made", IMAGE.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab/lab && blood build --release -o /made/lab.new --frozen"])?
