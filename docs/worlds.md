@@ -340,7 +340,9 @@ Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the 
 
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
-No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
+The window of the native Mac player follows the same rules, also in full screen, where the camera of a laptop is a safe area at the top. Its paused preview keeps the size until play continues.
+
+No server, adapter or `messages` setting is needed. The web player, the native Mac player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL player starts live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 
@@ -353,7 +355,9 @@ A bot also gets the default size and clear edges. Choose another size in stage p
 
 ## Follow several fingers
 
-Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. A mouse never counts as a finger. The native Mac player replays recorded touches but sends none.
+Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. A mouse never counts as a finger.
+
+A Mac has no touch screen, so in the native player somebody holds Option and puts fingers on the trackpad, as in an app from an iPhone on a Mac. The whole trackpad is then the whole stage. A finger that landed with Option counts until it lifts. Without Option the trackpad moves the pointer and scrolls as everywhere. Fingers there press no key by themselves, so somebody starts a run with a key or a click.
 
 Add this to `impl rend.play.Game for World`. Here `w.span` is a `u32` that measures a pinch.
 
@@ -392,7 +396,7 @@ fn wheel(mut w: Self, turn: rend.play.Wheel) {
 
 Before `step`, the session calls `wheel` once for all the scrolling since the last tick, then once for any pinching. The player keeps fractions until they add up to a pixel and limits each distance to ±32,767 pixels. A browser line counts as 16 CSS pixels, a page as one stage width or height and an SDL notch as 48 stage pixels.
 
-A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web and SDL players record turns. The native Mac player replays them but sends none.
+A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web, SDL and native Mac players record turns. In the Mac player a line of a wheel counts as 40 points of its window, as in the browsers of a Mac, and both a pinch on the trackpad and Ctrl make a pinch.
 
 ## Hear from a server
 

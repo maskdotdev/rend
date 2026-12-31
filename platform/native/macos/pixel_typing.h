@@ -172,6 +172,10 @@ static void line_next(Line *from, bool back) {
     } else return NO;
     return YES;
 }
+#ifdef TAPE_WHEEL
+// AppKit passes on what a field has no use for, except for a pinch.
+- (void)magnifyWithEvent:(NSEvent *)event { [stage magnifyWithEvent:event]; }
+#endif
 @end
 
 // Where the fields are, whenever the picture moves.

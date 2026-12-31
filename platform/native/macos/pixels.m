@@ -86,6 +86,7 @@ static CALayer *picture; // Covers the viewport. The black layer behind it shows
 #endif
 #ifdef TAPE_SCREEN
 static uint32_t stage_width = WIDTH, stage_height = HEIGHT;
+static bool resizing; // The run begins once more with another size, because it has no input yet. What somebody typed stays.
 #define ROUTE_X(x) ((x) | stage_width << 16)
 #define ROUTE_Y(y) ((y) | stage_height << 16)
 #else
@@ -119,7 +120,7 @@ static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps not
 static PixelTape recording, replay;
 static uint32_t played;
 
-#if defined REND_TYPED_PRACTICE || TAPE_QUEUE
+#if defined REND_TYPED_PRACTICE || TAPE_QUEUE || defined REND_HANDS
 enum { WAITING = 1 << 10, WON = 1 << 14, LOST = 1 << 15 }; // More of the game's flags.
 #endif
 #ifdef REND_TYPED_PRACTICE
@@ -130,6 +131,9 @@ typedef struct {
     alignas(16) uint32_t previous[WORDS];
     alignas(16) uint32_t history[HISTORY ?: 1];
     alignas(16) uint32_t out[OUTPUTS];
+#ifdef REND_HANDS
+    hands_Hands hands;
+#endif
 } Moment;
 static PixelTape checkpoint_input; // Borrows the replay with its cursor at the checkpoint.
 static size_t replay_bytes;
@@ -140,7 +144,7 @@ static bool practice;                      // Set at launch and kept until exit.
 static bool at_loss;                       // The recorded end is on screen. Nothing moves there.
 static uint32_t stale_pad;                 // Controller input held since before this try.
 static CATextLayer *hint;
-#ifdef REND_TYPING
+#if defined REND_TYPING || defined REND_HANDS
 static uint32_t practice_words; // What the recording heard at that input, until the first press takes it.
 #endif
 #endif
@@ -180,6 +184,11 @@ static void report_rest(void); // Tells whoever speaks for the server that play 
 #ifdef REND_TYPING
 static void typing_fit(void); // Text fields follow the picture.
 static void line_next(id from, bool back);
+#endif
+#ifdef REND_HANDS
+static void hands_changed(void); // The window has another size.
+#else
+static inline void hands_changed(void) {}
 #endif
 
 static _Noreturn void die(NSString *why) {
@@ -497,6 +506,9 @@ static uint32_t deliver_opening(void) {
 #ifdef REND_TYPING
 #include "pixel_typing.h"
 #endif
+#ifdef REND_HANDS
+#include "pixel_hands.h"
+#endif
 
 #if defined REND_PIECES && !defined REND_TYPED_PRACTICE
 #define REND_REEL
@@ -517,9 +529,8 @@ static void reset_game(void) {
 #if TAPE_QUEUE
     messages_open();
 #endif
-#ifdef TAPE_SCREEN
-    history[ARRIVED] = watching ? tape_first(&replay, TAPE_SCREEN, history + INBOX) : 0;
-    pointer_x = pointer_y = 0;
+#ifdef REND_HANDS
+    hands_open(watching ? &replay : hands_from);
 #endif
 #ifdef TAPE_BAG
     if (watching) opening_words = tape_first(&replay, TAPE_BAG, opening);
@@ -546,6 +557,9 @@ static void reset_game(void) {
     report_rest();
 #endif
 #ifdef REND_TYPING
+#ifdef TAPE_SCREEN
+    if (!resizing)
+#endif
     typing_open();
     typing_read();
 #endif
@@ -563,6 +577,7 @@ static void take_over(bool home) {
         reset_game();
         return;
     }
+    hands_changed(); // From here on it has the size of this window.
 #ifdef REND_TYPING
     typing_open();
     typing_read();
@@ -603,6 +618,9 @@ static void save_replay(void) {
 
 static void lose_focus(void) {
     release_inputs(!demo && !watching && (flags & CANCEL));
+#ifdef REND_HANDS
+    hands_interrupt();
+#endif
     // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 #if TAPE_QUEUE
     // What a server says goes on without this player, so a world can ask to go on as well.
@@ -712,6 +730,9 @@ static void keep_moment(Moment *to) {
     memcpy(to->previous, previous, sizeof previous);
     memcpy(to->history, history, sizeof history);
     memcpy(to->out, out, sizeof out);
+#ifdef REND_HANDS
+    to->hands = hands;
+#endif
 }
 
 static void restore_moment(const Moment *from) {
@@ -719,6 +740,10 @@ static void restore_moment(const Moment *from) {
     memcpy(previous, from->previous, sizeof previous);
     memcpy(history, from->history, sizeof history);
     memcpy(out, from->out, sizeof out);
+#ifdef REND_HANDS
+    [trackpad removeAllObjects]; // A finger that is still down has to land again.
+    hands = from->hands;
+#endif
 }
 
 // The window has no title bar, so a line over the picture says the same while nothing moves.
@@ -748,7 +773,7 @@ static void practice_start(void) {
     // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
     history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
-#ifdef REND_TYPING
+#if defined REND_TYPING || defined REND_HANDS
     practice_words = history[ARRIVED];
 #endif
 #endif
@@ -761,6 +786,7 @@ static void practice_start(void) {
     set_pace();
     show_practice();
     dirty = true;
+    hands_changed();
 #ifdef REND_TYPING
     typing_open();
     typing_read();
@@ -794,8 +820,8 @@ static void practice_rebuild(uint32_t at) {
         source.cursor = 0;
         history[ARRIVED] = 0;
 #endif
-#ifdef TAPE_SCREEN
-        history[ARRIVED] = tape_first(&source, TAPE_SCREEN, history + INBOX);
+#ifdef REND_HANDS
+        hands_open(&source);
 #elif defined TAPE_BAG
         history[ARRIVED] = tape_first(&source, TAPE_BAG, history + INBOX);
 #endif
@@ -808,6 +834,9 @@ static void practice_rebuild(uint32_t at) {
         history[ARRIVED] = tape_messages(&source, i, history + INBOX);
 #endif
         must("rend_advance", rend_advance(keys, x, y, RECORDING, SESSION));
+#ifdef REND_HANDS
+        hands_heard(history[ARRIVED], true);
+#endif
     }
     practice_at = at;
     checkpoint_input = source;
@@ -821,10 +850,11 @@ static void practice_seek(uint32_t action) {
     if (at != practice_at) practice_rebuild(at);
     practice_start();
 }
+#endif
 
 #ifdef TAPE_SCREEN
-// The stage of this moment can be smaller than the one last drawn, where the pointer was.
-static void practice_aim(uint32_t *x, uint32_t *y) {
+// The stage of this tick can be smaller than the one last drawn, where the pointer was.
+static void aim(uint32_t *x, uint32_t *y) {
     uint32_t width = out[7] & 65535, height = out[7] >> 16; // The last size the game accepted.
     for (uint32_t i = INBOX; i < INBOX + history[ARRIVED]; i += 2 + history[i + 1]) {
         if (history[i] != TAPE_SCREEN) continue;
@@ -834,7 +864,6 @@ static void practice_aim(uint32_t *x, uint32_t *y) {
     if (width) *x = MIN(*x, width - 1);
     if (height) *y = MIN(*y, height - 1);
 }
-#endif
 #endif
 
 static void tick(void) {
@@ -870,9 +899,6 @@ static void tick(void) {
 #ifdef REND_QA
     qa_input(&keys, &px, &py);
 #endif
-#if defined REND_TYPED_PRACTICE && defined TAPE_SCREEN
-    if (practice && !watching) practice_aim(&px, &py);
-#endif
 #if defined REND_TYPED_PRACTICE && defined TAPE_MESSAGE_WORDS
     uint32_t n = 0; // practice_start may have left messages for the first press.
     if (!practice || watching) n = history[ARRIVED] = watching ? tape_messages(&replay, played, history + INBOX) : 0;
@@ -888,12 +914,12 @@ static void tick(void) {
 #ifdef TAPE_BAG
     if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
-#ifdef REND_TYPING
+#if defined REND_TYPING || defined REND_HANDS
 #ifdef REND_TYPED_PRACTICE
     if (practice && !watching) n = history[ARRIVED] = practice_words;
-    const bool typed = source == PLAYER && !practice_words;
+    const bool own = source == PLAYER && !practice_words; // What the player types, turns and touches.
 #else
-    const bool typed = source == PLAYER;
+    const bool own = source == PLAYER;
 #endif
 #endif
 #if TAPE_QUEUE
@@ -904,9 +930,15 @@ static void tick(void) {
 #endif
     if (live) n = messages_take(keys);
 #endif
+#ifdef REND_HANDS
+    n = hands_take(own);
+#endif
 #ifdef REND_TYPING
     const uint32_t told = n;
-    if (typed) n = typing_take();
+    if (own) n = typing_take();
+#endif
+#ifdef TAPE_SCREEN
+    if (source == PLAYER) aim(&px, &py);
 #endif
 #if TAPE_QUEUE
     const uint32_t advanced = rend_advance(keys, px, py, source, SESSION);
@@ -947,14 +979,18 @@ static void tick(void) {
 #if TAPE_QUEUE
     if (live && (flags & RECORD)) messages_taken();
 #endif
+#ifdef REND_HANDS
+    if (flags & RECORD) hands_heard(n, !own);
+    else hands_interrupt();
+#endif
 #ifdef REND_TYPING
     if (flags & RECORD) {
         if (n > told) typing_taken();
-#ifdef REND_TYPED_PRACTICE
-        if (!watching) practice_words = 0;
-#endif
         typing_read();
     }
+#endif
+#if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS)
+    if (flags & RECORD && !watching) practice_words = 0;
 #endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
@@ -1007,6 +1043,28 @@ static void practice_open(void) {
         practice_rebuild(rend_practice_at(practice_length, UINT32_MAX, PRACTICE_OPEN));
     }
     practice_start();
+}
+#endif
+
+#ifdef TAPE_SCREEN
+// Between two ticks, and never under a press. A run without an input begins once more, so that it opens with this size.
+static void follow_window(void) {
+    if (pace[TAPS] || mouse_held) return;
+    bool anew = !recording.length, live = !watching && (anew || !(flags & WAITING));
+#ifdef REND_TYPED_PRACTICE
+    if (practice) { // It never records.
+        anew = false;
+        live = !(flags & WAITING);
+    }
+#endif
+    if (!hands_resize(live)) return;
+    if (anew) {
+        resizing = true;
+        reset_game();
+        resizing = false;
+    }
+    pointer_x = pointer_y = 0;
+    dirty = true;
 }
 #endif
 
@@ -1101,6 +1159,9 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     }
     const uint32_t ticks = rend_take(now - last, !smooth, pace, PACE);
     last = now;
+#ifdef TAPE_SCREEN
+    if (ticks) follow_window();
+#endif
     for (uint32_t i = 0; i < ticks; i++) tick();
 
     // A quiet screen normally needs two surfaces. If the compositor holds both,
@@ -1264,8 +1325,8 @@ static void restored(void) {
     typing_fit();
 #endif
 }
-- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
-- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; hands_changed(); }
+- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; hands_changed(); }
 
 // The game pixel under an event. In the bars it lies outside the picture.
 - (NSPoint)spot:(NSEvent *)event {
@@ -1348,6 +1409,27 @@ static void restored(void) {
 - (void)mouseDragged:(NSEvent *)event { [self point:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { [self point:event]; }
 
+#ifdef TAPE_WHEEL
+- (void)scrollWheel:(NSEvent *)event {
+    const double points = event.hasPreciseScrollingDeltas ? 1 : WHEEL_LINE;
+    hands_turn(event.modifierFlags & NSEventModifierFlagControl, [self spot:event], -event.scrollingDeltaX * points, -event.scrollingDeltaY * points);
+}
+// A page in Chromium hears of two fingers on a trackpad with the same numbers.
+- (void)magnifyWithEvent:(NSEvent *)event {
+    if (event.magnification > -1) hands_turn(true, [self spot:event], 0, -100 * log1p(event.magnification));
+}
+#endif
+#ifdef TAPE_FINGERS
+- (void)touch:(NSEvent *)event phase:(NSTouchPhase)phase as:(uint32_t)what {
+    for (NSTouch *touch in [event touchesMatchingPhase:phase inView:self])
+        hands_touch(touch.identity, what, touch.normalizedPosition, event.modifierFlags & NSEventModifierFlagOption);
+}
+- (void)touchesBeganWithEvent:(NSEvent *)event { [self touch:event phase:NSTouchPhaseBegan as:LANDS]; }
+- (void)touchesMovedWithEvent:(NSEvent *)event { [self touch:event phase:NSTouchPhaseMoved as:MOVES]; }
+- (void)touchesEndedWithEvent:(NSEvent *)event { [self touch:event phase:NSTouchPhaseEnded as:LIFTS]; }
+- (void)touchesCancelledWithEvent:(NSEvent *)event { [self touch:event phase:NSTouchPhaseCancelled as:VANISHES]; }
+#endif
+
 - (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
     const unsigned short code = event.keyCode;
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
@@ -1428,7 +1510,12 @@ static void open_menus(void) {
 
 static void open_window(void) {
     NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
-    const NSRect content = NSMakeRect(0, 0, WIDTH, HEIGHT);
+    NSRect content = NSMakeRect(0, 0, WIDTH, HEIGHT);
+#ifdef TAPE_SCREEN
+    content.size = NSMakeSize(WIDTH * plan.pixel, HEIGHT * plan.pixel);
+    NSScreen *screen = NSScreen.mainScreen; // Any shape will do, so a small display gets a smaller one.
+    if (screen) content.size = NSMakeSize(MIN(NSWidth(content), NSWidth(screen.visibleFrame)), MIN(NSHeight(content), NSHeight(screen.visibleFrame)));
+#endif
     const NSWindowStyleMask style = NSWindowStyleMaskBorderless | NSWindowStyleMaskClosable |
                                     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     window = [[PixelWindow alloc] initWithContentRect:content styleMask:style
@@ -1436,8 +1523,12 @@ static void open_window(void) {
     window.releasedWhenClosed = NO; // ARC owns it.
     window.restorable = NO;
     window.title = @REND_DISPLAY;
+#ifdef TAPE_SCREEN
+    window.contentMinSize = NSMakeSize(plan.min_w * plan.pixel / 2, plan.min_h * plan.pixel / 2);
+#else
     window.contentAspectRatio = content.size;
     window.contentMinSize = NSMakeSize(WIDTH / 2, HEIGHT / 2);
+#endif
     window.backgroundColor = NSColor.blackColor;
     window.colorSpace = NSColorSpace.sRGBColorSpace;
 
@@ -1477,6 +1568,9 @@ static void open_window(void) {
     [bars addSublayer:hint];
 #endif
     stage = [[Stage alloc] initWithFrame:content];
+#ifdef TAPE_FINGERS
+    stage.allowedTouchTypes = NSTouchTypeMaskIndirect;
+#endif
     // Set in this order, the view hosts our layer and AppKit makes no bitmap for it.
     stage.layer = bars;
     stage.wantsLayer = YES;
@@ -1726,6 +1820,10 @@ int main(int argc, char **argv) {
             return 2;
         }
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];
+#ifdef REND_QA
+        // A test can crash on purpose. The next one would then wait until somebody answers whether to open the windows again.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePersistenceIgnoreState": @YES}];
+#endif
         [NSApplication sharedApplication];
 #ifdef REND_QUADS
         quads_start();

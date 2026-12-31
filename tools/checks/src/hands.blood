@@ -1,0 +1,339 @@
+// ./tools/checks/run hands [--mac]
+// What a game hears of fingers, the wheel and the size of its window from the native Mac player. The rules are in engine/hands, and
+// without --mac each of them is taken out for its tests to notice. With it the real player plays in a window that never opens.
+namespace checks
+
+/// A tick as the player has to record it: its keys, the pointer and what the game heard.
+priv fn heard(keys: u32, x: u32, y: u32, mail: [u32]) -> Tick { Tick { keys, x, y, mail: mail.to_vec() } }
+
+priv fn stage_of(width: u32, height: u32) -> Vec<u32> { [1, 6, width, height, 0, 0, 0, 0] }
+
+/// Turns of the wheel at (x, y), with `pinch` 1 for two fingers.
+priv fn wheeled(turns: [(u32, u32, u32, i32, i32)]) -> Vec<u32> {
+    let out: Vec<u32> = [5, 2 * turns.len().to_u32()]
+    for (pinch, x, y, across, down) in turns {
+        out.push(x | y << 12 | pinch << 24)
+        out.push(across.to_u32() & 65535 | down.to_u32() << 16)
+    }
+    out
+}
+
+/// The ticks that tests/games/hands_qa.h has to record in the case `play`.
+priv fn hands_play() -> Vec<Tick> {
+    let quiet: Vec<u32> = []
+    let first = finger(0, 200, 225, DOWN)
+    [
+        heard(1, 0, 0, joined([16, 1, 9], joined(stage_of(800, 450), touching([finger(0, 200, 225, 0)], [])))),
+        heard(0, 0, 0, touching([first, finger(1, 600, 225, 0)], [])),
+        heard(0, 0, 0, touching([first, finger(1, 608, 225, DOWN)], [])),
+        heard(0, 0, 0, quiet.clone()),
+        heard(0, 0, 0, quiet.clone()),
+        heard(0, 0, 0, touching([finger(0, 799, 449, LEFT), finger(1, 608, 225, CANCELED)], [])),
+        heard(0, 0, 0, stage_of(1000, 500)),
+        heard(0, 0, 0, wheeled([(0, 100, 50, 0, 12)])),
+        heard(0, 0, 0, wheeled([(0, 100, 50, 0, 1)])),
+        heard(0, 0, 0, wheeled([(0, 101, 51, -40, -79)])),
+        heard(0, 0, 0, wheeled([(0, 102, 52, 7, 0), (1, 103, 53, 0, 5)])),
+        heard(0, 0, 0, wheeled([(1, 104, 54, 0, -40)])),
+        heard(0, 0, 0, wheeled([(0, 999, 499, 0, 2)])),
+        heard(0, 0, 0, touching([finger(0, 100, 62, 0)], wheeled([(0, 5, 6, 0, 8)]))),
+        heard(0, 0, 0, touching([finger(0, 100, 62, LEFT)], [])),
+        heard(0, 0, 0, quiet.clone()),
+        heard(0, 0, 0, touching([finger(0, 500, 250, 0)], [])),
+        heard(1, 0, 0, touching([finger(0, 500, 250, CANCELED)], [])),
+        heard(0, 0, 0, stage_of(900, 500)),
+        heard(0, 0, 0, quiet.clone()),
+        heard(1, 0, 0, quiet.clone()),
+        heard(0, 0, 0, stage_of(850, 500)),
+        heard(1, 0, 0, quiet.clone()),
+        heard(0, 0, 0, stage_of(900, 500)),
+        heard(2, 850, 10, quiet.clone()),
+        heard(1, 850, 10, quiet.clone()),
+        heard(1, 850, 10, quiet.clone()),
+        heard(0, 0, 0, stage_of(500, 400)),
+        heard(0, 499, 399, touching([finger(0, 499, 399, 0)], [])),
+        heard(0, 0, 0, touching([finger(0, 0, 0, LEFT)], [])),
+        heard(0, 0, 0, quiet.clone()),
+        heard(0, 0, 0, stage_of(1920, 300)),
+        heard(0, 0, 0, quiet.clone()),
+        heard(0, 0, 0, quiet),
+    ]
+}
+
+/// A run on a phone. A finger comes and goes, and comes again. The run ends while it is still down.
+priv fn hands_phone() -> Vec<Tick> {
+    let out: Vec<Tick> = [heard(1, 0, 0, joined(stage_of(390, 844), touching([finger(0, 100, 100, 0)], [])))]
+    for i in 1..30 {
+        let mail: Vec<u32> = match i {
+            1 => touching([finger(0, 110, 100, DOWN)], []),
+            2 => touching([finger(0, 110, 100, LEFT)], []),
+            20 => touching([finger(0, 110, 100, 0)], []),
+            _ => [],
+        }
+        out.push(heard(0, 0, 0, mail))
+    }
+    out
+}
+
+/// A run on a phone that is lost, because nobody pressed anything. The finger that lands at input 10 lifts right after it.
+priv fn hands_loss() -> Vec<Tick> {
+    let out: Vec<Tick> = []
+    for i in 0..600 {
+        let mail: Vec<u32> = match i {
+            0 => stage_of(390, 844),
+            10 => touching([finger(0, 100, 100, 0)], []),
+            11 => touching([finger(0, 100, 100, LEFT)], []),
+            _ => [],
+        }
+        out.push(heard(0, 0, 0, mail))
+    }
+    out
+}
+
+/// The recording of these ticks, as the module of a page plays them.
+priv fn hands_tape(b: Bench, game: std.json.Value, seed: u32, ticks: [Tick]) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    // A run opens with the size that its first tick repeats. In the case `play` a server spoke before it.
+    let sized = !lacks(game, "screen")
+    let opening = ticks[0].mail
+    let from: u64 = if sized && opening[0] == 16 { 3 } else { 0 }
+    world.reset(seed, opening[from..if sized { from + 8 } else { from }])?
+    let tape = tape_new(game, seed)?
+    for one in ticks {
+        world.tick(one.keys, one.x, one.y, one.mail)?
+        tape.add(one.keys, one.x, one.y, one.mail)?
+    }
+    tape.encode(world.state())
+}
+
+/// Why the player did not pass a case, or nothing.
+priv fn hands_case(b: Bench, home: str, game: std.json.Value, app: str, what: str, want: HandsWant) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let file = "$home/$what"
+    overwritten(file, [])?
+    let args: Vec<str> = match what {
+        "follow" => ["--replay", want.phone.clone()],
+        "practice" => ["--rematch", want.loss.clone(), "--at", "10"],
+        "demo" => ["--demo"],
+        _ => [],
+    }
+    let done = limited(b, 20, app, args, ["CASE=$what", "FIRST=$file", "REND_SAVE_FOLDER=$home/saves"])?
+    need(done.signal == 0, "The case $what did not end: ${done.err}${done.out}")?
+    if done.code != 0 { return "It ended with ${done.code}: ${done.err}${done.out}" }
+    let ticks: Vec<Tick> = match what {
+        "play" => hands_play(),
+        "follow" => {
+            let all = hands_phone()
+            for one in [heard(1, 0, 0, touching([finger(0, 110, 100, CANCELED)], [])), heard(0, 0, 0, stage_of(700, 400)), heard(0, 0, 0, []), heard(0, 0, 0, [])] { all.push(one.clone()) }
+            all
+        },
+        "over" => [heard(1, 0, 0, stage_of(700, 400)), heard(0, 0, 0, [])],
+        "fixed" => [heard(1, 0, 0, []), heard(0, 0, 0, []), heard(0, 0, 0, wheeled([(0, 320, 180, 14, 7)])), heard(0, 0, 0, wheeled([(0, 320, 180, 14, 8)])), heard(0, 0, 0, wheeled([(0, 320, 180, 14, 8)]))],
+        "typed" => [heard(2, 0, 0, joined(stage_of(800, 450), typed(7, FOCUSED, ""))),
+            heard(0, 0, 0, joined(wheeled([(0, 100, 76, 0, 5), (1, 100, 76, 0, -69)]), typed(7, EDITING, "!")))],
+        _ => return "",
+    }
+    let bytes = bytes_of(file)?
+    let tape = tape_read(game, bytes)?
+    for i in 0..std.num.min(ticks.len(), tape.ticks.len()) {
+        let one = ticks[i]
+        let found = tape.ticks[i]
+        if one != found { return "Tick $i has ${found.keys} ${found.x} ${found.y} ${shown(found.mail)} and not ${one.keys} ${one.x} ${one.y} ${shown(one.mail)}" }
+    }
+    if ticks.len() != tape.ticks.len() { return "It recorded ${tape.ticks.len()} ticks and not ${ticks.len()}" }
+    if hands_tape(b, game, tape.seed, ticks)? != bytes { return "The module of a page plays it in another way" }
+    ""
+}
+
+/// Recordings from elsewhere.
+priv struct HandsWant { phone: str, loss: str }
+
+priv const HANDS_CASES: [str; 7] = ["play", "follow", "over", "demo", "practice", "fixed", "typed"]
+
+/// The games of these cases, and their test apps.
+priv struct HandsGames { all: std.json.Value, fixed: std.json.Value, typed: std.json.Value, stage: std.json.Value, fingers: std.json.Value }
+
+priv fn hands_games(mut b: Bench) -> HandsGames needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let pinch = b.fixture("pinch")?
+    HandsGames {
+        stage: b.with(pinch, [("fingers", "")])?,
+        fingers: b.with(pinch, [("screen", "")])?,
+        all: b.with(pinch, [("messages", r#"{ "words": 1, "queue": 1 }"#), ("wheel", "true")])?,
+        fixed: b.with(b.fixture("scroll")?, [("screen", "")])?,
+        typed: b.with(b.fixture("guestbook")?, [("screen", r#"{ "min": [480, 270], "max": [1920, 1440] }"#), ("wheel", "true")])?,
+    }
+}
+
+priv fn HandsGames.of(g: HandsGames, what: str) -> std.json.Value { match what { "fixed" => g.fixed.clone(), "typed" => g.typed.clone(), _ => g.all.clone() } }
+
+priv fn hands_app(b: Bench, game: std.json.Value, what: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let more = if what == "practice" { ",\"rematch\":true" } else { "" }
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/hands_qa.h\"$more}}")?
+    "$app/Contents/MacOS/${text(game, "title")?}"
+}
+
+priv fn hands_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "hands", false)?
+    defer bench_close(b)
+    need(b.darwin, "Only a Mac has the player that this checks")?
+    b.home = b.outside.clone()
+    let games = hands_games(mut b)?
+    let home = b.kept("mac")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let want = HandsWant { phone: b.kept("phone"), loss: b.kept("loss") }
+    overwritten(want.phone, hands_tape(b, games.all, 7, hands_phone())?)?
+    overwritten(want.loss, hands_tape(b, games.all, 7, hands_loss())?)?
+    let (all_of, practice, fixed, typed) = all {
+        hands_app(b, games.all, "play")?, hands_app(b, games.all, "practice")?, hands_app(b, games.fixed, "fixed")?, hands_app(b, games.typed, "typed")?
+    }
+    // These only have to compile: a stage that follows its window without a wheel or fingers, and fingers on a fixed one.
+    let _ = all { hands_app(b, games.stage, "")?, hands_app(b, games.fingers, "")? }
+    let apps = [all_of.clone(), all_of.clone(), all_of.clone(), all_of, practice, fixed, typed]
+    let jobs: Vec<u64> = [0, 1, 2, 3, 4, 5, 6]
+    let wrong = ""
+    let done = std.tasks.par_map_dynamic(jobs, 1, { i => try { hands_case(b, home, games.of(HANDS_CASES[i]), apps[i], HANDS_CASES[i], want)? } })
+    for i in 0..done.len() {
+        let why = match done[i] { .Err(Wrong { message }) => message.clone(), .Ok(why) => why.clone() }
+        if why != "" { wrong.push("\nThe Mac player, case ${HANDS_CASES[i]}: $why") }
+    }
+    need(wrong == "", wrong)?
+    say("Fingers, the wheel and the window of the Mac player passed in ${HANDS_CASES.len()} cases, and a page plays each recording.")
+    let missed = hands_mac_missed(b)?
+    need(missed == "", "Nobody notices without this:$missed")?
+    say("The Mac player without each of ${HANDS_MAC_GUARDS.len()} safeguards: noticed every time.")
+}
+
+/// A safeguard of the player: what to take out of a file in platform/native/macos, and the case that has to notice.
+priv const HANDS_MAC_GUARDS: [(str, str, str, str, str); 37] = [
+    ("a text field passes a pinch on", "pixel_typing.h", "- (void)magnifyWithEvent:(NSEvent *)event { [stage magnifyWithEvent:event]; }\n", "", "typed"),
+    ("a finger moves the pointer without Option", "pixel_hands.h", "if (!option || hands_rest()) return;", "if ((!option && at.x < 0) || hands_rest()) return;", "play"),
+    ("a hidden window has no fingers", "pixel_hands.h", "if (!option || hands_rest()) return;", "if (!option) return;", "play"),
+    ("a hidden window has nothing to scroll", "pixel_hands.h", " || display_link.paused;", ";", "play"),
+    ("a demo hears nobody", "pixel_hands.h", "closed || watching || demo ||", "closed || watching ||", "demo"),
+    ("whoever watches a recording changes nothing", "pixel_hands.h", "closed || watching || demo ||", "closed || demo ||", "follow"),
+    ("the wheel rests while fingers play", "pixel_hands.h", " || trackpad.count", "", "play"),
+    ("a run that waits has nothing to scroll", "pixel_hands.h", " || flags & (WAITING | WON | LOST)", "", "play"),
+    ("the bars beside the picture have nothing to scroll", "pixel_hands.h", "    if (at.x < 0 || at.x >= stage_width || at.y < 0 || at.y >= stage_height) return;\n", "", "fixed"),
+    ("the wheel turns in pixels of the stage", "pixel_hands.h", "across * each, down * each", "across, down + 0 * each", "fixed"),
+    ("a line of a wheel is as long as in a page", "pixel_hands.h", "WHEEL_LINE = 40", "WHEEL_LINE = 1", "play"),
+    ("a trackpad begins at the bottom", "pixel_hands.h", "(1 - at.y)", "at.y", "play"),
+    ("a finger that lifted is gone", "pixel_hands.h", "    if (touch == LIFTS || touch == VANISHES) [trackpad removeObjectForKey:name];\n", "", "play"),
+    ("another run knows no finger", "pixel_hands.h", "static void hands_open(const PixelTape *from) {\n    [trackpad removeAllObjects];\n", "static void hands_open(const PixelTape *from) {\n", "play"),
+    ("a recording opens with its own size", "pixel_hands.h", "    if (from) {\n", "    if (from && !from->length) {\n", "follow"),
+    ("messages of a server come first", "pixel_hands.h", "history + INBOX + before, TAPE_BATCH - before);", "history + INBOX, TAPE_BATCH);", "play"),
+    ("another window ends what the fingers do", "pixels.m", "#ifdef REND_HANDS\n    hands_interrupt();\n#endif\n", "", "play"),
+    ("a tick that did not count ends it too", "pixels.m", "    else hands_interrupt();\n", "", "play"),
+    ("nobody holds a finger of a recording", "pixels.m", "hands_heard(n, !own);", "hands_heard(n, false);", "follow"),
+    ("whoever takes over plays at the size of this window", "pixels.m", "    hands_changed(); // From here on it has the size of this window.\n", "", "follow"),
+    ("the picture of a recording stays", "pixels.m", "live = !watching && (anew || !(flags & WAITING));", "live = anew || !(flags & WAITING);", "follow"),
+    ("the picture stays while the game waits", "pixels.m", "(anew || !(flags & WAITING));", "true;", "play"),
+    ("a run without an input opens with the new size", "pixels.m", "    if (anew) {\n", "    if (anew && watching) {\n", "play"),
+    ("nothing changes under a press", "pixels.m", "if (pace[TAPS] || mouse_held) return;", "if (mouse_held) return;", "play"),
+    ("nothing changes while the button is held", "pixels.m", "if (pace[TAPS] || mouse_held) return;", "if (pace[TAPS]) return;", "play"),
+    ("the pointer has no place in another picture", "pixels.m", "    pointer_x = pointer_y = 0;\n    dirty = true;\n", "    dirty = true;\n", "play"),
+    ("a press on the picture before lies on the stage", "pixels.m", "    if (source == PLAYER) aim(&px, &py);\n", "    if (source != PLAYER) aim(&px, &py);\n", "play"),
+    ("the window says when it has another size", "pixels.m", "[super setFrameSize:size]; [self fit]; hands_changed(); }", "[super setFrameSize:size]; [self fit]; }", "play"),
+    ("Control turns the wheel into a pinch", "pixels.m", "event.modifierFlags & NSEventModifierFlagControl, ", "false, ", "play"),
+    ("a trackpad says points and no lines", "pixels.m", "event.hasPreciseScrollingDeltas ? 1 : WHEEL_LINE", "WHEEL_LINE", "play"),
+    ("a pinch to nothing is none", "pixels.m", "if (event.magnification > -1) hands_turn", "hands_turn", "play"),
+    ("the stage hears of a trackpad's fingers", "pixels.m", "    stage.allowedTouchTypes = NSTouchTypeMaskIndirect;\n", "", "play"),
+    ("a text stays when the window gets its size", "pixels.m", "    if (!resizing)\n", "", "typed"),
+    ("each try begins with the hands of its moment", "pixels.m", "    hands = from->hands;\n", "", "practice"),
+    ("each try gets the size of this window", "pixels.m", "    dirty = true;\n    hands_changed();\n", "    dirty = true;\n", "practice"),
+    ("the recording's fingers come alone", "pixels.m", "const bool own = source == PLAYER && !practice_words;", "const bool own = source == PLAYER;", "practice"),
+    ("they come once", "pixels.m", "    if (flags & RECORD && !watching) practice_words = 0;\n", "", "practice"),
+]
+
+/// What no case noticed.
+priv fn hands_mac_missed(b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (one, two, three, four, five) = all { hands_mac_without(b, 0)?, hands_mac_without(b, 1)?, hands_mac_without(b, 2)?, hands_mac_without(b, 3)?, hands_mac_without(b, 4)? }
+    "$one$two$three$four$five"
+}
+
+/// Builds the Mac player without every fifth safeguard, in a private copy of what it is made from, and returns what nobody noticed.
+priv fn hands_mac_without(whole: Bench, first: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("guards$first", joined_args(MAC_PARTS, ["examples/foxfire/assets/atlas.png"]), "\"engine\", \"engine/hands\", \"engine/editing\"")?
+    let home = whole.kept("without$first")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let games = hands_games(mut b)?
+    let want = HandsWant { phone: whole.kept("phone"), loss: whole.kept("loss") }
+    let missed = ""
+    for i in 0..HANDS_MAC_GUARDS.len() {
+        if i % 5 != first { continue }
+        let (name, file, from, to, finds) = HANDS_MAC_GUARDS[i].clone()
+        let mine = "${b.root}/platform/native/macos/$file"
+        edited(mine, from, to)?
+        // A player that does not compile has found nothing.
+        try {
+            let app = hands_app(b, games.of(finds), finds)?
+            if hands_case(b, home, games.of(finds), app, finds, want)? == "" { missed.push("\n$name") }
+        } catch { Wrong { message } => missed.push("\n$name ($message)") }
+        copied_over("${whole.root}/platform/native/macos/$file", mine)?
+    }
+    missed
+}
+
+/// A rule in engine/hands: what to take out, and the beginning of the name of the test that has to notice.
+priv const HANDS_GUARDS: [(str, str, str, str); 35] = [
+    ("a landing is told, whatever the finger did since", "if slot.first != NONE { slot.first } else { slot.now }", "slot.now", "a landing waits for a tick"),
+    ("it is told once", "                    h.slots[i].first = NONE\n", "", "a landing waits for a tick"),
+    ("a finger that lifted leaves its place", "if word >> 28 >= 2 { h.slots[i] = Slot {} } else {", "if word >> 28 >= 4 { h.slots[i] = Slot {} } else {", "a landing waits for a tick"),
+    ("fingers that rest say nothing", "if !news { return 0 }", "if !news && n == 0 { return 0 }", "the game hears of every finger"),
+    ("the game hears of all fingers at once", "if slot.now == NONE { continue }", "if slot.now == NONE || slot.now == slot.sent { continue }", "the game hears of every finger"),
+    ("a finger vanishes where it was", ".Vanishes => h.slots[i].now & PLACE | CANCELED", ".Vanishes => place | CANCELED", "the game hears of every finger"),
+    ("a finger too many stays out", "std.num.min(plan.fingers.to_u64(), h.slots.len())", "h.slots.len()", "a finger that nobody has room for"),
+    ("a place is free once the game heard that its finger left", "if h.slots[i].now != NONE { continue }", "if h.slots[i].held == 1 { continue }", "a finger that nobody has room for"),
+    ("a size waits for a tick that counts", "    if !live { return n }\n", "    h.pending = 0\n    if !live { return n }\n", "a tick that did not count"),
+    ("a size is told once", "    h.pending = 0\n    let at: u64 = 0\n", "    let at: u64 = 0\n", "a tick that did not count"),
+    ("an interruption forgets what the game did not see", "if h.slots[i].first != NONE { h.slots[i] = Slot {} } else if h.slots[i].held == 1", "if h.slots[i].held == 1", "an interruption forgets"),
+    ("it cancels what the game saw", "            h.slots[i].held = 0\n            h.slots[i].now = h.slots[i].now & PLACE | CANCELED\n", "            h.slots[i].held = 0\n", "an interruption forgets"),
+    ("a finger that lifted before it has lifted", "else if h.slots[i].held == 1 {\n            h.slots[i].held = 0", "else if h.slots[i].now != NONE {\n            h.slots[i].held = 0", "an interruption forgets"),
+    ("it stops the wheel", "    }\n    h.still()\n}\n\npriv fn Hands.still", "    }\n}\n\npriv fn Hands.still", "an interruption forgets"),
+    ("nobody holds a finger of a recording", "if recorded { h.slots[i].now", "if recorded && word == NONE { h.slots[i].now", "a recording that ends"),
+    ("fractions of a pixel wait for the rest", "        h.turns[i].across -= x\n        h.turns[i].down -= y\n", "        h.turns[i].across = 0.0\n        h.turns[i].down = 0.0\n", "the wheel keeps its fractions"),
+    ("a pinch is no turn of the wheel", "let i: u64 = if pinch { 1 } else { 0 }", "let i: u64 = if pinch { 0 } else { 0 }", "the wheel keeps its fractions"),
+    ("a turn has a greatest length", "std.num.clamp(way, -FARTHEST, FARTHEST)", "std.num.clamp(way, -FARTHEST * 9.0, FARTHEST * 9.0)", "the wheel keeps its fractions"),
+    ("a size waits until the window is quiet", "now - h.changed >= QUIET", "now >= h.changed", "a new size waits until"),
+    ("the same size again is no news", "if h.size[i] != h.next[i] {", "if h.size[i] != h.next[i] || i == 0 {", "a new size waits until"),
+    ("the picture stays under a finger", "    for slot in h.slots { if slot.now != NONE { return true } }\n", "", "a new size waits for fingers"),
+    ("the picture stays under the wheel", "    h.turned == 1\n}", "    false\n}", "a new size waits for fingers"),
+    ("the picture stays during a pause", "if !live || h.settled == 0", "if h.settled == 0", "a new size waits for fingers"),
+    ("a touch of the picture before lies on the stage", "std.num.min(x, h.size[0] - 1) | std.num.min(y, h.size[1] - 1) << 12", "x | y << 12", "a touch of a picture"),
+    ("a recording opens with its own size", "    h.known(first)\n}\n\npriv fn forget", "}\n\npriv fn forget", "a recording keeps its size"),
+    ("without one it has the size of the project", "    h.size = [plan.width.to_u32(), plan.height.to_u32(), 0, 0, 0, 0]\n", "", "a recording keeps its size"),
+    ("it knows the last size of a recording", "h.size[i] = batch[at + 2 + i]", "h.size[i] = h.size[i]", "a recording keeps its size"),
+    ("nothing of another run waits for a recording", "    h.pending = 0\n    h.moving = 0\n    h.settled = 0\n", "", "a recording keeps its size"),
+    ("a stage has a least size", "    let scale = std.num.min(std.num.min(view.width / plan.min_w, view.height / plan.min_h), largest)\n", "    let scale = largest\n", "the stage follows the window"),
+    ("a stage has a greatest size", "plan.min_w, plan.max_w)\n", "plan.min_w, 9999.0)\n", "the stage follows the window"),
+    ("a large window shows a stage in larger pixels", "std.num.max(plan.pixel, std.num.max(view.width / plan.max_w, view.height / plan.max_h))", "plan.pixel", "the stage follows the window"),
+    ("the bars count for what an edge hides", "hidden(view.top * view.dense - top, y / high)", "hidden(view.top * view.dense, y / high)", "the stage follows the window"),
+    ("a stage of one size says none", "    if plan.max_w == 0.0 { return 0 }\n", "", "a stage that never changes"),
+    ("another run knows nothing of this one", "    forget(mut h)\n    if plan.max_w", "    if plan.max_w", "another run knows nothing"),
+    ("the window waits when a run begins once more", "        h.known(first)\n        h.settled = 0\n", "        h.known(first)\n", "a run that begins once more"),
+]
+
+priv fn hands(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "hands", false)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let (one, two, three) = all { hands_without(b, 0)?, hands_without(b, 1)?, hands_without(b, 2)? }
+    let missed = "$one$two$three"
+    need(missed == "", "Nobody notices without this:$missed")?
+    say("The rules for fingers, the wheel and the size of a window without each of ${HANDS_GUARDS.len()}: noticed every time.")
+}
+
+priv fn hands_without(whole: Bench, first: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let b = whole.checkout("rules$first", ["rend", "package.lock", "engine/hands"], "\"engine/hands\"")?
+    let blood = whole.rend(["blood-path"])?.trim().clone()
+    let file = "engine/hands/src/hands.blood"
+    let missed = ""
+    for i in 0..HANDS_GUARDS.len() {
+        if i % 3 != first { continue }
+        let (name, from, to, finds) = HANDS_GUARDS[i].clone()
+        edited("${b.root}/$file", from, to)?
+        let done = ran(blood, ["test", "engine/hands", "-k", finds.clone(), "--format=compact"], b.root, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+        // A program that does not compile has found nothing.
+        if done.code == 0 || !"${done.out}${done.err}".contains("failed=1") { missed.push("\n$name (${done.out.trim()} ${done.err.trim()})") }
+        copied_over("${whole.root}/$file", "${b.root}/$file")?
+    }
+    missed
+}

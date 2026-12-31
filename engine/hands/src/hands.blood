@@ -1,0 +1,267 @@
+// What somebody's hands do with a window, up to the messages that the world gets: fingers that land, move and lift, turns of a
+// wheel, and another size of the window. The player knows the window and its events. Everything that these rules need from it
+// comes in as numbers, so they know no window, no trackpad and no clock.
+//
+// They are the rules of platform/web/screen.mjs, fingers.mjs and wheel.mjs, so a game hears the same from a Mac as from a page.
+namespace hands
+
+// The messages of engine/src/screen.blood, fingers.blood and wheel.blood, each with its kind and its length before its words.
+const SCREEN: u32 = 1
+const FINGERS: u32 = 2
+const WHEEL: u32 = 5
+/// The words of a size: its sides, then how far from each edge the safe part begins.
+const SIZE: u64 = 6
+
+// The phases of a finger in its word. It lands with the first.
+const DOWN: u32 = 0x10000000
+const LEFT: u32 = 0x20000000
+const CANCELED: u32 = 0x30000000
+/// No finger has this word, since its phase is 15.
+const NONE: u32 = 0xffffffff
+const PLACE: u32 = 0xffffff
+
+/// Seconds without a change before a size counts. Somebody who drags an edge gives another one with every picture.
+pub const QUIET: f64 = 0.15
+const FARTHEST: f64 = 32767.0
+
+/// What the project asks for. Without `max_w` the stage has always the same size.
+@derive(Copy) @repr(C)
+pub struct Plan {
+    width: f64 = 0.0, height: f64 = 0.0, min_w: f64 = 0.0, min_h: f64 = 0.0, max_w: f64 = 0.0, max_h: f64 = 0.0,
+    pixel: f64 = 1.0, fingers: f64 = 0.0
+}
+
+/// The window as it is now, in points, with the pixels of the display in one of them and what its edges hide.
+@derive(Copy) @repr(C)
+pub struct View {
+    width: f64 = 0.0, height: f64 = 0.0, dense: f64 = 1.0, top: f64 = 0.0, right: f64 = 0.0, bottom: f64 = 0.0, left: f64 = 0.0
+}
+
+/// `first` is the landing until a tick has seen it, even if the finger has moved or lifted since. `sent` is what the game heard last.
+@derive(Copy) @repr(C)
+priv struct Slot { who: u64 = 0, first: u32 = 0xffffffff, now: u32 = 0xffffffff, sent: u32 = 0xffffffff, held: u32 = 0 }
+
+@derive(Copy) @repr(C)
+priv struct Turn { across: f64 = 0.0, down: f64 = 0.0, place: u32 = 0, unused: u32 = 0 }
+
+/// Everything that waits. The host keeps it and never looks inside. A run begins with `open` or `follow`.
+@derive(Copy) @repr(C)
+pub struct Hands {
+    priv changed: f64 = 0.0, priv turns: [Turn; 2] = [Turn {}; 2], priv slots: [Slot; 10] = [Slot {}; 10],
+    priv size: [u32; 6] = [0; 6], priv next: [u32; 6] = [0; 6],
+    priv pending: u32 = 0, priv moving: u32 = 0, priv settled: u32 = 0, priv turned: u32 = 0
+}
+
+/// Somebody begins a run. Writes the size that it opens with, which the first tick that counts repeats, so that a recording has it.
+/// `first` is the message of a run that begins once more, and empty for one that takes what the window has room for.
+pub fn open(mut h: Hands, plan: Plan, view: View, first: [u32], mut batch: [u32]) -> u32 {
+    forget(mut h)
+    if plan.max_w == 0.0 { return 0 }
+    h.measure(plan, view)
+    h.size = h.next
+    if first.len() > 0 {
+        h.known(first)
+        h.settled = 0
+    }
+    h.pending = 1
+    shown(h, mut batch)
+}
+
+/// The size of this run as a message.
+pub fn shown(h: Hands, mut batch: [u32]) -> u32 { say_size(h.size, mut batch) }
+
+priv fn Hands.known(mut h: Hands, first: [u32]) {
+    if first.len() == 2 + SIZE { for i in 0..SIZE { h.size[i] = first[2 + i] } }
+}
+
+/// A run that follows a recording has the size of its first message, or the project's if it has none. `first` is what `open` wrote.
+pub fn follow(mut h: Hands, plan: Plan, first: [u32]) {
+    forget(mut h)
+    h.pending = 0
+    h.moving = 0
+    h.settled = 0
+    h.size = [plan.width.to_u32(), plan.height.to_u32(), 0, 0, 0, 0]
+    h.known(first)
+}
+
+priv fn forget(mut h: Hands) {
+    for i in 0..h.slots.len() { h.slots[i] = Slot {} }
+    h.still()
+}
+
+/// The window has another size, or somebody takes over from a recording that had its own.
+pub fn changed(mut h: Hands, now: f64) {
+    h.changed = now
+    h.moving = 1
+    h.settled = 0
+}
+
+/// Whether the game gets another size with the next tick. Ask right before one. The picture stays as it is while a finger or a turn
+/// of the wheel belongs to it, and with `live` false, as during a pause.
+pub fn resize(mut h: Hands, plan: Plan, view: View, now: f64, live: bool) -> bool {
+    if plan.max_w == 0.0 || h.busy() { return false }
+    if h.moving == 1 && now - h.changed >= QUIET { h.measure(plan, view) }
+    if !live || h.settled == 0 { return false }
+    h.settled = 0
+    for i in 0..SIZE {
+        if h.size[i] != h.next[i] {
+            h.size = h.next
+            h.pending = 1
+            return true
+        }
+    }
+    false
+}
+
+priv fn Hands.busy(h: Hands) -> bool {
+    for slot in h.slots { if slot.now != NONE { return true } }
+    h.turned == 1
+}
+
+/// Keeps the preferred scale where it fits, then the shape where that is possible.
+priv fn Hands.measure(mut h: Hands, plan: Plan, view: View) {
+    let largest = std.num.max(plan.pixel, std.num.max(view.width / plan.max_w, view.height / plan.max_h))
+    let scale = std.num.min(std.num.min(view.width / plan.min_w, view.height / plan.min_h), largest)
+    let x = std.num.clamp((view.width / scale + 0.5).floor(), plan.min_w, plan.max_w)
+    let y = std.num.clamp((view.height / scale + 0.5).floor(), plan.min_h, plan.max_h)
+    // Where the picture will lie among the pixels of the display. The bars beside it may already hold what an edge hides.
+    let (a, b) = ((view.width * view.dense + 0.5).floor(), (view.height * view.dense + 0.5).floor())
+    let wide = std.num.max(1.0, std.num.min(a, (b * x / y).floor()))
+    let high = std.num.max(1.0, std.num.min(b, (a * y / x).floor()))
+    let (left, top) = (((a - wide) / 2.0).floor(), ((b - high) / 2.0).floor())
+    h.next = [x.to_u32(), y.to_u32(), hidden(view.top * view.dense - top, y / high), hidden(view.right * view.dense - (a - left - wide), x / wide),
+        hidden(view.bottom * view.dense - (b - top - high), y / high), hidden(view.left * view.dense - left, x / wide)]
+    h.moving = 0
+    h.settled = 1
+}
+
+priv fn hidden(pixels: f64, each: f64) -> u32 { std.num.max(0.0, (pixels * each).ceil()).to_u32() }
+
+/// A place on the stage of now. The picture that somebody touched can still be the one before a smaller size.
+priv fn Hands.within(h: Hands, x: u32, y: u32) -> u32 {
+    if h.size[0] == 0 { return x | y << 12 }
+    std.num.min(x, h.size[0] - 1) | std.num.min(y, h.size[1] - 1) << 12
+}
+
+/// What an event says of a finger.
+@derive(Copy, Eq)
+pub enum Touch { Lands, Moves, Lifts, Vanishes }
+
+/// Follows a finger to a pixel of the stage, or to its edge. `who` is never 0 and stays the same until it lifts. A finger beyond the
+/// plan stays out.
+pub fn finger(mut h: Hands, plan: Plan, who: u64, touch: Touch, x: u32, y: u32) {
+    let place = h.within(x, y)
+    if touch == .Lands {
+        for i in 0..std.num.min(plan.fingers.to_u64(), h.slots.len()) {
+            if h.slots[i].now != NONE { continue }
+            h.slots[i] = Slot { who, first: place, now: place | DOWN, held: 1 }
+            return
+        }
+        return
+    }
+    for i in 0..h.slots.len() {
+        if h.slots[i].held == 0 || h.slots[i].who != who { continue }
+        if touch != .Moves { h.slots[i].held = 0 }
+        h.slots[i].now = match touch { .Lifts => place | LEFT, .Vanishes => h.slots[i].now & PLACE | CANCELED, _ => place | DOWN }
+    }
+}
+
+/// Turns the wheel at a pixel of the stage by this many of its pixels, to the right and down. Fractions wait for the rest of a pixel.
+pub fn turn(mut h: Hands, pinch: bool, x: u32, y: u32, across: f64, down: f64) {
+    let i: u64 = if pinch { 1 } else { 0 }
+    h.turns[i].place = h.within(x, y) | i.to_u32() << 24
+    h.turns[i].across += across
+    h.turns[i].down += down
+    h.turned = 1
+}
+
+/// Nothing goes on after a pause, another window or a tick that did not count. The game hears that the fingers it saw are gone.
+pub fn interrupt(mut h: Hands) {
+    for i in 0..h.slots.len() {
+        if h.slots[i].first != NONE { h.slots[i] = Slot {} } else if h.slots[i].held == 1 {
+            h.slots[i].held = 0
+            h.slots[i].now = h.slots[i].now & PLACE | CANCELED
+        }
+    }
+    h.still()
+}
+
+priv fn Hands.still(mut h: Hands) {
+    h.turns = [Turn {}; 2]
+    h.turned = 0
+}
+
+/// Adds what waits to the batch of a tick, in the order of a page, and returns its length. Without `live` only a size, since nobody
+/// plays. A size and fingers wait until the tick counts. See `heard`.
+pub fn take(mut h: Hands, live: bool, mut batch: [u32]) -> u32 {
+    let n = if h.pending == 1 { say_size(h.size, mut batch) } else { 0 }
+    if !live { return n }
+    n += h.say_fingers(mut batch[n.to_u64()..])
+    n + h.say_turns(mut batch[n.to_u64()..])
+}
+
+priv fn say_size(size: [u32], mut batch: [u32]) -> u32 {
+    batch[0] = SCREEN
+    batch[1] = SIZE.to_u32()
+    for i in 0..SIZE { batch[2 + i] = size[i] }
+    2 + SIZE.to_u32()
+}
+
+/// All fingers when one of them did something, and nothing otherwise.
+priv fn Hands.say_fingers(h: Hands, mut batch: [u32]) -> u32 {
+    let (n, news) = (0u64, false)
+    for i in 0..h.slots.len() {
+        let slot = h.slots[i]
+        if slot.now == NONE { continue }
+        let word = if slot.first != NONE { slot.first } else { slot.now }
+        if word != slot.sent { news = true }
+        batch[2 + n] = word | i.to_u32() << 24
+        n += 1
+    }
+    if !news { return 0 }
+    batch[0] = FINGERS
+    batch[1] = n.to_u32()
+    2 + n.to_u32()
+}
+
+priv fn Hands.say_turns(mut h: Hands, mut batch: [u32]) -> u32 {
+    if h.turned == 0 { return 0 }
+    h.turned = 0
+    let n: u64 = 2
+    for i in 0..h.turns.len() {
+        let (x, y) = (h.turns[i].across.trunc(), h.turns[i].down.trunc())
+        if x == 0.0 && y == 0.0 { continue }
+        h.turns[i].across -= x
+        h.turns[i].down -= y
+        batch[n] = h.turns[i].place
+        batch[n + 1] = half(x) | half(y) << 16
+        n += 2
+    }
+    if n == 2 { return 0 }
+    batch[0] = WHEEL
+    batch[1] = n.to_u32() - 2
+    n.to_u32()
+}
+
+priv fn half(way: f64) -> u32 { std.num.clamp(way, -FARTHEST, FARTHEST).to_i32().to_u32() & 65535 }
+
+/// A tick with this batch counted. A recording can end with a finger still down, and nobody holds that one.
+pub fn heard(mut h: Hands, batch: [u32], recorded: bool) {
+    h.pending = 0
+    let at: u64 = 0
+    while at < batch.len() {
+        let (kind, n) = (batch[at], batch[at + 1].to_u64())
+        if kind == SCREEN { for i in 0..SIZE { h.size[i] = batch[at + 2 + i] } }
+        if kind == FINGERS {
+            for word in batch[at + 2..at + 2 + n] {
+                let i = (word >> 24 & 15).to_u64()
+                if word >> 28 >= 2 { h.slots[i] = Slot {} } else {
+                    h.slots[i].first = NONE
+                    h.slots[i].sent = word & PLACE | DOWN
+                    if recorded { h.slots[i].now = word & PLACE | CANCELED }
+                }
+            }
+        }
+        at += 2 + n
+    }
+}

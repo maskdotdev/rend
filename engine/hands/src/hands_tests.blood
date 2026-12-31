@@ -1,0 +1,282 @@
+namespace hands
+
+/// A stage of 640 by 360 that follows its window, for two fingers.
+priv fn plan() -> Plan { Plan { width: 640.0, height: 360.0, min_w: 300.0, min_h: 300.0, max_w: 1920.0, max_h: 1440.0, fingers: 2.0 } }
+
+priv fn window(width: f64, height: f64) -> View { View { width, height, dense: 2.0 } }
+
+priv fn opened() -> Hands {
+    let h = Hands {}
+    let batch: [u32; 8] = [0; 8]
+    assert open(mut h, plan(), window(640.0, 360.0), [], mut batch) == 8
+    assert said(batch) == "size 640x360 0 0 0 0"
+    heard(mut h, batch, false)
+    h
+}
+
+/// The batch of the next tick that counts, in words: a size, fingers with a letter for their phase, then the wheel.
+priv fn next(mut h: Hands) -> str {
+    let batch: [u32; 40] = [0xeeeeeeee; 40]
+    let n = take(mut h, true, mut batch).to_u64()
+    assert batch[n] == 0xeeeeeeee
+    heard(mut h, batch[..n], false)
+    said(batch[..n])
+}
+
+priv fn said(batch: [u32]) -> str {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < batch.len() {
+        let n = batch[at + 1].to_u64()
+        let words = batch[at + 2..at + 2 + n]
+        match batch[at] {
+            1 => out.push("size ${words[0]}x${words[1]} ${words[2]} ${words[3]} ${words[4]} ${words[5]}"),
+            2 => { for w in words { out.push("${w >> 24 & 15}${["landed", "down", "left", "canceled"][(w >> 28).to_u64()]} ${w & 4095},${w >> 12 & 4095}") } },
+            _ => {
+                for i in 0..n / 2 {
+                    let (place, way) = (words[2 * i], words[2 * i + 1])
+                    let name = if place >> 24 == 1 { "pinch" } else { "scroll" }
+                    out.push("$name ${place & 4095},${place >> 12 & 4095} ${signed(way & 65535)} ${signed(way >> 16)}")
+                }
+            },
+        }
+        at += 2 + n
+    }
+    std.text.join(out, " | ")
+}
+
+priv fn signed(half: u32) -> i32 { (half ^ 32768).to_i32() - 32768 }
+
+test "a landing waits for a tick, whatever the finger did in the meantime" {
+    let h = opened()
+    assert next(mut h) == ""
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    finger(mut h, plan(), 7, .Moves, 30, 40)
+    finger(mut h, plan(), 7, .Lifts, 31, 41)
+    assert next(mut h) == "0landed 10,20"
+    assert next(mut h) == "0left 31,41"
+    assert next(mut h) == ""
+}
+
+test "the game hears of every finger when one of them did something, and nothing while they rest" {
+    let h = opened()
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    finger(mut h, plan(), 9, .Lands, 100, 200)
+    assert next(mut h) == "0landed 10,20 | 1landed 100,200"
+    assert next(mut h) == ""
+    finger(mut h, plan(), 9, .Moves, 101, 200)
+    assert next(mut h) == "0down 10,20 | 1down 101,200"
+    finger(mut h, plan(), 9, .Moves, 150, 200)
+    finger(mut h, plan(), 9, .Moves, 101, 200)
+    assert next(mut h) == ""
+    finger(mut h, plan(), 7, .Vanishes, 0, 0)
+    assert next(mut h) == "0canceled 10,20 | 1down 101,200"
+    assert next(mut h) == ""
+}
+
+test "a finger that nobody has room for stays out until it lifts" {
+    let h = opened()
+    for who in 1u64..=3 { finger(mut h, plan(), who, .Lands, who.to_u32(), 5) }
+    assert next(mut h) == "0landed 1,5 | 1landed 2,5"
+    finger(mut h, plan(), 1, .Lifts, 1, 5)
+    assert next(mut h) == "0left 1,5 | 1down 2,5"
+    finger(mut h, plan(), 3, .Moves, 9, 9)
+    assert next(mut h) == ""
+    finger(mut h, plan(), 3, .Lifts, 9, 9)
+    finger(mut h, plan(), 4, .Lands, 4, 5)
+    assert next(mut h) == "0landed 4,5 | 1down 2,5"
+    finger(mut h, plan(), 2, .Lifts, 3, 5)
+    finger(mut h, plan(), 5, .Lands, 6, 6)
+    assert next(mut h) == "0down 4,5 | 1left 3,5"
+}
+
+test "a tick that did not count leaves a size and fingers for the next one" {
+    let h = Hands {}
+    let batch: [u32; 40] = [0; 40]
+    let _ = open(mut h, plan(), window(640.0, 360.0), [], mut batch)
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    for _ in 0..2 { assert said(batch[..take(mut h, true, mut batch).to_u64()]) == "size 640x360 0 0 0 0 | 0landed 10,20" }
+    assert next(mut h) == "size 640x360 0 0 0 0 | 0landed 10,20"
+    assert next(mut h) == ""
+}
+
+test "an interruption forgets what the game did not see and cancels what it did" {
+    let h = opened()
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    assert next(mut h) == "0landed 10,20"
+    finger(mut h, plan(), 7, .Moves, 11, 21)
+    finger(mut h, plan(), 8, .Lands, 50, 60)
+    turn(mut h, false, 1, 1, 5.5, 5.5)
+    interrupt(mut h)
+    assert next(mut h) == "0canceled 11,21"
+    // Both are still on the trackpad. They have to lift and land again.
+    finger(mut h, plan(), 7, .Moves, 12, 22)
+    finger(mut h, plan(), 8, .Lifts, 50, 60)
+    turn(mut h, false, 1, 1, 0.5, 0.5)
+    assert next(mut h) == ""
+    finger(mut h, plan(), 9, .Lands, 1, 2)
+    finger(mut h, plan(), 9, .Lifts, 1, 2)
+    assert next(mut h) == "0landed 1,2"
+    interrupt(mut h)
+    assert next(mut h) == "0left 1,2"
+}
+
+test "a recording that ends with a finger down leaves nobody holding it" {
+    let h = Hands {}
+    follow(mut h, plan(), [])
+    heard(mut h, [5, 2, 7, 9, 2, 1, 10 | 20 << 12], true)
+    finger(mut h, plan(), 7, .Lands, 1, 2)
+    assert next(mut h) == "0canceled 10,20 | 1landed 1,2"
+    heard(mut h, [2, 1, 30 | 40 << 12], true)
+    heard(mut h, [2, 2, 30 | 40 << 12 | LEFT, 1 | 2 << 12 | DOWN | 1 << 24], true)
+    assert next(mut h) == "1canceled 1,2"
+}
+
+test "the wheel keeps its fractions, and a pinch has its own" {
+    let h = opened()
+    for _ in 0..3 { turn(mut h, false, 10, 20, 0.0, 0.4) }
+    turn(mut h, true, 30, 40, 0.0, -0.75)
+    assert next(mut h) == "scroll 10,20 0 1"
+    assert next(mut h) == ""
+    turn(mut h, false, 11, 21, -2.5, 0.8)
+    turn(mut h, true, 31, 41, 0.0, -0.25)
+    assert next(mut h) == "scroll 11,21 -2 1 | pinch 31,41 0 -1"
+    turn(mut h, false, 11, 21, 100000.0, -100000.0)
+    assert next(mut h) == "scroll 11,21 32767 -32767"
+    turn(mut h, false, 11, 21, 0.25, 0.0)
+    assert next(mut h) == ""
+}
+
+test "a new size waits until the window is quiet" {
+    let h = opened()
+    let wide = window(800.0, 400.0)
+    assert !resize(mut h, plan(), wide, 9.0, true)
+    changed(mut h, 10.0)
+    assert !resize(mut h, plan(), wide, 10.1, true)
+    changed(mut h, 10.1)
+    assert !resize(mut h, plan(), wide, 10.2, true) && next(mut h) == ""
+    assert resize(mut h, plan(), wide, 10.3, true)
+    assert next(mut h) == "size 800x400 0 0 0 0"
+    // The same size again is no news.
+    changed(mut h, 11.0)
+    assert !resize(mut h, plan(), wide, 12.0, true) && next(mut h) == ""
+}
+
+test "a new size waits for fingers, the wheel and the end of a pause" {
+    let h = opened()
+    let wide = window(800.0, 400.0)
+    changed(mut h, 10.0)
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    assert !resize(mut h, plan(), wide, 11.0, true)
+    assert next(mut h) == "0landed 10,20" && !resize(mut h, plan(), wide, 11.0, true)
+    finger(mut h, plan(), 7, .Lifts, 10, 20)
+    assert !resize(mut h, plan(), wide, 11.0, true)
+    assert next(mut h) == "0left 10,20"
+    turn(mut h, false, 1, 2, 3.0, 4.0)
+    assert !resize(mut h, plan(), wide, 11.0, true)
+    assert next(mut h) == "scroll 1,2 3 4"
+    assert !resize(mut h, plan(), wide, 11.0, false)
+    assert resize(mut h, plan(), wide, 11.0, true) && next(mut h) == "size 800x400 0 0 0 0"
+}
+
+test "a touch of a picture that is still the larger one before lies on the stage" {
+    let h = opened()
+    changed(mut h, 1.0)
+    assert resize(mut h, plan(), window(400.0, 320.0), 2.0, true)
+    finger(mut h, plan(), 7, .Lands, 639, 359)
+    assert next(mut h) == "size 400x320 0 0 0 0 | 0landed 399,319"
+    finger(mut h, plan(), 7, .Lifts, 639, 9)
+    turn(mut h, false, 600, 10, 0.0, 5.0)
+    assert next(mut h) == "0left 399,9 | scroll 399,10 0 5"
+}
+
+test "a recording keeps its size until somebody takes over" {
+    let h = Hands {}
+    let here = window(800.0, 400.0)
+    // Nothing of a run before it waits.
+    let batch: [u32; 8] = [0; 8]
+    let _ = open(mut h, plan(), here, [], mut batch)
+    changed(mut h, 1.0)
+    follow(mut h, plan(), [1, 6, 390, 844, 47, 0, 34, 0])
+    assert next(mut h) == "" && !resize(mut h, plan(), here, 9.0, true)
+    heard(mut h, [1, 6, 844, 390, 0, 47, 21, 47], true)
+    changed(mut h, 10.0)
+    assert resize(mut h, plan(), here, 11.0, true) && next(mut h) == "size 800x400 0 0 0 0"
+    // It is no news when the recording ended with the size of this window.
+    follow(mut h, plan(), [1, 6, 390, 844, 47, 0, 34, 0])
+    heard(mut h, [1, 6, 800, 400, 0, 0, 0, 0], true)
+    changed(mut h, 12.0)
+    assert !resize(mut h, plan(), here, 13.0, true)
+    // Without an opening message it has the size of the project.
+    follow(mut h, plan(), [])
+    changed(mut h, 20.0)
+    assert !resize(mut h, plan(), window(640.0, 360.0), 21.0, true)
+    follow(mut h, plan(), [1, 6, 390, 844, 47, 0, 34, 0])
+    changed(mut h, 30.0)
+    assert !resize(mut h, plan(), View { width: 390.0, height: 844.0, dense: 3.0, top: 47.0, bottom: 34.0 }, 31.0, true)
+}
+
+/// What a run opens with in this window.
+priv fn size(p: Plan, v: View) -> str {
+    let h = Hands {}
+    let batch: [u32; 8] = [0; 8]
+    let _ = open(mut h, p, v, [], mut batch)
+    said(batch)
+}
+
+test "the stage follows the window within its limits, and the bars count for what an edge hides" {
+    // Half a pixel more goes up.
+    assert size(plan(), window(800.5, 400.4)) == "size 801x400 0 0 0 0"
+    // Too small for the least stage and too large for the greatest one.
+    assert size(plan(), window(150.0, 200.0)) == "size 300x400 0 0 0 0"
+    assert size(plan(), window(3840.0, 1440.0)) == "size 1920x720 0 0 0 0"
+    assert size(plan(), window(2000.0, 300.0)) == "size 1920x300 0 0 0 0"
+    let coarse = plan()
+    coarse.pixel = 2.0
+    assert size(coarse, window(1280.0, 800.0)) == "size 640x400 0 0 0 0"
+    // The camera of a laptop hides 38 points at the top. The stage is square here, with bars at its sides or above and below.
+    let square = Plan { width: 400.0, height: 400.0, min_w: 400.0, min_h: 400.0, max_w: 400.0, max_h: 400.0 }
+    assert size(plan(), View { width: 1512.0, height: 982.0, dense: 2.0, top: 38.0 }) == "size 1512x982 38 0 0 0"
+    assert size(square, View { width: 800.0, height: 400.0, dense: 2.0, top: 38.0, right: 210.5, left: 199.0 }) == "size 400x400 38 11 0 0"
+    assert size(square, View { width: 200.0, height: 300.0, dense: 1.0, top: 51.0, bottom: 50.0 }) == "size 400x400 2 0 0 0"
+}
+
+test "a stage that never changes says no size" {
+    let fixed = Plan { width: 640.0, height: 360.0, fingers: 1.0 }
+    let h = Hands {}
+    let batch: [u32; 8] = [0; 8]
+    assert open(mut h, fixed, window(640.0, 360.0), [], mut batch) == 0
+    changed(mut h, 1.0)
+    assert !resize(mut h, fixed, window(800.0, 400.0), 9.0, true) && next(mut h) == ""
+    finger(mut h, fixed, 1, .Lands, 5, 6)
+    finger(mut h, fixed, 2, .Lands, 5, 6)
+    assert next(mut h) == "0landed 5,6"
+}
+
+test "another run knows nothing of this one, and a demo hears only its size" {
+    let h = opened()
+    finger(mut h, plan(), 7, .Lands, 10, 20)
+    assert next(mut h) == "0landed 10,20"
+    turn(mut h, false, 1, 2, 3.5, 4.5)
+    let batch: [u32; 40] = [0; 40]
+    let _ = open(mut h, plan(), window(640.0, 360.0), [], mut batch)
+    finger(mut h, plan(), 7, .Moves, 11, 20)
+    finger(mut h, plan(), 8, .Lands, 1, 1)
+    assert said(batch[..take(mut h, false, mut batch).to_u64()]) == "size 640x360 0 0 0 0"
+    assert next(mut h) == "size 640x360 0 0 0 0 | 0landed 1,1"
+}
+
+test "a run that begins once more keeps the size it had, and another program can ask for it" {
+    let h = Hands {}
+    let batch: [u32; 40] = [0; 40]
+    let had: [u32; 8] = [1, 6, 390, 844, 47, 0, 34, 0]
+    assert open(mut h, plan(), window(640.0, 360.0), had, mut batch) == 8
+    assert said(batch[..8]) == "size 390x844 47 0 34 0"
+    // The window is not that large, which only counts once somebody took over.
+    assert !resize(mut h, plan(), window(640.0, 360.0), 9.0, true)
+    batch = [0; 40]
+    assert shown(h, mut batch) == 8 && said(batch[..8]) == "size 390x844 47 0 34 0"
+    changed(mut h, 10.0)
+    assert resize(mut h, plan(), window(640.0, 360.0), 11.0, true)
+    assert shown(h, mut batch) == 8 && said(batch[..8]) == "size 640x360 0 0 0 0"
+}

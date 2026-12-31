@@ -34,6 +34,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser] [--mac]
                          text fields, keyboards, focus and what a shared page keeps to itself
+  hands [--mac]          check that a test notices each missing rule for fingers, the wheel and the size of a window. --mac plays
+                         in the Mac player, as it is and without each of its own safeguards
   pieces [--mac]         check that a test notices each missing safeguard of recordings in pieces. --mac plays in the Mac
                          player, as it is and without each of its own safeguards
   preview-play           both clients and each receipt from live play
@@ -99,6 +101,8 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
         "typing" if anywhere => typing(root, browser, mac)?,
+        "hands" if options.is_empty() => hands(root)?,
+        "hands" if options.len() == 1 && has(options, "--mac") => hands_mac(root)?,
         "pieces" if options.is_empty() => piece_guards(root)?,
         "pieces" if options.len() == 1 && has(options, "--mac") => reel_mac(root)?,
         "preview-play" if options.is_empty() => preview_play(root)?,

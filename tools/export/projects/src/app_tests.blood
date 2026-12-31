@@ -72,6 +72,15 @@ test "only a game with typed text has text fields in its player" {
     assert typing == "$plain#define REND_TYPING 3\n#define REND_TYPING_FIELDS 2\n#define REND_TYPING_BYTES 19\n"
 }
 
+test "only a game that asks for them has fingers, a wheel or a stage that follows the window" {
+    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
+    let stage = try { app_header(app_changed(r#"{"screen":{"kind":1,"words":6,"min":[300,200],"max":[1920,1440],"pixel":2},"fingers":3}"#))? } catch { Invalid { message } => message.clone() }
+    let wheel = try { app_header(app_changed(r#"{"wheel":true}"#))? } catch { Invalid { message } => message.clone() }
+    assert !plain.contains("HANDS")
+    assert stage == "$plain#define REND_HANDS {320, 180, 300, 200, 1920, 1440, 2, 3}\n"
+    assert wheel == "$plain#define REND_HANDS {320, 180, 0, 0, 0, 0, 1, 0}\n"
+}
+
 test "a Mac app that cannot exist is refused" {
     let cases: Vec<(str, str, str)> = [
         ("{}", "{}", "version 1"), ("{}", r#"{"version":99999999}"#, "version 99999999"),

@@ -16,6 +16,10 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
 #endif
         last = 0;
         release_inputs(false);
+#ifdef REND_HANDS
+        if (preview_paused) hands_interrupt();
+        else hands_changed(); // It may go on with the size of another window.
+#endif
         if ([op isEqual:@"reset"] || [op isEqual:@"restore"]) {
             PixelTape source = {0};
             NSString *tape = command[@"tape"];
@@ -28,7 +32,17 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
                 }
             }
             profile = source.profile;
+#ifdef TAPE_SCREEN
+            NSArray *size = tape.length ? nil : command[@"first"];
+            hands_first_words = size.count == 8 ? 8 : 0;
+            for (uint32_t i = 0; i < hands_first_words; i++) hands_first[i] = [size[i] unsignedIntValue];
+            hands_from = tape.length ? &source : NULL;
+#endif
             reset_game();
+#ifdef TAPE_SCREEN
+            hands_first_words = 0;
+            hands_from = NULL;
+#endif
             for (uint32_t i = 0; i < source.length; i++) {
                 if (!tape_next(&source, &preview_keys, &preview_x, &preview_y)) {
                     tape_clear(&source);
@@ -78,12 +92,29 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
             if (!data) return @"Could not record the world.";
             reply[@"tape"] = [[NSData dataWithBytes:data length:n] base64EncodedStringWithOptions:0];
         }
+#ifdef TAPE_SCREEN
+        else { // No tape has it yet.
+            uint32_t size[8];
+            NSMutableArray *first = [NSMutableArray new];
+            const uint32_t n = HANDS(shown, size, 8);
+            for (uint32_t i = 0; i < n; i++) [first addObject:@(size[i])];
+            reply[@"first"] = first;
+        }
+#endif
     }
     if ([op isEqual:@"verify"] || [op isEqual:@"capture"]) {
-        NSMutableData *data = [NSMutableData dataWithLength:PIXELS * 4];
-        if (dirty || !read_front(data.mutableBytes)) return @"No fresh surface available. Try again.";
-        reply[@"width"] = @(WIDTH);
-        reply[@"height"] = @(HEIGHT);
+        const size_t width = stage_width, height = stage_height;
+        NSMutableData *data = [NSMutableData dataWithLength:width * height * 4];
+#ifdef TAPE_SCREEN
+        quads_away(stage_width, stage_height);
+#endif
+        const bool read = !dirty && read_front(data.mutableBytes);
+#ifdef TAPE_SCREEN
+        quads_away(WIDTH, HEIGHT);
+#endif
+        if (!read) return @"No fresh surface available. Try again.";
+        reply[@"width"] = @(width);
+        reply[@"height"] = @(height);
         reply[@"image"] = [data base64EncodedStringWithOptions:0];
     }
     return nil;

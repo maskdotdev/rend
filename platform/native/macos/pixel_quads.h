@@ -29,6 +29,10 @@ bool quads_trim(bool hidden, double now);
 // Where a picture of this shape lies on a screen of `across` by `down` pixels: left, top, width and height.
 void quads_fit(uint32_t across, uint32_t down, uint32_t width, uint32_t height, uint32_t place[4]);
 id<MTLDevice> quads_card(void);
+#ifdef REND_PREVIEW
+// The size of the next picture away from the screen. The project's own is the usual one.
+void quads_away(uint32_t width, uint32_t height);
+#endif
 #ifdef REND_TRIAL
 // One requested receipt, delivered on the main thread. A dropped drawable supplies no pixels.
 extern void (*quads_receipt)(const uint32_t *bgra, size_t count);

@@ -33,13 +33,19 @@ enum {
 #else
 #define PREVIEW_TYPING(X)
 #endif
+#ifdef REND_HANDS
+#define PREVIEW_HANDS(X) X(hands_open) X(hands_shown) X(hands_follow) X(hands_changed) X(hands_resize) X(hands_finger) X(hands_turn) \
+    X(hands_interrupt) X(hands_take) X(hands_heard)
+#else
+#define PREVIEW_HANDS(X)
+#endif
 #if defined REND_PIECES && !defined REND_TYPED_PRACTICE
 #define PREVIEW_REEL(X) X(reel_size) X(reel) X(reel_note) X(reel_cut)
 #else
 #define PREVIEW_REEL(X)
 #endif
 #define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
-    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X) PREVIEW_REEL(X)
+    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X) PREVIEW_HANDS(X) PREVIEW_REEL(X)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -78,6 +84,18 @@ static PreviewGame preview_game = {
 #define rend_desk_take preview_game.desk_take
 #define rend_desk_taken preview_game.desk_taken
 #define rend_desk_shows preview_game.desk_shows
+#endif
+#ifdef REND_HANDS
+#define rend_hands_open preview_game.hands_open
+#define rend_hands_shown preview_game.hands_shown
+#define rend_hands_follow preview_game.hands_follow
+#define rend_hands_changed preview_game.hands_changed
+#define rend_hands_resize preview_game.hands_resize
+#define rend_hands_finger preview_game.hands_finger
+#define rend_hands_turn preview_game.hands_turn
+#define rend_hands_interrupt preview_game.hands_interrupt
+#define rend_hands_take preview_game.hands_take
+#define rend_hands_heard preview_game.hands_heard
 #endif
 #if defined REND_PIECES && !defined REND_TYPED_PRACTICE
 #define rend_reel_size preview_game.reel_size

@@ -212,6 +212,22 @@ test "only an app for the Mac gets the rules of its text fields" {
     }
 }
 
+test "only an app for the Mac gets the rules of its fingers, wheel and window" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let rules = "$HANDS_HOME/src/hands.blood"
+        for (key, value) in [("wheel", "true"), ("fingers", "2"), ("screen", r#"{"kind":1,"words":6,"min":[300,200],"max":[1920,1440]}"#)] {
+            let wanted = std.json.Value.parse(value)?
+            let job = player_changed(root, "foxfire", "native", "", (key.clone(), wanted.clone()))?
+            let app = player_files(job)?
+            assert app.files.lookup(rules) == .Some(std.text.from_utf8(std.sys.Fs.read("$root/$rules")?)?)
+            assert (app.files.lookup("workspace.blood") ?? "").contains("\"$HANDS_HOME\"") && (app.files.lookup("examples/foxfire/package.blood") ?? "").contains("\"hands\"")
+            for target in ["web", "portable", "ios-arm64"] { assert !player_files(player_changed(root, "foxfire", target, "", (key.clone(), wanted.clone()))?)?.files.contains(rules) }
+        }
+        assert !player_files(player_sample(root, "foxfire", "native", "")?)?.files.contains(rules)
+    }
+}
+
 test "a build says what it cannot stage" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

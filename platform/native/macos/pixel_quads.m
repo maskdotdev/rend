@@ -825,6 +825,10 @@ bool packet_present(const uint32_t *frame, uint32_t *bgra, char error[512]) {
     }
 }
 
+#ifdef REND_PREVIEW
+void quads_away(uint32_t width, uint32_t height) { away_width = width; away_height = height; }
+#endif
+
 #ifdef REND_QA
 id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]) {
     if (!draw_away(frame, error)) return nil;
