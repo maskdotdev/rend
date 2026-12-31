@@ -1,0 +1,199 @@
+namespace rules
+
+// What the rules promise. Each test sets a scene by hand and plays it on. ./rend room examples/vigil --test
+
+struct Trial { z: Vigil, store: rooms.Store, seats: Vec<rooms.Seat> }
+
+/// This many bearers in the middle of a wave from which nobody else comes, and the light at 60.
+fn trial(crew: u64) -> Trial {
+    let t = Trial { z: Vigil.open(1), store: rooms.Store.new(), seats: Vec.filled(16, rooms.Seat {}) }
+    for i in 0..crew { t.seats[i] = rooms.sits(i.to_u32() + 1) }
+    t.plays(1)
+    t.z.state = FIGHT
+    t.z.wave = 1
+    t.z.until = t.z.tick // when it began
+    t.z.crew = 0 // so the light does not burn by itself
+    for i in 0..crew { t.z.bearers[i].safe = 0 }
+    // Somebody far away who does nothing keeps the wave from being over.
+    t.z.beasts[63] = stands(63, SENTINEL, Spot { x: 100 * POINT, y: 180 * POINT }, 9)
+    t.z.alive = 1
+    t
+}
+
+fn Trial.plays(mut t: Trial, ticks: u64) { for _ in 0..ticks { Vigil.step(mut t.z, t.seats, [], mut t.store) } }
+
+fn Trial.puts(mut t: Trial, seat: u64, x: i32, y: i32) { t.z.bearers[seat].x = (x * POINT).to_u32(); t.z.bearers[seat].y = (y * POINT).to_u32() }
+
+/// Somebody who walks on one spot and has no idea what to do next.
+fn stands(n: u32, kind: u32, at: Spot, hp: u32, looks: i32 = 1) -> Beast {
+    let (x, y) = (at.x.to_u32(), at.y.to_u32())
+    Beast { alive: 1, hp, most: hp, thinks: 1000000, path: Foe { number: n, kind, x, y, x1: x, y1: y, x2: (at.x + looks).to_u32(), y2: y, from: 0, first: 0, second: 60000, act: WALKS, next: WALKS, health: pips(hp, hp) } }
+}
+
+fn Trial.told(t: Trial, kind: u32) -> u64 {
+    let n = 0u64
+    for i in 0..t.z.told.to_u64() { if t.z.news[i].kind == kind { n += 1 } }
+    n
+}
+
+test "a strike goes through everybody in its way, each of them once, and gives itself back" {
+    let t = trial(1)
+    t.puts(0, 300, 300)
+    for n in 0..3u32 { t.z.beasts[n.to_u64()] = stands(n, MOTH, Spot { x: (330 + 25 * n.to_i32()) * POINT, y: 300 * POINT }, 1); t.z.alive += 1 }
+    t.z.beasts[3] = stands(3, SENTINEL, Spot { x: 380 * POINT, y: 300 * POINT }, 5)
+    t.z.alive += 1
+    t.seats[0].hold = rooms.Hold { keys: STRIKE, x: 127 }
+    t.plays(1)
+    t.seats[0].hold = rooms.Hold {}
+    t.plays(DASH.to_u64())
+    assert t.z.people[0].slain == 3 && t.z.alive == 2
+    assert t.z.beasts[3].hp == 4
+    assert t.z.bearers[0].sparks == SPARKS
+    assert t.z.bearers[0].x > 400 * 16
+}
+
+test "nothing hurts in a strike, and a leap hurts only once" {
+    let t = trial(2)
+    t.puts(0, 300, 300)
+    t.puts(1, 300, 304)
+    t.z.bearers[1].embers = 4
+    t.z.beasts[0] = stands(0, SKITTER, Spot { x: 300 * POINT, y: 300 * POINT }, 1)
+    t.z.beasts[0].path.next = LEAPS
+    t.z.beasts[0].path.act = LEAPS
+    t.z.alive += 1
+    t.z.bearers[0].dash = 4
+    t.z.people[0].struck = 1 // this strike has met it already
+    t.plays(1)
+    assert t.z.bearers[0].hearts == HEARTS && t.z.bearers[1].hearts == HEARTS - 1
+    assert t.told(N_HURT) == 1
+    // What they carried lies around them. They cannot pick it up in the same moment, but a friend can.
+    assert t.z.bearers[1].embers == 0
+    let lie = 0u64
+    for n in 0..48u64 { if t.z.cold[n] != 0 { lie += 1 } }
+    assert lie + t.z.bearers[0].embers.to_u64() == 4
+    t.puts(0, 700, 300)
+    t.plays(20)
+    assert t.z.bearers[1].hearts == HEARTS - 1
+}
+
+test "a shield stops a strike from the front, not from behind, and not five embers" {
+    for (from, embers, stops) in [(-60i32, 0u32, false), (60, 0, true), (60, FIRE, false)] {
+        let t = trial(1)
+        t.puts(0, 400 + from, 300)
+        t.z.bearers[0].embers = embers
+        // It looks to the right.
+        t.z.beasts[0] = stands(0, SENTINEL, Spot { x: 400 * POINT, y: 300 * POINT }, 5)
+        t.z.alive += 1
+        t.seats[0].hold = rooms.Hold { keys: STRIKE, x: if from < 0 { 127 } else { -127 } }
+        t.plays(DASH.to_u64())
+        assert t.z.beasts[0].hp == if stops { 5 } else { 4 }
+        assert t.z.parries == if stops { 1 } else { 0 }
+    }
+}
+
+test "embers feed the light beside it, one at a time and never beyond a hundred" {
+    let t = trial(1)
+    t.puts(0, 480, 300)
+    t.z.bearers[0].embers = 8
+    t.z.light = 95
+    t.plays(15)
+    assert t.z.light == 98 && t.z.bearers[0].embers == 5
+    t.plays(60)
+    assert t.z.light == 100 && t.z.bearers[0].embers == 3 && t.z.people[0].fed == 5
+    // Nobody can carry more than ten.
+    t.puts(0, 200, 300)
+    t.z.bearers[0].embers = CARRIES
+    t.z.scatters(Spot { x: 200 * POINT, y: 300 * POINT }, 1)
+    t.plays(3)
+    assert t.z.bearers[0].embers == CARRIES
+}
+
+test "friends lift whoever fell, two in half the time, and the light does it for a price" {
+    let waited: Vec<u64> = []
+    for hands in 0..3u64 {
+        let t = trial(3)
+        for i in 0..3u64 { t.puts(i, if i == 0 || i <= hands { 300 } else { 700 }, 300) }
+        t.z.bearers[0].hearts = 0
+        t.z.people[0].fell = t.z.tick
+        let n = 0u64
+        while t.z.bearers[0].hearts == 0 && n < 1000 { t.plays(1); n += 1 }
+        waited.push(n)
+        assert t.z.light == if hands == 0 { 60 - PRICE } else { 60 }
+        assert t.z.people[1].lifted == if hands > 0 { 1 } else { 0 }
+    }
+    assert waited == [SAVED.to_u64(), LIFTS.to_u64(), LIFTS.to_u64() / 2]
+}
+
+test "a moth that arrives dims the light, and without light the night is lost" {
+    let t = trial(1)
+    t.z.light = 2
+    t.z.born(MOTH, Spot { x: SEAL_X - 80 * POINT, y: SEAL_Y })
+    let n = 0u64
+    while t.z.state == FIGHT && n < 600 { t.plays(1); n += 1 }
+    assert t.z.light == 0 && t.z.state == OUT && !Vigil.over(t.z)
+    t.plays(AFTER.to_u64())
+    assert Vigil.over(t.z)
+}
+
+test "the last one of the last wave brings the dawn, and everybody has their hearts back after the others" {
+    for (n, state) in [(3u32, REST), (WAVES, DAWN)] {
+        let t = trial(2)
+        t.z.wave = n
+        t.z.bearers[1].hearts = 0
+        t.z.people[1].fell = t.z.tick
+        t.z.beasts[63].alive = 0
+        t.z.alive = 0
+        t.plays(1)
+        assert t.z.state == state
+        assert t.z.bearers[1].hearts == if state == REST { HEARTS } else { 0 }
+    }
+}
+
+test "a seat that somebody else takes starts anew" {
+    let t = trial(1)
+    t.z.people[0].slain = 7
+    t.z.bearers[0].embers = 5
+    t.seats[0] = rooms.Seat {}
+    t.plays(1)
+    assert t.z.people[0].there == 0
+    t.seats[0] = rooms.sits(9, 2)
+    t.plays(1)
+    assert t.z.people[0].slain == 0 && t.z.bearers[0].embers == 0 && t.z.bearers[0].safe > 0
+}
+
+/// Whole nights with people who press at random. Whatever they do, everybody sees a foe's next stretch in time, and all of
+/// it fits into the records.
+test "a foe says every stretch a quarter of a second ahead, and nobody leaves the floor" {
+    for seed in 1..5u64 {
+        let rng = std.rand.seeded(seed)
+        let t = Trial { z: Vigil.open(seed), store: rooms.Store.new(), seats: Vec.filled(16, rooms.Seat {}) }
+        for i in 0..(seed * 4) { t.seats[i] = rooms.sits(i.to_u32() + 1) }
+        let known = t.z.beasts
+        for n in 0..9000u64 {
+            if n % 9 == 0 {
+                for i in 0..(seed * 4) {
+                    t.seats[i].hold = rooms.Hold { keys: rng.below(2).to_u16(), x: (rng.below(255).to_i32() - 127).to_i8(), y: (rng.below(255).to_i32() - 127).to_i8() }
+                }
+            }
+            // The light must not go out, or it would end too soon.
+            t.z.light = std.num.max(t.z.light, 30)
+            t.plays(1)
+            for k in 0..64u64 {
+                let (old, new) = (known[k], t.z.beasts[k])
+                if old.alive == 1 && new.alive == 1 && old.path.from != new.path.from && old.path.from + old.path.first == new.path.from {
+                    for ahead in 0..LEAD { assert old.path.at(t.z.tick + ahead) == new.path.at(t.z.tick + ahead) }
+                    assert old.path.does(t.z.tick + LEAD - 1) == new.path.does(t.z.tick + LEAD - 1)
+                }
+            }
+            known = t.z.beasts
+            for i in 0..(seed * 4) {
+                let b = t.z.bearers[i]
+                let at = Spot { x: b.x.to_i32(), y: b.y.to_i32() }
+                assert floor(at.x, at.y) == at
+                assert b.embers <= CARRIES && b.hearts <= HEARTS
+            }
+            if n % 50 == 0 { let _ = rooms.look(t.z, n % 16) }
+        }
+        assert t.z.wave > 1
+    }
+}
