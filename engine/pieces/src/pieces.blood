@@ -1,0 +1,125 @@
+namespace pieces
+
+// Records a run in pieces, each of which plays alone. docs/pixel-tape.md has the format.
+//
+// An ordinary recording goes from the first input to the last and is written at the end. A game that hears much from
+// outside, such as one in a full room, fills such a file in ten minutes. Here a recording is cut every so often, and
+// each piece begins with everything that its first input needs: the world, the end of the history and the output.
+// Pieces that follow each other are one recording, and any of them can be the first that somebody keeps.
+//
+// The host owns the memory of the piece that is being written and keeps the finished ones wherever it likes. This
+// package allocates nothing and knows no game, no room and no renderer. A game that does not ask for pieces is built
+// without it. What reads them is tape.blood of the project tools, which shares no code with this.
+
+/// Words before the state.
+pub const HEAD: u64 = 13
+/// Lower case, so that no game can have it as the magic of its own recordings: pcs1.
+pub const MARK: u32 = 0x31736370
+
+// The words of the head after the mark.
+const SIZE: u64 = 1
+const MAGIC: u64 = 2
+const SEED: u64 = 3
+const PROFILE: u64 = 4
+const NUMBER: u64 = 5
+const BEFORE: u64 = 6
+const TICKS: u64 = 7
+const WORLD: u64 = 8
+const REST: u64 = 9
+const OUT: u64 = 10
+const FINAL: u64 = 11
+const SUM: u64 = 12
+
+const ENTRY: u64 = 3 // keys, then the point with the ticks of the entry - 1, then the words of its messages
+
+/// What a game decides. All of it stays the same for a whole recording.
+@derive(Copy, Eq)
+pub struct Shape {
+    /// The magic of the rules, as in an ordinary recording.
+    magic: u32,
+    /// How many bits x takes, and x and y together.
+    down: u32, run: u32,
+    /// Ticks in one piece at most.
+    ticks: u32,
+    /// Words of messages in one tick at most.
+    most: u32,
+}
+
+/// The least memory for a state of so many words: one tick has to fit behind it. The last word is not part of a piece.
+pub fn Shape.least(s: Shape, state: u64) -> u64 { HEAD + state + ENTRY + s.most.to_u64() + 1 }
+
+/// Begins the first piece of a run that has opened and not yet played. False when the memory is too small.
+pub fn begin(mut m: [u32], s: Shape, seed: u32, profile: u32, world: [u32], rest: [u32], out: [u32]) -> bool {
+    start(mut m, s, seed, profile, 1, 0, world, rest, out)
+}
+
+/// Begins the piece after the one in the memory. Keep that one first.
+pub fn next(mut m: [u32], s: Shape, world: [u32], rest: [u32], out: [u32]) -> bool {
+    start(mut m, s, m[SEED], m[PROFILE], m[NUMBER] + 1, m[BEFORE] + m[TICKS], world, rest, out)
+}
+
+/// Begins any piece. Only for somebody who writes a recording anew that did not begin with its first piece.
+pub fn start(mut m: [u32], s: Shape, seed: u32, profile: u32, number: u32, before: u32,
+             world: [u32], rest: [u32], out: [u32]) -> bool {
+    let size = HEAD + world.len + rest.len + out.len
+    if m.len < s.least(size - HEAD) { return false }
+    m[0] = MARK
+    m[SIZE] = size.to_u32()
+    m[MAGIC] = s.magic
+    m[SEED] = seed
+    m[PROFILE] = profile
+    m[NUMBER] = number
+    m[BEFORE] = before
+    m[TICKS] = 0
+    m[WORLD] = world.len.to_u32()
+    m[REST] = rest.len.to_u32()
+    m[OUT] = out.len.to_u32()
+    let at = HEAD
+    for word in world { m[at] = word; at += 1 }
+    for word in rest { m[at] = word; at += 1 }
+    for word in out { m[at] = word; at += 1 }
+    m[m.len - 1] = 0
+    true
+}
+
+/// Takes a tick that was played, with the messages that came into it. True when the piece has to end here, because it is
+/// long enough or because the longest tick might not fit any more.
+pub fn note(mut m: [u32], s: Shape, keys: u32, x: u32, y: u32, batch: [u32]) -> bool {
+    let end = m.len - 1
+    let last = m[end].to_u64() // where the newest entry is, or 0
+    let size = m[SIZE].to_u64()
+    let point = x | y << s.down
+    let one = 1u32 << s.run
+    // Messages belong to the first tick of an entry, so only ticks without any can make one longer.
+    if batch.len == 0 && last != 0 && m[last] == keys && m[last + 1] & (one - 1) == point && m[last + 1] >> s.run != 0xffffffff >> s.run {
+        m[last + 1] += one
+    } else {
+        m[size] = keys
+        m[size + 1] = point
+        m[size + 2] = batch.len.to_u32()
+        for i in 0..batch.len { m[size + ENTRY + i] = batch[i] }
+        m[end] = size.to_u32()
+        size += ENTRY + batch.len
+        m[SIZE] = size.to_u32()
+    }
+    m[TICKS] += 1
+    m[TICKS] >= s.ticks || size + ENTRY + s.most.to_u64() > end
+}
+
+/// Makes a whole piece of what was noted so far and returns its words, which stand at the beginning of the memory. Noting
+/// goes on after it, so a player can save at any time. A piece without a tick is none and gives 0.
+pub fn cut(mut m: [u32], world: [u32]) -> u64 {
+    if m[TICKS] == 0 { return 0 }
+    let size = m[SIZE].to_u64()
+    m[FINAL] = hash(world)
+    m[SUM] = 0
+    m[SUM] = hash(m[..size])
+    size
+}
+
+/// FNV-1a over words, as in every recording. It finds damage and no forgery.
+fn hash(words: [u32]) -> u32 {
+    let sum: u32 = 2166136261
+    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
+    sum
+}
