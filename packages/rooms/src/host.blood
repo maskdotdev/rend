@@ -11,6 +11,42 @@ const TOKEN_NS: u64 = 600_000_000_000 // half of it goes by, then a new one is o
 const HELLO_NS: u64 = 3_000_000_000 // to say who one is
 const BYE_NS: u64 = 500_000_000 // for the reason to arrive before the line ends
 const SPAN: u64 = 1000 // bytes of changes in one message, so that each also fits into a datagram
+const SHARED_VIEWS: u64 = 4 // distinct views cached per tick so seats seeing the same world share work
+
+/// One unique view in the current tick, shared across every seat that received the exact same records.
+struct SharedView {
+    decoration: bool = true,
+    view: View = View {},
+    sight: Sight = Sight {},
+    digest: u32 = 0,
+    kept_id: u64 = 0,
+    has_changes: bool = false,
+    prev_kept_id: u64 = 0,
+    prev_kept_len: u64 = 0,
+    cached_changes: Vec<std.bytes.Bytes> = [],
+    has_pack: bool = false,
+    pack_near: bool = false,
+    pack_most: u64 = 0,
+    pack_whole: bool = true,
+    pack_squeezed: u64 = 0,
+    packed: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+fn views_equal(a: View, b: View) -> bool {
+    let ar = a.rows.view_of()
+    let br = b.rows.view_of()
+    if ar.len() != br.len() { return false }
+    let aw = a.words.view_of()
+    let bw = b.words.view_of()
+    let wn = aw.len()
+    if wn != bw.len() { return false }
+    if wn > 0 {
+        if aw[0] != bw[0] || aw[wn - 1] != bw[wn - 1] || aw[wn / 2] != bw[wn / 2] { return false }
+    }
+    for i in 0..ar.len() { if ar[i] != br[i] { return false } }
+    for i in 0..wn { if aw[i] != bw[i] { return false } }
+    true
+}
 
 struct Peer { id: u64, address: u64, whole: bool, since: u64, seat: Option<u64> = .None, over: bool = false, loose: Bucket = Bucket { left: 120_000 } }
 
@@ -32,6 +68,7 @@ struct Place {
     gone: u32 = 0, // the tick when the line went down
     asked: std.VecDeque<Asked> = std.VecDeque.new<Asked>(),
     kept: Table = Table {},
+    kept_id: u64 = 0,
     stamp: u32 = 0,
     stamped: u64 = 0,
     asks: Bucket = Bucket { left: 80_000 },
@@ -74,12 +111,22 @@ pub struct Host<R: Room> {
     priv ease: u32 = 0,
     pub over: bool = false,
     pub count: Count = Count {},
-    pub tape: Tape = Tape {}
+    pub tape: Tape = Tape {},
+    priv forms: Vec<Form> = [],
+    priv scratch_seats: Vec<Seat> = [],
+    priv scratch_view: View = View {},
+    priv scratch_sight: Sight = Sight {},
+    priv scratch_changes: Changes = Changes {},
+    priv scratch_chosen: Vec<bool> = [],
+    priv cache: Vec<SharedView> = [],
+    priv cache_len: u64 = 0,
+    priv next_kept_id: u64 = 0
 }
 
 pub fn Host.new<R: Room>(move plan: Plan, seed: u64) -> Host<R> {
     let stamp = plan.stamp()
-    let h = Host<R> { room: R.open(seed), plan: move plan, stamp }
+    let forms = compile_forms(plan.shapes)
+    let h = Host<R> { room: R.open(seed), plan: move plan, stamp, forms }
     for _ in 0..h.plan.seats { h.places.push(Place {}) }
     h
 }
@@ -243,7 +290,8 @@ fn Host.seated<R: Room>(mut h: Host<R>, i: u64, seat: u64, hello: Hello, now: u6
     if fresh {
         h.places[seat].session = net.Session.new(LANES)
         h.places[seat].session.epoch = hello.epoch
-        h.places[seat].kept = Table {}
+        h.places[seat].kept.clear()
+        h.places[seat].kept_id = 0
         h.places[seat].next = .None
         h.places[seat].fresh = false
     }
@@ -253,8 +301,7 @@ fn Host.seated<R: Room>(mut h: Host<R>, i: u64, seat: u64, hello: Hello, now: u6
     h.places[seat].stamped = 0
     h.places[seat].level = 0
     h.peers[i].seat = .Some(seat)
-    let heard = h.places[seat].session.heard()
-    let welcome = Welcome { seat: seat.to_u8(), fresh, epoch: hello.epoch, tick: h.tick, token: h.places[seat].token, asks: heard[0], talk: heard[1] }
+    let welcome = Welcome { seat: seat.to_u8(), fresh, epoch: hello.epoch, tick: h.tick, token: h.places[seat].token, asks: h.places[seat].session.lanes[0].heard(), talk: h.places[seat].session.lanes[1].heard() }
     h.out.push(Parcel { to: h.peers[i].id, channel: net.CONTROL, bytes: welcome.write() })
 }
 
@@ -278,13 +325,15 @@ fn Host.loose<R: Room>(mut h: Host<R>, seat: u64, bytes: [u8], now: u64) -> bool
     }
     let r = std.bytes.Reader.new(bytes[12 + used..])
     let copies = r.u8() ?? return false
-    let i = h.peer(h.places[seat].peer ?? return true) ?? return true
-    for _ in 0..copies {
-        let number = r.u32_le() ?? return false
-        let size = r.u16_le() ?? return false
-        let body = r.take(size.to_u64()) ?? return false
-        if h.places[seat].session.lanes[ASKS.to_u64() - 1].take(number) { h.said(i, seat, ASKS, body, now) }
-        if h.peers[i].over { return true }
+    if copies > 0 {
+        let i = h.peer(h.places[seat].peer ?? return true) ?? return true
+        for _ in 0..copies {
+            let number = r.u32_le() ?? return false
+            let size = r.u16_le() ?? return false
+            let body = r.take(size.to_u64()) ?? return false
+            if h.places[seat].session.lanes[ASKS.to_u64() - 1].take(number) { h.said(i, seat, ASKS, body, now) }
+            if h.peers[i].over { return true }
+        }
     }
     r.remaining() == 0
 }
@@ -365,17 +414,22 @@ fn Host.feel<R: Room>(mut h: Host<R>, late: u64) {
 pub fn Host.turn<R: Room>(mut h: Host<R>, now: u64, due: u64, words: (R) -> Vec<u32>) {
     h.feel(now.saturating_sub(due))
     h.tick += 1
-    let seats: Vec<Seat> = []
+    let seats = std.mem.replace(mut h.scratch_seats, [])
+    seats.clear()
     let mail = std.mem.replace(mut h.answers, [])
-    mail.sort_by_key { l => l.number }
+    if mail.len() > 1 { mail.sort_by_key { l => l.number } }
+    let hold_ticks = h.plan.within(HOLD_MS)
     for seat in 0..h.places.len() {
         if h.places[seat].taken && h.places[seat].peer is .None && h.tick - h.places[seat].gone > h.plan.within(LEAVE_MS) {
             h.places[seat] = Place { life: h.places[seat].life }
             h.count.left += 1
         }
-        let hold = h.places[seat].steers.settle(h.tick, h.plan.within(HOLD_MS))
-        let p = h.places[seat]
-        seats.push(Seat { taken: p.taken, here: p.peer is .Some(_), life: p.life, who: p.who, hold: if p.taken { hold } else { Hold {} } })
+        let hold = h.places[seat].steers.settle(h.tick, hold_ticks)
+        let taken = h.places[seat].taken
+        let here = h.places[seat].peer is .Some(_)
+        let life = h.places[seat].life
+        let who = h.places[seat].who
+        seats.push(Seat { taken, here, life, who, hold: if taken { hold } else { Hold {} } })
         while h.places[seat].asked.front() is .Some(first) {
             if first.due > h.tick { break }
             let asked = h.places[seat].asked.pop_front() ?? break
@@ -388,6 +442,8 @@ pub fn Host.turn<R: Room>(mut h: Host<R>, now: u64, due: u64, words: (R) -> Vec<
     h.tape.turn(seats, mail, orders)
     if h.tape.checks() { h.tape.check(words(h.room)) }
     for o in move orders { h.open.push(o.number); h.asked.push(o) }
+    h.scratch_seats = move seats
+    h.cache_len = 0
     for seat in 0..h.places.len() { if h.places[seat].taken { h.tell(seat, now) } }
     h.tidy(now)
 }
@@ -395,7 +451,7 @@ pub fn Host.turn<R: Room>(mut h: Host<R>, now: u64, due: u64, words: (R) -> Vec<
 /// Ends what has gone on for too long.
 fn Host.tidy<R: Room>(mut h: Host<R>, now: u64) {
     if !h.over && R.over(h.room) { h.close(now) }
-    h.door.tickets.retain { t => now <= t.until }
+    if !h.door.tickets.is_empty() { h.door.tickets.retain { t => now <= t.until } }
     for i in 0..h.peers.len() {
         if h.peers[i].over { if now > h.peers[i].since + BYE_NS && !h.ended.contains(h.peers[i].id) { h.ended.push(h.peers[i].id) } }
         else if h.peers[i].seat is .None && now > h.peers[i].since + HELLO_NS { h.shut(i, .Nonsense, now) }
@@ -430,22 +486,97 @@ pub fn Host.distant<R: Room>(h: Host<R>, seat: u64) -> bool { std.num.max(h.leve
 
 // ---- what a seat is told
 
-fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
-    h.eased(seat)
-    let level = std.num.max(h.level, h.places[seat].level)
-    if level > 0 { h.count.plain += 1 }
-    let v = View {}
-    R.view(h.room, seat, mut v)
-    let s = sight(v, h.plan.shapes, level == 0)
-    h.count.wrong += s.wrong
-    for body in changes(h.places[seat].kept, s, h.plan.shapes, h.tick) {
+fn Host.say_changes<R: Room>(mut h: Host<R>, seat: u64, bodies: [std.bytes.Bytes]) {
+    for body in bodies {
         if h.places[seat].session.lanes[0].say(body.view_of()) is .None {
             // Too far behind to ever catch up. The next line gets the whole picture.
             h.places[seat].fresh = true
         }
     }
-    let digest = s.newest.digest(h.plan.shapes, s.kept.digest(h.plan.shapes, h.tick))
-    h.places[seat].kept = s.kept
+}
+
+fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
+    h.eased(seat)
+    let level = std.num.max(h.level, h.places[seat].level)
+    if level > 0 { h.count.plain += 1 }
+    let decoration = level == 0
+    let v = std.mem.replace(mut h.scratch_view, View {})
+    v.clear()
+    R.view(h.room, seat, mut v)
+
+    // Check if an earlier seat in this tick received the exact same view.
+    let cached: Option<u64> = .None
+    for c in 0..h.cache_len {
+        if h.cache[c].decoration == decoration && views_equal(v, h.cache[c].view) {
+            cached = .Some(c)
+            break
+        }
+    }
+
+    let digest = 0u32
+    let slot: Option<u64> = cached
+    if slot is .Some(c) {
+        h.scratch_view = move v
+        h.count.wrong += h.cache[c].sight.wrong
+        digest = h.cache[c].digest
+        let prev_id = h.places[seat].kept_id
+        let prev_len = h.places[seat].kept.rows.len()
+        if h.cache[c].has_changes && h.cache[c].prev_kept_id == prev_id && h.cache[c].prev_kept_len == prev_len {
+            h.say_changes(seat, h.cache[c].cached_changes)
+        } else {
+            changes_forms(h.places[seat].kept, h.cache[c].sight, h.forms, h.tick, mut h.scratch_changes)
+            let done = h.scratch_changes.done()
+            h.say_changes(seat, done)
+            if !h.cache[c].has_changes {
+                h.cache[c].has_changes = true
+                h.cache[c].prev_kept_id = prev_id
+                h.cache[c].prev_kept_len = prev_len
+                h.cache[c].cached_changes = move done
+            }
+        }
+        h.places[seat].kept.copy_from(h.cache[c].sight.kept)
+        h.places[seat].kept_id = h.cache[c].kept_id
+    } else if h.cache_len < SHARED_VIEWS {
+        let c = h.cache_len
+        h.cache_len += 1
+        if c == h.cache.len() { h.cache.push(SharedView {}) }
+        let s = std.mem.replace(mut h.cache[c].sight, Sight {})
+        sight_into(v, h.forms, decoration, mut s)
+        let old_v = std.mem.replace(mut h.cache[c].view, move v)
+        h.scratch_view = move old_v
+        h.cache[c].decoration = decoration
+        h.cache[c].has_pack = false
+        h.cache[c].sight = move s
+        h.count.wrong += h.cache[c].sight.wrong
+        digest = h.cache[c].sight.newest.digest_forms(h.forms, h.cache[c].sight.kept.digest_forms(h.forms, h.tick))
+        h.cache[c].digest = digest
+        h.next_kept_id += 1
+        h.cache[c].kept_id = h.next_kept_id
+        let prev_id = h.places[seat].kept_id
+        let prev_len = h.places[seat].kept.rows.len()
+        changes_forms(h.places[seat].kept, h.cache[c].sight, h.forms, h.tick, mut h.scratch_changes)
+        let done = h.scratch_changes.done()
+        h.say_changes(seat, done)
+        h.cache[c].has_changes = true
+        h.cache[c].prev_kept_id = prev_id
+        h.cache[c].prev_kept_len = prev_len
+        h.cache[c].cached_changes = move done
+        h.places[seat].kept.copy_from(h.cache[c].sight.kept)
+        h.places[seat].kept_id = h.cache[c].kept_id
+        slot = .Some(c)
+    } else {
+        sight_into(v, h.forms, decoration, mut h.scratch_sight)
+        h.scratch_view = move v
+        h.count.wrong += h.scratch_sight.wrong
+        changes_forms(h.places[seat].kept, h.scratch_sight, h.forms, h.tick, mut h.scratch_changes)
+        let done = h.scratch_changes.done()
+        h.say_changes(seat, done)
+        digest = h.scratch_sight.newest.digest_forms(h.forms, h.scratch_sight.kept.digest_forms(h.forms, h.tick))
+        std.mem.swap(mut h.places[seat].kept, mut h.scratch_sight.kept)
+        h.next_kept_id += 1
+        h.places[seat].kept_id = h.next_kept_id
+    }
+
     let id = h.places[seat].peer ?? return
     if h.places[seat].fresh { if h.peer(id) is .Some(i) { h.shut(i, .Behind, now) }; return }
     for i in 0..LANES {
@@ -458,25 +589,52 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
     // In the distance everything still moves, only not in every tick.
     let near = level >= 2 && (h.tick + seat.to_u32()) % 4 != 0
     if near { h.count.thin += 1 }
-    let heard = h.places[seat].session.heard()
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(128)
     out.push_u32_le(h.tick)
     out.push_u32_le(h.places[seat].session.lanes[0].said())
-    out.push_u32_le(heard[0])
-    out.push_u32_le(heard[1])
+    out.push_u32_le(h.places[seat].session.lanes[0].heard())
+    out.push_u32_le(h.places[seat].session.lanes[1].heard())
     out.push_u32_le(h.places[seat].stamp)
     let rested = if h.places[seat].stamped == 0 { 65535 } else { std.num.min((now - h.places[seat].stamped) / 4000, 65535) }
     out.push_u16_le(rested.to_u16())
     let most = if h.places[seat].whole { net.LONGEST - 8 } else { LOOSE_MOST - 1 }
-    let (rows, whole) = pack_rows(s.newest, h.plan.shapes, near, most - 27, h.tick, mut h.count.squeezed)
-    out.push_byte((if whole { 0 } else { PARTIAL }) | (if level > 0 { PLAIN } else { 0 }))
+    let flag_at = out.len()
+    let base_flags = if level > 0 { PLAIN } else { 0 }
+    out.push_byte(base_flags)
     out.push_u32_le(digest)
-    out.push_bytes(rows.view_of())
+    let whole = true
+    if slot is .Some(c) {
+        if h.cache[c].has_pack && h.cache[c].pack_near == near && h.cache[c].pack_most == most {
+            out.push_bytes(h.cache[c].packed.view_of())
+            whole = h.cache[c].pack_whole
+            h.count.squeezed += h.cache[c].pack_squeezed
+        } else if !h.cache[c].has_pack {
+            let packed = std.mem.replace(mut h.cache[c].packed, std.bytes.Bytes.new())
+            packed.clear()
+            let sq = 0u64
+            let w = pack_rows_into(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut sq, mut h.scratch_chosen, mut packed)
+            out.push_bytes(packed.view_of())
+            h.cache[c].packed = move packed
+            h.cache[c].has_pack = true
+            h.cache[c].pack_near = near
+            h.cache[c].pack_most = most
+            h.cache[c].pack_whole = w
+            h.cache[c].pack_squeezed = sq
+            whole = w
+            h.count.squeezed += sq
+        } else {
+            whole = pack_rows_into(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
+        }
+    } else {
+        whole = pack_rows_into(h.scratch_sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
+    }
+    if !whole { out.set(flag_at, base_flags | PARTIAL) }
     // On a line where nothing gets lost a copy would only be a burden.
     if h.places[seat].whole { out.push_byte(0) } else {
-        let copies = std.bytes.Bytes.new()
-        out.push_byte(h.places[seat].session.lanes[0].again_within(REPEATS, most - out.len(), mut copies))
-        out.push_bytes(copies.view_of())
+        let at = out.len()
+        out.push_byte(0)
+        let n = h.places[seat].session.lanes[0].again_within(REPEATS, most - at, mut out)
+        out.set(at, n)
     }
     h.out.push(Parcel { to: id, channel: net.LOOSE, bytes: out })
 }
