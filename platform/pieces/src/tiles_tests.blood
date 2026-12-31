@@ -923,6 +923,47 @@ test "tiles: an order that finds no slots gives nothing on its way more time" {
     w.sound()
 }
 
+test "tiles: when a full desk gives up its last wish during an order that cannot fit, the grace starts now" {
+    let w = sim(64, 4096)
+    w.wide = true
+    w.stay(4, 1, 0, 16)?
+    while w.way.len() != 0 { let _ = w.came(0, 1000, CAME, 16)? }
+    w.stay(4, 1, 16, 48)?
+    w.stay(6, 1, 48, 64)?
+    w.stay(4, 1, 64, 2000)?
+    // The piece at 4 would be better with 6. That is the only tile still on its way.
+    assert w.way.len() == 1
+    w.crowded()
+}
+
+priv fn Sim.crowded(mut w: Sim) {
+    let (ticket, key, _) = w.way[0]
+    let at = w.t[0].find(key)
+    assert w.t[0].slots[at].refs == 0 && w.t[0].slots[at].wishes == 1
+    let list = row_list(4, 2, 0)
+    assert w.s[0].settle(mut list, 5000)
+    w.t[0].frame()
+    w.t[0].prune(mut w.s[0])
+    let entry = w.t[0].unasked(w.s[0])
+    assert entry != ENTRIES
+    // Other pieces pin all the other slots. The new order names 6 before
+    // it runs out of room. Even giving up every wish frees no slot.
+    for i in 0..SLOTS { if i != at { w.t[0].name(i, false) } }
+    w.o[0].begin(rend.Piece { place: 5, width: 256, height: 256 })
+    w.o[0].final([key, rend.TileKey { z: 9, x: 1, y: 1 }])
+    assert w.t[0].take(mut w.s[0], entry, w.o[0]) && w.s[0].entries[entry].known == 0
+    let o = w.t[0].slots[at]
+    assert o.state == LOADING && o.refs == 0 && o.wishes == 0
+    assert o.again == 5000
+    for i in 0..SLOTS { if i != at { w.t[0].unname(i, false) } }
+    w.sound()
+    w.t[0].asked = 1
+    w.t[0].end(5999)
+    assert w.t[0].forget() == 0
+    w.t[0].end(6000)
+    assert w.t[0].forget() == ticket && w.t[0].forget() == 0
+}
+
 test "tiles: each one on its way for nobody has its own time" {
     let w = flown()?
     // These ended twice before, so they have four seconds.

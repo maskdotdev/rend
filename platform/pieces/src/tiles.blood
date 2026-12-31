@@ -245,9 +245,12 @@ fn Tiles.unname(mut t: Tiles, slot: u64, wish: bool) {
     if slot == NOWHERE.to_u64() { return }
     if wish { t.slots[slot].wishes -= 1 } else { t.slots[slot].refs -= 1 }
     let o = t.slots[slot]
-    if o.refs != 0 || o.wishes != 0 { return }
+    if o.wishes != 0 { return }
+    // The last wish may go while only an unfinished order needs the tile. If that order cannot fit,
+    // undo must keep the time the wish went away, not a time from before the wish.
+    if o.state == LOADING && (wish || o.refs == 0) { t.slots[slot].again = t.now }
+    if o.refs != 0 { return }
     if o.state == LOADING {
-        t.slots[slot].again = t.now
         let due = o.until(t.now)
         if t.idle == 0 || early(due, t.due) { t.due = due }
         t.idle = 1
