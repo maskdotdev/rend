@@ -303,6 +303,7 @@ pub fn Hall.stop(mut h: Hall, visit: u64, stream: quic.StreamId, code: u32) need
 }
 
 /// Ends a visit. Its streams break off, so nobody should still read them.
+/// Finish no stream just before this. Chromium 151 dies of one that ends right before its session, and the player loses the tab.
 pub fn Hall.leave(mut h: Hall, visit: u64, code: u32, reason: str) needs { quic.Native, std.sys.Clock } {
     let at = h.at(visit) ?? return
     h.server.webtransport_close(h.visits[at].conn, h.visits[at].session, code, reason) catch { _ => () }

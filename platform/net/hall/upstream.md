@@ -23,6 +23,20 @@
 
 `Server.server_ingest_packet` in `endpoint.blood` calls `remove_slot` as soon as a packet ends the connection. Everything that arrived just before and that nobody has read yet goes with it. Firefox ends its connection 0.4 ms after the capsule with its goodbye, so code and reason are often gone before the application can ask for them. The package should keep what it has already confirmed until the application has read it, or hand it over with the event about the end.
 
+## A flaw in Chromium
+
+Chromium 151 can lose the whole tab when a stream of the server ends right before its session. The renderer reads at address 0 in `ReadableByteStreamController::error`, called from `IncomingStream::ProcessClose`, because the news about the stream arrives without an end and outside of any script. `./rend blood run net_browser.main -- ends` shows it on a line that loses 5% of its packets:
+
+| How the session ends | Pages that died | Sessions |
+| --- | --- | --- |
+| a last word and at once the end, every stream still open, as rooms do it | 0 of 16 | 5,000 |
+| the page hangs up first | 0 of 11 | 3,498 |
+| the server ends the whole connection without a goodbye | 0 of 9 | 2,006 |
+| the server finishes its streams and then ends the session | 6 of 6 | 54 |
+| the server ends it while a two-way stream of the page is open | 8 of 8 | 179 |
+
+Waiting with breaking off the streams until the browser has answered is no way out. Then 5 of 5 busy pages died in 561 sessions. So `Server.webtransport_end` breaks them off in the same moment, and nobody should change that without playing `ends` again. This has not been reported to Chromium.
+
 ## What browsers speak
 
 All of them use the same bytes on a stream, whatever the draft. They differ in the settings and in the header of the request.

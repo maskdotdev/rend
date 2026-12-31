@@ -16,6 +16,7 @@ pub fn open(words: [u8], offset: f64) -> u64 {
     let s = net_bench.Setup { way: net_bench.QUIC }
     let (seat, tail) = (0u64, 0u64)
     let trial = 0u64 // seconds that one may take
+    let narrow = false
     let hide = 0u64
     let calls = Calls {}
     let urls: Vec<str> = []
@@ -24,6 +25,7 @@ pub fn open(words: [u8], offset: f64) -> u64 {
         let pair = try { std.text.split_once(line, "=")? } catch { std.NotFound { .. } => continue }
         let (name, value) = (pair.before, pair.after)
         if name == "trial" { trial = number(value) }
+        if name == "narrow" { narrow = value == "1" }
         if name == "url" { urls.push(value.clone()) }
         if name == "hashes" { let _ = hashes.push_hex_decoded(value) ?? 0 }
         if name == "way" { s.way = number(value).to_u8() }
@@ -39,7 +41,7 @@ pub fn open(words: [u8], offset: f64) -> u64 {
     }
     let page = Page { offset }
     if !calls.is_empty() { page.calls = move calls }
-    else if trial > 0 { page.trials.push(Trial.new(move urls, move hashes, trial)) }
+    else if trial > 0 { let t = Trial.new(move urls, move hashes, trial); t.narrow = narrow; page.trials.push(move t) }
     else { page.games.push(Game.new(s, seat.to_u8(), tail.to_u32(), move urls, move hashes, hide)) }
     match move std.hot.try_box_new(move page) {
         .Ok(state) => state

@@ -51,7 +51,7 @@ fn me(part: str, o: Outing, net: str) -> std.sys.Command needs { std.sys.Process
 fn try_page(o: Outing) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
     let room = o.room()
     let port = o.game_port()
-    let words = "trial=${if o.fault == 0 { net_page.PATIENCE } else { 17 }}\nhashes=${hash_of("near")?}\n"
+    let words = "trial=${if o.fault == 0 { net_page.PATIENCE } else { 17 }}\nhashes=${hash_of("near")?}\nnarrow=${if o.browser == CHROMIUM { "1" } else { "0" }}\n" // ends.blood says why
     for path in ["https://${room}:${port}/a", "https://${room}:${port}/b", "https://${room}:${port}/nowhere", "https://${room}:4499/d", "https://${room}:${port}/e",
         "ws://${room}:${port}/f", "ws://${room}:${port}/g", "ws://${room}:4499/h", "https://${room}:${port}/i"] { words = "${words}url=${path}\n" }
     let _ = serve_page(o, words, o.home(), 60_000_000_000)?

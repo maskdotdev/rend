@@ -1,0 +1,108 @@
+namespace net_lab
+
+// How a server may end a session without killing the page. Chromium 151 reads from nowhere when a stream of the server breaks
+// off just before its session ends. The whole tab is gone then, title screen and all. Here a page opens hundreds of sessions
+// on a line that loses packets, and the server ends each in the same way.
+
+struct Way { name: str, busy: bool = true, kills: bool = false, why: str }
+
+fn ways() -> Vec<Way> {
+    [
+        Way { name: "room", why: "as a room ends a line: a last word, and at once the end, with every stream still open" },
+        Way { name: "page", why: "the page hangs up first, as after a goodbye" },
+        Way { name: "both", busy: false, kills: true, why: "as a room, but the page has opened a two-way stream. Rooms take none" },
+        Way { name: "finish", busy: false, kills: true, why: "the server finishes its streams and then ends the session" }
+    ]
+}
+
+const ENDS_PAGE: str = r#"<!doctype html><meta charset=utf-8><script type=module>
+const post = (path, body) => fetch(path, { method: 'POST', body }), { way, total, hash } = await (await fetch('/words')).json();
+const value = Uint8Array.from(hash.match(/../g), x => parseInt(x, 16)), quiet = () => {};
+let begun = 0, done = 0;
+async function drain(reader, each) { for (;;) { const { value, done } = await reader.read(); if (done) return; each(value); } }
+async function say(writable, size) { const w = writable.getWriter(); w.closed.catch(quiet); await w.write(new Uint8Array(size)); }
+async function one() {
+  const wt = new WebTransport('https://127.0.0.1:4433/' + way, { serverCertificateHashes: [{ algorithm: 'sha-256', value }] }), end = wt.closed.catch(quiet);
+  try { await wt.ready; } catch { return; }
+  if (way == 'page') setTimeout(() => wt.close(), 400);
+  drain(wt.incomingUnidirectionalStreams.getReader(), s => { drain(s.getReader(), quiet).catch(quiet); }).catch(quiet);
+  for (let i = 0; i < 3; i++) wt.createUnidirectionalStream().then(s => say(s, 20)).catch(quiet);
+  if (way == 'both') wt.createBidirectionalStream().then(s => { drain(s.readable.getReader(), quiet).catch(quiet); return say(s.writable, 2000); }).catch(quiet);
+  await end; done++;
+}
+setInterval(() => post('/alive', String(done)), 250);
+await Promise.all(Array.from({ length: 10 }, async () => { while (begun < total) { begun++; await one(); } }));
+await post('/done', String(done));
+</script>"#
+
+struct Due { visit: u64, at: u64, talked: u64 = 0, streams: Vec<quic.StreamId> }
+
+/// Whether the page lived until its last session had ended, and how many it had.
+fn one_page(way: Way, browser: u8, total: u64, mine: str) -> (bool, u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let h = hall_open(std.sys.SocketAddr.unspecified(4433), "near", hall.Rules { paths: ["/${way.name}"], most: 2000 })?
+    defer h.close()
+    let pages = pages_open(std.sys.SocketAddr.localhost(HOME))?
+    defer pages.close()
+    let words = "{\"way\":\"${way.name}\",\"total\":${total},\"hash\":\"${hash_of("near")?}\"}"
+    folder(mine)?
+    let browser = browser_start(browser, "${mine}/page", false, false)?
+    defer browser_stop(move browser)
+    let last = std.sys.Clock.now() + 10_000_000_000
+    let count = 0u64
+    let due: Vec<Due> = []
+    while std.sys.Clock.now() < last + 4_000_000_000 {
+        for n in h.hear(0) catch { sockets.Trouble { why } => fail Broken { why } } {
+            if n.what != hall.What.Opened { continue }
+            let streams: Vec<quic.StreamId> = []
+            for k in 0u8..3 { if h.stream(n.visit, false) is .Some(s) { h.say(n.visit, s, net_page.piece(k, 0, 30).view_of(), false); streams.push(s) } }
+            due.push(Due { visit: n.visit, at: std.sys.Clock.now() + 300_000_000 + (n.visit * 7919 % 100) * 1_000_000, streams })
+        }
+        let now = std.sys.Clock.now()
+        for i in 0..due.len() {
+            if !way.busy || now < due[i].talked + 40_000_000 { continue }
+            due[i].talked = now
+            for s in due[i].streams { h.say(due[i].visit, s, net_page.piece(1, 0, 700).view_of(), false) }
+        }
+        for d in due {
+            if now < d.at || way.name == "page" { continue }
+            if way.busy { h.say(d.visit, d.streams[0], net_page.piece(1, 0, 6).view_of(), false) }
+            if way.name == "finish" { for s in d.streams { h.say(d.visit, s, [], true) } }
+            h.flush() catch { sockets.Trouble { why } => fail Broken { why } }
+            h.leave(d.visit, 0, "")
+        }
+        due.retain { d => now < d.at + (if way.name == "page" { 2_000_000_000 } else { 0 }) }
+        h.flush() catch { sockets.Trouble { why } => fail Broken { why } }
+        let q = pages.ask(now + 1_000_000) ?? continue
+        last = std.sys.Clock.now()
+        if q.path == "/alive" || q.path == "/done" { count = std.num.parse_u64(std.text.from_utf8_lossy(q.body.view_of())) ?? count }
+        match q.path {
+            "/" => pages.answer(q.visitor, "text/html", std.bytes.of_str(ENDS_PAGE).view_of()),
+            "/words" => pages.answer(q.visitor, "application/json", std.bytes.of_str(words).view_of()),
+            "/alive" => pages.answer(q.visitor, "text/plain", []),
+            "/done" => { pages.answer(q.visitor, "text/plain", []); return (true, count) },
+            _ => pages.answer(q.visitor, "", [])
+        }
+    }
+    (false, count)
+}
+
+/// Returns how many ways went otherwise than it says above.
+fn end_sessions(words: [str]) -> u64 needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Broken } {
+    prepare()?
+    let _ = tool("tc", ["qdisc", "add", "dev", "lo", "root", "netem", "delay", "${word(words, "delay", 150)? / 2}ms", "loss", "${word(words, "loss", 50)?.to_f64() / 10.0}%", "limit", "10000"])?
+    let (browser, rounds, total) = (word(words, "browser", 1)?.to_u8(), word(words, "rounds", 3)?, word(words, "total", 200)?)
+    let wrong = 0u64
+    for w in ways() {
+        let (died, sessions) = (0u64, 0u64)
+        for r in 0..rounds {
+            let got = one_page(w, browser, total, "/tmp/ends-${w.name}-${r}")?
+            if !got.0 { died += 1 }
+            sessions += got.1
+        }
+        // Another browser has no such fault, and a Chromium that lost it may take its line out of the trial.
+        let fine = (died > 0) == (w.kills && browser == CHROMIUM)
+        if !fine { wrong += 1 }
+        say("${if fine { "ok " } else { "BAD" }} ${BROWSERS[browser.to_u64()]}, ${died} of ${rounds} pages died in ${sessions} sessions: ${w.why}")
+    }
+    wrong
+}

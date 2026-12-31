@@ -30,7 +30,7 @@ const BASE: str = "rend-net-browser-base"
 const IMAGE: str = "rend-net-browser-lab"
 const HERE: str = "benchmarks/net/browser"
 
-const TASKS: [str; 11] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch", "room", "judge"]
+const TASKS: [str; 12] = ["measure", "quick", "recover", "trials", "trial", "ends", "hidden", "certificates", "proof", "patch", "room", "judge"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -45,7 +45,7 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     if what == "shots" { return shots(args)? }
     let known = false
     for t in TASKS { if t == what { known = true } }
-    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch, room, judge, shots or check" } }
+    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, ends, hidden, certificates, proof, patch, room, judge, shots or check" } }
     let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
     for a in args { if a.contains("=") { words.push(a.clone()) } }
     stage()?

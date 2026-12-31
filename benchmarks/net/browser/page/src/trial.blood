@@ -36,6 +36,7 @@ pub struct Trial {
     priv echoed: u32 = 0, priv damaged: bool = false, priv broken: bool = false,
     priv words: Vec<bool>,
     priv closed: Vec<bool>,
+    pub narrow: bool = false, // no two-way stream may be open when the server ends a session. Chromium could die of it
     pub over: bool = false
 }
 
@@ -92,7 +93,7 @@ fn Trial.opened(mut t: Trial, mut port: web_line.Port, line: u32, code: u32) {
     }
     t.fact(line, "opened")
     if line == B {
-        t.open(mut port, B, 2, DATA, true, FEW, false)
+        t.open(mut port, B, 2, DATA, !t.narrow, FEW, false)
         t.open(mut port, B, 1, QUIT, false, 0, false)
     } else if line == F {
         for i in 0..MESSAGES { t.send(mut port, F, 0, message(i).view_of()) }
