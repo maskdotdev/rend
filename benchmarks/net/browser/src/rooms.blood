@@ -1,0 +1,150 @@
+namespace net_browser
+
+// A whole evening of a real game: the page that ./rend export makes of Orchard, in a room of sixteen that ./rend room keeps,
+// on a line that loses packets. lab/src/evening.blood plays it and lab/src/evening_judge.blood judges it.
+//
+// The game is a copy with a few more lines, which play it as its own bot does and put at the end of its world what the judge
+// has to compare. The lines use nothing but what every author gets, and the room and the page are built from the same copy.
+
+const EVENING: str = ".rend/net-browser/room"
+
+/// What stands at the end of the world after each step.
+const WATCH: str = r#"
+const PICTURE_COMES: u32 = 1 // in rooms.NEWS
+
+fn blend(h: u32, w: u32) -> u32 {
+    let n = (h ^ w).wrapping_mul(0x01000193)
+    n ^ (n >> 15)
+}
+
+/// Keeps what the player said about this step, and the newest picture that came.
+fn World.notices(mut w: World, kind: u32, words: [u32]) {
+    if kind != rooms.NEWS || words.len() < 4 { return }
+    if words[0] & 16 != 0 { w.news[2] = 0 }
+    w.news[0] = words[2]
+    w.news[1] = words[3]
+    let at = 4u64
+    while at + 1 < words.len() {
+        if words[at] & 255 == PICTURE_COMES && words[at + 1] > w.news[2] { w.news[2] = words[at + 1] }
+        at += 1 + (words[at] >> 8).to_u64()
+    }
+}
+
+/// Goes on with a digest as the rules' own judge makes it, from the words that a record is sent as.
+fn mixed<T: rooms.Record>(h: u32, kind: u32, fields: u64, r: T) -> u32 {
+    let out = blend(h, kind)
+    for i in 0..fields { out = blend(out, rooms.word(r, i)) }
+    out
+}
+
+/// What the judge has to compare with what the rules said.
+fn World.watches(mut w: World) {
+    let out = [0u32; 96]
+    let said = w.room.send(mut out)
+    let bare = 0x9e3779b9u32
+    let mask = 0u32
+    for k in 0..16u64 {
+        if w.room.then_walker(k) is .Some(p) { bare = mixed(bare, 1, 4, p) }
+        w.watch[16 + k] = 0
+        if w.room.walker(k) is .Some(p) { mask = mask | (1u32 << k.to_u32()); w.watch[16 + k] = p.x | (p.y << 16) }
+    }
+    let moves = bare
+    for k in 0..6u64 { if w.room.then_leaf(k) is .Some(l) { moves = mixed(moves, 2, 3, l) } }
+    let kept = 0x9e3779b9u32
+    for k in 0..24u64 { if w.room.tree(k) is .Some(t) { kept = mixed(kept, 3, 4, t) } }
+    for k in 0..16u64 { if w.room.basket(k) is .Some(b) { kept = mixed(kept, 4, 4, b) } }
+    for k in 0..16u64 { if w.room.hat(k) is .Some(h) { kept = mixed(kept, 5, 2, h) } }
+    if w.room.purse() is .Some(p) { kept = mixed(kept, 6, 4, p) }
+    let row = [w.room.state | (w.room.seat << 8), w.room.tick, w.news[0], w.news[1], w.news[2], if said > 2 { out[2] } else { 0 }, bare, moves, kept, mask, w.thrown, w.drawn, w.confirmed, w.unconfirmed]
+    for n in 0..row.len { w.watch[n] = row[n] }
+}
+"#
+
+/// Replaces what is there exactly once. Where it is not, the game changed and these lines have to follow it.
+fn replaced(text: str, from: str, to: str) -> str fails { Stuck } {
+    if text.split(from).len() != 2 { fail Stuck { why: "Orchard's window no longer has this exactly once: ${from}" } }
+    text.replace(from, to)
+}
+
+fn text_of(path: str) -> str needs { std.sys.Fs } fails { Stuck } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail Stuck { why: "${path}: ${e}" } }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { Stuck } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail Stuck { why: "${path}: ${e}" } }
+}
+
+/// The copy of Orchard. `back` is how far the room looks back for a throw, in milliseconds, or 0 for what the game says.
+fn orchard(back: u64) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
+    let _ = ask("rm", ["-rf", "${EVENING}/orchard"])?
+    let _ = ask("mkdir", ["-p", EVENING.clone()])?
+    let _ = ask("cp", ["-R", "tests/games/orchard", "${EVENING}/orchard"])?
+    let path = "${EVENING}/orchard/src/orchard_window.blood"
+    let text = text_of(path)?
+    text = replaced(text, "confirmed: u32 = 0, pub unconfirmed: u32 = 0\n}", "confirmed: u32 = 0, pub unconfirmed: u32 = 0,\n    pub notes: [u32; 4] = [0u32; 4], pub news: [u32; 4] = [0u32; 4], pub watch: [u32; 32] = [0u32; 32]\n}")?
+    text = replaced(text, "{ w.room.receive(kind, words) }", "{ w.notices(kind, words); w.room.receive(kind, words) }")?
+    let head = "    fn step(mut w: Self, input: rend.play.Input) {\n"
+    let parts = text.split(head)
+    if parts.len() != 2 { fail Stuck { why: "Orchard's window no longer has its step" } }
+    let end = parts[1].find("\n    }\n") ?? fail Stuck { why: "Orchard's step has no end" }
+    let step = parts[1][..end].clone()
+    text = "${parts[0]}${head}        let notes = w.notes\n        let keys = w.picks(mut notes)\n        w.notes = notes\n        w.plays(rend.play.Input { keys, x: input.x, y: input.y })\n        w.watches()${parts[1][end..]}\nfn World.plays(mut w: World, input: rend.play.Input) {\n${step}\n}\n${WATCH}"
+    put(path, text)?
+    if back == 0 { return }
+    let plan = "${EVENING}/orchard/room/room.json"
+    put(plan, replaced(text_of(plan)?, "\"back\": 150", "\"back\": ${back}")?)?
+    let rules = "${EVENING}/orchard/room/src/orchard.blood"
+    put(rules, replaced(text_of(rules)?, "const PAST: u64 = 16", "const PAST: u64 = 32")?)?
+}
+
+/// One of the numbers in the words, or this.
+fn number(words: [str], name: str, or: u64) -> u64 fails { Stuck } {
+    for w in words { if w.starts_with("${name}=") { return std.num.parse_u64(w[name.len() + 1..]) ?? fail Stuck { why: "${w} needs a whole number" } } }
+    or
+}
+
+/// Builds the room, the page and the lab, and plays or judges one evening. Two evenings have two names.
+fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Stuck } {
+    let browser = number(words, "browser", 1)?
+    let back = number(words, "back", 0)?
+    if browser < 1 || browser > 3 { fail Stuck { why: "browser=1 is Chromium, 2 Firefox and 3 WebKit" } }
+    let all: Vec<str> = [if what == "judge" { "judge" } else { "evening" }]
+    let named = false
+    for w in words { if w.starts_with("name=") { named = true }; if !w.starts_with("back=") && w.contains("=") { all.push(w.clone()) } }
+    if !named {
+        let name = ["", "chromium", "firefox", "webkit"][browser]
+        all.push("name=evening-${name}-${number(words, "delay", 150)?}-${number(words, "loss", 50)?}${if number(words, "muted", 0)? == 1 { "-muted" } else { "" }}${if number(words, "hides", 0)? == 1 { "-hidden" } else { "" }}${if back > 0 { "-back${back}" } else { "" }}")
+    }
+    let folder = "${here}/${EVENING}"
+    let _ = ask("mkdir", ["-p", folder.clone()])?
+    // The program of the lab takes minutes to build, so it stays until one of its sources changes.
+    let print = ask("sh", ["-c", "cd ${STAGE} && find . -type f | LC_ALL=C sort | xargs shasum | shasum"])?[..16].clone()
+    let lab = "${folder}/lab-${print}"
+    if !(std.sys.Fs.exists(lab) catch { _ => false }) {
+        std.sys.Stdio.eprintln("Building the lab's program")
+        let _ = ask("sh", ["-c", "rm -f ${folder}/lab-*"])?
+        let _ = ask("docker", ["run", "--rm", "--name", "rend-net-browser-build", "--network", "none", "-v", "${packages()?}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${folder}:/made", IMAGE.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab/lab && blood build --release -o /made/lab.new --frozen"])?
+        let _ = ask("mv", ["${folder}/lab.new", lab.clone()])?
+    }
+    let c = std.sys.command("docker")
+    for w in ["run", "--rm", "--init", "--name", "rend-net-browser-run", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g", "--tmpfs", "/match:size=2g,mode=700"] { std.sys.arg(mut c, w) }
+    let ports: Vec<str> = if browser == 3 && what != "judge" { ["-p", "127.0.0.1:4433:4433/tcp", "-p", "127.0.0.1:4435:4435/udp", "-p", "127.0.0.1:${page_port(0, 0)}:8080/tcp"] } else { ["--network", "none"] }
+    for w in ports { std.sys.arg(mut c, w) }
+    if what != "judge" {
+        std.sys.Stdio.eprintln("Building the room and the page of Orchard")
+        orchard(back)?
+        let game = "${folder}/orchard"
+        let _ = ask("rm", ["-rf", "${folder}/page"])?
+        let _ = ask("./rend", ["export", game.clone(), "--target", "web", "--out", "${folder}/page"])?
+        let page = ask("sh", ["-c", "find ${folder}/page -path '*/web/index.html'"])?
+        if page == "" || page.contains("\n") { fail Stuck { why: "The export left no page in ${folder}/page" } }
+        let program = ask(ask("./rend", ["projects-path"])?, [here.clone(), here.clone(), "match", "${EVENING}/orchard"])?
+        let _ = ask("sh", ["-c", "rm -rf ${folder}/app && mkdir ${folder}/app && cp ${program} ${folder}/app/match"])?
+        for (from, to) in [("${folder}/app", "/app"), (page.replace("/index.html", ""), "/page")] { std.sys.arg(mut c, "-v"); std.sys.arg(mut c, "${from}:${to}:ro") }
+    }
+    for w in ["-v", "${here}/${OUT}:/out", "-v", "${browsers}/${BROWSERS[0].folder()}:/chromium:ro", "-v", "${browsers}/${BROWSERS[1].folder()}:/firefox:ro", "-v", "${lab}:/lab-program:ro", IMAGE.clone(), "/lab-program"] { std.sys.arg(mut c, w) }
+    for w in all { std.sys.arg(mut c, w) }
+    if browser == 3 && what != "judge" { return attend(move c, "${here}/${HOME}/webkit")? }
+    run(move c)?
+}

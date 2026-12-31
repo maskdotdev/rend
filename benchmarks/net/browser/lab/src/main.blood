@@ -31,7 +31,7 @@ pub fn main() -> u8 {
 }
 
 fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { Broken } {
-    if args.is_empty() { fail Broken { why: "say what to do: trials, measure, recover, proof, hidden or certificates, or one trial or game" } }
+    if args.is_empty() { fail Broken { why: "say what to do: trials, measure, recover, proof, hidden, certificates or evening, or one trial or game" } }
     let words = args[1..]
     match args[0] {
         "peer" => { play_peer(read_outing(words)?, 65_000_000_000)?; 0 },
@@ -50,6 +50,9 @@ fn start(args: Vec<str>) -> u8 needs { quic.Native, std.sys.Net, std.sys.Poll, s
         "recover" => if recover_pages(words)? == 0 { 0 } else { 1 },
         "proof" => if prove_pages(words)? == 0 { 0 } else { 1 },
         "hidden" => if hide_pages(words)? == 0 { 0 } else { 1 },
+        "evening" => if play_evening(words)? == 0 { 0 } else { 1 },
+        "window" => { serve_window(read_evening(words)?)?; 0 },
+        "judge" => if judge_evening(read_evening(words)?, 0, true)? == 0 { 0 } else { 1 },
         other => fail Broken { why: "${other} is nothing that this lab can do" }
     }
 }

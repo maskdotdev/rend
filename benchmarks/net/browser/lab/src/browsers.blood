@@ -21,27 +21,43 @@ const CALM: [str; 15] = [
     "remote.prefs.recommended\", false"
 ]
 
-fn browser_start(o: Outing, mine: str) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } fails { Broken } {
-    if o.browser == WEBKIT { return .None }
+/// With `draws` the page is a game and needs WebGL. There is no graphics card in the container, so the processor draws.
+fn browser_start(browser: u8, mine: str, hides: bool, draws: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    if browser == WEBKIT { return .None }
     let profile = "${mine}.profile"
     folder(profile)?
-    let words: Vec<str> = if o.browser == FIREFOX {
+    let words: Vec<str> = if browser == FIREFOX {
         let calm = ""
         for c in CALM { calm = "${calm}user_pref(\"${c});\n" }
+        if draws { calm = "${calm}user_pref(\"webgl.force-enabled\", true);\n" }
         save("${profile}/user.js", std.bytes.of_str(calm).view_of())?
-        ["/firefox/firefox/firefox", "--headless", "--no-remote", "--profile", profile.clone()]
+        // Without a screen Firefox has no WebGL at all, so it gets one that nobody sees.
+        let fox: Vec<str> = if draws { ["/usr/bin/env", "DISPLAY=${SCREEN}", "/firefox/firefox/firefox"] } else { ["/firefox/firefox/firefox", "--headless"] }
+        for w in ["--no-remote", "--profile", profile.clone()] { fox.push(w.clone()) }
+        fox
     } else {
         ["/chromium/chrome-linux/chrome", "--headless=new", "--no-sandbox", "--user-data-dir=${profile}", "--no-first-run", "--no-default-browser-check",
             "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--mute-audio",
             "--disable-gpu", "--password-store=basic", "--disable-dev-shm-usage", "--disable-popup-blocking"]
     }
-    if o.hides && o.browser == FIREFOX { words.push("--marionette") }
+    if draws && browser == CHROMIUM { words.push("--enable-unsafe-swiftshader") }
+    if hides && !draws && browser == FIREFOX { words.push("--marionette") }
     words.push("http://127.0.0.1:${HOME}/")
     let c = std.sys.command("/bin/sh")
     for w in ["-c", SHELL.clone(), "sh", "${mine}.log"] { std.sys.arg(mut c, w) }
     for w in words { std.sys.arg(mut c, w) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
     .Some(move (std.sys.spawn_io(c, options) catch { e => fail Broken { why: "${e}" } }))
+}
+
+const SCREEN: str = ":7"
+
+/// A screen in memory for a Firefox that draws.
+fn screen_start(browser: u8) -> Option<std.sys.IoChild> needs { std.sys.Process } fails { Broken } {
+    if browser != FIREFOX { return .None }
+    let c = std.sys.command("Xvfb")
+    for w in [SCREEN.clone(), "-screen", "0", "1024x768x24", "-nolisten", "tcp"] { std.sys.arg(mut c, w) }
+    .Some(move (std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { e => fail Broken { why: "${e}" } }))
 }
 
 fn browser_stop(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {

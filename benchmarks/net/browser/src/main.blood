@@ -10,6 +10,8 @@ namespace net_browser
 //   ./rend blood run net_browser.main -- hidden       another page in front for half a minute
 //   ./rend blood run net_browser.main -- certificates which certificates a browser takes without an authority
 //   ./rend blood run net_browser.main -- proof        which packets were UDP, and which of them Linux dropped
+//   ./rend blood run net_browser.main -- room         a minute of a real game in a full room, for example browser=2 seconds=600 delay=150 loss=50
+//   ./rend blood run net_browser.main -- judge        judges the last such evening again, with the same words
 //   ./rend blood run net_browser.main -- patch        the tests of `http.h3` with the patch, and a fault in it that they notice
 //   ./rend blood run net_browser.main -- check        types of all the parts and tests of the page, without a container
 //
@@ -27,7 +29,7 @@ const BASE: str = "rend-net-browser-base"
 const IMAGE: str = "rend-net-browser-lab"
 const HERE: str = "benchmarks/net/browser"
 
-const TASKS: [str; 9] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch"]
+const TASKS: [str; 11] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch", "room", "judge"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -41,7 +43,7 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     if what == "check" { stage()?; return check()? }
     let known = false
     for t in TASKS { if t == what { known = true } }
-    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch or check" } }
+    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch, room, judge or check" } }
     let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
     for a in args { if a.contains("=") { words.push(a.clone()) } }
     stage()?
@@ -52,6 +54,7 @@ fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes")
     let _ = ask("docker", ["build", "-q", "-t", BASE.clone(), "-f", "benchmarks/net/lab/Dockerfile", "tools"])?
     let _ = ask("docker", ["build", "-q", "-t", IMAGE.clone(), "--build-arg", "LAB=${BASE}", "-f", "${HERE}/lab/Dockerfile", HERE.clone()])?
+    if what == "room" || what == "judge" { return evening(what, args, here, browsers)? }
     let outside = false
     for w in words { if w == "browser=3" { outside = true } }
     let c = std.sys.command("docker")

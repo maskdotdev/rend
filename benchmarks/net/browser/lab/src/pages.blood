@@ -160,7 +160,7 @@ fn serve_page(o: Outing, words: str, here: std.sys.SocketAddr, within: u64) -> b
     let pages = pages_open(here)?
     defer pages.close()
     let until = std.sys.Clock.now() + within
-    let browser = browser_start(o, mine)?
+    let browser = browser_start(o.browser, mine, o.hides, false)?
     defer browser_stop(move browser)
     let errors = ""
     let offset: f64 = 0.0

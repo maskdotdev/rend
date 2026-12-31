@@ -1,0 +1,231 @@
+namespace net_lab
+
+// The exported page of a real game plays a whole evening in a full room. `./rend room` keeps the room and its other fifteen
+// players, and this program is everything around the browser: it serves the page, asks the desk for a ticket like a game's own
+// server would, and brings home what the page noted about each of its pictures. evening_judge.blood compares that with what the
+// rules said.
+//
+//   the page in player1  <->  p1 wire r1  <->  way1 of the server, which holds the room
+
+const MATCH: str = "/match/run" // what the match keeps for its judge
+const GAME: str = "/page" // the exported page
+const CAME: u64 = 3_000_000_000 // nobody plays while they are still joining
+const AWAY: u64 = 8_000_000_000 // when somebody puts another page in front
+
+struct Evening {
+    name: str = "evening", browser: u8 = CHROMIUM, seconds: u64 = 60, seed: u64 = 1,
+    delay: u64 = 150, sway: u64 = 0, loss: u64 = 50, // tenths of a percent
+    muted: bool = false, // no UDP gets through to the page
+    hides: bool = false
+}
+
+fn Evening.words(e: Evening) -> Vec<str> {
+    ["name=${e.name}", "browser=${e.browser}", "seconds=${e.seconds}", "seed=${e.seed}", "delay=${e.delay}", "sway=${e.sway}", "loss=${e.loss}", "muted=${if e.muted { "1" } else { "0" }}", "hides=${if e.hides { "1" } else { "0" }}"]
+}
+
+fn read_evening(words: [str]) -> Evening fails { Broken } {
+    let name = "evening"
+    for w in words { if w.starts_with("name=") { name = w[5..].clone() } }
+    let e = Evening { name, browser: word(words, "browser", 1)?.to_u8(), seconds: word(words, "seconds", 60)?, seed: word(words, "seed", 1)?, delay: word(words, "delay", 150)?, sway: word(words, "sway", 0)?, loss: word(words, "loss", 50)?, muted: word(words, "muted", 0)? == 1, hides: word(words, "hides", 0)? == 1 }
+    if e.browser == NATIVE || e.browser > WEBKIT || e.seconds < 5 { fail Broken { why: "browser=1, 2 or 3, and at least five seconds" } }
+    e
+}
+
+fn Evening.home(e: Evening) -> str { "${OUT}/${e.name}" }
+
+/// What the match is told. It goes on for a while after the page, so that the page never meets the end of it.
+fn Evening.order(e: Evening) -> str {
+    let o = std.json.object()
+    o.push("dir", .Str { value: MATCH.clone() })
+    o.push("save", .Str { value: "${e.home()}/room" })
+    for (name, n) in [("lab", 1u64), ("players", 16), ("pages", 1), ("body", BODY.to_u64()), ("seconds", e.seconds + 25), ("seed", e.seed), ("delay", e.delay), ("sway", e.sway), ("loss", e.loss * 10), ("muted", if e.muted { 1 } else { 0 })] { o.push(name, std.json.Value.from_u64(n)) }
+    o.finish().encode()
+}
+
+/// Plays one evening and judges it. Returns how many limits it missed.
+fn play_evening(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    prepare()?
+    let e = read_evening(words)?
+    let home = e.home()
+    let _ = tool("rm", ["-rf", home.clone()])?
+    folder(home)?
+    say("${BROWSERS[e.browser.to_u64()]} for ${e.seconds} s in a room of 16, ${e.delay} ms there and back, ${tenths(e.loss)}% lost${if e.muted { ", no UDP" } else { "" }}. Load ${load()}")
+    let c = std.sys.command("/bin/sh")
+    for w in ["-c", r#"exec "$1" match "$2" </dev/null >"$3/report.json" 2>"$3/match.log""#, "sh", "/app/match", e.order(), home.clone()] { std.sys.arg(mut c, w) }
+    let room = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { x => fail Broken { why: "${x}" } }
+    let failed: Option<str> = try { beside(e)?; .None } catch { Broken { why } => .Some(why) }
+    if failed is .Some(why) {
+        let said = read_text("${home}/match.log") catch { _ => "" }
+        room.abort()
+        fail Broken { why: "${why}\n${said}" }
+    }
+    let end = room.wait_within((e.seconds + 120) * 1_000_000_000) ?? .None
+    room.abort()
+    if !(end is .Some(.Code { code: 0 })) { fail Broken { why: "The match failed. ${read_text("${home}/match.log")?}" } }
+    let _ = tool("cp", ["${MATCH}/truth-1", "${home}/truth"])?
+    judge_evening(e, 0, true)?
+}
+
+fn tenths(n: u64) -> str { "${n / 10}.${n % 10}" }
+
+/// The page's part of it, once the room is open.
+fn beside(e: Evening) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Broken } {
+    let until = std.sys.Clock.now() + 30_000_000_000
+    while !(std.sys.Fs.exists("${MATCH}/hash") catch { _ => false }) {
+        if std.sys.Clock.now() > until { fail Broken { why: "The room did not open" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if e.browser == WEBKIT { road()? }
+    let c = std.sys.command("ip")
+    let mine = std.sys.Process.self_path() catch { x => fail Broken { why: "${x}" } }
+    for w in ["netns", "exec", "player1", mine, "window"] { std.sys.arg(mut c, w) }
+    for w in e.words() { std.sys.arg(mut c, w) }
+    let out = std.sys.Process.run_status(c) catch { x => fail Broken { why: "${x}" } }
+    if !(out.status is .Code { code: 0 }) { fail Broken { why: "${out.stderr}${out.stdout}" } }
+}
+
+/// The way from the Mac to the page server and, over the lossy wire, to the room. street.blood tells more about it.
+fn road() needs { std.sys.Process } fails { Broken } {
+    for line in [
+        "link add to01 mtu 1500 type veth peer name door netns player1 mtu 1500", "addr add 10.78.1.1/24 dev to01", "link set to01 up",
+        "-n player1 addr add 10.78.1.2/24 dev door", "-n player1 link set door up"
+    ] { ip(line)? }
+    let _ = tool("ethtool", split("-K to01 tso off gso off gro off"))?
+    ip("netns exec player1 ethtool -K door tso off gso off gro off")?
+    for (kind, port) in [("tcp", 4433u64), ("udp", 4435)] {
+        ip("netns exec player1 iptables -t nat -A PREROUTING -i door -p ${kind} --dport ${port} -j DNAT --to-destination 10.77.10.1")?
+        always("PREROUTING -i eth0 -p ${kind} --dport ${port} -j DNAT --to-destination 10.78.1.2")?
+    }
+    always("PREROUTING -i eth0 -p tcp --dport ${HOME} -j DNAT --to-destination 10.78.1.2")?
+    ip("netns exec player1 iptables -t nat -A POSTROUTING -o way -j MASQUERADE")?
+    always("POSTROUTING -o to01 -j MASQUERADE")?
+}
+
+/// What stands in front of the game's own script. It measures from outside, through what every page with ?test shows, and
+/// changes nothing in the page. After each picture it notes when that was, how many steps are recorded, how long the network's
+/// part of the module took since the picture before, how long all steps took, and what the staged game put at the end of its world.
+const FRONT: [str; 49] = [
+    "<script>(() => {",
+    "const zero = performance.now(), now = () => performance.now() - zero, post = (path, body) => fetch(path, { method: 'POST', body });",
+    "history.replaceState(null, '', '?test');",
+    "for (const kind of ['error', 'unhandledrejection']) addEventListener(kind, event => post('/error', String(event.reason ?? event.error ?? event.message)));",
+    "const seen = [], note = what => seen.push(what + ' ' + Math.round(now() * 1000));",
+    "document.addEventListener('visibilitychange', () => note(document.visibilityState));",
+    "for (const name of ['WebTransport', 'WebSocket']) if (window[name]) window[name] = new Proxy(window[name], { construct(real, args) { note(name); return new real(...args); } });",
+    "let network = 0, rows = [], frames = 0;",
+    "const make = WebAssembly.instantiate;",
+    "WebAssembly.instantiate = async (...args) => {",
+    "  const made = await make.apply(WebAssembly, args);",
+    "  if (!made.instance?.exports.rend_room) return made;",
+    "  const exports = { ...made.instance.exports };",
+    "  for (const name of ['rend_room', 'transport_event', 'transport_order']) {",
+    "    const real = exports[name];",
+    "    exports[name] = (...words) => { const from = now(), got = real(...words); network += now() - from; return got; };",
+    "  }",
+    "  return { module: made.module, instance: { exports } };",
+    "};",
+    "const frame = window.requestAnimationFrame;",
+    "window.requestAnimationFrame = callback => frame.call(window, at => { callback(at); look(); });",
+    "function look() {",
+    "  const s = window.rendTest?.stats();",
+    "  if (!s || s.frames === frames) return;",
+    "  frames = s.frames;",
+    "  rows.push(now() * 1000, s.recorded, network * 10000, s.workMs * 1000, ...window.rendTest.snapshot().subarray(-32));",
+    "  network = 0;",
+    "}",
+    "async function tell() {",
+    "  const some = rows; rows = [];",
+    "  let best = Infinity, offset = 0;",
+    "  for (let i = 0; i < 8; i++) {",
+    "    const before = now(), there = Number(await (await fetch('/now')).text()), after = now();",
+    "    if (after - before < best) { best = after - before; offset = there - (before + after) / 2 * 1e6; }",
+    "  }",
+    "  const words = new Uint32Array(2 + some.length);",
+    "  words[0] = offset % 2 ** 32; words[1] = offset / 2 ** 32; words.set(some, 2);",
+    "  const order = await (await post('/chunk', words)).text();",
+    "  if (order === 'end') return end();",
+    "  if (order === 'hide') { if (await (await post('/hide', '')).text() === 'open') open('/away'); else setTimeout(post, 30000, '/show', ''); }",
+    "  setTimeout(tell, 2000);",
+    "}",
+    "async function end() {",
+    "  const file = new Promise((done, no) => { URL.createObjectURL = done; setTimeout(no, 10000, 'The page saved no recording'); });",
+    "  HTMLAnchorElement.prototype.click = () => {};",
+    "  dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV' }));",
+    "  await post('/tape', await file); await post('/seen', seen.join('\\n')); await post('/done', '');",
+    "}",
+    "setTimeout(tell, 2000); })()</script>"
+]
+
+/// A ticket from the room's desk, as the game's own server would fetch it for somebody who may come in.
+fn invitation(e: Evening) -> str needs { std.sys.Net, std.sys.Fs } fails { Broken } {
+    let desk = std.sys.SocketAddr.parse_ip("10.77.10.1", 4434) catch { _ => fail Broken { why: "no address" } }
+    let fd = std.sys.Net.connect(desk, .None) catch { x => fail Broken { why: "The desk does not answer: ${x}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    let key = read_text("${MATCH}/key")?.trim()
+    std.sys.Net.send(fd, std.bytes.of_str("${key} 1\n").view_of()) catch { x => fail Broken { why: "${x}" } }
+    let rx = std.bytes.Bytes.new()
+    while !rx.view_of().any({ b => b == 10 }) && (std.sys.Net.recv_upto(fd, mut rx, 256) ?? 0) > 0 {}
+    let said = split(std.text.from_utf8_lossy(rx.view_of()))
+    if said.len() != 2 { fail Broken { why: "The desk gave no ticket" } }
+    let room = if e.browser == WEBKIT { "localhost" } else { "10.77.10.1" }
+    "ticket ${said[1]}\nsocket ws://${room}:4433/\nsession https://${room}:4435/room\nhash ${read_text("${MATCH}/hash")?.trim()}\n"
+}
+
+/// Serves the page from its first request to its last, tells it when to go, and keeps what it brings.
+fn serve_window(e: Evening) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken } {
+    let home = e.home()
+    let html = read_text("${GAME}/index.html")?
+    let gate = "<main id=\"app\">"
+    if html.split(gate).len() != 2 { fail Broken { why: "The page has no place for the lab's script" } }
+    html = html.replace(gate, "${std.text.join(FRONT[..].to_vec(), "\n")}\n${gate}")
+    let pages = pages_open(std.sys.SocketAddr.unspecified(HOME))?
+    defer pages.close()
+    // The room draws its secrets after it opened, and nobody gets a ticket before that.
+    let opens = std.sys.Clock.now() + 10_000_000_000
+    while !(try { let _ = invitation(e)?; true } catch { Broken { why } => { if std.sys.Clock.now() > opens { fail Broken { why } }; false } }) { std.sys.Clock.sleep(std.time.millis(100)) }
+    let screen = screen_start(e.browser)?
+    defer browser_stop(move screen)
+    while e.browser == FIREFOX && !(std.sys.Fs.exists("/tmp/.X11-unix/X7") catch { _ => false }) && std.sys.Clock.now() < opens { std.sys.Clock.sleep(std.time.millis(20)) }
+    let browser = browser_start(e.browser, "${FOLDER}/window", e.hides, true)?
+    defer browser_stop(move browser)
+    let limit = std.sys.Clock.now() + (e.seconds + 60) * 1_000_000_000
+    let rows = std.bytes.Bytes.new()
+    let errors = ""
+    let (since, from, to) = (0u64, 0u64, 0u64)
+    let (sent, up) = (0u64, 0u64)
+    let hidden = false
+    let done = false
+    while !done {
+        let q = pages.ask(limit) ?? break
+        let text = "text/plain"
+        match q.path {
+            "/" => pages.answer(q.visitor, "text/html", std.bytes.of_str(html).view_of()),
+            "/now" => pages.answer(q.visitor, text, std.bytes.of_str("${std.sys.Clock.now()}").view_of()),
+            "/which" => pages.answer(q.visitor, text, std.bytes.of_str("evening ${std.sys.Process.pid()}").view_of()),
+            "/room" => { let words = try { invitation(e)? } catch { Broken { why } => { errors = "${errors}${why}\n"; "" } }; pages.answer(q.visitor, if words == "" { "" } else { text }, std.bytes.of_str(words).view_of()) },
+            "/chunk" => {
+                let bytes = q.body.view_of()
+                rows.push_u32_le(bytes.len.to_u32())
+                rows.push_bytes(bytes)
+                let now = std.sys.Clock.now()
+                if since == 0 && bytes.len >= 8 + ROW && std.bytes.load_u32_le(bytes, bytes.len - ROW + 16) & 15 == IN { since = now }
+                if since > 0 && from == 0 && now >= since + CAME { from = now; sent = traffic("way")?.sent }
+                let order = ""
+                if e.hides && !hidden && since > 0 && now >= since + AWAY { hidden = true; order = "hide" }
+                if since > 0 && now >= since + CAME + e.seconds * 1_000_000_000 { order = "end"; to = now; up = traffic("way")?.sent - sent }
+                pages.answer(q.visitor, text, std.bytes.of_str(order).view_of())
+            },
+            "/hide" => pages.answer(q.visitor, text, std.bytes.of_str("open").view_of()),
+            "/away" => pages.answer(q.visitor, "text/html", std.bytes.of_str(ELSEWHERE).view_of()),
+            "/error" => { errors = "${errors}${std.text.from_utf8_lossy(q.body.view_of())}\n"; pages.answer(q.visitor, text, []) },
+            "/tape" => { save("${home}/tape", q.body.view_of())?; pages.answer(q.visitor, text, []) },
+            "/seen" => { save("${home}/seen", q.body.view_of())?; pages.answer(q.visitor, text, []) },
+            "/done" => { pages.answer(q.visitor, text, []); done = true },
+            _ => pages.answer(q.visitor, "", [])
+        }
+    }
+    save("${home}/rows", rows.view_of())?
+    save("${home}/errors", std.bytes.of_str(errors).view_of())?
+    save("${home}/up", std.bytes.of_str("${up} ${to.saturating_sub(from)}").view_of())?
+    if !done { fail Broken { why: "The page never came to its end. ${if since == 0 { "It was never in the room. " } else { "" }}${errors}" } }
+}
