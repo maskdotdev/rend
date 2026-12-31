@@ -77,6 +77,45 @@ test "without a hash the system decides whom it trusts" {
     provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { trusts([])? } else { "refused" } } catch { Trouble { why } => why }) == "refused" }
 }
 
+/// What two calls bring of which only the first counts. The other one was answered too late.
+fn late() -> u32 needs { quic.Late } fails { Trouble } {
+    let text = SHOWN[27..SHOWN.find("-----END") ?? fail Trouble { why: "no certificate" }]
+    let der = std.enc.base64_decode_vec(std.bytes.of_str(std.text.join(std.text.split_whitespace(text), "")), .Standard) catch { _ => fail Trouble { why: "no certificate" } }
+    quic.Late.late(der)
+}
+
+test "only the call that was chosen counts" {
+    provide { quic.Late } { assert (try { if PORT > 0 { late()? } else { 3 } } catch { Trouble { .. } => 99 }) == 3 }
+}
+
+/// Calls an address as an invitation has it.
+fn invited(address: str, pins: [u8]) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    let end = std.sys.Clock.now() + 3000 * MS
+    l.call(address, false, pins, std.sys.Clock.now())
+    while !l.is_open() && !l.is_dead() && std.sys.Clock.now() < end { l.rest(end, std.sys.Clock.now())?; let _ = l.hear(std.sys.Clock.now()) }
+    if !l.is_open() { return if l.is_dead() { "refused" } else { "silent" } }
+    l.say(1, bytes_of("hello"))
+    let back = heard(mut l, 1, 3000)?
+    if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "hello" { "answered" } else { "open" }
+}
+
+test "an invitation may name several certificates and one of them has to be right" {
+    if PORT > 0 {
+        provide { quic.Native, std.sys.Host } {
+            let hash = (try { pin_of(std.bytes.of_str(SHOWN))? } catch { Trouble { .. } => .None }) ?? []
+            let other = [7u8; 32].to_vec()
+            let both = other.clone()
+            for byte in hash { both.push(byte) }
+            assert (try { invited("127.0.0.1:$PORT", both)? } catch { Trouble { why } => why }) == "answered"
+            for byte in other.clone() { other.push(byte) }
+            assert (try { invited("127.0.0.1:$PORT", other)? } catch { Trouble { why } => why }) == "refused"
+            assert (try { invited("127.0.0.1:$PORT", hash[..31])? } catch { Trouble { why } => why }) == "refused"
+        }
+    }
+}
+
 /// The first packet of the first call gets lost, and what the system repeats is refused by every server.
 fn lossy() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?

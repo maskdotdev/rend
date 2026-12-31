@@ -29,9 +29,27 @@ pub fn Line.hang_up(mut l: Line) needs { quic.Native } {
 /// Hangs up and calls anew, over QUIC or over a WebSocket. `name` is what the server's certificate has to say, and
 /// `authority` the certificate or its SHA-256. Without one the system decides whom it trusts. Nobody at the other end is no
 /// trouble yet. The line only never opens.
+///
+/// A WebSocket is encrypted, whatever anybody says about its certificate. Only a lab on this same computer has one without
+/// encryption, and says so by naming the certificate that it does not show.
 pub fn Line.dial(mut l: Line, to: std.sys.SocketAddr, whole: bool, name: str, authority: [u8], now: u64) needs { quic.Native } {
     l.hang_up()
-    try { l.links.push_linear(link_dial(to, whole, name, authority)?) } catch { Trouble { .. } => () }
+    let (host, port) = match to { .V4 { ip, port } => ("${ip}", port), .V6 { ip, port } => ("${ip}", port) }
+    let sealed = authority.len == 0 || !is_here(host)
+    try { l.links.push_linear(link_dial(Place { host, port }, whole, name, sealed, pin_of(authority)? ?? [])?) } catch { Trouble { .. } => () }
+}
+
+/// Hangs up and calls anew, at an address as an invitation has it: HOST:PORT over QUIC, and wss://HOST:PORT/PATH for a
+/// WebSocket. The server has to show a certificate for this name that the system trusts, or one of these SHA-256 of 32 bytes
+/// each. ws:// is not encrypted, and whoever reads it could take the player's seat. So it only leads to this computer.
+pub fn Line.call(mut l: Line, address: str, whole: bool, pins: [u8], now: u64) needs { quic.Native } {
+    l.hang_up()
+    let sealed = !address.starts_with("ws://")
+    if whole && sealed && !address.starts_with("wss://") { return }
+    let from = if !whole { 0 } else if sealed { 6 } else { 5 }
+    let to = place_of(address[from..].clone(), if sealed { 443 } else { 80 }) ?? return
+    if !sealed && !is_here(to.host) { return }
+    try { l.links.push_linear(link_dial(to, whole, to.host, sealed, pins)?) } catch { Trouble { .. } => () }
 }
 
 pub fn Line.is_open(l: Line) -> bool {

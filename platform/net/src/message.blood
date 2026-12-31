@@ -1,0 +1,8 @@
+namespace sockets
+
+// What everybody has who speaks over this package, also an app that only plays.
+
+pub struct Trouble { pub why: str }
+
+/// What came on a channel, and from which line of a server. Where the system notes it, `age` says how many nanoseconds ago.
+pub struct Message { pub id: u64, pub channel: u8, pub bytes: std.bytes.Bytes, pub age: u64 = 0 }

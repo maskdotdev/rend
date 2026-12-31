@@ -1,0 +1,6 @@
+namespace quic
+
+// Beside native.blood while calls_tests.blood runs. late.m says what it does.
+pub shareable extern service Late {
+    fn late(certificate: [u8]) -> u32 = "rend_quic_late";
+}

@@ -3,12 +3,8 @@ namespace sockets
 // The sockets of a server and of a player. Whoever uses them says bytes on channels and never learns how they travel. This
 // package knows no game and no room, and `rooms` knows no socket. The program between them puts the two together.
 
-pub struct Trouble { pub why: str }
-
 /// What a server shows, so that players know it is the right one. Both parts are PEM.
 pub struct Papers { pub certificate: std.bytes.Bytes = std.bytes.Bytes.new(), pub key: std.bytes.Bytes = std.bytes.Bytes.new() }
-
-pub struct Message { pub id: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
 
 /// Somebody has connected. `network` stands for the address they came from, and `whole` says that nothing gets lost on
 /// this line and nothing overtakes, as in a WebSocket.

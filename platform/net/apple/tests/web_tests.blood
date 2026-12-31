@@ -79,15 +79,22 @@ test "where nobody listens a WebSocket is over at once" {
     provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { nobody()? } catch { Trouble { why } => why }) == "" }
 }
 
-/// The first that a server gets from a player who expects this certificate, or whom the system has to protect.
-fn greeting(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+/// This computer under an address that nobody can tell from the one of another computer. So it stands for all of those.
+const FOREIGN: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0, lo: 0xffff_7f00_0001 }
+
+/// The first that a server gets from a player who expects this certificate, or whom the system has to protect. With an
+/// `address`, whatever stands before its port, the player has an invitation.
+fn greeting(authority: [u8], foreign: bool = false, address: str = "") -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
     let door = wire_listen(home(0))?
     defer std.sys.Net.close_quiet(move door)
     let l = Line.new()?
     defer l.close()
     let end = std.sys.Clock.now() + 3000 * MS
     let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
-    l.dial(home(port), true, "room.test", authority, std.sys.Clock.now())
+    if address != "" { l.call("$address:$port/lobby?seat=1", true, authority, std.sys.Clock.now()) }
+    else { l.dial(if foreign { std.sys.SocketAddr.V6 { ip: FOREIGN, port } } else { home(port) }, true, "room.test", authority, std.sys.Clock.now()) }
+    // Whoever does not call at all says so at once.
+    if l.is_dead() { return "nothing" }
     let w = caller(door, end)?
     defer w.close()
     let first = std.bytes.Bytes.new()
@@ -95,11 +102,55 @@ fn greeting(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Cl
     if first.len() == 0 { return "nothing" }
     if first.view_of()[0] == 0x16 { return "encrypted" }
     let asked = std.text.from_utf8_lossy(first.view_of())
+    if address != "" { return if asked.starts_with("GET /lobby?seat=1 HTTP/1.1\r\n") && asked.contains("\r\nHost: ${address[5..]}:$port\r\n") { "a request" } else { asked.clone() } }
     if asked.starts_with("GET /play HTTP/1.1\r\n") && asked.contains("\r\nHost: room.test:$port\r\n") { "a request to room.test" } else { asked.clone() }
 }
 
 test "a WebSocket is encrypted unless the lab says which certificate is right" {
     provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting([])? } catch { Trouble { why } => why }) == "encrypted" }
+}
+
+test "a WebSocket is encrypted on its way to another computer, whatever is known about its certificate" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting(LAB, true)? } catch { Trouble { why } => why }) == "encrypted" }
+}
+
+test "an invitation leads to a WebSocket without encryption only on this computer" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        for (address, first) in [("ws://127.0.0.1", "a request"), ("ws://localhost", "a request"), ("wss://127.0.0.1", "encrypted"), ("ws://[::ffff:127.0.0.1]", "nothing"),
+            ("wss://[::ffff:127.0.0.1]", "encrypted"), ("ws://127.0.0.1.test", "nothing"), ("http://127.0.0.1", "nothing"), ("127.0.0.1", "nothing")] {
+            assert "$address: ${try { greeting(LAB, false, address)? } catch { Trouble { why } => why }}" == "$address: $first"
+        }
+    }
+}
+
+fn read(text: str) -> str { match place_of(text, 443) { .Some(p) => "${p.host} ${p.port} ${p.path}", .None => "" } }
+
+test "an address is a host, a port and a path" {
+    for (text, all) in [("room.test", "room.test 443 /"), ("room.test:4433", "room.test 4433 /"), ("room.test/play?x=a:b", "room.test 443 /play?x=a:b"), ("[::1]:80/a", "::1 80 /a"), ("[2001:db8::1]", "2001:db8::1 443 /"),
+        ("", ""), (":80", ""), ("room.test:", ""), ("room.test:0", ""), ("room.test:65536", ""), ("::1", ""), ("[::1", ""), ("[::1]x:80", ""), ("me@room.test", ""), ("room.test\r\nHost: other", ""), ("room.test/a b", "")] {
+        assert "$text: ${read(text)}" == "$text: $all"
+    }
+    for host in ["localhost", "127.0.0.1", "127.255.0.9", "::1"] { assert "$host ${is_here(host)}" == "$host true" }
+    for host in ["", "localhost.test", "127.0.0.1.test", "128.0.0.1", "10.0.0.1", "::", "::2", "::ffff:127.0.0.1", "0.0.0.0"] { assert "$host ${is_here(host)}" == "$host false" }
+}
+
+/// Two messages, of which one lies here for a third of a second before the program looks.
+fn waited() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let w = met(mut l, door)?
+    defer w.close()
+    for wait in [300i64, 20] { w.frame(1, std.bytes.of_str("now")); w.flush(); pause(wait) }
+    let all = l.hear(std.sys.Clock.now())
+    if all.len() != 2 { return "${all.len()} of 2 came" }
+    // The computer may be busy, so only the one that waited longer is known to be late.
+    if all[0].age < 300 * MS || all[0].age < all[1].age + 250 * MS { "they came ${all[0].age / MS} and ${all[1].age / MS} ms ago" } else { "" }
+}
+
+test "a message knows how long it has waited" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { waited()? } catch { Trouble { why } => why }) == "" }
 }
 
 test "a request names the server and not only its address" {
@@ -193,7 +244,7 @@ test "on a long way several movements are under way" {
 
 /// Calls a server that speaks with encryption and shows the certificate of the tests.
 fn sealed(pin: [u8]) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
-    let made = provide { std.mem.Arena } { try { quic.Native.web(std.ffi.CStr.from_str("127.0.0.1")?, SEALED, std.ffi.CStr.from_str("room.test")?, true, pin) } catch { std.Malformed { .. } => .None } }
+    let made = provide { std.mem.Arena } { try { quic.Native.web(std.ffi.CStr.from_str("127.0.0.1")?, SEALED, std.ffi.CStr.from_str("/play")?, std.ffi.CStr.from_str("room.test")?, true, pin) } catch { std.Malformed { .. } => .None } }
     let l = Line.new()?
     defer l.close()
     l.links.push_linear(Link { call: made ?? fail Trouble { why: "no call" }, whole: true })

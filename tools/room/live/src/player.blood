@@ -91,7 +91,7 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
         }
         for m in heard {
             let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
-            p.guest.heard(m.channel, m.bytes.view_of(), now)
+            p.guest.heard(m.channel, m.bytes.view_of(), now.saturating_sub(m.age))
             if p.guest.begun != begun { p.turns(wholes); p.room = p.life }
         }
         // The first ones may still be from before the sleep.

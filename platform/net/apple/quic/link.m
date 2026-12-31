@@ -21,10 +21,13 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
 #define LOOSE UINT64_MAX
 #define WHOLE (UINT64_MAX - 1) // a message of a WebSocket. Its first byte is the channel
 
+/// Goes on while the computer sleeps.
+static uint64_t moment(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); }
+
 @interface RendPiece : NSObject {
 @public
     NSData *bytes;
-    uint64_t from;
+    uint64_t from, came;
     dispatch_block_t next; // asks the stream for more, once this is out of the way
 }
 @end
@@ -70,6 +73,7 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     RendPiece *piece = [RendPiece new];
     piece->bytes = (NSData *)data;
     piece->from = from;
+    piece->came = moment();
     piece->next = next;
     os_unfair_lock_lock(&lock);
     if (from == LOOSE && ++loose > LOOSE_KEPT) {
@@ -124,12 +128,24 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     [self become:OPEN];
 }
 
-- (void)accept:(nw_connection_t)stream {
+/// Whether this call is the one that counts. The first of them to be answered is. What a later one still brings belongs to
+/// a line that the server is about to lose, and its bytes would end up in the middle of those of this one.
+- (BOOL)counts:(nw_connection_group_t)answered {
+    [self choose:answered];
+    return group == answered;
+}
+
+- (void)accept:(nw_connection_t)stream of:(nw_connection_group_t)answered {
+    if (![self counts:answered]) { nw_connection_cancel(stream); return; }
     uint64_t from = streams_heard++;
     [heard addObject:stream];
     nw_connection_set_queue(stream, queue);
     nw_connection_start(stream);
     [self read:stream from:from];
+}
+
+- (void)drift:(dispatch_data_t)data of:(nw_connection_group_t)answered {
+    if ([self counts:answered]) [self keep:data from:LOOSE next:nil];
 }
 
 /// One more stream, or the flow of the datagrams. Only a copy of the connection's own options leads to the same connection.
@@ -150,21 +166,25 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     return stream;
 }
 
-- (void)judge:(sec_trust_t)shown name:(NSString *)name pin:(NSData *)pin done:(sec_protocol_verify_complete_t)done {
+- (void)judge:(sec_trust_t)shown name:(NSString *)name pins:(NSData *)pins done:(sec_protocol_verify_complete_t)done {
     SecTrustRef trust = sec_trust_copy_ref(shown);
     __weak RendCall *weak = self;
     void (^say)(bool) = ^(bool good) {
-        if (!good) [weak become:OVER];
+        // Beside a call that counts already, another one has no say.
+        RendCall *call = weak;
+        if (!good && call && !call->group) [call become:OVER];
         done(good);
     };
-    if (pin) {
+    if (pins.length) {
         NSArray *chain = CFBridgingRelease(SecTrustCopyCertificateChain(trust));
         unsigned char hash[HASH] = {0};
         if (chain.count) {
             NSData *first = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)chain[0]));
             CC_SHA256(first.bytes, (CC_LONG)first.length, hash);
         }
-        say(chain.count && !memcmp(hash, pin.bytes, HASH));
+        BOOL known = NO;
+        for (NSUInteger at = 0; at < pins.length; at += HASH) known |= !memcmp(hash, (const char *)pins.bytes + at, HASH);
+        say(chain.count && known);
     } else {
         SecPolicyRef policy = SecPolicyCreateSSL(true, (__bridge CFStringRef)name);
         OSStatus set = SecTrustSetPolicies(trust, policy);
@@ -175,17 +195,17 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
 }
 
 /// Whom to believe, for both kinds of line.
-- (void)guard:(sec_protocol_options_t)security name:(NSString *)name pin:(NSData *)pin {
+- (void)guard:(sec_protocol_options_t)security name:(NSString *)name pins:(NSData *)pins {
     __weak RendCall *weak = self;
     sec_protocol_options_set_tls_server_name(security, name.UTF8String);
     sec_protocol_options_set_verify_block(security, ^(sec_protocol_metadata_t metadata, sec_trust_t trust, sec_protocol_verify_complete_t done) {
         (void)metadata;
         RendCall *call = weak;
-        if (call) [call judge:trust name:name pin:pin done:done]; else done(false);
+        if (call) [call judge:trust name:name pins:pins done:done]; else done(false);
     }, queue);
 }
 
-- (nw_parameters_t)parameters:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
+- (nw_parameters_t)parameters:(NSString *)name protocol:(NSString *)protocol pins:(NSData *)pins {
     nw_parameters_t parameters = nw_parameters_create_quic(^(nw_protocol_options_t options) {
         nw_quic_add_tls_application_protocol(options, protocol.UTF8String);
         // The connection itself carries the datagrams, and streams are opened beside them. The other numbers are those of
@@ -199,7 +219,7 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
         nw_quic_set_initial_max_stream_data_bidirectional_local(options, PIECE);
         nw_quic_set_initial_max_stream_data_bidirectional_remote(options, PIECE);
         nw_quic_set_initial_max_data(options, PIECE * 4);
-        [self guard:nw_quic_copy_sec_protocol_options(options) name:name pin:pin];
+        [self guard:nw_quic_copy_sec_protocol_options(options) name:name pins:pins];
     });
     nw_parameters_set_service_class(parameters, nw_service_class_responsive_data);
     return parameters;
@@ -212,10 +232,10 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     __weak RendCall *weak = self;
     __weak nw_connection_group_t this = one;
     nw_connection_group_set_queue(one, queue);
-    nw_connection_group_set_new_connection_handler(one, ^(nw_connection_t stream) { [weak choose:this]; [weak accept:stream]; });
+    nw_connection_group_set_new_connection_handler(one, ^(nw_connection_t stream) { [weak accept:stream of:this]; });
     nw_connection_group_set_receive_handler(one, PIECE, true, ^(dispatch_data_t data, nw_content_context_t context, bool complete) {
         (void)context;
-        if (complete) [weak keep:data from:LOOSE next:nil];
+        if (complete) [weak drift:data of:this];
     });
     nw_connection_group_set_state_changed_handler(one, ^(nw_connection_group_state_t state, nw_error_t error) {
         (void)error;
@@ -249,16 +269,16 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
     return YES;
 }
 
-- (BOOL)call:(const char *)host port:(uint16_t)port name:(NSString *)name protocol:(NSString *)protocol pin:(NSData *)pin {
+- (BOOL)call:(const char *)host port:(uint16_t)port name:(NSString *)name protocol:(NSString *)protocol pins:(NSData *)pins {
     __weak RendCall *weak = self;
     nw_endpoint_t to = nw_endpoint_create_host(host, [NSString stringWithFormat:@"%u", port].UTF8String);
-    return [self try:to with:^{ return [weak parameters:name protocol:protocol pin:pin]; } left:TRIES - 1];
+    return [self try:to with:^{ return [weak parameters:name protocol:protocol pins:pins]; } left:TRIES - 1];
 }
 
-- (BOOL)web:(const char *)host port:(uint16_t)port name:(NSString *)name sealed:(BOOL)sealed pin:(NSData *)pin {
-    NSString *there = [NSString stringWithFormat:strchr(host, ':') ? @"%@://[%s]:%u/play" : @"%@://%s:%u/play", sealed ? @"wss" : @"ws", host, port];
+- (BOOL)web:(const char *)host port:(uint16_t)port path:(const char *)path name:(NSString *)name sealed:(BOOL)sealed pins:(NSData *)pins {
+    NSString *there = [NSString stringWithFormat:strchr(host, ':') ? @"%@://[%s]:%u%s" : @"%@://%s:%u%s", sealed ? @"wss" : @"ws", host, port, path];
     nw_parameters_configure_protocol_block_t tls = NW_PARAMETERS_DISABLE_PROTOCOL;
-    if (sealed) tls = ^(nw_protocol_options_t options) { [self guard:nw_tls_copy_sec_protocol_options(options) name:name pin:pin]; };
+    if (sealed) tls = ^(nw_protocol_options_t options) { [self guard:nw_tls_copy_sec_protocol_options(options) name:name pins:pins]; };
     nw_parameters_t parameters = nw_parameters_create_secure_tcp(tls, ^(nw_protocol_options_t options) { nw_tcp_options_set_no_delay(options, true); });
     nw_parameters_set_service_class(parameters, nw_service_class_responsive_data);
     nw_protocol_options_t options = nw_ws_create_options(nw_ws_version_13);
@@ -311,8 +331,8 @@ enum { TRIES = 4, PATIENCE = 500 }; // milliseconds
 
 static RendCall *call_of(uint64_t call) { return (__bridge RendCall *)(void *)call; }
 
-static uint64_t begun(size_t pin_size, BOOL (^dial)(RendCall *)) {
-    if (pin_size && pin_size != HASH) return 0;
+static uint64_t begun(size_t pins_size, BOOL (^dial)(RendCall *)) {
+    if (pins_size % HASH) return 0;
     RendCall *call = [RendCall new];
     if (![call begin]) return 0;
     if (dial(call)) return (uint64_t)CFBridgingRetain(call);
@@ -320,26 +340,27 @@ static uint64_t begun(size_t pin_size, BOOL (^dial)(RendCall *)) {
     return 0;
 }
 
-uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pin, size_t pin_size);
-uint64_t rend_quic_web(const char *host, uint16_t port, const char *name, bool sealed, const uint8_t *pin, size_t pin_size);
+uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pins, size_t pins_size);
+uint64_t rend_quic_web(const char *host, uint16_t port, const char *path, const char *name, bool sealed, const uint8_t *pins, size_t pins_size);
 void rend_quic_close(uint64_t call);
 void rend_quic_rest(uint64_t call, uint64_t ns);
 uint32_t rend_quic_state(uint64_t call);
-int64_t rend_quic_take(uint64_t call, uint8_t *out, size_t room, uint64_t *from);
+int64_t rend_quic_take(uint64_t call, uint8_t *out, size_t room, uint64_t *from, uint64_t *age);
 void rend_quic_say(uint64_t call, uint8_t channel, const uint8_t *bytes, size_t size);
 bool rend_quic_loose(uint64_t call, const uint8_t *bytes, size_t size);
 uint64_t rend_quic_waits(uint64_t call);
 void rend_quic_hash(const uint8_t *bytes, size_t size, uint8_t *out, size_t room);
+uint64_t rend_quic_now(void);
 
-uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pin, size_t pin_size) {
+uint64_t rend_quic_open(const char *host, uint16_t port, const char *name, const char *protocol, const uint8_t *pins, size_t pins_size) {
     @autoreleasepool {
-        return begun(pin_size, ^BOOL(RendCall *call) { return [call call:host port:port name:@(name) protocol:@(protocol) pin:pin_size ? [NSData dataWithBytes:pin length:pin_size] : nil]; });
+        return begun(pins_size, ^BOOL(RendCall *call) { return [call call:host port:port name:@(name) protocol:@(protocol) pins:[NSData dataWithBytes:pins length:pins_size]]; });
     }
 }
 
-uint64_t rend_quic_web(const char *host, uint16_t port, const char *name, bool sealed, const uint8_t *pin, size_t pin_size) {
+uint64_t rend_quic_web(const char *host, uint16_t port, const char *path, const char *name, bool sealed, const uint8_t *pins, size_t pins_size) {
     @autoreleasepool {
-        return begun(pin_size, ^BOOL(RendCall *call) { return [call web:host port:port name:@(name) sealed:sealed pin:pin_size ? [NSData dataWithBytes:pin length:pin_size] : nil]; });
+        return begun(pins_size, ^BOOL(RendCall *call) { return [call web:host port:port path:path name:@(name) sealed:sealed pins:[NSData dataWithBytes:pins length:pins_size]]; });
     }
 }
 
@@ -379,7 +400,7 @@ uint32_t rend_quic_state(uint64_t number) {
     return state;
 }
 
-int64_t rend_quic_take(uint64_t number, uint8_t *out, size_t room, uint64_t *from) {
+int64_t rend_quic_take(uint64_t number, uint8_t *out, size_t room, uint64_t *from, uint64_t *age) {
     @autoreleasepool {
         RendCall *call = call_of(number);
         RendPiece *piece;
@@ -393,6 +414,7 @@ int64_t rend_quic_take(uint64_t number, uint8_t *out, size_t room, uint64_t *fro
         if (!piece) return -1;
         [piece->bytes getBytes:out length:room];
         *from = piece->from;
+        *age = moment() - piece->came;
         if (piece->next) dispatch_async(call->queue, piece->next);
         return (int64_t)piece->bytes.length;
     }
@@ -452,3 +474,5 @@ uint64_t rend_quic_waits(uint64_t number) {
 void rend_quic_hash(const uint8_t *bytes, size_t size, uint8_t *out, size_t room) {
     if (room >= HASH) CC_SHA256(bytes, (CC_LONG)size, out);
 }
+
+uint64_t rend_quic_now(void) { return moment(); }
