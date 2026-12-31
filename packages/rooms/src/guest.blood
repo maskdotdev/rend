@@ -64,14 +64,17 @@ pub struct Guest<B: Bot> {
     pub lost: u64 = 0, // wishes of which nobody knows what became, because the room began anew
     pub refusals: u64 = 0, // wishes that came too fast
     priv hands: bool = false, // a window wants to have everything that comes in
-    priv handed: Vec<Handed> = []
+    priv handed: Vec<Handed> = [],
+    priv scratch_rows: Table = Table {},
+    priv scratch_merge: Table = Table {},
+    priv scratch_stirred: Vec<u32> = []
 }
 
 pub fn Guest.new<B: Bot>(move plan: Plan, seed: u64) -> Guest<B> {
     let tick = plan.tick_ns()
-    let shapes = plan.shapes.clone()
+    let forms = compile_forms(plan.shapes)
     let stamp = plan.stamp()
-    Guest<B> { bot: B.sit(seed), plan: move plan, seen: Seen { shapes: move shapes }, stamp, pace: net.Clock.new(tick), next_pace: net.Clock.new(tick) }
+    Guest<B> { bot: B.sit(seed), plan: move plan, seen: Seen { forms: move forms }, stamp, pace: net.Clock.new(tick), next_pace: net.Clock.new(tick) }
 }
 
 /// Goes in with a ticket. After a refusal this is the only way back.
@@ -105,8 +108,7 @@ pub fn Guest.dialed<B: Bot>(mut g: Guest<B>, now: u64) {
 /// The line is there. The first word on it says who this is.
 pub fn Guest.opened<B: Bot>(mut g: Guest<B>) {
     g.epoch += 1
-    let heard = g.session.heard()
-    let hello = Hello { kind: if g.ticket { TICKET } else { TOKEN }, stamp: g.stamp, secret: g.secret, epoch: g.epoch, facts: heard[0], talk: heard[1] }
+    let hello = Hello { kind: if g.ticket { TICKET } else { TOKEN }, stamp: g.stamp, secret: g.secret, epoch: g.epoch, facts: g.session.lanes[0].heard(), talk: g.session.lanes[1].heard() }
     g.out.push(Parcel { to: 0, channel: net.CONTROL, bytes: hello.write() })
 }
 
@@ -160,8 +162,8 @@ fn Guest.begins<B: Bot>(mut g: Guest<B>) {
     g.waiting.clear()
     g.handed.clear()
     g.applied = 0
-    let shapes = std.mem.replace(mut g.seen.shapes, [])
-    g.seen = Seen { shapes: move shapes }
+    let forms = std.mem.replace(mut g.seen.forms, [])
+    g.seen = Seen { forms: move forms }
     // Another room has another clock and counts its ticks from the start. What was held was held in the old one.
     g.holds = Holds {}
     g.pace = net.Clock.new(g.plan.tick_ns())
@@ -208,7 +210,7 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
         if went >= there && went < now { g.answers += 1; g.pace.answered(now - (went - there), now); g.next_pace.answered(now - (went - there), now) }
     }
     let used = 0u64
-    let rows = unpack_rows(bytes[27..], g.seen.shapes, mut used) ?? return false
+    unpack_rows_into(bytes[27..], g.seen.forms, mut g.scratch_rows, mut used) ?? return false
     let r = std.bytes.Reader.new(bytes[27 + used..])
     let copies = r.u8() ?? return false
     for _ in 0..copies {
@@ -219,26 +221,28 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
     }
     if tick <= g.seen.tick { return true } // an old one. Only the copies were of use
     g.seen.tick = tick
-    g.seen.moved(move rows, flags & PARTIAL == 0, g.plan.within(1000))
-    let left: Vec<(u32, std.bytes.Bytes)> = []
-    let waiting = std.mem.replace(mut g.waiting, [])
-    for (number, body) in move waiting {
-        // What belongs to a later picture waits for it, so that no picture ever shows something that was not true together.
-        if number > told { left.push((number, move body)); continue }
-        let before = g.seen.once.rows.len()
-        if !g.seen.changed(body.view_of()) { return false }
-        g.applied = number
-        if g.hands { g.handed.push(Handed { what: CHANGES, at: now, tick, once: g.seen.once.rows.len() - before, bytes: move body }) }
+    g.seen.moved_from(mut g.scratch_rows, flags & PARTIAL == 0, g.plan.within(1000), mut g.scratch_merge, mut g.scratch_stirred)
+    if !g.waiting.is_empty() {
+        let left: Vec<(u32, std.bytes.Bytes)> = []
+        let waiting = std.mem.replace(mut g.waiting, [])
+        for (number, body) in move waiting {
+            // What belongs to a later picture waits for it, so that no picture ever shows something that was not true together.
+            if number > told { left.push((number, move body)); continue }
+            let before = g.seen.once.rows.len()
+            if !g.seen.changed(body.view_of()) { return false }
+            g.applied = number
+            if g.hands { g.handed.push(Handed { what: CHANGES, at: now, tick, once: g.seen.once.rows.len() - before, bytes: move body }) }
+        }
+        g.waiting = move left
     }
-    g.waiting = move left
     if g.applied >= told && flags & PARTIAL == 0 {
-        let mine = g.seen.newest.digest(g.seen.shapes, g.seen.kept.digest(g.seen.shapes, tick))
+        let mine = g.seen.newest.digest_forms(g.seen.forms, g.seen.kept.digest_forms(g.seen.forms, tick))
         if mine != digest { g.wrong += 1 }
         if g.logs { g.wholes.push(Whole { at: now, seat: g.seen.seat.to_u8(), plain: flags & PLAIN != 0, tick, digest: mine }) }
     }
     if g.hands {
         g.handed.push(g.pictured(now))
-        g.seen.once = Table {}
+        g.seen.once.clear()
         g.seen.heard.clear()
     }
     true
@@ -247,7 +251,9 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
 /// Where everything is, for a window.
 fn Guest.pictured<B: Bot>(g: Guest<B>, now: u64) -> Handed {
     let squeezed = 0u64
-    let (bytes, _) = pack_rows(g.seen.newest, g.seen.shapes, false, NEWS_WORDS * 3, g.seen.tick, mut squeezed)
+    let chosen: Vec<bool> = []
+    let bytes = std.bytes.Bytes.new()
+    let _ = pack_rows_into(g.seen.newest, g.seen.forms, false, NEWS_WORDS * 3, g.seen.tick, mut squeezed, mut chosen, mut bytes)
     Handed { what: PICTURE, at: now, tick: g.seen.tick, once: 0, bytes }
 }
 
@@ -309,7 +315,7 @@ fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
         for line in asks.lines { let bytes = std.bytes.of_str(line); if bytes.len() <= TEXT_MOST { let _ = g.session.lanes[1].say(bytes.view_of()) } }
     }
     // Everybody else has seen these by now.
-    g.seen.once = Table {}
+    g.seen.once.clear()
     g.seen.heard.clear()
     if g.welcomed > 0 && !g.anew { g.says(now) }
 }
@@ -347,17 +353,15 @@ fn Guest.look<B: Bot>(mut g: Guest<B>, tick: u32) {
 }
 
 fn Guest.asks<B: Bot>(mut g: Guest<B>, tick: u32, seen: u32, o: Order, now: u64) {
-    let n = shaped(g.plan.shapes, o.kind, .Ask) ?? { g.refusals += 1; return }
-    let shape = g.plan.shapes[n]
-    if !shape.allows(o.words) || !g.asking.take(g.plan.asks, g.plan.asks, now) { g.refusals += 1; return }
+    let n = formed(g.seen.forms, o.kind, .Ask) ?? { g.refusals += 1; return }
+    if !g.seen.forms[n].allows(o.words) || !g.asking.take(g.plan.asks, g.plan.asks, now) { g.refusals += 1; return }
     let out = std.bytes.Bytes.new()
     out.push_u32_le(tick)
     out.push_u32_le(seen)
     out.push_byte(o.kind)
-    let b = Bits {}
-    shape.pack(o.words, o.words.len(), mut b)
-    b.end()
-    out.push_bytes(b.out.view_of())
+    let b = BitBuf {}
+    g.seen.forms[n].pack_to(o.words, o.words.len(), mut b, mut out)
+    b.end(mut out)
     let _ = g.session.lanes[0].say(out.view_of())
 }
 
@@ -369,16 +373,16 @@ fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64) {
             g.out.push(Parcel { to: 0, channel: (i + 1).to_u8(), bytes })
         }
     }
-    let heard = g.session.heard()
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(64)
     out.push_u32_le(((now / 1000) & 0xffff_ffff).to_u32() | 1)
-    out.push_u32_le(heard[0])
-    out.push_u32_le(heard[1])
+    out.push_u32_le(g.session.lanes[0].heard())
+    out.push_u32_le(g.session.lanes[1].heard())
     g.holds.write(mut out)
     if g.plain { out.push_byte(0) } else {
-        let copies = std.bytes.Bytes.new()
-        out.push_byte(g.session.lanes[0].again_within(ASK_REPEATS, 300, mut copies))
-        out.push_bytes(copies.view_of())
+        let at = out.len()
+        out.push_byte(0)
+        let n = g.session.lanes[0].again_within(ASK_REPEATS, 300, mut out)
+        out.set(at, n)
     }
     g.out.push(Parcel { to: 0, channel: net.LOOSE, bytes: out })
 }

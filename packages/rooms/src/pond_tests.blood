@@ -133,6 +133,76 @@ test "a record outside its limits, or there twice, is never shown" {
     assert Swims.get(s.newest.row(1, 3)) == Swims { seat: 1, x: 5 }
 }
 
+@derive(Copy, Eq)
+priv struct Leash { duck: u32 = 0, heron: u32 = 0, long: u32 = 0 }
+impl Record for Leash {
+    fn kind() -> u8 { 8 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.duck); out.push(r.heron); out.push(r.long) }
+    fn get(w: [u32]) -> Self { Leash { duck: w[0], heron: w[1], long: w[2] } }
+}
+@derive(Copy, Eq)
+priv struct Nest { place: u32 = 0, eggs: u32 = 0 }
+impl Record for Nest {
+    fn kind() -> u8 { 9 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.place); out.push(r.eggs) }
+    fn get(w: [u32]) -> Self { Nest { place: w[0], eggs: w[1] } }
+}
+
+/// What this seat is shown, first as it was at the beginning, record by record into a new table, and then as a server does it.
+priv fn both_ways(rows: [(u8, u32, u32, bool)], forms: [Form], decoration: bool, mut v: View, mut quick: Sight) -> Sight {
+    let plain = View {}
+    v.route(forms)
+    for (kind, a, b, far) in rows {
+        match kind {
+            1 => { let r = Swims { seat: a, x: b.to_i32() }; plain.add<Swims>(r, far); v.add<Swims>(r, far) },
+            2 => { plain.add<Owns>(Owns { bread: a }, far); v.add<Owns>(Owns { bread: a }, far) },
+            3 => { plain.add<Quack>(Quack { seat: a }, far); v.add<Quack>(Quack { seat: a }, far) },
+            4 => { plain.add<Ripple>(Ripple { x: a.to_i32() }, far); v.add<Ripple>(Ripple { x: a.to_i32() }, far) },
+            5 => { plain.add<Hungry>(Hungry { slices: a }, far); v.add<Hungry>(Hungry { slices: a }, far) },
+            8 => { let r = Leash { duck: a, heron: b, long: a + b }; plain.add<Leash>(r, far); v.add<Leash>(r, far) },
+            _ => { plain.add<Nest>(Nest { place: a, eggs: b }, far); v.add<Nest>(Nest { place: a, eggs: b }, far) }
+        }
+    }
+    let slow = Sight {}
+    sight_into(plain, forms, decoration, mut slow)
+    let direct = finish_sight(mut v, forms, decoration, mut quick)
+    assert !direct || slow.wrong == 0
+    slow
+}
+
+priv fn listed(t: Table, forms: [Form]) -> Vec<(u8, bool, Vec<u32>)> {
+    let out: Vec<(u8, bool, Vec<u32>)> = []
+    for i in 0..t.rows.len() { out.push((t.rows[i].kind, t.rows[i].far, t.row(i, forms[t.rows[i].kind.to_u64() - 1].fields.to_u64()).to_vec())) }
+    out
+}
+
+test "a view that sorts itself shows the same, whatever the room does" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let shapes = pond_shapes()
+    let number = Field { name: "number", least: 0, most: 60 }
+    shapes.push(Shape { name: "Leash", way: .Newest, keys: 2, fields: [number.clone(), number.clone(), Field { name: "long", least: 0, most: 100 }] })
+    shapes.push(Shape { name: "Nest", way: .Kept, keys: 1, fields: [number.clone(), number.clone()] })
+    let forms = compile_forms(shapes)
+    let v = View {}
+    let quick = Sight {}
+    for turn in 0..30u64 {
+        // Few and many, in order and not, with and without what may not be shown.
+        let count = rng.below(if turn % 2 == 0 { 20 } else { 200 })
+        let most = [3u64, 61, 70][rng.below(3)]
+        let rows: Vec<(u8, u32, u32, bool)> = []
+        for _ in 0..count { rows.push(([1u8, 2, 3, 4, 8, 9, 5][rng.below(if turn % 5 == 0 { 7 } else { 6 })], rng.below(most).to_u32(), rng.below(most).to_u32(), rng.below(4) == 0)) }
+        let how = rng.below(4)
+        if how > 0 { rows.sort_by_key { r => (if how == 1 { 0u64 } else { r.0.to_u64() }) << 40 | r.1.to_u64() << 20 | r.2.to_u64() } }
+        if how == 3 { rows.dedup_by { a, b => a.0 == b.0 && (a.1 == b.1 && (a.0 != 8 || a.2 == b.2) || a.0 == 2) } }
+        let decoration = rng.below(4) > 0
+        let slow = both_ways(rows, forms, decoration, mut v, mut quick)
+        assert quick.wrong == slow.wrong
+        assert listed(quick.newest, forms) == listed(slow.newest, forms)
+        assert listed(quick.kept, forms) == listed(slow.kept, forms)
+        assert listed(quick.once, forms) == listed(slow.once, forms)
+    }
+}
+
 test "numbers of any width come back" (seed: u64) {
     let rng = std.rand.seeded(seed)
     let all: Vec<(u32, u64)> = []

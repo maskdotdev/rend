@@ -83,15 +83,18 @@ pub fn Session.take(mut s: Session, channel: u8, bytes: [u8]) -> Option<u64> {
 /// Says what was heard, if the other side does not know it yet. Send this now and then, so that it can forget those messages.
 pub fn Session.report(mut s: Session) -> Option<std.bytes.Bytes> {
     let news = false
-    let out = std.bytes.Bytes.new()
+    for i in 0..s.lanes.len() {
+        if s.lanes[i].heard() != s.told[i] { news = true; break }
+    }
+    if !news { return .None }
+    let out = std.bytes.Bytes.with_capacity(1 + s.lanes.len() * 4)
     out.push_byte(HEARD)
     for i in 0..s.lanes.len() {
         let heard = s.lanes[i].heard()
-        news = news || heard != s.told[i]
         s.told[i] = heard
         out.push_u32_le(heard)
     }
-    if news { .Some(out) } else { .None }
+    .Some(out)
 }
 
 /// Reads such a report. False if it makes no sense.

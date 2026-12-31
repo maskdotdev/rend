@@ -1,0 +1,63 @@
+namespace rooms_bench
+
+// Measures every part of a room tick for Orchard and Horde (16 seats, 150 kept records of 8 fields, ~8 changing/tick,
+// 16 newest, 2 once). Reports nanoseconds (median and spread), hardware instructions, heap allocations, heap bytes and
+// buffer copies per tick.
+//
+//   ./rend blood run rooms_bench.main --release -- [orchard|horde|all] [seconds=10] [rounds=5]
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let which = "all"
+    let seconds = 10u64
+    let rounds = 5u64
+    for a in args {
+        if a == "orchard" || a == "horde" || a == "all" { which = a.clone() }
+        else if a.starts_with("seconds=") { seconds = std.num.parse_u64(a[8..]) catch { _ => 10 } }
+        else if a.starts_with("rounds=") { rounds = std.num.parse_u64(a[7..]) catch { _ => 5 } }
+    }
+    let road = rooms.Road { delay_ms: 75, sway_ms: 0, loss: 500 }
+    provide { OrchardMem, HordeMem } {
+        if which == "all" || which == "orchard" {
+            let s = rooms.probe_room<Orchard, Picker, Till>("Orchard (16 seats, 150ms, 5% loss)", orchard_plan(), 1, 16, road, seconds, rounds, orchard_words, orchard_load) catch {
+                rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Orchard parted at $tick: $why"); return 1 }
+            }
+            print_summary(s)
+        }
+        if which == "all" || which == "horde" {
+            let s = rooms.probe_room<Horde, Warden, rooms.Shut>("Horde (16 seats, 150 kept x8, 16 newest, 2 once)", horde_plan(), 1, 16, road, seconds, rounds, horde_words, horde_load) catch {
+                rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Horde parted at $tick: $why"); return 1 }
+            }
+            print_summary(s)
+        }
+    }
+    0
+}
+
+fn say(line: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out("$line\n") catch { _ => () } }
+
+fn pad(s: str, width: u64) -> str {
+    if s.len() >= width { return s.clone() }
+    let out = s.clone()
+    for _ in 0..width - s.len() { out = "$out " }
+    out
+}
+
+fn rpad(s: str, width: u64) -> str {
+    if s.len() >= width { return s.clone() }
+    let out = ""
+    for _ in 0..width - s.len() { out = "$out " }
+    "$out$s"
+}
+
+fn print_summary(s: rooms.BenchSummary) needs { std.sys.Stdio } {
+    say("\n=== ${s.title} (${s.ticks} ticks, ${s.rounds} rounds) ===")
+    say("${pad("part", 13)} ${rpad("med_ns", 9)} ${rpad("min..max", 17)} ${rpad("insns", 10)} ${rpad("allocs", 8)} ${rpad("bytes", 9)} ${rpad("copies", 8)} ${rpad("ns/seat", 8)}")
+    for p in s.parts {
+        let range = "${p.min_ns}..${p.max_ns}"
+        say(
+            "${pad(p.name, 13)} ${rpad("${p.median_ns}", 9)} ${rpad(range, 17)} ${rpad("${p.insns}", 10)} ${rpad("${p.allocs}", 8)} ${rpad("${p.bytes}", 9)} ${rpad("${p.copies}", 8)} ${rpad("${p.median_ns / s.seats}", 8)}"
+        )
+    }
+    say("verify: tape=${s.tape_hash} taps=${s.taps_hash} compared=${s.compared} records=${s.records}")
+}

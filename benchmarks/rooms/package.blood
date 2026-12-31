@@ -1,0 +1,7 @@
+Package {
+    name: "rooms_bench"
+    caps: [.Stdio, .Env]
+    entry: "rooms_bench.main"
+    deps: [Dep { name: "rooms" }, Dep { name: "net" }]
+    ffi: Ffi { symbols: ["memcpy"] }
+}

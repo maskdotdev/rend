@@ -9,7 +9,8 @@ pub struct Seen {
     pub steers: u32 = 0, // the one that the player is steering now
     pub ahead: Vec<Hold> = [], // what they held since the picture. The room has not said yet what came of it
     pub heard: Vec<Line> = [], // what others wrote since the last picture
-    priv shapes: Vec<Shape>,
+    priv shapes: Vec<Shape> = [],
+    priv forms: Vec<Form> = [],
     priv newest: Table = Table {},
     priv stirred: Vec<u32> = [], // for each of the newest, the tick in which it came
     priv kept: Table = Table {},
@@ -20,21 +21,151 @@ pub struct Line { pub seat: u64, priv bytes: Vec<u8> }
 
 pub fn Line.text(l: Line) -> str { std.text.from_utf8_lossy(l.bytes) }
 
+@cold
+fn Seen.ensure_forms(mut s: Seen) {
+    if s.forms.is_empty() && !s.shapes.is_empty() { s.forms = compile_forms(s.shapes) }
+}
+
+fn Seen.layout(s: Seen, kind: u8) -> (Way, u64) {
+    let at = kind.to_u64() - 1
+    if !s.forms.is_empty() { (s.forms[at].way, s.forms[at].fields.to_u64()) }
+    else { (s.shapes[at].way, s.shapes[at].fields.len()) }
+}
+
+fn Table.all_sorted<T: Record>(t: Table, kind: u8, fields: u64) -> Vec<T> {
+    let (lo, hi) = t.kind_range(kind)
+    let out: Vec<T> = Vec.with_capacity(hi - lo)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        out.push(T.get(words[at..at + fields]))
+    }
+    out
+}
+
+fn Table.all_scan<T: Record>(t: Table, kind: u8, fields: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
+            out.push(T.get(words[at..at + fields]))
+        }
+    }
+    out
+}
+
 /// Everything of this kind.
 pub fn Seen.all<T: Record>(s: Seen) -> Vec<T> {
-    let out: Vec<T> = []
     let kind = T.kind()
-    let shape = s.shapes[kind.to_u64() - 1]
-    let table = match shape.way { .Newest => s.newest, .Kept => s.kept, _ => s.once }
-    for i in 0..table.rows.len() { if table.rows[i].kind == kind { out.push(T.get(table.row(i, shape.fields.len()))) } }
-    out
+    let (way, fields) = s.layout(kind)
+    match way {
+        .Newest => s.newest.all_sorted<T>(kind, fields),
+        .Kept => s.kept.all_sorted<T>(kind, fields),
+        _ => s.once.all_scan<T>(kind, fields)
+    }
+}
+
+fn Table.each_sorted<T: Record>(t: Table, kind: u8, fields: u64, f: (T) -> ()) {
+    let (lo, hi) = t.kind_range(kind)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        f(T.get(words[at..at + fields]))
+    }
+}
+
+fn Table.each_scan<T: Record>(t: Table, kind: u8, fields: u64, f: (T) -> ()) {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
+            f(T.get(words[at..at + fields]))
+        }
+    }
+}
+
+/// Visits every record of this kind without building a list.
+pub fn Seen.each<T: Record>(s: Seen, f: (T) -> ()) {
+    let kind = T.kind()
+    let (way, fields) = s.layout(kind)
+    match way {
+        .Newest => s.newest.each_sorted<T>(kind, fields, f),
+        .Kept => s.kept.each_sorted<T>(kind, fields, f),
+        _ => s.once.each_scan<T>(kind, fields, f)
+    }
+}
+
+fn Table.find_sorted<T: Record>(t: Table, kind: u8, fields: u64, pred: (T) -> bool) -> Option<T> {
+    let (lo, hi) = t.kind_range(kind)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        let item = T.get(words[at..at + fields])
+        if pred(item) { return .Some(item) }
+    }
+    .None
+}
+
+fn Table.find_scan<T: Record>(t: Table, kind: u8, fields: u64, pred: (T) -> bool) -> Option<T> {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
+            let item = T.get(words[at..at + fields])
+            if pred(item) { return .Some(item) }
+        }
+    }
+    .None
+}
+
+/// Returns the first record of this kind for which `pred` holds, without building a list.
+pub fn Seen.find<T: Record>(s: Seen, pred: (T) -> bool) -> Option<T> {
+    let kind = T.kind()
+    let (way, fields) = s.layout(kind)
+    match way {
+        .Newest => s.newest.find_sorted<T>(kind, fields, pred),
+        .Kept => s.kept.find_sorted<T>(kind, fields, pred),
+        _ => s.once.find_scan<T>(kind, fields, pred)
+    }
+}
+
+fn Table.one_sorted<T: Record>(t: Table, kind: u8, fields: u64) -> Option<T> {
+    let (lo, hi) = t.kind_range(kind)
+    if lo == hi { return .None }
+    let at = t.rows[hi - 1].at.to_u64()
+    .Some(T.get(t.words.view_of()[at..at + fields]))
+}
+
+fn Table.one_scan<T: Record>(t: Table, kind: u8, fields: u64) -> Option<T> {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    let i = rows.len()
+    while i > 0 {
+        i -= 1
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
+            return .Some(T.get(words[at..at + fields]))
+        }
+    }
+    .None
 }
 
 /// For what a player has only one of.
 pub fn Seen.one<T: Record>(s: Seen) -> Option<T> {
-    let all = s.all<T>()
-    let last = all.pop() ?? return .None
-    .Some(last)
+    let kind = T.kind()
+    let (way, fields) = s.layout(kind)
+    match way {
+        .Newest => s.newest.one_sorted<T>(kind, fields),
+        .Kept => s.kept.one_sorted<T>(kind, fields),
+        _ => s.once.one_scan<T>(kind, fields)
+    }
 }
 
 /// What a player wants beside walking.
@@ -65,93 +196,215 @@ pub trait Bot {
 
 /// Takes in where everything is. If some of it was left out, that stays where it was for up to a second.
 fn Seen.moved(mut s: Seen, move now: Table, whole: bool, keeps: u32) {
-    let ticks: Vec<u32> = Vec.filled(now.rows.len(), s.tick)
-    if whole { s.newest = move now; s.stirred = move ticks; return }
-    let out = Table {}
-    let stirred: Vec<u32> = []
+    let scratch = Table {}
+    let scratch_stirred: Vec<u32> = []
+    s.moved_from(mut now, whole, keeps, mut scratch, mut scratch_stirred)
+}
+
+/// Same as `moved`, reusing `now`, `out`, and `stirred` buffers to avoid per-tick allocations.
+fn Seen.moved_from(mut s: Seen, mut now: Table, whole: bool, keeps: u32, mut out: Table, mut stirred: Vec<u32>) {
+    if whole {
+        std.mem.swap(mut s.newest, mut now)
+        s.stirred.clear()
+        for _ in 0..s.newest.rows.len() { s.stirred.push(s.tick) }
+        return
+    }
+    s.ensure_forms()
+    out.clear()
+    stirred.clear()
+    let forms = s.forms.view_of()
+    let old_rows = s.newest.rows.view_of()
+    let old_words = s.newest.words.view_of()
+    let new_rows = now.rows.view_of()
+    let new_words = now.words.view_of()
     let i = 0u64
     let k = 0u64
-    while i < s.newest.rows.len() || k < now.rows.len() {
-        let c = if i == s.newest.rows.len() { 1 } else if k == now.rows.len() { -1 } else {
-            let a = s.newest.rows[i].kind
-            let z = now.rows[k].kind
+    while i < old_rows.len() || k < new_rows.len() {
+        let c = if i == old_rows.len() { 1 } else if k == new_rows.len() { -1 } else {
+            let a = old_rows[i].kind
+            let z = new_rows[k].kind
             if a != z { if a < z { -1 } else { 1 } } else {
-                let shape = s.shapes[a.to_u64() - 1]
-                order(s.newest.row(i, shape.fields.len()), now.row(k, shape.fields.len()), shape.keys)
+                let n = forms[a.to_u64() - 1].fields.to_u64()
+                let oa = old_rows[i].at.to_u64()
+                let na = new_rows[k].at.to_u64()
+                order(old_words[oa..oa + n], new_words[na..na + n], forms[a.to_u64() - 1].keys.to_u64())
             }
         }
         if c < 0 && s.tick - s.stirred[i] <= keeps {
-            out.push(s.newest.rows[i].kind, true, s.newest.row(i, s.shapes[s.newest.rows[i].kind.to_u64() - 1].fields.len()))
+            let kind = old_rows[i].kind
+            let n = forms[kind.to_u64() - 1].fields.to_u64()
+            let oa = old_rows[i].at.to_u64()
+            out.push(kind, true, old_words[oa..oa + n])
             stirred.push(s.stirred[i])
         }
         if c >= 0 {
-            out.push(now.rows[k].kind, false, now.row(k, s.shapes[now.rows[k].kind.to_u64() - 1].fields.len()))
+            let kind = new_rows[k].kind
+            let n = forms[kind.to_u64() - 1].fields.to_u64()
+            let na = new_rows[k].at.to_u64()
+            out.push(kind, false, new_words[na..na + n])
             stirred.push(s.tick)
         }
         if c <= 0 { i += 1 }
         if c >= 0 { k += 1 }
     }
-    s.newest = move out
-    s.stirred = move stirred
+    std.mem.swap(mut s.newest, mut out)
+    std.mem.swap(mut s.stirred, mut stirred)
 }
 
 /// Notes from which tick each position in this picture is. Decoration does not count, as nobody plays by it.
 fn Seen.dated(s: Seen, mut look: Glance) {
-    for i in 0..s.newest.rows.len() {
-        if s.shapes[s.newest.rows[i].kind.to_u64() - 1].decoration { continue }
+    let rows = s.newest.rows.view_of()
+    let has_forms = !s.forms.is_empty()
+    for i in 0..rows.len() {
+        let k = rows[i].kind.to_u64() - 1
+        if (if has_forms { s.forms[k].decoration } else { s.shapes[k].decoration }) { continue }
         if s.stirred[i] == s.tick { look.fresh = look.fresh.saturating_add(1) } else { look.old.push(s.stirred[i]) }
     }
 }
 
-/// Takes in one message of changes. False if it makes no sense.
-fn Seen.changed(mut s: Seen, body: [u8]) -> bool {
-    let at = 32u64
-    while true {
-        let what = bits(body, mut at, 2) ?? return false
-        if what == 0 { return true }
-        let kind = (bits(body, mut at, 6) ?? return false).to_u8()
-        let n = shaped(s.shapes, kind, if what == HAPPENS { .Once } else { .Kept }) ?? return false
-        let shape = s.shapes[n]
-        let words: Vec<u32> = []
-        shape.unpack(body, mut at, if what == GONE_ROW { shape.keys } else { shape.fields.len() }, mut words) ?? return false
-        if what == HAPPENS { s.once.push(kind, false, words); continue }
-        s.kept = s.kept.with(kind, shape, words, what == SET)
+/// Finds `(kind, key)` in a sorted table. Returns `(found, index)`.
+fn Table.locate(t: Table, kind: u8, key_words: [u32], keys: u64) -> (bool, u64) {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    let lo = 0u64
+    let hi = rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let other = rows[mid]
+        let c = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
+            else { order(words[other.at.to_u64()..other.at.to_u64() + keys], key_words, keys) }
+        if c == 0 { return (true, mid) }
+        if c < 0 { lo = mid + 1 } else { hi = mid }
     }
-    false
+    (false, lo)
 }
 
-/// The table with one record more, or another in its place, or one less.
-fn Table.with(t: Table, kind: u8, shape: Shape, words: [u32], there: bool) -> Table {
-    let out = Table {}
-    let done = false
-    let n = shape.fields.len()
+/// Removes tombstones (`far == true`) in place while keeping `words` packed in row order.
+/// Requires `words` to be packed in row order (every row's `at` increasing monotonically with no gaps).
+/// That holds for a `Guest`'s `kept` table because it is only ever populated via `Seen.changed`;
+/// a `Table` built by `Table.insert_row` (such as from `sight`) does not satisfy this invariant.
+@cold
+fn Table.compact(mut t: Table, forms: [Form]) {
+    let dr = 0u64
+    let dw = 0u64
     for i in 0..t.rows.len() {
-        let other = t.rows[i].kind
-        let from = t.rows[i].at.to_u64()
-        let row = t.words.view_of()[from..if i + 1 < t.rows.len() { t.rows[i + 1].at.to_u64() } else { t.words.len() }]
-        let c = if other != kind { if other < kind { -1 } else { 1 } } else { order(row, words, shape.keys) }
-        if c >= 0 && !done { if there { out.push(kind, false, words[..n]) }; done = true }
-        if c != 0 { out.push(other, false, row) }
+        let row = t.rows[i]
+        if row.far { continue }
+        let n = forms[row.kind.to_u64() - 1].fields.to_u64()
+        let src = row.at.to_u64()
+        if dw != src {
+            for k in 0..n { t.words[dw + k] = t.words[src + k] }
+        }
+        t.rows[dr] = Row { kind: row.kind, far: false, at: dw.to_u32() }
+        dr += 1
+        dw += n
     }
-    if !done && there { out.push(kind, false, words[..n]) }
-    out
+    t.rows.truncate(dr)
+    t.words.truncate(dw)
+}
+
+/// Inserts one row at `pos` while keeping `words` packed in row order.
+/// Requires `words` to be packed in row order (every row's `at` increasing monotonically with no gaps).
+/// That holds for a `Guest`'s `kept` table because it is only ever populated via `Seen.changed`;
+/// a `Table` built by `Table.insert_row` (such as from `sight`) does not satisfy this invariant.
+@cold
+fn Table.insert_at(mut t: Table, pos: u64, kind: u8, words: [u32]) {
+    let fields = words.len()
+    let dst = t.rows[pos].at.to_u64()
+    let old_w = t.words.len()
+    for _ in 0..fields { t.words.push(0) }
+    let wi = old_w
+    while wi > dst { wi -= 1; t.words[wi + fields] = t.words[wi] }
+    for k in 0..fields { t.words[dst + k] = words[k] }
+    let ri = t.rows.len()
+    t.rows.push(Row { kind, far: false, at: dst.to_u32() })
+    let shift = fields.to_u32()
+    while ri > pos {
+        let r = t.rows[ri - 1]
+        t.rows[ri] = Row { kind: r.kind, far: r.far, at: r.at + shift }
+        ri -= 1
+    }
+    t.rows[pos] = Row { kind, far: false, at: dst.to_u32() }
+}
+
+/// Takes in one message of changes. False if it makes no sense.
+fn Seen.changed(mut s: Seen, body: [u8]) -> bool {
+    if s.forms.is_empty() { s.ensure_forms() }
+    let at = 32u64
+    let buf: [u32; 16] = [0u32; 16]
+    let removed = false
+    let ok = false
+    while true {
+        let .Some(what) = bits(body, mut at, 2) else { break }
+        if what == 0 { ok = true; break }
+        let .Some(kind_u) = bits(body, mut at, 6) else { break }
+        let kind = kind_u.to_u8()
+        let .Some(n) = formed(s.forms, kind, if what == HAPPENS { .Once } else { .Kept }) else { break }
+        let fields = s.forms[n].fields.to_u64()
+        let keys = s.forms[n].keys.to_u64()
+        let count = if what == GONE_ROW { keys } else { fields }
+        if s.forms[n].unpack_buf(body, mut at, count, mut buf) is .None { break }
+        if what == HAPPENS { s.once.push(kind, false, buf[..fields]); continue }
+        let (found, pos) = s.kept.locate(kind, buf[..keys], keys)
+        if what == SET {
+            if found {
+                s.kept.rows[pos].far = false
+                let dst = s.kept.rows[pos].at.to_u64()
+                for k in 0..fields { s.kept.words[dst + k] = buf[k] }
+            } else if pos == s.kept.rows.len() {
+                s.kept.push(kind, false, buf[..fields])
+            } else {
+                s.kept.insert_at(pos, kind, buf[..fields])
+            }
+        } else if found {
+            s.kept.rows[pos].far = true
+            removed = true
+        }
+    }
+    if removed { s.kept.compact(s.forms) }
+    ok
+}
+
+/// Unpacks what `pack_rows` packed into `out`. `.None` if it makes no sense.
+fn unpack_rows_into(bytes: [u8], forms: [Form], mut out: Table, mut used: u64) -> Option<()> {
+    out.clear()
+    let at = 0u64
+    let buf: [u32; 16] = [0u32; 16]
+    while true {
+        let kind = (bits(bytes, mut at, 6) ?? return .None).to_u8()
+        if kind == 0 { break }
+        let n = formed(forms, kind, .Newest) ?? return .None
+        let count = (bits(bytes, mut at, 8) ?? return .None).to_u64()
+        let fields = forms[n].fields.to_u64()
+        for _ in 0..count {
+            forms[n].unpack_buf(bytes, mut at, fields, mut buf) ?? return .None
+            out.push(kind, false, buf[..fields])
+        }
+    }
+    used = (at + 7) / 8
+    .Some(())
+}
+
+/// Advances `used` past packed rows without unpacking fields; `Leaf.check` validates every field value.
+fn skip_rows(bytes: [u8], forms: [Form], mut used: u64) -> Option<()> {
+    let at = 0u64
+    let end_bits = bytes.len() * 8
+    while true {
+        let kind = (bits(bytes, mut at, 6) ?? return .None).to_u8()
+        if kind == 0 { break }
+        let n = formed(forms, kind, .Newest) ?? return .None
+        let count = (bits(bytes, mut at, 8) ?? return .None).to_u64()
+        let need = count * forms[n].bits.to_u64()
+        if at + need > end_bits { return .None }
+        at += need
+    }
+    used = (at + 7) / 8
+    .Some(())
 }
 
 /// Unpacks what `pack_rows` packed. `.None` if it makes no sense.
 fn unpack_rows(bytes: [u8], shapes: [Shape], mut used: u64) -> Option<Table> {
     let out = Table {}
-    let at = 0u64
-    while true {
-        let kind = (bits(bytes, mut at, 6) ?? return .None).to_u8()
-        if kind == 0 { break }
-        let n = shaped(shapes, kind, .Newest) ?? return .None
-        let count = bits(bytes, mut at, 8) ?? return .None
-        for _ in 0..count {
-            let words: Vec<u32> = []
-            shapes[n].unpack(bytes, mut at, shapes[n].fields.len(), mut words) ?? return .None
-            out.push(kind, false, words)
-        }
-    }
-    used = (at + 7) / 8
+    unpack_rows_into(bytes, compile_forms(shapes), mut out, mut used)?
     .Some(out)
 }

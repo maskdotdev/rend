@@ -1,0 +1,233 @@
+namespace rooms_bench
+
+// A made-up co-op arena room shaped like what is coming:
+// 16 seats, all of whom see the same 150 `kept` records of 8 fields (of which about 8 change in each tick),
+// 16 `newest` ones that move in every tick, and 2 `once` events per tick.
+
+@derive(Copy, Eq) @repr(C) struct Hero { seat: u32 = 0, x: u32 = 0, y: u32 = 0, facing: u32 = 0 }
+impl rooms.Record for Hero {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) {
+        out.push(rooms.above(r.seat.to_i64(), 0))
+        out.push(rooms.above(r.x.to_i64(), 0))
+        out.push(rooms.above(r.y.to_i64(), 0))
+        out.push(rooms.above(r.facing.to_i64(), 0))
+    }
+    fn get(w: [u32]) -> Self { Hero { seat: w[0], x: w[1], y: w[2], facing: w[3] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Mob {
+    id: u32 = 0, kind: u32 = 0, x: u32 = 0, y: u32 = 0,
+    hp: u32 = 0, max_hp: u32 = 0, state: u32 = 0, target: u32 = 0
+}
+impl rooms.Record for Mob {
+    fn kind() -> u8 { 2 }
+    fn put(r: Self, mut out: Vec<u32>) {
+        out.push(rooms.above(r.id.to_i64(), 0))
+        out.push(rooms.above(r.kind.to_i64(), 0))
+        out.push(rooms.above(r.x.to_i64(), 0))
+        out.push(rooms.above(r.y.to_i64(), 0))
+        out.push(rooms.above(r.hp.to_i64(), 0))
+        out.push(rooms.above(r.max_hp.to_i64(), 0))
+        out.push(rooms.above(r.state.to_i64(), 0))
+        out.push(rooms.above(r.target.to_i64(), 0))
+    }
+    fn get(w: [u32]) -> Self { Mob { id: w[0], kind: w[1], x: w[2], y: w[3], hp: w[4], max_hp: w[5], state: w[6], target: w[7] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Blow { who: u32 = 0, mob: u32 = 0, dmg: u32 = 0 }
+impl rooms.Record for Blow {
+    fn kind() -> u8 { 3 }
+    fn put(r: Self, mut out: Vec<u32>) {
+        out.push(rooms.above(r.who.to_i64(), 0))
+        out.push(rooms.above(r.mob.to_i64(), 0))
+        out.push(rooms.above(r.dmg.to_i64(), 0))
+    }
+    fn get(w: [u32]) -> Self { Blow { who: w[0], mob: w[1], dmg: w[2] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Strike { mob: u32 = 0 }
+impl rooms.Record for Strike {
+    fn kind() -> u8 { 4 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.mob.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Strike { mob: w[0] } }
+}
+
+fn horde_plan() -> rooms.Plan {
+    rooms.Plan { version: 1, seats: 16, ticks: 60, keys: 3, back_ms: 150, asks: 20, shapes: [
+        rooms.Shape { name: "Hero", way: .Newest, keys: 1, fields: [
+            rooms.Field { name: "seat", least: 0, most: 15 },
+            rooms.Field { name: "x", least: 0, most: 32000 },
+            rooms.Field { name: "y", least: 0, most: 19200 },
+            rooms.Field { name: "facing", least: 0, most: 7 }
+        ] },
+        rooms.Shape { name: "Mob", way: .Kept, keys: 1, fields: [
+            rooms.Field { name: "id", least: 0, most: 149 },
+            rooms.Field { name: "kind", least: 0, most: 15 },
+            rooms.Field { name: "x", least: 0, most: 32000 },
+            rooms.Field { name: "y", least: 0, most: 19200 },
+            rooms.Field { name: "hp", least: 0, most: 1000 },
+            rooms.Field { name: "max_hp", least: 0, most: 1000 },
+            rooms.Field { name: "state", least: 0, most: 7 },
+            rooms.Field { name: "target", least: 0, most: 15 }
+        ] },
+        rooms.Shape { name: "Blow", way: .Once, fields: [
+            rooms.Field { name: "who", least: 0, most: 15 },
+            rooms.Field { name: "mob", least: 0, most: 149 },
+            rooms.Field { name: "dmg", least: 0, most: 255 }
+        ] },
+        rooms.Shape { name: "Strike", way: .Ask, fields: [rooms.Field { name: "mob", least: 0, most: 149 }] }
+    ] }
+}
+
+const MOBS: u64 = 150
+
+@derive(Copy) @repr(C)
+struct HordeHero { there: u32 = 0, life: u32 = 0, x: i32 = 0, y: i32 = 0, facing: u32 = 0 }
+
+@derive(Copy) @repr(C)
+struct HordeMob { kind: u32 = 0, x: i32 = 0, y: i32 = 0, hp: u32 = 0, max_hp: u32 = 0, state: u32 = 0, target: u32 = 0 }
+
+@derive(Copy) @repr(C)
+struct Horde {
+    seed: u64 = 0,
+    tick: u32 = 0,
+    pad: u32 = 0,
+    blows: [Blow; 2] = [Blow {}; 2],
+    heroes: [HordeHero; 16] = [HordeHero {}; 16],
+    mobs: [HordeMob; 150] = [HordeMob {}; 150]
+}
+
+fn horde_walk(x: i32, y: i32, hold: rooms.Hold) -> (i32, i32) {
+    let nx = std.num.clamp(x + hold.x.to_i32() * 48 / 127, 0, 32000)
+    let ny = std.num.clamp(y + hold.y.to_i32() * 48 / 127, 0, 19200)
+    (nx, ny)
+}
+
+impl rooms.Room for Horde {
+    fn open(seed: u64) -> Self {
+        let z = Horde { seed }
+        let rng = std.rand.seeded(seed)
+        for i in 0..MOBS {
+            let max_hp = 200u32 + rng.below(600).to_u32()
+            z.mobs[i] = HordeMob {
+                kind: rng.below(16).to_u32(),
+                x: 1000 + rng.below(30000).to_i32(),
+                y: 1000 + rng.below(17200).to_i32(),
+                hp: max_hp, max_hp,
+                state: rng.below(4).to_u32(),
+                target: (i % 16).to_u32()
+            }
+        }
+        z
+    }
+
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        let _ = store
+        z.tick += 1
+        for i in 0..16u64 {
+            let s = seats[i]
+            if s.taken && s.life != z.heroes[i].life {
+                z.heroes[i] = HordeHero { there: 1, life: s.life, x: (i % 8).to_i32() * 3600 + 2400, y: if i < 8 { 6000 } else { 13200 }, facing: 0 }
+            }
+            if !s.taken { z.heroes[i] = HordeHero { life: z.heroes[i].life }; continue }
+            let (nx, ny) = horde_walk(z.heroes[i].x, z.heroes[i].y, s.hold)
+            z.heroes[i].x = nx
+            z.heroes[i].y = ny
+            z.heroes[i].facing = ((s.hold.x.to_i32() + 128) / 32).to_u32() & 7
+        }
+        // About 8 of the 150 monsters change in each tick.
+        for k in 0..8u64 {
+            let id = (z.tick.to_u64() * 8 + k) % MOBS
+            let target = z.mobs[id].target.to_u64()
+            let hx = z.heroes[target].x
+            let hy = z.heroes[target].y
+            let dx = std.num.clamp(hx - z.mobs[id].x, -24, 24)
+            let dy = std.num.clamp(hy - z.mobs[id].y, -24, 24)
+            z.mobs[id].x = std.num.clamp(z.mobs[id].x + dx, 0, 32000)
+            z.mobs[id].y = std.num.clamp(z.mobs[id].y + dy, 0, 19200)
+            z.mobs[id].state = (z.mobs[id].state + 1) & 7
+            if z.mobs[id].hp > 10 { z.mobs[id].hp -= 5 } else { z.mobs[id].hp = z.mobs[id].max_hp }
+        }
+        for l in mail {
+            if l.read<Strike>() is .Some(st) {
+                let id = st.mob.to_u64()
+                if id < MOBS {
+                    if z.mobs[id].hp > 25 { z.mobs[id].hp -= 25 } else { z.mobs[id].hp = z.mobs[id].max_hp }
+                }
+            }
+        }
+        z.blows[0] = Blow { who: z.tick % 16, mob: (z.tick * 7) % MOBS.to_u32(), dmg: 20 + (z.tick % 40) }
+        z.blows[1] = Blow { who: (z.tick + 5) % 16, mob: (z.tick * 13 + 3) % MOBS.to_u32(), dmg: 15 + (z.tick % 30) }
+    }
+
+    fn view(z: Self, seat: u64, mut out: rooms.View) {
+        let _ = seat
+        for i in 0..16u64 {
+            let h = z.heroes[i]
+            if h.there != 0 { out.show(Hero { seat: i.to_u32(), x: h.x.to_u32(), y: h.y.to_u32(), facing: h.facing }) }
+        }
+        for i in 0..MOBS {
+            let m = z.mobs[i]
+            out.show(Mob { id: i.to_u32(), kind: m.kind, x: m.x.to_u32(), y: m.y.to_u32(), hp: m.hp, max_hp: m.max_hp, state: m.state, target: m.target })
+        }
+        if z.tick > 0 {
+            out.show(z.blows[0])
+            out.show(z.blows[1])
+        }
+    }
+}
+
+struct Warden { rng: std.rand.Rng, x: i32 = 0, y: i32 = 0, target: u32 = 0, looks: u32 = 0 }
+
+impl rooms.Bot for Warden {
+    fn sit(seed: u64) -> Self { Warden { rng: std.rand.seeded(seed) } }
+
+    fn play(mut b: Self, seen: rooms.Seen, mut asks: rooms.Asks) -> rooms.Hold {
+        let (x, y) = Warden.stand(seen) ?? return rooms.Hold {}
+        if b.looks == 0 {
+            let best = std.i64.MAX
+            for m in seen.all<Mob>() {
+                let d = apart(x, y, m.x.to_i32(), m.y.to_i32())
+                if d < best { best = d; b.target = m.id }
+            }
+            b.looks = 15 + b.rng.below(15).to_u32()
+        }
+        b.looks -= 1
+        if b.rng.below(45) == 0 { asks.ask(Strike { mob: b.target }) }
+        let want_x = b.rng.below(255).to_i32() - 127
+        let want_y = b.rng.below(255).to_i32() - 127
+        b.x = std.num.clamp(b.x + (want_x - b.x) / 4, -127, 127)
+        b.y = std.num.clamp(b.y + (want_y - b.y) / 4, -127, 127)
+        rooms.Hold { keys: if b.looks % 4 == 0 { 1 } else { 0 }, x: b.x.to_i8(), y: b.y.to_i8() }
+    }
+
+    fn stand(seen: rooms.Seen) -> Option<(i32, i32)> {
+        for h in seen.all<Hero>() {
+            if h.seat.to_u64() != seen.seat { continue }
+            let (x, y) = (h.x.to_i32(), h.y.to_i32())
+            for hold in seen.ahead { let (nx, ny) = horde_walk(x, y, hold); x = nx; y = ny }
+            return .Some((x, y))
+        }
+        .None
+    }
+}
+
+shareable extern service HordeMem {
+    fn copy(@ptr mut to: [u32], from: Horde, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+    fn back(mut to: Horde, @ptr from: [u32], bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+}
+
+const HORDE_SIZE: u64 = std.mem.size_of<Horde>()
+
+fn horde_words(z: Horde) -> Vec<u32> needs { HordeMem } {
+    let out = Vec.filled(HORDE_SIZE / 4, 0u32)
+    let _ = HordeMem.copy(mut out.view_of_mut(), z, std.ffi.CSize.from_u64(HORDE_SIZE))
+    out
+}
+
+fn horde_load(from: [u32]) -> Horde needs { HordeMem } {
+    let z = Horde {}
+    if from.len() * 4 == HORDE_SIZE { let _ = HordeMem.back(mut z, from, std.ffi.CSize.from_u64(HORDE_SIZE)) }
+    z
+}

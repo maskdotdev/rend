@@ -26,46 +26,62 @@ fn Holds.at(s: Holds, tick: u32) -> Option<Hold> {
 fn Holds.write(s: Holds, mut out: std.bytes.Bytes) {
     let count = if s.first == 0 { 0u64 } else { std.num.min((s.last - s.first + 1).to_u64(), REPEATED) }
     out.push_u32_le(s.last)
-    let b = Bits {}
-    b.put(count.to_u32(), 4)
+    let b = BitBuf {}
+    b.put(mut out, count.to_u32(), 4)
     let after = Hold {}
     for back in 0..count {
         let hold = s.at(s.last - back.to_u32()) ?? Hold {}
-        write_hold(hold, after, mut b)
+        write_hold(hold, after, mut b, mut out)
         after = hold
     }
-    b.end()
-    out.push_bytes(b.out.view_of())
+    b.end(mut out)
 }
 
-fn write_hold(hold: Hold, after: Hold, mut out: Bits) {
-    if hold == after { out.put(0, 1); return }
-    out.put(1, 1)
-    out.put(if hold.keys == after.keys { 0 } else { 1 }, 1)
-    if hold.keys != after.keys { out.put(hold.keys.to_u32(), 16) }
-    for (now, then) in [(hold.x.to_i32(), after.x.to_i32()), (hold.y.to_i32(), after.y.to_i32())] {
-        let d = now - then
-        if d == 0 { out.put(0, 2) }
-        else if d >= -8 && d < 8 { out.put(1, 2); out.put((d + 8).to_u32(), 4) }
-        else { out.put(2, 2); out.put((now + 128).to_u32(), 8) }
-    }
+fn write_hold(hold: Hold, after: Hold, mut b: BitBuf, mut out: std.bytes.Bytes) {
+    if hold == after { b.put(mut out, 0, 1); return }
+    b.put(mut out, 1, 1)
+    b.put(mut out, if hold.keys == after.keys { 0 } else { 1 }, 1)
+    if hold.keys != after.keys { b.put(mut out, hold.keys.to_u32(), 16) }
+    write_side(hold.x.to_i32(), after.x.to_i32(), mut b, mut out)
+    write_side(hold.y.to_i32(), after.y.to_i32(), mut b, mut out)
 }
 
+fn write_side(now: i32, then: i32, mut b: BitBuf, mut out: std.bytes.Bytes) {
+    let d = now - then
+    if d == 0 { b.put(mut out, 0, 2) }
+    else if d >= -8 && d < 8 { b.put(mut out, 1, 2); b.put(mut out, (d + 8).to_u32(), 4) }
+    else { b.put(mut out, 2, 2); b.put(mut out, (now + 128).to_u32(), 8) }
+}
+
+/// Server-only inline bit reader for `Steers.hear` (not reachable from browser Wasm).
+@inline
+fn steer_bits(bytes: [u8], mut at: u64, width: u64) -> Option<u32> {
+    if at + width > bytes.len() * 8 { return .None }
+    let byte_at = at >> 3
+    let raw = if byte_at + 8 <= bytes.len() { std.bytes.load_u64_le(bytes, byte_at) }
+        else { bits_tail(bytes, byte_at, (at + width + 7) >> 3) }
+    let v = ((raw >> (at & 7)) & ((1u64 << width) - 1)).to_u32()
+    at += width
+    .Some(v)
+}
+
+@inline
 fn read_hold(bytes: [u8], mut at: u64, after: Hold) -> Option<Hold> {
-    if (bits(bytes, mut at, 1) ?? return .None) == 0 { return .Some(after) }
+    if (steer_bits(bytes, mut at, 1) ?? return .None) == 0 { return .Some(after) }
     let hold = after
-    if (bits(bytes, mut at, 1) ?? return .None) == 1 { hold.keys = (bits(bytes, mut at, 16) ?? return .None).to_u16() }
+    if (steer_bits(bytes, mut at, 1) ?? return .None) == 1 { hold.keys = (steer_bits(bytes, mut at, 16) ?? return .None).to_u16() }
     hold.x = read_side(bytes, mut at, after.x)?
     hold.y = read_side(bytes, mut at, after.y)?
     .Some(hold)
 }
 
 /// A stick goes from -127 to 127 and no further, whatever the bytes say.
+@inline
 fn read_side(bytes: [u8], mut at: u64, after: i8) -> Option<i8> {
-    let kind = bits(bytes, mut at, 2) ?? return .None
+    let kind = steer_bits(bytes, mut at, 2) ?? return .None
     let n = after.to_i32()
-    if kind == 1 { n += (bits(bytes, mut at, 4) ?? return .None).to_i32() - 8 }
-    else if kind == 2 { n = (bits(bytes, mut at, 8) ?? return .None).to_i32() - 128 }
+    if kind == 1 { n += (steer_bits(bytes, mut at, 4) ?? return .None).to_i32() - 8 }
+    else if kind == 2 { n = (steer_bits(bytes, mut at, 8) ?? return .None).to_i32() - 128 }
     else if kind == 3 { return .None }
     if n < -127 || n > 127 { return .None }
     .Some(n.to_i8())

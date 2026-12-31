@@ -342,6 +342,17 @@ A match like the first one with all 16 players on the Mac itself, as programs ov
 - **If UDP stops in the middle of a match, the picture stands still for 5.6 seconds**, because the player first waits two seconds and then calls twice over UDP. Whoever goes over sooner leaves QUIC after every short gap.
 - **A computer that slept for 15 seconds** has the room back in the picture 0.3 to 0.8 seconds after it woke. One that gets another address keeps its line and misses the age for a moment: 244 ms, with a new address every 8 seconds.
 
+## Keep a room fast
+
+The rules are rarely what takes the time. A tick of Orchard's rules with 16 players takes 0.13 µs on an M5 Pro. The rest of that tick, in which 16 views are sent, read and answered by bots, takes 33 µs, and judging it afterwards 19. So look at `view` first.
+
+- **Show the kinds in the order of `room.json` and the keys upwards.** Then the records stay where `view` put them. Otherwise Rend sorts them, for every seat in every tick.
+- **Let seats see the same where the game allows it.** The room keeps up to four different views of a tick, and every other seat with the same view reuses its records and packed bytes. With 150 records, 16 moving players and one view for all 16 seats, a tick takes 82 µs to play and 30 to judge. Before Rend did this and what the other points here describe, it took 373 and 334.
+- **Keep the limits in `room.json` tight** and use `kept` for what changes rarely. Everything that is `newest` is packed anew in every tick, `kept` only when it changed.
+- **A bot can look without making a list.** `seen.each<Tree>` visits every record of a kind and `seen.find<Tree>` stops at the first that fits. `seen.all<Tree>` makes a new list each time.
+
+`./rend blood run rooms_bench.main --release` measures each part of a tick with Orchard and with such a crowd. Add `-- orchard` or `-- horde` for one of them. These are medians of four runs, taken in turn with the older version on a busy Mac.
+
 ## Recordings
 
 ```sh

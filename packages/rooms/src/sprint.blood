@@ -27,14 +27,15 @@ pub struct Sprint<R: Room, B: Bot, S: Shop> {
     priv skill: Option<u32>,
     priv mail: Vec<Letter> = [],
     priv seen: Seen,
-    priv view: View = View {}
+    priv view: View = View {},
+    priv sorted: Sight = Sight {}
 }
 
 /// The first tick after a round trip and two to spare, as in Guest. The store answers after 40 ms as in Match.
 pub fn Sprint.new<R: Room, B: Bot, S: Shop>(plan: Plan, players: u64, delay_ms: u64, seed: u64, skill: Option<u32> = .None) -> Sprint<R, B, S> {
     let away = (delay_ms * plan.ticks / 1000).to_u32() + 1 + SPARE
     let wait = ((40 * plan.ticks + 999) / 1000).to_u32()
-    let m = Sprint<R, B, S> { room: R.open(seed), shop: S.open(), plan: plan.clone(), away, wait, skill, seen: Seen { shapes: plan.shapes.clone() } }
+    let m = Sprint<R, B, S> { room: R.open(seed), shop: S.open(), plan: plan.clone(), away, wait, skill, seen: Seen { forms: compile_forms(plan.shapes) } }
     for i in 0..plan.seats {
         if i < players {
             m.seats.push(Seat { taken: true, here: true, who: 1000 + i.to_u32(), life: 1 })
@@ -108,10 +109,9 @@ fn Sprint.decide<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>) {
     let last = (tick - 1).to_u64() % m.turns.len()
     for i in 0..m.bots.len() {
         if !m.plan.looks(i, tick) { m.turns[at].holds[i] = m.turns[last].holds[i]; continue }
-        m.view.rows.clear()
-        m.view.words.clear()
+        m.view.route(m.seen.forms)
         R.view(m.room, i, mut m.view)
-        m.seen.picture(m.view)
+        m.seen.picture(mut m.view, mut m.sorted)
         m.seen.seat = i
         m.seen.tick = m.tick
         m.seen.steers = tick
@@ -129,37 +129,10 @@ fn Sprint.decide<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>) {
     }
 }
 
-/// As in sight, except that each table keeps its storage. Seen.all asks for one kind at a time, so only records
-/// of the same kind need to be in key order. Check the last of that kind first, as most games show them in order.
-fn Seen.picture(mut s: Seen, v: View) {
-    s.newest.empty()
-    s.kept.empty()
-    s.once.empty()
-    let last = [0u32; 64]
-    for i in 0..v.rows.len() {
-        let row = v.rows[i]
-        let k = row.kind.to_u64()
-        if k == 0 || k > s.shapes.len() { continue }
-        let shape = s.shapes[k - 1]
-        let end = if i + 1 < v.rows.len() { v.rows[i + 1].at.to_u64() } else { v.words.len() }
-        let words = v.words.view_of()[row.at.to_u64()..end]
-        if !shape.allows(words) { continue }
-        if shape.way == .Once { s.once.push(row.kind, false, words); continue }
-        if last[k] != 0 {
-            let from = v.rows[last[k].to_u64() - 1].at.to_u64()
-            if order(v.words.view_of()[from..from + shape.keys], words, shape.keys) >= 0 {
-                // Unordered or repeated keys are uncommon. Let the full reader sort them and drop duplicates.
-                let full = sight(v, s.shapes, true)
-                s.newest = full.newest
-                s.kept = full.kept
-                s.once = full.once
-                return
-            }
-        }
-        last[k] = i.to_u32() + 1
-        if shape.way == .Newest { s.newest.push(row.kind, false, words) }
-        if shape.way == .Kept { s.kept.push(row.kind, false, words) }
-    }
+/// What `view` showed becomes the picture of this seat. It is checked and sorted by the same code as on a server.
+fn Seen.picture(mut s: Seen, mut v: View, mut sorted: Sight) {
+    let _ = finish_sight(mut v, s.forms, true, mut sorted)
+    std.mem.swap(mut s.newest, mut sorted.newest)
+    std.mem.swap(mut s.kept, mut sorted.kept)
+    std.mem.swap(mut s.once, mut sorted.once)
 }
-
-fn Table.empty(mut t: Table) { t.rows.clear(); t.words.clear() }

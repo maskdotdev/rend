@@ -48,15 +48,19 @@ fn Tape.begins(t: Tape) -> bool { t.on && t.ticks == 0 }
 /// A piece begins before this tick, with this state. `next` is the number of the next order.
 fn Tape.begin(mut t: Tape, tick: u32, move words: Vec<u32>, next: u32) {
     t.first = tick
-    t.main = std.bytes.Bytes.new()
+    let raw: Vec<u8> = Vec.with_capacity(words.len() * 4 + 64)
+    t.main = std.bytes.Bytes.from_vec(raw)
     number(words.len(), mut t.main)
     // The same byte of every word stands together. Most of the upper ones are zero.
-    for shift in [0u32, 8, 16, 24] { for w in words { t.main.push_byte(((w >> shift) & 255).to_u8()) } }
+    let ws = words.view_of()
+    for shift in [0u32, 8, 16, 24] { for i in 0..ws.len() { t.main.push_byte(((ws[i] >> shift) & 255).to_u8()) } }
     number(next.to_u64(), mut t.main)
     for s in t.before { put_seat(s, mut t.main); put_hold(s.hold, mut t.main) }
-    t.events = Line32 {}
-    t.hashes = []
-    t.starts = [s.hold for s in t.before]
+    t.events.bytes.clear()
+    t.events.last = 0
+    t.hashes.clear()
+    t.starts.clear()
+    for s in t.before { t.starts.push(s.hold) }
     for i in 0..t.tracks.len() { t.tracks[i] = Vec.with_capacity(t.span.to_u64()) }
 }
 
@@ -149,7 +153,8 @@ pub fn Tape.work(mut t: Tape) -> bool {
     if n == 0 { put_packed(t.jobs[0].main.len(), std.bytes.Bytes.from_vec(brotli.compress(t.jobs[0].main.view_of())), mut t.jobs[0].packed); return true }
     if n <= t.jobs[0].tracks.len() {
         let track = std.mem.replace(mut t.jobs[0].tracks[n - 1], [])
-        let _ = t.jobs[0].held.track(t.jobs[0].starts[n - 1], track.len(), track)
+        let empty: [Hold; 0] = []
+        let _ = t.jobs[0].held.run(t.jobs[0].starts[n - 1], track.len(), track, mut empty, 0, 0)
         return true
     }
     let job = t.jobs.remove(0) ?? return false

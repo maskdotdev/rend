@@ -9,11 +9,11 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 152] = [
+priv const ROOM_GUARDS: [Guard; 163] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
-    Guard { name: "no bread left from another picture", file: "rooms/sprint", from: "    s.kept.empty()\n", to: "", finds: "a sprint shows a seat" },
+    Guard { name: "no bread left from another picture", file: "rooms/view", from: "    v.kept.clear()\n", to: "", finds: "a sprint shows a seat" },
     Guard { name: "a shop answer takes forty milliseconds", file: "rooms/sprint", from: "40 * plan.ticks", to: "10 * plan.ticks", finds: "a sprint shows a seat" },
     Guard { name: "the picture is a round trip away", file: "rooms/sprint", from: "delay_ms * plan.ticks / 1000", to: "delay_ms * plan.ticks / 2000", finds: "a sprint steers after" },
     Guard { name: "a bot knows what it held in between", file: "rooms/sprint", from: "for t in m.tick + 1..tick", to: "for t in m.tick + 2..tick", finds: "a sprint steers after" },
@@ -23,8 +23,6 @@ priv const ROOM_GUARDS: [Guard; 152] = [
     Guard { name: "a bot plays as well as somebody chose", file: "rooms/sprint", from: "seated<B>(seed * 1000 + i, skill)", to: "seated<B>(seed * 1000 + i, .None)", finds: "a sprint seats bots" },
     Guard { name: "a bot of the next match does too", file: "rooms/sprint", from: "seated<B>(seed * 1000 + i, m.skill)", to: "seated<B>(seed * 1000 + i, .None)", finds: "a sprint seats bots" },
     Guard { name: "a sprint records its final piece", file: "rooms/sprint", from: "        m.tape.end(words(m.room))\n", to: "", finds: "a sprint recording replays" },
-    Guard { name: "a sprint sees only records inside their limits", file: "rooms/sprint", from: "        if !shape.allows(words) { continue }", to: "", finds: "a sprint reads the same records" },
-    Guard { name: "a sprint sorts and drops duplicate keys", file: "rooms/sprint", from: "if last[k] != 0 {", to: "if last[k] == 999999 {", finds: "a sprint reads the same records" },
 
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
@@ -65,11 +63,24 @@ priv const ROOM_GUARDS: [Guard; 152] = [
 
     // What players are told.
     Guard { name: "a seat gets its own view", file: "rooms/host", from: "R.view(h.room, seat, mut v)", to: "R.view(h.room, (seat + 1) % h.places.len(), mut v)", finds: "four players over 150 ms" },
-    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            out.put(GONE_ROW, before.rows[i].kind, shape, before.row(i, shape.fields.len())[..shape.keys])\n", to: "            let _ = shape.keys\n", finds: "four players over 150 ms" },
+    Guard { name: "a shared view compares every word", file: "rooms/host", from: "    for i in 0..wn { if aw[i] != bw[i] { return false } }\n", to: "", finds: "a shared view compares every word and every row" },
+    Guard { name: "a shared view compares every row", file: "rooms/host", from: "    for i in 0..ar.len() { if ar[i] != br[i] { return false } }\n", to: "", finds: "a shared view compares every word and every row" },
+    Guard { name: "a shared view is only used with the same decoration", file: "rooms/host", from: "        if h.cache[c].decoration != decoration { continue }\n", to: "", finds: "a line that cannot take everything" },
+    Guard { name: "shared changes are only used for the same past", file: "rooms/host", from: " && h.cache[c].prev_kept_id == prev_id", to: "", finds: "a shared view sends each seat its own changes" },
+    Guard { name: "shared packed rows keep the same distance", file: "rooms/host", from: " && h.cache[c].pack_near == near", to: "", finds: "shared packed rows respect near and size" },
+    Guard { name: "shared packed rows fit the seat's limit", file: "rooms/host", from: " && h.cache[c].pack_most == most", to: "", finds: "shared packed rows respect near and size" },
+    Guard { name: "a seat that begins anew forgets its old picture", file: "rooms/host", from: "        h.places[seat].kept_id = 0\n", to: "", finds: "a seat that begins anew does not reuse old changes" },
+    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "                out.put(GONE_ROW, b_rows[i].kind, forms[k_idx], b_words[ba..ba + forms[k_idx].keys.to_u64()])\n", to: "                let _ = forms[k_idx].keys\n", finds: "four players over 150 ms" },
     Guard { name: "a message of changes fits into a datagram", file: "rooms/wire", from: "    if c.b.len() > SPAN - 140 { c.ends() }\n", to: "", finds: "many changes at once go in" },
-    Guard { name: "a change waits for its picture", file: "rooms/guest", from: "        if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
-    Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!shape.allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
+    Guard { name: "a change waits for its picture", file: "rooms/guest", from: "            if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
+    Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!forms[k].allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
     Guard { name: "a record that is there twice is not shown", file: "rooms/view", from: "        if twice { out.wrong += 1; continue }\n", to: "", finds: "a record outside its limits, or there twice" },
+    Guard { name: "a record in its place is inside its limits too", file: "rooms/view", from: "        if !forms[k].allows(slice) { ok = false; break }\n", to: "", finds: "a view that sorts itself shows the same" },
+    Guard { name: "kinds out of order are put in order", file: "rooms/view", from: "            if kind < prev_kind { ok = false; break }\n", to: "", finds: "a view that sorts itself shows the same" },
+    Guard { name: "keys out of order are put in order", file: "rooms/view", from: "                    if words[prev_at] >= slice[0] { ok = false; break }\n", to: "                    let _ = slice\n", finds: "a view that sorts itself shows the same" },
+    Guard { name: "the second key puts them in order too", file: "rooms/view", from: "                } else if order(words[prev_at..prev_at + keys], slice, keys) >= 0 {\n", to: "                } else if order(words[prev_at..prev_at + keys], slice, 1) > 0 {\n", finds: "a view that sorts itself shows the same" },
+    Guard { name: "a record out of its place is inside its limits too", file: "rooms/view", from: "        if !forms[k].allows(slice) { wrong += 1; continue }\n", to: "", finds: "a view that sorts itself shows the same" },
+    Guard { name: "what happens once is inside its limits too", file: "rooms/view", from: "        if !forms[k].allows(words[from..to]) {\n            t.finalize_once_slow", to: "        if false {\n            t.finalize_once_slow", finds: "a view that sorts itself shows the same" },
     Guard { name: "chat stays close", file: "rooms/host", from: "(to == seat || R.hears(h.room, seat, to))", to: "true", finds: "chat reaches whoever is close" },
     Guard { name: "chat stays out of a recording", file: "rooms/host", from: "    line.push_bytes(body)\n    for to in", to: "    line.push_bytes(body)\n    h.tape.main.push_bytes(body)\n    for to in", finds: "chat reaches whoever is close" },
     Guard { name: "whoever is too far behind begins anew", file: "rooms/host", from: "            h.places[seat].fresh = true\n        }\n", to: "        }\n", finds: "whoever is too far behind" },
@@ -83,7 +94,7 @@ priv const ROOM_GUARDS: [Guard; 152] = [
     Guard { name: "a player does not steer by the first answers alone", file: "rooms/guest", from: "if g.answers >= WARM { WARM_NS } else { COLD_NS }", to: "WARM_NS", finds: "a player steers as soon as" },
 
     // A room that is late, and a line that is slow.
-    Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
+    Guard { name: "the decoration goes first", file: "rooms/view", from: "        if forms[k].decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
     Guard { name: "a late room takes nobody else", file: "rooms/host", from: "        if h.level >= 3 { return .Some(.Busy) }\n", to: "", finds: "a room that is late" },
     Guard { name: "a slow line gets less", file: "rooms/host", from: "if h.places[seat].jams >= 4 {", to: "if false {", finds: "a line that cannot take everything" },
     Guard { name: "a line that recovered gets everything again", file: "rooms/host", from: "    h.eased(seat)\n", to: "", finds: "a line that cannot take everything" },
