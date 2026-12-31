@@ -373,7 +373,7 @@ fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64) {
             g.out.push(Parcel { to: 0, channel: (i + 1).to_u8(), bytes })
         }
     }
-    let out = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.with_capacity(64)
     out.push_u32_le(((now / 1000) & 0xffff_ffff).to_u32() | 1)
     out.push_u32_le(g.session.lanes[0].heard())
     out.push_u32_le(g.session.lanes[1].heard())

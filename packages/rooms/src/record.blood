@@ -33,6 +33,7 @@ pub trait Record {
 
 /// A number as it is stored: how far it is above the least. What lies outside of 32 bits becomes the greatest number there
 /// is, which no range contains.
+@inline
 pub fn above(value: i64, least: i64) -> u32 {
     let n = value - least
     if n < 0 || n >= 4_294_967_295 { 4_294_967_295 } else { n.to_u32() }
@@ -78,6 +79,7 @@ fn compile_forms(shapes: [Shape]) -> Vec<Form> {
     out
 }
 
+@inline
 fn Form.allows(f: Form, words: [u32]) -> bool {
     let n = f.fields.to_u64()
     if words.len() != n { return false }

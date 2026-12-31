@@ -35,6 +35,7 @@ fn Table.copy_from(mut dst: Table, src: Table) {
 
 fn Table.row(t: Table, i: u64, fields: u64) -> [u32] { t.words.view_of()[t.rows[i].at.to_u64()..t.rows[i].at.to_u64() + fields] }
 
+@inline
 fn Table.push(mut t: Table, kind: u8, far: bool, words: [u32]) {
     t.rows.push(Row { kind, far, at: t.words.len().to_u32() })
     for w in words { t.words.push(w) }
@@ -46,6 +47,11 @@ fn Table.insert_row(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) 
     if n > 0 {
         let last = t.rows[n - 1]
         let c = if last.kind != kind { if last.kind < kind { -1 } else { 1 } }
+            else if keys == 1 {
+                let lw = t.words[last.at.to_u64()]
+                let kw = words[0]
+                if lw < kw { -1 } else if lw > kw { 1 } else { 0 }
+            } else if keys == 0 { 0 }
             else { order(t.words.view_of()[last.at.to_u64()..last.at.to_u64() + keys], words, keys) }
         if c < 0 { t.push(kind, far, words); return false }
         if c == 0 { return true }
@@ -56,6 +62,11 @@ fn Table.insert_row(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) 
             let mid = lo + (hi - lo) / 2
             let other = t.rows[mid]
             let mc = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
+                else if keys == 1 {
+                    let ow = tw[other.at.to_u64()]
+                    let kw = words[0]
+                    if ow < kw { -1 } else if ow > kw { 1 } else { 0 }
+                } else if keys == 0 { 0 }
                 else { order(tw[other.at.to_u64()..other.at.to_u64() + keys], words, keys) }
             if mc == 0 { return true }
             if mc < 0 { lo = mid + 1 } else { hi = mid }
@@ -148,28 +159,43 @@ fn Table.digest_pair(t: Table, forms: [Form], a: u32, b: u32) -> (u32, u32) {
     (ha, hb)
 }
 
-/// Same as `digest_pair`, skipping decoration rows without copying the table.
-fn Table.digest_pair_bare(t: Table, forms: [Form], a: u32, b: u32) -> (u32, u32) {
+/// Computes (full, moves, plain, bare) in one pass over `t`.
+/// `plain` and `bare` share work with `full` and `moves` until the first decoration row.
+fn Table.digest_quad(t: Table, forms: [Form], a: u32, b: u32) -> (u32, u32, u32, u32) {
     let ha = a ^ 0x9e3779b9
     let hb = b ^ 0x9e3779b9
+    let pa = ha
+    let pb = hb
+    let split = false
     let rows = t.rows.view_of()
     let words = t.words.view_of()
     for r in rows {
         let idx = r.kind.to_u64() - 1
-        if forms[idx].decoration { continue }
         let k = r.kind.to_u32()
-        ha = blend(ha, k)
-        hb = blend(hb, k)
         let n = forms[idx].fields.to_u64()
         let at = r.at.to_u64()
-        for w in words[at..at + n] {
-            ha = blend(ha, w)
-            hb = blend(hb, w)
+        if forms[idx].decoration {
+            if !split { pa = ha; pb = hb; split = true }
+            ha = blend(ha, k)
+            hb = blend(hb, k)
+            for w in words[at..at + n] { ha = blend(ha, w); hb = blend(hb, w) }
+        } else if split {
+            ha = blend(ha, k); hb = blend(hb, k)
+            pa = blend(pa, k); pb = blend(pb, k)
+            for w in words[at..at + n] {
+                ha = blend(ha, w); hb = blend(hb, w)
+                pa = blend(pa, w); pb = blend(pb, w)
+            }
+        } else {
+            ha = blend(ha, k)
+            hb = blend(hb, k)
+            for w in words[at..at + n] { ha = blend(ha, w); hb = blend(hb, w) }
         }
     }
-    (ha, hb)
+    if !split { (ha, hb, ha, hb) } else { (ha, hb, pa, pb) }
 }
 
+@inline
 fn blend(h: u32, w: u32) -> u32 {
     let n = (h ^ w).wrapping_mul(0x01000193)
     n ^ (n >> 15)

@@ -24,7 +24,7 @@ pub fn Lane.new() -> Lane { Lane {} }
 pub fn Lane.say(mut l: Lane, bytes: [u8]) -> Option<u32> {
     if bytes.len() > LONGEST || l.waiting() >= MOST_KEPT { return .None }
     l.said += 1
-    let copy = std.bytes.Bytes.new()
+    let copy = std.bytes.Bytes.with_capacity(bytes.len())
     copy.push_bytes(bytes)
     l.kept.push(Kept { number: l.said, bytes: copy })
     .Some(l.said)
@@ -75,7 +75,10 @@ pub fn Lane.take(mut l: Lane, number: u32) -> bool {
 pub fn Lane.confirm(mut l: Lane, heard: u32) -> bool {
     if heard > l.said { return false }
     while l.gone < l.kept.len() && l.kept[l.gone].number <= heard { l.gone += 1 }
-    if l.gone > 0 && l.gone * 2 >= l.kept.len() {
+    if l.gone == l.kept.len() {
+        l.kept.clear()
+        l.gone = 0
+    } else if l.gone > 0 && l.gone * 2 >= l.kept.len() {
         let gone = l.gone
         let rest: Vec<Kept> = []
         for one in move std.mem.replace(mut l.kept, []) { if gone > 0 { gone -= 1 } else { rest.push(move one) } }

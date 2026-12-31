@@ -190,12 +190,14 @@ fn opened<R: Room>(p: Piece) -> Reel fails { Parted } {
     reel
 }
 
-pub fn Replay.last<R: Room>(r: Replay<R>) -> u32 { let p = r.pieces[r.pieces.len() - 1]; p.first + p.ticks - 1 }
+pub fn Replay.last<R: Room>(r: Replay<R>) -> u32 {
+    let last = r.pieces.len() - 1
+    r.pieces[last].first + r.pieces[last].ticks - 1
+}
 
 /// What the next tick is given, before it is played. Whoever wants to play it differently changes it here.
 pub fn Replay.next<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) -> bool fails { Parted } {
-    let p = r.pieces[r.at]
-    if r.tick + 1 == p.first + p.ticks {
+    if r.tick + 1 == r.pieces[r.at].first + r.pieces[r.at].ticks {
         if r.at + 1 == r.pieces.len() { return false }
         r.at += 1
         let reel = opened<R>(r.pieces[r.at])?
@@ -238,7 +240,7 @@ pub fn Replay.play<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) fails { Pa
         }
         r.store.orders.clear()
     }
-    let p = r.pieces[r.at]
+    let p = PieceSpan { first: r.pieces[r.at].first, second: r.pieces[r.at].second, ticks: r.pieces[r.at].ticks }
     let done = r.tick + 1 - p.first
     if done % p.second == 0 || done == p.ticks {
         if hash(words(r.room)) != r.reel.hashes[((done - 1) / p.second).to_u64()] {
@@ -246,6 +248,9 @@ pub fn Replay.play<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) fails { Pa
         }
     }
 }
+
+@derive(Copy)
+struct PieceSpan { first: u32, second: u32, ticks: u32 }
 
 /// An order in words, such as Bake { who: 42, slices: 3 }.
 pub fn Order.said(o: Order, shapes: [Shape]) -> str { said(o.kind, o.words, shapes) }

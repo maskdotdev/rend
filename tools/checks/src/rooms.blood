@@ -49,7 +49,7 @@ priv const ROOM_GUARDS: [Guard; 130] = [
 
     // What players are told.
     Guard { name: "a seat gets its own view", file: "rooms/host", from: "R.view(h.room, seat, mut v)", to: "R.view(h.room, (seat + 1) % h.places.len(), mut v)", finds: "four players over 150 ms" },
-    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            out.put(GONE_ROW, b_rows[i].kind, forms[k_idx], b_words[ba..ba + forms[k_idx].keys.to_u64()])\n", to: "            let _ = forms[k_idx].keys\n", finds: "four players over 150 ms" },
+    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "                out.put(GONE_ROW, b_rows[i].kind, forms[k_idx], b_words[ba..ba + forms[k_idx].keys.to_u64()])\n", to: "                let _ = forms[k_idx].keys\n", finds: "four players over 150 ms" },
     Guard { name: "a message of changes fits into a datagram", file: "rooms/wire", from: "    if c.b.len() > SPAN - 140 { c.ends() }\n", to: "", finds: "many changes at once go in" },
     Guard { name: "a change waits for its picture", file: "rooms/guest", from: "        if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
     Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!forms[k].allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },

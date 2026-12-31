@@ -124,8 +124,10 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
                     sight_into(scratch_view, forms, true, mut s)
                     std.mem.swap(mut cache[c].view, mut scratch_view)
                     let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
-                    let (full, moves) = s.newest.digest_pair(forms, kept_tick, 0)
-                    let (plain, bare) = if has_decoration { s.newest.digest_pair_bare(forms, kept_tick, 0) } else { (full, moves) }
+                    let (full, moves, plain, bare) = if has_decoration { s.newest.digest_quad(forms, kept_tick, 0) } else {
+                        let (f, m) = s.newest.digest_pair(forms, kept_tick, 0)
+                        (f, m, f, m)
+                    }
                     t.full = full
                     t.moves = moves
                     t.kept = kept_zero
@@ -166,8 +168,10 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
                     let s = std.mem.replace(mut curr_sights[seat], Sight {})
                     sight_into(scratch_view, forms, true, mut s)
                     let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
-                    let (full, moves) = s.newest.digest_pair(forms, kept_tick, 0)
-                    let (plain, bare) = if has_decoration { s.newest.digest_pair_bare(forms, kept_tick, 0) } else { (full, moves) }
+                    let (full, moves, plain, bare) = if has_decoration { s.newest.digest_quad(forms, kept_tick, 0) } else {
+                        let (f, m) = s.newest.digest_pair(forms, kept_tick, 0)
+                        (f, m, f, m)
+                    }
                     t.full = full
                     t.moves = moves
                     t.kept = kept_zero
@@ -283,11 +287,39 @@ fn apart(x: i32, y: i32) -> u32 {
 }
 
 /// The value that this share of all, in thousandths, does not exceed.
+/// Uses zero-allocation 8-bit radix selection in linear time.
 pub fn share_of(all: [u32], thousandths: u64) -> u32 {
-    if all.is_empty() { return 0 }
-    let sorted = all.to_vec()
-    sorted.sort()
-    sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
+    let n = all.len()
+    if n == 0 { return 0 }
+    let target = std.num.min(n * thousandths / 1000, n - 1)
+    let max_v = 0u32
+    for i in 0..n { if all[i] > max_v { max_v = all[i] } }
+    if max_v == 0 { return 0 }
+    let shift = if max_v < 256 { 0u32 } else if max_v < 65_536 { 8u32 } else if max_v < 16_777_216 { 16u32 } else { 24u32 }
+    let prefix = 0u32
+    let mask = 0u32
+    let rem = target
+    while true {
+        let bins: [u64; 256] = [0u64; 256]
+        if mask == 0 {
+            for i in 0..n { bins[((all[i] >> shift) & 255).to_u64()] += 1 }
+        } else {
+            for i in 0..n {
+                let v = all[i]
+                if (v & mask) == prefix { bins[((v >> shift) & 255).to_u64()] += 1 }
+            }
+        }
+        let chosen = 0u32
+        for b in 0..256u64 {
+            if rem < bins[b] { chosen = b.to_u32(); break }
+            rem -= bins[b]
+        }
+        prefix |= chosen << shift
+        if shift == 0 { return prefix }
+        mask |= 255u32 << shift
+        shift -= 8
+    }
+    prefix
 }
 
 /// How many non-decoration records here have a key that is not in the other table.
@@ -335,25 +367,26 @@ struct Leaf { tick: u32, moves: bool, tap: u64, from: u64, to: u64 }
 fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
     let out: Vec<Leaf> = Vec.with_capacity(taps.len())
     for i in 0..taps.len() {
-        let t = taps[i]
-        let bytes = t.bytes.view_of()
-        if t.channel == FACTS {
-            if bytes.len() < 9 { wrong.push("A change in tick ${t.tick} is too short."); continue }
+        let tick = taps[i].tick
+        let channel = taps[i].channel
+        let bytes = taps[i].bytes.view_of()
+        if channel == FACTS {
+            if bytes.len() < 9 { wrong.push("A change in tick ${tick} is too short."); continue }
             out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 4), moves: false, tap: i, from: 4, to: bytes.len() })
-        } else if t.channel == net.LOOSE {
-            if bytes.len() < 28 { wrong.push("A picture in tick ${t.tick} is too short."); continue }
+        } else if channel == net.LOOSE {
+            if bytes.len() < 28 { wrong.push("A picture in tick ${tick} is too short."); continue }
             let used = 0u64
-            skip_rows(bytes[27..], forms, mut used) ?? { wrong.push("A picture in tick ${t.tick} cannot be read."); continue }
+            skip_rows(bytes[27..], forms, mut used) ?? { wrong.push("A picture in tick ${tick} cannot be read."); continue }
             out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 0), moves: true, tap: i, from: 27, to: 27 + used })
             let r = std.bytes.Reader.new(bytes[27 + used..])
             let copies = r.u8() ?? 0
             for _ in 0..copies {
                 let _ = r.u32_le()
                 let size = r.u16_le() ?? 0
-                let body = r.take(size.to_u64()) ?? { wrong.push("A copy in tick ${t.tick} is cut off."); break }
+                let body = r.take(size.to_u64()) ?? { wrong.push("A copy in tick ${tick} is cut off."); break }
                 if body.len() >= 5 { out.push(Leaf { tick: std.bytes.load_u32_le(body, 0), moves: false, tap: i, from: bytes.len() - r.remaining() - body.len(), to: bytes.len() - r.remaining() }) }
             }
-            if r.remaining() != 0 { wrong.push("A picture in tick ${t.tick} has ${r.remaining()} bytes that belong to nothing.") }
+            if r.remaining() != 0 { wrong.push("A picture in tick ${tick} has ${r.remaining()} bytes that belong to nothing.") }
         }
     }
     out.sort_by_key { l => l.tick }
@@ -382,11 +415,42 @@ fn check_leaf_at(l: Leaf, bytes: [u8], cm: u64, pm: u64, seats: u64, cache: [Jud
 fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, forms: [Form], shapes: [Shape], mut records: u64) -> Option<str> {
     let at = 0u64
     if l.moves {
+        let cursor = 0u64
+        let n_rows = now.newest.rows.view_of()
+        let n_words = now.newest.words.view_of()
+        let buf: [u32; 16] = [0u32; 16]
         while true {
             let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
             if kind == 0 { break }
             let count = bits(bytes, mut at, 8) ?? return .Some("cut off")
-            for _ in 0..count { if one_of(now.newest, forms, shapes, kind, bytes, mut at, false, true) is .Some(why) { return .Some(why) }; records += 1 }
+            if kind.to_u64() > forms.len() { return .Some("a record that has no name") }
+            let f_idx = kind.to_u64() - 1
+            let fields = forms[f_idx].fields.to_u64()
+            let keys = forms[f_idx].keys.to_u64()
+            let kind_u8 = kind.to_u8()
+            for _ in 0..count {
+                forms[f_idx].unpack_buf(bytes, mut at, fields, mut buf) ?? return .Some("cut off")
+                let words = buf[..fields]
+                // Picture rows arrive in sorted order of `now.newest`, so advance the cursor in O(1) when matching.
+                if cursor < n_rows.len() && n_rows[cursor].kind == kind_u8 {
+                    let ra = n_rows[cursor].at.to_u64()
+                    if same(n_words[ra..ra + fields], words) {
+                        cursor += 1
+                        records += 1
+                        continue
+                    }
+                }
+                let (found, pos) = now.newest.locate(kind_u8, buf[..keys], keys)
+                if found {
+                    let ra = n_rows[pos].at.to_u64()
+                    if same(n_words[ra..ra + fields], words) {
+                        cursor = pos + 1
+                        records += 1
+                        continue
+                    }
+                }
+                return .Some(said(kind_u8, words, shapes))
+            }
         }
     } else {
         at = 32

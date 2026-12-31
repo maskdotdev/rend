@@ -6,6 +6,9 @@ namespace rooms
 
 const MS: u64 = 1_000_000
 const SLOTS: u64 = 8192 // ms that something may be on its way
+const RING_SLOTS: u64 = 1024
+const RING_MASK: u64 = 1023
+const NONE_U32: u32 = 0xffff_ffff
 
 /// The way between one player and the room.
 @derive(Copy)
@@ -14,7 +17,8 @@ pub struct Road { pub delay_ms: u64 = 0, pub sway_ms: u64 = 0, pub loss: u64 = 0
 struct Reply { at: u64, order: Order }
 
 /// Beside the channels of a session there are 254, a line that opens, and 253, one that ends.
-struct Flight { line: u64, up: bool, channel: u8, bytes: std.bytes.Bytes }
+/// When `tap != NONE_U32`, the payload lives in `Match.taps[tap]` so it is never cloned.
+struct Flight { line: u64, up: bool, channel: u8, tap: u32 = NONE_U32, bytes: std.bytes.Bytes }
 
 /// One connection, of which a player may have had several. Each channel is a stream with an order of its own, and over a
 /// WebSocket all of them share one.
@@ -42,7 +46,15 @@ pub struct Match<R: Room, B: Bot, S: Shop> {
     priv still: Vec<u64> = [], // until when their computer does something else, and what comes for them lies there
     priv unread: Vec<Flight> = [],
     priv paths: Vec<Path> = [],
-    priv slots: Vec<Vec<Flight>> = [],
+    priv pool: Vec<Flight> = [],
+    priv pool_next: Vec<u32> = [],
+    priv pool_free: Vec<u32> = [],
+    priv ring_head: Vec<u32> = [],
+    priv ring_tail: Vec<u32> = [],
+    priv far: Vec<(u64, u32)> = [],
+    priv far_min: u64 = std.u64.MAX,
+    priv look_mask: [u64; 50] = [0u64; 50],
+    priv earliest_timeout: u64 = std.u64.MAX,
     priv answers: std.VecDeque<Reply> = std.VecDeque.new<Reply>(),
     priv due: u64 = 0,
     priv rng: std.rand.Rng
@@ -53,8 +65,15 @@ const AROUND: u64 = 28 + 27
 
 pub fn Match.new<R: Room, B: Bot, S: Shop>(plan: Plan, seed: u64, players: u64, road: Road) -> Match<R, B, S> {
     let rng = std.rand.seeded(seed)
-    let m = Match<R, B, S> { host: Host.new(plan.clone(), seed), shop: S.open(), road, rng, now: MS }
-    for _ in 0..SLOTS { m.slots.push([]) }
+    let m = Match<R, B, S> {
+        host: Host.new(plan.clone(), seed),
+        shop: S.open(),
+        road,
+        rng,
+        now: MS,
+        ring_head: Vec.filled(RING_SLOTS, NONE_U32),
+        ring_tail: Vec.filled(RING_SLOTS, NONE_U32)
+    }
     for i in 0..players {
         let guest: Guest<B> = Guest.new(plan.clone(), seed * 1000 + i)
         m.guests.push(move guest)
@@ -65,6 +84,11 @@ pub fn Match.new<R: Room, B: Bot, S: Shop>(plan: Plan, seed: u64, players: u64, 
         m.lines.push(.None)
         m.deaf.push(0)
         m.still.push(0)
+        if i < 64 {
+            for r in 0..50u64 {
+                if (r + i * 7) * 3 % 50 < 3 { m.look_mask[r] |= 1u64 << i }
+            }
+        }
     }
     m.fill()
     for i in 0..players { m.admit(i) }
@@ -113,12 +137,37 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
         while unread.try_pop() is .Some(f) { m.lands(move f) }
         if m.unread.is_empty() { m.unread = move unread }
     }
-    let idx = ms % SLOTS
-    if !m.slots[idx].is_empty() {
-        let slot = std.mem.replace(mut m.slots[idx], [])
-        slot.reverse()
-        while slot.try_pop() is .Some(f) { m.lands(move f) }
-        if m.slots[idx].is_empty() { m.slots[idx] = move slot }
+    if m.far_min <= ms {
+        let kept: Vec<(u64, u32)> = []
+        let next_min = std.u64.MAX
+        let due_ids: Vec<u32> = []
+        for entry in std.mem.replace(mut m.far, []) {
+            if entry.0 <= ms { due_ids.push(entry.1) }
+            else { next_min = std.num.min(next_min, entry.0); kept.push(entry) }
+        }
+        m.far = move kept
+        m.far_min = next_min
+        for id in due_ids {
+            let f = std.mem.replace(mut m.pool[id.to_u64()], Flight { line: 0, up: false, channel: 0, bytes: std.bytes.Bytes.new() })
+            m.pool_next[id.to_u64()] = NONE_U32
+            m.pool_free.push(id)
+            m.lands(move f)
+        }
+    }
+    let idx = ms & RING_MASK
+    let head = m.ring_head[idx]
+    if head != NONE_U32 {
+        m.ring_head[idx] = NONE_U32
+        m.ring_tail[idx] = NONE_U32
+        let cur = head
+        while cur != NONE_U32 {
+            let nxt = m.pool_next[cur.to_u64()]
+            let f = std.mem.replace(mut m.pool[cur.to_u64()], Flight { line: 0, up: false, channel: 0, bytes: std.bytes.Bytes.new() })
+            m.pool_next[cur.to_u64()] = NONE_U32
+            m.pool_free.push(cur)
+            m.lands(move f)
+            cur = nxt
+        }
     }
     while m.answers.front() is .Some(first) {
         if first.at > m.now { break }
@@ -143,7 +192,15 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
         let out = std.mem.replace(mut m.host.out, [])
         out.reverse()
         while out.try_pop() is .Some(p) {
-            if m.listens { if m.host.seat(p.to) is .Some(seat) { m.taps.push(Tap { tick: m.host.tick, seat, channel: p.channel, bytes: p.bytes.clone() }) } }
+            if m.listens {
+                if m.host.seat(p.to) is .Some(seat) {
+                    let tap_id = m.taps.len().to_u32()
+                    let size = p.bytes.len()
+                    m.taps.push(Tap { tick: m.host.tick, seat, channel: p.channel, bytes: move p.bytes })
+                    m.sends_tap(p.to, p.channel, tap_id, size)
+                    continue
+                }
+            }
             m.sends(p.to, false, p.channel, move p.bytes)
         }
         if m.host.out.is_empty() { m.host.out = move out }
@@ -152,13 +209,30 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
         for id in std.mem.replace(mut m.host.ended, []) { m.ends(id) }
     }
     let _ = m.host.tape.work()
-    for i in m.windows..m.guests.len() {
-        // A picture 60 times a second, each player at their own moment.
-        if m.now >= m.still[i] && (ms + i * 7) * 3 % 50 < 3 { m.pictures(i) }
+    // A picture 60 times a second, each player at their own moment.
+    let mask = if m.windows < 64 { m.look_mask[ms % 50] & (std.u64.MAX << m.windows) } else { 0u64 }
+    while mask != 0 {
+        let i = mask.trailing_zeros()
+        mask &= mask - 1
+        if m.now >= m.still[i] { m.pictures(i) }
     }
-    for i in 0..m.paths.len() {
-        // A line on which nothing has come for ten seconds is over, whoever thought otherwise.
-        if m.paths[i].open && m.now > m.paths[i].said + 10_000 * MS { m.paths[i].open = false; m.host.closed(i + 1) }
+    if m.guests.len() > 64 {
+        let start = std.num.max(m.windows, 64)
+        for i in start..m.guests.len() {
+            if m.now >= m.still[i] && (ms + i * 7) * 3 % 50 < 3 { m.pictures(i) }
+        }
+    }
+    if m.now > m.earliest_timeout {
+        let earliest = std.u64.MAX
+        for i in 0..m.paths.len() {
+            // A line on which nothing has come for ten seconds is over, whoever thought otherwise.
+            if m.paths[i].open {
+                let limit = m.paths[i].said + 10_000 * MS
+                if m.now > limit { m.paths[i].open = false; m.host.closed(i + 1) }
+                else { earliest = std.num.min(earliest, limit) }
+            }
+        }
+        m.earliest_timeout = earliest
     }
 }
 
@@ -176,6 +250,7 @@ fn Match.dials<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     m.hangs(i)
     let whole = m.guests[i].plain
     m.paths.push(Path { guest: i, whole, said: m.now })
+    m.earliest_timeout = std.num.min(m.earliest_timeout, m.now + 10_000 * MS)
     let id = m.paths.len()
     m.lines[i] = .Some(id)
     m.guests[i].dialed(m.guest_now(i))
@@ -223,11 +298,22 @@ fn Match.sends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: boo
     if id == 0 || id > m.paths.len() || !m.paths[id - 1].open { return }
     let i = m.paths[id - 1].guest
     if up { m.up[i] += bytes.len() + AROUND } else { m.down[i] += bytes.len() + AROUND }
-    m.post(id, up, channel, move bytes, 1)
+    m.post_flight(id, up, channel, NONE_U32, move bytes, 1)
+}
+
+fn Match.sends_tap<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, channel: u8, tap: u32, size: u64) {
+    if id == 0 || id > m.paths.len() || !m.paths[id - 1].open { return }
+    let i = m.paths[id - 1].guest
+    m.down[i] += size + AROUND
+    m.post_flight(id, false, channel, tap, std.bytes.Bytes.new(), 1)
+}
+
+fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, move bytes: std.bytes.Bytes, ways: u64) {
+    m.post_flight(id, up, channel, NONE_U32, move bytes, ways)
 }
 
 /// Puts something on its way. On a stream what is lost is sent again, and what follows on the same stream waits for it.
-fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, move bytes: std.bytes.Bytes, ways: u64) {
+fn Match.post_flight<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, tap: u32, move bytes: std.bytes.Bytes, ways: u64) {
     let path = m.paths[id - 1]
     let at = m.now
     for _ in 0..ways {
@@ -247,7 +333,26 @@ fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool
     }
     let ms = m.now / MS
     let slot = std.num.min(std.num.max(at / MS, ms + 1), ms + SLOTS - 1)
-    m.slots[slot % SLOTS].push(Flight { line: id, up, channel, bytes: move bytes })
+    let flight = Flight { line: id, up, channel, tap, bytes: move bytes }
+    let fid = if m.pool_free.try_pop() is .Some(reused) {
+        m.pool[reused.to_u64()] = move flight
+        m.pool_next[reused.to_u64()] = NONE_U32
+        reused
+    } else {
+        let fresh = m.pool.len().to_u32()
+        m.pool.push(move flight)
+        m.pool_next.push(NONE_U32)
+        fresh
+    }
+    if slot - ms < RING_SLOTS {
+        let idx = slot & RING_MASK
+        let tail = m.ring_tail[idx]
+        if tail == NONE_U32 { m.ring_head[idx] = fid } else { m.pool_next[tail.to_u64()] = fid }
+        m.ring_tail[idx] = fid
+    } else {
+        m.far.push((slot, fid))
+        if slot < m.far_min { m.far_min = slot }
+    }
 }
 
 fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) {
@@ -268,6 +373,7 @@ fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) 
     if m.lines[i] != .Some(f.line) { return }
     if f.channel == 254 { m.guests[i].opened() }
     else if f.channel == 253 { m.guests[i].dropped() }
+    else if f.tap != NONE_U32 { m.guests[i].heard(f.channel, m.taps[f.tap.to_u64()].bytes.view_of(), there) }
     else { m.guests[i].heard(f.channel, f.bytes.view_of(), there) }
     if f.channel == 254 { m.drains(i) }
 }

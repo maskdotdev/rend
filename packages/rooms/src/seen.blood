@@ -28,85 +28,96 @@ fn Seen.ensure_forms(mut s: Seen) {
 
 fn Seen.layout(s: Seen, kind: u8) -> (Way, u64) {
     let at = kind.to_u64() - 1
-    if !s.forms.is_empty() {
-        let f = s.forms[at]
-        (f.way, f.fields.to_u64())
-    } else {
-        let sh = s.shapes[at]
-        (sh.way, sh.fields.len())
-    }
+    if !s.forms.is_empty() { (s.forms[at].way, s.forms[at].fields.to_u64()) }
+    else { (s.shapes[at].way, s.shapes[at].fields.len()) }
 }
 
-/// Everything of this kind.
-pub fn Seen.all<T: Record>(s: Seen) -> Vec<T> {
-    let kind = T.kind()
-    let (way, fields) = s.layout(kind)
-    let table = match way { .Newest => s.newest, .Kept => s.kept, _ => s.once }
-    if way == .Newest || way == .Kept {
-        let (lo, hi) = table.kind_range(kind)
-        let out: Vec<T> = Vec.with_capacity(hi - lo)
-        let rows = table.rows.view_of()
-        let words = table.words.view_of()
-        for i in lo..hi {
-            let at = rows[i].at.to_u64()
-            out.push(T.get(words[at..at + fields]))
-        }
-        return out
+fn Table.all_sorted<T: Record>(t: Table, kind: u8, fields: u64) -> Vec<T> {
+    let (lo, hi) = t.kind_range(kind)
+    let out: Vec<T> = Vec.with_capacity(hi - lo)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        out.push(T.get(words[at..at + fields]))
     }
+    out
+}
+
+fn Table.all_scan<T: Record>(t: Table, kind: u8, fields: u64) -> Vec<T> {
     let out: Vec<T> = []
-    let rows = table.rows.view_of()
-    let words = table.words.view_of()
-    for r in rows {
-        if r.kind == kind {
-            let at = r.at.to_u64()
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
             out.push(T.get(words[at..at + fields]))
         }
     }
     out
 }
 
-/// Visits every record of this kind without building a list.
-pub fn Seen.each<T: Record>(s: Seen, f: (T) -> ()) {
+/// Everything of this kind.
+pub fn Seen.all<T: Record>(s: Seen) -> Vec<T> {
     let kind = T.kind()
     let (way, fields) = s.layout(kind)
-    let table = match way { .Newest => s.newest, .Kept => s.kept, _ => s.once }
-    let rows = table.rows.view_of()
-    let words = table.words.view_of()
-    if way == .Newest || way == .Kept {
-        let (lo, hi) = table.kind_range(kind)
-        for i in lo..hi {
-            let at = rows[i].at.to_u64()
-            f(T.get(words[at..at + fields]))
-        }
-        return
+    match way {
+        .Newest => s.newest.all_sorted<T>(kind, fields),
+        .Kept => s.kept.all_sorted<T>(kind, fields),
+        _ => s.once.all_scan<T>(kind, fields)
     }
-    for r in rows {
-        if r.kind == kind {
-            let at = r.at.to_u64()
+}
+
+fn Table.each_sorted<T: Record>(t: Table, kind: u8, fields: u64, f: (T) -> ()) {
+    let (lo, hi) = t.kind_range(kind)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        f(T.get(words[at..at + fields]))
+    }
+}
+
+fn Table.each_scan<T: Record>(t: Table, kind: u8, fields: u64, f: (T) -> ()) {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
             f(T.get(words[at..at + fields]))
         }
     }
 }
 
-/// Returns the first record of this kind for which `pred` holds, without building a list.
-pub fn Seen.find<T: Record>(s: Seen, pred: (T) -> bool) -> Option<T> {
+/// Visits every record of this kind without building a list.
+pub fn Seen.each<T: Record>(s: Seen, f: (T) -> ()) {
     let kind = T.kind()
     let (way, fields) = s.layout(kind)
-    let table = match way { .Newest => s.newest, .Kept => s.kept, _ => s.once }
-    let rows = table.rows.view_of()
-    let words = table.words.view_of()
-    if way == .Newest || way == .Kept {
-        let (lo, hi) = table.kind_range(kind)
-        for i in lo..hi {
-            let at = rows[i].at.to_u64()
-            let item = T.get(words[at..at + fields])
-            if pred(item) { return .Some(item) }
-        }
-        return .None
+    match way {
+        .Newest => s.newest.each_sorted<T>(kind, fields, f),
+        .Kept => s.kept.each_sorted<T>(kind, fields, f),
+        _ => s.once.each_scan<T>(kind, fields, f)
     }
-    for r in rows {
-        if r.kind == kind {
-            let at = r.at.to_u64()
+}
+
+fn Table.find_sorted<T: Record>(t: Table, kind: u8, fields: u64, pred: (T) -> bool) -> Option<T> {
+    let (lo, hi) = t.kind_range(kind)
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in lo..hi {
+        let at = rows[i].at.to_u64()
+        let item = T.get(words[at..at + fields])
+        if pred(item) { return .Some(item) }
+    }
+    .None
+}
+
+fn Table.find_scan<T: Record>(t: Table, kind: u8, fields: u64, pred: (T) -> bool) -> Option<T> {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind == kind {
+            let at = rows[i].at.to_u64()
             let item = T.get(words[at..at + fields])
             if pred(item) { return .Some(item) }
         }
@@ -114,19 +125,27 @@ pub fn Seen.find<T: Record>(s: Seen, pred: (T) -> bool) -> Option<T> {
     .None
 }
 
-/// For what a player has only one of.
-pub fn Seen.one<T: Record>(s: Seen) -> Option<T> {
+/// Returns the first record of this kind for which `pred` holds, without building a list.
+pub fn Seen.find<T: Record>(s: Seen, pred: (T) -> bool) -> Option<T> {
     let kind = T.kind()
     let (way, fields) = s.layout(kind)
-    let table = match way { .Newest => s.newest, .Kept => s.kept, _ => s.once }
-    let rows = table.rows.view_of()
-    let words = table.words.view_of()
-    if way == .Newest || way == .Kept {
-        let (lo, hi) = table.kind_range(kind)
-        if lo == hi { return .None }
-        let at = rows[hi - 1].at.to_u64()
-        return .Some(T.get(words[at..at + fields]))
+    match way {
+        .Newest => s.newest.find_sorted<T>(kind, fields, pred),
+        .Kept => s.kept.find_sorted<T>(kind, fields, pred),
+        _ => s.once.find_scan<T>(kind, fields, pred)
     }
+}
+
+fn Table.one_sorted<T: Record>(t: Table, kind: u8, fields: u64) -> Option<T> {
+    let (lo, hi) = t.kind_range(kind)
+    if lo == hi { return .None }
+    let at = t.rows[hi - 1].at.to_u64()
+    .Some(T.get(t.words.view_of()[at..at + fields]))
+}
+
+fn Table.one_scan<T: Record>(t: Table, kind: u8, fields: u64) -> Option<T> {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
     let i = rows.len()
     while i > 0 {
         i -= 1
@@ -136,6 +155,17 @@ pub fn Seen.one<T: Record>(s: Seen) -> Option<T> {
         }
     }
     .None
+}
+
+/// For what a player has only one of.
+pub fn Seen.one<T: Record>(s: Seen) -> Option<T> {
+    let kind = T.kind()
+    let (way, fields) = s.layout(kind)
+    match way {
+        .Newest => s.newest.one_sorted<T>(kind, fields),
+        .Kept => s.kept.one_sorted<T>(kind, fields),
+        _ => s.once.one_scan<T>(kind, fields)
+    }
 }
 
 /// What a player wants beside walking.
