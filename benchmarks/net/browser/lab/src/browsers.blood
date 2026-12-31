@@ -1,29 +1,30 @@
 namespace net_lab
 
 // The browsers. Chromium and Firefox run in the network of a player. WebKit runs on the Mac outside, because there is none
-// with WebTransport for Linux, and whoever starts the container starts it.
+// with WebTransport for Linux, and whoever starts the container starts it. The same is true for the Mac app.
 
 const NATIVE: u8 = 0 // no browser, but the player of benchmarks/net/lab
 const CHROMIUM: u8 = 1
 const FIREFOX: u8 = 2
 const WEBKIT: u8 = 3
-const BROWSERS: [str; 4] = ["native", "Chromium", "Firefox", "WebKit"]
+const MAC: u8 = 4 // no browser either, but the app of the same game
+const BROWSERS: [str; 5] = ["native", "Chromium", "Firefox", "WebKit", "the Mac app"]
 
 /// The output of a browser goes into a file.
 const SHELL: str = r#"log=$1; shift; exec "$@" </dev/null >"$log" 2>&1"#
 
 /// What Firefox does by itself in its first minute would only be in the way.
-const CALM: [str; 15] = [
+const CALM: [str; 17] = [
     "browser.shell.checkDefaultBrowser\", false", "browser.startup.homepage_override.mstone\", \"ignore\"", "datareporting.policy.dataSubmissionEnabled\", false",
     "toolkit.telemetry.enabled\", false", "app.update.enabled\", false", "browser.safebrowsing.malware.enabled\", false", "browser.safebrowsing.phishing.enabled\", false",
     "network.captive-portal-service.enabled\", false", "network.connectivity-service.enabled\", false", "extensions.update.enabled\", false",
     "browser.aboutwelcome.enabled\", false", "browser.newtabpage.enabled\", false", "dom.disable_open_during_load\", false", "trailhead.firstrun.didSeeAboutWelcome\", true",
-    "remote.prefs.recommended\", false"
+    "remote.prefs.recommended\", false", "termsofuse.bypassNotification\", true", "browser.preonboarding.enabled\", false"
 ]
 
 /// With `draws` the page is a game and needs WebGL. There is no graphics card in the container, so the processor draws.
 fn browser_start(browser: u8, mine: str, hides: bool, draws: bool) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } fails { Broken } {
-    if browser == WEBKIT { return .None }
+    if browser == WEBKIT || browser == MAC { return .None }
     let profile = "${mine}.profile"
     folder(profile)?
     let words: Vec<str> = if browser == FIREFOX {

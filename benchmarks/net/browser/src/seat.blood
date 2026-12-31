@@ -1,0 +1,129 @@
+namespace net_browser
+
+// The Mac app plays on the Mac itself, beside the container. This program sits at its window and does for it what the lab's
+// script does in a page (`FRONT` in lab/src/evening.blood): it compares the clocks, brings the notes about each picture to the
+// page server at the window's place in the container, and does what that says. The app is the one that ./rend export makes,
+// with tests/games/room_qa.h in it. Its window is real, small and in front of the others, and never takes the keyboard.
+
+const NOTE: u64 = 144 // bytes about one picture, `ROW` in the lab
+const TELLS: u64 = 2_000_000_000 // from one report to the next
+const BEHIND: u64 = 30_000_000_000 // how long it is hidden
+const ALIKE: u64 = 100_000 // an answer that took so little longer than the quickest one says as much
+const TIMES: u64 = 10 // reports whose clocks count
+
+/// What time it is in the container, asked once.
+@derive(Copy)
+struct Told { took: u64, ahead: u64 } // how long the answer took, and what its clock showed when this program began
+
+/// Two computers never agree for long, so the newest of the good answers counts.
+fn agreed(all: [Told]) -> u64 {
+    let quickest = std.u64.MAX
+    for t in all { quickest = std.num.min(quickest, t.took) }
+    let ahead = 0u64
+    for t in all { if t.took <= quickest + ALIKE { ahead = t.ahead } }
+    ahead
+}
+
+/// The notes with their times counted from `zero`, in microseconds. The app notes the lower half of the time, which begins
+/// again every 71 minutes.
+fn counted(notes: [u8], zero: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let from = (zero / 1000 & 0xffff_ffff).to_u32()
+    for i in 0..notes.len / NOTE {
+        out.push_u32_le(std.bytes.load_u32_le(notes, i * NOTE).wrapping_sub(from))
+        out.push_bytes(notes[i * NOTE + 4..(i + 1) * NOTE])
+    }
+    out
+}
+
+/// The clock of the container. Each answer is asked for on a line of its own, as a page does.
+fn told(port: u64, zero: u64) -> Option<Told> needs { std.sys.Net, std.sys.Clock } {
+    let best: Option<Told> = .None
+    for _ in 0..8 {
+        let before = std.sys.Clock.now()
+        let said = fetched(port, "/now", .None) ?? continue
+        let took = std.sys.Clock.now() - before
+        let there = std.num.parse_u64(std.text.from_utf8_lossy(said.view_of())) ?? continue
+        if best is .Some(b) { if b.took <= took { continue } }
+        best = .Some(Told { took, ahead: there - (before + took / 2 - zero) })
+    }
+    best
+}
+
+fn posted(port: u64, path: str, body: [u8]) -> str needs { std.sys.Net, std.sys.Clock } fails { Stuck } {
+    let said = fetched(port, path, .Some(body)) ?? fail Stuck { why: "The lab does not answer any more" }
+    std.text.from_utf8_lossy(said.view_of())
+}
+
+/// Runs the container, and the app as soon as its page server is there.
+fn sit(move c: std.sys.Command, app: str, port: u64, folder: str) -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Stuck } {
+    let _ = ask("mkdir", ["-p", folder.clone()])?
+    let lab = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { e => fail Stuck { why: "docker: ${e}" } }
+    let there = false
+    while !there && (lab.wait_within(100_000_000) ?? .None) is .None { there = asks(port).starts_with("evening") }
+    if there {
+        try { plays(app, port, folder)? } catch { Stuck { why } => {
+            // The lab hears of it and comes to its end by itself. Only then the container is gone.
+            let _ = fetched(port, "/error", .Some(std.bytes.of_str(why).view_of()))
+            let _ = fetched(port, "/done", .Some([]))
+        } }
+    }
+    if (lab.close_exit() catch { e => fail Stuck { why: "docker: ${e}" } }) is .Code { code } { code } else { 1 }
+}
+
+fn plays(app: str, port: u64, folder: str) needs { std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Stuck } {
+    let zero = std.sys.Clock.now()
+    let c = std.sys.command("/usr/bin/env")
+    for w in ["WINDOW=1", "TAPE=${folder}/tape", app.clone(), "--room", "http://127.0.0.1:${port}/room"] { std.sys.arg(mut c, w) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch { e => fail Stuck { why: "The app: ${e}" } }
+    let done: Option<str> = try { looks_after(mut child, port, folder, zero)?; .None } catch { Stuck { why } => .Some(why) }
+    child.abort()
+    if done is .Some(why) { fail Stuck { why } }
+}
+
+fn orders(mut app: std.sys.IoChild, letter: str) fails { Stuck } { app.write_all(std.bytes.of_str(letter).view_of()) catch { e => fail Stuck { why: "The app takes no orders: ${e}" } } }
+
+fn looks_after(mut app: std.sys.IoChild, port: u64, folder: str, zero: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Stuck } {
+    let (got, said) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let clocks: Vec<Told> = []
+    let (next, back) = (zero + TELLS, 0u64)
+    let seen = ""
+    while true {
+        let _ = app.read_stdout_within(mut got, 20_000_000) ?? 0
+        let _ = app.read_stderr_within(mut said, 0) ?? 0
+        if (app.wait_within(0) ?? .None) is .Some(_) { fail Stuck { why: "The app ended by itself. ${std.text.from_utf8_lossy(said.view_of())}" } }
+        let now = std.sys.Clock.now()
+        if back > 0 && now >= back {
+            back = 0
+            seen = "${seen}visible ${(now - zero) / 1000}\n"
+            orders(mut app, "s")?
+            let _ = posted(port, "/show", [])?
+        }
+        if now < next { continue }
+        next = now + TELLS
+        if told(port, zero) is .Some(t) { clocks.push(t) }
+        if clocks.is_empty() { fail Stuck { why: "The clock of the lab does not answer" } }
+        let whole = got.len() / NOTE * NOTE
+        let chunk = std.bytes.Bytes.new()
+        chunk.push_u64_le(agreed(clocks[clocks.len().saturating_sub(TIMES)..]))
+        chunk.push_bytes(counted(got.view_of()[..whole], zero).view_of())
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(got.view_of()[whole..])
+        got = move rest
+        let order = posted(port, "/chunk", chunk.view_of())?
+        if order == "end" { break }
+        if order == "hide" {
+            seen = "${seen}hidden ${(std.sys.Clock.now() - zero) / 1000}\n"
+            orders(mut app, "h")?
+            let _ = posted(port, "/hide", [])?
+            back = std.sys.Clock.now() + BEHIND
+        }
+    }
+    orders(mut app, "e")?
+    let end = app.wait_within(20_000_000_000) ?? .None
+    if end != .Some(.Code { code: 0 }) { fail Stuck { why: "The app kept no recording. ${std.text.from_utf8_lossy(said.view_of())}" } }
+    if said.len() > 0 { let _ = posted(port, "/error", said.view_of())? }
+    let _ = posted(port, "/tape", (std.sys.Fs.read("${folder}/tape") catch { e => fail Stuck { why: "${e}" } }).view_of())?
+    let _ = posted(port, "/seen", std.bytes.of_str(seen).view_of())?
+    let _ = posted(port, "/done", [])?
+}

@@ -13,6 +13,7 @@ The [native lab](../README.md) showed that movement in datagrams stays fresh whe
 ./rend blood run net_browser.main -- certificates          # which certificates a page may accept
 ./rend blood run net_browser.main -- proof                 # which packets were UDP, and which of them Linux dropped
 ./rend blood run net_browser.main -- room browser=2 seconds=600 delay=150 loss=50   # a real game in a room of 16
+./rend blood run net_browser.main -- room browser=124 seconds=600                   # Chromium, Firefox and the Mac app in one room
 ./rend blood run net_browser.main -- judge browser=2 delay=150 loss=50              # judges the last such evening again
 ./rend blood run net_browser.main -- shots                 # hits that the room does not confirm, thousands of them, in memory
 ./rend blood run net_browser.main -- patch                 # the tests of the patched http.h3, and a fault they notice
@@ -20,7 +21,7 @@ The [native lab](../README.md) showed that movement in datagrams stays fresh whe
 ./rend blood run net_bench.main -- replay .rend/net-browser/out/chromium   # the tapes again, without a server
 ```
 
-You need Docker and about 1.5 GB. Chromium and Firefox come with a fixed SHA-256 and stay in `.rend/net-browser`. The table, a line of numbers for each play and the tapes are in `.rend/net-browser/out`. `browser=1` is Chromium, `2` Firefox and `3` the WebKit that Playwright installs.
+You need Docker and about 1.5 GB. Chromium and Firefox come with a fixed SHA-256 and stay in `.rend/net-browser`. The table, a line of numbers for each play and the tapes are in `.rend/net-browser/out`. `browser=1` is Chromium, `2` Firefox and `3` the WebKit that Playwright installs. `room` also takes `4`, the Mac app of the same game, and several digits for windows that play in one room. WebKit plays only by itself.
 
 ## The answer
 
@@ -187,4 +188,4 @@ The limits were fixed before anything was measured. `room` prints what was misse
 
 ## Where things are
 
-`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `ends.blood` there ends thousands of sessions in four ways. `evening.blood` plays a game in a full room and `evening_judge.blood` judges it. `shots/` lets sixteen windows of Orchard throw at each other in memory. `src/` stages all of it as a workspace of its own and starts it. The server of its sessions is `platform/net/hall`, the one that every [room](../../../docs/rooms.md) uses, so the trials here test what ships.
+`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `ends.blood` there ends thousands of sessions in four ways. `evening.blood` plays a game in a full room and `evening_judge.blood` judges it. `src/seat.blood` sits at the Mac app and does for it what the lab's script does in a page. `shots/` lets sixteen windows of Orchard throw at each other in memory. `src/` stages all of it as a workspace of its own and starts it. The server of its sessions is `platform/net/hall`, the one that every [room](../../../docs/rooms.md) uses, so the trials here test what ships.

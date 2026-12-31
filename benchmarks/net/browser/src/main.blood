@@ -11,6 +11,7 @@ namespace net_browser
 //   ./rend blood run net_browser.main -- certificates which certificates a browser takes without an authority
 //   ./rend blood run net_browser.main -- proof        which packets were UDP, and which of them Linux dropped
 //   ./rend blood run net_browser.main -- room         a minute of a real game in a full room, for example browser=2 seconds=600 delay=150 loss=50
+//   ./rend blood run net_browser.main -- room browser=124   the same with three windows in one room, the third the Mac app
 //   ./rend blood run net_browser.main -- judge        judges the last such evening again, with the same words
 //   ./rend blood run net_browser.main -- shots        hits that the picture showed and the room did not confirm, in memory, for example back=150 loss=20
 //   ./rend blood run net_browser.main -- patch        the tests of `http.h3` with the patch, and a fault in it that they notice
@@ -135,5 +136,7 @@ fn check() -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Stuck } {
     let _ = blood(STAGE, ["check", "net_lab", "net_page", "--all-errors"])?
     let said = blood(STAGE, ["test", "net_page", "--format=compact"])?.split("\n")
     std.sys.Stdio.eprintln("The types of the lab and the page are right. Tests of the page: ${said[said.len() - 1]}")
+    let mac = ask("./rend", ["blood", "test", "benchmarks/net/browser", "--format=compact"])?.split("\n")
+    std.sys.Stdio.eprintln("Tests of the seat at the Mac app: ${mac[mac.len() - 1]}")
     0
 }

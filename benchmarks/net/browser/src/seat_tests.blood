@@ -1,0 +1,30 @@
+namespace net_browser
+
+test "seat: the newest of the good answers says how far the clock of the lab is ahead" {
+    // Each answer is off by at most half the time that it took. The slow one in the middle is wrong by that much.
+    let all = [Told { took: 900_000, ahead: 5_000_000 }, Told { took: 20_000_000, ahead: 15_000_000 }, Told { took: 950_000, ahead: 5_100_000 }]
+    assert agreed(all) == 5_100_000
+    // A slow answer at the end does not take the place of a good one before it.
+    assert agreed(all[..2]) == 5_000_000
+    // One that is really quicker does, however old the others are.
+    assert agreed([all[0], all[2], Told { took: 300_000, ahead: 5_200_000 }]) == 5_200_000
+    assert agreed(all[1..2]) == 15_000_000
+}
+
+test "seat: the times of the app's notes go on when its clock begins again" {
+    let notes = std.bytes.Bytes.new()
+    let zero = ((3u64 << 32) + 0xffff_ff00) * 1000 // 256 µs before the lower half of the time is full
+    for (at, k) in [(0xffff_ff40u32, 7u32), (0x0000_0100, 8), (0x0000_4100, 9)] {
+        notes.push_u32_le(at)
+        for _ in 1..NOTE / 4 { notes.push_u32_le(k) }
+    }
+    notes.push_u32_le(1) // the beginning of a note that is still being written
+    let out = counted(notes.view_of(), zero)
+    assert out.len() == 3 * NOTE
+    let want: [(u32, u32); 3] = [(64, 7), (512, 8), (16896, 9)]
+    for i in 0..3u64 {
+        let (at, k) = want[i]
+        assert std.bytes.load_u32_le(out.view_of(), i * NOTE) == at
+        for n in 1..NOTE / 4 { assert std.bytes.load_u32_le(out.view_of(), i * NOTE + n * 4) == k }
+    }
+}

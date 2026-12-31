@@ -1,10 +1,11 @@
 namespace net_browser
 
-// A whole evening of a real game: the page that ./rend export makes of Orchard, in a room of sixteen that ./rend room keeps,
-// on a line that loses packets. lab/src/evening.blood plays it and lab/src/evening_judge.blood judges it.
+// A whole evening of a real game: the page or the Mac app that ./rend export makes of Orchard, or several of them together, in
+// a room of sixteen that ./rend room keeps, on lines that lose packets. lab/src/evening.blood plays it, seat.blood sits at the
+// Mac app, and lab/src/evening_judge.blood judges it.
 //
 // The game is a copy with a few more lines, which play it as its own bot does and put at the end of its world what the judge
-// has to compare. The lines use nothing but what every author gets, and the room and the page are built from the same copy.
+// has to compare. The lines use nothing but what every author gets, and the room, the page and the app are built from the same copy.
 
 const EVENING: str = ".rend/net-browser/room"
 
@@ -102,17 +103,33 @@ fn number(words: [str], name: str, or: u64) -> u64 fails { Stuck } {
     or
 }
 
+/// Builds the app of the game in this folder, with what the lab needs to hear from it. Returns its program.
+fn app_of(game: str, here: str) -> str needs { std.sys.Process } fails { Stuck } {
+    let tool = ask("./rend", ["projects-path"])?
+    let options = r#""options":{"qa":true,"qaHeader":"tests/games/room_qa.h"}"#
+    let made = ask("sh", ["-c", r#"p=$(echo null | "$0" "$1" "$1" game "$2") && printf '{"project":%s,%s}' "$p" "$3" | "$0" "$1" "$1" app-build"#, tool, here.clone(), game.clone(), options])?
+    let program = ask("find", ["${made}/Contents/MacOS", "-type", "f"])?
+    if made == "" || program == "" || program.contains("\n") { fail Stuck { why: "The project tool made no app of ${game}" } }
+    program
+}
+
 /// Builds the room, the page and the lab, and plays or judges one evening. Two evenings have two names.
 fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Stuck } {
-    let browser = number(words, "browser", 1)?
+    // One digit for each window that plays in this room.
+    let windows: Vec<u64> = []
+    let digits = number(words, "browser", 1)?
+    while digits > 0 { windows.push(digits % 10); digits /= 10 }
+    windows.reverse()
     let back = number(words, "back", 0)?
-    if browser < 1 || browser > 3 { fail Stuck { why: "browser=1 is Chromium, 2 Firefox and 3 WebKit" } }
+    let (webkit, app) = (windows.contains(3), windows.contains(4))
+    if windows.is_empty() || windows.any({ w => w == 0 || w > 4 }) || webkit && windows.len() > 1 || windows.filter({ w => w == 4 }).len() > 1 { fail Stuck { why: "browser=1 is Chromium, 2 Firefox, 3 WebKit and 4 the Mac app. Several digits are windows in the same room, but WebKit comes alone and only one app fits" } }
     let all: Vec<str> = [if what == "judge" { "judge" } else { "evening" }]
-    let named = false
-    for w in words { if w.starts_with("name=") { named = true }; if !w.starts_with("back=") && w.contains("=") { all.push(w.clone()) } }
-    if !named {
-        let name = ["", "chromium", "firefox", "webkit"][browser]
-        all.push("name=evening-${name}-${number(words, "delay", 150)?}-${number(words, "loss", 50)?}${if number(words, "muted", 0)? == 1 { "-muted" } else { "" }}${if number(words, "hides", 0)? == 1 { "-hidden" } else { "" }}${if back > 0 { "-back${back}" } else { "" }}")
+    let name = ""
+    for w in words { if w.starts_with("name=") { name = w[5..].clone() }; if !w.starts_with("back=") && w.contains("=") { all.push(w.clone()) } }
+    if name == "" {
+        let which = std.text.join([["", "chromium", "firefox", "webkit", "mac"][w].clone() for w in windows], "-")
+        name = "evening-${which}-${number(words, "delay", 150)?}-${number(words, "loss", 50)?}${if number(words, "muted", 0)? == 1 { "-muted" } else { "" }}${if number(words, "hides", 0)? == 1 { "-hidden" } else { "" }}${if back > 0 { "-back${back}" } else { "" }}"
+        all.push("name=${name}")
     }
     let folder = "${here}/${EVENING}"
     let _ = ask("mkdir", ["-p", folder.clone()])?
@@ -128,22 +145,38 @@ fn evening(what: str, words: Vec<str>, here: str, browsers: str) -> u8 needs { s
     }
     let c = std.sys.command("docker")
     for w in ["run", "--rm", "--init", "--name", "rend-net-browser-run", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN", "--shm-size", "1g", "--tmpfs", "/match:size=2g,mode=700"] { std.sys.arg(mut c, w) }
-    let ports: Vec<str> = if browser == 3 && what != "judge" { ["-p", "127.0.0.1:4433:4433/tcp", "-p", "127.0.0.1:4435:4435/udp", "-p", "127.0.0.1:${page_port(0, 0)}:8080/tcp"] } else { ["--network", "none"] }
-    for w in ports { std.sys.arg(mut c, w) }
-    if what != "judge" {
-        std.sys.Stdio.eprintln("Building the room and the page of Orchard")
+    let plays = what != "judge"
+    if plays && (webkit || app) {
+        for i in 0..windows.len() {
+            if windows[i] < 3 { continue }
+            for p in ["${game_port(i, 0)}:${game_port(i, 0)}/tcp", "${game_port(i, 0)}:${game_port(i, 0)}/udp", "${game_port(i, 2)}:${game_port(i, 2)}/udp", "${page_port(i, 0)}:${page_port(i, 0) - 10_000}/tcp"] { std.sys.arg(mut c, "-p"); std.sys.arg(mut c, "127.0.0.1:${p}") }
+        }
+    } else { for w in ["--network", "none"] { std.sys.arg(mut c, w) } }
+    let seat = ""
+    if plays {
+        std.sys.Stdio.eprintln("Building the room, the page${if app { " and the app" } else { "" }} of Orchard")
         orchard(back)?
         let game = "${folder}/orchard"
-        let _ = ask("rm", ["-rf", "${folder}/page"])?
-        let _ = ask("./rend", ["export", game.clone(), "--target", "web", "--out", "${folder}/page"])?
-        let page = ask("sh", ["-c", "find ${folder}/page -path '*/web/index.html'"])?
-        if page == "" || page.contains("\n") { fail Stuck { why: "The export left no page in ${folder}/page" } }
+        // Docker may go on seeing what stood in a folder before, so what this evening plays gets one that was never there.
+        let fresh = "${folder}/played-${std.sys.Clock.now()}"
+        let _ = ask("sh", ["-c", "rm -rf ${folder}/played-* && mkdir -p ${fresh}/app"])?
+        let _ = ask("./rend", ["export", game.clone(), "--target", "web", "--out", "${fresh}/page"])?
+        let page = ask("sh", ["-c", "find ${fresh}/page -path '*/web/index.html'"])?
+        if page == "" || page.contains("\n") { fail Stuck { why: "The export left no page in ${fresh}/page" } }
+        if app { seat = app_of(game, here)? }
         let program = ask(ask("./rend", ["projects-path"])?, [here.clone(), here.clone(), "match", "${EVENING}/orchard"])?
-        let _ = ask("sh", ["-c", "rm -rf ${folder}/app && mkdir ${folder}/app && cp ${program} ${folder}/app/match"])?
-        for (from, to) in [("${folder}/app", "/app"), (page.replace("/index.html", ""), "/page")] { std.sys.arg(mut c, "-v"); std.sys.arg(mut c, "${from}:${to}:ro") }
+        let _ = ask("cp", [program, "${fresh}/app/match"])?
+        for (from, to) in [("${fresh}/app", "/app"), (page.replace("/index.html", ""), "/page")] { std.sys.arg(mut c, "-v"); std.sys.arg(mut c, "${from}:${to}:ro") }
     }
     for w in ["-v", "${here}/${OUT}:/out", "-v", "${browsers}/${BROWSERS[0].folder()}:/chromium:ro", "-v", "${browsers}/${BROWSERS[1].folder()}:/firefox:ro", "-v", "${lab}:/lab-program:ro", IMAGE.clone(), "/lab-program"] { std.sys.arg(mut c, w) }
     for w in all { std.sys.arg(mut c, w) }
-    if browser == 3 && what != "judge" { return attend(move c, "${here}/${HOME}/webkit")? }
-    run(move c)?
+    if !plays { return run(move c)? }
+    let end = if webkit { attend(move c, "${here}/${HOME}/webkit")? } else if app { sit(move c, seat, page_port(windows.index_of(4) ?? 0, 0), "${here}/${HOME}/mac")? } else { run(move c)? }
+    // Every window recorded what it played. Without any network the recording has to end in the same world.
+    for tape in ask("sh", ["-c", "find ${here}/${OUT}/${name} -name tape -size +0 | LC_ALL=C sort"])?.split("\n") {
+        if tape == "" { continue }
+        let _ = ask("./rend", ["replay", "${EVENING}/orchard", tape.clone()])?
+        std.sys.Stdio.eprintln("  ${tape[here.len() + 1..]} plays again and ends as it did")
+    }
+    end
 }
