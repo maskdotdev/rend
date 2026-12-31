@@ -145,9 +145,11 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 | `rooms.TAKEN` | the same player went on in another window | `join()` takes the seat back |
 | `rooms.OLD` | this page and the room are different versions | loading the page again |
 
-**A shot is judged by what the player saw.** `ask` tells the room which picture that was, and the room looks back to it, as far as `back` allows. For somebody 150 ms away that is 230 to 300 ms: the way there and back, two ticks to spare, and the moment until the next picture. In Orchard, which has `"back": 300`, the room confirmed all 4,506 hits that the pictures showed at 2% loss. With 150 it refused 280 of 4,501. Only players who are that far away use so much of it. The price is that somebody can be hit that long after they went out of sight. Decide a hit for the picture with `own()`, `then_…` and the same function as the rules, and it is what the room will say.
+**A shot is judged by what the player saw.** `ask` tells the room which picture that was, and the room looks back to it, as far as `back` allows. For somebody 150 ms away that is 230 to 300 ms: the way there and back, two ticks to spare, and the moment until the next picture. In Orchard, which has `"back": 300`, the room refused none of the 4,510 hits that the pictures showed at 2% loss. With 150 it refused 280 of 4,501. Only players who are that far away use so much of it. The price is that somebody can be hit that long after they went out of sight. Decide a hit for the picture with `own()`, `then_…` and the same function as the rules, and it is what the room will say.
 
 **What `view` hides needs two more lines in the rules**, or a player sees hits that never come true. A shot passes over whoever was hidden from the shooter in that picture, because the shooter's own picture could not know that somebody was in the way. And whoever shot hears of the hit, even if the other one is hidden by then. Orchard's `hidden` does both for the high grass. Without it 38 of 4,470 hits were never confirmed.
+
+**What it adds to a page** is about 30 KB with Brotli: 28 for the player's side in the module and 1.5 for the script that opens the line. The plan allowed 10 and that is missed. A game without a room does not change by a byte.
 
 **A page in the background** draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
