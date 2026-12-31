@@ -97,4 +97,6 @@ open({ url: "wss://old.example", speak(send, hear) {
 } })
 ```
 
+If this server speaks something longer or binary, [write the reading and writing in Blood](worlds.md#read-a-foreign-protocol-in-blood) and call it here.
+
 A greeting may take several steps. Say `welcome` once all of them are done. News that comes before waits for it. Give it a `memory` only if the server recognises a repeated `id`. Some servers do so only if the whole message is the same, so keep with the `id` whatever else you number, and send the same again. If your server tells its time with other messages and not with a pong, pass on `["time", milliseconds]` when you read one. If it says only in the end of the line why it hangs up, add `gone(code, reason)` beside `got` and hear `["over", "elsewhere"]` or `["over", "refused"]` there. Without it the page comes back by itself. `url` can also be a function that returns a socket, for one with headers or a protocol.

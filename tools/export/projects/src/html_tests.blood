@@ -186,6 +186,12 @@ test "only what a game asks for enters its page" {
             r#"{"playtest":true,"online":true}"#)?
         assert html_needed(packets) == "packet-presenter.mjs playtest.mjs event-sound.mjs sound.json files.mjs messages.mjs net.mjs connection.mjs"
         assert html_imports(packets)[3].names == "SOUNDS"
+        let coded = html_planned(r#"{"messages":{"adapter":"examples/a/net.mjs","connection":true,"codec":{"input":8,"output":9}}}"#, "{}")?
+        for (plan, adapter, on) in [(packets, "withConnection(connectMessages)", false), (coded, "(link => withConnection(connectMessages)({ ...link, codec }))", true)] {
+            let values = html_values(plan, HtmlParts { code: [], images: [], sounds: [], shown: true, heard: false }, "{}", 0)
+            assert values.lookup("ADAPTER") == .Some(adapter.clone()) && values.lookup("CODEC") == .Some("$on")
+            assert [one.names.clone() for one in html_imports(plan)].any({ name => name == "{ createCodec }" }) == on
+        }
         for (settings, wanted) in [("\"files\":[]", "{ createPictures }"), ("\"files\":[],\"bake\":\"smaller\"", "{ createBaked as createPictures }"),
             ("\"files\":[],\"bake\":true,\"mipFirst\":true", "{ createProgressive as createPictures }"),
             ("\"files\":[],\"bake\":true,\"mipFirst\":true,\"residencyMiB\":64", "{ createAdaptive as createPictures, primePictures }"),

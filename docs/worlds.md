@@ -434,6 +434,7 @@ Say in `export.json` how much there can be of each. Nothing is left out without 
 - **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
 - **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
 - **`connection`** gives the adapter [a connection that looks after itself](#keep-the-connection).
+- **`codec`** lets the adapter [read and write a foreign protocol in Blood](#read-a-foreign-protocol-in-blood).
 - **`requests`** is the most that the game may [ask for](#ask-for-something) in one tick, from 1 to 64.
 - **`facts`** names what the adapter [keeps true](#know-what-the-server-knows) in the world, up to 32 of them. `words` is their length, up to 1,024. With `rows`, up to 65,535, it is a list.
 
@@ -615,6 +616,60 @@ After a break the first attempt comes within two seconds and later ones within u
 What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
 
 A page with it is 4,268 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+
+### Read a foreign protocol in Blood
+
+A server that exists already speaks its own language. The game can bring the code that reads and writes it, so that the adapter only passes bytes on. Say how many bytes go in and come out at most, each from 1 to 1,048,576.
+
+```json
+"messages": { "words": 3, "queue": 4, "adapter": "server.mjs", "connection": true,
+  "codec": { "input": 65536, "output": 65536 }, "facts": { "gauges": { "rows": 40, "words": 3 } } }
+```
+
+Write one function in the namespace of the game. The operations and what they mean are yours.
+
+```blood
+pub fn codec(operation: u32, input: [u8], mut output: [u8]) -> Option<u64> {
+    match operation {
+        READ => read_lines(input, mut output), // a message of the server to rows of three words
+        OPEN => open_gate(input, mut output),  // the words of a request to a line for the server
+        _ => .None,
+    }
+}
+```
+
+It returns how many bytes of `output` count, or `.None` to refuse. It gets no world and has no clock, network or files. The same input has to give the same output, so keep nothing between two calls. `output` begins with zeros. **Whatever comes from outside can be wrong**, so check it and return `.None`. An index outside a slice stops the game, as it does everywhere else.
+
+`connect` gets `codec`. Here it stands behind [`speak`](connection.md#a-server-that-speaks-something-else).
+
+```js
+export function connect({ codec, open, facts }) {
+  open({
+    url: "wss://old.example",
+    speak: (send, hear) => ({
+      tell([kind, page, n, upto, words]) {
+        if (kind === "ask") send(codec(2, new Uint8Array(Uint32Array.from(words).buffer)))
+        // hello and ping belong here too
+      },
+      got(data) {
+        const rows = codec(1, new Uint8Array(data)) // text needs new TextEncoder().encode(data)
+        if (rows) hear(["say", new Uint32Array(rows.buffer)])
+      },
+    }),
+    onSaid: rows => facts.gauges.set(rows),
+  })
+}
+```
+
+- **`codec(operation, bytes)`** takes a `Uint8Array` and returns a new one that is yours, or `null` if Blood refused. Words lie in it with their lowest byte first, so `new Uint32Array(bytes.buffer)` has them.
+- **It throws** for more bytes than `input`, for another kind of argument, for bytes that were transferred away and when the function returns more than `output` has room for. The game goes on. A limit that is too small is named. Once a game has stopped, every call throws and none reaches it.
+- **It cannot reach the world.** What it read enters like everything else, through a fact, a message or an answer. A recording has only those, so a replay needs neither the server nor the codec. A token can go through a codec without entering a recording, as long as the adapter does not put it into a fact or a message. The bytes of a call stay in the memory of the page until a later call overwrites them.
+
+**Do not ask for more room than you need.** Each call clears all of `output`, so a room of 1 MiB makes even an answer of ten bytes take about 20 µs on a PC, where 64 KiB take 1 to 2. Up to 64 KiB is right for what comes many times in a picture. The two rooms stay in memory from the first call on. A large list that the function makes on its way also makes the memory larger for as long as the page is open, so write straight into `output`.
+
+Test it like any other function, without a world or a socket: `codec(READ, b"7 -120 35\n", mut output)`. `./rend test GAME` runs such tests. A client in Node gets the same function from `machine(project)` and `fromModule(project, bytes)` in `tools/pixels/machine.mjs` as `client.wire(operation, bytes)`, since `client.codec` reads and writes recordings. There it runs beside the world in an instance of its own.
+
+[Weir](../tests/games/weir) has a whole codec with its tests, and `./tools/checks/run codec --browser` plays it against an old server. The portable and the native players have no codec, since they run no adapter.
 
 ### Try a bad connection
 

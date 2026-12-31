@@ -1,0 +1,53 @@
+namespace weir
+
+// What goes over the wire, for tests, for the page and for a client without a window. It knows no world.
+
+pub const READ: u32 = 1 // lines such as "7 -120 35" to rows of three words: the gauge, its level and its flow
+pub const OPEN: u32 = 2 // two words to a line such as "open 7 60"
+
+pub fn codec(operation: u32, input: [u8], mut output: [u8]) -> Option<u64> {
+    match operation {
+        READ => read_lines(input, mut output),
+        OPEN => open_gate(input, mut output),
+        _ => .None,
+    }
+}
+
+/// One wrong line refuses all of them.
+fn read_lines(input: [u8], mut output: [u8]) -> Option<u64> {
+    let at = 0u64
+    let used = 0u64
+    while at < input.len() {
+        for last in [false, false, true] {
+            if used + 4 > output.len() { return .None }
+            std.bytes.store_u32_le_slice(mut output, used, whole(input, mut at, if last { 10 } else { 32 })?.to_u32())
+            used += 4
+        }
+    }
+    .Some(used)
+}
+
+/// A number of up to nine digits and the byte that ends it.
+fn whole(input: [u8], mut at: u64, end: u8) -> Option<i32> {
+    let minus = at < input.len() && input[at] == 45
+    if minus { at += 1 }
+    let from = at
+    let n = 0i32
+    while at < input.len() && input[at] >= 48 && input[at] <= 57 {
+        if at - from == 9 { return .None }
+        n = n * 10 + (input[at] - 48).to_i32()
+        at += 1
+    }
+    if at == from || at >= input.len() || input[at] != end { return .None }
+    at += 1
+    .Some(if minus { -n } else { n })
+}
+
+fn open_gate(input: [u8], mut output: [u8]) -> Option<u64> {
+    if input.len() != 8 { return .None }
+    let line = "open ${std.bytes.load_u32_le(input, 0)} ${std.bytes.load_u32_le(input, 4).to_i32()}\n"
+    let text = std.bytes.of_str(line)
+    if text.len() > output.len() { return .None }
+    for i in 0..text.len() { output[i] = text[i] }
+    .Some(text.len())
+}

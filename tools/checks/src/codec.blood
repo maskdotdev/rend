@@ -1,0 +1,317 @@
+// ./tools/checks/run codec [--browser]
+// Weir reads the lines of old gauges in Blood. The same function answers its own tests, the module, a client without a window and the
+// adapter of a page, whose connection speaks to a server that stands here. What it read reaches the world as facts, so a recording
+// needs neither the server nor the codec.
+namespace checks
+
+priv const CODEC_INPUT: u64 = 64
+priv const CODEC_OUTPUT: u64 = 48
+priv const CODEC_REFUSED: u32 = 0xffffffff
+priv const CODEC_OVER: u32 = 0xfffffffe
+
+/// The settings for messages with this codec. An empty text leaves it out.
+priv fn weir_mail(codec: str) -> (str, str) {
+    let more = if codec == "" { "" } else { ", \"codec\": $codec" }
+    ("messages", "{ \"words\": 3, \"queue\": 4, \"continuous\": true, \"adapter\": \"server.mjs\", \"connection\": true, \"requests\": 1, \"facts\": { \"gauges\": { \"rows\": 4, \"words\": 3 } }$more }")
+}
+
+/// The server is `river`. A check reads what the page sent and speaks for it.
+priv const WEIR_ADAPTER: str = r#"export function connect({ codec, open, facts, onAsk, onTick }) {
+  const river = window.river = { codec, sent: [], asked: [], spoiled: 0 }
+  const server = open({
+    url: () => river.socket = { send: line => river.sent.push(new TextDecoder().decode(line)), close() {} },
+    speak: (send, hear) => ({
+      tell([kind, page, n, , words]) {
+        if (kind === "hello") hear(["welcome", {}])
+        if (kind === "ping") hear(["pong", page])
+        if (kind === "ask") {
+          river.asked.push([page, n])
+          send(codec(2, new Uint8Array(Uint32Array.from(words).buffer)))
+        }
+      },
+      got(data) {
+        if (data === "done") return hear(["answer", ...river.asked.shift(), 1])
+        const rows = codec(1, new Uint8Array(data))
+        if (rows) hear(["say", new Uint32Array(rows.buffer)])
+        else river.spoiled++
+      },
+    }),
+    onSaid: rows => facts.gauges.set(rows),
+  })
+  onTick(() => { river.turn?.() })
+  onAsk(async ({ words, answer }) => { answer(16, [await server.ask(words)]) })
+}
+"#
+
+/// Asks a client without a window, which only has the finished module, and prints what the world and the codec said.
+priv const WEIR_CLIENT: str = r#"import { readFileSync } from "node:fs"
+import { fromModule } from "./tools/pixels/machine.mjs"
+const [settings, module] = process.argv.slice(1).map(file => readFileSync(file)), client = await fromModule(JSON.parse(settings), module)
+client.reset(1)
+const before = client.s.slice(), tried = run => { try { return run() } catch (error) { return error.message } }
+const first = client.wire(1, new TextEncoder().encode("7 -120 35\n")), line = client.wire(2, new Uint8Array(new Uint32Array([7, 60]).buffer))
+const many = new TextEncoder().encode("1 2 3\n4 5 6\n7 8 9\n1 2 3\n"), gone = new Uint8Array(8)
+for (let i = 0; i < 20000; i++) client.wire(1, many)
+const large = client.wire(6, first)[0]
+structuredClone(gone.buffer, { transfer: [gone.buffer] })
+client.tick(0)
+console.log(JSON.stringify([[...new Int32Array(first.buffer)], new TextDecoder().decode(line), first.buffer.byteLength, client.wire(9, first),
+  tried(() => client.wire(1, new Uint8Array(65))), tried(() => client.wire(-1, first)), tried(() => client.wire(1, "7")), client.s[0] - before[0], large,
+  tried(() => client.wire(1, gone)), tried(() => client.wire(5, first)), client.wire(1, many).length]))"#
+
+/// Plays, records and replays with the tools of this repository, before and after it used the wire, and also a recording from elsewhere.
+priv const WEIR_RUNS: str = r#"import { readFileSync } from "node:fs"
+import { fromModule } from "./tools/pixels/machine.mjs"
+import { playtest, replay } from "./tools/pixels/agent.mjs"
+const [settings, module, tape] = process.argv.slice(1).map(file => readFileSync(file)), client = await fromModule(JSON.parse(settings), module)
+const line = client.wire?.(2, new Uint8Array(8)), run = playtest(client, { seed: 3, limit: 50 }), again = replay(client, client.codec.openTape(run.bytes))
+client.wire?.(2, new Uint8Array(8))
+const other = tape && replay(client, client.codec.openTape(tape))
+console.log(JSON.stringify([line ? new TextDecoder().decode(line) : typeof client.wire, run.inputs, again.hash === run.hash, other?.hash ?? 0]))"#
+
+/// Stops the codec after its memory grew. The dead module has to go, before and after another one took its place.
+priv const WEIR_DEAD: str = r#"import { readFileSync } from "node:fs"
+import { fromModule } from "./tools/pixels/machine.mjs"
+import { playtest, replay } from "./tools/pixels/agent.mjs"
+const [settings, module] = process.argv.slice(1).map(file => readFileSync(file)), client = await fromModule(JSON.parse(settings), module)
+const seen = [], Instance = WebAssembly.Instance
+WebAssembly.Instance = function (...given) { const made = new Instance(...given); seen.push(new WeakRef(made.exports.memory)); return made }
+const line = new TextEncoder().encode("1 2 3\n"), run = playtest(client, { seed: 3, limit: 50 })
+const stops = () => { client.wire(6, line); try { client.wire(5, line) } catch (error) { return error.message } }
+const kept = async () => { for (let i = 0; i < 5; i++) { await new Promise(resolve => setTimeout(resolve)); gc() } return seen.map(one => one.deref() ? 1 : 0) }
+console.log(JSON.stringify([stops(), await kept(), client.wire(1, line).length, await kept(), stops(), client.wire(1, line).length, await kept(),
+  replay(client, client.codec.openTape(run.bytes)).hash === run.hash]))"#
+
+priv const TOO_LONG: str = "The codec got 65 bytes and takes 64. Raise messages.codec.input or send less."
+priv const TRANSFERRED: str = "The bytes for the codec were transferred to somebody else."
+
+priv fn codec(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "codec", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let usual = "{ \"input\": $CODEC_INPUT, \"output\": $CODEC_OUTPUT }"
+    let settings = weir_place(mut b)?
+    for bad in ["7", "{ \"input\": 64 }", "{ \"input\": 0, \"output\": 48 }", "{ \"input\": 64, \"output\": 1048577 }", "{ \"input\": 64, \"output\": 48, \"more\": 1 }"] {
+        b.never(settings, [weir_mail(bad)], "messages.codec")?
+    }
+    b.never(settings, [("messages", "{ \"words\": 3, \"queue\": 4, \"codec\": $usual }")], "messages.adapter")?
+
+    let place = weir_place(mut b)?
+    let other = weir_place(mut b)?
+    let without = weir_place(mut b)?
+    let lost = weir_place(mut b)?
+    let over = weir_place(mut b)?
+    for one in [place.clone(), other.clone(), lost.clone(), over.clone()] { b.set(one, [weir_mail(usual)])? }
+    edited("$lost/src/wire.blood", "pub fn codec(", "pub fn decode(")?
+    // It claims more than there is room for, writes behind it or needs more memory than the module has.
+    edited("$over/src/wire.blood", "        _ => .None,", "        4 => .Some(output.len() + 1),\n        5 => { output[output.len() + input.len()] = 1; .Some(1) },\n        6 => { let much = Vec.filled(8388608u64, 7u8); output[0] = much[input.len()]; .Some(1) },\n        _ => .None,")?
+    let bare = b.with(without, [weir_mail("")])?
+    let game = b.project(place)?
+    let wild = b.project(over)?
+    let (_, _, _, _, _, played) = all {
+        weir_tests(b, place)?, weir_missing(b, lost)?, weir_absent(b, bare, game)?, weir_module(b, wild)?, weir_client(b, wild, game, bare)?,
+        if browser { weir_browsers(b, place, other, game, wild)? } else { "" }
+    }
+    say("Settings, a missing codec, the game's own tests, bounds, wrong lengths, a stop and a client without a window passed.")
+    if browser { say(played) }
+}
+
+priv fn weir_place(mut b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let place = b.fixture("weir")?
+    write("$place/server.mjs", WEIR_ADAPTER)?
+    place
+}
+
+/// The author's own tests call it like any other function.
+priv fn weir_tests(b: Bench, place: str) needs { std.sys.Process } fails { Wrong } {
+    let said = b.rend(["test", place.clone(), "--format=compact"])?
+    need(said.contains("2 passed") || said.contains("2/2"), "The tests of the codec said $said")?
+}
+
+priv fn weir_missing(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let done = b.asked(["player-build", "web", ""], b.project(place)?.encode())?
+    need(done.code != 0 && done.err.contains("must define codec"), "The build should miss the codec: ${done.err}")?
+}
+
+/// A game that does not ask for it has none of it, even when a function has that name.
+priv fn weir_absent(b: Bench, bare: std.json.Value, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = std.bytes.of_str("rend_codec")
+    for (project, wanted) in [(bare.clone(), false), (game.clone(), true)] {
+        let module = bytes_of("${b.module(project, false)?}/game.wasm")?
+        need((std.bytes.find(module, 0, module.len(), name) < module.len()) == wanted, "The module should ${if wanted { "" } else { "not " }}have a codec")?
+    }
+    need(!read(b.page(bare, "")?)?.contains("\"codec\""), "A page without a codec has its settings")?
+}
+
+/// Calls the export as any host would, with bytes around both buffers that nobody may touch.
+priv fn weir_module(b: Bench, wild: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(wild)?
+    world.reset(3, [])?
+    let before = world.hash()
+    let room = world.room(40, false)?
+    let from = room.at + 16
+    let to = from + CODEC_INPUT
+    let end = to + CODEC_OUTPUT
+    let rows = Vec.new<u8>()
+    rows.push_bytes(b"7 -120 35\n8 40 0\n")
+    let first = weir_asks(mut world, room, 1, rows, CODEC_OUTPUT)?
+    same(first.0, 24, "The bytes of two rows")?
+    same(words_of(first.1[..24]), [7, 0xffffff88, 35, 8, 40, 0], "Two rows")?
+    // Nothing of an earlier call comes back, not even behind the length.
+    let line = weir_asks(mut world, room, 2, bytes_from([7, 60]), CODEC_OUTPUT)?
+    same(line.0, 10, "The bytes of a line")?
+    need(line.1[..10] == b"open 7 60\n" && line.1[10..].all({ byte => byte == 0 }), "The line is ${line.1}")?
+    same(weir_asks(mut world, room, 1, rows, 24)?.0, 24, "Rows that just fit")?
+    for (operation, input, output) in [(1u64, rows.clone(), 23u64), (1, rows[..rows.len() - 1].to_vec(), 48), (9, rows.clone(), 48), (2, rows.clone(), 48)] {
+        same(weir_asks(mut world, room, operation, input, output)?.0, CODEC_REFUSED, "What operation $operation says to ${input.len()} bytes with room for $output")?
+    }
+    same(weir_asks(mut world, room, 4, rows, CODEC_OUTPUT)?.0, CODEC_OVER, "A length behind the room")?
+    same(world.hash(), before, "The world after all calls")?
+    need(end + 16 <= room.at + 160, "The room is too small for its borders")?
+    match try { weir_asks(mut world, room, 5, rows, CODEC_OUTPUT)? } {
+        .Ok(_) => fail Wrong { message: "The codec wrote behind its room" },
+        .Err(Wrong { .. }) => (),
+    }
+}
+
+priv fn weir_asks(mut world: Machine, room: Room, operation: u64, input: [u8], output: u64) -> (u32, Vec<u8>) fails { Wrong } {
+    world.put(room, Vec.filled(room.words, 0xa5a5a5a5u32))
+    let from = room.at + 16
+    let to = from + CODEC_INPUT
+    for i in 0..input.len() { world.run.memory[from + i] = input[i] }
+    let used = world.call("rend_codec", [operation, from, input.len(), to, output])?
+    for i in 0..room.words * 4 {
+        let at = room.at + i
+        let wanted = if at >= to && at < to + output { continue } else if at >= from && at < from + input.len() { input[at - from] } else { 0xa5u8 }
+        need(world.run.memory[at] == wanted, "Operation $operation changed byte $i outside its output")?
+    }
+    (used, world.run.memory[to..to + output].to_vec())
+}
+
+priv fn weir_client(b: Bench, wild: std.json.Value, game: std.json.Value, bare: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    same(weir_node(b, WEIR_CLIENT, wild, "")?, "[[7,-120,35],\"open 7 60\\n\",12,null,\"$TOO_LONG\",\"Use a codec operation from 0 to 4294967295.\",\"Pass a Uint8Array to codec.\",1,7,\"$TRANSFERRED\",\"unreachable\",48]",
+        "What the client heard")?
+    same(weir_node(b, WEIR_DEAD, wild, "")?, "[\"unreachable\",[0],12,[0,1],\"unreachable\",12,[0,0,1],true]", "Which modules stay after the codec stopped")?
+    same(weir_node(b, WEIR_RUNS, game, "")?, "[\"open 0 0\\n\",50,true,0]", "Recording and replay beside a wire")?
+    same(weir_node(b, WEIR_RUNS, bare, "")?, "[\"undefined\",50,true,0]", "Recording and replay without a wire")?
+}
+
+/// What a script prints in the checkout. It gets the settings and the module of a game, and a recording if there is one.
+priv fn weir_node(b: Bench, script: str, game: std.json.Value, tape: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let settings = b.kept("client-${random_mark()?}.json")
+    write(settings, game.encode())?
+    let args: Vec<str> = ["--expose-gc", "--input-type=module", "-e", script.clone(), settings, "${b.module(game, true)?}/game.wasm"]
+    if tape != "" { args.push(tape.clone()) }
+    let done = ran("node", args, b.root, [])?
+    need(done.code == 0, "The client without a window failed: ${done.err}")?
+    done.out.trim().clone()
+}
+
+// ---- In a page ----
+
+priv fn weir_browsers(b: Bench, place: str, other: str, game: std.json.Value, wild: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let page = b.page(game, "")?
+    let stops = b.page(wild, "")?
+    let (_, _) = all { weir_plays(b, "chromium", place, game, page, stops)?, weir_plays(b, "webkit", place, game, page, stops)? }
+    weir_reload(b, other)?
+    "A connection to an old server, damaged lines, transferred bytes, copies, reuse, a stop, replay without a server in the page, the command and Node, and a reload passed in Chromium and WebKit."
+}
+
+/// The page is connected once its socket opens. The reply of the server is what `says` puts into its mouth.
+pub fn Browser.weir(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.until("!!window.river?.socket?.onopen")?
+    let _ = c.look("(window.says=text=>river.socket.onmessage({data:new TextEncoder().encode(text).buffer}),river.socket.onopen(),0)")?
+}
+
+priv fn weir_plays(b: Bench, name: str, place: str, game: std.json.Value, page: str, stops: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 300, 300)?
+    defer browser_close(move c)
+    weir_entries(mut c, b, name)?
+    c.play(page, "test&seed=7")?
+    c.weir()?
+    let _ = c.look("(says('7 -120 35\\n8 40 0\\n'),0)")?
+    same(c.advance(1)?[2], 40, "$name: the highest level in the world")?
+    // A damaged message changes nothing and keeps the line, and the next one is read as usual.
+    let _ = c.look("(says('7 -120'),says('9 80 1\\n'),0)")?
+    let world = c.advance(1)?
+    same(world[2], 80, "$name: the level after a damaged message")?
+    c.gives("river.spoiled", "1", "$name: the damaged messages")?
+    c.press("Space")?
+    let _ = c.advance(1)?
+    c.gives("river.sent", "[\"open 9 40\\n\"]", "$name: what the old server got")?
+    let _ = c.look("(river.socket.onmessage({data:'done'}),0)")?
+    c.until("(advance(1),rendTest.snapshot()[1]===1)")?
+
+    // What an adapter holds is its own: no view of the module, and no later call changes it.
+    c.gives("(()=>{const one=river.codec(1,new TextEncoder().encode('1 2 3\\n')),two=river.codec(1,new TextEncoder().encode('4 5 6\\n'));
+        return [one.buffer.byteLength,[...new Uint32Array(one.buffer)],[...new Uint32Array(two.buffer)],river.codec(1,new Uint8Array(0)).length,river.codec(9,one)]})()",
+        "[12,[1,2,3],[4,5,6],0,null]", "$name: what the codec returns")?
+    c.gives("(()=>{const said=[];for(const [n,bytes] of [[1,new Uint8Array(65)],[1.5,new Uint8Array(1)],[1,'7']])try{river.codec(n,bytes);said.push(0)}catch(error){said.push(error.message)}
+        return said})()", "[\"$TOO_LONG\",\"Use a codec operation from 0 to 4294967295.\",\"Pass a Uint8Array to codec.\"]", "$name: what the codec refuses")?
+    c.gives("(()=>{const bytes=new Uint8Array(4);structuredClone(bytes.buffer,{transfer:[bytes.buffer]});let why;try{river.codec(1,bytes)}catch(error){why=error.message}
+        const before=rendTest.stats().ticks;advance(1);return [why,failure.hidden,rendTest.stats().ticks-before]})()", "[\"$TRANSFERRED\",true,1]", "$name: the game after transferred bytes")?
+    c.gives("(()=>{const lines=new TextEncoder().encode('1 2 3\\n4 5 6\\n'),before=rendTest.stats().bytes;for(let i=0;i<20000;i++)river.codec(1,lines);
+        advance(1);return [rendTest.stats().bytes-before,failure.hidden]})()", "[0,true]", "$name: the memory after 20000 calls")?
+
+    let bytes = c.saved()?
+    let machine = b.machine(game)?
+    machine.replay(tape_read(game, bytes)?)?
+    same([machine.word(1), machine.word(2)].to_vec(), [1u32, 80].to_vec(), "$name: the replayed world")?
+    let tape = b.kept("$name-run")
+    try { std.sys.Fs.write(tape, bytes)? } catch { e => fail file_trouble(e) }
+    same(count(b.report(["replay", place.clone(), tape.clone()])?, "hash")?, machine.hash().to_u64(), "$name: the end of the replay")?
+    same(weir_node(b, WEIR_RUNS, game, tape)?, "[\"open 0 0\\n\",50,true,${machine.hash()}]", "$name: the replay in Node beside a wire")?
+    c.play(b.page(game, with_tape(bytes))?, "test")?
+    c.goes(3)?
+    need(c.holds("window.river===undefined&&rendTest.stats().watching")?, "$name: a replay asked for the server")?
+
+    c.play(stops, "test&seed=7")?
+    c.weir()?
+    c.gives("(()=>{try{return river.codec(4,new Uint8Array(1))}catch(error){return [error.message,failure.hidden]}})()",
+        "[\"The codec returned more than the $CODEC_OUTPUT bytes of messages.codec.output.\",true]", "$name: a length behind the room")?
+    // The memory of the module moves away in the middle of a tick, which still has to bring what this codec read.
+    c.gives("(()=>{const before=rendTest.stats();let one;river.turn=()=>{one=river.codec(6,new Uint8Array(1))[0];says('7 5 1\\n');river.turn=null};advance(1);
+        const after=rendTest.stats();return [one,after.bytes>before.bytes,after.ticks-before.ticks,rendTest.snapshot()[2],failure.hidden]})()", "[7,true,1,5,true]", "$name: the tick in which its memory grew")?
+    c.gives("(()=>{try{return river.codec(5,new Uint8Array(1))}catch{return failure.hidden}})()", "false", "$name: the game after its codec stopped")?
+    c.gives("(()=>{try{return river.codec(1,new Uint8Array(0)).length}catch(error){return error.message}})()", "\"The codec has no running game.\"", "$name: another call after it")?
+}
+
+/// The page's part alone, with modules that count what enters them.
+priv fn weir_entries(mut c: Browser, b: Bench, name: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.module(b, "messages.mjs", "createCodec")?
+    let _ = c.look("(()=>{window.fake=(place,n)=>({rooms:0,calls:0,memory:new WebAssembly.Memory({initial:1}),blood_alloc(){this.rooms++;return place},
+        rend_codec(operation,from,size,to){this.calls++;if(operation===9)throw Error('trap');const all=new Uint8Array(this.memory.buffer);all[to]=all[from]+n;return from===place&&to===place+8?1:0}})
+        window.tried=run=>{try{return [...run()]}catch(error){return error.message}}
+        window.gone=new Uint8Array(4);structuredClone(gone.buffer,{transfer:[gone.buffer]})})(),0")?
+    c.gives("(()=>{let now;const stops=[],codec=createCodec({input:8,output:8},()=>now,undefined,error=>stops.push(error.message)),one=new Uint8Array([40])
+        const none=tried(()=>codec(0,one)),first=now=fake(64,1),said=[tried(()=>codec(0,one)),tried(()=>codec(0,one)),tried(()=>codec(0,gone)),stops.length,tried(()=>codec(9,one)),tried(()=>codec(0,one))]
+        const second=now=fake(1024,2);said.push(tried(()=>codec(0,one)),tried(()=>codec(0,one)),tried(()=>codec(9,one)))
+        for(now of [first,second])said.push(tried(()=>codec(0,one)))
+        return [none,...said,stops,[first.rooms,first.calls,second.rooms,second.calls]]})()",
+        "[\"The codec has no running game.\",[41],[41],\"$TRANSFERRED\",0,\"trap\",\"The codec has stopped.\",[42],[42],\"trap\",\"The codec has stopped.\",\"The codec has stopped.\",[\"trap\",\"trap\"],[1,3,1,3]]", "$name: what enters which module")?
+    c.gives("(()=>{const game=fake(64,1),codec=createCodec({input:8,output:8},()=>game),full=createCodec({input:8,output:8},()=>fake(0,1))
+        return [tried(()=>codec(9,new Uint8Array(1))),tried(()=>full(0,new Uint8Array(1)))]})()", "[\"trap\",\"Could not allocate the codec.\"]", "$name: a codec that nobody listens to")?
+}
+
+/// New rules bring another module, and the adapter goes on with the function that it has.
+priv fn weir_reload(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 300, 300)?
+    defer browser_close(move c)
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    c.reach(true)?
+    c.visit("$url&test")?
+    c.begun()?
+    c.weir()?
+    let _ = c.look("(says('7 10 1\\n'),0)")?
+    same(c.advance(1)?[2], 10, "The level before a reload")?
+    edited("$place/src/wire.blood", "n * 10 + (input[at] - 48).to_i32()", "n * 10 + (input[at] - 48).to_i32() * 2")?
+    let news = s.starts("web ")?
+    need(news.contains(" running"), news)?
+    let _ = c.look("(says('7 30 1\\n'),0)")?
+    same(c.advance(2)?[2], 60, "The level that the new codec reads")?
+}

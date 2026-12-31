@@ -58,6 +58,7 @@ let reader, readerAt, deferred, pictures, pieces, deskAt, library, libraryAt;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
+const codec = @CODEC@ ? createCodec(project.messages.codec, () => failure.hidden ? game : null, look, fail) : null;
 const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend_facts", runAt, SPAN, historyAt, HISTORY)) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;

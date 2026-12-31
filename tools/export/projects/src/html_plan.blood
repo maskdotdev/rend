@@ -118,6 +118,7 @@ priv fn html_imports(plan: HtmlPlan) -> Vec<HtmlImport> {
         (draw_truthy(field(field(project, "save"), "words")), "{ openCheckpoints }", "checkpoints.mjs"),
         (draw_truthy(field(messages, "server")), "{ createServer }", "facts.mjs"),
         (draw_truthy(messages), "{ createMessages }", "messages.mjs"),
+        (draw_truthy(field(messages, "codec")), "{ createCodec }", "messages.mjs"),
         (draw_truthy(field(messages, "adapter")), "{ connect as connectMessages }", "/${explain_text(messages, "adapter")}"),
         (draw_truthy(field(messages, "connection")), "{ withConnection }", "connection.mjs"),
     ]

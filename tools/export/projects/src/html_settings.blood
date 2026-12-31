@@ -26,7 +26,7 @@ priv fn html_client(mut out: std.json.ObjectBuilder, project: std.json.Value) {
     let messages = field(project, "messages")
     if draw_truthy(messages) {
         let inbox = std.json.object()
-        html_pick(mut inbox, messages, ["words", "queue"])
+        html_pick(mut inbox, messages, ["words", "queue", "codec"])
         if draw_truthy(field(messages, "server")) {
             let server = std.json.object()
             html_pick(mut server, field(messages, "server"), ["asks", "facts", "part"])
