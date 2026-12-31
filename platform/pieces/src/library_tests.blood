@@ -568,11 +568,19 @@ test "library: its layers fill one sheet that the card can have, as close to a s
     assert all[0].open([5, 2048 | 2048 << 16, 0], 524288, true, 4096) != 0 && all[0].side(false) <= 4096 && all[0].side(true) <= 4096
 }
 
+priv fn picture_table(kinds: [(u32, (u32, u32))]) -> Vec<u32> {
+    let table: Vec<u32> = []
+    for (count, (w, h)) in kinds { for _ in 0..count {
+        table.push(table.len().to_u32() + 1)
+        table.push(w | h << 16)
+        table.push(0)
+    } }
+    table
+}
+
 /// Opens a library with so many pictures of each size, and says how many layers it has.
 priv fn opened(mut l: Library, kinds: [(u32, (u32, u32))], memory_kib: u32, blocks: bool, most: u32) -> u32 {
-    let table: Vec<u32> = []
-    for (count, (w, h)) in kinds { for _ in 0..count { table.append_move([table.len().to_u32() + 1, w | h << 16, 0]) } }
-    l.open(table, memory_kib, blocks, most)
+    l.open(picture_table(kinds), memory_kib, blocks, most)
 }
 
 /// What the whole library takes of the layers it has now, and what they have, in squares.
@@ -636,28 +644,31 @@ test "library: with more memory a library never opens with room for fewer of its
     let all = library_of([(60, 41)], 16384)
     let kinds: Vec<Vec<(u32, (u32, u32))>> = [[(240, (512, 512))], [(6, (1280, 720)), (42, (256, 256))], [(40, (600, 600))], [(300, (1000, 1000))], [(33, (500, 500))], [(37, (700, 1500))], [(61, (2048, 90)), (13, (90, 90))],
         [(29, (2048, 2048))], [(3000, (24, 24))], [(53, (340, 680)), (47, (1025, 300))], [(2, (30, 30))]]
-    for k in 0..kinds.len() { for blocks in [true, false] { for most in [1024u32, 2048, 3072, 4096, 8192, 16384] {
-        let (needed, had) = (1u64, 0u64)
-        let layer = if blocks { 1360u32 } else { 5440 }
-        for n in 1..400u32 { for memory in [n * layer - 1, n * layer] {
-            if memory > 524288 { continue }
-            let layers = opened(mut all[0], kinds[k], memory, blocks, most)
-            if layers == 0 { assert had == 0; continue }
-            let l = all[0]
-            assert layers >= 2 && layers <= LAYERS && l.side(false) <= most && l.side(true) <= most
-            assert (layers * l.wide * l.high / 1024 * if blocks { 85 } else { 340 }) <= memory
-            assert (layers * l.high * (l.wide / 32)).to_u64() <= l.map.len()
-            // A host gives the number back, and gets the same sheet.
-            let sides = (all[0].side(false), all[0].side(true))
-            all[0].lost(layers)
-            assert all[0].layers == layers && (all[0].side(false), all[0].side(true)) == sides
-            // All of it with a quarter to spare is enough.
-            let (needs, has) = holds(all[0])
-            assert has * needed >= had * needs || has * 4 >= needs * 5
-            needed = needs
-            had = has
+    for k in 0..kinds.len() {
+        let table = picture_table(kinds[k])
+        for blocks in [true, false] { for most in [1024u32, 2048, 3072, 4096, 8192, 16384] {
+            let (needed, had) = (1u64, 0u64)
+            let layer = if blocks { 1360u32 } else { 5440 }
+            for n in 1..400u32 { for memory in [n * layer - 1, n * layer] {
+                if memory > 524288 { continue }
+                let layers = all[0].open(table, memory, blocks, most)
+                if layers == 0 { assert had == 0; continue }
+                let l = all[0]
+                assert layers >= 2 && layers <= LAYERS && l.side(false) <= most && l.side(true) <= most
+                assert (layers * l.wide * l.high / 1024 * if blocks { 85 } else { 340 }) <= memory
+                assert (layers * l.high * (l.wide / 32)).to_u64() <= l.map.len()
+                // A host gives the number back, and gets the same sheet.
+                let sides = (all[0].side(false), all[0].side(true))
+                all[0].lost(layers)
+                assert all[0].layers == layers && (all[0].side(false), all[0].side(true)) == sides
+                // All of it with a quarter to spare is enough.
+                let (needs, has) = holds(all[0])
+                assert has * needed >= had * needs || has * 4 >= needs * 5
+                needed = needs
+                had = has
+            } }
         } }
-    } } }
+    }
 }
 
 test "library: as many whole pictures find a place as the choice of the layers counts on" {
