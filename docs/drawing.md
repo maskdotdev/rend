@@ -125,6 +125,10 @@ A player opens a picture when the game first shows it, and keeps it until anothe
 - **`"blocks": true`** keeps the pictures on the card in blocks of 4 by 4 pixels, a quarter of the bytes, if the card knows any: BC7, else ASTC, BC3 or ETC2. More of them then fit into `memoryMiB`. The player makes the blocks itself, so files and downloads stay as they are. Colors differ a little from the file, most where many that do not lie on a line meet within a block, as in small pixel art. In the test game that is less than a third of a level of 255 on average with BC7 and ASTC, up to 1.4 with BC3 and 3.5 with ETC2. Each side of a picture then takes a multiple of 32 texels on the card, so a library of tiny pictures gains nothing. Without the setting, and on a card without blocks, every pixel is as in the file. `./rend replay` always shows it that way.
 - **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
 - **A file that fails** leaves only its own place empty, and the player asks for it again after a while.
+- **A picture at which the opener of a native player traps** is not opened again until the library is. All others go on. Blood does not free
+  what that call had, which is up to about 200 KiB, while the opener's own 1.3 MiB belong to the player and are used again. If only memory was missing,
+  the picture is no damaged one and comes later. Once such calls may have lost more than 4 MiB together, nothing more is opened until the game starts
+  again. What is shown stays, and the log says so.
 - An offline page carries all files, and an app has them in one, `library.bin`, from which it reads one picture at a time. A served page fetches those that it shows, and each keeps its address until its content changes.
 
 ## Paint parts of the picture

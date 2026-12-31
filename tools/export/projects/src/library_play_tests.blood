@@ -65,6 +65,11 @@ priv fn album_stopping(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sy
     album_opener(root, "!= 0x32495052 { fail vp_bad() }", "!= 0x32495052 { return data[data.len()].to_u32() }")?
 }
 
+/// One that never has any memory.
+priv fn album_full(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    album_opener(root, "!= 0x32495052 { fail vp_bad() }", "!= 0x32495052 || Vec.filled(1u64 << 62, 1u8).len() == 0 { fail vp_bad() }")?
+}
+
 /// Damages two of the stamps that a walk of 60 ticks shows, the first one at its beginning.
 priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let file = player_bytes(path)?
@@ -110,7 +115,7 @@ priv fn album_mac_trial(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, st
     album_mac_tried(root, dir, ["REND_TRIAL_FILE=$dir/receipt", "REND_TRIAL_KEEP=1"], "2 ")?
     album_mac_tried(root, dir, trial, "")?
     build_clear(dir)?
-    pieces_mac_made(root, dir, g.project, "{\"updates\":true}", album_opener(root, "pub fn rend_opener_new() -> u64 {", "pub fn rend_opener_new() -> u64 {\n    if OPENED != 0 { return 0 }")?)?
+    pieces_mac_made(root, dir, g.project, "{\"updates\":true}", album_full(root)?)?
     album_mac_tried(root, dir, trial, "9 ")?
 }
 

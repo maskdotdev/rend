@@ -7,9 +7,7 @@ namespace projects
 priv const OPENER_PLAY: str = r#"namespace play
 
 extern service Opener {
-    fn begin() -> u64 = "rend_opener_new"
-    fn strip(box: u64, data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 = "rend_opener_strip"
-    fn close(box: u64) = "rend_opener_drop"
+    fn strip(@ptr mut own: [u64], data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 = "rend_opener_strip"
 }
 
 struct Bad { what: str }
@@ -18,7 +16,8 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
     let file = std.sys.Fs.read(from)?
     let count = std.bytes.load_u32_le(file, 0).to_u64()
     let head = (4 + 20 * count + 15) & ~15
-    let box = Opener.begin()
+    // More than an opener has, as the header of the library says.
+    let own = Vec.filled<u64>(1 << 18, 0)
     let out = Vec.filled<u32>(262144 / 64 * 85, 0)
     for i in 0..count {
         let at = head + std.bytes.load_u32_le(file, 4 + 12 * count + 8 * i).to_u64()
@@ -31,7 +30,7 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
         let spent = 0u64
         while y < high {
             let began = std.sys.Clock.now()
-            let rows = Opener.strip(box, data, if y == 0 { 1 } else { 0 }, format, mut out)
+            let rows = Opener.strip(mut own, data, if y == 0 { 1 } else { 0 }, format, mut out)
             spent += std.sys.Clock.now() - began
             if rows == 0 { break }
             said.push_u32_le(rows)
@@ -41,11 +40,10 @@ fn all(from: str, to: str, format: u32) needs { Opener, std.sys.Fs, std.sys.Cloc
             y += rows.to_u64()
         }
         // One more is refused, and so is every other after that.
-        if y >= high && (Opener.strip(box, data, 0, format, mut out) != 0 || Opener.strip(box, data, 0, format, mut out) != 0) { fail Bad { what: "picture $i goes on" } }
+        if y >= high && (Opener.strip(mut own, data, 0, format, mut out) != 0 || Opener.strip(mut own, data, 0, format, mut out) != 0) { fail Bad { what: "picture $i goes on" } }
         std.sys.Fs.write_atomic("$to/$i", said.view_of())?
         std.sys.Stdio.eprintln("$i $w x $h $format ${spent / 1000} us")
     }
-    Opener.close(box)
 }
 
 pub fn main() -> u8 {

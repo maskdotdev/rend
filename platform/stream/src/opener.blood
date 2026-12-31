@@ -7,14 +7,16 @@ namespace image_stream
 const OPENED: u64 = 262144 // the pixels of a strip
 const RECORD: u64 = 49152 // and of a record, see stream_image in packet_stream.blood
 
-/// `rows` has what is decoded and not given yet, `held` rows of it. `at` is the place of the next record and `row` its number.
-pub struct Opener { state: Vec<u8>, rows: Vec<u32>, held: u64 = 0, at: u64 = 0, row: u64 = 0, given: u64 = 0 }
-
-fn opener_new() -> Opener { Opener { state: [], rows: Vec.filled<u32>(OPENED + RECORD, 0) } }
+/// The host owns it and begins with zeros, so it outlives a call that stops, and the first strip of the next picture begins anew in it.
+/// `rows` has what is decoded and not given yet, `held` rows of it. `at` is the place of the next record and `row` its number. `mark` is what
+/// this thread had asked for before this call or its last record. `state` is what vp_row wants for 2,048 pixels.
+@repr(C)
+pub struct Opener { mark: u64, held: u64, at: u64, row: u64, given: u64, rows: [u32; 311296], state: [u8; 95876] }
 
 /// The next strip of `data`, or with `first` its first, in the order of the copies. `format` is 0 for pixels or as for `library_blocks`.
 /// Returns its rows.
 fn Opener.strip(mut o: Opener, data: [u8], first: bool, format: u32, mut out: [u32]) -> u32 fails { Invalid } {
+    o.mark = std.perf.heap_bytes()
     if data.len() < 16 || std.bytes.load_u32_le(data, 0) != 0x32495052 { fail vp_bad() } // RPI2
     let w = std.bytes.load_u32_le(data, 4).to_u64()
     let h = std.bytes.load_u32_le(data, 8).to_u64()
@@ -34,10 +36,8 @@ fn Opener.strip(mut o: Opener, data: [u8], first: bool, format: u32, mut out: [u
             let head = data[24..end]
             o.at = end
             if head.len() > 4096 { fail vp_bad() }
-            let size = 4100 + 717 * ((w + 15) / 16)
-            if o.state.len() < size { o.state = Vec.filled<u8>(size, 0) }
             for i in 0..4u64 { o.state[i] = (head.len() >> (8 * i).to_u32() & 255).to_u8() }
-            o.state.copy_from_slice(4, head, 0, head.len())
+            let _ = std.slice.copy_from(mut o.state[4..4 + head.len()], head)
         }
     }
     if o.at == 0 || o.given >= high { fail vp_bad() }
@@ -48,7 +48,7 @@ fn Opener.strip(mut o: Opener, data: [u8], first: bool, format: u32, mut out: [u
     for y in 0..rows {
         let from = std.num.min(y, real - 1) * w
         let to = y * wide
-        let _ = std.slice.copy_from(mut out[to..to + w], o.rows.view_of()[from..from + w])
+        let _ = std.slice.copy_from(mut out[to..to + w], o.rows[from..from + w])
         for x in w..wide { out[to + x] = out[to + w - 1] }
     }
     o.held -= real
@@ -72,6 +72,8 @@ fn record_end(data: [u8], at: u64) -> u64 fails { Invalid } {
 /// Decodes one record behind the rows that are there.
 fn Opener.more(mut o: Opener, data: [u8], w: u64, h: u64, codec: u32) fails { Invalid } {
     let to = o.held * w
+    // The record before gave back all that it had.
+    o.mark = std.perf.heap_bytes()
     if codec == 4 {
         let step = RECORD / w / 8 * 8
         if o.row * step >= h { fail vp_bad() }
@@ -96,22 +98,15 @@ fn Opener.more(mut o: Opener, data: [u8], w: u64, h: u64, codec: u32) fails { In
     o.row += 1
 }
 
-@export("rend_opener_new")
-pub fn rend_opener_new() -> u64 {
-    let all: Vec<Opener> = [opener_new()]
-    match std.hot.try_box_new<Vec<Opener>>(move all) { .Ok { value } => value, .Err { error: _ } => 0 }
-}
-
-/// 0 for a file that is damaged.
+/// 0 for a file that is damaged, or when it stopped.
 @export("rend_opener_strip")
-pub fn rend_opener_strip(box: u64, data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 {
-    let .Some(all) = std.hot.try_box_take<Vec<Opener>>(box) else { return 0 }
-    let got = all[0].strip(data, first != 0, format, mut out) ?? 0
+pub fn rend_opener_strip(mut o: Opener, data: [u8], first: u32, format: u32, mut out: [u32]) -> u32 {
+    let got = o.strip(data, first != 0, format, mut out) ?? 0
     // It has to begin anew.
-    if got == 0 { all[0].at = 0 }
-    let _ = std.hot.try_box_put<Vec<Opener>>(box, move all)
+    if got == 0 { o.at = 0 }
     got
 }
 
-@export("rend_opener_drop")
-pub fn rend_opener_drop(box: u64) { let _ = std.hot.try_box_drop<Vec<Opener>>(box) }
+/// The most bytes that a call which stopped can have left behind. Blood frees nothing then, but only a record asks for any memory.
+@export("rend_opener_lost")
+pub fn rend_opener_lost(o: Opener) -> u64 { std.perf.heap_bytes().saturating_sub(o.mark) }
