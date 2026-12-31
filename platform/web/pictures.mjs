@@ -1280,7 +1280,7 @@ export function createPieces(config, ask, redraw, card) {
   let cells, ways // how the card keeps the colors and what lies beside: the number for the encoder, the format, bytes a pixel and its name
   const refused = new Set()
   let courier // brings the tiles
-  let world, desk, buffer, act, gl, colors, soft, white, spent = 0, last = 0, sent = 0, list = 0
+  let world, desk, buffer, act, gl, colors, soft, white, whole, spent = 0, last = 0, sent = 0, list = 0
 
   // An error is the game's fault, and the trial of a release goes by it.
   function warn(message, kind = "warn") {
@@ -1340,15 +1340,26 @@ export function createPieces(config, ask, redraw, card) {
     work()
   }
 
+  // Blocks come as a whole piece, which may lie in several bands. The rest has rows of one band.
   function copy(ticket, y, rows, cell, width, second, band) {
-    const job = jobs.get(ticket), [block, format, size] = ways[second], at = Math.floor(y / band)
+    const job = jobs.get(ticket), [block, format, size] = ways[second], parts = second ? job.soft : job.colors, at = Math.floor(y / band)
     if (PACKED && block) { width = width + 3 & ~3; rows = rows + 3 & ~3 }
+    const length = rows * width * size, high = band * width * size
     // All bits set are the greatest value in blocks as well.
-    const bytes = second && !job.soft[at] ? (white ??= new Uint8Array(65536).fill(255)).subarray(0, rows * width * size) :
-      new Uint8Array((second ? job.soft : job.colors)[at], (y - at * band) * width * size, rows * width * size)
+    const part = (i, length) => second && !parts[i] ? (white ??= new Uint8Array(65536).fill(255)).subarray(0, length) : new Uint8Array(parts[i], 0, length)
     gl.activeTexture(gl.TEXTURE0 + (second ? SOFT : COLORS))
-    sent += bytes.length
-    if (PACKED && block) return gl.compressedTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, format, bytes)
+    sent += length
+    if (PACKED && block) {
+      let bytes = whole
+      if (length <= high) bytes = part(0, length)
+      else {
+        if (!(whole?.length >= length)) bytes = whole = new Uint8Array(length)
+        for (let from = 0; from < length; from += high) bytes.set(part(from / high, Math.min(high, length - from)), from)
+        bytes = bytes.subarray(0, length)
+      }
+      return gl.compressedTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, format, bytes)
+    }
+    const skip = (y - at * band) * width * size, bytes = part(at, skip + length).subarray(skip)
     if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, cell, width, rows, 1, second ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, bytes)
     if (second) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)

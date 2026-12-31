@@ -466,7 +466,7 @@ pub fn State.budget(mut s: State, busy: u32, gap: u32, most: u32) {
 pub struct Upload { ticket: u32, y: u32, rows: u32, cell: u32, width: u32, beside: bool, last: bool }
 
 /// The next upload that fits into this frame, of which uploads took `busy` microseconds so far. There is always room for the
-/// first one, so a slow device gets there too.
+/// first one, so a slow device gets there too. Blocks come as one piece from row 0, others at most a band at a time.
 pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
     let best = JOBS
     let least = NONE
@@ -474,7 +474,8 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
         let j = s.jobs[i]
         if j.ticket == 0 { continue }
         let e = s.entries[j.entry.to_u64()]
-        if j.sent == j.painted && j.sent != e.height(j.shrink) { continue }
+        // Blocks go when all of them are there, see below.
+        if j.sent != e.height(j.shrink) && (j.sent == j.painted || s.packed & PACKED_COLOR != 0 && j.painted != e.height(j.shrink)) { continue }
         let now = s.urgency(e)
         if now < least { least = now; best = i }
     }
@@ -486,15 +487,23 @@ pub fn State.upload(mut s: State, busy: u32 = 0) -> Option<Upload> {
     let height = e.height(j.shrink)
     let beside = j.sent == height
     let y = if beside { j.beside } else { j.sent }
+    let blocks = s.packed & (if beside { PACKED_BESIDE } else { PACKED_COLOR }) != 0
     // Bytes, which come out right for the eight rows that go together. Only the last rows of a draft can be fewer.
     let wide = width + 3 & ~3
-    let row = if beside { if s.packed & PACKED_BESIDE != 0 { wide / 2 } else { width } } else if s.packed & PACKED_COLOR != 0 { wide } else { 4 * width }
-    let fit = std.num.max(left / row & ~7, if s.pace.fresh() { 8u32 } else { 0 })
-    if fit == 0 { return .None }
-    // Rows of two bands lie in two buffers.
-    let high = band(width)
-    let rows = std.num.min(std.num.min(fit, high - y % high), (if beside { height } else { j.painted }) - y)
-    s.pace.spend(rows * row)
+    let row = if beside { if blocks { wide / 2 } else { width } } else if blocks { wide } else { 4 * width }
+    let rows = height
+    if blocks {
+        // Some drivers lose blocks without a word unless they begin at the top of a cell. So a piece of them goes at once, also when
+        // it is more than a slow device should get.
+        if left < rows * row && !s.pace.fresh() { return .None }
+    } else {
+        let fit = std.num.max(left / row & ~7, if s.pace.fresh() { 8u32 } else { 0 })
+        if fit == 0 { return .None }
+        // Rows of two bands lie in two buffers.
+        let high = band(width)
+        rows = std.num.min(std.num.min(fit, high - y % high), (if beside { height } else { j.painted }) - y)
+    }
+    s.pace.spend(if blocks { std.num.min(rows * row, left) } else { rows * row })
     if beside { s.jobs[best].beside += rows } else { s.jobs[best].sent += rows }
     let last = y + rows == height && (beside || j.soft == 0)
     if last { s.show(best) }

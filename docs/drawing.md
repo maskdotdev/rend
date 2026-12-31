@@ -224,6 +224,9 @@ several with different alphas. Without the setting every pixel stays as it was p
 A page asks for EAC before BC4, because some phones name BC4 and then lose the card over it. If a driver refuses blocks that it
 named, a page never asks for them again and takes the next kind.
 
+A piece of blocks goes to the card whole, bytes go in bands. Chrome on an Adreno 830 loses every block of a cell that does not
+begin at its top row, and reports no error. So on a slow device one piece may take more than its share of a frame.
+
 A shader reads a value of 255 beside the colors as at least 254.4. One of 254 can become 255
 where its block also has much smaller ones, so leave a wider gap if a shader tells the two apart.
 
