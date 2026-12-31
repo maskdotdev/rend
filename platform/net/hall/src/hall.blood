@@ -103,6 +103,15 @@ pub fn Hall.port(h: Hall) -> u16 { h.server.local_addr().port() }
 pub fn Hall.fd(h: Hall) -> std.os.BorrowedFd { h.server.fd() }
 pub fn Hall.is_idle(h: Hall) -> bool { h.server.peer_count() == 0 && h.calls.is_empty() && h.visits.is_empty() }
 
+/// Whether something still waits for room on its way to a browser.
+pub fn Hall.is_waiting(h: Hall) -> bool {
+    for v in h.visits {
+        if v.loose is .Some(_) { return true }
+        for p in v.pending { if p.tx.len() > 0 || p.ends { return true } }
+    }
+    false
+}
+
 /// Earliest timer deadline of this hall (QUIC or empty-connection timeout), or `.None` when idle.
 pub fn Hall.next_due(h: Hall) -> Option<u64> needs { quic.Native } {
     if h.is_idle() { return .None }

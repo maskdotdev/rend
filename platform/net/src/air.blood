@@ -84,6 +84,10 @@ fn Air.close(move a: Air) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sy
 fn Air.fd(a: Air) -> Option<std.os.BorrowedFd> { .Some(a.server.fd()) }
 fn Air.next_expiry(a: Air) -> Option<u64> needs { quic.Native } { a.server.next_expiry_ns() }
 fn Air.has_events(a: Air) -> bool { a.server.has_events() }
+fn Air.is_waiting(a: Air) -> bool {
+    for p in a.peers { if p.threads.is_waiting() { return true } }
+    false
+}
 
 /// Processes incoming UDP packets (when `readable`) and expired QUIC timers without polling.
 fn Air.step(mut a: Air, readable: bool, now: u64) needs { quic.Native, std.sys.Net } fails { Trouble } {

@@ -25,6 +25,8 @@ pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll
 pub fn Lines.port(l: Lines) -> u16 { l.hall.port() }
 pub fn Lines.fd(l: Lines) -> Option<std.os.BorrowedFd> { .Some(l.hall.fd()) }
 pub fn Lines.next_due(l: Lines) -> Option<u64> needs { quic.Native } { l.hall.next_due() }
+pub fn Lines.is_idle(l: Lines) -> bool { l.hall.is_idle() }
+pub fn Lines.has_pending(l: Lines) -> bool { l.hall.is_waiting() }
 pub fn Lines.alarms(l: Lines) -> u64 { l.hall.alarms }
 pub fn Lines.busiest(l: Lines) -> u64 { l.hall.peak }
 

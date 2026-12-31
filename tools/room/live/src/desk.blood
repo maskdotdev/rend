@@ -10,7 +10,7 @@ const DESK_LINE: u64 = 80 // bytes
 
 linear struct Customer { fd: std.os.Fd, rx: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64, done: bool = false }
 
-linear struct Desk { door: std.os.Fd, key: str, life: u64, customers: Vec<Customer>, people: Vec<u32> = [], served: u64 = 0, turned: u64 = 0 }
+linear struct Desk { door: std.os.Fd, key: str, life: u64, customers: Vec<Customer>, people: Vec<u32> = [], served: u64 = 0, turned: u64 = 0, shut: bool = false }
 
 fn Desk.open(here: std.sys.SocketAddr, key: str, life: u64) -> Desk needs { std.sys.Net } fails { Stuck } {
     let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Stuck { why: "The desk cannot open: ${e}" } }
@@ -74,6 +74,7 @@ fn Desk.work<R: rooms.Room + std.Storable>(mut d: Desk, mut lines: sockets.Lines
             std.sys.Net.close_quiet(move fd)
         } else { i += 1 }
     }
+    lines.minds(d.door.borrow(), TOKEN_DESK_DOOR, d.customers.len() < DESK_MOST, mut d.shut)
 }
 
 fn Desk.who(d: Desk, line: str) -> Option<u32> {

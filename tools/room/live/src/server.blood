@@ -90,10 +90,10 @@ fn Server.hears<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(
     mut s: Server<R, S>,
     now: u64,
     hall_ready: bool,
-    hall_due: Option<u64>
+    hall_due: bool
 ) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.os.Libc } fails { Stuck } {
     let news = s.lines.hear()
-    if hall_ready || (hall_due is .Some(at) && now >= at) {
+    if hall_ready || hall_due {
         s.browsers.step(hall_ready, now, mut news) catch { sockets.Trouble { why } => fail Stuck { why } }
     }
     for c in news.opened { if s.host.opened(c.id, c.network, c.whole, now) { s.said.push((c.id, now)) } else { s.hangs_up(c.id) } }
@@ -276,7 +276,8 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         }
         if leash_loose { break }
         now = std.sys.Clock.now()
-        s.hears(now, hall_ready, hall_due)?
+        // What a flush noticed about a browser, such as its end, waits at most until the next tick.
+        s.hears(now, hall_ready, hall_due is .Some(at) && now >= at || now >= due && !s.browsers.is_idle())?
         if desk_door || desk_cust || (desk_due is .Some(at) && now >= at) {
             s.desk.work(mut s.lines, mut s.host, now, desk_door, TOKEN_DESK_CUST)
         }
@@ -292,7 +293,7 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
             s.turn(job, due, words)?
             due += tick
         } else if s.host.out.len() > 0 { let _ = s.sends(now, false)? }
-        else if empty || s.lines.has_pending() { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
+        else if empty || s.lines.has_pending() || s.browsers.has_pending() { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
     }
     let closed = std.sys.Clock.now()
     s.host.close(closed)
@@ -307,7 +308,7 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         s.lines.rest_until(until, now, mut extra) catch { sockets.Trouble { .. } => break }
         let hall_ready = extra.contains(TOKEN_HALL)
         let after = std.sys.Clock.now()
-        s.hears(after, hall_ready, hall_due) catch { Stuck { .. } => break }
+        s.hears(after, hall_ready, !s.browsers.is_idle()) catch { Stuck { .. } => break }
         s.flush() catch { Stuck { .. } => break }
     }
     if s.host.tape.on {

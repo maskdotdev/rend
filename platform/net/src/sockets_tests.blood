@@ -232,6 +232,29 @@ test "whoever talks to somebody who has just gone lives on" {
     }
 }
 
+/// More want in than there is room for. The one who has to wait costs nothing and gets in once somebody leaves.
+fn crowd() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let l = Lines.open(home(0), trust()?, 2)?
+    defer l.close()
+    let callers = Vec.new_linear<std.os.Fd>()
+    defer callers.drain_with { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..3 { callers.push_linear(std.sys.Net.connect(home(l.port()), .None) catch { e => fail Trouble { why: "${e}" } }) }
+    let opened: Vec<Caller> = []
+    for _ in 0..20 { l.rest(5 * MS)?; let news = l.hear(); for c in move news.opened { opened.push(c) }; if opened.len() == 2 { break } }
+    if opened.len() != 2 { return "${opened.len()} got in" }
+    let began = std.sys.Clock.now()
+    l.rest(200 * MS)?
+    if !l.hear().opened.is_empty() { return "a third got in" }
+    if std.sys.Clock.now() < began + 150 * MS { return "whoever knocks at a full house ends every rest" }
+    l.end(opened[0].id)
+    l.rest(200 * MS)?
+    if l.hear().opened.len() == 1 { "" } else { "nobody opened when there was room again" }
+}
+
+test "whoever knocks at a full house costs nothing" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { crowd()? } catch { Trouble { why } => why }) == "" }
+}
+
 /// So much comes in at once that nobody could say whose word was dropped. Then every line of QUIC ends, and all call again.
 fn flood(noise: Vec<u8>) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
     let papers = trust()?

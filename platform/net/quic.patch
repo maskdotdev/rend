@@ -75,7 +75,7 @@ index 134ce6a..1dba178 100644
  ///
  /// Pass the client's `scid` as `client_scid` (becomes VN DCID) and the client's `dcid` as
 diff --git a/endpoint.blood b/endpoint.blood
-index f4602c6..6f5740e 100644
+index f4602c6..2f1c72d 100644
 --- a/endpoint.blood
 +++ b/endpoint.blood
 @@ -93,6 +93,29 @@ priv fn send_batch_udp(
@@ -420,7 +420,7 @@ index f4602c6..6f5740e 100644
          }
          let rx_now = std.sys.Clock.now()
          let _ = s.drain_rx_now(rx_now)?
-@@ -1146,6 +1292,7 @@ pub fn Server.drive_once(
+@@ -1146,6 +1294,7 @@ pub fn Server.drive_once(
                      s.peers[i].remote = active
                  }
                  let _ = flush_slot_best_effort(mut s, i, after)
@@ -428,7 +428,7 @@ index f4602c6..6f5740e 100644
                  s.drain_peer_events(i)
                  i += 1
              }
-@@ -1155,6 +1302,46 @@ pub fn Server.drive_once(
+@@ -1155,6 +1304,46 @@ pub fn Server.drive_once(
      }
      s.flush_all()?
  }
@@ -475,7 +475,7 @@ index f4602c6..6f5740e 100644
  /// Opens a server-initiated bidirectional stream (`1, 5, 9, ...`) on `conn_id`.
  pub fn Server.open_bidi_stream(mut s: Server, conn_id: u64) -> StreamId needs { Native } fails { Error } {
      let slot = s.slot_for(conn_id)?
-@@ -1253,6 +1440,16 @@ pub fn Server.recv_datagram(
+@@ -1253,6 +1442,16 @@ pub fn Server.recv_datagram(
      s.peers[slot].conn.recv_datagram(mut out)?
  }
  
@@ -492,7 +492,7 @@ index f4602c6..6f5740e 100644
  /// Returns the negotiated ALPN protocol on `conn_id`.
  pub fn Server.negotiated_alpn(s: Server, conn_id: u64) -> Option<str> needs { Native } fails { Error } {
      let slot = s.slot_for(conn_id)?
-@@ -1323,7 +1520,7 @@ pub fn Server.close(move s: Server) needs { Native, std.sys.Net, std.sys.Clock,
+@@ -1323,7 +1522,7 @@ pub fn Server.close(move s: Server) needs { Native, std.sys.Net, std.sys.Clock,
              std.Vec.drain_with(move rem) { move p => { let ServerPeer { conn, .. } = move p; conn.destroy() } }
          }
      }
@@ -521,6 +521,46 @@ index 2f1e95d..c2ba776 100644
      priv fn udp_recv_batch(
          fd: i32,
          @ptr mut buf: [u8],
+diff --git a/multi_tests.blood b/multi_tests.blood
+new file mode 100644
+index 0000000..72388ed
+--- /dev/null
++++ b/multi_tests.blood
+@@ -0,0 +1,34 @@
++/// One send for many peers, which is what this patch adds.
++namespace quic
++
++/// How many of these ports got their packet when one of them cannot be reached. Port 0 is an address that anybody can
++/// write into a forged packet and that no system sends to.
++fn reached(at: u64) -> Result<u64, Error> needs { Native, std.sys.Net, std.sys.Clock } {
++    try {
++        let from = std.sys.bind_udp(std.sys.SocketAddr.localhost(0)) catch { e => fail io_err(e) }
++        defer std.sys.Net.close_quiet(move from)
++        std.sys.Net.set_nonblocking(from, true) catch { e => fail io_err(e) }
++        let one = std.sys.bind_udp(std.sys.SocketAddr.localhost(0)) catch { e => fail io_err(e) }
++        defer std.sys.Net.close_quiet(move one)
++        std.sys.Net.set_nonblocking(one, true) catch { e => fail io_err(e) }
++        let other = std.sys.bind_udp(std.sys.SocketAddr.localhost(0)) catch { e => fail io_err(e) }
++        defer std.sys.Net.close_quiet(move other)
++        std.sys.Net.set_nonblocking(other, true) catch { e => fail io_err(e) }
++        let to: Vec<RawAddr> = []
++        for port in [std.sys.Net.local_port(one) ?? 0, std.sys.Net.local_port(other) ?? 0] { to.push(raw_addr_of(std.sys.SocketAddr.localhost(port))) }
++        to.insert(at, raw_addr_of(std.sys.SocketAddr.localhost(0))) ?? ()
++        if !send_multi_udp(from, to.view_of(), std.bytes.of_str("abc").view_of(), [1u32, 1, 1])? { return .Ok(100) }
++        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
++        let got: u64 = 0
++        let into = std.bytes.Bytes.new()
++        if (try std.sys.Net.recv_from(one, mut into, 64)) is .Ok(_) { got += 1 }
++        if (try std.sys.Net.recv_from(other, mut into, 64)) is .Ok(_) { got += 1 }
++        .Ok(got)
++    } catch { e => .Err(e) }
++}
++
++test "a packet that cannot leave holds up nobody else" {
++    provide { Native, std.sys.Net.Live, std.sys.Clock.Live } {
++        for at in 0u64..3 { assert (reached(at) catch { _ => 200 }) == 2 }
++    }
++}
 diff --git a/package.blood b/package.blood
 index 2a2aeba..f300cb9 100644
 --- a/package.blood
@@ -534,13 +574,22 @@ index 2a2aeba..f300cb9 100644
              "blood_quic_conn_recv_udp_batch",
          ]
 diff --git a/quic_shim.c b/quic_shim.c
-index a91089d..5a57949 100644
+index a91089d..bd83293 100644
 --- a/quic_shim.c
 +++ b/quic_shim.c
-@@ -2928,6 +2928,84 @@ int32_t blood_quic_udp_send_batch(
+@@ -2928,6 +2928,97 @@ int32_t blood_quic_udp_send_batch(
  #endif
  }
  
++/* What a failed send says. Whoever cannot be reached has lost a packet, as on any network, and everybody else gets theirs.
++ * An address comes out of a packet that anybody can forge, so it must never end the server. */
++static int bq_send_must_wait(int code) {
++    return code == EAGAIN || code == EWOULDBLOCK || code == ENOBUFS || code == EINTR;
++}
++static int bq_send_is_broken(int code) {
++    return code == EBADF || code == ENOTSOCK || code == EFAULT;
++}
++
 +int32_t blood_quic_udp_send_multi(
 +    int32_t fd,
 +    const bq_addr *remotes,
@@ -574,12 +623,15 @@ index a91089d..5a57949 100644
 +        hdrs[i].msg_iovlen = 1;
 +        off += lens[i];
 +    }
-+    ssize_t n = sendmsg_x(fd, hdrs, (unsigned int)count, 0);
-+    if (n < 0) {
-+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) return BQ_OK;
-+        return BQ_ERR_INTERNAL;
++    size_t done = 0;
++    while (done < count) {
++        ssize_t n = sendmsg_x(fd, hdrs + done, (unsigned int)(count - done), 0);
++        if (n > 0) { done += (size_t)n; continue; }
++        if (n == 0 || bq_send_must_wait(errno)) break;
++        if (bq_send_is_broken(errno)) return BQ_ERR_INTERNAL;
++        done++;
 +    }
-+    *sent_out = (size_t)n;
++    *sent_out = done;
 +    return BQ_OK;
 +#elif defined(__linux__)
 +    struct iovec iovs[BQ_UDP_BATCH_MAX];
@@ -595,22 +647,23 @@ index a91089d..5a57949 100644
 +        hdrs[i].msg_hdr.msg_iovlen = 1;
 +        off += lens[i];
 +    }
-+    int n = sendmmsg(fd, hdrs, (unsigned int)count, MSG_DONTWAIT);
-+    if (n < 0) {
-+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) return BQ_OK;
-+        return BQ_ERR_INTERNAL;
++    size_t done = 0;
++    while (done < count) {
++        int n = sendmmsg(fd, hdrs + done, (unsigned int)(count - done), MSG_DONTWAIT);
++        if (n > 0) { done += (size_t)n; continue; }
++        if (n == 0 || bq_send_must_wait(errno)) break;
++        if (bq_send_is_broken(errno)) return BQ_ERR_INTERNAL;
++        done++;
 +    }
-+    *sent_out = (size_t)n;
++    *sent_out = done;
 +    return BQ_OK;
 +#else
 +    size_t off = 0;
 +    size_t sent = 0;
 +    for (size_t i = 0; i < count; i++) {
 +        ssize_t n = sendto(fd, buf + off, lens[i], 0, (const struct sockaddr *)&addrs[i], alens[i]);
-+        if (n < 0) {
-+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) break;
-+            return BQ_ERR_INTERNAL;
-+        }
++        if (n < 0 && bq_send_must_wait(errno)) break;
++        if (n < 0 && bq_send_is_broken(errno)) return BQ_ERR_INTERNAL;
 +        off += lens[i];
 +        sent++;
 +    }

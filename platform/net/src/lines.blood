@@ -30,6 +30,7 @@ pub linear struct Lines {
     priv wires: Vec<Wire>,
     priv next: u64 = 1,
     priv most: u64,
+    priv shut: bool = false,
     priv polled: bool = false,
     priv door_ready: bool = false,
     priv ready_wires: Vec<u64> = []
@@ -72,6 +73,16 @@ pub fn Lines.unwatch(mut l: Lines, fd: std.os.BorrowedFd) needs { std.sys.Poll }
     std.sys.Poll.deregister_fd(mut l.poller, fd) ?? ()
 }
 
+/// Listens at a door only while there is room behind it. Whoever goes on knocking at a full house would otherwise end
+/// every rest at once, and the server would use up its processor. `shut` belongs to the door.
+fn mind(mut poller: std.sys.Poller, door: std.os.BorrowedFd, token: u64, room: bool, mut shut: bool) needs { std.sys.Poll } {
+    if room && shut { shut = !((try std.sys.Poll.register_fd(mut poller, door, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))) is .Ok(_)) }
+    if !room && !shut { std.sys.Poll.deregister_fd(mut poller, door) ?? (); shut = true }
+}
+
+/// The same for a door that somebody else gave to `watch`.
+pub fn Lines.minds(mut l: Lines, door: std.os.BorrowedFd, token: u64, room: bool, mut shut: bool) needs { std.sys.Poll } { mind(mut l.poller, door, token, room, mut shut) }
+
 /// The port at which it listens, for whoever asked for any.
 pub fn Lines.port(l: Lines) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(l.door) ?? 0 }
 
@@ -81,10 +92,10 @@ pub fn Lines.alarms(l: Lines) -> u64 { l.air.alarms }
 /// The most that ever came in at once, of the 65,536 that would be an alarm.
 pub fn Lines.busiest(l: Lines) -> u64 { l.air.peak }
 
-/// Whether any WebSocket wire still has bytes waiting to be sent.
+/// Whether something still waits for room on its line. Every word from the other end may have made some.
 pub fn Lines.has_pending(l: Lines) -> bool {
     for w in l.wires { if w.tx.len() > w.sent || w.loose is .Some(_) { return true } }
-    false
+    l.air.is_waiting()
 }
 
 /// Rests until something comes on any descriptor (including extra watched ones), or until `until` or a QUIC timer is due.
@@ -94,6 +105,7 @@ pub fn Lines.rest_until(mut l: Lines, until: u64, now: u64, mut extra: Vec<u64>)
     if air_exp is .Some(exp) { at = std.num.min(at, exp) }
     for w in l.wires { if w.loose is .Some(_) || w.tx.len() > w.sent { at = std.num.min(at, now + 1_000_000) } }
     let waits = at.saturating_sub(now)
+    mind(mut l.poller, l.door.borrow(), DOOR_TOKEN, l.wires.len() < l.most, mut l.shut)
     l.door_ready = false
     l.ready_wires.clear()
     l.polled = true

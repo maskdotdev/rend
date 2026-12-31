@@ -12,6 +12,7 @@ fn Air.close(move a: Air) { let Air { .. } = move a }
 fn Air.fd(a: Air) -> Option<std.os.BorrowedFd> { .None }
 fn Air.next_expiry(a: Air) -> Option<u64> { .None }
 fn Air.has_events(a: Air) -> bool { false }
+fn Air.is_waiting(a: Air) -> bool { false }
 fn Air.step(mut a: Air, readable: bool, now: u64) fails { Trouble } {}
 fn Air.end(mut a: Air, id: u64) {}
 fn Air.hear(mut a: Air, mut opened: Vec<(u64, u64)>, mut heard: Vec<Message>, mut over: Vec<u64>) {}

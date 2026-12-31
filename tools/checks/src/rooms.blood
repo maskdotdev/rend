@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 164] = [
+priv const ROOM_GUARDS: [Guard; 166] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
@@ -195,6 +195,8 @@ priv const ROOM_GUARDS: [Guard; 164] = [
     Guard { name: "a goodbye gets an answer", file: "sockets/wire", from: "{ w.part(frame.payload.view_of()); break }", to: "{ w.dead = true; break }", finds: "a goodbye is answered" },
     Guard { name: "half a connection waits for the answer", file: "sockets/wire", from: "w.dead = w.dead || over && !w.leaving", to: "w.dead = w.dead || over", finds: "a goodbye is answered" },
     Guard { name: "nothing follows a goodbye", file: "sockets/wire", from: "    if w.leaving { return true }\n", to: "", finds: "a goodbye is answered" },
+    Guard { name: "nobody listens at the door of a full house", file: "sockets/lines", from: "l.wires.len() < l.most, mut l.shut)", to: "true, mut l.shut)", finds: "whoever knocks at a full house" },
+    Guard { name: "the door opens again when somebody leaves", file: "sockets/lines", from: "    if room && shut {", to: "    if false && shut {", finds: "whoever knocks at a full house" },
 ]
 
 /// The same for the server of browsers, platform/net/hall. It cannot do without QUIC, so its tests play in the container.
@@ -421,11 +423,12 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     copied("$root/tools/room/live/quic.lock", "$place/package.lock")?
     write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"hall\", \"quic\", \"h3\"], $ROOM_QUIC_GRANTS }\n")?
     let lab = QuicLab { packages: "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs", image: room_image(root)? }
-    for name in ["sockets", "hall"] {
-        let sound = room_quic(lab, place, name, "")?
+    let word = "a packet that cannot leave holds up nobody else"
+    for (name, only) in [("quic", word.clone()), ("sockets", ""), ("hall", "")] {
+        let sound = room_quic(lab, place, name, only)?
         need(sound.code == 0, "The tests of $name fail with QUIC:\n${sound.out}${sound.err}")?
     }
-    say("With QUIC all tests of the sockets and of the server for browsers pass.")
+    say("With QUIC the test of its patch and all tests of the sockets and of the server for browsers pass.")
     let jobs: Vec<u64> = []
     for i in 0..HALL_GUARDS.len { jobs.push(i) }
     let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { hall_without(b, lab, place, job)? } })
@@ -445,6 +448,10 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let silent = room_quic(lab, place, "sockets", "a flood ends in an alarm")?
     need(silent.code != 0 && "${silent.out}${silent.err}".contains("failed=1 "), "No test notices a flood without an alarm:\n${silent.out}${silent.err}")?
     say("Without \"a flood ends in an alarm\": noticed by \"a flood ends in an alarm\"")
+    edited("$place/quic/quic_shim.c", "code == EBADF || code == ENOTSOCK || code == EFAULT", "code != 0")?
+    let bad = room_quic(lab, place, "quic", word)?
+    need(bad.code != 0 && "${bad.out}${bad.err}".contains("failed=1 "), "No test notices when one bad address ends the server:\n${bad.out}${bad.err}")?
+    say("Without \"a bad address ends no server\": noticed by \"$word\"")
 }
 
 /// The image that ./rend room --lab made for this checkout. Its name follows from what is in it.

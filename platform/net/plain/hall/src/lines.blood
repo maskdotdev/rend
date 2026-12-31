@@ -12,6 +12,8 @@ pub fn Lines.close(move l: Lines) { let Lines { .. } = move l }
 pub fn Lines.port(l: Lines) -> u16 { 0 }
 pub fn Lines.fd(l: Lines) -> Option<std.os.BorrowedFd> { .None }
 pub fn Lines.next_due(l: Lines) -> Option<u64> { .None }
+pub fn Lines.is_idle(l: Lines) -> bool { true }
+pub fn Lines.has_pending(l: Lines) -> bool { false }
 pub fn Lines.alarms(l: Lines) -> u64 { 0 }
 pub fn Lines.busiest(l: Lines) -> u64 { 0 }
 pub fn Lines.hear(mut l: Lines, mut news: sockets.News) fails { sockets.Trouble } {}
