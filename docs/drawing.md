@@ -207,8 +207,19 @@ itself. A larger one ends the picture with an error. `memoryMiB` is what the pie
 how many work at once, 1 to 4 and usually 2. A native player takes fewer if the pieces that wait for the card could fill more than
 half of `memoryMiB`. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
-begins anew for its next job, and its memory is free until then. A native player has all files in one that it maps, so there neither
-limit applies and a painter keeps what it wants. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+begins anew for its next job, and its memory is free until then. What counts is looked at after each job, so a single one can take more meanwhile. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+
+A native player keeps to both numbers in its own way.
+
+- **`filesMiB`**: all files lie in one, `pieces.bin`, and a painter reads them where they are. On macOS, iOS and Linux that file is
+  mapped, so its length is no memory that the player holds. The system reads the pages that a painter touches and can drop them again. On Windows
+  and Android the whole file is loaded once for all painters, whatever `filesMiB` says. A job that asks for more fails as in a page.
+- **`stateMiB`**: Blood counts what a painter asked for and not what it gave back, so a native painter begins anew once it *asked* for more
+  than this since it began. It can never keep more than it asked for, but working space that goes after each job counts too. Keep such space in
+  the struct and use it again, or give a larger `stateMiB`, if what the painter decodes takes long. The rounding of the
+  system's allocator and the player's copy of a job's tiles come on top.
+- **A painter that traps**, such as by an index that is too large, begins anew as well, but Blood cannot free what it had by then. Return
+  `.Failed` for data that may be wrong, which gives all of it back.
 
 `"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
 and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than

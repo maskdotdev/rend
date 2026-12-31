@@ -77,7 +77,7 @@ typedef struct { uint32_t color[BAND]; uint8_t soft[BAND]; uint32_t packed[BAND 
 #endif
 
 // A Blood call that trapped returns 0, like one that refuses.
-static const char *paint(Artist *me, uint64_t *box, void **room) {
+static const char *paint(Artist *me, uint64_t *box, uint64_t *began, void **room) {
     const PainterJob *job = &me->job;
     uint32_t table[3 * FILES];
     if (atomic_load(&me->stopped) == job->ticket) return NULL;
@@ -88,14 +88,17 @@ static const char *paint(Artist *me, uint64_t *box, void **room) {
 #else
     (void)room;
 #endif
-    if (!*box) *box = rend_painter_new();
+    if (!*box) {
+        *began = rend_painter_heap();
+        *box = rend_painter_new();
+    }
     if (!*box) return "The painter does not begin";
 #ifdef REND_PIECES_TILES
     size_t tiled = 0;
     if (!lay(me, &tiled)) return "No memory for the tiles of a piece";
 #endif
     const uint32_t files = rend_gather(*box, &me->order, 1, job->stage, places, numbers, bytes, length, LAID, table, 3 * FILES);
-    if (files > FILES || painter_last_trap_code()) return "A piece needs files that the project does not have, or too many";
+    if (files > FILES || painter_last_trap_code()) return "A piece needs files that the project does not have, too many or more than pieces.filesMiB";
     for (uint32_t y = 0; y < job->height; y += job->band) {
         if (atomic_load(&me->stopped) == job->ticket) return NULL;
         const uint32_t rows = job->height - y < job->band ? job->height - y : job->band, pixels = rows * job->width;
@@ -147,7 +150,7 @@ static void *work(void *given) {
     setpriority(PRIO_PROCESS, 0, 5); // Of this thread alone.
 #endif
     painter_thread_enter();
-    uint64_t box = 0;
+    uint64_t box = 0, began = 0; // and what its thread had asked for before it
     void *room = NULL;
     for (;;) {
         pthread_mutex_lock(&door);
@@ -156,9 +159,9 @@ static void *work(void *given) {
         me->waiting = false;
         pthread_mutex_unlock(&door);
         if (leave) break;
-        const char *failed = paint(me, &box, &room);
-        if (failed && box) {
-            rend_painter_drop(box); // It begins anew.
+        const char *failed = paint(me, &box, &began, &room);
+        if (box && (failed || rend_painter_full(began))) {
+            rend_painter_drop(box); // It begins anew with its next job.
             box = 0;
         }
         tell(me, 0, false, true, failed);

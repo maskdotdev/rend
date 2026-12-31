@@ -16,6 +16,8 @@ impl rend.Painter for Chain {
     }
 }
 
+const ROOM: u64 = 1 << 20
+
 test "pieces: a program with all files in memory finds those that a stage needs" {
     let p = Chain.begin()
     let orders = [rend.Order.new(rend.Piece { place: 1, width: 8, height: 8 })]
@@ -27,15 +29,15 @@ test "pieces: a program with all files in memory finds those that a stage needs"
     let spans: [u32; 0] = []
     let tiled: [u8; 0] = []
     let table = [0u32; 48]
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table) == 3
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table) == 3
     assert table[..9] == [2, 3, 1, 4, 8, 2, 1, 0, 3]
     let out = [0u32; 64]
     let beside: [u8; 0] = []
     assert paint<Chain>(mut p, orders[0], 3, 0, 8, table[..9], bytes, spans, tiled, mut out, mut beside) == COLOR
     assert out[63] == 706
     // No room in the table, and a file that the project does not have.
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table[..6]) == REFUSED_FILES
-    assert gather<Chain>(mut p, orders[0], 3, places[..6], bytes, spans, tiled, mut table) == REFUSED_FILES
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table[..6]) == REFUSED_FILES
+    assert gather<Chain>(mut p, orders[0], 3, places[..6], bytes, spans, tiled, ROOM, mut table) == REFUSED_FILES
 }
 
 test "pieces: a painter gets sixteen files at most and cannot ask forever" {
@@ -50,16 +52,39 @@ test "pieces: a painter gets sixteen files at most and cannot ask forever" {
     for number in 1..16 { orders[0].file(number.to_u32()) }
     orders[0].final([])
     bytes[3] = 16
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table) == 16
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table) == 16
     bytes[4] = 17
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table) == REFUSED_FILES
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table) == REFUSED_FILES
     // Each one names the next. After the one of the order come four more.
     orders[0].begin(rend.Piece { place: 1, width: 8, height: 8 })
     orders[0].file(1)
     orders[0].final([])
     for i in 0..4 { bytes[i] = i.to_u8() + 2 }
     bytes[4] = 0
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table) == 5
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table) == 5
     bytes[4] = 6
-    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, mut table) == REFUSED_FILES
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, ROOM, mut table) == REFUSED_FILES
+}
+
+test "pieces: the files of a job have to fit into the room of a page, and one that is named twice counts once" {
+    let p = Chain.begin()
+    let orders = [rend.Order.new(rend.Piece { place: 1, width: 8, height: 8 })]
+    orders[0].file(1)
+    orders[0].file(1)
+    orders[0].final([])
+    // File 1 has 3 bytes and names 2, which has 5 and names nothing. Nobody asks for the 100 of file 3.
+    let bytes = [0u8; 108]
+    bytes[0] = 2
+    let places = [0u32, 3, 3, 5, 8, 100]
+    let spans: [u32; 0] = []
+    let tiled: [u8; 0] = []
+    let table = [0u32; 48]
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, 8, mut table) == 3
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, 7, mut table) == REFUSED_FILES
+    assert gather<Chain>(mut p, orders[0], 3, places, bytes, spans, tiled, 2, mut table) == REFUSED_FILES
+    // A shelf in a page says the same about the same files.
+    let shelves = [Shelf { count: 0, clock: 0, files: [Kept {}; 1024] }]
+    let rooms = [0u8; 8]
+    assert shelves[0].place([1, 1, 2], [3, 5, 100], mut rooms[..7], mut table) == TOO_LARGE
+    assert shelves[0].place([1, 1, 2], [3, 5, 100], mut rooms, mut table) != TOO_LARGE
 }
