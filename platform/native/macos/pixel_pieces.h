@@ -8,6 +8,11 @@
 bool pieces_open(const void *world, char error[512]);
 // Puts the places on the card into a list that the game just finished.
 bool pieces_settle(uint32_t *list, uint32_t words, char error[512]);
+#ifdef REND_PIECES_COVERS
+// Takes out of that list what only stands in for pieces and what nobody would see in a picture whose stage has exactly this many pixels.
+// 0 by 0 keeps everything. Call it for every picture that is drawn.
+bool pieces_cover(uint32_t *list, uint32_t words, uint32_t across, uint32_t down, char error[512]);
+#endif
 // Sends what fits into this refresh, before anything is drawn. Returns whether a picture has to be drawn again.
 bool pieces_fill(double now, char error[512]);
 void pieces_close(void);

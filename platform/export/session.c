@@ -1007,6 +1007,9 @@ static bool present(Player *p, uint32_t alpha) {
     const StageRect fit = stage_viewport((StagePoint){(int)(stage[0] & 0xffff) ?: 1, (int)(stage[1] & 0xffff) ?: 1}, w, h);
     if (!named_settle(p->frame, (uint32_t)fit.w, (uint32_t)fit.h, p->error)) return false;
 #endif
+#ifdef REND_PIECES_COVERS
+    if (!pieces_cover(p->pieces, p->frame, w, h, p->error)) return false;
+#endif
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
 #ifdef SESSION_RESIDENCY

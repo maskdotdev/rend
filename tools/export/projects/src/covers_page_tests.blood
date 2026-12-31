@@ -22,13 +22,25 @@ fn CoversPair.tabs(p: CoversPair) -> [str; 2] { [p.page.clone(), p.all.clone()] 
 priv struct CoversFrame { list: Vec<u8>, empty: u64, unfinished: u64, busy: bool }
 
 priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let home = "tests/games/atrium"
-    let project = resolve_game(root, Found { name: "atrium", home: home.clone() }, .None, false, true)?.project.clone()
+    let project = covers_project(root)?
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
     if ordered { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "painters", std.json.Value.from_u64(1))) }
     let changes: Vec<(str, str, str)> = [("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_FAILS$COVERS_LATE")]
     if whole { changes.push(("src/atrium.blood", COVERS_MARK.clone(), "")) }
     if ordered { for (from, to) in [("sample(i)", "sample(i, w.seed)"), (COVERS_SAMPLE, COVERS_SMALL)] { changes.push(("src/atrium.blood", from.clone(), to.clone())) } }
+    project = covers_edited(root, project, changes)?
+    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+}
+
+priv const COVERS_HOME: str = "tests/games/atrium"
+priv fn covers_project(root: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } { resolve_game(root, Found { name: "atrium", home: COVERS_HOME.clone() }, .None, false, true)?.project.clone() }
+
+/// The project with other text in some of its files. Each change is a file, what stands there and what takes its place.
+priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, str)]) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let home = COVERS_HOME
     let texts = Map.new<str, str>()
     for (file, from, to) in changes {
         let text = texts.lookup(file) ?? path_read("$root/$home/$file")?
@@ -37,11 +49,7 @@ priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false)
     }
     let edits = std.json.object()
     for file in texts.keys() { edits.push("$home/$file", string_value(texts.lookup(file) ?? "")) }
-    project = pond_with(project, "edits", edits.finish())
-    let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
-    let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
-    PieceGame { project: html_sized(project, dir)?, module: wasm_read(bytes)?, bytes, url }
+    pond_with(project, "edits", edits.finish())
 }
 
 priv fn covers_open(mut c: Chrome, page: PieceGame, all: PieceGame, seed: u64) -> CoversPair needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
@@ -194,7 +202,11 @@ fn CoversPair.same(p: CoversPair, mut c: Chrome, what: str, under: u64 = 2) -> u
     if c.words(p.page, "rendTest.snapshot()")? != c.words(p.all, "rendTest.snapshot()")? { fail Invalid { message: "$what: the pages play different worlds" } }
     let (page, all) = (c.look(p.page)?, c.look(p.all)?)
     if page.is_empty() || page != all { fail Invalid { message: "$what: the pictures differ without what stands in" } }
-    let (less, whole) = (c.words(p.page, "rendTest.packets()")?, c.words(p.all, "rendTest.packets()")?)
+    covers_lists(what, c.words(p.page, "rendTest.packets()")?, c.words(p.all, "rendTest.packets()")?, under)?
+}
+
+/// Holds the list of a player against the whole one, as `same` says.
+priv fn covers_lists(what: str, less: [u8], whole: [u8], under: u64) -> u64 fails { Invalid } {
     let count = module_word(whole, 0, 32)
     if count == 0 || less.len() != whole.len() || module_word(less, 0, 32) != count { fail Invalid { message: "$what: the lists have other lengths" } }
     let first = covers_first(whole)
@@ -216,7 +228,7 @@ fn CoversPair.same(p: CoversPair, mut c: Chrome, what: str, under: u64 = 2) -> u
     std.bytes.store_u32_le_slice(mut out, 132, 0)
     std.bytes.store_u32_le_slice(mut out, 152, 0)
     let (mine, full, left) = (covers_area(less).0, covers_area(whole).0, covers_area(out).0)
-    if !covers_near(full - mine, left) || (gone != 0) != (left > 0.0) { fail Invalid { message: "$what: the page paints $mine and not $full, and left out $left" } }
+    if !covers_near(full - mine, left) || (gone != 0) != (left > 0.0) { fail Invalid { message: "$what: the player paints $mine and not $full, and left out $left" } }
     gone
 }
 

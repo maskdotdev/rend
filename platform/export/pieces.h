@@ -12,6 +12,11 @@ Pieces *pieces_open(Game *game, Slice world, const char *folder, char *error);
 bool pieces_show(Pieces *p, Quads *quads, char *error);
 // Puts the places on the card into a list that the game just finished.
 bool pieces_settle(Pieces *p, Slice list, char *error);
+#ifdef REND_PIECES_COVERS
+// Takes out of that list what only stands in for pieces and what nobody would see on a framebuffer of this size. Call it for every
+// picture, with the size that it is drawn in.
+bool pieces_cover(Pieces *p, Slice list, int width, int height, char *error);
+#endif
 // Sends to the card what fits into one picture. `drawn` says that a picture was shown since the last call, so that the time between
 // two of them says how fast this device is. True if another picture would show more. Only an error fills `error`.
 bool pieces_fill(Pieces *p, bool drawn, char *error);

@@ -55,6 +55,9 @@ static bool refresh(char *error) {
 #ifdef REND_LIBRARY
     if (!named_settle(list, REND_FRAME_WORDS, REND_WIDTH, REND_HEIGHT, error)) return false;
 #endif
+#ifdef REND_PIECES_COVERS
+    if (!pieces_cover(list, REND_FRAME_WORDS, REND_WIDTH, REND_HEIGHT, error)) return false;
+#endif
     return packet_present(list, picture, error);
 }
 

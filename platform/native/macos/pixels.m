@@ -17,7 +17,7 @@
 #include "game.h"    // Generated from its Blood exports.
 #ifdef REND_QUADS
 #include "pixel_quads.h"
-static uint32_t *packets; // The list on screen, in memory that the graphics card reads.
+static uint32_t *packets; // The list on screen, in memory that the graphics card reads, or a copy of all that the game drew.
 #ifdef REND_PIECES
 #include "pixel_pieces.h"
 #endif
@@ -276,8 +276,21 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     const CGSize across = picture.drawableSize;
     if (!named_settle(list, REND_FRAME_WORDS, (uint32_t)MAX(across.width, 1), (uint32_t)MAX(across.height, 1), error)) die(@(error));
 #endif
+#ifdef REND_PIECES_COVERS
+#if defined(REND_QA) || defined(REND_PREVIEW)
+    // read_front draws it again in another size, where what is left out here may show.
+    static uint32_t whole[REND_FRAME_WORDS];
+    memcpy(whole, list, MIN((uint64_t)REND_FRAME_WORDS, 40 + ((uint64_t)list[32] + list[33]) * 8 + 4ull * list[38]) * sizeof *list);
+#endif
+    const CGSize pixels = shown ? picture.drawableSize : CGSizeZero;
+    if (!pieces_cover(list, REND_FRAME_WORDS, (uint32_t)pixels.width, (uint32_t)pixels.height, error)) die(@(error));
+#endif
     if (shown && !quads_show(error)) die(@(error));
+#if defined(REND_PIECES_COVERS) && (defined(REND_QA) || defined(REND_PREVIEW))
+    packets = whole;
+#else
     packets = list;
+#endif
 #ifdef TAPE_SCREEN
     if (list[36] != stage_width || list[37] != stage_height) {
         stage_width = list[36];

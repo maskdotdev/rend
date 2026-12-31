@@ -86,8 +86,8 @@ priv fn State.solid(s: State, q: [u32]) -> bool {
     e.stage == FINAL && e.seen == s.frame && e.held != s.frame
 }
 
-/// Call it right after `settle` with the size of the canvas in pixels. Quads that stand in and that nobody would see lose their
-/// size, like a piece that is not there. All marks are taken off. Returns how many quads that were.
+/// Call it after `settle` and before the next upload, with the size of the canvas in pixels. Quads that stand in and that nobody
+/// would see lose their size, like a piece that is not there. All marks are taken off. Returns how many quads that were.
 @overflow(wrap)
 pub fn State.cover(s: State, mut list: [u32], across: u32, down: u32) -> u32 {
     if list.len() < HEAD { return 0 }

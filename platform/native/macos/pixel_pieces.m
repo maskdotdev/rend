@@ -18,8 +18,13 @@
 #else
 #define TILED(X)
 #endif
+#ifdef REND_PIECES_COVERS
+#define COVERED(X) X(desk_cover)
+#else
+#define COVERED(X)
+#endif
 #define ENTRIES(X) X(desk_size) X(desk_open) X(desk_settle) X(desk_next) X(desk_painted) X(desk_ended) X(desk_budget) X(desk_lost) \
-    X(desk_empty) X(desk_unfinished) X(desk_used) TILED(X)
+    X(desk_empty) X(desk_unfinished) X(desk_used) TILED(X) COVERED(X)
 #include "pixel_exchange.h"
 #define rend_desk_open game.desk_open
 #define rend_desk_settle game.desk_settle
@@ -31,6 +36,7 @@
 #define rend_desk_empty game.desk_empty
 #define rend_desk_unfinished game.desk_unfinished
 #define rend_desk_used game.desk_used
+#define rend_desk_cover game.desk_cover
 #define rend_desk_arrived game.desk_arrived
 #define rend_desk_misses game.desk_misses
 #define game_last_trap_code game.code
@@ -263,6 +269,25 @@ bool pieces_settle(uint32_t *list, uint32_t words, char error[512]) {
     work(0, error);
     return !*error;
 }
+
+#ifdef REND_PIECES_COVERS
+bool pieces_cover(uint32_t *list, uint32_t words, uint32_t across, uint32_t down, char error[512]) {
+    // Blood fits the stage into what it is given. Here it already fits, and fitting it twice can lose a pixel on odd sizes. One
+    // more on the side that has room gives back the very size that is drawn. If nothing does, all is drawn.
+    uint32_t w = 0, h = 0;
+    for (unsigned i = 0; i < 3 && !w; i++) {
+        uint32_t place[4];
+        quads_fit(across + (i == 1), down + (i == 2), MAX(list[36], 1), MAX(list[37], 1), place);
+        if (place[2] != across || place[3] != down) continue;
+        w = across + (i == 1);
+        h = down + (i == 2);
+    }
+    *error = 0;
+    if (!rend_desk_cover(desk, 1, list, words, w, h) && game_last_trap_code())
+        snprintf(error, 512, "rend_desk_cover: %s", game_last_trap_msg() ?: "a trap");
+    return !*error;
+}
+#endif
 
 bool pieces_fill(double now, char error[512]) {
     *error = 0;

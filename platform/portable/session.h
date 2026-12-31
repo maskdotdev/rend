@@ -14,6 +14,9 @@ typedef enum { VM_OPEN, VM_ADVANCE, VM_PREPARE, VM_DRAW, VM_ROUTE, VM_START, VM_
 #ifdef REND_PIECES // a game with painted pieces, whose desk is in platform/pieces/src/session.blood
                VM_DESK_SIZE, VM_DESK_OPEN, VM_DESK_SETTLE, VM_DESK_BUDGET, VM_DESK_NEXT, VM_DESK_PAINTED, VM_DESK_ENDED,
                VM_DESK_LOST, VM_DESK_EMPTY, VM_DESK_UNFINISHED, VM_DESK_USED,
+#ifdef REND_PIECES_COVERS // and it says what only stands in for them
+               VM_DESK_COVER,
+#endif
 #ifdef REND_PIECES_TILES // and they are made from the tiles of a server
                VM_DESK_LIST, VM_DESK_ARRIVED, VM_DESK_MISSES,
 #endif

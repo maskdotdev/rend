@@ -71,6 +71,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #ifdef REND_PIECES
         [VM_DESK_OPEN] = 5, [VM_DESK_SETTLE] = 7, [VM_DESK_BUDGET] = 5, [VM_DESK_NEXT] = 6, [VM_DESK_PAINTED] = 5,
         [VM_DESK_ENDED] = 6, [VM_DESK_LOST] = 4, [VM_DESK_EMPTY] = 2, [VM_DESK_UNFINISHED] = 2, [VM_DESK_USED] = 2,
+#ifdef REND_PIECES_COVERS
+        [VM_DESK_COVER] = 6,
+#endif
 #ifdef REND_PIECES_TILES
         [VM_DESK_ARRIVED] = 6, [VM_DESK_MISSES] = 4,
 #endif
@@ -125,6 +128,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_DESK_EMPTY: result = rend_desk_empty(D(0)); break;
     case VM_DESK_UNFINISHED: result = rend_desk_unfinished(D(0)); break;
     case VM_DESK_USED: result = rend_desk_used(D(0)); break;
+#ifdef REND_PIECES_COVERS
+    case VM_DESK_COVER: result = rend_desk_cover(D(0), S(2), c[4], c[5]); break;
+#endif
 #ifdef REND_PIECES_TILES
     case VM_DESK_LIST: result = rend_desk_list(); break;
     case VM_DESK_ARRIVED: rend_desk_arrived(D(0), c[2], c[3], c[4], c[5]); break;
