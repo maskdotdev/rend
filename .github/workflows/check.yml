@@ -44,6 +44,7 @@ jobs:
           SDL_VIDEO_DRIVER: offscreen
           EGL_PLATFORM: surfaceless
           LIBGL_ALWAYS_SOFTWARE: "1"
+          LP_NUM_THREADS: "1"
         run: ./tools/check --ci
       - if: matrix.script == 'check-pixels'
         run: ./tools/check-pixels

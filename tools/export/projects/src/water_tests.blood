@@ -356,6 +356,23 @@ test "pond: two recorded runs agree with the painter across changes of tier" {
     }
 }
 
+// The coast and values tests share one portable renderer. Only the build needs the lock. Each test paints in its own folder.
+priv const POND_GL: str = "set -eu
+. ./tools/lib/portable.sh
+build_quads() {
+    cmake -S tests/native-quads -B \"$1\" -DCMAKE_BUILD_TYPE=Release -DSDL_SOURCE=\"$2\"
+    cmake --build \"$1\" --target quads --parallel 4
+}
+mkdir -p .rend/quads
+rend_in_turn .rend/quads/plain.lock build_quads \"$1\" \"$2\""
+
+priv fn pond_gl(root: str) -> str needs { std.sys.Process } fails { Invalid } {
+    let build = "$root/.rend/quads/plain"
+    let sdl = app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
+    let _ = app_run("/bin/sh", ["-c", POND_GL.clone(), "sh", build.clone(), sdl], root)?
+    build
+}
+
 // ---- The Mac player's renderer ----
 
 /// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the game's own shaders.

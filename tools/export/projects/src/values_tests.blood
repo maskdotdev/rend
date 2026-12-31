@@ -343,10 +343,7 @@ test "values: the renderer of the Mac player draws them like the painter" {
 test "values: the renderer of the portable player draws them like the painter" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let build = "$root/.rend/quads/plain"
-        let sdl = app_run("/bin/sh", ["-c", ". ./tools/lib/portable.sh; rend_sdl_source"], root)?.trim()
-        let _ = app_run("cmake", ["-S", "$root/tests/native-quads", "-B", build.clone(), "-DCMAKE_BUILD_TYPE=Release", "-DSDL_SOURCE=$sdl"], root)?
-        let _ = app_run("cmake", ["--build", build.clone(), "--target", "quads", "--parallel", "4"], root)?
+        let build = pond_gl(root)?
         for without in ["", "clips"] {
             let p = loupe_build(root, "", "", without)?
             let dir = "$root/.rend/qa/loupe-opengl-${std.sys.Process.pid()}"
