@@ -246,7 +246,6 @@ test "where UDP does not get through, the page is in the room over the WebSocket
         s.w.inside.join()
         s.run(5000)
         assert s.taken() && s.wires[s.wires.len() - 1].whole && s.wires.len() == 3 && s.page.guest.playing()
-        s.run(1500)
         assert s.w.inside.state == rooms.PLAYING
         // Whoever goes in again may have moved to a better network.
         s.w.inside.leave()

@@ -303,17 +303,23 @@ fn Inside.others(mut i: Inside, slots: [Slots], past: [u32], body: i32, mut now:
     for n in 0..now.len() { now[n] = past[from + 1 + n] }
     let to = b ?? return
     if to == from { return }
-    let part = (((i.shown - i.aim).to_u64() << 16) + i.part.to_u64()) / (past[to] - i.aim).to_u64()
+    let ticks = (past[to] - i.aim).to_i64()
+    let part = (((i.shown - i.aim).to_u64() << 16) + i.part.to_u64()) / ticks.to_u64()
+    // Behind a slow line half a second may lie between two pictures, and whoever runs gets further in it.
+    let most = far(body) * std.num.max(ticks / 8, 1)
     for s in slots {
         if s.way != .Newest || s.smooth == 0 { continue }
         for k in 0..s.slots {
             let o = 1 + s.at + k * (s.fields + 1)
             if past[from + o] == 0 || past[to + o] == 0 || order(past[from + o + 1..from + o + 1 + s.keys], past[to + o + 1..to + o + 1 + s.keys], s.keys) != 0 { continue }
+            // Whoever is somewhere else altogether is there at once, with all of their numbers. If each decided for itself, a
+            // body would be drawn where it never was.
+            let jumps = false
+            for f in 0..s.fields { if s.smooth >> f.to_u32() & 1 == 1 && (past[to + o + 1 + f].to_i64() - past[from + o + 1 + f].to_i64()).abs() > most { jumps = true } }
             for f in 0..s.fields {
-                if s.smooth >> f.to_u32() & 1 == 0 { continue }
+                if jumps || s.smooth >> f.to_u32() & 1 == 0 { continue }
                 let was = past[from + o + 1 + f].to_i64()
-                let way = past[to + o + 1 + f].to_i64() - was
-                if way.abs() <= far(body) { now[o + f] = (was + (way * part.to_i64() >> 16)).to_u32() }
+                now[o + f] = (was + ((past[to + o + 1 + f].to_i64() - was) * part.to_i64() >> 16)).to_u32()
             }
         }
     }

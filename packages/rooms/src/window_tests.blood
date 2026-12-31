@@ -388,9 +388,11 @@ test "a window learns that the room is full, over, in other hands or a new one" 
 }
 
 /// A picture of this tick with one swimmer in it.
-priv fn swimmer(tick: u32, seat: u32, x: u32, size: u64) -> Vec<u32> {
+priv fn swimmer(tick: u32, seat: u32, x: u32, size: u64) -> Vec<u32> { swimming(tick, seat, x, 1000, size) }
+
+priv fn swimming(tick: u32, seat: u32, x: u32, y: u32, size: u64) -> Vec<u32> {
     let b = Bits {}
-    for (n, width) in [(1u32, 6u64), (1, 8), (seat, 2), (x, 11), (1000, 11), (0, 6)] { b.put(n, width) }
+    for (n, width) in [(1u32, 6u64), (1, 8), (seat, 2), (x, 11), (y, 11), (0, 6)] { b.put(n, width) }
     b.end()
     let bytes = b.out.view_of()
     let words: Vec<u32> = [PLAYING, 0, tick, 0, PICTURE | ((size + 1).to_u32() << 8), tick]
@@ -412,6 +414,24 @@ test "a world believes only what a room can say" {
     }
     w.step(swimmer(20, 2, 1600, 2), Hold {})
     assert w.duck(2) == .Some(Swims { seat: 2, x: 600 })
+}
+
+test "between two pictures somebody walks or waits, and never with one number alone" {
+    // How many ticks lie between the pictures, how far to the side, and where the body is drawn in the middle.
+    for (ticks, side, x, y) in [(8u32, 300u32, -350i32, 50i32), (8, 500, -500, 0), (40, 500, -250, 50), (40, 1500, 250, 50), (24, 1500, -500, 0)] {
+        let w = Lake {}
+        w.inside.join()
+        w.step(brief(FRESH, 0, 0), Hold {})
+        w.step(swimmer(100, 2, 500, 2), Hold {})
+        let words = swimming(100 + ticks, 2, 500 + side, 1100, 2)
+        words[2] = 100 + ticks / 2
+        w.step(words, Hold {})
+        assert w.duck(2) == .Some(Swims { seat: 2, x, y })
+        words = swimming(101 + ticks, 2, 500 + side, 1100, 2)
+        words[2] = 100 + ticks
+        w.step(words, Hold {})
+        assert w.duck(2) == .Some(Swims { seat: 2, x: side.to_i32() - 500, y: 100 })
+    }
 }
 
 test "no message can break a world" (seed: u64) {

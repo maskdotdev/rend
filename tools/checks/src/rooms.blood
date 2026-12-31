@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 115] = [
+priv const ROOM_GUARDS: [Guard; 118] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -87,6 +87,8 @@ priv const ROOM_GUARDS: [Guard; 115] = [
     Guard { name: "a step without news steers nothing again", file: "rooms/window", from: "    i.due = 0\n    i.others(", to: "    i.others(", finds: "a short press between two ticks" },
     Guard { name: "a turn is given up little by little", file: "rooms/window", from: "        if body > 0 { less = std.num.min(less, std.num.max(body / 12, 1).to_i64()) }\n", to: "        less = off.abs()\n", finds: "a room that moves the body" },
     Guard { name: "nobody slides across the map", file: "rooms/window", from: "        if off.abs() > far(body) { jumps = true; break }\n", to: "", finds: "a room that moves the body" },
+    Guard { name: "nobody is drawn with one number here and the other there", file: "rooms/window", from: "if jumps || s.smooth >>", to: "if (past[to + o + 1 + f].to_i64() - past[from + o + 1 + f].to_i64()).abs() > most || s.smooth >>", finds: "between two pictures somebody walks" },
+    Guard { name: "after a long gap people still walk", file: "rooms/window", from: "far(body) * std.num.max(ticks / 8, 1)", to: "far(body)", finds: "between two pictures somebody walks" },
     Guard { name: "a wish leaves the world once", file: "rooms/window", from: "    i.asked = 0\n    let told", to: "    let told", finds: "somebody with a window goes in" },
     Guard { name: "a world that knows nothing shows nothing", file: "rooms/window", from: "    if i.known == 0 { return }", to: "    if i.known == 9 { return }", finds: "whoever leaves gives the seat back" },
     Guard { name: "a world believes no number beyond its limits", file: "rooms/window", from: "        if row[f] > span { return .None }\n", to: "", finds: "a world believes only what" },
@@ -109,6 +111,7 @@ priv const ROOM_GUARDS: [Guard; 115] = [
 
     // A page, and its one line.
     Guard { name: "a line that nobody answers counts as failed", file: "rooms/guest", from: "    if !g.anew && g.welcomed == 0 { g.fails() }\n", to: "", finds: "where UDP does not get through" },
+    Guard { name: "the second try over UDP is a short one", file: "rooms/guest", from: "if g.welcomed == 0 && !g.plain && g.failed % 2 == 1 { AGAIN_NS } else { QUIET_NS }", to: "QUIET_NS", finds: "where UDP does not get through" },
     Guard { name: "a new ticket tries the better way again", file: "rooms/guest", from: "    if g.failed > 0 { g.failed = 0; g.plain = false }\n", to: "", finds: "where UDP does not get through" },
     Guard { name: "an earlier line has no say", file: "web_line/line", from: "line != l.number || ", to: "", finds: "what an earlier line still brings" },
     Guard { name: "only the newest movement waits in a page", file: "web_line/line", from: "if l.waits > 0 || ", to: "if ", finds: "in a page only the newest" },
