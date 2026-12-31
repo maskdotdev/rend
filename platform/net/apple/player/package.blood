@@ -1,0 +1,8 @@
+// `sockets` for an app that only plays. It has the line of a player over the system's own QUIC and WebSocket, so it needs
+// neither `http` nor a socket of Blood's.
+Package {
+    name: "sockets"
+    caps: []
+    ffi: Ffi {}
+    deps: [Dep { name: "net" }, Dep { name: "quic", allow_ffi: true }]
+}

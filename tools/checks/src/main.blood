@@ -37,10 +37,10 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   pieces                 check that a test notices each missing safeguard of recordings in pieces
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
-  rooms [--live] [--lab] [--preview] [--mac]
+  rooms [--live] [--lab] [--preview] [--mac] [--app]
                          check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
-                         --lab fills a disk and tests QUIC in Docker, --preview takes the room of ./rend dev --players, and
-                         --mac calls that server with the QUIC of a Mac
+                         --lab fills a disk and tests QUIC in Docker, --preview takes the room of ./rend dev --players,
+                         --mac calls that server with the QUIC of a Mac, and --app joins a room from the Mac player
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
@@ -106,6 +106,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "rooms" if options.len() == 1 && has(options, "--lab") => room_lab(root)?,
         "rooms" if options.len() == 1 && has(options, "--preview") => room_previews(root)?,
         "rooms" if options.len() == 1 && has(options, "--mac") => room_mac(root)?,
+        "rooms" if options.len() == 1 && has(options, "--app") => room_app(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,

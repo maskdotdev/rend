@@ -491,6 +491,9 @@ static uint32_t deliver_opening(void) {
 #if TAPE_QUEUE
 #include "pixel_messages.h"
 #endif
+#ifdef REND_ROOM
+#include "pixel_room.h"
+#endif
 #ifdef REND_TYPING
 #include "pixel_typing.h"
 #endif
@@ -1558,6 +1561,9 @@ static void show_test_window(void) {
 #ifdef REND_PREVIEW
     preview_paused = getenv("REND_PAUSED") && !strcmp(getenv("REND_PAUSED"), "1");
 #endif
+#ifdef REND_ROOM
+    room_start();
+#endif
     reset_game();
     if (rematch) {
 #ifdef REND_TYPED_PRACTICE
@@ -1677,6 +1683,10 @@ static bool read_launch(int argc, char **argv) {
             if (*end || value > UINT32_MAX) return false;
             seed = (uint32_t)value;
             fixed_seed = true;
+#ifdef REND_ROOM
+        } else if (!strcmp(argv[i], "--room")) {
+            if (++i >= argc || !room_named(argv[i])) return false;
+#endif
         } else if (strcmp(argv[i], "--fresh")) {
             continue;
         }
@@ -1688,6 +1698,9 @@ static bool read_launch(int argc, char **argv) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (!read_launch(argc, argv)) {
+#ifdef REND_ROOM
+            fprintf(stderr, "%s: --room takes the address of a door, with https:// or, on this computer, http://\n", REND_NAME);
+#endif
             fprintf(stderr, "%s: expected a valid --replay or --rematch file or %s[--seed 0..4294967295]\n",
                     REND_NAME, REND_DEMO ? "[--demo] " : "");
             return 2;

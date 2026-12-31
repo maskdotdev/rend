@@ -41,9 +41,12 @@ priv struct PlayerStage { files: Map<str, str>, members: Vec<str>, at: str, deps
 /// The compiler and the environment that it gets.
 priv struct PlayerTools { compiler: str, env: Vec<str> }
 
+/// Packages that call the system. Whoever depends on them has to say that this is all right.
+priv const PLAYER_FOREIGN: [str; 2] = ["quic", "mac_room"]
+
 priv fn player_manifest(name: str, deps: [str], extra: str) -> str {
     let rows: Vec<str> = []
-    for dep in deps { rows.push("Dep { name: \"$dep\" }") }
+    for dep in deps { rows.push("Dep { name: \"$dep\"${if core_among(PLAYER_FOREIGN, dep) { ", allow_ffi: true" } else { "" }} }") }
     "Package { name: \"$name\", caps: [], deps: [${std.text.join(rows, ", ")}]$extra }\n"
 }
 
@@ -72,6 +75,10 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
     if player_joins(job) {
         for package in room_page_files(job.root, names, mut files)? { members.push(package.clone()) }
         deps.push("room_page")
+    }
+    if player_meets(job) {
+        for package in room_mac_files(job.root, names, mut files)? { members.push(package.clone()) }
+        for dep in PLAYER_FOREIGN { deps.push(dep.clone()) }
     }
     if player_reels(job) {
         pieces_files(job.root, names, mut files)?

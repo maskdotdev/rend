@@ -6,7 +6,7 @@ A room is the part of an online game that runs on a server. You write its rules 
 ./rend room tests/games/orchard --delay 150 --loss 5
 ```
 
-Players join from a browser or without a window. The Mac player, accounts and a public server are later steps. [Orchard](../tests/games/orchard) and [Arena](../tests/games/arena/room), whose window is in [`tests/games/ring`](../tests/games/ring), are tests of this package and no games to play.
+Players join from a browser, from the Mac app of the same game or without a window. Phones, accounts and a public server are later steps. [Orchard](../tests/games/orchard) and [Arena](../tests/games/arena/room), whose window is in [`tests/games/ring`](../tests/games/ring), are tests of this package and no games to play.
 
 A game without the word `room` in its `export.json` does not contain any of this. Rend does not look into the folder `room` when it builds one.
 
@@ -151,9 +151,23 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 
 **What it adds to a page** is about 30 KB with Brotli: 28 for the player's side in the module and 1.5 for the script that opens the line. The plan allowed 10 and that is missed. A game without a room does not change by a byte.
 
-**A page in the background** draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
+**A window that nobody sees**, such as a page in the background or a hidden app, draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
 **The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes [in pieces](pixel-tape.md#recordings-in-pieces) of a minute, and the page keeps those of the last hour. `"tape": { "pieces": 30 }` changes how long one is. What players write to each other does not reach a window yet, because it would end up in there.
+
+### Join it from the Mac app
+
+The Mac app of the same game joins the same rooms. There is nothing to add to the game. `./rend export GAME --target macos` reads the same `"room"`, and the same `World` plays in both. The app has to be told which door to knock at:
+
+```sh
+open "Orchard Test.app" --args --room https://play.example/room
+```
+
+Without an address it plays like any other game, and nobody answers its `join()`. The door answers it like a page, with one word more: `quic play.example:4433` is the way over QUIC of the Mac's own system, which it tries first.
+
+- **What travels is always encrypted.** The ticket and what opens the seat again are secrets, so the app asks for them only over `https`, and calls a WebSocket only over `wss`. Both are allowed without encryption on this computer alone, at `127.0.0.1`, `[::1]` and `localhost`.
+- **The question about the local network** comes from macOS when a game looks for a computer in the same network. Only an app with a room has the sentence for it. It asks for nothing else.
+- **A hidden app** is not put to sleep by macOS during the minute in which its player stays in the room. After that it lets go of the line and may sleep.
 
 ### Play with friends on this computer
 

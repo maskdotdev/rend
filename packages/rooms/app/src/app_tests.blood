@@ -1,0 +1,255 @@
+namespace room_app
+
+// An app without a window or a system. The street stands for everything between it and the room: it does what the app orders,
+// as platform/net/apple/room would, and every message takes a while. The room behind it is a real one.
+
+@derive(Copy)
+priv struct Yard { ticks: u32 = 0, xs: [i32; 4] = [0i32; 4], there: [bool; 4] = [false; 4] }
+@derive(Copy, Eq)
+priv struct Stands { seat: u32 = 0, x: i32 = 0 }
+@derive(Copy, Eq)
+priv struct Knock { hard: u32 = 0 }
+
+impl rooms.Record for Stands {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.seat); out.push(rooms.above(r.x.to_i64(), -1000)) }
+    fn get(w: [u32]) -> Self { Stands { seat: w[0], x: w[1].to_i32() - 1000 } }
+}
+impl rooms.Record for Knock { fn kind() -> u8 { 2 } fn put(r: Self, mut out: Vec<u32>) { out.push(r.hard) } fn get(w: [u32]) -> Self { Knock { hard: w[0] } } }
+impl rooms.Moves for Stands { fn steer(s: Self, hold: rooms.Hold) -> Self { Stands { x: std.num.clamp(s.x + hold.x.to_i32() / 25, -1000, 1000), ..s } } }
+
+impl rooms.Room for Yard {
+    fn open(seed: u64) -> Self { Yard {} }
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        for i in 0..4u64 {
+            z.there[i] = seats[i].taken
+            z.xs[i] = Stands.steer(Stands { x: z.xs[i] }, seats[i].hold).x
+        }
+        for l in mail { if l.read<Knock>() is .Some(_) { z.ticks += 1 } }
+    }
+    fn view(z: Self, seat: u64, mut out: rooms.View) { for i in 0..4u64 { if z.there[i] { out.show(Stands { seat: i.to_u32(), x: z.xs[i] }) } } }
+}
+
+priv fn yard_plan() -> rooms.Plan {
+    let seat = rooms.Field { name: "seat", least: 0, most: 3 }
+    let shapes: Vec<rooms.Shape> = [
+        rooms.Shape { name: "Stands", way: .Newest, keys: 1, fields: [seat, rooms.Field { name: "x", least: -1000, most: 1000 }] },
+        rooms.Shape { name: "Knock", way: .Ask, fields: [rooms.Field { name: "hard", least: 0, most: 9 }] }
+    ]
+    rooms.Plan { seats: 4, shapes }
+}
+priv fn yard_words(z: Yard) -> Vec<u32> { [z.ticks] }
+
+priv const YARD_SLOTS: [rooms.Slots; 1] = [rooms.Slots { way: .Newest, keys: 1, fields: 2, slots: 4, smooth: 2 }]
+priv const YARD_SPANS: [u32; 2] = [3, 2000]
+
+/// What a game keeps of the yard.
+@derive(Copy)
+priv struct Plot { inside: rooms.Inside, past: [u32; 156] = [0u32; 156], kept: [u32; 2] = [0u32; 2], once: [u32; 2] = [0u32; 2], now: [u32; 12] = [0u32; 12] }
+
+priv const MS: u64 = 1_000_000
+priv const DAY: u64 = 86_400_000 * MS // the app's clock began long before the room's
+
+@derive(Eq, Show)
+priv enum What { Opens, Hears, Ends, Knocks }
+priv struct Event { at: u64, up: bool, what: What, line: u64 = 0, channel: u8 = 0, bytes: std.bytes.Bytes = std.bytes.Bytes.new() }
+priv struct Wire { whole: bool, open: bool = false, over: bool = false }
+
+priv struct Street {
+    app: App, w: Plot, host: rooms.Host<Yard>, now: u64 = 0, due: u64 = 0, delay: u64 = 40, events: Vec<Event> = [], wires: Vec<Wire> = [],
+    doors: u64 = 0, shut: bool = false, // the door does not answer
+    udp: bool = true, quic: bool = true, // whether UDP gets through, and whether the invitation has a way over it
+    hidden: bool = false, sleeps: bool = false, // nothing of the app runs, and its lines still stand
+    ends: u64 = 0, longest: u64 = 0, shown: u64 = 0
+}
+
+priv fn street() -> Street { Street { app: App.new(yard_plan()), w: Plot { inside: rooms.Inside.new() }, host: rooms.Host.new<Yard>(yard_plan(), 7) } }
+priv fn Street.tells(mut s: Street, move e: Event) { s.events.push(move e) }
+
+/// Does what the app says, as the driver does after every call.
+priv fn Street.obeys(mut s: Street) {
+    let there = s.now + s.delay * MS
+    for order in move s.app.orders(s.now + DAY) {
+        match move order {
+            .Fetch => {
+                s.doors += 1
+                if s.shut { continue }
+                for n in 0..40u64 { if s.host.thirsty() { let raw = [n.to_u8() + 1; 16]; raw[3] = s.doors.to_u8(); raw[4] = s.host.tick.to_u8(); if rooms.Secret.of(raw) is .Some(x) { s.host.drink(x) } } }
+                let ticket = s.host.ticket(5, s.now) ?? { assert false; return }
+                let raw = std.bytes.Bytes.new()
+                ticket.write(mut raw)
+                let words = "ticket ${std.text.to_hex(raw.view_of().to_vec())}\nsocket wss://yard\nsession https://yard\n${if s.quic { "quic yard:4433\nhash ${std.text.to_hex([7u8; 32].to_vec())}\n" } else { "" }}"
+                s.tells(Event { at: there, up: false, what: .Knocks, bytes: std.bytes.Bytes.from_vec(std.bytes.of_str(words)) })
+            }
+            .HangUp => { s.ends += 1; s.hangs_up() }
+            .Dial { whole, to, hashes } => {
+                s.hangs_up()
+                assert std.text.from_utf8_lossy(to.view_of()) == if whole { "wss://yard" } else { "yard:4433" }
+                assert !s.quic || (hashes.len() == 32 && hashes[31] == 7)
+                s.wires.push(Wire { whole })
+                if whole || s.udp { s.tells(Event { at: there + s.delay * MS, up: true, what: .Opens, line: s.wires.len() }) }
+            }
+            .Say { channel, bytes } => s.tells(Event { at: there, up: true, what: .Hears, line: s.wires.len(), channel, bytes })
+        }
+    }
+}
+
+/// The line that was there is over for the app at once, and for the room a little later.
+priv fn Street.hangs_up(mut s: Street) {
+    let line = s.wires.len()
+    if line == 0 || s.wires[line - 1].over { return }
+    s.wires[line - 1].over = true
+    s.tells(Event { at: s.now + s.delay * MS, up: true, what: .Ends, line })
+}
+
+priv fn Street.lands(mut s: Street, move e: Event) {
+    let n = e.line.saturating_sub(1)
+    if e.up {
+        if e.what == .Opens {
+            s.wires[n].open = s.host.opened(e.line, 9, s.wires[n].whole, s.now)
+            s.tells(Event { at: s.now + s.delay * MS, up: false, what: .Opens, line: e.line })
+        } else if s.wires[n].open {
+            if e.what == .Ends { s.wires[n].open = false; s.host.closed(e.line) } else { s.host.heard(e.line, e.channel, e.bytes.view_of(), s.now) }
+        }
+        return
+    }
+    if e.what == .Knocks { s.app.door(e.bytes.view_of()) }
+    else if s.wires[n].over { return }
+    else if e.what == .Hears { s.app.heard(e.channel, e.bytes.view_of(), e.at + DAY) }
+    else { s.wires[n].over = e.what == .Ends; s.app.line(e.what == .Opens, e.what == .Ends) }
+    s.obeys()
+}
+
+/// Plays on. The stick is held to one side, then to the other.
+priv fn Street.run(mut s: Street, ms: u64) {
+    for _ in 0..ms {
+        s.now += MS
+        let left: Vec<Event> = []
+        for e in move std.mem.replace(mut s.events, []) { if e.at <= s.now && (e.up || !s.sleeps) { s.lands(move e) } else { left.push(move e) } }
+        for e in move std.mem.replace(mut s.events, []) { left.push(move e) }
+        s.events = move left
+        if s.now < s.due { continue }
+        s.due += 16_666_667
+        s.host.turn(s.now, s.due, yard_words)
+        for p in std.mem.replace(mut s.host.out, []) { if s.wires[p.to - 1].open { s.tells(Event { at: s.now + s.delay * MS, up: false, what: .Hears, line: p.to, channel: p.channel, bytes: p.bytes.clone() }) } }
+        for id in std.mem.replace(mut s.host.ended, []) { if s.wires[id - 1].open { s.wires[id - 1].open = false; s.host.closed(id); s.tells(Event { at: s.now + s.delay * MS + 1, up: false, what: .Ends, line: id }) } }
+        if s.sleeps { continue }
+        if !s.hidden { s.steps() } else if s.now / (16_666_667) % 15 == 0 { s.app.rest(s.now + DAY); s.obeys() }
+    }
+}
+
+priv fn Street.steps(mut s: Street) {
+    let news = [0u32; 1040]
+    let size = s.app.step(s.now + DAY, mut news)
+    if size > 0 { s.w.inside.receive(YARD_SLOTS, YARD_SPANS, mut s.w.past, mut s.w.kept, mut s.w.once, rooms.NEWS, news[..size]) }
+    s.w.inside.step<Stands>(YARD_SLOTS, YARD_SPANS, 0, 100, s.w.past, rooms.Hold { x: if s.now / MS % 4000 < 2000 { 100 } else { -100 } }, mut s.w.now)
+    if s.now / (16 * MS) % 60 == 0 { let _ = s.w.inside.ask(Knock { hard: 1 }) }
+    let words = [0u32; 100]
+    let count = s.w.inside.send(mut words).to_u64()
+    if count > 0 { s.app.said(words[..count], s.now + DAY) }
+    s.obeys()
+}
+
+priv fn Street.taken(s: Street) -> bool { s.host.seat(s.wires.len()) is .Some(_) }
+priv fn Street.plays(s: Street) -> bool { s.w.inside.state == rooms.PLAYING }
+
+test "an app goes into its room over QUIC, and its player moves at once and as the room says" {
+    let s = street()
+    s.run(500)
+    assert s.w.inside.state == rooms.OUT && s.doors == 0 && s.wires.len() == 0 && !s.app.stays()
+    s.w.inside.join()
+    s.run(4000)
+    assert s.plays() && s.doors == 1 && s.wires.len() == 1 && !s.wires[0].whole && s.taken() && s.app.stays()
+    assert s.app.guest.wrong == 0 && s.w.now[0] == 1 && s.host.room.ticks > 1
+    let x = (s.w.inside.mine<Stands>() ?? Stands {}).x
+    s.run(200)
+    assert (s.w.inside.mine<Stands>() ?? Stands {}).x != x
+    // Every tick has its own by the time it is played.
+    let late = s.host.late(0)
+    s.run(3000)
+    assert s.host.late(0) == late
+}
+
+test "an app without UDP, or without a way over it, is in the room over the WebSocket within five seconds" {
+    for quic in [true, false] {
+        let s = street()
+        s.udp = false
+        s.quic = quic
+        s.w.inside.join()
+        // On this short way four seconds are enough. A long and lossy one needs the fifth.
+        s.run(4000)
+        assert s.plays() && s.taken() && s.wires[s.wires.len() - 1].whole && s.wires.len() == if quic { 3 } else { 1 }
+    }
+}
+
+test "an app asks a door that does not answer again, but not sixty times a second" {
+    let s = street()
+    s.shut = true
+    s.w.inside.join()
+    s.run(6000)
+    assert s.w.inside.state == rooms.CONNECTING && s.doors >= 2 && s.doors <= 6 && s.wires.len() == 0
+    s.run(10_000)
+    assert s.w.inside.state == rooms.GONE
+    s.shut = false
+    s.run(12_000)
+    assert s.plays()
+}
+
+test "an app that nobody sees keeps its seat for a minute, then hangs up, and is back within a second" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    s.hidden = true
+    s.run(30_000)
+    assert s.taken() && s.wires.len() == 1 && s.ends == 0 && s.app.stays()
+    s.hidden = false
+    s.run(1000)
+    assert s.plays()
+    s.hidden = true
+    s.run(70_000)
+    assert !s.wires[0].open && s.wires.len() == 1 && s.ends == 1 && !s.app.stays()
+    s.hidden = false
+    s.run(1000)
+    assert s.plays() && s.wires.len() == 2 && s.app.stays()
+}
+
+/// The computer sleeps, so nothing is called and nothing is heard. What came meanwhile is heard afterwards, if at all.
+test "an app is back in its room after the computer slept, for a moment or for a night" {
+    for slept in [3000u64, 20_000, 3_600_000] {
+        let s = street()
+        s.w.inside.join()
+        s.run(4000)
+        s.sleeps = true
+        // A night would be long in this street, and a room hears nothing of it that it did not hear in its first two minutes.
+        s.run(std.num.min(slept, 120_000))
+        if slept > 120_000 { let more = (slept - 120_000) * MS; s.now += more; s.due += more; for i in 0..s.events.len() { s.events[i].at += more } }
+        s.sleeps = false
+        s.run(4000)
+        assert s.plays() && s.app.guest.wrong == 0
+    }
+}
+
+test "the goodbye of an app arrives before its line ends, and the seat is free at once" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    s.w.inside.leave()
+    s.run(200)
+    assert s.host.count.left == 1 && !s.taken() && s.w.inside.state == rooms.OUT && !s.app.stays()
+    s.run(2000)
+    assert !s.wires[0].open && s.wires.len() == 1
+    s.w.inside.join()
+    s.run(3000)
+    assert s.plays() && s.doors == 2
+}
+
+test "a line of an app that breaks is followed by another one, and the seat stays the same" {
+    let s = street()
+    s.w.inside.join()
+    s.run(4000)
+    let seat = s.app.guest.seen.seat
+    s.tells(Event { at: s.now, up: true, what: .Ends, line: 1 })
+    s.tells(Event { at: s.now, up: false, what: .Ends, line: 1 })
+    s.run(1000)
+    assert s.wires.len() == 2 && s.doors == 1 && s.taken() && s.plays() && s.app.guest.seen.seat == seat
+}

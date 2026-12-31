@@ -1,0 +1,5 @@
+Package {
+    name: "room_app"
+    caps: []
+    deps: [Dep { name: "net" }, Dep { name: "rooms" }]
+}

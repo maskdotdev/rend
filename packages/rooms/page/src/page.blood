@@ -16,7 +16,7 @@ pub struct Page {
     priv guest: rooms.Guest<rooms.Nobody>,
     priv player: rooms.Player,
     priv door: str,
-    priv session: Vec<u8> = [], priv socket: Vec<u8> = [], priv hashes: Vec<u8> = [], // where the room is
+    priv room: rooms.Invitation = rooms.Invitation {}, // where it is
     priv open: bool = false,
     priv news: Vec<u32> = []
 }
@@ -56,47 +56,11 @@ fn Page.hears(mut p: Page, now: u64) {
     if p.line.is_dead() { p.open = false; p.guest.dropped() }
 }
 
-/// An invitation has a word and what it means in each line: the ticket, and where the room is. Without a `session` there
-/// is only the WebSocket, and nobody looks for another way. The first letter is enough to tell the words apart, and this
-/// reads bytes, because what the library needs for text weighs more in a page than all of this file.
+/// Without a `session` in the invitation there is only the WebSocket, and nobody looks for another way.
 fn Page.invited(mut p: Page, words: [u8]) {
-    let ticket: Option<rooms.Secret> = .None
-    p.session.clear()
-    p.hashes.clear()
-    let at = 0u64
-    while at < words.len() {
-        let end = until(words, at, 10)
-        let space = until(words[..end], at, 32)
-        let rest = words[std.num.min(space + 1, end)..end]
-        if words[at] == 116 { ticket = rooms.Secret.of(unhexed(rest)) } // ticket
-        if words[at] == 104 { p.hashes.append_cloned(unhexed(rest)) } // hash
-        if words[at] == 115 { // socket and session
-            if space - at == 6 { p.socket = rest.to_vec() } else { p.session = rest.to_vec() }
-        }
-        at = end + 1
-    }
-    p.guest.always_plain = p.session.len() == 0
-    if ticket is .Some(found) { p.player.invited(mut p.guest, found) }
-}
-
-fn until(words: [u8], from: u64, byte: u8) -> u64 {
-    let at = from
-    while at < words.len() && words[at] != byte { at += 1 }
-    at
-}
-
-/// The bytes that these letters stand for. Anything else in between counts as nothing.
-fn unhexed(letters: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let half = 0u8
-    let odd = false
-    for letter in letters {
-        let n = if letter >= 48 && letter < 58 { letter - 48 } else if letter >= 97 && letter < 103 { letter - 87 } else { continue }
-        if odd { out.push(half * 16 + n) }
-        half = n
-        odd = !odd
-    }
-    out
+    p.room = rooms.Invitation.read(words, 115)
+    p.guest.always_plain = p.room.fast.len() == 0
+    if p.room.ticket is .Some(found) { p.player.invited(mut p.guest, found) }
 }
 
 fn Page.speaks(mut p: Page, now: u64) {
@@ -105,7 +69,7 @@ fn Page.speaks(mut p: Page, now: u64) {
     if p.player.calls(mut p.guest, now) {
         p.guest.dialed(now)
         p.open = false
-        p.line.dial(mut p.port, p.guest.plain, if p.guest.plain { p.socket } else { p.session }, p.hashes)
+        p.line.dial(mut p.port, p.guest.plain, if p.guest.plain { p.room.socket } else { p.room.fast }, p.room.hashes)
     }
     for parcel in std.mem.replace(mut p.guest.out, []) { p.line.say(mut p.port, parcel.channel, parcel.bytes.clone()) }
     p.line.flush(mut p.port)

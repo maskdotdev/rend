@@ -1,0 +1,6 @@
+Package {
+    name: "mac_room"
+    caps: []
+    ffi: Ffi {}
+    deps: [Dep { name: "rooms" }, Dep { name: "room_app" }, Dep { name: "quic", allow_ffi: true }, Dep { name: "sockets", allow_ffi: true }]
+}

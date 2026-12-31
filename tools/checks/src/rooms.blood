@@ -1,15 +1,15 @@
-// ./tools/checks/run rooms [--live | --lab | --preview | --mac]
+// ./tools/checks/run rooms [--live | --lab | --preview | --mac | --app]
 // Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
 // Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
 // pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
 // and QUIC, for apps and for browsers, which need Linux in Docker. --preview does it with the room of ./rend dev --players, and
-// --mac with the calls of a Mac over the QUIC of its own system, which need both.
+// --mac with the calls of a Mac over the QUIC of its own system, which need both. --app is in window.blood.
 namespace checks
 
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 123] = [
+priv const ROOM_GUARDS: [Guard; 129] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -123,7 +123,13 @@ priv const ROOM_GUARDS: [Guard; 123] = [
     Guard { name: "only the newest movement waits in a page", file: "web_line/line", from: "if l.waits > 0 || ", to: "if ", finds: "in a page only the newest" },
     Guard { name: "a stream that ends takes its line along", file: "web_line/line", from: "kind == ENDED || ", to: "", finds: "a stream that breaks off" },
     Guard { name: "a page keeps no message without an end", file: "web_line/line", from: "    if l.ins[at].cutter.is_broken() { l.dead = true }\n", to: "", finds: "a stream that breaks off" },
-    Guard { name: "an invitation without UDP asks for none", file: "room_page/page", from: "    p.guest.always_plain = p.session.len() == 0\n", to: "", finds: "a page without WebTransport" },
+    Guard { name: "an app looks for its own way in an invitation", file: "room_app/app", from: "read(words, 113)", to: "read(words, 115)", finds: "an app goes into its room over QUIC" },
+    Guard { name: "an app without a way over UDP looks for none", file: "room_app/app", from: "    a.guest.always_plain = a.room.fast.len() == 0\n", to: "", finds: "an app without UDP, or without a way" },
+    Guard { name: "an app notices that its line is over", file: "room_app/app", from: "    if dead { a.lines = false; a.open = false; a.guest.dropped() }\n", to: "    let _ = dead\n", finds: "a line of an app that breaks" },
+    Guard { name: "an app hangs up when nobody looks", file: "room_app/app", from: "a.open = false; all.push(.HangUp) }", to: "a.open = false }", finds: "an app that nobody sees" },
+    Guard { name: "an app that left its room may sleep", file: "rooms/player", from: "-> bool { p.wants && !p.rests }", to: "-> bool { p.wants }", finds: "an app that nobody sees" },
+    Guard { name: "whoever asks to come in is looking", file: "rooms/player", from: "        p.last = now // whoever asks to come in is looking\n", to: "", finds: "an app that nobody sees" },
+    Guard { name: "an invitation without UDP asks for none", file: "room_page/page", from: "    p.guest.always_plain = p.room.fast.len() == 0\n", to: "", finds: "a page without WebTransport" },
     Guard { name: "a room may be older than the page", file: "net/clock", from: "    let arrival = now.to_i64()", to: "    if now < tick.to_u64() * c.tick_ns { return }\n    let arrival = now.to_i64()", finds: "a page that was opened long after its room" },
     Guard { name: "a door that fails invites nobody", file: "room_page/page", from: "kind == web_line.HEARD && code == 200", to: "kind == web_line.HEARD", finds: "a door that does not answer" },
     Guard { name: "a page that nobody looks at speaks", file: "room_page/page", from: "    p.player.idle(mut p.guest, now)\n", to: "", finds: "a page behind another one" },
@@ -175,7 +181,7 @@ priv const HALL_GUARDS: [Guard; 15] = [
 priv const ROOM_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// The folders of both workspaces, by the first word of a guard's file.
-priv const ROOM_PLACES: [(str, str); 6] = [("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets")]
+priv const ROOM_PLACES: [(str, str); 7] = [("room_app", "packages/app"), ("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets")]
 
 priv fn room_place(name: str) -> str { for (first, folder) in ROOM_PLACES { if first == name { return folder.clone() } }; name.clone() }
 
@@ -187,13 +193,13 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     rooms_staged(root, sound)?
     // Where each test stands. A guard whose test has another name now would prove nothing.
     let tests: Vec<(str, str)> = []
-    for folder in ["packages/rooms", "packages/net", "packages/page", "room", "sockets"] {
+    for folder in ["packages/rooms", "packages/net", "packages/page", "packages/app", "room", "sockets"] {
         let at = if folder == "sockets" { "$sound/lines/$folder/src" } else { "$sound/room/$folder/src" }
         for (_, bytes) in everything(at)? {
             for line in (std.text.from_utf8(bytes) ?? continue).split("\n") { if line.starts_with("test \"") { tests.push((folder.clone(), line.clone())) } }
         }
     }
-    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "packages/page"), ("room", "room"), ("lines", "sockets")]
+    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "packages/page"), ("room", "packages/app"), ("room", "room"), ("lines", "sockets")]
     let passed = std.tasks.par_map_dynamic(parts, 1, { part => try { ran(blood, ["test", part.1.clone(), "--format=compact"], "$sound/${part.0}", ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])? } })
     for i in 0..passed.len() {
         match passed[i] {
@@ -238,8 +244,9 @@ priv fn rooms_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process 
         }
     }
     copied("$root/packages/rooms/page", "$place/room/packages/page")?
+    copied("$root/packages/rooms/app", "$place/room/packages/app")?
     copied("$root/platform/net/page", "$place/room/packages/line")?
-    edited("$place/room/workspace.blood", "members: [", "members: [\"packages/page\",\"packages/line\",")?
+    edited("$place/room/workspace.blood", "members: [", "members: [\"packages/page\",\"packages/app\",\"packages/line\",")?
     copied("$place/room/packages/net", "$place/lines/net")?
     for (file, bytes) in everything("$root/platform/net/src")? {
         let name = std.path.file_name(file) ?? file
@@ -415,7 +422,7 @@ priv fn copied_over(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { w
 
 /// The same for the calls of a Mac. All of them are in platform/net/apple. Those of the WebSocket come last, because most
 /// of their tests need no server in the container.
-priv const MAC_GUARDS: [Guard; 30] = [
+priv const MAC_GUARDS: [Guard; 31] = [
     Guard { name: "another certificate opens nothing", file: "quic/link.m", from: "say(chain.count && known);", to: "say(chain.count || known);", finds: "a server with another certificate is refused" },
     Guard { name: "the system judges a certificate without a hash", file: "quic/link.m", from: "say(good); }) != errSecSuccess", to: "say(good || true); }) != errSecSuccess", finds: "without a hash the system decides" },
     Guard { name: "nobody waits for a call whose first packet got lost", file: "quic/link.m", from: "    if (more) dispatch_after(", to: "    if (more > TRIES) dispatch_after(", finds: "a call whose first packet gets lost" },
@@ -435,6 +442,7 @@ priv const MAC_GUARDS: [Guard; 30] = [
     Guard { name: "a WebSocket is encrypted outside the lab", file: "sockets/src/line.blood", from: "let sealed = authority.len == 0 || ", to: "let sealed = authority.len > 0 && ", finds: "a WebSocket is encrypted unless" },
     Guard { name: "a named certificate encrypts nothing by itself", file: "sockets/src/line.blood", from: "authority.len == 0 || !is_here(host)", to: "authority.len == 0", finds: "a WebSocket is encrypted on its way to another" },
     Guard { name: "an invitation sends nobody over an open line", file: "sockets/src/line.blood", from: "    if !sealed && !is_here(to.host) { return }\n", to: "", finds: "an invitation leads to a WebSocket" },
+    Guard { name: "an app asks for its ticket behind an encryption", file: "sockets/src/line.blood", from: "    sealed || is_here(to.host)\n", to: "    let _ = to\n    true\n", finds: "an app asks for its ticket" },
     Guard { name: "a name is no proof of where a computer is", file: "sockets/src/link.blood", from: "if host == \"localhost\" {", to: "if host == \"localhost\" || host.starts_with(\"127.\") {", finds: "an address is a host" },
     Guard { name: "an address cannot change the request", file: "sockets/src/link.blood", from: "if byte <= 32 || byte >= 127 || byte == 64 { return .None }", to: "if byte == 0 { return .None }", finds: "an address is a host" },
     Guard { name: "a message says how long it has waited", file: "quic/link.m", from: "        *age = moment() - piece->came;\n", to: "        *age = 0;\n", finds: "a message knows how long" },

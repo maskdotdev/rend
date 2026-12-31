@@ -29,6 +29,9 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
     AppAsk { practice, qa, header, version, preview, updates }
 }
 
+/// Whether the app joins a room.
+priv fn app_meets(project: std.json.Value) -> bool { draw_truthy(field(project, "room")) }
+
 /// Whether this is a Mac with Apple silicon.
 priv fn app_silicon(root: str) -> bool needs { std.sys.Process } fails { Invalid } {
     player_mac() && app_run("/usr/bin/uname", ["-m"], root)? == "arm64"
@@ -49,6 +52,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let ask = app_asked(given, options, app_silicon(root)?)?
     let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
+    if app_meets(given) { started = assess_with(started, "meets", .Bool { value: true }) }
     let game = player_checked(root, started, "native", "")?
     let art = art_build(root, given)?
     let project = html_sized(given, game)?
@@ -135,6 +139,9 @@ priv fn app_plist(template: str, project: std.json.Value, ask: AppAsk, icon: boo
     values.insert("ID", "${explain_text(project, "id")}${if ask.updates { ".updates" } else { "" }}")
     values.insert("VERSION", "${ask.version}")
     values.insert("ICON", if icon { "<key>CFBundleIconFile</key><string>Game.icns</string>" } else { "" })
+    // The system asks before a program may call a computer in the same network, and shows this sentence. Nothing else is asked.
+    let why = "${html_escape(explain_text(project, "display"))} plays with others in a room, and that can be on a computer in this network."
+    values.insert("ROOM", if app_meets(project) { "\n    <key>NSLocalNetworkUsageDescription</key><string>$why</string>" } else { "" })
     html_fill("$APP_MAC/pixels.plist", template, values)?
 }
 
@@ -155,6 +162,7 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
     if ask.practice { out.push("-DREND_TYPED_PRACTICE") }
     if draw_truthy(field(presentation, "clips")) { out.push("-DREND_CLIPS") }
     if draw_truthy(field(presentation, "detail")) { out.push("-DREND_DETAIL") }
+    if app_meets(project) { out.push("-DREND_ROOM") }
     if quads {
         // A Metal player calls hundreds of Objective-C selectors. Compact arm64 stubs
         // share the dispatch tail and can save a whole 16 KiB page in a small game.
@@ -171,6 +179,7 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
     if shown { for name in [if quads { "Metal" } else { "OpenGL" }, "ImageIO", "CoreGraphics"] { frameworks.push(name.clone()) } }
     if draw_truthy(field(project, "audio")) { frameworks.push("AudioToolbox") }
     if draw_truthy(field(project, "pad")) { frameworks.push("IOKit") }
+    if app_meets(project) { for name in ["Network", "Security"] { frameworks.push(name.clone()) } }
     for name in frameworks { out.push("-framework"); out.push(name.clone()) }
     for flag in ["-lz", "-o", exe.clone()] { out.push(flag.clone()) }
     out

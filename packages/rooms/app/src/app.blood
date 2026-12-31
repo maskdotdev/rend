@@ -1,0 +1,77 @@
+namespace room_app
+
+// Joins a game in an app to its room, as packages/rooms/page does for a page. It stands beside the game and has what a world
+// must not have, a clock and a line. It knows no system: whoever drives it tells what happened and does what `orders` says.
+// platform/net/apple/room drives it over the QUIC and the WebSocket of a Mac.
+
+pub enum Order {
+    /// Asks at the door for an invitation. Only a whole answer goes to `door`.
+    Fetch
+    HangUp
+    /// Hangs up as well, and then calls at this address, with the hashes of the certificates that count.
+    Dial { whole: bool, to: std.bytes.Bytes, hashes: Vec<u8> }
+    Say { channel: u8, bytes: std.bytes.Bytes }
+}
+
+pub struct App {
+    priv guest: rooms.Guest<rooms.Nobody>,
+    priv player: rooms.Player,
+    priv room: rooms.Invitation = rooms.Invitation {}, // where it is
+    priv lines: bool = false, // a line is there or on its way
+    priv open: bool = false,
+    priv news: Vec<u32> = []
+}
+
+pub fn App.new(move plan: rooms.Plan) -> App { App { guest: rooms.Guest.new<rooms.Nobody>(move plan, 0), player: rooms.Player.new() } }
+
+/// Writes what the world has to know in the step that begins now, at most rooms.NEWS_WORDS, and returns how many words it is.
+pub fn App.step(mut a: App, now: u64, mut into: [u32]) -> u64 {
+    a.player.before(mut a.guest, now, mut a.news)
+    for i in 0..a.news.len() { into[i] = a.news[i] }
+    a.news.len()
+}
+
+/// What the world sent in that step.
+pub fn App.said(mut a: App, words: [u32], now: u64) {
+    a.player.after(mut a.guest, words, now)
+    a.player.idle(mut a.guest, now)
+}
+
+/// A while has gone by, also when nobody looks.
+pub fn App.rest(mut a: App, now: u64) { a.player.idle(mut a.guest, now) }
+
+/// A message came at this moment, which may be a while ago.
+pub fn App.heard(mut a: App, channel: u8, bytes: [u8], at: u64) { a.guest.heard(channel, bytes, at) }
+
+/// How the line is now, after everything that came on it was heard.
+pub fn App.line(mut a: App, open: bool, dead: bool) {
+    if !a.lines { return }
+    if open && !a.open { a.open = true; a.guest.opened() }
+    if dead { a.lines = false; a.open = false; a.guest.dropped() }
+}
+
+/// The answer of the door. Without `quic` in it there is only the WebSocket, and nobody looks for another way.
+pub fn App.door(mut a: App, words: [u8]) {
+    a.room = rooms.Invitation.read(words, 113)
+    a.guest.always_plain = a.room.fast.len() == 0
+    if a.room.ticket is .Some(found) { a.player.invited(mut a.guest, found) }
+}
+
+/// Whether the player wants to be in a room and looks at it, or did a moment ago. For so long the system should not put the app
+/// to sleep behind other windows.
+pub fn App.stays(a: App) -> bool { a.player.stays() }
+
+/// What has to be done now, in this order.
+pub fn App.orders(mut a: App, now: u64) -> Vec<Order> {
+    let all: Vec<Order> = []
+    if a.player.fetches(now) { all.push(.Fetch) }
+    if a.player.closes(a.guest, now) { a.lines = false; a.open = false; all.push(.HangUp) }
+    if a.player.calls(mut a.guest, now) {
+        a.guest.dialed(now)
+        a.lines = true
+        a.open = false
+        all.push(.Dial { whole: a.guest.plain, to: std.bytes.Bytes.from_vec(if a.guest.plain { a.room.socket.clone() } else { a.room.fast.clone() }), hashes: a.room.hashes.clone() })
+    }
+    for one in move std.mem.replace(mut a.guest.out, []) { all.push(.Say { channel: one.channel, bytes: one.bytes.clone() }) }
+    all
+}

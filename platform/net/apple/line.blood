@@ -52,6 +52,16 @@ pub fn Line.call(mut l: Line, address: str, whole: bool, pins: [u8], now: u64) n
     try { l.links.push_linear(link_dial(to, whole, to.host, sealed, pins)?) } catch { Trouble { .. } => () }
 }
 
+/// Whether an app may ask for its ticket at this address. The answer lets whoever reads it into the room, so it comes over https://,
+/// or over http:// from this computer.
+pub fn is_door(address: str) -> bool {
+    let sealed = address.starts_with("https://")
+    if !sealed && !address.starts_with("http://") { return false }
+    let from = if sealed { 8 } else { 7 }
+    let to = place_of(address[from..].clone(), 443) ?? return false
+    sealed || is_here(to.host)
+}
+
 pub fn Line.is_open(l: Line) -> bool {
     for k in l.links { return k.opened }
     false

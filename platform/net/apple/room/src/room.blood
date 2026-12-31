@@ -1,0 +1,92 @@
+namespace mac_room
+
+// Drives the room of a game in a Mac app: packages/rooms/app says what to do and the line of `sockets` does it. The player in
+// platform/native/macos calls these functions on its main thread, around every step of the game and four times a second also
+// when nobody looks. Nothing here waits.
+
+/// What a call answers. 0 means that something broke here, because the library of a game answers that too when it stops.
+const FINE: u32 = 1
+const FETCH: u32 = 2 // ask at the door now
+const STAYS: u32 = 4 // the player is in a room or on the way there, so the system should keep the app awake
+
+linear struct Seat { app: room_app.App, line: sockets.Line }
+
+/// The handle for all other calls, or 0.
+pub fn open(move plan: rooms.Plan) -> u64 needs { quic.Native } {
+    let line = sockets.Line.new() catch { sockets.Trouble { .. } => return 0 }
+    match move std.hot.try_box_new(Seat { app: room_app.App.new(move plan), line: move line }) {
+        .Ok(state) => state
+        .Err(seat) => { seat.ends(); 0 }
+    }
+}
+
+/// Whether the app may ask at this door.
+pub fn asks(address: [u8]) -> u32 { if sockets.is_door(std.text.from_utf8_lossy(address)) { FINE } else { 0 } }
+
+/// The game is about to play a step. Writes what its world has to know, and returns how many words it is and one more.
+pub fn step(state: u64, mut news: [u32]) -> u32 needs { quic.Native } {
+    let s = std.hot.try_box_take<Seat>(state) ?? return 0
+    let now = s.hears()
+    let size = s.app.step(now, mut news)
+    if s.back(state) { size.to_u32() + 1 } else { 0 }
+}
+
+/// This is what its world sent in that step.
+pub fn said(state: u64, words: [u32]) -> u32 needs { quic.Native } {
+    let s = std.hot.try_box_take<Seat>(state) ?? return 0
+    s.app.said(words, quic.Native.now())
+    s.does(state)
+}
+
+/// A while has gone by.
+pub fn rest(state: u64) -> u32 needs { quic.Native } {
+    let s = std.hot.try_box_take<Seat>(state) ?? return 0
+    let now = s.hears()
+    s.app.rest(now)
+    s.does(state)
+}
+
+/// The whole answer of the door.
+pub fn door(state: u64, words: [u8]) -> u32 needs { quic.Native } {
+    let s = std.hot.try_box_take<Seat>(state) ?? return 0
+    s.app.door(words)
+    s.does(state)
+}
+
+/// Takes over what came, and says what time it is.
+fn Seat.hears(mut s: Seat) -> u64 needs { quic.Native } {
+    let all = s.line.hear(0)
+    // Read afterwards. Whatever holds this program up in between makes no message older than it is.
+    let now = quic.Native.now()
+    s.app.line(s.line.is_open(), false)
+    for m in all { s.app.heard(m.channel, m.bytes.view_of(), now.saturating_sub(m.age)) }
+    s.app.line(s.line.is_open(), s.line.is_dead())
+    now
+}
+
+/// Does what the app says and gives the handle back.
+fn Seat.does(move s: Seat, state: u64) -> u32 needs { quic.Native } {
+    let now = quic.Native.now()
+    let answer = FINE
+    for order in move s.app.orders(now) {
+        match move order {
+            .Fetch => { answer |= FETCH }
+            .HangUp => s.line.hang_up()
+            .Dial { whole, to, hashes } => s.line.call(std.text.from_utf8_lossy(to.view_of()), whole, hashes, now)
+            .Say { channel, bytes } => s.line.say(channel, move bytes)
+        }
+    }
+    s.line.flush(now)
+    if s.app.stays() { answer |= STAYS }
+    if s.back(state) { answer } else { 0 }
+}
+
+fn Seat.back(move s: Seat, state: u64) -> bool needs { quic.Native } {
+    if std.hot.try_box_put(state, move s) is .Some(lost) { lost.ends(); return false }
+    true
+}
+
+fn Seat.ends(move s: Seat) needs { quic.Native } {
+    let Seat { line, .. } = move s
+    line.close()
+}

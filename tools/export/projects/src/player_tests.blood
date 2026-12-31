@@ -170,6 +170,30 @@ test "only the page of a game in a room gets a line to it" {
     }
 }
 
+test "only the Mac app of a game in a room gets a line to it" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let yes = std.json.Value.Bool { value: true }
+        let job = player_changed(root, "tests/games/orchard", "native", "", ("meets", yes.clone()))?
+        let app = player_files(job)?
+        let members = app.files.lookup("workspace.blood") ?? ""
+        for home in ROOM_MAC { assert app.files.contains("$home/package.blood") && members.contains("\"$home\"") }
+        // Nothing of ngtcp2, of Blood's own sockets or of the page comes along, and no test.
+        for home in ROOM_PAGE { if !core_among(core_strings(ROOM_MAC), home) { assert !app.files.contains("$home/package.blood") } }
+        for name in build_names(app.files) { assert !name.contains("_tests") && !name.contains("late.") && !name.contains("platform/net/src/wire") }
+        let calls = ["rend_room_open", "rend_room_step", "rend_room_said", "rend_room_rest", "rend_room_door", "rend_room_asks"]
+        let text = player_text(job, [])?
+        for call in calls { assert text.contains("@export(\"$call\")") }
+        assert player_told(job) == "staged"
+        // The same game anywhere else, and every other game.
+        for (name, target) in [("tests/games/orchard", "web"), ("tests/games/orchard", "portable"), ("tests/games/orchard", "ios-arm64"), ("foxfire", "native")] {
+            let other = player_changed(root, name, target, "", ("meets", yes.clone()))?
+            assert !player_files(other)?.files.contains("platform/net/apple/room/package.blood") && !player_text(other, [])?.contains("rend_room_")
+        }
+        assert !player_text(player_sample(root, "tests/games/orchard", "native", "")?, [])?.contains("rend_room_")
+    }
+}
+
 test "only an app for the Mac gets the rules of its text fields" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?

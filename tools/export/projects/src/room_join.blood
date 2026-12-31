@@ -8,6 +8,8 @@ priv const ROOM_WAITS: u64 = 2
 priv const ROOM_DOOR: str = "room"
 /// What a page needs besides, to have a line to its room.
 priv const ROOM_PAGE: [str; 2] = ["platform/net/page", "packages/rooms/page"]
+/// What a Mac app needs for the same, over the QUIC and the WebSocket of the system.
+priv const ROOM_MAC: [str; 4] = ["packages/rooms/app", "platform/net/apple/quic", "platform/net/apple/player", "platform/net/apple/room"]
 
 /// What a build needs to know about the room: its folder and the package in it.
 priv fn room_joined(root: str, home: str, asked: std.json.Value, config: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
@@ -56,6 +58,25 @@ priv fn room_staged(root: str, project: std.json.Value, mut files: Map<str, str>
         if files.contains(path) { fail Invalid { message: "$own/src/$file.blood has a name that Rend needs. It writes that file from room.json" } }
         files.insert(path, text.clone())
     }
+}
+
+/// Adds the packages with which a Mac app reaches its room, and returns their folders.
+priv fn room_mac_files(root: str, names: [str], mut files: Map<str, str>) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let out: Vec<str> = []
+    for name in ["room_app", "quic", "sockets", "mac_room"] { if core_among(names, name) { fail Invalid { message: "The package name $name belongs to the Mac app of a game in a room" } } }
+    for home in ROOM_MAC {
+        files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
+        if path_exists("$root/$home/src") { for path in path_sources(root, home, root, false)? { files.insert(path.clone(), path_read(path_join(root, path))?) } }
+        out.push(home.clone())
+    }
+    let apple = "platform/net/apple"
+    // A library cannot name the frameworks that it needs. The app links them.
+    let manifest = "$apple/quic/package.blood"
+    files.insert(manifest.clone(), (files.lookup(manifest) ?? "").replace(", frameworks: [\"Foundation\", \"Network\", \"Security\"]", ""))
+    files.insert("$apple/quic/link.m", path_read("$root/$apple/quic/link.m")?)
+    // The line of a player, without everything that a server or the lab needs.
+    for (name, from) in [("line", apple.clone()), ("link", apple.clone()), ("message", "platform/net/src")] { files.insert("$apple/player/src/$name.blood", path_read("$root/$from/$name.blood")?) }
+    out
 }
 
 /// Adds the packages with which a page reaches its room, and returns their folders.

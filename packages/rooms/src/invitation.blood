@@ -1,0 +1,48 @@
+namespace rooms
+
+/// What a door answers. An invitation has a word and what it means in each line: the ticket, and where the room is. There are
+/// three ways to it, `socket` for the WebSocket, `session` for the WebTransport of a page and `quic` for the QUIC of a program.
+/// Each `hash` is the SHA-256 of a certificate that counts there. Who goes in looks for the ways that it knows.
+pub struct Invitation {
+    pub ticket: Option<Secret> = .None,
+    pub socket: Vec<u8> = [],
+    pub fast: Vec<u8> = [], // empty where UDP leads nowhere
+    pub hashes: Vec<u8> = []
+}
+
+/// `fast` is the first letter of the way with datagrams that this program knows. The first letter is enough to tell the words
+/// apart, and this reads bytes, because what the library needs for text weighs more in a page than all of this file.
+pub fn Invitation.read(words: [u8], fast: u8) -> Invitation {
+    let all = Invitation {}
+    let at = 0u64
+    while at < words.len() {
+        let end = until(words, at, 10)
+        let space = until(words[..end], at, 32)
+        let rest = words[std.num.min(space + 1, end)..end]
+        if words[at] == 116 { all.ticket = Secret.of(unhexed(rest)) } // ticket
+        if words[at] == 104 { all.hashes.append_cloned(unhexed(rest)) } // hash
+        if words[at] == 115 && space - at == 6 { all.socket = rest.to_vec() } else if words[at] == fast { all.fast = rest.to_vec() }
+        at = end + 1
+    }
+    all
+}
+
+fn until(words: [u8], from: u64, byte: u8) -> u64 {
+    let at = from
+    while at < words.len() && words[at] != byte { at += 1 }
+    at
+}
+
+/// The bytes that these letters stand for. Anything else in between counts as nothing.
+fn unhexed(letters: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let half = 0u8
+    let odd = false
+    for letter in letters {
+        let n = if letter >= 48 && letter < 58 { letter - 48 } else if letter >= 97 && letter < 103 { letter - 87 } else { continue }
+        if odd { out.push(half * 16 + n) }
+        half = n
+        odd = !odd
+    }
+    out
+}

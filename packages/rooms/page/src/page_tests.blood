@@ -244,7 +244,8 @@ test "where UDP does not get through, the page is in the room over the WebSocket
         s.udp = false
         s.says = says
         s.w.inside.join()
-        s.run(5000)
+        // On this short way four seconds are enough. A long and lossy one needs the fifth.
+        s.run(4000)
         assert s.taken() && s.wires[s.wires.len() - 1].whole && s.wires.len() == 3 && s.page.guest.playing()
         assert s.w.inside.state == rooms.PLAYING
         // Whoever goes in again may have moved to a better network.

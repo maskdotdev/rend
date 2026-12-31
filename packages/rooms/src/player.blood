@@ -86,6 +86,9 @@ pub fn Player.closes<B: Bot>(mut p: Player, g: Guest<B>, now: u64) -> bool {
     std.mem.replace(mut p.closes, false)
 }
 
+/// Whether the player is in a room or on the way there, and not only because nobody closed the window.
+pub fn Player.stays(p: Player) -> bool { p.wants && !p.rests }
+
 /// Writes what the world has to know in this step. Nothing if the player is in no room.
 pub fn Player.before<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, mut out: Vec<u32>) {
     out.clear()
@@ -211,6 +214,7 @@ pub fn Player.after<B: Bot>(mut p: Player, mut g: Guest<B>, words: [u32], now: u
         p.played = false
         p.shows = false
         p.word = now
+        p.last = now // whoever asks to come in is looking
         p.clock = 0
         p.parts = 0
         g.hands = true

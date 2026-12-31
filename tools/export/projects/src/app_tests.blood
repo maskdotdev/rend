@@ -103,6 +103,24 @@ test "each kind of app gets its own flags and name" {
     assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
 }
 
+test "only the app of a game in a room has a way to it, and the sentence for the question about the network" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
+        let template = path_read("$root/$APP_MAC/pixels.plist")?
+        let meets = app_changed(r#"{"room":{"home":"games/moth/room","name":"moths"}}"#)
+        let flags = app_flags("/r", meets, plain, "/i", "/g", "/x", [])
+        for part in ["-DREND_ROOM", "Network", "Security"] { assert core_among(flags, part) && !core_among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "/x", []), part) }
+        let with = app_plist(template, meets, plain, false)?
+        let none = app_plist(template, app_changed("{}"), plain, false)?
+        let sentence = "\n    <key>NSLocalNetworkUsageDescription</key><string>Moth &#38; &#34;Lamp&#34; \\ plays with others in a room, and that can be on a computer in this network.</string>"
+        assert with.replace(sentence, "") == none && with.contains(sentence)
+        // Whatever else the system could ask people for has a key with one of these words.
+        for text in [with.replace(sentence, ""), none.clone()] { for word in ["UsageDescription", "NSAppTransportSecurity", "NSBonjourServices"] { assert !text.contains(word) } }
+        assert none == template.replace("@ROOM@", "").replace("@ICON@", "").replace("@TITLE@", explain_text(meets, "title")).replace("@ID@", explain_text(meets, "id")).replace("@VERSION@", "3").replace("@DISPLAY@", "Moth &#38; &#34;Lamp&#34; \\")
+    }
+}
+
 test "the shaders of an app name their files and come with a sum" {
     let parts = app_parts("#define REND_MATERIAL 1\n#line 4\nshared\n#line 4\nown", ["quads.frag", "water.frag"])
     assert parts == [("tools/export/projects/src/packet.blood", "#define REND_MATERIAL 1\n"), ("quads.frag", "shared\n"), ("water.frag", "own")]

@@ -25,6 +25,9 @@ priv fn player_asks(project: std.json.Value, key: str) -> bool { !core_empty(fie
 /// Whether the game plays in a page and joins a room from there. The line to it is then a part of the module.
 priv fn player_joins(job: PlayerJob) -> bool { job.target == "web" && job.developer == "" && player_asks(job.project, "room") }
 
+/// The same for the Mac app, whose build says so and links the line of its system. Other machine code for this computer has none.
+priv fn player_meets(job: PlayerJob) -> bool { job.target == "native" && player_asks(job.project, "room") && player_asks(job.project, "meets") }
+
 priv fn player_quads(project: std.json.Value) -> bool { player_asks(field(project, "presentation"), "quads") }
 
 /// A whole number from the settings. Without a value it is 0, unless the game cannot do without.
@@ -177,6 +180,13 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
         out.push(player_export("rend_room", "() -> u64 { room_page.open(${explain_text(field(project, "room"), "name")}.plan(), \"$ROOM_DOOR\") }"))
         out.push(player_export("transport_event", "(state: u64, kind: u32, line: u32, stream: u32, code: u32, ms: f64, bytes: [u8]) { room_page.event(state, kind, line, stream, code, ms, bytes) }"))
         out.push(player_export("transport_order", "(state: u64, mut into: [u8]) -> u32 { room_page.order(state, mut into) }"))
+    }
+    if player_meets(job) {
+        for (name, given, back, call) in [
+            ("open", "", "u64", "open(${explain_text(field(project, "room"), "name")}.plan())"), ("step", "state: u64, mut news: [u32]", "u32", "step(state, mut news)"),
+            ("said", "state: u64, words: [u32]", "u32", "said(state, words)"), ("rest", "state: u64", "u32", "rest(state)"), ("door", "state: u64, words: [u8]", "u32", "door(state, words)"),
+        ] { out.push(player_export("rend_room_$name", "($given) -> $back { provide { quic.Native } { mac_room.$call } }")) }
+        out.push(player_export("rend_room_asks", "(address: [u8]) -> u32 { mac_room.asks(address) }"))
     }
     if player_reels(job) { out.push(pieces_text(project)) }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }

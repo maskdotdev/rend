@@ -269,3 +269,10 @@ test "an encrypted WebSocket opens only to the right certificate" {
         }
     }
 }
+
+test "an app asks for its ticket only where nobody can read the answer on its way" {
+    assert ["https://play.example/room", "https://play.example:8443/room?game=1", "https://192.0.2.1", "http://127.0.0.1:4600/1/room", "http://localhost/room", "http://[::1]:80/room"].all({ a => is_door(a) })
+    let wrong = [a.clone() for a in ["http://play.example/room", "http://192.168.1.20:4600/room", "http://127.0.0.1.play.example/room", "http://localhost@play.example/room", "http://play.example/127.0.0.1",
+        "ws://127.0.0.1/room", "HTTP://play.example/room", "//127.0.0.1/room", "room", "https://", "http://", ""] if is_door(a)]
+    assert wrong == []
+}

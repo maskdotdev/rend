@@ -1,0 +1,329 @@
+// ./tools/checks/run rooms --app
+// The Mac app of a game in a room. The rules of joining have their tests in packages/rooms. This is about the few lines of
+// Objective-C between them and the system: the door, the time while nobody looks, and what the system is told. The app is the
+// real one with tests/games/room_qa.h in it, which opens no window and takes orders. The room is the real server of
+// ./rend dev --players, and the door is made here, so that it can also answer in a wrong way.
+namespace checks
+
+priv const ROOM_APP: str = "platform/native/macos/pixel_room.h"
+
+/// Each is built into an app of its own without the safeguard. The case that is named beside it has to fail then, and to say this.
+priv const APP_GUARDS: [Guard; 8] = [
+    Guard { name: "the room is asked before every step", file: ROOM_APP, from: "rend_on_tick(NULL, room_step);", to: "(void)room_step;", finds: "in: The app never came" },
+    Guard { name: "the room hears of an app that nobody looks at", file: ROOM_APP, from: "room_does(rend_room_rest(room));", to: "(void)room;", finds: "in: What the app showed" },
+    Guard { name: "the system lets the app go on behind others", file: ROOM_APP, from: "if (answer & ROOM_STAYS && !room_awake)", to: "if (answer & ROOM_STAYS && !room_awake && closed)", finds: "in: The system may stop" },
+    Guard { name: "the door hears the same as from its page", file: ROOM_APP, from: "    [request setValue:origin.string forHTTPHeaderField:@\"Origin\"];\n", to: "", finds: "in: What the door heard" },
+    Guard { name: "a ticket is fetched from nowhere else", file: ROOM_APP, from: "    go(nil);\n", to: "    go(request);\n", finds: "door: What the door heard" },
+    Guard { name: "only a door that says yes counts", file: ROOM_APP, from: "if (status != 200)", to: "if (!status)", finds: "door: What the door heard" },
+    Guard { name: "no ticket over an open line", file: ROOM_APP, from: "if (!rend_room_asks((const uint8_t *)address, strlen(address))) return false;", to: "(void)rend_room_asks((const uint8_t *)address, strlen(address));", finds: "nobody: The app asks at" },
+    Guard { name: "the app rests like any other once it left the room", file: ROOM_APP, from: "else if (!(answer & ROOM_STAYS) && room_awake)", to: "else if (!(answer & ROOM_STAYS) && room_awake && closed)", finds: "long: The app keeps the system" },
+]
+
+priv const APP_PARTS: [str; 15] = ["rend", "package.lock", "engine", "packages/net", "packages/rooms", "tools/build-wasm", "tools/pixels", "tools/export", "tools/room",
+    "platform/native/macos", "platform/export", "platform/desktop", "platform/net", "tests/games", "examples/foxfire/assets/atlas.png"]
+
+priv const MS: u64 = 1000000
+priv const APP_ROW: u64 = 144 // bytes that the app says about each step
+
+/// A room of its own for every case, so that nobody is in there from the one before.
+priv linear struct AppRoom { child: std.sys.IoChild, dir: str, key: str }
+
+priv fn app_room(b: Bench, exe: str, name: str) -> AppRoom needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let dir = b.kept("room-$name")
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail file_trouble(e) }
+    let key = "${random_mark()?}${random_mark()?}"
+    write("$dir/key", key)?
+    let cmd = std.sys.command(exe)
+    for word in ["server", "{\"dir\":${quoted(dir)},\"open\":1,\"players\":0,\"seed\":5,\"piece\":60,\"life\":1}"] { std.sys.arg(mut cmd, word) }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })? } catch { e => fail file_trouble(e) }
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while !there("$dir/room-1") {
+        if std.sys.Clock.now() > until { child.abort(); fail Wrong { message: "The room did not open" } }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    AppRoom { child: move child, dir, key }
+}
+
+/// What the room's desk gives to somebody who may come in.
+pub fn AppRoom.invites(r: AppRoom, who: u64) -> str needs { std.sys.Fs, std.sys.Net } fails { Wrong } {
+    let desk = std.num.parse_u64(read("${r.dir}/desk")?.trim()) ?? 0
+    let port = read("${r.dir}/port")?.trim().clone()
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(desk.to_u16()), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str("${r.key} $who\n").view_of())?
+        let got = std.bytes.Bytes.new()
+        while !std.text.from_utf8_lossy(got.view_of()).ends_with("\n") && std.sys.Net.recv_upto(fd, mut got, 256)? > 0 {}
+        let words = std.text.split_whitespace(std.text.from_utf8_lossy(got.view_of()))
+        if words.len() == 2 { return "ticket ${words[1]}\nsocket ws://127.0.0.1:$port/\n" }
+    } catch { std.sys.IoError { .. } => {} }
+    fail Wrong { message: "The room gave no ticket" }
+}
+
+/// An app and the door that it asks.
+priv linear struct AppSeat {
+    app: std.sys.IoChild, door: std.os.Fd, port: u64, who: u64,
+    answers: Vec<str> = [], // what the door says next: in, on or broken. After the last one it always lets in
+    knocks: Vec<str> = [],
+    got: std.bytes.Bytes = std.bytes.Bytes.new(), said: std.bytes.Bytes = std.bytes.Bytes.new(),
+    rows: u64 = 0, seen: Vec<u32> = [], tick: u32 = 0
+}
+
+/// The words that every case starts the app with. An empty address names no door.
+priv fn app_seat(b: Bench, app: str, who: u64, answers: [str], named: bool, name: str) -> AppSeat needs { std.sys.Process, std.sys.Net } fails { Wrong } {
+    let door = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? } catch { e => fail file_trouble(e) }
+    let _ = std.sys.Net.set_nonblocking(door, true) ?? ()
+    let port = (std.sys.Net.local_port(door) ?? 0).to_u64()
+    let cmd = std.sys.command("/usr/bin/env")
+    for word in ["TAPE=${b.kept("tape-$name")}", app.clone()] { std.sys.arg(mut cmd, word) }
+    if named { for word in ["--room", "http://127.0.0.1:$port/room"] { std.sys.arg(mut cmd, word) } }
+    match try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })? } {
+        .Ok(child) => AppSeat { app: move child, door: move door, port, who, answers: answers.to_vec() },
+        .Err(e) => { std.sys.Net.close_quiet(move door); fail file_trouble(e) },
+    }
+}
+
+priv fn app_leave(move s: AppSeat) needs { std.sys.Process, std.sys.Net } {
+    let AppSeat { app, door, .. } = move s
+    app.abort()
+    std.sys.Net.close_quiet(move door)
+}
+
+/// Takes in what the app said and answers at the door, for so long.
+pub fn AppSeat.goes(mut s: AppSeat, r: AppRoom, ns: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + ns
+    while std.sys.Clock.now() < until {
+        let _ = s.app.read_stdout_within(mut s.got, 5 * MS) ?? 0
+        let _ = s.app.read_stderr_within(mut s.said, 0) ?? 0
+        let bytes = s.got.view_of()
+        let at = 0u64
+        while at + APP_ROW <= bytes.len() {
+            let state = std.bytes.load_u32_le(bytes, at + APP_ROW - 8) & 255
+            if s.seen.is_empty() || s.seen[s.seen.len() - 1] != state { s.seen.push(state) }
+            s.tick = std.bytes.load_u32_le(bytes, at + APP_ROW - 4)
+            s.rows += 1
+            at += APP_ROW
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(bytes[at..])
+        s.got = move rest
+        s.opens(r)?
+    }
+}
+
+/// Answers whoever knocks.
+priv fn AppSeat.opens(mut s: AppSeat, r: AppRoom) needs { std.sys.Fs, std.sys.Net } fails { Wrong } {
+    let fd = std.sys.Net.accept_nonblocking(s.door) ?? return
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = std.sys.Net.set_nonblocking(fd, false) ?? ()
+    let asked = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(asked.view_of()).contains("\r\n\r\n") && (std.sys.Net.recv_upto(fd, mut asked, 4096) ?? 0) > 0 {}
+    let lines = std.text.from_utf8_lossy(asked.view_of()).split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() < 2 { return }
+    let origin = ""
+    for line in lines { if line.lower().starts_with("origin: ") { origin = line[8..].clone() } }
+    s.knocks.push("${first[0]} ${first[1]} $origin")
+    let how = s.answers.remove(0) ?? "in"
+    // Whoever sends the player on would let them in there. A door that says no gives a ticket all the same.
+    let head = if how == "on" { "307 Temporary Redirect\r\nLocation: http://127.0.0.1:${s.port}/elsewhere" } else if how == "broken" { "500 Internal Server Error" } else { "200 OK" }
+    let body = if how == "on" { "" } else { r.invites(s.who)? }
+    let _ = std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 $head\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body").view_of()) ?? ()
+}
+
+/// Waits until the app shows this state.
+pub fn AppSeat.gets(mut s: AppSeat, r: AppRoom, state: u32, ns: u64, what: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + ns
+    while s.seen.is_empty() || s.seen[s.seen.len() - 1] != state {
+        need(std.sys.Clock.now() < until, "$what. It showed the states ${std.text.join(["$n" for n in s.seen], ", ")} and knocked ${s.knocks.len()} times. ${std.text.from_utf8_lossy(s.said.view_of())}")?
+        s.goes(r, 5 * MS)?
+    }
+}
+
+pub fn AppSeat.takes(mut s: AppSeat, order: str) fails { Wrong } { try { s.app.write_all(std.bytes.of_str(order).view_of())? } catch { e => fail file_trouble(e) } }
+
+/// Whether the system was told to let the app go on behind others.
+priv fn AppSeat.awake(mut s: AppSeat, r: AppRoom) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    s.said.clear()
+    s.takes("a")?
+    let until = std.sys.Clock.now() + 5 * SECOND
+    loop {
+        let said = std.text.from_utf8_lossy(s.said.view_of())
+        if said.contains("awake") { break true }
+        if said.contains("asleep") { break false }
+        need(std.sys.Clock.now() < until, "The app does not answer")?
+        s.goes(r, 5 * MS)?
+    }
+}
+
+priv const APP_OUT: u32 = 0
+priv const APP_ASKS: u32 = 1
+priv const APP_PLAYS: u32 = 2
+priv const APP_AWAY: u32 = 3
+priv const APP_TAKEN: u32 = 7
+
+/// Starts it and gets it into the room.
+priv fn AppSeat.joins(mut s: AppSeat, r: AppRoom, ns: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    s.gets(r, APP_OUT, 20 * SECOND, "The app shows no title")?
+    s.goes(r, SECOND / 2)?
+    need(s.seen.len() == 1 && s.knocks.is_empty(), "The app asked for a room before anybody pressed")?
+    s.takes("p")?
+    s.gets(r, APP_PLAYS, ns, "The app never came into the room")?
+    s.goes(r, SECOND / 2)?
+}
+
+/// In the background for so long, where the game must not go on. Then somebody looks again.
+priv fn AppSeat.hides(mut s: AppSeat, r: AppRoom, ns: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    s.takes("h")?
+    s.goes(r, SECOND / 2)?
+    let before = s.rows
+    s.goes(r, ns)?
+    need(s.rows == before, "The app played on although nobody saw it")?
+}
+
+/// Whether it plays in the present and not where it was before. The room of Orchard has 60 ticks a second.
+priv fn AppSeat.goes_on(mut s: AppSeat, r: AppRoom, tick: u32, gone: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Wrong } {
+    s.goes(r, SECOND / 4)?
+    need(s.tick.to_u64() >= tick.to_u64() + gone / SECOND * 55, "The app went on where it was before, at tick ${s.tick} after $tick")?
+}
+
+priv fn app_plays(b: Bench, project: std.json.Value, app: str, server: str, what: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let r = app_room(b, server, name)?
+    defer { let AppRoom { child, .. } = move r; child.abort() }
+    let answers: Vec<str> = if what == "door" { ["on", "broken"] } else { [] }
+    let s = app_seat(b, app, 1, answers, what != "nobody", name)?
+    defer app_leave(move s)
+    let knock = "POST /room http://127.0.0.1:${s.port}"
+    match what {
+        "in" => {
+            s.joins(r, 5 * SECOND)?
+            same(s.knocks.clone(), [knock.clone()], "What the door heard")?
+            need(s.awake(r)?, "The system may stop the app behind other windows")?
+            let tick = s.tick
+            s.hides(r, 6 * SECOND)?
+            s.seen.clear()
+            s.takes("s")?
+            s.gets(r, APP_PLAYS, SECOND, "The app did not come back")?
+            s.goes_on(r, tick, 6 * SECOND)?
+            same(s.seen.clone(), [APP_PLAYS], "What the app showed after six seconds behind others")?
+            same(s.knocks.len(), 1u64, "Tickets that it needed")?
+            s.takes("e")?
+            let done = s.app.wait_within(20 * SECOND) ?? .None
+            need(done == .Some(.Code { code: 0 }), "The app kept no recording")?
+            let tape = tape_read(project, bytes_of(b.kept("tape-$name"))?)?
+            let mail = 0u64
+            for t in tape.ticks { mail += t.mail.len() }
+            need(mail > 1000, "The recording has only $mail words from the room")?
+            let world = b.machine(project)?
+            world.replay(tape)?
+        },
+        "door" => { s.joins(r, 10 * SECOND)?; same(s.knocks.clone(), [knock.clone(), knock.clone(), knock.clone()], "What the door heard")? },
+        "nobody" => {
+            s.gets(r, APP_OUT, 20 * SECOND, "The app shows no title")?
+            s.takes("p")?
+            s.gets(r, APP_ASKS, SECOND, "The app does not say that it waits")?
+            s.goes(r, SECOND / 2)?
+            need(std.text.from_utf8_lossy(s.said.view_of()).contains("No door was named"), "Nobody hears why the app stays outside: ${std.text.from_utf8_lossy(s.said.view_of())}")?
+            for address in ["http://192.0.2.1/room", "http://room.example/room", "ws://127.0.0.1/room", "room"] {
+                let done = limited(b, 5, app, ["--room", address.clone()], [])?
+                need(done.code == 2 && done.err.contains("https://"), "The app asks at $address and ends with ${done.code}: ${done.err}")?
+            }
+        },
+        "long" => {
+            s.joins(r, 5 * SECOND)?
+            let tick = s.tick
+            s.hides(r, 63 * SECOND)?
+            need(!s.awake(r)?, "The app keeps the system from resting, though it left the room")?
+            s.seen.clear()
+            s.takes("s")?
+            // The seat waits for a while, and the token opens it.
+            s.gets(r, APP_AWAY, SECOND, "The app does not say that it was gone")?
+            s.gets(r, APP_PLAYS, SECOND, "The app did not come back after more than a minute")?
+            s.goes_on(r, tick, 63 * SECOND)?
+            same(s.knocks.len(), 1u64, "Tickets that it needed")?
+            need(s.awake(r)?, "The system may stop the app behind other windows")?
+        },
+        "stopped" => {
+            s.joins(r, 5 * SECOND)?
+            let tick = s.tick
+            let _ = ran("/bin/kill", ["-STOP", "${s.app.pid()}"], b.outside, [])?
+            std.sys.Clock.sleep(std.time.millis(8000))
+            let _ = ran("/bin/kill", ["-CONT", "${s.app.pid()}"], b.outside, [])?
+            s.goes(r, SECOND / 10)?
+            s.gets(r, APP_PLAYS, 2 * SECOND, "The app did not come back after it was stopped")?
+            s.goes_on(r, tick, 8 * SECOND)?
+            s.goes(r, SECOND)?
+            need(s.seen[s.seen.len() - 1] == APP_PLAYS && s.knocks.len() == 1, "The seat was lost while the app was stopped for eight seconds")?
+        },
+        _ => {
+            s.joins(r, 5 * SECOND)?
+            let other = app_seat(b, app, 1, [], true, "$name-other")?
+            defer app_leave(move other)
+            other.joins(r, 5 * SECOND)?
+            s.gets(r, APP_TAKEN, SECOND, "Two windows have one seat")?
+            s.takes("p")?
+            s.gets(r, APP_PLAYS, 3 * SECOND, "The first window did not get the seat back")?
+            other.goes(r, SECOND)?
+            other.gets(r, APP_TAKEN, SECOND, "Two windows have one seat")?
+        }
+    }
+}
+
+/// The game, whose world says at its end what the app shows, and its app without a window.
+priv fn app_game(mut b: Bench) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = b.unique("orchard_window")?
+    let place = "${b.kept(name)}/orchard"
+    try { std.sys.Fs.make_dir_all(b.kept(name))? } catch { e => fail file_trouble(e) }
+    copied("${b.root}/tests/games/orchard", place)?
+    edited("$place/package.blood", "orchard_window", name)?
+    for file in ["orchard_window", "scene"] { edited("$place/src/$file.blood", "namespace orchard_window\n", "namespace $name\n")? }
+    let rules = "$place/src/orchard_window.blood"
+    edited(rules, "confirmed: u32 = 0, pub unconfirmed: u32 = 0\n}", "confirmed: u32 = 0, pub unconfirmed: u32 = 0,\n    pub watch: [u32; 2] = [0u32; 2]\n}")?
+    edited(rules, "        let fresh = input.keys & (w.held", "        w.watch = [w.room.state, w.room.tick]\n        let fresh = input.keys & (w.held")?
+    b.project(place)?
+}
+
+priv fn app_made(b: Bench, project: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${project.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/room_qa.h\"}}")?
+    "$app/Contents/MacOS/${text(project, "title")?}"
+}
+
+priv const APP_CASES: [str; 6] = ["in", "door", "nobody", "stopped", "twice", "long"]
+priv const APP_LANES: u64 = 4
+
+priv fn room_app(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "app", false)?
+    defer bench_close(b)
+    need(b.darwin, "Only a Mac has this app")?
+    b.home = b.root.clone()
+    let game = app_game(mut b)?
+    let app = app_made(b, game)?
+    let server = text(parsed(b.ask(["dev-build", text(game, "name")?, text(game, "home")?, "room", "", ""], "null")?)?, "room")?
+    // The cases as they are, and beside them the copies without a safeguard. One case takes more than a minute, because a seat does.
+    let jobs: Vec<u64> = [i for i in 0u64..APP_CASES.len() + APP_LANES]
+    let done = std.tasks.par_map_dynamic(jobs, 1, { i => try {
+        if i < APP_CASES.len() { app_plays(b, game, app, server, APP_CASES[i], APP_CASES[i])? } else { app_without(b, server, i - APP_CASES.len())? }
+    } })
+    for one in done { if one is .Err(Wrong { message }) { fail Wrong { message: message.clone() } } }
+    say("The Mac app came into a room, kept its seat behind other windows and after a stop, and came back after more than a minute. Without each of ${APP_GUARDS.len()} safeguards: noticed every time.")
+}
+
+/// Every fourth of them, in a private copy of what the app is made from.
+priv fn app_without(whole: Bench, server: str, lane: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("without$lane", APP_PARTS, "\"engine\", \"packages/net\", \"packages/rooms\"")?
+    let inside = Bench { outside: whole.kept("lane$lane"), ..b }
+    try { std.sys.Fs.make_dir_all(inside.outside)? } catch { e => fail file_trouble(e) }
+    let game = app_game(mut inside)?
+    for i in 0..APP_GUARDS.len() {
+        let g = APP_GUARDS[i].clone()
+        if i % APP_LANES != lane { continue }
+        let file = "${inside.root}/${g.file}"
+        let sound = read(file)?
+        edited(file, g.from, g.to)?
+        let app = app_made(inside, game)?
+        let words = g.finds.split(": ")
+        let found = try { app_plays(inside, game, app, server, words[0], "without$i")?; "nothing" } catch { Wrong { message } => message }
+        need(found.contains(words[1]), "Without this, somebody should notice '${words[1]}': ${g.name}. What was noticed: $found")?
+        write(file, sound)?
+    }
+}
