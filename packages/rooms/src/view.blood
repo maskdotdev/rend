@@ -128,6 +128,48 @@ fn Table.digest_forms(t: Table, forms: [Form], before: u32) -> u32 {
     h
 }
 
+/// Computes two digests of the same table with different seeds in one pass so both chains run in parallel.
+fn Table.digest_pair(t: Table, forms: [Form], a: u32, b: u32) -> (u32, u32) {
+    let ha = a ^ 0x9e3779b9
+    let hb = b ^ 0x9e3779b9
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for r in rows {
+        let k = r.kind.to_u32()
+        ha = blend(ha, k)
+        hb = blend(hb, k)
+        let n = forms[r.kind.to_u64() - 1].fields.to_u64()
+        let at = r.at.to_u64()
+        for w in words[at..at + n] {
+            ha = blend(ha, w)
+            hb = blend(hb, w)
+        }
+    }
+    (ha, hb)
+}
+
+/// Same as `digest_pair`, skipping decoration rows without copying the table.
+fn Table.digest_pair_bare(t: Table, forms: [Form], a: u32, b: u32) -> (u32, u32) {
+    let ha = a ^ 0x9e3779b9
+    let hb = b ^ 0x9e3779b9
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for r in rows {
+        let idx = r.kind.to_u64() - 1
+        if forms[idx].decoration { continue }
+        let k = r.kind.to_u32()
+        ha = blend(ha, k)
+        hb = blend(hb, k)
+        let n = forms[idx].fields.to_u64()
+        let at = r.at.to_u64()
+        for w in words[at..at + n] {
+            ha = blend(ha, w)
+            hb = blend(hb, w)
+        }
+    }
+    (ha, hb)
+}
+
 fn blend(h: u32, w: u32) -> u32 {
     let n = (h ^ w).wrapping_mul(0x01000193)
     n ^ (n >> 15)

@@ -346,6 +346,26 @@ fn unpack_rows_into(bytes: [u8], forms: [Form], mut out: Table, mut used: u64) -
     .Some(())
 }
 
+/// Validates packed rows and advances `used` without building a table.
+fn skip_rows(bytes: [u8], forms: [Form], mut used: u64) -> Option<()> {
+    let at = 0u64
+    while true {
+        let kind = (bits(bytes, mut at, 6) ?? return .None).to_u8()
+        if kind == 0 { break }
+        let n = formed(forms, kind, .Newest) ?? return .None
+        let count = (bits(bytes, mut at, 8) ?? return .None).to_u64()
+        let fields = forms[n].fields.to_u64()
+        for _ in 0..count {
+            for f in 0..fields {
+                let v = bits(bytes, mut at, forms[n].widths[f].to_u64()) ?? return .None
+                if v > forms[n].spans[f] { return .None }
+            }
+        }
+    }
+    used = (at + 7) / 8
+    .Some(())
+}
+
 /// Unpacks what `pack_rows` packed. `.None` if it makes no sense.
 fn unpack_rows(bytes: [u8], shapes: [Shape], mut used: u64) -> Option<Table> {
     let out = Table {}

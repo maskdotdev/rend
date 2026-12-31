@@ -107,9 +107,19 @@ pub fn Match.run<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, ms: u64, words
 fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec<u32>) {
     m.now += MS
     let ms = m.now / MS
-    for f in move std.mem.replace(mut m.unread, []) { m.lands(move f) }
-    let slot = std.mem.replace(mut m.slots[ms % SLOTS], [])
-    for f in move slot { m.lands(move f) }
+    if !m.unread.is_empty() {
+        let unread = std.mem.replace(mut m.unread, [])
+        unread.reverse()
+        while unread.try_pop() is .Some(f) { m.lands(move f) }
+        if m.unread.is_empty() { m.unread = move unread }
+    }
+    let idx = ms % SLOTS
+    if !m.slots[idx].is_empty() {
+        let slot = std.mem.replace(mut m.slots[idx], [])
+        slot.reverse()
+        while slot.try_pop() is .Some(f) { m.lands(move f) }
+        if m.slots[idx].is_empty() { m.slots[idx] = move slot }
+    }
     while m.answers.front() is .Some(first) {
         if first.at > m.now { break }
         let a = m.answers.pop_front() ?? break
@@ -121,21 +131,30 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
         m.host.turn(m.now, m.due - std.num.min(m.lag * MS, m.due), words)
         m.ticks.push(m.now)
         m.due += m.host.plan.tick_ns()
-        for o in move std.mem.replace(mut m.host.asked, []) {
-            let answer = m.shop.serve(o)
-            if answer is .Some(a) { m.answers.push_back(Reply { at: m.now + m.shop_ms * MS, order: a.clone() }) }
-            m.served.push((move o, move answer))
+        if !m.host.asked.is_empty() {
+            for o in move std.mem.replace(mut m.host.asked, []) {
+                let answer = m.shop.serve(o)
+                if answer is .Some(a) { m.answers.push_back(Reply { at: m.now + m.shop_ms * MS, order: a.clone() }) }
+                m.served.push((move o, move answer))
+            }
         }
     }
-    for p in std.mem.replace(mut m.host.out, []) {
-        if m.listens { if m.host.seat(p.to) is .Some(seat) { m.taps.push(Tap { tick: m.host.tick, seat, channel: p.channel, bytes: p.bytes.clone() }) } }
-        m.sends(p.to, false, p.channel, p.bytes)
+    if !m.host.out.is_empty() {
+        let out = std.mem.replace(mut m.host.out, [])
+        out.reverse()
+        while out.try_pop() is .Some(p) {
+            if m.listens { if m.host.seat(p.to) is .Some(seat) { m.taps.push(Tap { tick: m.host.tick, seat, channel: p.channel, bytes: p.bytes.clone() }) } }
+            m.sends(p.to, false, p.channel, move p.bytes)
+        }
+        if m.host.out.is_empty() { m.host.out = move out }
     }
-    for id in std.mem.replace(mut m.host.ended, []) { m.ends(id) }
+    if !m.host.ended.is_empty() {
+        for id in std.mem.replace(mut m.host.ended, []) { m.ends(id) }
+    }
     let _ = m.host.tape.work()
-    for i in 0..m.guests.len() {
+    for i in m.windows..m.guests.len() {
         // A picture 60 times a second, each player at their own moment.
-        if i >= m.windows && m.looks(i) { m.pictures(i) }
+        if m.now >= m.still[i] && (ms + i * 7) * 3 % 50 < 3 { m.pictures(i) }
     }
     for i in 0..m.paths.len() {
         // A line on which nothing has come for ten seconds is over, whoever thought otherwise.
@@ -144,7 +163,7 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
 }
 
 /// Whether this player looks in this millisecond.
-fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { m.now >= m.still[i] && (m.now / MS + i * 7) * 60 / 1000 != (m.now / MS + i * 7 - 1) * 60 / 1000 }
+fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { m.now >= m.still[i] && (m.now / MS + i * 7) * 3 % 50 < 3 }
 
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
@@ -184,7 +203,11 @@ pub fn Match.window<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64, mut
 
 fn Match.drains<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let id = m.lines[i] ?? return
-    for p in std.mem.replace(mut m.guests[i].out, []) { m.sends(id, true, p.channel, p.bytes) }
+    if m.guests[i].out.is_empty() { return }
+    let out = std.mem.replace(mut m.guests[i].out, [])
+    out.reverse()
+    while out.try_pop() is .Some(p) { m.sends(id, true, p.channel, move p.bytes) }
+    if m.guests[i].out.is_empty() { m.guests[i].out = move out }
 }
 
 fn Match.ends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64) {
@@ -196,15 +219,15 @@ fn Match.ends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64) {
     m.post(id, false, 253, std.bytes.Bytes.new(), 1)
 }
 
-fn Match.sends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, bytes: std.bytes.Bytes) {
+fn Match.sends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, move bytes: std.bytes.Bytes) {
     if id == 0 || id > m.paths.len() || !m.paths[id - 1].open { return }
     let i = m.paths[id - 1].guest
     if up { m.up[i] += bytes.len() + AROUND } else { m.down[i] += bytes.len() + AROUND }
-    m.post(id, up, channel, bytes, 1)
+    m.post(id, up, channel, move bytes, 1)
 }
 
 /// Puts something on its way. On a stream what is lost is sent again, and what follows on the same stream waits for it.
-fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, bytes: std.bytes.Bytes, ways: u64) {
+fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, move bytes: std.bytes.Bytes, ways: u64) {
     let path = m.paths[id - 1]
     let at = m.now
     for _ in 0..ways {
@@ -222,8 +245,9 @@ fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool
         at = std.num.max(at, if up { path.last_up[stream] } else { path.last_down[stream] })
         if up { m.paths[id - 1].last_up[stream] = at } else { m.paths[id - 1].last_down[stream] = at }
     }
-    let slot = std.num.min(std.num.max(at / MS, m.now / MS + 1), m.now / MS + SLOTS - 1)
-    m.slots[slot % SLOTS].push(Flight { line: id, up, channel, bytes: bytes.clone() })
+    let ms = m.now / MS
+    let slot = std.num.min(std.num.max(at / MS, ms + 1), ms + SLOTS - 1)
+    m.slots[slot % SLOTS].push(Flight { line: id, up, channel, bytes: move bytes })
 }
 
 fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) {

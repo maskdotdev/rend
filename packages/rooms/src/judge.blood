@@ -32,46 +32,175 @@ pub struct Truth {
     pub moves: u32 = 0, pub bare: u32 = 0, pub kept: u32 = 0
 }
 
+struct JudgedView {
+    view: View = View {},
+    sight: Sight = Sight {},
+    full: u32 = 0,
+    moves: u32 = 0,
+    kept: u32 = 0,
+    plain: u32 = 0,
+    bare: u32 = 0,
+    newest_id: u64 = 0,
+    has_came: bool = false,
+    prev_known_id: u64 = 0,
+    came: u8 = 0
+}
+
 /// Plays everything that is left of the recording and notes what each seat was allowed to see. `taps` is what was sent.
 pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Vec<u32>) -> Judge fails { Parted } {
     let seats = r.seats.len()
+    let forms = compile_forms(r.plan.shapes)
+    let has_decoration = false
+    for f in forms { if f.way == .Newest && f.decoration { has_decoration = true; break } }
     let j = Judge { seats, first: r.tick + 1, walked: Vec.filled(seats, 0u32) }
-    let known: Vec<Table> = []
-    let before: Vec<Sight> = []
-    for _ in 0..seats { known.push(Table {}); before.push(Sight {}) }
-    let leaves = leaves(taps, r.plan.shapes, mut j.leaked)
+    let prev_id: Vec<u64> = Vec.filled(seats, 0u64)
+    let curr_id: Vec<u64> = Vec.filled(seats, 0u64)
+    let curr_sights: Vec<Sight> = []
+    let prev_sights: Vec<Sight> = []
+    let curr_map: Vec<u64> = Vec.filled(seats, 0u64)
+    let prev_map: Vec<u64> = Vec.filled(seats, 0u64)
+    for seat in 0..seats { curr_sights.push(Sight {}); prev_sights.push(Sight {}); curr_map[seat] = seat; prev_map[seat] = seat }
+    let cache: Vec<JudgedView> = []
+    let prev_cache: Vec<JudgedView> = []
+    let scratch_view = View {}
+    let seen = Seen { forms: compile_forms(r.plan.shapes) }
+    let next_id = 0u64
+    let leaves = leaves(taps, forms, mut j.leaked)
     let leaf = 0u64
     while r.next(words)? {
         r.play(words)?
         j.ticks += 1
-        let sights: Vec<Sight> = []
+        let cache_len = 0u64
         for seat in 0..seats {
             let t = Truth {}
             if r.seats[seat].taken {
-                let v = View {}
-                R.view(r.room, seat, mut v)
-                let s = sight(v, r.plan.shapes, true)
-                let kept = s.kept.digest(r.plan.shapes, r.tick)
-                t.full = s.newest.digest(r.plan.shapes, kept)
-                t.moves = s.newest.digest(r.plan.shapes, 0)
-                t.kept = s.kept.digest(r.plan.shapes, 0)
-                let bare = s.newest.without_decoration(r.plan.shapes)
-                t.plain = bare.digest(r.plan.shapes, kept)
-                t.bare = bare.digest(r.plan.shapes, 0)
-                t.came = bare.newer_than(known[seat], r.plan.shapes)
-                known[seat] = move bare
-                let seen = Seen { seat, tick: r.tick, steers: r.tick, shapes: r.plan.shapes.clone(), newest: s.newest.clone(), kept: s.kept.clone() }
-                if B.stand(seen) is .Some((x, y)) {
-                    t.x = x
-                    t.y = y
-                    t.stands = true
-                    if j.expected.len() >= seats {
-                        let b = j.expected[j.expected.len() - seats]
-                        if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
-                    }
+                scratch_view.clear()
+                R.view(r.room, seat, mut scratch_view)
+                let hit: Option<u64> = .None
+                for c in 0..cache_len {
+                    if views_equal(scratch_view, cache[c].view) { hit = .Some(c); break }
                 }
-                sights.push(move s)
-            } else { known[seat] = Table {}; sights.push(Sight {}) }
+                if hit is .Some(c) {
+                    t.full = cache[c].full
+                    t.moves = cache[c].moves
+                    t.kept = cache[c].kept
+                    t.plain = cache[c].plain
+                    t.bare = cache[c].bare
+                    if cache[c].has_came && prev_id[seat] == cache[c].prev_known_id {
+                        t.came = cache[c].came
+                    } else {
+                        t.came = newer_than_prev(cache[c].sight.newest, prev_map[seat], seats, prev_cache, prev_sights, forms)
+                        if !cache[c].has_came {
+                            cache[c].has_came = true
+                            cache[c].prev_known_id = prev_id[seat]
+                            cache[c].came = t.came
+                        }
+                    }
+                    curr_id[seat] = cache[c].newest_id
+                    // Point this seat to the shared cache slot (offset by `seats` to distinguish from `curr_sights`).
+                    curr_map[seat] = seats + c
+                    seen.seat = seat
+                    seen.tick = r.tick
+                    seen.steers = r.tick
+                    std.mem.swap(mut seen.newest, mut cache[c].sight.newest)
+                    std.mem.swap(mut seen.kept, mut cache[c].sight.kept)
+                    let stood = B.stand(seen)
+                    std.mem.swap(mut seen.newest, mut cache[c].sight.newest)
+                    std.mem.swap(mut seen.kept, mut cache[c].sight.kept)
+                    if stood is .Some((x, y)) {
+                        t.x = x
+                        t.y = y
+                        t.stands = true
+                        if j.expected.len() >= seats {
+                            let b = j.expected[j.expected.len() - seats]
+                            if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
+                        }
+                    }
+                } else if cache_len < SHARED_VIEWS {
+                    let c = cache_len
+                    cache_len += 1
+                    if c == cache.len() { cache.push(JudgedView {}) }
+                    let s = std.mem.replace(mut cache[c].sight, Sight {})
+                    sight_into(scratch_view, forms, true, mut s)
+                    std.mem.swap(mut cache[c].view, mut scratch_view)
+                    let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
+                    let (full, moves) = s.newest.digest_pair(forms, kept_tick, 0)
+                    let (plain, bare) = if has_decoration { s.newest.digest_pair_bare(forms, kept_tick, 0) } else { (full, moves) }
+                    t.full = full
+                    t.moves = moves
+                    t.kept = kept_zero
+                    t.plain = plain
+                    t.bare = bare
+                    t.came = newer_than_prev(s.newest, prev_map[seat], seats, prev_cache, prev_sights, forms)
+                    next_id += 1
+                    cache[c].full = full
+                    cache[c].moves = moves
+                    cache[c].kept = kept_zero
+                    cache[c].plain = plain
+                    cache[c].bare = bare
+                    cache[c].newest_id = next_id
+                    cache[c].has_came = true
+                    cache[c].prev_known_id = prev_id[seat]
+                    cache[c].came = t.came
+                    curr_id[seat] = next_id
+                    curr_map[seat] = seats + c
+                    seen.seat = seat
+                    seen.tick = r.tick
+                    seen.steers = r.tick
+                    std.mem.swap(mut seen.newest, mut s.newest)
+                    std.mem.swap(mut seen.kept, mut s.kept)
+                    let stood = B.stand(seen)
+                    std.mem.swap(mut seen.newest, mut s.newest)
+                    std.mem.swap(mut seen.kept, mut s.kept)
+                    if stood is .Some((x, y)) {
+                        t.x = x
+                        t.y = y
+                        t.stands = true
+                        if j.expected.len() >= seats {
+                            let b = j.expected[j.expected.len() - seats]
+                            if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
+                        }
+                    }
+                    cache[c].sight = move s
+                } else {
+                    let s = std.mem.replace(mut curr_sights[seat], Sight {})
+                    sight_into(scratch_view, forms, true, mut s)
+                    let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
+                    let (full, moves) = s.newest.digest_pair(forms, kept_tick, 0)
+                    let (plain, bare) = if has_decoration { s.newest.digest_pair_bare(forms, kept_tick, 0) } else { (full, moves) }
+                    t.full = full
+                    t.moves = moves
+                    t.kept = kept_zero
+                    t.plain = plain
+                    t.bare = bare
+                    t.came = newer_than_prev(s.newest, prev_map[seat], seats, prev_cache, prev_sights, forms)
+                    next_id += 1
+                    curr_id[seat] = next_id
+                    curr_map[seat] = seat
+                    seen.seat = seat
+                    seen.tick = r.tick
+                    seen.steers = r.tick
+                    std.mem.swap(mut seen.newest, mut s.newest)
+                    std.mem.swap(mut seen.kept, mut s.kept)
+                    let stood = B.stand(seen)
+                    std.mem.swap(mut seen.newest, mut s.newest)
+                    std.mem.swap(mut seen.kept, mut s.kept)
+                    if stood is .Some((x, y)) {
+                        t.x = x
+                        t.y = y
+                        t.stands = true
+                        if j.expected.len() >= seats {
+                            let b = j.expected[j.expected.len() - seats]
+                            if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
+                        }
+                    }
+                    curr_sights[seat] = move s
+                }
+            } else {
+                curr_id[seat] = 0
+                curr_sights[seat].clear()
+                curr_map[seat] = seat
+            }
             j.expected.push(t)
         }
         while leaf < leaves.len() && leaves[leaf].tick <= r.tick {
@@ -79,11 +208,16 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
             leaf += 1
             if l.tick < r.tick { continue }
             let seat = taps[l.tap].seat
-            if l.check(taps[l.tap].bytes.view_of()[l.from..l.to], sights[seat], before[seat], r.plan.shapes, mut j.records) is .Some(what) {
+            let cm = curr_map[seat]
+            let pm = prev_map[seat]
+            if check_leaf_at(l, taps[l.tap].bytes.view_of()[l.from..l.to], cm, pm, seats, cache, prev_cache, curr_sights, prev_sights, forms, r.plan.shapes, mut j.records) is .Some(what) {
                 if j.leaked.len() < 20 { j.leaked.push("Seat ${seat} was sent ${what} in tick ${l.tick}.") }
             }
         }
-        before = move sights
+        std.mem.swap(mut prev_sights, mut curr_sights)
+        std.mem.swap(mut prev_cache, mut cache)
+        std.mem.swap(mut prev_map, mut curr_map)
+        std.mem.swap(mut prev_id, mut curr_id)
     }
     j
 }
@@ -156,26 +290,37 @@ pub fn share_of(all: [u32], thousandths: u64) -> u32 {
     sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
 }
 
-fn Table.without_decoration(t: Table, shapes: [Shape]) -> Table {
-    let out = Table {}
-    for i in 0..t.rows.len() {
-        let shape = shapes[t.rows[i].kind.to_u64() - 1]
-        if !shape.decoration { out.push(t.rows[i].kind, t.rows[i].far, t.row(i, shape.fields.len())) }
-    }
-    out
-}
-
-/// How many here have a key that is not in the other table.
-fn Table.newer_than(t: Table, before: Table, shapes: [Shape]) -> u8 {
+/// How many non-decoration records here have a key that is not in the other table.
+fn Table.newer_than_forms(t: Table, before: Table, forms: [Form]) -> u8 {
     let came = 0u8
+    let t_rows = t.rows.view_of()
+    let t_words = t.words.view_of()
+    let b_rows = before.rows.view_of()
+    let b_words = before.words.view_of()
+    let bn = b_rows.len()
     let k = 0u64
-    for i in 0..t.rows.len() {
-        let kind = t.rows[i].kind
-        let shape = shapes[kind.to_u64() - 1]
-        let row = t.row(i, shape.fields.len())
-        while k < before.rows.len() && (before.rows[k].kind < kind || (before.rows[k].kind == kind && order(before.row(k, shape.fields.len()), row, shape.keys) < 0)) { k += 1 }
-        let known = k < before.rows.len() && before.rows[k].kind == kind && order(before.row(k, shape.fields.len()), row, shape.keys) == 0
-        if !known && shape.keys > 0 && came < 255 { came += 1 }
+    for i in 0..t_rows.len() {
+        let kind = t_rows[i].kind
+        let f_idx = kind.to_u64() - 1
+        if forms[f_idx].decoration { continue }
+        let keys = forms[f_idx].keys.to_u64()
+        let ta = t_rows[i].at.to_u64()
+        let row = t_words[ta..ta + keys]
+        while k < bn {
+            let bk = b_rows[k].kind
+            if forms[bk.to_u64() - 1].decoration { k += 1; continue }
+            if bk < kind { k += 1; continue }
+            if bk == kind {
+                let ba = b_rows[k].at.to_u64()
+                if order(b_words[ba..ba + keys], row, keys) < 0 { k += 1; continue }
+            }
+            break
+        }
+        let known = k < bn && b_rows[k].kind == kind && {
+            let ba = b_rows[k].at.to_u64()
+            order(b_words[ba..ba + keys], row, keys) == 0
+        }
+        if !known && keys > 0 && came < 255 { came += 1 }
     }
     came
 }
@@ -187,8 +332,8 @@ pub struct Tap { pub tick: u32, pub seat: u64, pub channel: u8, pub bytes: std.b
 struct Leaf { tick: u32, moves: bool, tap: u64, from: u64, to: u64 }
 
 /// Takes what was sent apart, down to the last byte. It reads by itself and trusts nothing that the server says about it.
-fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
-    let out: Vec<Leaf> = []
+fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
+    let out: Vec<Leaf> = Vec.with_capacity(taps.len())
     for i in 0..taps.len() {
         let t = taps[i]
         let bytes = t.bytes.view_of()
@@ -198,7 +343,7 @@ fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
         } else if t.channel == net.LOOSE {
             if bytes.len() < 28 { wrong.push("A picture in tick ${t.tick} is too short."); continue }
             let used = 0u64
-            let _ = unpack_rows(bytes[27..], shapes, mut used) ?? { wrong.push("A picture in tick ${t.tick} cannot be read."); continue }
+            skip_rows(bytes[27..], forms, mut used) ?? { wrong.push("A picture in tick ${t.tick} cannot be read."); continue }
             out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 0), moves: true, tap: i, from: 27, to: 27 + used })
             let r = std.bytes.Reader.new(bytes[27 + used..])
             let copies = r.u8() ?? 0
@@ -215,16 +360,33 @@ fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
     out
 }
 
+/// Passes the seat's previous `newest` table by borrow without cloning it.
+fn newer_than_prev(newest: Table, pm: u64, seats: u64, prev_cache: [JudgedView], prev_sights: [Sight], forms: [Form]) -> u8 {
+    if pm >= seats { newest.newer_than_forms(prev_cache[pm - seats].sight.newest, forms) }
+    else { newest.newer_than_forms(prev_sights[pm].newest, forms) }
+}
+
+/// Dispatches `Leaf.check` by borrowing `now` and `before` directly from the cache or per-seat table without cloning.
+fn check_leaf_at(l: Leaf, bytes: [u8], cm: u64, pm: u64, seats: u64, cache: [JudgedView], prev_cache: [JudgedView], curr_sights: [Sight], prev_sights: [Sight], forms: [Form], shapes: [Shape], mut records: u64) -> Option<str> {
+    if cm >= seats {
+        if pm >= seats { l.check(bytes, cache[cm - seats].sight, prev_cache[pm - seats].sight, forms, shapes, mut records) }
+        else { l.check(bytes, cache[cm - seats].sight, prev_sights[pm], forms, shapes, mut records) }
+    } else {
+        if pm >= seats { l.check(bytes, curr_sights[cm], prev_cache[pm - seats].sight, forms, shapes, mut records) }
+        else { l.check(bytes, curr_sights[cm], prev_sights[pm], forms, shapes, mut records) }
+    }
+}
+
 /// Every record in a message must be one that `view` shows this seat in that very tick. Something can only be gone that
 /// this seat could see before.
-fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, shapes: [Shape], mut records: u64) -> Option<str> {
+fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, forms: [Form], shapes: [Shape], mut records: u64) -> Option<str> {
     let at = 0u64
     if l.moves {
         while true {
             let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
             if kind == 0 { break }
             let count = bits(bytes, mut at, 8) ?? return .Some("cut off")
-            for _ in 0..count { if one_of(now.newest, shapes, kind, bytes, mut at, false) is .Some(why) { return .Some(why) }; records += 1 }
+            for _ in 0..count { if one_of(now.newest, forms, shapes, kind, bytes, mut at, false, true) is .Some(why) { return .Some(why) }; records += 1 }
         }
     } else {
         at = 32
@@ -232,8 +394,10 @@ fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, shapes: [Shape], 
             let what = bits(bytes, mut at, 2) ?? return .Some("cut off")
             if what == 0 { break }
             let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
-            let table = if what == HAPPENS { now.once } else if what == SET { now.kept } else { before.kept }
-            if one_of(table, shapes, kind, bytes, mut at, what == GONE_ROW) is .Some(why) { return .Some(why) }
+            let why = if what == HAPPENS { one_of(now.once, forms, shapes, kind, bytes, mut at, false, false) }
+                else if what == SET { one_of(now.kept, forms, shapes, kind, bytes, mut at, false, true) }
+                else { one_of(before.kept, forms, shapes, kind, bytes, mut at, what == GONE_ROW, true) }
+            if why is .Some(w) { return .Some(w) }
             records += 1
         }
     }
@@ -244,15 +408,32 @@ fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, shapes: [Shape], 
     .None
 }
 
-fn one_of(t: Table, shapes: [Shape], kind: u32, bytes: [u8], mut at: u64, gone: bool) -> Option<str> {
-    if kind == 0 || kind.to_u64() > shapes.len() { return .Some("a record that has no name") }
-    let shape = shapes[kind.to_u64() - 1]
-    let words: Vec<u32> = []
-    shape.unpack(bytes, mut at, if gone { shape.keys } else { shape.fields.len() }, mut words) ?? return .Some("cut off")
-    for i in 0..t.rows.len() {
-        if t.rows[i].kind.to_u32() != kind { continue }
-        let row = t.row(i, shape.fields.len())
-        if if gone { order(row, words, shape.keys) == 0 } else { same(row, words) } { return .None }
+fn one_of(t: Table, forms: [Form], shapes: [Shape], kind: u32, bytes: [u8], mut at: u64, gone: bool, sorted: bool) -> Option<str> {
+    if kind == 0 || kind.to_u64() > forms.len() { return .Some("a record that has no name") }
+    let f_idx = kind.to_u64() - 1
+    let fields = forms[f_idx].fields.to_u64()
+    let keys = forms[f_idx].keys.to_u64()
+    let count = if gone { keys } else { fields }
+    let buf: [u32; 16] = [0u32; 16]
+    forms[f_idx].unpack_buf(bytes, mut at, count, mut buf) ?? return .Some("cut off")
+    let kind_u8 = kind.to_u8()
+    let words = buf[..count]
+    if sorted {
+        let (found, pos) = t.locate(kind_u8, buf[..keys], keys)
+        if found {
+            if gone { return .None }
+            let row = t.row(pos, fields)
+            if same(row, words) { return .None }
+        }
+        return .Some(said(kind_u8, words, shapes))
     }
-    .Some(said(kind.to_u8(), words, shapes))
+    let rows = t.rows.view_of()
+    let tw = t.words.view_of()
+    for i in 0..rows.len() {
+        if rows[i].kind != kind_u8 { continue }
+        let ra = rows[i].at.to_u64()
+        let row = tw[ra..ra + fields]
+        if if gone { order(row, words, keys) == 0 } else { same(row, words) } { return .None }
+    }
+    .Some(said(kind_u8, words, shapes))
 }

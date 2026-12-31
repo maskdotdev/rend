@@ -117,8 +117,8 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
         let t_packed: Vec<std.bytes.Bytes> = []
         let squeezed = 0u64
         for seat in 0..players {
-            let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
-            changes_forms(prev, all_sights[t][seat], forms, start_tick + t.to_u32() + 1, mut prep_ch)
+            if t == 0 { changes_forms(init_sights[seat].kept, all_sights[t][seat], forms, start_tick + t.to_u32() + 1, mut prep_ch) }
+            else { changes_forms(all_sights[t - 1][seat].kept, all_sights[t][seat], forms, start_tick + t.to_u32() + 1, mut prep_ch) }
             t_changes.push(prep_ch.done())
             let pk = std.bytes.Bytes.new()
             let _ = pack_rows_into(all_sights[t][seat].newest, forms, false, LOOSE_MOST - 28, start_tick + t.to_u32() + 1, mut squeezed, mut prep_chosen, mut pk)
@@ -199,8 +199,8 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
         for t in 0..n_ticks {
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
-                let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
-                changes_forms(prev, all_sights[t][seat], forms, tick, mut ch)
+                if t == 0 { changes_forms(init_sights[seat].kept, all_sights[t][seat], forms, tick, mut ch) }
+                else { changes_forms(all_sights[t - 1][seat].kept, all_sights[t][seat], forms, tick, mut ch) }
                 acc += ch.done().len()
             }
         }
