@@ -126,6 +126,8 @@ static const char *paint(Artist *me, uint64_t *box, void **room) {
 #ifdef REND_PIECES_TILES
         if (job->stage == FINAL && y + rows == job->height) { // It comes with the last rows, so that the desk knows it once the piece is whole.
             const uint32_t misses = rend_misses(*box, &me->order, 1, table, 3 * files, bytes, length, LAID);
+            // Every mask is valid, including zero. A trap can also leave the painter out of its box.
+            if (painter_last_trap_code()) return "The painter stopped while checking missing tiles";
             pthread_mutex_lock(&door);
             me->news.misses = misses;
             me->news.asked = true;
