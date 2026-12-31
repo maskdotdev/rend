@@ -1,4 +1,4 @@
-// ./rend dev GAME --players N: a room on this computer and a window for each of its players.
+// ./rend dev GAME --players N: a room on this computer and a window for each of its players. One of them can be the Mac app.
 //
 // The page of player N has the address /N/, so whatever it asks for says by itself who asks, and a reload keeps the
 // seat. The room is a process of its own, and so is the bad line in front of it. Both end when their input closes,
@@ -258,17 +258,22 @@ priv fn dev_room_told(p: DevParty) -> str {
 
 // ---- The windows ----
 
-/// The addresses of all players.
-priv fn dev_addresses(s: Dev) -> Vec<str> { [ "${s.url}/$who/${dev_start(s)}" for who in 1..s.party.players + 1 ] }
+/// The addresses of all players who have a page.
+priv fn dev_addresses(s: Dev) -> Vec<str> { [ "${s.url}/$who/${dev_start(s)}" for who in 1..s.party.players - (if s.native { 1u64 } else { 0 }) + 1 ] }
 
-/// Puts the windows of all players beside each other, as one order each for the browser.
-priv fn dev_tiles(addresses: Vec<str>) -> str {
-    let n = addresses.len()
+/// The place of one of n windows beside each other: left, top, width and height.
+priv fn dev_tile(i: u64, n: u64) -> (u64, u64, u64, u64) {
     let across = if n < 2 { 1u64 } else if n < 5 { 2 } else if n < 10 { 3 } else { 4 }
     let down = (n + across - 1) / across
+    (i % across * (1440 / across), i / across * (860 / down), 1440 / across, 860 / down)
+}
+
+/// Opens the windows of all pages among those of all players, as one order each for the browser.
+priv fn dev_tiles(addresses: Vec<str>, players: u64) -> str {
     let out = ""
-    for i in 0..n {
-        let place = "\"left\":${i % across * (1440 / across)},\"top\":${i / across * (860 / down)},\"width\":${1440 / across},\"height\":${860 / down}"
+    for i in 0..addresses.len() {
+        let (left, top, width, height) = dev_tile(i, players)
+        let place = "\"left\":$left,\"top\":$top,\"width\":$width,\"height\":$height"
         out = "$out{\"id\":${i + 1},\"method\":\"Target.createTarget\",\"params\":{\"url\":${string_value(addresses[i]).encode()},\"newWindow\":true,$place}}\u{0}"
     }
     out
@@ -292,7 +297,7 @@ priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, st
         "--no-startup-window", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] { std.sys.arg(mut command, word) }
     // Many systems let only a browser with a helper of root build its sandbox. This one opens nothing but these pages.
     if std.sys.Env.var("REND_OS") != .Some("darwin") { std.sys.arg(mut command, "--no-sandbox") }
-    dev_spawn(mut run, .Windows, DevRevision {}, command, dev_tiles(addresses))?
+    dev_spawn(mut run, .Windows, DevRevision {}, command, dev_tiles(addresses, s.party.players))?
 }
 
 /// Opens an address in the browser of whoever sits here. A computer without one still has the address.

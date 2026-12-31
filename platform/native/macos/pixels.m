@@ -1650,6 +1650,33 @@ static void show_test_window(void) {
 }
 #endif
 
+#if defined REND_PREVIEW && defined REND_ROOM
+// ./rend dev GAME --players N says where this window belongs among those of the other players. An edit there closes this app and
+// opens another, which comes back to where the window was. Returns whether it did.
+static bool place_window(void) {
+    const char *home = getenv("REND_PREVIEW"), *first = getenv("REND_PLACE");
+    if (!home || !first) return false;
+    NSString *file = [@(home) stringByAppendingPathComponent:@"place"];
+    NSRect at = NSRectFromString([NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:NULL] ?: @"");
+    const bool back = !NSIsEmptyRect(at);
+    const NSRect room = (window.screen ?: NSScreen.mainScreen).visibleFrame;
+    double left, top, width, height;
+    if (!back && sscanf(first, "%lf %lf %lf %lf", &left, &top, &width, &height) == 4) {
+        const double each = MIN(width / WIDTH, height / HEIGHT);
+        at = NSMakeRect(NSMinX(room) + left, NSMaxY(room) - top - HEIGHT * each, WIDTH * each, HEIGHT * each);
+    }
+    if (!NSIsEmptyRect(at)) [window setFrame:at display:NO];
+    void (^keep)(NSNotification *) = ^(NSNotification *note) {
+        (void)note;
+        if (!fullscreen) [NSStringFromRect(window.frame) writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    };
+    for (NSNotificationName name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification])
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:window queue:nil usingBlock:keep];
+    keep(nil);
+    return back;
+}
+#endif
+
 @implementation Host
 - (void)displayRefreshed:(CADisplayLink *)sender {
     refresh(sender.timestamp, sender.targetTimestamp);
@@ -1672,6 +1699,9 @@ static void show_test_window(void) {
     load_profile();
     open_window();
     open_menus();
+#if defined REND_PREVIEW && defined REND_ROOM
+    const bool back = place_window();
+#endif
 #ifdef REND_PREVIEW
     preview_paused = getenv("REND_PAUSED") && !strcmp(getenv("REND_PAUSED"), "1");
 #endif
@@ -1709,6 +1739,12 @@ static void show_test_window(void) {
 #endif
 #ifdef REND_TRIAL
     if (trial_show()) return;
+#endif
+#if defined REND_PREVIEW && defined REND_ROOM
+    if (back) { // Whoever edits goes on typing where they are.
+        [window orderFrontRegardless];
+        return;
+    }
 #endif
     [window makeKeyAndOrderFront:nil];
     if (NSApp.hidden) update_visibility(); // A hidden launch may send no occlusion change.

@@ -206,7 +206,7 @@ test "dev room: the terminal hears what the line is like" {
 
 test "dev room: the windows lie beside each other" {
     for (n, wide, high) in [(1u64, 1440u64, 860u64), (2, 720, 860), (4, 720, 430), (5, 480, 430), (16, 360, 215)] {
-        let orders: Vec<str> = [part.clone() for part in dev_tiles(["http://127.0.0.1:1/$who/" for who in 1..n + 1]).split("\u{0}")]
+        let orders: Vec<str> = [part.clone() for part in dev_tiles(["http://127.0.0.1:1/$who/" for who in 1..n + 1], n).split("\u{0}")]
         assert orders.len() == n + 1 && orders[n] == ""
         let places: Set<str> = Set.new()
         for i in 0..n {
@@ -228,6 +228,117 @@ test "dev room: a bad line needs a room, and a room does not stand still" {
     for option in ["--delay", "--uneven", "--loss"] { assert dev_options_said(["duck", option.clone(), "2"]) == "$option is for the way to a room. Add --players." }
     assert dev_options_said(["duck", "--players", "2", "--paused"]) == "A room goes on while a window is paused. Use --players without --paused."
     assert dev_options_said(["duck", "--stop", "--players", "2"]) == "Use --stop without --players."
+}
+
+// ---- One of them has the Mac app ----
+
+test "dev room: the last window can be the Mac app, and it has a place among the others" {
+    let s = dev_party_example()
+    s.url = "http://127.0.0.1:1"
+    assert dev_app_seat(s) == 0 && dev_addresses(s).len() == 4
+    s.native = true
+    assert dev_app_seat(s) == 4 && dev_addresses(s) == ["http://127.0.0.1:1/$who/?seed=7" for who in 1..4]
+    assert !dev_tiles(dev_addresses(s), 4).contains("\"left\":720,\"top\":430") && dev_tile(3, 4) == (720, 430, 720, 430)
+    s.party.players = 1
+    assert dev_app_seat(s) == 1 && dev_addresses(s).is_empty()
+    // Without a room nobody has a number.
+    s.party.players = 0
+    assert dev_app_seat(s) == 0
+}
+
+test "dev room: an edit makes another app, unless nobody has one any more" {
+    provide { std.sys.MemFs } {
+        build_make("/r")?
+        std.sys.write_text("/r/rules.blood", "a")?
+        let s = dev_party_example()
+        s.native = true
+        s.app = true
+        s.home = "/r/preview"
+        let next = "ba9876543210"
+        dev_take(mut s, .Some(DevBuilt { next: DevRevision { revision: next.clone(), project: runs_moth() }, room: "/two" }), "", 1000)?
+        assert s.packs && s.current.revision == next && s.party.exe == "/two" && !path_exists("/r/preview/next")
+        // Only the last revision gets one.
+        s.packs = false
+        dev_packed_app(mut s, DEV_FIRST, "/old", "", false)
+        assert s.bundle == ""
+        // What fails while somebody edits is tried again and not told, for they may go back to it.
+        dev_packed_app(mut s, next, "", "wrong", true)
+        assert s.packs && s.said.is_empty()
+        s.packs = false
+        dev_packed_app(mut s, next, "", "wrong", false)
+        assert !s.packs && s.said.len() == 1 && s.said[0].contains("wrong")
+        dev_packed_app(mut s, next, "/new", "", false)
+        assert s.bundle == "/new"
+        // Whoever closed the app wants none.
+        s.app = false
+        s.bundle = ""
+        dev_packed_app(mut s, next, "/new", "", false)
+        assert s.bundle == ""
+        dev_take(mut s, .Some(DevBuilt { next: DevRevision { revision: "aaaaaaaaaaaa", project: runs_moth() } }), "", 1000)?
+        assert !s.packs
+    }
+}
+
+/// Stands in for an app. It writes down when it began, what it was told and when it ended, and it takes a while to go.
+/// Whoever was told to end does not answer `ask` any more.
+priv const DEV_STAND_IN: str = "#!/bin/sh\ntrap 'sleep 0.3; echo end NAME >>\"DIR/log\"; exit 0' TERM\necho \"begin NAME $$REND_PLACE $$*\" >>\"DIR/log\"\nwhile :; do if [ -e \"DIR/ask\" ]; then rm \"DIR/ask\"; echo \"here NAME\" >>\"DIR/log\"; fi; sleep 0.02; done\n"
+
+/// Takes turns until somebody wrote these words into a log, or fails after ten seconds.
+priv fn dev_until(mut s: Dev, mut run: DevRun, log: str, words: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    for _ in 0..1000u64 {
+        dev_children(mut s, mut run)?
+        dev_app_again(mut s, mut run)?
+        if (path_read(log) ?? "").contains(words) { return }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    fail Invalid { message: "Nothing happened" }
+}
+
+@timeout(ms: 60000)
+test "dev room: the app before ends first, and the next one is the same player" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let dir = export_scratch(root, "stand-in")?
+        for name in ["one", "two"] {
+            let file = "$dir/$name/Contents/MacOS/Pond"
+            build_make(std.path.parent(file) ?? "")?
+            build_write(file, DEV_STAND_IN.replace("NAME", name).replace("DIR", dir))?
+            let _ = build_run("/bin/chmod", ["755", file], root)?
+        }
+        let s = dev_party_example()
+        s.web = false
+        s.native = true
+        s.url = "http://127.0.0.1:1"
+        s.home = "$dir/home"
+        s.party.dir = ""
+        build_make(s.home)?
+        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        let log = "$dir/log"
+        let done = try {
+            s.bundle = "$dir/one"
+            dev_launch(mut s, mut run)?
+            dev_until(mut s, mut run, log, "begin one")?
+            s.said = []
+            // Whoever uses it through ./rend live may finish.
+            s.bundle = "$dir/two"
+            s.live.busy = true
+            dev_app_again(mut s, mut run)?
+            build_write("$dir/ask", "")?
+            dev_until(mut s, mut run, log, "here one")?
+            s.live.busy = false
+            dev_until(mut s, mut run, log, "begin two")?
+        }
+        let (said, app, stopping) = (s.said.clone(), s.app, s.stopping)
+        dev_close(mut s, move run)
+        let told = "720 430 720 430 --seed 7 --room http://127.0.0.1:1/4/room"
+        let wrote = path_read(log) ?? ""
+        build_clear(dir)?
+        assert pond_said(done) == ""
+        assert wrote == "begin one $told\nhere one\nend one\nbegin two $told\nend two\n"
+        // The one before did not close, it was replaced.
+        assert said == ["native $DEV_FIRST running"]
+        assert app && !stopping
+    }
 }
 
 // ---- With a browser ----
@@ -381,6 +492,58 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
             let owner = std.num.parse_u64(entry.name.split("-")[1]) ?? 0
             assert (try { std.sys.Process.kill(owner, 0)? }) is .Ok(_)
         }
+    }
+}
+
+/// The second player has the Mac app, and ./rend live presses the key. Its window comes back where it was after an edit.
+priv fn dev_mixed(mut c: Chrome, mut dev: PictureHost, root: str, name: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let urls = stage_strings(field(first, "urls"))
+    page_want("the pages and the seat of the app", "${urls.len()} ${typed_whole(first, "app")}", "1 2")?
+    let shared = ""
+    for entry in path_list("$root/.rend/pixels")? {
+        if (path_read("$root/.rend/pixels/${entry.name}/$DEV_LAUNCHED") ?? "").contains(name) { shared = "$root/.rend/pixels/${entry.name}" }
+    }
+    let tab = c.visit("${urls[0]}&test", DEV_MEETS, false)?
+    for turn in 0..2u64 {
+        dev_enters(mut c, tab, "0")?
+        for words in ["pause", "step 3 --keys Space", "resume"] {
+            let done = build_run("$root/rend", "live ./$home $words --target macos".split(" "), root)?
+            if done.status != 0 { fail Invalid { message: "live $words: ${done.err}" } }
+        }
+        c.until(tab, "'' + (rendTest.snapshot()[8] !== 0)", "true")?
+        if turn == 1 { break }
+        build_write("$shared/place", "{{40, 90}, {480, 270}}")?
+        let rules = "$root/$home/room/src/orchard.blood"
+        build_write(rules, single_change(path_read(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
+        let told = html_json(dev_says(mut dev, "\"target\":\"native\"")?)
+        page_want("the next app", "${typed_flag(told, "ok")} ${typed_flag(told, "closed")}", "true false")?
+        page_want("its place", path_read("$shared/place")?, "{{40, 90}, {480, 270}}")?
+    }
+}
+
+@tag("app") @target(os: "macos") @timeout(ms: 180000)
+test "dev room: a page and the Mac app meet, and an edit brings both into the next match" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let name = "orchardapp${std.sys.Process.pid()}"
+        let home = dev_copy(root, name)?
+        // Its window takes neither the keyboard nor the mouse.
+        let dev = picture_host(root, "/usr/bin/env", ["REND_PREVIEW_QA=1", "$root/rend", "dev", "./$home", "--players", "2", "--target", "both", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { chrome_open()? } {
+            .Err(Invalid { message }) => { dev_waits(mut dev); message },
+            .Ok(c) => {
+                let done = try { dev_mixed(mut c, mut dev, root, name, home)? }
+                let thrown = chrome_close(move c)
+                "${pond_said(done)}$thrown"
+            },
+        }
+        std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
+        picture_leave(move dev)
+        let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        assert said == ""
+        assert !left.out.contains(".rend/pixels/$name/")
     }
 }
 

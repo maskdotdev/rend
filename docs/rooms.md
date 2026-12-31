@@ -177,8 +177,9 @@ Without an address it plays like any other game, and nobody answers its `join()`
 
 This starts the room and opens four windows in a browser of its own, side by side. The page of player 3 is at `/3/`, and whoever loads it again has the same seat. `--no-open` only prints the addresses. When the command ends, everything that it started ends too.
 
+- **The Mac app beside them.** With `--target both` the last player gets the Mac app of the game and the others their pages, so both play in one room. With `--target macos --players 1` the app plays alone. It takes the WebSocket here as the pages do.
 - **A bad line.** `--delay` is there and back in milliseconds, `--uneven` how much longer a message may take, and `--loss` how many packets in a hundred get lost, the same for all windows. Pages on this computer use a WebSocket, which sends a lost packet again and lets everything behind it wait. That is what `--loss` imitates here. `./rend room GAME --lab` really loses packets, also without a WebSocket.
-- **An edit** of the rules or of the window builds both again, opens a new room and loads the pages again. A program that does not build changes nothing.
+- **An edit** of the rules or of the window builds both again, opens a new room and loads the pages again. The app closes, and the next one opens in the same place without taking the keyboard from you. A program that does not build changes nothing.
 - **When a match ends**, the next room waits for its first player.
 - **Recordings** of the rooms stay in `.rend/pixels/rooms/ROOM/played/`, the last eight of them. The command says which one to replay.
 

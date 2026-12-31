@@ -274,7 +274,7 @@ priv fn room_without(b: Bench, blood: str, sound: str, job: u64, home: str) -> R
 }
 
 /// The room beside a preview. Its tests are those of the project tool, which takes longer to compile.
-priv const PREVIEW_GUARDS: [Guard; 9] = [
+priv const PREVIEW_GUARDS: [Guard; 17] = [
     Guard { name: "a door is only for the pages of this preview", file: "dev", from: "        if request.origin.is_none() { return .Some(serve_plain(403, \"Refused.\")) }\n        s.party", to: "        s.party", finds: "only the page of a player gets" },
     Guard { name: "nobody knocks for a player who is not there", file: "dev_room", from: "who == 0 || who > p.players || ", to: "who == 0 || ", finds: "an address says which player" },
     Guard { name: "a page belongs to a player", file: "dev", from: "        if s.party.players > 0 && who == 0 { return .Some(serve_plain(404, \"Not found.\")) }\n", to: "", finds: "every player has a page" },
@@ -284,6 +284,14 @@ priv const PREVIEW_GUARDS: [Guard; 9] = [
     Guard { name: "only the last recordings stay", file: "dev_room", from: "    while numbers.len() >= DEV_KEEPS {", to: "    while false {", finds: "only the last recordings stay" },
     Guard { name: "the ports of the life before do not count", file: "dev_room", from: "    if !path_exists(\"$${p.dir}/room-$${p.life}\") { return }\n", to: "", finds: "a room is ready when this life" },
     Guard { name: "an address that is half written does not count", file: "dev_room", from: "said.find(\" \") ?? return \"\"", to: "said.find(\" \") ?? said.len()", finds: "a room is ready when this life" },
+    Guard { name: "whoever has the app gets no page", file: "dev_room", from: "for who in 1..s.party.players - (if s.native { 1u64 } else { 0 }) + 1", to: "for who in 1..s.party.players + 1", finds: "the last window can be the Mac app" },
+    Guard { name: "the app begins again with the rules of its room", file: "dev", from: "if s.party.players > 0 { s.packs = s.app } else if s.app {", to: "if s.app {", finds: "an edit makes another app" },
+    Guard { name: "only the last edit gets an app", file: "dev_mac", from: "    if !s.app || revision != s.current.revision { return }", to: "    if !s.app { return }", finds: "an edit makes another app" },
+    Guard { name: "an app that somebody closed stays closed", file: "dev_mac", from: "    if !s.app || revision != s.current.revision { return }", to: "    if revision != s.current.revision { return }", finds: "an edit makes another app" },
+    Guard { name: "what fails while somebody edits is tried again", file: "dev_mac", from: "else if again { s.packs = true } else {", to: "else if !again {", finds: "an edit makes another app" },
+    Guard { name: "two apps are never the same player at once", file: "dev_mac", from: "{ dev_app_leaves(mut run); return }", to: "{ dev_app_leaves(mut run) }", finds: "the app before ends first" },
+    Guard { name: "a command to the app may finish", file: "dev_mac", from: "    if s.bundle == \"\" || dev_pinned(s) { return }", to: "    if s.bundle == \"\" { return }", finds: "the app before ends first" },
+    Guard { name: "an app that is replaced did not close", file: "dev", from: "else if kind == .App && s.bundle == \"\" {", to: "else if kind == .App {", finds: "the app before ends first" },
 ]
 
 priv fn room_previews(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
@@ -302,7 +310,7 @@ priv fn room_previews(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
         need(piece_noticed(g, done)?, "No test notices when this is missing: ${g.name}\n${done.out}${done.err}")?
         copied_over("$from/$file", "$place/$file")?
     }
-    let sound = ran(blood, ["test", ".", "-k", "dev room:", "--skip-tag", "browser", "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1"])?
+    let sound = ran(blood, ["test", ".", "-k", "dev room:", "--skip-tag", "browser,app", "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1"])?
     need(sound.code == 0, "The tests fail although nothing is missing:\n${sound.out}${sound.err}")?
     say("The tests noticed all ${PREVIEW_GUARDS.len} missing safeguards of a preview's room, and pass with them.")
 }
