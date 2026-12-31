@@ -277,6 +277,9 @@ fn Table.locate(t: Table, kind: u8, key_words: [u32], keys: u64) -> (bool, u64) 
 }
 
 /// Removes tombstones (`far == true`) in place while keeping `words` packed in row order.
+/// Requires `words` to be packed in row order (every row's `at` increasing monotonically with no gaps).
+/// That holds for a `Guest`'s `kept` table because it is only ever populated via `Seen.changed`;
+/// a `Table` built by `Table.insert_row` (such as from `sight`) does not satisfy this invariant.
 @cold
 fn Table.compact(mut t: Table, forms: [Form]) {
     let dr = 0u64
@@ -298,6 +301,9 @@ fn Table.compact(mut t: Table, forms: [Form]) {
 }
 
 /// Inserts one row at `pos` while keeping `words` packed in row order.
+/// Requires `words` to be packed in row order (every row's `at` increasing monotonically with no gaps).
+/// That holds for a `Guest`'s `kept` table because it is only ever populated via `Seen.changed`;
+/// a `Table` built by `Table.insert_row` (such as from `sight`) does not satisfy this invariant.
 @cold
 fn Table.insert_at(mut t: Table, pos: u64, kind: u8, words: [u32]) {
     let fields = words.len()
@@ -376,21 +382,18 @@ fn unpack_rows_into(bytes: [u8], forms: [Form], mut out: Table, mut used: u64) -
     .Some(())
 }
 
-/// Validates packed rows and advances `used` without building a table.
+/// Advances `used` past packed rows without unpacking fields; `Leaf.check` validates every field value.
 fn skip_rows(bytes: [u8], forms: [Form], mut used: u64) -> Option<()> {
     let at = 0u64
+    let end_bits = bytes.len() * 8
     while true {
         let kind = (bits(bytes, mut at, 6) ?? return .None).to_u8()
         if kind == 0 { break }
         let n = formed(forms, kind, .Newest) ?? return .None
         let count = (bits(bytes, mut at, 8) ?? return .None).to_u64()
-        let fields = forms[n].fields.to_u64()
-        for _ in 0..count {
-            for f in 0..fields {
-                let v = bits(bytes, mut at, forms[n].widths[f].to_u64()) ?? return .None
-                if v > forms[n].spans[f] { return .None }
-            }
-        }
+        let need = count * forms[n].bits.to_u64()
+        if at + need > end_bits { return .None }
+        at += need
     }
     used = (at + 7) / 8
     .Some(())

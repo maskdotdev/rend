@@ -32,7 +32,47 @@ pub struct Truth {
     pub moves: u32 = 0, pub bare: u32 = 0, pub kept: u32 = 0
 }
 
+const JUDGE_SHARED_VIEWS: u64 = 4
+
+/// Plain, independent table comparison for the judge: every row and every word, no sampling shortcut.
+fn judge_tables_equal(a: Table, b: Table) -> bool {
+    let ar = a.rows.view_of()
+    let br = b.rows.view_of()
+    if ar.len() != br.len() { return false }
+    let aw = a.words.view_of()
+    let bw = b.words.view_of()
+    if aw.len() != bw.len() { return false }
+    for i in 0..ar.len() { if ar[i] != br[i] { return false } }
+    for i in 0..aw.len() { if aw[i] != bw[i] { return false } }
+    true
+}
+
+/// Plain, independent view comparison for the judge: every row and every word, no sampling shortcut.
+fn judge_views_equal(a: View, b: View) -> bool {
+    if a.routed != b.routed { return false }
+    let ar = a.rows.view_of()
+    let br = b.rows.view_of()
+    if ar.len() != br.len() { return false }
+    let aw = a.words.view_of()
+    let bw = b.words.view_of()
+    if aw.len() != bw.len() { return false }
+    for i in 0..ar.len() { if ar[i] != br[i] { return false } }
+    for i in 0..aw.len() { if aw[i] != bw[i] { return false } }
+    if !a.routed { return true }
+    judge_tables_equal(a.newest, b.newest) && judge_tables_equal(a.kept, b.kept) && judge_tables_equal(a.once, b.once)
+}
+
+/// Plain, independent check that a routed view matches a finalized sight verbatim.
+fn judge_view_matches_sight(v: View, s: Sight) -> bool {
+    v.routed && v.rows.is_empty()
+        && judge_tables_equal(v.newest, s.newest)
+        && judge_tables_equal(v.kept, s.kept)
+        && judge_tables_equal(v.once, s.once)
+}
+
 struct JudgedView {
+    direct: bool = false,
+    has_view: bool = false,
     view: View = View {},
     sight: Sight = Sight {},
     full: u32 = 0,
@@ -67,6 +107,7 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
     let next_id = 0u64
     let leaves = leaves(taps, forms, mut j.leaked)
     let leaf = 0u64
+    let checked: Vec<CheckedLeaf> = Vec.with_capacity(16)
     while r.next(words)? {
         r.play(words)?
         j.ticks += 1
@@ -74,11 +115,14 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
         for seat in 0..seats {
             let t = Truth {}
             if r.seats[seat].taken {
-                scratch_view.clear()
+                scratch_view.route(forms)
                 R.view(r.room, seat, mut scratch_view)
                 let hit: Option<u64> = .None
                 for c in 0..cache_len {
-                    if views_equal(scratch_view, cache[c].view) { hit = .Some(c); break }
+                    let matched = if cache[c].direct { judge_view_matches_sight(scratch_view, cache[c].sight) }
+                        else if cache[c].has_view { judge_views_equal(scratch_view, cache[c].view) }
+                        else { false }
+                    if matched { hit = .Some(c); break }
                 }
                 if hit is .Some(c) {
                     t.full = cache[c].full
@@ -116,13 +160,19 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
                             if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
                         }
                     }
-                } else if cache_len < SHARED_VIEWS {
+                } else if cache_len < JUDGE_SHARED_VIEWS {
                     let c = cache_len
                     cache_len += 1
                     if c == cache.len() { cache.push(JudgedView {}) }
                     let s = std.mem.replace(mut cache[c].sight, Sight {})
-                    sight_into(scratch_view, forms, true, mut s)
-                    std.mem.swap(mut cache[c].view, mut scratch_view)
+                    let direct = finish_sight(mut scratch_view, forms, true, mut s)
+                    if !scratch_view.routed {
+                        std.mem.swap(mut cache[c].view, mut scratch_view)
+                        cache[c].has_view = true
+                    } else {
+                        cache[c].has_view = false
+                    }
+                    cache[c].direct = direct
                     let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
                     let (full, moves, plain, bare) = if has_decoration { s.newest.digest_quad(forms, kept_tick, 0) } else {
                         let (f, m) = s.newest.digest_pair(forms, kept_tick, 0)
@@ -166,7 +216,7 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
                     cache[c].sight = move s
                 } else {
                     let s = std.mem.replace(mut curr_sights[seat], Sight {})
-                    sight_into(scratch_view, forms, true, mut s)
+                    let _ = finish_sight(mut scratch_view, forms, true, mut s)
                     let (kept_tick, kept_zero) = s.kept.digest_pair(forms, r.tick, 0)
                     let (full, moves, plain, bare) = if has_decoration { s.newest.digest_quad(forms, kept_tick, 0) } else {
                         let (f, m) = s.newest.digest_pair(forms, kept_tick, 0)
@@ -207,6 +257,7 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
             }
             j.expected.push(t)
         }
+        checked.clear()
         while leaf < leaves.len() && leaves[leaf].tick <= r.tick {
             let l = leaves[leaf]
             leaf += 1
@@ -214,8 +265,25 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
             let seat = taps[l.tap].seat
             let cm = curr_map[seat]
             let pm = prev_map[seat]
-            if check_leaf_at(l, taps[l.tap].bytes.view_of()[l.from..l.to], cm, pm, seats, cache, prev_cache, curr_sights, prev_sights, forms, r.plan.shapes, mut j.records) is .Some(what) {
+            let payload = taps[l.tap].bytes.view_of()[l.from..l.to]
+            let matched = false
+            for ci in 0..checked.len() {
+                let c = checked[ci]
+                if c.moves == l.moves && c.cm == cm && (l.moves || c.pm == pm) {
+                    let prev_bytes = taps[c.tap].bytes.view_of()[c.from..c.to]
+                    if bytes_equal(payload, prev_bytes) {
+                        j.records += c.records
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if matched { continue }
+            let before_rec = j.records
+            if check_leaf_at(l, payload, cm, pm, seats, cache, prev_cache, curr_sights, prev_sights, forms, r.plan.shapes, mut j.records) is .Some(what) {
                 if j.leaked.len() < 20 { j.leaked.push("Seat ${seat} was sent ${what} in tick ${l.tick}.") }
+            } else if checked.len() < 32 {
+                checked.push(CheckedLeaf { cm, pm, moves: l.moves, tap: l.tap, from: l.from, to: l.to, records: j.records - before_rec })
             }
         }
         std.mem.swap(mut prev_sights, mut curr_sights)
@@ -361,7 +429,27 @@ fn Table.newer_than_forms(t: Table, before: Table, forms: [Form]) -> u8 {
 pub struct Tap { pub tick: u32, pub seat: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
 
 /// One message about one tick, taken out of what was sent.
+@derive(Copy)
 struct Leaf { tick: u32, moves: bool, tap: u64, from: u64, to: u64 }
+
+/// A leaf already verified in the current tick against `(cm, pm)` so identical repeat copies and shared-view seats skip re-parsing.
+@derive(Copy)
+struct CheckedLeaf { cm: u64, pm: u64, moves: bool, tap: u64, from: u64, to: u64, records: u64 }
+
+fn bytes_equal(a: [u8], b: [u8]) -> bool {
+    let n = a.len()
+    if n != b.len() { return false }
+    let i = 0u64
+    while i + 8 <= n {
+        if std.bytes.load_u64_le(a, i) != std.bytes.load_u64_le(b, i) { return false }
+        i += 8
+    }
+    while i < n {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
 
 /// Takes what was sent apart, down to the last byte. It reads by itself and trusts nothing that the server says about it.
 fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
@@ -389,8 +477,45 @@ fn leaves(taps: [Tap], forms: [Form], mut wrong: Vec<str>) -> Vec<Leaf> {
             if r.remaining() != 0 { wrong.push("A picture in tick ${tick} has ${r.remaining()} bytes that belong to nothing.") }
         }
     }
-    out.sort_by_key { l => l.tick }
+    sort_leaves(mut out)
     out
+}
+
+/// Stable O(N) counting sort of `leaves` by `tick` when the tick span is compact, falling back to `sort_by_key`.
+fn sort_leaves(mut leaves: Vec<Leaf>) {
+    let n = leaves.len()
+    if n <= 1 { return }
+    let min_t = leaves[0].tick
+    let max_t = min_t
+    let sorted = true
+    for i in 1..n {
+        let t = leaves[i].tick
+        if t < leaves[i - 1].tick { sorted = false }
+        if t < min_t { min_t = t }
+        if t > max_t { max_t = t }
+    }
+    if sorted { return }
+    let span = (max_t - min_t).to_u64() + 1
+    if span > n * 2 + 1024 {
+        leaves.sort_by_key { l => l.tick }
+        return
+    }
+    let counts: Vec<u64> = Vec.filled(span, 0u64)
+    for i in 0..n { counts[(leaves[i].tick - min_t).to_u64()] += 1 }
+    let sum = 0u64
+    for i in 0..span {
+        let c = counts[i]
+        counts[i] = sum
+        sum += c
+    }
+    let dst: Vec<Leaf> = Vec.filled(n, Leaf { tick: 0, moves: false, tap: 0, from: 0, to: 0 })
+    for i in 0..n {
+        let b = (leaves[i].tick - min_t).to_u64()
+        let pos = counts[b]
+        counts[b] = pos + 1
+        dst[pos] = leaves[i]
+    }
+    leaves = move dst
 }
 
 /// Passes the seat's previous `newest` table by borrow without cloning it.

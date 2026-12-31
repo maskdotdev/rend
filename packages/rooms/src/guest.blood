@@ -227,7 +227,7 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
         let waiting = std.mem.replace(mut g.waiting, [])
         for (number, body) in move waiting {
             // What belongs to a later picture waits for it, so that no picture ever shows something that was not true together.
-        if number > told { left.push((number, move body)); continue }
+            if number > told { left.push((number, move body)); continue }
             let before = g.seen.once.rows.len()
             if !g.seen.changed(body.view_of()) { return false }
             g.applied = number

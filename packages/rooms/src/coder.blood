@@ -14,7 +14,7 @@ struct Coder {
     cache: u8 = 0, waits: u64 = 1, begun: bool = false,
     odds: Vec<u16> = [], // of a yes, out of 65,536, for each question
     asked: Vec<u8> = [], // how often, up to LEARNS
-    rates: Vec<u32> = []
+    rates: [u32; 121] = [0u32; 121]
 }
 
 const LEARNS: u64 = 120 // the first answers count for much, the later ones for little
@@ -31,30 +31,55 @@ const ROUND_AT: u64 = 35 + 686 * 14
 const ODDS: u64 = 35 + 693 * 14
 
 fn Coder.new(reads: bool, bytes: std.bytes.Bytes) -> Coder {
-    let c = Coder { reads, bytes: bytes.clone(), odds: Vec.filled(ODDS, 32768u16), asked: Vec.filled(ODDS, 0u8) }
-    for n in 0..LEARNS + 1 { c.rates.push((655_360 / (10 * n + 16)).to_u32()) }
+    let rates: [u32; 121] = [0u32; 121]
+    for n in 0..LEARNS + 1 { rates[n] = (655_360 / (10 * n + 16)).to_u32() }
+    let c = Coder { reads, bytes: bytes.clone(), odds: Vec.filled(ODDS, 32768u16), asked: Vec.filled(ODDS, 0u8), rates }
     if reads { for _ in 0..5 { c.code = (c.code << 8) | c.next() } }
     c
 }
 
+@inline
 fn Coder.next(mut c: Coder) -> u32 {
     if c.at >= c.bytes.len() { c.over += 1; return 0 }
+    let v = c.bytes.view_of()[c.at].to_u32()
     c.at += 1
-    c.bytes.view_of()[c.at - 1].to_u32()
+    v
 }
 
-/// One answer. While reading, `yes` does not count.
-fn Coder.bit(mut c: Coder, question: u64, yes: bool) -> bool {
+/// Writes one answer.
+@inline
+fn Coder.bit_w(mut c: Coder, question: u64, yes: bool) -> bool {
     let odds = c.odds[question].to_u32()
     let part = (c.span >> 16) * odds
-    let answer = if c.reads { c.code < part } else { yes }
-    if answer { c.span = part } else {
+    if yes { c.span = part } else {
         c.span -= part
-        if c.reads { c.code -= part } else { c.low += part.to_u64() }
+        c.low += part.to_u64()
     }
     while c.span < 16_777_216 {
         c.span <<= 8
-        if c.reads { c.code = (c.code << 8) | c.next() } else { c.shift() }
+        c.shift()
+    }
+    let n = c.asked[question]
+    let rate = c.rates[n.to_u64()]
+    let now = if yes { odds + ((65_535 - odds) * rate >> 16) } else { odds - (odds * rate >> 16) }
+    c.odds[question] = std.num.clamp(now, 48u32, 65_488u32).to_u16()
+    if n.to_u64() < LEARNS { c.asked[question] = n + 1 }
+    yes
+}
+
+/// Reads one answer.
+@inline
+fn Coder.bit_r(mut c: Coder, question: u64) -> bool {
+    let odds = c.odds[question].to_u32()
+    let part = (c.span >> 16) * odds
+    let answer = c.code < part
+    if answer { c.span = part } else {
+        c.span -= part
+        c.code -= part
+    }
+    while c.span < 16_777_216 {
+        c.span <<= 8
+        c.code = (c.code << 8) | c.next()
     }
     let n = c.asked[question]
     let rate = c.rates[n.to_u64()]
@@ -81,19 +106,35 @@ fn Coder.shift(mut c: Coder) {
 
 fn Coder.end(mut c: Coder) { for _ in 0..5 { c.shift() } }
 
-/// A number between -254 and 254, which is mostly small.
-fn Coder.step(mut c: Coder, at: u64, n: i32) -> i32 {
-    if !c.bit(at, n != 0) { return 0 }
-    let minus = c.bit(at + 1, n < 0)
+/// Writes a number between -254 and 254, which is mostly small.
+fn Coder.step_w(mut c: Coder, at: u64, n: i32) -> i32 {
+    if !c.bit_w(at, n != 0) { return 0 }
+    let minus = c.bit_w(at + 1, n < 0)
     let size = n.abs() - 1
     let got = 0i32
-    while got < 12 && c.bit(at + 2 + got.to_u64(), size > got) { got += 1 }
+    while got < 12 && c.bit_w(at + 2 + got.to_u64(), size > got) { got += 1 }
     if got == 12 {
         let left = std.num.max(size - 12, 0).to_u32()
         let wide = 0u64
-        while wide < 8 && c.bit(WIDE_AT + wide, left >> wide.to_u32() != 0) { wide += 1 }
+        while wide < 8 && c.bit_w(WIDE_AT + wide, left >> wide.to_u32() != 0) { wide += 1 }
         let more = if wide > 0 { 1u32 } else { 0 }
-        for i in 1..std.num.max(wide, 1) { more = more * 2 + if c.bit(LAST_AT, left >> (wide - 1 - i).to_u32() & 1 == 1) { 1u32 } else { 0 } }
+        for i in 1..std.num.max(wide, 1) { more = more * 2 + if c.bit_w(LAST_AT, left >> (wide - 1 - i).to_u32() & 1 == 1) { 1u32 } else { 0 } }
+        got += more.to_i32()
+    }
+    if minus { -got - 1 } else { got + 1 }
+}
+
+/// Reads a number between -254 and 254, which is mostly small.
+fn Coder.step_r(mut c: Coder, at: u64) -> i32 {
+    if !c.bit_r(at) { return 0 }
+    let minus = c.bit_r(at + 1)
+    let got = 0i32
+    while got < 12 && c.bit_r(at + 2 + got.to_u64()) { got += 1 }
+    if got == 12 {
+        let wide = 0u64
+        while wide < 8 && c.bit_r(WIDE_AT + wide) { wide += 1 }
+        let more = if wide > 0 { 1u32 } else { 0 }
+        for i in 1..std.num.max(wide, 1) { more = more * 2 + if c.bit_r(LAST_AT) { 1u32 } else { 0 } }
         got += more.to_i32()
     }
     if minus { -got - 1 } else { got + 1 }
@@ -123,26 +164,61 @@ fn foretold(before: Hold, lead: i32, crosswise: bool) -> Option<i32> {
 /// Goes through what one seat held in a piece. When `stride > 0`, decoded holds are written straight into `dst` at
 /// `tick * stride + offset`; when `stride == 0`, nothing is written (for encoding). Returns false if invalid.
 fn Coder.run(mut c: Coder, start: Hold, ticks: u64, held: [Hold], mut dst: [Hold], offset: u64, stride: u64) -> bool {
+    if c.reads { c.run_read(start, ticks, mut dst, offset, stride) }
+    else { c.run_write(start, ticks, held) }
+}
+
+fn Coder.run_write(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> bool {
     let last = start
-    let (ax, ay, bx, by) = (0i32, 0i32, 0i32, 0i32) // how it moved in the last tick and in the one before
+    let (ax, ay, bx, by) = (0i32, 0i32, 0i32, 0i32)
     let still = 0u32
     for tick in 0..ticks {
-        let now = if c.reads { last } else { held[tick] }
+        let now = held[tick]
         let since = std.num.min(32 - still.leading_zeros(), 9).to_u64()
         let keys = last.keys
-        if c.bit(KEYS_AT + since, now.keys != last.keys) {
+        if c.bit_w(KEYS_AT + since, now.keys != last.keys) {
             still = 0
-            for i in 0..16u32 { if c.bit(BITS_AT + i.to_u64(), (now.keys ^ last.keys) >> i.to_u16() & 1 == 1) { keys ^= 1u16 << i.to_u16() } }
+            for i in 0..16u32 { if c.bit_w(BITS_AT + i.to_u64(), (now.keys ^ last.keys) >> i.to_u16() & 1 == 1) { keys ^= 1u16 << i.to_u16() } }
         } else { still += 1 }
         let (x, y) = (last.x.to_i32(), last.y.to_i32())
         let cross = y.abs() < x.abs()
         let (from, a, b, other) = if cross { (y, ay, by, ax) } else { (x, ax, bx, ay) }
-        let moved = c.step(LEAD_AT + (roughly(a) * 49 + roughly(other) * 7 + roughly(b)) * SPREAD, (if cross { now.y } else { now.x }).to_i32() - from)
+        let moved = c.step_w(LEAD_AT + (roughly(a) * 49 + roughly(other) * 7 + roughly(b)) * SPREAD, (if cross { now.y } else { now.x }).to_i32() - from)
         let lead = from + moved
         if lead < -128 || lead > 127 { return false }
         let rest = (if cross { now.x } else { now.y }).to_i32()
-        let side = if foretold(last, lead, cross) is .Some(guess) { guess + c.step(ROUND_AT + roughly(moved) * SPREAD, rest - guess) }
-            else { let was = if cross { x } else { y }; was + c.step(REST_AT + (roughly(moved) * 49 + roughly(other) * 7 + roughly(if cross { bx } else { by })) * SPREAD, rest - was) }
+        let side = if foretold(last, lead, cross) is .Some(guess) { guess + c.step_w(ROUND_AT + roughly(moved) * SPREAD, rest - guess) }
+            else { let was = if cross { x } else { y }; was + c.step_w(REST_AT + (roughly(moved) * 49 + roughly(other) * 7 + roughly(if cross { bx } else { by })) * SPREAD, rest - was) }
+        if side < -128 || side > 127 { return false }
+        let hold = if cross { Hold { keys, x: side.to_i8(), y: lead.to_i8() } } else { Hold { keys, x: lead.to_i8(), y: side.to_i8() } }
+        bx = ax
+        by = ay
+        ax = hold.x.to_i32() - x
+        ay = hold.y.to_i32() - y
+        last = hold
+    }
+    true
+}
+
+fn Coder.run_read(mut c: Coder, start: Hold, ticks: u64, mut dst: [Hold], offset: u64, stride: u64) -> bool {
+    let last = start
+    let (ax, ay, bx, by) = (0i32, 0i32, 0i32, 0i32)
+    let still = 0u32
+    for tick in 0..ticks {
+        let since = std.num.min(32 - still.leading_zeros(), 9).to_u64()
+        let keys = last.keys
+        if c.bit_r(KEYS_AT + since) {
+            still = 0
+            for i in 0..16u32 { if c.bit_r(BITS_AT + i.to_u64()) { keys ^= 1u16 << i.to_u16() } }
+        } else { still += 1 }
+        let (x, y) = (last.x.to_i32(), last.y.to_i32())
+        let cross = y.abs() < x.abs()
+        let (from, a, b, other) = if cross { (y, ay, by, ax) } else { (x, ax, bx, ay) }
+        let moved = c.step_r(LEAD_AT + (roughly(a) * 49 + roughly(other) * 7 + roughly(b)) * SPREAD)
+        let lead = from + moved
+        if lead < -128 || lead > 127 { return false }
+        let side = if foretold(last, lead, cross) is .Some(guess) { guess + c.step_r(ROUND_AT + roughly(moved) * SPREAD) }
+            else { let was = if cross { x } else { y }; was + c.step_r(REST_AT + (roughly(moved) * 49 + roughly(other) * 7 + roughly(if cross { bx } else { by })) * SPREAD) }
         if side < -128 || side > 127 { return false }
         let hold = if cross { Hold { keys, x: side.to_i8(), y: lead.to_i8() } } else { Hold { keys, x: lead.to_i8(), y: side.to_i8() } }
         bx = ax
@@ -157,7 +233,11 @@ fn Coder.run(mut c: Coder, start: Hold, ticks: u64, held: [Hold], mut dst: [Hold
 
 /// Goes through what one seat held in a piece. `.None` if no player can hold what the bytes say.
 fn Coder.track(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> Option<Vec<Hold>> {
+    if !c.reads {
+        if !c.run_write(start, ticks, held) { return .None }
+        return .Some(held.to_vec())
+    }
     let out: Vec<Hold> = Vec.filled(ticks, Hold {})
-    if !c.run(start, ticks, held, mut out.view_of_mut(), 0, 1) { return .None }
+    if !c.run_read(start, ticks, mut out.view_of_mut(), 0, 1) { return .None }
     .Some(out)
 }

@@ -6,18 +6,81 @@ namespace rooms
 @derive(Copy, Eq)
 struct Row { kind: u8, far: bool, at: u32 }
 
-pub struct View { priv rows: Vec<Row> = [], priv words: Vec<u32> = [] }
+pub struct View {
+    priv rows: Vec<Row> = [],
+    priv words: Vec<u32> = [],
+    priv routed: bool = false,
+    priv way_lo: u64 = 0,
+    priv way_hi: u64 = 0,
+    priv newest: Table = Table {},
+    priv kept: Table = Table {},
+    priv once: Table = Table {}
+}
 
 /// Shows a record to this seat.
+@inline
 pub fn View.show<T: Record>(mut v: View, r: T) { v.add<T>(r, false) }
 
 /// Shows something in the distance. While the room or the line is busy, its movement comes less often.
+@inline
 pub fn View.far<T: Record>(mut v: View, r: T) { v.add<T>(r, true) }
 
-fn View.clear(mut v: View) { v.rows.clear(); v.words.clear() }
+fn View.clear(mut v: View) {
+    v.rows.clear()
+    v.words.clear()
+    v.newest.clear()
+    v.kept.clear()
+    v.once.clear()
+}
 
+/// Clears `v` and routes `show`/`far` directly into `newest`, `kept`, and `once`.
+fn View.route(mut v: View, forms: [Form]) {
+    v.clear()
+    if forms.len() >= 64 {
+        v.routed = false
+        return
+    }
+    if !v.routed {
+        let lo = 0u64
+        let hi = 0u64
+        for i in 0..forms.len() {
+            let code = match forms[i].way {
+                .Newest => 1u64,
+                .Kept => 2u64,
+                .Once => 3u64,
+                _ => 0u64
+            }
+            let k = i + 1
+            if k < 32 { lo |= code << (k * 2) } else { hi |= code << ((k - 32) * 2) }
+        }
+        v.way_lo = lo
+        v.way_hi = hi
+        v.routed = true
+    }
+}
+
+@inline
 fn View.add<T: Record>(mut v: View, r: T, far: bool) {
-    v.rows.push(Row { kind: T.kind(), far, at: v.words.len().to_u32() })
+    let kind = T.kind()
+    if v.routed && kind < 64 {
+        let w = if kind < 32 { (v.way_lo >> (kind.to_u64() * 2)) & 3 } else { (v.way_hi >> ((kind.to_u64() - 32) * 2)) & 3 }
+        if w == 1 {
+            v.newest.rows.push(Row { kind, far, at: v.newest.words.len().to_u32() })
+            r.put(mut v.newest.words)
+            return
+        }
+        if w == 2 {
+            v.kept.rows.push(Row { kind, far, at: v.kept.words.len().to_u32() })
+            r.put(mut v.kept.words)
+            return
+        }
+        if w == 3 {
+            v.once.rows.push(Row { kind, far, at: v.once.words.len().to_u32() })
+            r.put(mut v.once.words)
+            return
+        }
+    }
+    v.rows.push(Row { kind, far, at: v.words.len().to_u32() })
     r.put(mut v.words)
 }
 
@@ -41,43 +104,54 @@ fn Table.push(mut t: Table, kind: u8, far: bool, words: [u32]) {
     for w in words { t.words.push(w) }
 }
 
-/// Inserts a row in `(kind, key)` order. Returns true if the same key was already present.
-fn Table.insert_row(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) -> bool {
+/// Inserts an out-of-order row by binary search. Kept out of line so the sorted append path inlines cleanly.
+@cold
+fn Table.insert_row_slow(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) -> bool {
     let n = t.rows.len()
-    if n > 0 {
-        let last = t.rows[n - 1]
-        let c = if last.kind != kind { if last.kind < kind { -1 } else { 1 } }
-            else if keys == 1 {
-                let lw = t.words[last.at.to_u64()]
-                let kw = words[0]
-                if lw < kw { -1 } else if lw > kw { 1 } else { 0 }
-            } else if keys == 0 { 0 }
-            else { order(t.words.view_of()[last.at.to_u64()..last.at.to_u64() + keys], words, keys) }
+    let last = t.rows[n - 1]
+    if last.kind == kind && keys > 1 {
+        let c = order(t.words.view_of()[last.at.to_u64()..last.at.to_u64() + keys], words, keys)
         if c < 0 { t.push(kind, far, words); return false }
         if c == 0 { return true }
-        let lo = 0u64
-        let hi = n - 1
-        let tw = t.words.view_of()
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            let other = t.rows[mid]
-            let mc = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
-                else if keys == 1 {
-                    let ow = tw[other.at.to_u64()]
-                    let kw = words[0]
-                    if ow < kw { -1 } else if ow > kw { 1 } else { 0 }
-                } else if keys == 0 { 0 }
-                else { order(tw[other.at.to_u64()..other.at.to_u64() + keys], words, keys) }
-            if mc == 0 { return true }
-            if mc < 0 { lo = mid + 1 } else { hi = mid }
-        }
-        let at = t.words.len().to_u32()
-        for w in words { t.words.push(w) }
-        t.rows.insert_copy(lo, Row { kind, far, at }) ?? ()
-        return false
     }
-    t.push(kind, far, words)
+    let lo = 0u64
+    let hi = n - 1
+    let tw = t.words.view_of()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let other = t.rows[mid]
+        let mc = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
+            else if keys == 1 {
+                let ow = tw[other.at.to_u64()]
+                let kw = words[0]
+                if ow < kw { -1 } else if ow > kw { 1 } else { 0 }
+            } else if keys == 0 { 0 }
+            else { order(tw[other.at.to_u64()..other.at.to_u64() + keys], words, keys) }
+        if mc == 0 { return true }
+        if mc < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    let at = t.words.len().to_u32()
+    for w in words { t.words.push(w) }
+    t.rows.insert_copy(lo, Row { kind, far, at }) ?? ()
     false
+}
+
+/// Inserts a row in `(kind, key)` order. Returns true if the same key was already present.
+@inline
+fn Table.insert_row(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) -> bool {
+    let n = t.rows.len()
+    if n == 0 { t.push(kind, far, words); return false }
+    let last = t.rows[n - 1]
+    if last.kind < kind { t.push(kind, far, words); return false }
+    if last.kind == kind {
+        if keys == 1 {
+            let lw = t.words[last.at.to_u64()]
+            let kw = words[0]
+            if lw < kw { t.push(kind, far, words); return false }
+            if lw == kw { return true }
+        } else if keys == 0 { return true }
+    }
+    t.insert_row_slow(kind, far, words, keys)
 }
 
 /// Finds the half-open slice of rows of `kind` in a sorted table.
@@ -211,11 +285,233 @@ fn Sight.clear(mut s: Sight) {
     s.wrong = 0
 }
 
-/// Checks everything against the precompiled descriptions and sorts it into `out`.
-fn sight_into(v: View, forms: [Form], decoration: bool, mut out: Sight) {
-    out.clear()
-    let rows = v.rows.view_of()
-    let all_words = v.words.view_of()
+/// Validates a routed sorted table in place without copying words.
+/// Returns `true` if every row was already in bounds and strictly sorted (zero edits to `rows`).
+fn Table.finalize_sorted(mut t: Table, forms: [Form], mut wrong: u64) -> bool {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    let n_rows = rows.len()
+    let ok = true
+    let prev_kind = 0u8
+    let prev_at = 0u64
+    for i in 0..n_rows {
+        let row = rows[i]
+        let kind = row.kind
+        let k = kind.to_u64() - 1
+        let from = row.at.to_u64()
+        let to = if i + 1 < n_rows { rows[i + 1].at.to_u64() } else { words.len() }
+        let slice = words[from..to]
+        if !forms[k].allows(slice) { ok = false; break }
+        if i > 0 {
+            if kind < prev_kind { ok = false; break }
+            if kind == prev_kind {
+                let keys = forms[k].keys.to_u64()
+                if keys == 1 {
+                    if words[prev_at] >= slice[0] { ok = false; break }
+                } else if keys == 0 {
+                    ok = false; break
+                } else if order(words[prev_at..prev_at + keys], slice, keys) >= 0 {
+                    ok = false; break
+                }
+            }
+        }
+        prev_kind = kind
+        prev_at = from
+    }
+    if ok { return true }
+    t.finalize_sorted_slow(forms, mut wrong)
+    false
+}
+
+/// Validates and sorts a routed table's `rows` in place by `(kind, key)` without copying `words`.
+/// Preserves first-wins duplicate handling and counts every invalid or duplicate row in `wrong`.
+@cold
+fn Table.finalize_sorted_slow(mut t: Table, forms: [Form], mut wrong: u64) {
+    let n_rows = t.rows.len()
+    let words_len = t.words.len()
+    // Fast O(N) kind-bucket path for small tables where each kind is already sorted by key (e.g. kinds emitted out of order).
+    if n_rows <= 64 {
+        let counts: [u8; 64] = [0u8; 64]
+        let min_k = 64u64
+        let max_k = 0u64
+        let all_valid = true
+        let rows_v = t.rows.view_of()
+        let words_v = t.words.view_of()
+        for i in 0..n_rows {
+            let row = rows_v[i]
+            let kind = row.kind.to_u64()
+            let from = row.at.to_u64()
+            let to = if i + 1 < n_rows { rows_v[i + 1].at.to_u64() } else { words_len }
+            if !forms[kind - 1].allows(words_v[from..to]) { all_valid = false; break }
+            counts[kind] += 1
+            if kind < min_k { min_k = kind }
+            if kind > max_k { max_k = kind }
+        }
+        if all_valid {
+            let pos: [u8; 64] = [0u8; 64]
+            let sum = 0u8
+            for k in min_k..max_k + 1 {
+                pos[k] = sum
+                sum += counts[k]
+            }
+            let tmp: [Row; 64] = [Row { kind: 0, far: false, at: 0 }; 64]
+            for i in 0..n_rows {
+                let row = rows_v[i]
+                let k = row.kind.to_u64()
+                let dst = pos[k].to_u64()
+                pos[k] += 1
+                tmp[dst] = row
+            }
+            // Verify each kind block is strictly increasing by key (no out-of-order keys or duplicates).
+            let keys_ok = true
+            for i in 1..n_rows {
+                let cur = tmp[i]
+                let prev = tmp[i - 1]
+                if cur.kind == prev.kind {
+                    let keys = forms[cur.kind.to_u64() - 1].keys.to_u64()
+                    let ca = cur.at.to_u64()
+                    let pa = prev.at.to_u64()
+                    if keys == 1 {
+                        if words_v[pa] >= words_v[ca] { keys_ok = false; break }
+                    } else if keys == 0 {
+                        keys_ok = false; break
+                    } else if order(words_v[pa..pa + keys], words_v[ca..ca + keys], keys) >= 0 {
+                        keys_ok = false; break
+                    }
+                }
+            }
+            if keys_ok {
+                for i in 0..n_rows { t.rows[i] = tmp[i] }
+                return
+            }
+        }
+    }
+    let out_n = 0u64
+    for i in 0..n_rows {
+        let cur = t.rows[i]
+        let kind = cur.kind
+        let k = kind.to_u64() - 1
+        let from = cur.at.to_u64()
+        let to = if i + 1 < n_rows { t.rows[i + 1].at.to_u64() } else { words_len }
+        let slice = t.words.view_of()[from..to]
+        if !forms[k].allows(slice) { wrong += 1; continue }
+        let keys = forms[k].keys.to_u64()
+        if out_n == 0 {
+            t.rows[0] = cur
+            out_n = 1
+            continue
+        }
+        let last = t.rows[out_n - 1]
+        if last.kind < kind {
+            t.rows[out_n] = cur
+            out_n += 1
+            continue
+        }
+        if last.kind == kind {
+            if keys == 1 {
+                let lw = t.words[last.at.to_u64()]
+                let kw = slice[0]
+                if lw < kw { t.rows[out_n] = cur; out_n += 1; continue }
+                if lw == kw { wrong += 1; continue }
+            } else if keys == 0 {
+                wrong += 1
+                continue
+            } else {
+                let c = order(t.words.view_of()[last.at.to_u64()..last.at.to_u64() + keys], slice, keys)
+                if c < 0 { t.rows[out_n] = cur; out_n += 1; continue }
+                if c == 0 { wrong += 1; continue }
+            }
+        }
+        // Binary search in `t.rows[0..out_n - 1]` for the insertion point.
+        let lo = 0u64
+        let hi = out_n - 1
+        let dup = false
+        let tw = t.words.view_of()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let other = t.rows[mid]
+            let mc = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
+                else if keys == 1 {
+                    let ow = tw[other.at.to_u64()]
+                    let kw = slice[0]
+                    if ow < kw { -1 } else if ow > kw { 1 } else { 0 }
+                } else if keys == 0 { 0 }
+                else { order(tw[other.at.to_u64()..other.at.to_u64() + keys], slice, keys) }
+            if mc == 0 { dup = true; break }
+            if mc < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        if dup { wrong += 1; continue }
+        let j = out_n
+        while j > lo { t.rows[j] = t.rows[j - 1]; j -= 1 }
+        t.rows[lo] = cur
+        out_n += 1
+    }
+    t.rows.truncate(out_n)
+}
+
+/// Validates a routed `.Once` table in place without copying `words`.
+/// Returns `true` if every row was in bounds.
+fn Table.finalize_once(mut t: Table, forms: [Form], mut wrong: u64) -> bool {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    let n_rows = rows.len()
+    for i in 0..n_rows {
+        let row = rows[i]
+        let k = row.kind.to_u64() - 1
+        let from = row.at.to_u64()
+        let to = if i + 1 < n_rows { rows[i + 1].at.to_u64() } else { words.len() }
+        if !forms[k].allows(words[from..to]) {
+            t.finalize_once_slow(i, forms, mut wrong)
+            return false
+        }
+    }
+    true
+}
+
+@cold
+fn Table.finalize_once_slow(mut t: Table, start: u64, forms: [Form], mut wrong: u64) {
+    let n_rows = t.rows.len()
+    let words_len = t.words.len()
+    let out_n = start
+    for i in start..n_rows {
+        let cur = t.rows[i]
+        let k = cur.kind.to_u64() - 1
+        let from = cur.at.to_u64()
+        let to = if i + 1 < n_rows { t.rows[i + 1].at.to_u64() } else { words_len }
+        if !forms[k].allows(t.words.view_of()[from..to]) { wrong += 1; continue }
+        t.rows[out_n] = cur
+        out_n += 1
+    }
+    t.rows.truncate(out_n)
+}
+
+/// Finalizes `v` into `out`. When `v` was routed directly and decoration is kept, validates and swaps tables in place with zero word copies.
+/// Returns `true` when `out` matches raw `v` verbatim (routed, decoration kept, valid, and already sorted).
+fn finish_sight(mut v: View, forms: [Form], decoration: bool, mut out: Sight) -> bool {
+    if !v.routed {
+        sight_into(v, forms, decoration, mut out)
+        return false
+    }
+    if !decoration {
+        out.clear()
+        sight_rows_into(v.rows.view_of(), v.words.view_of(), forms, decoration, mut out)
+        sight_rows_into(v.newest.rows.view_of(), v.newest.words.view_of(), forms, decoration, mut out)
+        sight_rows_into(v.kept.rows.view_of(), v.kept.words.view_of(), forms, decoration, mut out)
+        sight_rows_into(v.once.rows.view_of(), v.once.words.view_of(), forms, decoration, mut out)
+        return false
+    }
+    let wrong = v.rows.len()
+    let ok_n = v.newest.finalize_sorted(forms, mut wrong)
+    let ok_k = v.kept.finalize_sorted(forms, mut wrong)
+    let ok_o = v.once.finalize_once(forms, mut wrong)
+    out.wrong = wrong
+    std.mem.swap(mut out.newest, mut v.newest)
+    std.mem.swap(mut out.kept, mut v.kept)
+    std.mem.swap(mut out.once, mut v.once)
+    wrong == 0 && ok_n && ok_k && ok_o
+}
+
+fn sight_rows_into(rows: [Row], all_words: [u32], forms: [Form], decoration: bool, mut out: Sight) {
     let n_rows = rows.len()
     for i in 0..n_rows {
         let row = rows[i]
@@ -232,6 +528,12 @@ fn sight_into(v: View, forms: [Form], decoration: bool, mut out: Sight) {
             else { out.kept.insert_row(row.kind, row.far, words, forms[k].keys.to_u64()) }
         if twice { out.wrong += 1; continue }
     }
+}
+
+/// Checks everything against the precompiled descriptions and sorts it into `out`.
+fn sight_into(v: View, forms: [Form], decoration: bool, mut out: Sight) {
+    out.clear()
+    sight_rows_into(v.rows.view_of(), v.words.view_of(), forms, decoration, mut out)
 }
 
 /// Checks everything against the descriptions and sorts it. What is outside its limits, or there twice, is left out and

@@ -314,21 +314,22 @@ fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool
 
 /// Puts something on its way. On a stream what is lost is sent again, and what follows on the same stream waits for it.
 fn Match.post_flight<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, tap: u32, move bytes: std.bytes.Bytes, ways: u64) {
-    let path = m.paths[id - 1]
+    let guest = m.paths[id - 1].guest
+    let whole = m.paths[id - 1].whole
     let at = m.now
     for _ in 0..ways {
         while at < m.now + SLOTS * MS {
-            let deaf = at < m.deaf[path.guest] || (!path.whole && path.guest < m.muted)
+            let deaf = at < m.deaf[guest] || (!whole && guest < m.muted)
             if !deaf && m.rng.below(10_000) >= m.road.loss { break }
-            if channel == net.LOOSE && !path.whole { return }
+            if channel == net.LOOSE && !whole { return }
             // The sender notices after a way there and back, and a little more.
             at += (m.road.delay_ms * 2 + m.road.delay_ms / 2 + 5) * MS
         }
         at += (m.road.delay_ms + m.rng.below(m.road.sway_ms + 1)) * MS
     }
-    if path.whole || channel <= LANES.to_u8() {
-        let stream = if path.whole { 0 } else { channel.to_u64() }
-        at = std.num.max(at, if up { path.last_up[stream] } else { path.last_down[stream] })
+    if whole || channel <= LANES.to_u8() {
+        let stream = if whole { 0 } else { channel.to_u64() }
+        at = std.num.max(at, if up { m.paths[id - 1].last_up[stream] } else { m.paths[id - 1].last_down[stream] })
         if up { m.paths[id - 1].last_up[stream] = at } else { m.paths[id - 1].last_down[stream] = at }
     }
     let ms = m.now / MS
@@ -356,15 +357,15 @@ fn Match.post_flight<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, u
 }
 
 fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) {
-    let path = m.paths[f.line - 1]
-    let i = path.guest
+    let i = m.paths[f.line - 1].guest
     let there = m.guest_now(i)
     if f.up {
-        if !path.open { return }
+        if !m.paths[f.line - 1].open { return }
         m.paths[f.line - 1].said = m.now
         if f.channel == 253 { m.paths[f.line - 1].open = false; m.host.closed(f.line); return }
         if f.channel == 254 {
-            if m.host.opened(f.line, 7 + i, path.whole, m.now) { m.post(f.line, false, 254, std.bytes.Bytes.new(), 1) } else { m.ends(f.line) }
+            let whole = m.paths[f.line - 1].whole
+            if m.host.opened(f.line, 7 + i, whole, m.now) { m.post(f.line, false, 254, std.bytes.Bytes.new(), 1) } else { m.ends(f.line) }
         } else { m.host.heard(f.line, f.channel, f.bytes.view_of(), m.now) }
         return
     }
@@ -392,8 +393,12 @@ pub fn Match.tape<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) ->
 
 /// What this player noted, in the server's time.
 pub fn Match.notes<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, guest: u64) -> Notes {
-    let n = Notes {}
-    for g in m.guests[guest].glances { n.glances.push(Glance { at: g.at - m.offsets[guest], ..g.clone() }) }
-    for w in m.guests[guest].wholes { n.wholes.push(Whole { at: w.at - m.offsets[guest], ..w }) }
+    let n = Notes {
+        glances: Vec.with_capacity(m.guests[guest].glances.len()),
+        wholes: Vec.with_capacity(m.guests[guest].wholes.len())
+    }
+    let off = m.offsets[guest]
+    for g in m.guests[guest].glances { n.glances.push(Glance { at: g.at - off, ..g.clone() }) }
+    for w in m.guests[guest].wholes { n.wholes.push(Whole { at: w.at - off, ..w }) }
     n
 }

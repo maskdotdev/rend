@@ -16,13 +16,14 @@ const SHARED_VIEWS: u64 = 4 // distinct views cached per tick so seats seeing th
 /// One unique view in the current tick, shared across every seat that received the exact same records.
 struct SharedView {
     decoration: bool = true,
+    direct: bool = false,
+    has_view: bool = false,
     view: View = View {},
     sight: Sight = Sight {},
     digest: u32 = 0,
     kept_id: u64 = 0,
     has_changes: bool = false,
     prev_kept_id: u64 = 0,
-    prev_kept_len: u64 = 0,
     cached_changes: Vec<std.bytes.Bytes> = [],
     has_pack: bool = false,
     pack_near: bool = false,
@@ -32,12 +33,8 @@ struct SharedView {
     packed: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn views_equal(a: View, b: View) -> bool {
-    let ar = a.rows.view_of()
-    let br = b.rows.view_of()
+fn same_rows_and_words(ar: [Row], br: [Row], aw: [u32], bw: [u32]) -> bool {
     if ar.len() != br.len() { return false }
-    let aw = a.words.view_of()
-    let bw = b.words.view_of()
     let wn = aw.len()
     if wn != bw.len() { return false }
     if wn > 0 {
@@ -46,6 +43,22 @@ fn views_equal(a: View, b: View) -> bool {
     for i in 0..ar.len() { if ar[i] != br[i] { return false } }
     for i in 0..wn { if aw[i] != bw[i] { return false } }
     true
+}
+
+fn views_equal(a: View, b: View) -> bool {
+    if a.routed != b.routed { return false }
+    if !same_rows_and_words(a.rows.view_of(), b.rows.view_of(), a.words.view_of(), b.words.view_of()) { return false }
+    if !a.routed { return true }
+    same_rows_and_words(a.newest.rows.view_of(), b.newest.rows.view_of(), a.newest.words.view_of(), b.newest.words.view_of())
+        && same_rows_and_words(a.kept.rows.view_of(), b.kept.rows.view_of(), a.kept.words.view_of(), b.kept.words.view_of())
+        && same_rows_and_words(a.once.rows.view_of(), b.once.rows.view_of(), a.once.words.view_of(), b.once.words.view_of())
+}
+
+fn view_matches_sight(v: View, s: Sight) -> bool {
+    v.routed && v.rows.is_empty()
+        && same_rows_and_words(v.newest.rows.view_of(), s.newest.rows.view_of(), v.newest.words.view_of(), s.newest.words.view_of())
+        && same_rows_and_words(v.kept.rows.view_of(), s.kept.rows.view_of(), v.kept.words.view_of(), s.kept.words.view_of())
+        && same_rows_and_words(v.once.rows.view_of(), s.once.rows.view_of(), v.once.words.view_of(), s.once.words.view_of())
 }
 
 struct Peer { id: u64, address: u64, whole: bool, since: u64, seat: Option<u64> = .None, over: bool = false, loose: Bucket = Bucket { left: 120_000 } }
@@ -155,6 +168,7 @@ pub fn Host.opened<R: Room>(mut h: Host<R>, id: u64, address: u64, whole: bool, 
 }
 
 fn Host.peer<R: Room>(h: Host<R>, id: u64) -> Option<u64> {
+    if id > 0 && id <= h.peers.len() && h.peers[id - 1].id == id { return .Some(id - 1) }
     for i in 0..h.peers.len() { if h.peers[i].id == id { return .Some(i) } }
     .None
 }
@@ -501,13 +515,17 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
     if level > 0 { h.count.plain += 1 }
     let decoration = level == 0
     let v = std.mem.replace(mut h.scratch_view, View {})
-    v.clear()
+    v.route(h.forms)
     R.view(h.room, seat, mut v)
 
     // Check if an earlier seat in this tick received the exact same view.
     let cached: Option<u64> = .None
     for c in 0..h.cache_len {
-        if h.cache[c].decoration == decoration && views_equal(v, h.cache[c].view) {
+        if h.cache[c].decoration != decoration { continue }
+        let matched = if h.cache[c].direct { view_matches_sight(v, h.cache[c].sight) }
+            else if h.cache[c].has_view { views_equal(v, h.cache[c].view) }
+            else { false }
+        if matched {
             cached = .Some(c)
             break
         }
@@ -520,8 +538,7 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
         h.count.wrong += h.cache[c].sight.wrong
         digest = h.cache[c].digest
         let prev_id = h.places[seat].kept_id
-        let prev_len = h.places[seat].kept.rows.len()
-        if h.cache[c].has_changes && h.cache[c].prev_kept_id == prev_id && h.cache[c].prev_kept_len == prev_len {
+        if h.cache[c].has_changes && h.cache[c].prev_kept_id == prev_id {
             h.say_changes(seat, h.cache[c].cached_changes)
         } else {
             changes_forms(h.places[seat].kept, h.cache[c].sight, h.forms, h.tick, mut h.scratch_changes)
@@ -530,7 +547,6 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
             if !h.cache[c].has_changes {
                 h.cache[c].has_changes = true
                 h.cache[c].prev_kept_id = prev_id
-                h.cache[c].prev_kept_len = prev_len
                 h.cache[c].cached_changes = move done
             }
         }
@@ -541,9 +557,16 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
         h.cache_len += 1
         if c == h.cache.len() { h.cache.push(SharedView {}) }
         let s = std.mem.replace(mut h.cache[c].sight, Sight {})
-        sight_into(v, h.forms, decoration, mut s)
-        let old_v = std.mem.replace(mut h.cache[c].view, move v)
-        h.scratch_view = move old_v
+        let direct = finish_sight(mut v, h.forms, decoration, mut s)
+        if !direct && (!v.routed || !decoration) {
+            let old_v = std.mem.replace(mut h.cache[c].view, move v)
+            h.scratch_view = move old_v
+            h.cache[c].has_view = true
+        } else {
+            h.cache[c].has_view = false
+            h.scratch_view = move v
+        }
+        h.cache[c].direct = direct
         h.cache[c].decoration = decoration
         h.cache[c].has_pack = false
         h.cache[c].sight = move s
@@ -553,19 +576,17 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
         h.next_kept_id += 1
         h.cache[c].kept_id = h.next_kept_id
         let prev_id = h.places[seat].kept_id
-        let prev_len = h.places[seat].kept.rows.len()
         changes_forms(h.places[seat].kept, h.cache[c].sight, h.forms, h.tick, mut h.scratch_changes)
         let done = h.scratch_changes.done()
         h.say_changes(seat, done)
         h.cache[c].has_changes = true
         h.cache[c].prev_kept_id = prev_id
-        h.cache[c].prev_kept_len = prev_len
         h.cache[c].cached_changes = move done
         h.places[seat].kept.copy_from(h.cache[c].sight.kept)
         h.places[seat].kept_id = h.cache[c].kept_id
         slot = .Some(c)
     } else {
-        sight_into(v, h.forms, decoration, mut h.scratch_sight)
+        let _ = finish_sight(mut v, h.forms, decoration, mut h.scratch_sight)
         h.scratch_view = move v
         h.count.wrong += h.scratch_sight.wrong
         changes_forms(h.places[seat].kept, h.scratch_sight, h.forms, h.tick, mut h.scratch_changes)
@@ -612,7 +633,7 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
             let packed = std.mem.replace(mut h.cache[c].packed, std.bytes.Bytes.new())
             packed.clear()
             let sq = 0u64
-            let w = pack_rows_into(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut sq, mut h.scratch_chosen, mut packed)
+            let w = pack_rows_host(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut sq, mut h.scratch_chosen, mut packed)
             out.push_bytes(packed.view_of())
             h.cache[c].packed = move packed
             h.cache[c].has_pack = true
@@ -623,10 +644,10 @@ fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
             whole = w
             h.count.squeezed += sq
         } else {
-            whole = pack_rows_into(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
+            whole = pack_rows_host(h.cache[c].sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
         }
     } else {
-        whole = pack_rows_into(h.scratch_sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
+        whole = pack_rows_host(h.scratch_sight.newest, h.forms, near, most - 27, h.tick, mut h.count.squeezed, mut h.scratch_chosen, mut out)
     }
     if !whole { out.set(flag_at, base_flags | PARTIAL) }
     // On a line where nothing gets lost a copy would only be a burden.
@@ -765,9 +786,83 @@ fn pack_rows_into(t: Table, forms: [Form], near: bool, most: u64, tick: u32, mut
     whole
 }
 
+/// Server-only row packer that keeps the bit accumulator in registers across all rows and fields.
+/// Kept separate from `pack_rows_into` so browser Wasm builds stay compact.
+fn pack_rows_host(t: Table, forms: [Form], near: bool, most: u64, tick: u32, mut squeezed: u64, mut chosen: Vec<bool>, mut out: std.bytes.Bytes) -> bool {
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    let n = rows.len()
+    let total = 6u64
+    for r in rows {
+        if !near || !r.far { total += 14 + forms[r.kind.to_u64() - 1].bits.to_u64() }
+    }
+    let all = !near && total <= most * 8
+    if !all {
+        chosen.clear()
+        for r in rows { chosen.push(!near || !r.far) }
+        for step in 0..n * 2 {
+            if total <= most * 8 { break }
+            let i = (step + tick.to_u64() * 7) % n
+            if !chosen[i] || (!rows[i].far && step < n) { continue }
+            chosen[i] = false
+            squeezed += 1
+            total -= 14 + forms[rows[i].kind.to_u64() - 1].bits.to_u64()
+        }
+    }
+    let hold = 0u64
+    let used = 0u64
+    let whole = true
+    let i = 0u64
+    while i < n {
+        let kind = rows[i].kind
+        let count = 0u32
+        let end = i
+        while end < n && rows[end].kind == kind && count < 255 {
+            if all || chosen[end] { count += 1 } else { whole = false }
+            end += 1
+        }
+        if count > 0 {
+            let k_idx = kind.to_u64() - 1
+            let fields = forms[k_idx].fields.to_u64()
+            let widths = forms[k_idx].widths[..fields]
+            hold |= (kind.to_u64() | (count.to_u64() << 6)) << used
+            used += 14
+            if used >= 32 {
+                out.push_u32_le((hold & 0xffff_ffff).to_u32())
+                hold >>= 32
+                used -= 32
+            }
+            for k in i..end {
+                if all || chosen[k] {
+                    let at = rows[k].at.to_u64()
+                    let row = words[at..at + fields]
+                    for f in 0..fields {
+                        hold |= row[f].to_u64() << used
+                        used += widths[f].to_u64()
+                        if used >= 32 {
+                            out.push_u32_le((hold & 0xffff_ffff).to_u32())
+                            hold >>= 32
+                            used -= 32
+                        }
+                    }
+                }
+            }
+        }
+        i = end
+    }
+    used += 6
+    while used >= 8 {
+        out.push_byte((hold & 255).to_u8())
+        hold >>= 8
+        used -= 8
+    }
+    if used > 0 { out.push_byte((hold & 255).to_u8()) }
+    whole
+}
+
 fn pack_rows(t: Table, shapes: [Shape], near: bool, most: u64, tick: u32, mut squeezed: u64) -> (std.bytes.Bytes, bool) {
     let chosen: Vec<bool> = []
     let out = std.bytes.Bytes.new()
-    let whole = pack_rows_into(t, compile_forms(shapes), near, most, tick, mut squeezed, mut chosen, mut out)
+    let whole = pack_rows_host(t, compile_forms(shapes), near, most, tick, mut squeezed, mut chosen, mut out)
     (out, whole)
 }

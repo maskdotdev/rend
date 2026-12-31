@@ -115,26 +115,24 @@ fn read_welcome(bytes: [u8]) -> Option<Welcome> {
 /// Writes changes, in as many messages as they need. Each begins with the tick.
 struct Changes { tick: u32 = 0, all: Vec<std.bytes.Bytes> = [], b: Bits = Bits {}, empty: bool = true }
 
-fn Changes.new(tick: u32) -> Changes {
-    let b = Bits {}
-    b.put(tick, 32)
-    Changes { tick, b }
-}
+fn Changes.new(tick: u32) -> Changes { Changes { tick } }
 
 fn Changes.reset(mut c: Changes, tick: u32) {
     c.tick = tick
     c.all.clear()
     c.b.clear()
-    c.b.put(tick, 32)
     c.empty = true
 }
 
 /// `row` has the keys alone of something that is gone.
 fn Changes.put(mut c: Changes, what: u32, kind: u8, shape: Form, row: [u32]) {
+    if c.empty {
+        c.b.put(c.tick, 32)
+        c.empty = false
+    }
     c.b.put(what, 2)
     c.b.put(kind.to_u32(), 6)
     shape.pack(row, row.len(), mut c.b)
-    c.empty = false
     if c.b.len() > SPAN - 140 { c.ends() }
 }
 
@@ -143,12 +141,12 @@ fn Changes.ends(mut c: Changes) {
     c.b.end()
     c.all.push(std.mem.replace(mut c.b.out, std.bytes.Bytes.new()))
     c.b.buf = BitBuf {}
-    c.b.put(c.tick, 32)
     c.empty = true
 }
 
 fn Changes.done(mut c: Changes) -> Vec<std.bytes.Bytes> {
     if !c.empty { c.ends() }
+    if c.all.is_empty() { return [] }
     std.mem.replace(mut c.all, [])
 }
 

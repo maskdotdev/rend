@@ -240,7 +240,7 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
                 out.clear()
-                let _ = pack_rows_into(all_sights[t][seat].newest, forms, false, LOOSE_MOST - 28, tick, mut squeezed, mut chosen, mut out)
+                let _ = pack_rows_host(all_sights[t][seat].newest, forms, false, LOOSE_MOST - 28, tick, mut squeezed, mut chosen, mut out)
                 acc += out.len()
             }
         }
@@ -300,7 +300,16 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     for round in 0..rounds {
         let seens: Vec<Seen> = []
         for seat in 0..players {
-            seens.push(Seen { seat, tick: start_tick, steers: start_tick, forms: forms.clone(), newest: init_sights[seat].newest.clone(), kept: init_sights[seat].kept.clone() })
+            let packed_kept = Table {}
+            let kr = init_sights[seat].kept.rows.view_of()
+            let kw = init_sights[seat].kept.words.view_of()
+            for i in 0..kr.len() {
+                let k = kr[i].kind
+                let fields = forms[k.to_u64() - 1].fields.to_u64()
+                let at = kr[i].at.to_u64()
+                packed_kept.push(k, false, kw[at..at + fields])
+            }
+            seens.push(Seen { seat, tick: start_tick, steers: start_tick, forms: forms.clone(), newest: init_sights[seat].newest.clone(), kept: move packed_kept })
         }
         let scratch_rows = Table {}
         let scratch_merge = Table {}

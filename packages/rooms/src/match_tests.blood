@@ -369,3 +369,248 @@ test "many changes at once go in several messages, each short enough for a datag
     }
     assert all.len() > 2 && seen.kept.words == here.kept.words
 }
+
+// ---- shared view safeguards and out-of-order Seen.changed
+
+@derive(Copy, Eq)
+priv struct Mark { id: u32, v: u32 }
+impl Record for Mark {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.id); out.push(r.v) }
+    fn get(w: [u32]) -> Self { Mark { id: w[0], v: w[1] } }
+}
+
+@derive(Copy, Eq)
+priv struct MarkB { id: u32, v: u32 }
+impl Record for MarkB {
+    fn kind() -> u8 { 2 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.id); out.push(r.v) }
+    fn get(w: [u32]) -> Self { MarkB { id: w[0], v: w[1] } }
+}
+
+@derive(Copy, Eq)
+priv struct Tile { id: u32, v: u32 }
+impl Record for Tile {
+    fn kind() -> u8 { 3 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(r.id); out.push(r.v) }
+    fn get(w: [u32]) -> Self { Tile { id: w[0], v: w[1] } }
+}
+
+priv struct ShareRoom { mode: u32 = 0, turn: u32 = 0 }
+
+impl Room for ShareRoom {
+    fn open(seed: u64) -> Self { ShareRoom { mode: seed.to_u32() } }
+    fn step(mut z: Self, _seats: [Seat], _mail: [Letter], mut _store: Store) { z.turn += 1 }
+    fn view(z: Self, seat: u64, mut out: View) {
+        if z.mode == 1 {
+            // 5 rows (10 words): sampled words 0, 5, 9 match; only word 3 differs on seat 1.
+            for i in 0..5u32 {
+                let v = (i + 1) * 10 + (if seat == 1 && i == 1 { 1 } else { 0 })
+                out.show(Mark { id: i, v })
+            }
+        } else if z.mode == 2 {
+            // Identical words [0, 10], different kind.
+            if seat == 0 { out.show(Mark { id: 0, v: 10 }) } else { out.show(MarkB { id: 0, v: 10 }) }
+        } else if z.mode == 3 {
+            // Identical words and kind, different `far`.
+            if seat == 0 { out.show(Mark { id: 0, v: 10 }) } else { out.far(Mark { id: 0, v: 10 }) }
+        } else if z.mode == 4 {
+            // Different kept past on turn 1, identical view on turn 2.
+            out.show(Tile { id: 0, v: 10 })
+            let v1 = if z.turn == 1 && seat == 1 { 99 } else { 20 }
+            out.show(Tile { id: 1, v: v1 })
+        } else if z.mode == 5 {
+            out.show(Mark { id: 0, v: 10 })
+            out.far(Mark { id: 1, v: 20 })
+        } else if z.mode == 6 {
+            for i in 0..250u32 { out.show(Mark { id: i, v: i + 1 }) }
+            for i in 0..250u32 { out.show(MarkB { id: i, v: i + 2 }) }
+        } else if z.mode == 7 {
+            out.show(Tile { id: 0, v: 10 })
+        }
+    }
+    fn hears(_z: Self, _from: u64, _to: u64) -> bool { true }
+    fn over(_z: Self) -> bool { false }
+}
+
+priv fn share_shapes() -> Vec<Shape> {
+    let id = Field { name: "id", least: 0, most: 255 }
+    let v = Field { name: "v", least: 0, most: 999 }
+    [
+        Shape { name: "Mark", way: .Newest, keys: 1, fields: [id.clone(), v.clone()] },
+        Shape { name: "MarkB", way: .Newest, keys: 1, fields: [id.clone(), v.clone()] },
+        Shape { name: "Tile", way: .Kept, keys: 1, fields: [id, v] }
+    ]
+}
+
+priv fn share_words(z: ShareRoom) -> Vec<u32> { [z.mode, z.turn] }
+
+priv fn share_host(mode: u32, whole0: bool, whole1: bool) -> Host<ShareRoom> {
+    let plan = Plan { version: 1, seats: 2, ticks: 60, keys: 1, back_ms: 150, asks: 20, shapes: share_shapes() }
+    let h: Host<ShareRoom> = Host.new(plan, mode.to_u64())
+    for k in 1..20u64 { h.drink(Secret { a: k, b: k }) }
+    let now = 1_000_000u64
+    let wholes = [whole0, whole1]
+    for s in 0..2u64 {
+        let id = s + 1
+        let t = h.ticket((100 + s).to_u32(), now) ?? Secret {}
+        assert h.opened(id, id, wholes[s], now)
+        let hello = Hello { kind: TICKET, stamp: h.stamp, secret: t, epoch: 1, facts: 0, talk: 0 }
+        h.heard(id, net.CONTROL, hello.write().view_of(), now)
+    }
+    h.out.clear()
+    h
+}
+
+priv fn loose_table(h: Host<ShareRoom>, peer_id: u64) -> (u8, Table, u64) {
+    let shapes = share_shapes()
+    for p in h.out {
+        if p.to == peer_id && p.channel == net.LOOSE {
+            let b = p.bytes.view_of()
+            let used = 0u64
+            let t = unpack_rows(b[27..], shapes, mut used) ?? Table {}
+            return (b[22], t, b.len())
+        }
+    }
+    (0, Table {}, 0)
+}
+
+test "a shared view compares every word and every row" {
+    // 1. Differs in one middle word (not index 0, mid, or last).
+    let h1 = share_host(1, false, false)
+    h1.turn(2_000_000, 2_000_000, share_words)
+    let (_, t1, _) = loose_table(h1, 2)
+    assert t1.rows.len() == 5 && t1.words[3] == 21
+
+    // 2. Same words, different row kind.
+    let h2 = share_host(2, false, false)
+    h2.turn(2_000_000, 2_000_000, share_words)
+    let (_, t2, _) = loose_table(h2, 2)
+    assert t2.rows.len() == 1 && t2.rows[0].kind == 2
+
+    // 3. Same words and kind, different `far` flag (with `near == true` for both seats).
+    let h3 = share_host(3, false, false)
+    h3.places[0].level = 2
+    h3.places[1].level = 2
+    h3.turn(2_000_000, 2_000_000, share_words)
+    let (_, t3a, _) = loose_table(h3, 1)
+    let (_, t3b, _) = loose_table(h3, 2)
+    assert t3a.rows.len() == 1 && t3b.rows.len() == 0
+}
+
+test "a shared view sends each seat its own changes" {
+    let h = share_host(4, true, true)
+    let seen1 = Seen { shapes: share_shapes() }
+    h.turn(2_000_000, 2_000_000, share_words)
+    for p in h.out { if p.to == 2 && p.channel == FACTS { assert seen1.changed(p.bytes.view_of()[4..]) } }
+    h.out.clear()
+    let before = seen1.all<Tile>()
+    assert before.len() == 2 && before[1].v == 99
+
+    h.turn(3_000_000, 3_000_000, share_words)
+    for p in h.out { if p.to == 2 && p.channel == FACTS { assert seen1.changed(p.bytes.view_of()[4..]) } }
+    let after = seen1.all<Tile>()
+    assert after.len() == 2 && after[1].v == 20
+}
+
+test "shared packed rows respect near and size" {
+    // Same decoration (`level == 2`), different `near` (`(4 + 0) % 4 == 0` vs `(4 + 1) % 4 != 0`).
+    let h1 = share_host(5, false, false)
+    h1.places[0].level = 2
+    h1.places[1].level = 2
+    h1.tick = 3
+    h1.turn(2_000_000, 2_000_000, share_words)
+    let (_, t0, _) = loose_table(h1, 1)
+    let (_, t1, _) = loose_table(h1, 2)
+    assert t0.rows.len() == 2 && t1.rows.len() == 1
+
+    // Same view, different `most` (`whole == true` vs `whole == false`).
+    let h2 = share_host(6, true, false)
+    h2.turn(2_000_000, 2_000_000, share_words)
+    let (f0, m0, _) = loose_table(h2, 1)
+    let (f1, m1, len1) = loose_table(h2, 2)
+    assert (f0 & PARTIAL) == 0 && m0.rows.len() == 500
+    assert (f1 & PARTIAL) != 0 && len1 <= LOOSE_MOST && m1.rows.len() < 500
+}
+
+test "a seat that begins anew does not reuse old changes" {
+    let h = share_host(7, true, true)
+    h.turn(2_000_000, 2_000_000, share_words)
+    h.out.clear()
+    // Seat 1 reconnects with a fresh ticket so its guest starts empty.
+    let now = 3_000_000u64
+    let t = h.ticket(101, now) ?? Secret {}
+    assert h.opened(3, 3, true, now)
+    let hello = Hello { kind: TICKET, stamp: h.stamp, secret: t, epoch: 2, facts: 0, talk: 0 }
+    h.heard(3, net.CONTROL, hello.write().view_of(), now)
+    h.out.clear()
+
+    h.turn(4_000_000, 4_000_000, share_words)
+    let seen1 = Seen { shapes: share_shapes() }
+    for p in h.out { if p.to == 3 && p.channel == FACTS { assert seen1.changed(p.bytes.view_of()[4..]) } }
+    let tiles = seen1.all<Tile>()
+    assert tiles.len() == 1 && tiles[0] == Tile { id: 0, v: 10 }
+}
+
+test "changes arriving out of order with removals and additions match a table built from scratch" {
+    let shapes = [Shape { name: "Stone", way: .Kept, keys: 1, fields: [
+        Field { name: "number", least: 0, most: 99 },
+        Field { name: "x", least: 0, most: 1000 },
+        Field { name: "y", least: 0, most: 1000 }
+    ] }]
+    let forms = compile_forms(shapes)
+    let seen = Seen { shapes: shapes.to_vec() }
+
+    // First message: keys arrive completely out of order.
+    let c1 = Changes.new(1)
+    c1.put(SET, 1, forms[0], [30, 300, 3])
+    c1.put(SET, 1, forms[0], [10, 100, 1])
+    c1.put(SET, 1, forms[0], [50, 500, 5])
+    c1.put(SET, 1, forms[0], [20, 200, 2])
+    c1.put(SET, 1, forms[0], [40, 400, 4])
+    for body in c1.done() { assert seen.changed(body.view_of()) }
+
+    // Second single message: out-of-order removals, insertions, an update, and a re-insert of a removed key.
+    let c2 = Changes.new(2)
+    c2.put(GONE_ROW, 1, forms[0], [40])
+    c2.put(SET, 1, forms[0], [5, 50, 9])
+    c2.put(GONE_ROW, 1, forms[0], [10])
+    c2.put(SET, 1, forms[0], [35, 350, 8])
+    c2.put(SET, 1, forms[0], [20, 222, 7])
+    c2.put(SET, 1, forms[0], [40, 444, 6])
+    c2.put(GONE_ROW, 1, forms[0], [50])
+    c2.put(SET, 1, forms[0], [25, 250, 4])
+    c2.put(SET, 1, forms[0], [60, 600, 2])
+    for body in c2.done() { assert seen.changed(body.view_of()) }
+
+    let expected = Table {}
+    expected.push(1, false, [5, 50, 9])
+    expected.push(1, false, [20, 222, 7])
+    expected.push(1, false, [25, 250, 4])
+    expected.push(1, false, [30, 300, 3])
+    expected.push(1, false, [35, 350, 8])
+    expected.push(1, false, [40, 444, 6])
+    expected.push(1, false, [60, 600, 2])
+    assert seen.kept.rows == expected.rows
+    assert seen.kept.words == expected.words
+    assert seen.kept.digest(shapes, 2) == expected.digest(shapes, 2)
+
+    // Third message after compaction: remove ends, insert in middle, update existing.
+    let c3 = Changes.new(3)
+    c3.put(GONE_ROW, 1, forms[0], [60])
+    c3.put(SET, 1, forms[0], [15, 150, 1])
+    c3.put(GONE_ROW, 1, forms[0], [5])
+    c3.put(SET, 1, forms[0], [30, 333, 3])
+    for body in c3.done() { assert seen.changed(body.view_of()) }
+
+    let expected2 = Table {}
+    expected2.push(1, false, [15, 150, 1])
+    expected2.push(1, false, [20, 222, 7])
+    expected2.push(1, false, [25, 250, 4])
+    expected2.push(1, false, [30, 333, 3])
+    expected2.push(1, false, [35, 350, 8])
+    expected2.push(1, false, [40, 444, 6])
+    assert seen.kept.rows == expected2.rows
+    assert seen.kept.words == expected2.words
+    assert seen.kept.digest(shapes, 3) == expected2.digest(shapes, 3)
+}

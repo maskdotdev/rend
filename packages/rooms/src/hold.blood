@@ -53,21 +53,35 @@ fn write_side(now: i32, then: i32, mut b: BitBuf, mut out: std.bytes.Bytes) {
     else { b.put(mut out, 2, 2); b.put(mut out, (now + 128).to_u32(), 8) }
 }
 
+/// Server-only inline bit reader for `Steers.hear` (not reachable from browser Wasm).
+@inline
+fn steer_bits(bytes: [u8], mut at: u64, width: u64) -> Option<u32> {
+    if at + width > bytes.len() * 8 { return .None }
+    let byte_at = at >> 3
+    let raw = if byte_at + 8 <= bytes.len() { std.bytes.load_u64_le(bytes, byte_at) }
+        else { bits_tail(bytes, byte_at, (at + width + 7) >> 3) }
+    let v = ((raw >> (at & 7)) & ((1u64 << width) - 1)).to_u32()
+    at += width
+    .Some(v)
+}
+
+@inline
 fn read_hold(bytes: [u8], mut at: u64, after: Hold) -> Option<Hold> {
-    if (bits(bytes, mut at, 1) ?? return .None) == 0 { return .Some(after) }
+    if (steer_bits(bytes, mut at, 1) ?? return .None) == 0 { return .Some(after) }
     let hold = after
-    if (bits(bytes, mut at, 1) ?? return .None) == 1 { hold.keys = (bits(bytes, mut at, 16) ?? return .None).to_u16() }
+    if (steer_bits(bytes, mut at, 1) ?? return .None) == 1 { hold.keys = (steer_bits(bytes, mut at, 16) ?? return .None).to_u16() }
     hold.x = read_side(bytes, mut at, after.x)?
     hold.y = read_side(bytes, mut at, after.y)?
     .Some(hold)
 }
 
 /// A stick goes from -127 to 127 and no further, whatever the bytes say.
+@inline
 fn read_side(bytes: [u8], mut at: u64, after: i8) -> Option<i8> {
-    let kind = bits(bytes, mut at, 2) ?? return .None
+    let kind = steer_bits(bytes, mut at, 2) ?? return .None
     let n = after.to_i32()
-    if kind == 1 { n += (bits(bytes, mut at, 4) ?? return .None).to_i32() - 8 }
-    else if kind == 2 { n = (bits(bytes, mut at, 8) ?? return .None).to_i32() - 128 }
+    if kind == 1 { n += (steer_bits(bytes, mut at, 4) ?? return .None).to_i32() - 8 }
+    else if kind == 2 { n = (steer_bits(bytes, mut at, 8) ?? return .None).to_i32() - 128 }
     else if kind == 3 { return .None }
     if n < -127 || n > 127 { return .None }
     .Some(n.to_i8())
