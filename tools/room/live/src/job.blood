@@ -40,6 +40,8 @@ struct Job {
     shelf: str = "", // a folder of its own for the recording, on a disk that is too small
     // A room for people instead of a match: it waits for the first of them, and nobody judges it afterwards.
     open: bool = false,
+    windows: u64 = 0, bots: u64 = 0,
+    at: u32 = 0, seat: u64 = 16, // a recorded tick, and the seat of the first window if chosen
     save: str = ""
 }
 
@@ -63,6 +65,7 @@ fn told_text(v: std.json.Value, name: str) -> str { (v.get(name) ?? .Null).as_st
 fn job_of(text: str) -> Job fails { Stuck } {
     let v = std.json.Value.parse(text) ?? fail Stuck { why: "The options cannot be read." }
     Job {
+        windows: told(v, "windows", 0), bots: told(v, "bots", 0), at: told(v, "at", 0).to_u32(), seat: told(v, "seat", 16),
         dir: told_text(v, "dir"), zero: told(v, "zero", 0), seed: told(v, "seed", 1), players: told(v, "players", 2), seconds: told(v, "seconds", 30), piece: told(v, "piece", 60), body: told(v, "body", 0), who: told(v, "who", 0), life: told(v, "life", 1),
         lab: told(v, "lab", 0) == 1, delay: told(v, "delay", 0), sway: told(v, "sway", 0), loss: told(v, "loss", 0), cuts: told(v, "cuts", 0), muted: told(v, "muted", 0), pages: told(v, "pages", 0), kill: told(v, "kill", 0), shelf: told_text(v, "shelf"), save: told_text(v, "save"), open: told(v, "open", 0) == 1,
         deaf: told(v, "deaf", 0), since: told(v, "since", 0), mac: told(v, "mac", 0), moves: told(v, "moves", 0), nap: told(v, "nap", 0), base: told(v, "base", 0), yard: told_text(v, "yard"), outside: told(v, "outside", 0) == 1, skew: (v.get("skew") ?? .Null).as_i64() ?? 0

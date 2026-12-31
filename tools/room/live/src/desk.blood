@@ -10,7 +10,7 @@ const DESK_LINE: u64 = 80 // bytes
 
 linear struct Customer { fd: std.os.Fd, rx: std.bytes.Bytes = std.bytes.Bytes.new(), at: u64, done: bool = false }
 
-linear struct Desk { door: std.os.Fd, key: str, life: u64, customers: Vec<Customer>, served: u64 = 0, turned: u64 = 0 }
+linear struct Desk { door: std.os.Fd, key: str, life: u64, customers: Vec<Customer>, people: Vec<u32> = [], served: u64 = 0, turned: u64 = 0 }
 
 fn Desk.open(here: std.sys.SocketAddr, key: str, life: u64) -> Desk needs { std.sys.Net } fails { Stuck } {
     let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Stuck { why: "The desk cannot open: ${e}" } }
@@ -65,7 +65,10 @@ fn Desk.who(d: Desk, line: str) -> Option<u32> {
     let at = line.find(" ") ?? return .None
     if !std.crypto.ct_eq(std.bytes.of_str(line[..at]).view_of(), std.bytes.of_str(d.key).view_of()) { return .None }
     let who = std.num.parse_u64(line[at + 1..]) ?? return .None
-    if who == 0 || who > 0xffff_ffff { .None } else { .Some(who.to_u32()) }
+    if who == 0 || who > 0xffff_ffff { return .None }
+    if d.people.is_empty() { return .Some(who.to_u32()) }
+    if who > d.people.len() { return .None }
+    .Some(d.people[who - 1])
 }
 
 fn Desk.close(move d: Desk) needs { std.sys.Net } {

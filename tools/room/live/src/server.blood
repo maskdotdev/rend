@@ -181,8 +181,8 @@ fn Server.close<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move
     lines.close(); browsers.close(); desk.close(); books.close(); shelf.close(); ticks.close(); taps.close()
 }
 
-fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move plan: rooms.Plan, rules: u64, job: Job, words: (R) -> Vec<u32>)
-    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Stuck } {
+fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(move plan: rooms.Plan, rules: u64, job: Job, words: (R) -> Vec<u32>, load: ([u32]) -> R)
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Stuck, rooms.Parted } {
     let dir = job.dir.clone()
     let key = std.text.from_utf8_lossy(read("${dir}/key")?)
     let papers = sockets.Papers {}
@@ -194,19 +194,36 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
     let seats = plan.seats
     let tick = plan.tick_ns()
     let room = std.bytes.load_u64_le(std.sys.Random.bytes(8) catch { _ => fail Stuck { why: "The system gives no random numbers" } }, 0)
-    let host: rooms.Host<R> = rooms.Host.new(move plan, job.seed + job.life - 1)
-    host.tape = rooms.Tape.new(host.plan, room, rules, job.piece.to_u32())
+    if job.windows + job.bots > seats { fail rooms.Parted { tick: job.at, why: "There are only $seats seats." } }
+    let tape = rooms.Tape.new(plan, room, rules, job.piece.to_u32())
+    let people: Vec<u32> = []
+    let shop: Option<S> = .None
+    let host: rooms.Host<R> = if job.at > 0 {
+        let (continued, till) = resumed<R, S>(move plan, job, move tape, words, load)?
+        people = places(continued, job)?
+        shop = .Some(move till)
+        move continued
+    } else {
+        let fresh: rooms.Host<R> = rooms.Host.new(move plan, job.seed + job.life - 1)
+        fresh.tape = move tape
+        move fresh
+    }
+    let bots = Vec.new_linear<Player<B>>()
+    defer close_players(move bots)
+    for i in 0..job.bots { bots.push_linear(Player.new<B>(host.plan.clone(), job.seed * 1000 + job.windows + i, false)?) }
     let lines = sockets.Lines.open(here(job, port), papers, seats * 2 + 64) catch { sockets.Trouble { why } => fail Stuck { why } }
     // A browser asks for a ticket before it calls, so of those who are really there one connection each is enough.
     let browsers = hall.Lines.open(here(job, session), papers, WAY, seats * 2 + 64) catch { sockets.Trouble { why } => { lines.close(); fail Stuck { why } } }
     let desk = Desk.open(here(job, door), key, job.life) catch { Stuck { why } => { lines.close(); browsers.close(); fail Stuck { why } } }
-    let books: Books<S> = Books.open("${dir}/books")
+    desk.people = move people
+    let books: Books<S> = match move shop { .Some(till) => Books<S> { shop: move till, shelf: Shelf.open("${dir}/books-${job.life}") }, .None => Books.open("${dir}/books") }
     let folder = if job.shelf == "" { dir.clone() } else { job.shelf.clone() }
     let s = Server<R, S> { host, lines: move lines, browsers: move browsers, desk: move desk, books: move books, room, shelf: Shelf.open("${folder}/server-${job.life}.rpc"), ticks: Shelf.open("${dir}/server-${job.life}.ticks"), taps: Shelf.open("${dir}/server-${job.life}.taps"), judged: !job.open }
     defer s.close()
     save("${dir}/room-${job.life}", std.bytes.of_str("${room}").view_of())?
     save("${dir}/port", std.bytes.of_str("${s.lines.port()}").view_of())?
-    save("${dir}/desk", std.bytes.of_str("${s.desk.port()}").view_of())?
+    let desk_port = s.desk.port()
+    save("${dir}/desk", std.bytes.of_str("$desk_port").view_of())?
     // What a page needs for WebTransport: the port, and the hash of a certificate that no authority has signed.
     if hall.fingerprint(papers.certificate.view_of()) is .Some(hash) { save("${dir}/session", std.bytes.of_str("${s.browsers.port()}").view_of())?; save("${dir}/hash", std.bytes.of_str(hash).view_of())? }
     let ways: Vec<u64> = []
@@ -215,6 +232,7 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
     let began = due
     let leash = Leash.open(job.open)?
     defer leash.close()
+    let bot_port = 0u16
     let empty = job.open
     while true {
         let now = std.sys.Clock.now()
@@ -223,7 +241,11 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
         // The first tick waits for the first person. Tickets need their random numbers before that.
         if empty {
             while s.host.thirsty() { s.host.drink(secret()?) }
-            empty = s.said.is_empty()
+            for (id, _) in s.said { if s.host.seat(id).is_some() { empty = false; break } }
+            if !empty && job.bots > 0 {
+                bot_port = noted("$dir/way", 0)
+                if bot_port == 0 { fail Stuck { why: "The bots have no way to the room." } }
+            }
             if empty { due = now + tick } else { began = now; due = now }
         }
         s.lines.rest(due.saturating_sub(now)) catch { sockets.Trouble { why } => fail Stuck { why } }
@@ -238,9 +260,11 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
         if now >= due && !empty {
             // Whatever the server could not play for so long, it does not play any more.
             if now > due + LATE { s.host.slipped(); due = now }
+            for i in 0..bots.len() { bots[i].plays(job, (job.windows + i + 1).to_u32(), desk_port, key, bot_port, now) }
             s.turn(job, due, words)?
             due += tick
         } else if s.host.out.len() > 0 { let _ = s.sends(now, false)? }
+        else if empty { s.flush()? } // answer the WebSocket handshake before waiting for a greeting
     }
     let closed = std.sys.Clock.now()
     s.host.close(closed)

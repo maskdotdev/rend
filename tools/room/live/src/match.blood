@@ -9,7 +9,7 @@ pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         match args[0] {
             "match" => { std.sys.Stdio.write_out(std.bytes.of_str("${play_match<R, B, S>(plan, rules, job, words, load)?}\n"))? },
             "keeper" => play_keeper(job)?,
-            "server" => play_server<R, S>(plan.clone(), rules, job, words)?,
+            "server" => play_server<R, B, S>(plan.clone(), rules, job, words, load)?,
             "player" => play_player<B>(plan.clone(), job)?,
             "cuts" => play_cuts(job)?,
             "troubles" => play_troubles(job)?,
@@ -20,7 +20,14 @@ pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
         0
     } catch {
         Stuck { why } => { std.sys.Stdio.eprintln(why); 1 },
-        rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Tick ${tick}: ${why}"); 1 },
+        rooms.Parted { tick, why } => {
+            if args[0] == "server" {
+                let reason = if why.starts_with("The state is another one") { "The rules give a different state" } else { why.split(". ")[0].clone() }
+                std.sys.Stdio.eprintln("Cannot resume the recording at tick $tick: $reason${if reason.ends_with(".") { "" } else { "." }}")
+                2
+            }
+            else { std.sys.Stdio.eprintln("Tick ${tick}: ${why}"); 1 }
+        },
         std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind}"); 1 }
     }
 }
