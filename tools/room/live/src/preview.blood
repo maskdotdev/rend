@@ -1,0 +1,49 @@
+namespace room_live
+
+// Nobody needs a second program for the bots of a preview. Each still asks the desk for a ticket and calls over
+// a WebSocket of its own, at the same address as the windows. They disappear with the server, even if it is killed.
+
+fn Player.plays<B: rooms.Bot + std.Storable>(mut p: Player<B>, job: Job, who: u32, desk: u16, key: str, port: u16, now: u64)
+    needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.os.Libc } {
+    if p.guest.refused is .Some(why) { if wants_ticket(why) { p.life = 0 } }
+    if p.life == 0 {
+        let (life, ticket) = p.errand.run(std.sys.SocketAddr.localhost(desk), key, who, now) ?? return
+        p.guest.admit(ticket)
+        p.life = life
+    }
+    if p.guest.calls(now) {
+        p.line.dial(std.sys.SocketAddr.localhost(port), true, "room.test", [], now)
+        p.guest.dialed(now)
+        p.greeted = false
+    }
+    let at = p.listens(job, now, 0, 0)
+    p.guest.frame(at)
+    p.sends(at)
+}
+
+/// The first window may choose. Then the other windows and the bots get taken seats in order, however late they call.
+fn places<R: rooms.Room + std.Storable>(host: rooms.Host<R>, job: Job) -> Vec<u32> fails { rooms.Parted } {
+    let people: Vec<u32> = []
+    if job.seat != 16 {
+        people.push(host.occupant(job.seat) ?? fail rooms.Parted { tick: job.at, why: "Nobody had seat ${job.seat}." })
+    }
+    for i in 0..host.plan.seats {
+        if i != job.seat { if host.occupant(i) is .Some(who) { people.push(who) } }
+    }
+    if people.len() < job.windows + job.bots {
+        fail rooms.Parted { tick: job.at, why: "Only ${people.len()} seats were taken and ${job.windows + job.bots} are needed." }
+    }
+    people
+}
+
+/// Read the same copy for every match, even if the original has gone from the last eight by now.
+fn resumed<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move plan: rooms.Plan, job: Job, move tape: rooms.Tape,
+    words: (R) -> Vec<u32>, load: ([u32]) -> R) -> (rooms.Host<R>, S) needs { std.sys.Fs } fails { rooms.Parted, Stuck } {
+    let (all, broken) = rooms.pieces(read("${job.dir}/start.rpc")?)
+    if broken is .Some(why) { fail rooms.Parted { tick: job.at, why: why.clone() } }
+    rooms.Host.resumed<R, S>(move plan, move all, job.at, move tape, load, words)?
+}
+
+fn close_players<B: rooms.Bot + std.Storable>(move bots: Vec<Player<B>>) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    bots.drain_with { move p => p.close() }
+}

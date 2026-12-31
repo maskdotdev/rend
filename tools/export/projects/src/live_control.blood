@@ -5,8 +5,8 @@
 // that comes too late cannot finish another command.
 namespace projects
 
-priv const LIVE_OPERATIONS: [str; 13] = ["status", "inspect", "pause", "resume", "step", "checkpoint", "branch", "return", "worlds", "reset",
-    "record", "capture", "verify"]
+priv const LIVE_OPERATIONS: [str; 14] = ["status", "inspect", "pause", "resume", "step", "checkpoint", "branch", "return", "worlds", "reset",
+    "record", "capture", "verify", "again"]
 priv const LIVE_LIMIT: u64 = 90000 * DEV_MS // for one answer of a player
 priv const LIVE_FIRST: u64 = 6000 * DEV_MS // for a page to take a command
 priv const LIVE_TAB: u64 = 3000 * DEV_MS // after which a page that is silent has gone
@@ -219,6 +219,16 @@ priv fn live_execute(mut s: Dev, mut run: DevRun, ask: std.json.Value) -> std.js
     let command = explain_text(ask, "command")
     if !core_among(LIVE_OPERATIONS, command) { fail Invalid { message: "Unknown live command" } }
     let target = explain_text(ask, "target")
+    if command == "again" {
+        if s.party.players == 0 { fail Invalid { message: "Use again in a preview with --players." } }
+        if target != "" { fail Invalid { message: "The whole room starts again. Leave out --target." } }
+        if s.party.port == 0 { fail Invalid { message: "The room is not open." } }
+        s.party.again = true
+        dev_room(mut s, mut run)?
+        while !s.stopping && s.party.port == 0 && s.party.tries == 0 { dev_turn(mut s, mut run)? }
+        if s.party.port == 0 { fail Invalid { message: s.party.wrong.clone() } }
+        return assess_with(ask, "room", std.json.Value.from_u64(s.party.life))
+    }
     let open: Vec<str> = [slot.player.clone() for slot in s.live.slots]
     let every = target == "" || target == "both"
     if target == "both" && open.len() != 2 || !every && !core_among(open, target) { fail Invalid { message: "Choose an open player: ${std.text.join(open, ", ")}" } }

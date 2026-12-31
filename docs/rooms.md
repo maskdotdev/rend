@@ -205,6 +205,25 @@ Without an address it plays like any other game, and nobody answers its `join()`
 
 This starts the room and opens four windows in a browser of its own, side by side. The page of player 3 is at `/3/`, and whoever loads it again has the same seat. `--no-open` only prints the addresses. When the command ends, everything that it started ends too.
 
+**Play with bots.** One window and seven bots make eight players. Windows and bots together must fit in the room. The bots wait until the first person joins, then each asks for a ticket and connects over the same kind of WebSocket as the window, with the same delay, unevenness and loss. They play the bot named in `room.json`. They run in the room's process, so even fifteen of them need no extra programs.
+
+```sh
+./rend dev tests/games/orchard --players 1 --bots 7
+```
+
+**Take a seat in a recording.** First play a match without windows. Then take over seat 3 just after tick 600.
+
+```sh
+./rend room tests/games/orchard --players 8 --seconds 30 --save .rend/orchard.rpc
+./rend dev tests/games/orchard --from .rend/orchard.rpc --at 600 --seat 3 --players 1 --bots 7
+```
+
+Seats count from 0. The first window gets the seat you choose, or the first one that was taken. The other windows and then the bots get the remaining taken seats in order. There must be enough of them at that tick. Everyone keeps the same `who`, `life` and belongings. What they held down is released. A seat nobody comes for is free after 20 seconds of play.
+
+The preview keeps a private copy of the recording. `rooms.Host.resumed` plays up to the chosen tick, checks the state and orders as it goes and rebuilds the shop from the orders in this recording. Answers still on their way reach the room in the first new tick. A new recording begins there. If an edit can no longer play the recorded part, the preview says where it stopped.
+
+**Try again.** In a second terminal run `./rend live tests/games/orchard again`. Everyone can join again in the same windows. In Orchard, press Space. A match from a recording starts at the same moment after this command, an edit or the end of a match.
+
 - **The Mac app beside them.** With `--target both` the last player gets the Mac app of the game and the others their pages, so both play in one room. With `--target macos --players 1` the app plays alone. It takes the WebSocket here as the pages do.
 - **A bad line.** `--delay` is there and back in milliseconds, `--uneven` how much longer a message may take, and `--loss` how many packets in a hundred get lost, the same for all windows. Pages on this computer use a WebSocket, which sends a lost packet again and lets everything behind it wait. That is what `--loss` imitates here. `./rend room GAME --lab` really loses packets, also without a WebSocket.
 - **An edit** of the rules or of the window builds both again, opens a new room and loads the pages again. The app closes, and the next one opens in the same place without taking the keyboard from you. A program that does not build changes nothing.

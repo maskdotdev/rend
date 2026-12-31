@@ -19,7 +19,9 @@ priv const DEV_WINDOWS: str = r#"dir=$1; shift; "$@" 3<&0 4>/dev/null </dev/null
 
 /// The room beside a preview. Without `players` there is none.
 priv struct DevParty {
-    players: u64 = 0,
+    players: u64 = 0, bots: u64 = 0,
+    from: str = "", at: u64 = 0, seat: u64 = 16, // seats run from 0 to 15
+    edited: bool = false, again: bool = false,
     delay: u64 = 0, uneven: u64 = 0, loss: u64 = 0, // milliseconds there and back, and hundredths of a percent
     name: str = "", asked: str = "", title: str = "", // the package of the room, and what ./rend replay calls the game
     exe: str = "", runs: str = "", // the program that the last build gave, and the one that runs
@@ -31,7 +33,7 @@ priv struct DevParty {
 }
 
 /// Reads who plays and how bad their line is, and finds the room of the game.
-priv fn dev_party(root: str, game: Found, typed: str, given: DevGiven) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn dev_party(root: str, cwd: str, game: Found, typed: str, given: DevGiven) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
     let text = given.values.lookup("--players") ?? return DevParty {}
     let p = DevParty { players: play_whole(text, "players", 1, 16)? }
     if given.values.lookup("--delay") is .Some(value) { p.delay = room_number_given(value, "delay")? }
@@ -43,11 +45,22 @@ priv fn dev_party(root: str, game: Found, typed: str, given: DevGiven) -> DevPar
     let own = explain_text(room, "home")
     p.name = explain_text(room, "name")
     let settings = room_read(root, own, p.name)?
-    if p.players > settings.seats { fail Invalid { message: "${settings.title} has ${settings.seats} seats" } }
+    dev_seats(mut p, given, cwd, settings.title, settings.seats)?
     let home = std.path.parent(own) ?? ""
     p.asked = if home == game.home { typed.clone() } else { "./$home" }
     p.title = settings.title.clone()
     p
+}
+
+/// Only people get windows. A recording must have room for both kinds of player at the chosen tick.
+priv fn dev_seats(mut p: DevParty, given: DevGiven, cwd: str, title: str, seats: u64) fails { Invalid } {
+    p.bots = dev_number(given, "--bots", 15)? ?? 0
+    if p.players + p.bots > seats { fail Invalid { message: "$title has $seats seats" } }
+    if given.values.lookup("--from") is .Some(file) {
+        p.from = path_resolve(cwd, file)
+        p.at = play_whole(given.values.lookup("--at") ?? "", "at", 1, 0xffff_fffe)?
+        p.seat = dev_number(given, "--seat", seats - 1)? ?? 16
+    }
 }
 
 /// Compiles the room that a game joins and says where its program is.
@@ -108,15 +121,22 @@ priv fn dev_child(run: DevRun, kind: DevKind) -> Option<u64> {
 
 priv fn dev_room_start(mut s: Dev, mut run: DevRun) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     s.party.life += 1
+    s.party.again = false
+    s.party.edited = false
     s.party.began = std.sys.Clock.now()
     s.party.runs = s.party.exe.clone()
-    let job = std.json.object()
-    job.push("dir", string_value(s.party.dir))
-    for (name, n) in [("open", 1u64), ("players", 0u64), ("seed", s.seed), ("piece", 60u64), ("life", s.party.life)] { job.push(name, std.json.Value.from_u64(n)) }
     let command = std.sys.command(s.party.exe)
     std.sys.arg(mut command, "server")
-    std.sys.arg(mut command, (move job).finish().encode())
+    std.sys.arg(mut command, dev_room_job(s).encode())
     dev_spawn(mut run, .Room, s.current, command, "")?
+}
+
+priv fn dev_room_job(s: Dev) -> std.json.Value {
+    let job = std.json.object()
+    job.push("dir", string_value(s.party.dir))
+    for (name, n) in [("open", 1u64), ("players", 0u64), ("windows", s.party.players), ("bots", s.party.bots),
+        ("at", s.party.at), ("seat", s.party.seat), ("seed", s.seed), ("piece", 60u64), ("life", s.party.life)] { job.push(name, std.json.Value.from_u64(n)) }
+    (move job).finish()
 }
 
 /// Takes the program that a build gave. One that failed at its start gets another chance with the next.
@@ -138,7 +158,7 @@ priv fn dev_room_ready(mut p: DevParty) needs { std.sys.Fs } {
 priv fn dev_room(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     if s.party.players == 0 { return }
     if dev_child(run, .Room) is .Some(at) {
-        if s.party.runs != "" && s.party.runs != s.party.exe {
+        if s.party.runs != "" && (s.party.edited || s.party.again || s.party.runs != s.party.exe) {
             // It writes down the rest of its recording and ends.
             s.party.runs = ""
             s.party.port = 0
@@ -156,10 +176,15 @@ priv fn dev_room_over(mut s: Dev, output: std.sys.Output, now: u64) needs { std.
         s.party.tries = if now < s.party.began + DEV_LASTS { s.party.tries + 1 } else { 1 }
         let said = output.stderr.trim()
         s.party.wrong = if said == "" { "The room stopped without a word${dev_exit(output.status)}" } else { said.clone() }
+        if output.status == (.Code { code: 2 }) {
+            s.party.tries = DEV_TRIES
+            if s.party.line != "" { dev_room_said(mut s, s.party.wrong, false) }
+            return
+        }
         dev_room_said(mut s, "stopped. ${s.party.wrong}${if s.party.tries < DEV_TRIES { "" } else { ". It starts again after the next edit" }}", false)
     }
     if dev_room_kept(s.root, s.party) is .Some(file) { dev_room_said(mut s, "recorded. See it with ./rend replay ${s.party.asked} $file", true, file) }
-    if good && !s.stopping { dev_room_said(mut s, if replaced { "has new rules and waits for its first player" } else { "ended its match, and a new one waits for its first player" }, true) }
+    if good && !s.stopping { dev_room_said(mut s, if s.party.again { "waits for its first player" } else if replaced { "has new rules and waits for its first player" } else { "ended its match, and a new one waits for its first player" }, true) }
 }
 
 priv fn dev_room_said(mut s: Dev, text: str, ok: bool, file: str = "") {
@@ -228,6 +253,9 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { Invalid } {
     if s.party.players == 0 { return true }
     s.party.dir = dev_room_folder(s.root, s.party.name)?
+    if s.party.from != "" {
+        let _ = std.sys.Fs.copy_file(s.party.from, "${s.party.dir}/start.rpc") ?? fail Invalid { message: "Cannot read the room recording ${s.party.from}." }
+    }
     let random = std.sys.Random.bytes(16) ?? fail Invalid { message: "This computer gave no random numbers" }
     s.party.key = std.enc.hex_str(random)
     build_write("${s.party.dir}/key", s.party.key)?
@@ -245,7 +273,21 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
         else if dev_child(run, .Line).is_none() { dev_line_start(s, mut run)? }
         else { s.party.line = dev_line_heard(s.party.dir) }
     }
+    if s.party.bots > 0 {
+        build_write("${s.party.dir}/way", dev_bot_port(s.party)?)?
+    }
     true
+}
+
+/// The same loopback address a window gets in its invitation, even when there is a bad line.
+priv fn dev_bot_port(p: DevParty) -> str fails { Invalid } {
+    let prefix = "ws://127.0.0.1:"
+    if p.line.starts_with(prefix) {
+        let port = p.line[prefix.len()..].clone().split("/")[0].clone()
+        let n = dev_whole(port) ?? 0
+        if n > 0 && n <= 65535 { return port }
+    }
+    fail Invalid { message: "The bots have no address for the room." }
 }
 
 /// What the room of this preview is like, for the terminal.
@@ -253,7 +295,9 @@ priv fn dev_room_told(p: DevParty) -> str {
     let way = if p.delay > 0 { ", ${p.delay} ms there and back" } else { "" }
     let sway = if p.uneven > 0 { ", up to ${p.uneven} ms more for each message" } else { "" }
     let lost = if p.loss > 0 { ", ${dev_percent(p.loss)}% of the packets lost and sent again" } else { "" }
-    "${p.title} waits for its first player. ${p.players} can play, over WebSocket$way$sway$lost"
+    let bots = if p.bots > 0 { " with ${p.bots} bots" } else { "" }
+    let at = if p.at > 0 { " at tick ${p.at}" } else { "" }
+    "${p.title} waits for its first player$at. ${p.players} can play$bots, over WebSocket$way$sway$lost"
 }
 
 // ---- The windows ----

@@ -76,6 +76,12 @@ priv fn dev_art(packed: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     packet_prefix(player_bytes(packed)?)?
 }
 
+/// The program's folder changes even for an edit to rules that only the server uses.
+priv fn dev_revision(move hash: std.crypto.Sha256, root: str, room: str) -> str {
+    if room != "" { hash.update(path_relative(root, room)) }
+    std.enc.hex_32(hash.finish())[..12].clone()
+}
+
 /// Builds the game and says what came out. `last` is the revision that everyone has. With `exchange` the Mac app gets
 /// its files there, unless it could not go on with them. Then `refused` says why. `kind` is "web", "native" for the app
 /// too or "room" for the room of the game too.
@@ -98,7 +104,7 @@ priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchang
     hash.update(std.crypto.sha256(player_bytes("$module/game.wasm")?))
     hash.update(std.crypto.sha256(archive))
     hash.update(std.crypto.sha256(art))
-    let revision = std.enc.hex_32(hash.finish())[..12].clone()
+    let revision = dev_revision(move hash, root, room)
     let out = std.json.object()
     if exchange != "" && revision != last {
         let launched = std.json.Value.parse(path_read("$exchange/$DEV_LAUNCHED")?) ?? fail Invalid { message: "Cannot read $exchange/$DEV_LAUNCHED" }

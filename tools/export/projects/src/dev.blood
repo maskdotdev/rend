@@ -23,6 +23,11 @@ A build that fails, or cannot continue the session, leaves the running game alon
   --paused        start at tick zero for ./rend live GAME step, verify or branch
   --players N     open the room of the game and a window for each of N players. Everything ends together.
                   With --target both the last window is the Mac app, with --target macos the only one
+  --bots N        add N of the game's own players without windows, on the same line
+  --from FILE     with --players and --at, start every match from this room recording
+  --at TICK       go on after this tick with the players who were there
+  --seat N        give the first window this recorded seat (from 0, by default the first taken)
+                  ./rend live GAME again ends the match and opens another at the same starting point
   --delay MS      with --players, how long a way to the room and back takes (default 0)
   --uneven MS     up to this much more for each message, different each time
   --loss PERCENT  how much gets lost on the way, such as 2 or 0.5. A page has TCP here, so it comes later
@@ -259,6 +264,7 @@ priv fn dev_take(mut s: Dev, built: Option<DevBuilt>, wrong: str, now: u64) need
             // The rules of a room change with those of its players, so an app begins again there, as a page does.
             if s.party.players > 0 { s.packs = s.app } else if s.app { dev_deliver(mut s, one)? }
             s.current = one.next.clone()
+            if s.party.players > 0 { s.party.edited = true }
             dev_room_new(mut s.party, one.room)
         }
     } else if again { s.edited = true } else { s.failed = .Some(wrong.clone()) }
@@ -564,7 +570,7 @@ priv fn dev_command(root: str, cwd: str, args: [str])
     let seed = dev_number(given, "--seed", 0xffffffff)?
     let port = dev_number(given, "--port", 65535)? ?? 0
     let silicon = app_silicon(root)?
-    let party = dev_party(root, game, given.words[0], given)?
+    let party = dev_party(root, cwd, game, given.words[0], given)?
     let target = given.values.lookup("--target") ?? if silicon && party.players == 0 && !dev_page_only(root, game)? { "both" } else { "web" }
     if !core_among(["web", "macos", "native", "both"], target) { fail Invalid { message: "For live previews choose --target web, macos or both. Use ./rend devices for other platforms." } }
     if target != "web" && !silicon { fail Invalid { message: "The native preview needs a Mac with Apple silicon. Use --target web." } }

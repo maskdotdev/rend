@@ -28,16 +28,57 @@ fn Player.turns<B: rooms.Bot + std.Storable>(mut p: Player<B>, wholes: u64) {
     p.wholes = wholes
 }
 
+fn Player.new<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, seed: u64, logs: bool) -> Player<B>
+    needs { std.sys.Poll, std.sys.Process } fails { Stuck } {
+    let line = sockets.Line.new() catch { sockets.Trouble { why } => fail Stuck { why } }
+    let guest: rooms.Guest<B> = rooms.Guest.new(move plan, seed)
+    guest.logs = logs
+    guest.always_plain = !sockets.has_quic()
+    Player<B> { guest, line: move line, errand: Errand.new() }
+}
+
+fn Player.close<B: rooms.Bot + std.Storable>(move p: Player<B>) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    let Player { line, errand, .. } = move p
+    line.close()
+    errand.close()
+}
+
+/// A player in a match and a player beside a window use the same line, greeting and pictures.
+fn Player.listens<B: rooms.Bot + std.Storable>(mut p: Player<B>, job: Job, at: u64, alone: u64, called: u64) -> u64
+    needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let heard = p.line.hear(at)
+    // Read after the sockets. Before them, a pause of this program would make a message older than the moment it was sent.
+    let now = job.now()
+    if p.line.is_open() && !p.greeted {
+        p.greeted = true
+        p.guest.opened()
+        if p.guest.logs {
+            if p.guest.plain { if p.sheet.whole == 0 && now > alone { p.sheet.whole = ((now - alone) / 1000).to_u32() | 1 } } else { let last = p.sheet.calls.len() - 1; p.sheet.calls[last] = std.num.min((now - called) / 1000, 0xffff_fffe).to_u32() }
+        }
+    }
+    for m in heard {
+        let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
+        p.guest.heard(m.channel, m.bytes.view_of(), now.saturating_sub(m.age))
+        if p.guest.logs && p.guest.begun != begun { p.turns(wholes); p.room = p.life }
+    }
+    if p.guest.dials > 0 && p.line.is_dead() && !p.guest.anew { p.guest.dropped() }
+    now
+}
+
+fn Player.sends<B: rooms.Bot + std.Storable>(mut p: Player<B>, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
+    if p.greeted {
+        p.line.begin()
+        for one in move std.mem.replace(mut p.guest.out, []) { p.line.say(one.channel, move one.bytes) }
+    }
+    p.line.flush(now)
+}
+
 fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
     needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Process } fails { Stuck } {
     let key = std.text.from_utf8_lossy(read("${job.dir}/key")?)
     let certificate: Vec<u8> = if sockets.has_quic() { read("${job.dir}/cert.pem")? } else { [] }
-    let line = sockets.Line.new() catch { sockets.Trouble { why } => fail Stuck { why } }
-    let guest: rooms.Guest<B> = rooms.Guest.new(move plan, job.seed * 1000 + job.who)
-    guest.logs = true
-    guest.always_plain = !sockets.has_quic()
-    let p = Player<B> { guest, line: move line, errand: Errand.new() }
-    defer { let Player { line: done, errand, .. } = move p; done.close(); errand.close() }
+    let p = Player.new<B>(move plan, job.seed * 1000 + job.who, true)?
+    defer p.close()
     // Every player looks at the screen at moments of their own.
     let rng = std.rand.seeded(job.seed ^ (job.who + 1) * 7919)
     let due = job.zero + rng.below(FRAME)
@@ -81,33 +122,16 @@ fn play_player<B: rooms.Bot + std.Storable>(move plan: rooms.Plan, job: Job)
             if !p.guest.plain { p.sheet.calls.push(0xffff_ffff); called = now }
             p.greeted = false
         }
-        let heard = p.line.hear(now)
-        // Read after the sockets. Before them, a pause of this program would make a message older than the moment it was sent.
-        now = job.now()
-        if p.line.is_open() && !p.greeted {
-            p.greeted = true
-            p.guest.opened()
-            if p.guest.plain { if p.sheet.whole == 0 && now > alone { p.sheet.whole = ((now - alone) / 1000).to_u32() | 1 } } else { let last = p.sheet.calls.len() - 1; p.sheet.calls[last] = std.num.min((now - called) / 1000, 0xffff_fffe).to_u32() }
-        }
-        for m in heard {
-            let (begun, wholes) = (p.guest.begun, p.guest.wholes.len())
-            p.guest.heard(m.channel, m.bytes.view_of(), now.saturating_sub(m.age))
-            if p.guest.begun != begun { p.turns(wholes); p.room = p.life }
-        }
+        now = p.listens(job, now, alone, called)
         // The first ones may still be from before the sleep.
         if woke > 0 && p.sheet.back == 0 && p.guest.seen.tick > before + p.guest.plan.within(NAP * 900) { p.sheet.back = ((now - woke) / 1000).to_u32() | 1 }
-        if p.guest.dials > 0 && p.line.is_dead() && !p.guest.anew { p.guest.dropped() }
         if now >= due {
             if p.guest.dials > 0 { p.guest.frame(now); p.sheet.late.push(std.num.min((now - due) / 1000, 0xffff_ffff).to_u32()) }
             due += FRAME
             // What was missed is not shown any more.
             if now > due + SECOND / 2 { due = now }
         }
-        if p.greeted {
-            p.line.begin()
-            for one in std.mem.replace(mut p.guest.out, []) { p.line.say(one.channel, one.bytes.clone()) }
-        }
-        p.line.flush(now)
+        p.sends(now)
         p.line.rest(if wants { std.num.min(due, now + 5_000_000) } else { due }, now) catch { sockets.Trouble { why } => fail Stuck { why } }
     }
     p.turns(p.guest.wholes.len())
