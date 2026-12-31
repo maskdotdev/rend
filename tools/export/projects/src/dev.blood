@@ -139,7 +139,7 @@ priv fn dev_body(s: Dev, kind: str, bytes: [u8]) -> ServeReply {
 
 /// The largest answer to a live command: a picture and a recording as text, and some words about them.
 priv fn dev_answer_room(project: std.json.Value) -> u64 {
-    typed_whole(project, "width") * typed_whole(project, "height") * 6 + runs_letters(project) + (1 << 20)
+    typed_whole(project, "width") * typed_whole(project, "height") * 6 + 4 * ((tape_room(project) + 2) / 3) + (1 << 20)
 }
 
 /// Answers a request, or lets it wait for a page and answers after that.

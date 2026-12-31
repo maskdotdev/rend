@@ -171,7 +171,7 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
 
 /// Adds a recording as a leg.
 priv fn course_record(mut made: CourseMade, project: std.json.Value, file: str, bytes: [u8]) fails { Invalid } {
-    let tape = tape_open(tape_format(project), bytes)?
+    let tape = tape_open(tape_format(project), tape_whole(tape_format(project), bytes)?)?
     let leg = CourseLeg { seed: tape.seed, profile: tape.profile, version: tape.version, every: COURSE_EVERY }
     let first = field(project, "initial")
     leg.opening = if tape.until > tape.first { tape.data[tape.first..tape.until].to_vec() } else { [typed_at(first, i).to_u32() for i in 0..first.len()] }

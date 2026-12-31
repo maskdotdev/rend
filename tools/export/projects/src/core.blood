@@ -233,7 +233,7 @@ priv fn core_tape_outline(tape: std.json.Value, typed: bool, config: str) fails 
 // The part of tapeFormat that reads the tape settings. The size and keys of a project were checked before.
 priv fn core_tape_format(tape: std.json.Value) fails { Invalid } {
     for key in core_keys(tape) {
-        if !core_among(["magic", "profile", "extension", "retired"], key) {
+        if !core_among(["magic", "profile", "extension", "retired", "pieces"], key) {
             fail Invalid { message: "Recordings have an unsupported setting '$key'" }
         }
     }

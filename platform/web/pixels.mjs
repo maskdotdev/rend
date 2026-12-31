@@ -62,6 +62,7 @@ const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
+let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
@@ -429,10 +430,33 @@ function restart(profile, first, resizing = false) {
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
-  capture = @PRACTICE@ ? watch : new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  capture = @PRACTICE@ ? watch : @PIECES@ && !watch ? createReel() : new Tape(seed, ask("rend_profile", runAt, SPAN), version);
   if (@MESSAGES@) reportRest();
   if (@PLAYTEST@) witness.begin();
   dirty = true;
+}
+
+// A recording in pieces. The game writes them, and the page keeps the finished ones of the last hour.
+function createReel() {
+  const kept = [], profile = ask("rend_profile", runAt, SPAN);
+  const begin = number => ask("rend_reel", number, seed, profile, runAt, WORDS, historyAt, HISTORY, outAt, OUTPUTS, reelAt, reelWords);
+  const cut = () => new Uint8Array(buffer, reelAt, 4 * ask("rend_reel_cut", runAt, WORDS, reelAt, reelWords)).slice();
+  begin(0);
+  return {
+    length: 0,
+    append(keys, x, y, batch, words) {
+      this.length++;
+      if (!ask("rend_reel_note", keys, x, y, batch.byteOffset, words, reelAt, reelWords)) return true;
+      if (kept.push(cut()) > 3600 / project.tape.pieces - 1) kept.shift();
+      return !!begin(1);
+    },
+    encode() {
+      const pieces = [...kept, cut()], bytes = new Uint8Array(pieces.reduce((sum, piece) => sum + piece.length, 0));
+      let at = 0;
+      for (const piece of pieces) bytes.set(piece, (at += piece.length) - piece.length);
+      return bytes;
+    },
+  };
 }
 
 function takeOver(home = false) {
@@ -984,6 +1008,7 @@ function install({ game: next, at, size }, paths) {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
+  if (@PIECES@) reelAt = allocate(reelWords = game.rend_reel_size());
   look();
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
@@ -1164,6 +1189,7 @@ async function start() {
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
+  if (@PIECES@) reelAt = allocate(reelWords = game.rend_reel_size());
   const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {

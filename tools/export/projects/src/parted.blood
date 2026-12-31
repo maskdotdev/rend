@@ -13,6 +13,9 @@ priv fn parted_word(text: str) -> str {
     text.clone()
 }
 
+/// The recording of a command, as it was named, with the pieces that were chosen from it.
+priv fn parted_name(q: Query) -> str { "${parted_word(q.shown)}${q.part}" }
+
 /// What was held, with the point if there is one.
 priv fn parted_input(input: std.json.Value) -> str {
     if input.is_null() { return "nothing more" }
@@ -56,7 +59,7 @@ priv fn parted_add(message: str, more: str) -> str {
 /// Follows the sentence that refused a comparison. `promised` and `ended` are the hashes of the side that failed.
 priv fn against_where(s: Against, q: Query, here: u64, other_sound: bool, promised: std.json.Value, ended: std.json.Value) -> str {
     let out = ""
-    let files = [parted_word(q.shown), parted_word(q.given.lookup("against") ?? "")]
+    let files = [parted_name(q), parted_word(q.given.lookup("against") ?? "")]
     let by_rules = !s.recordings
     let one = if by_rules { "under the first" } else { "here" }
     let two = if by_rules { "under the second" } else { "in the other" }
@@ -99,9 +102,9 @@ priv fn parted_rules(root: str, cwd: str, q: Query, compiler: str, current: str,
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let given = Map.new<str, str>()
     given.insert("against", rules.clone())
-    let asked = Query { project: q.project.clone(), game: q.game.clone(), file: q.file.clone(), shown: q.shown.clone(), given, scripts: [], mode: "inspect", save: "" }
+    let asked = Query { project: q.project.clone(), game: q.game.clone(), file: q.file.clone(), shown: q.shown.clone(), given, scripts: [], mode: "inspect", save: "", part: q.part.clone() }
     let report = inspect_run(root, cwd, asked, compiler, "against", current) ?? .Null
-    let command = "./rend inspect ${q.game} ${parted_word(q.shown)} --against $rules"
+    let command = "./rend inspect ${q.game} ${parted_name(q)} --against $rules"
     let worlds = field(report, "worlds")
     let trapped = explain_item(field(report, "sides"), 1)
     if worlds.is_null() {

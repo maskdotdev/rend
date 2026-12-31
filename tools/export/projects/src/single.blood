@@ -45,8 +45,15 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     let hears = typed && check_hears(project)
     if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
     files.insert("worker_entry/src/press.blood", single_players(root)?)
-    let tape = path_read("${root}/tools/export/projects/src/tape.blood")?
-    files.insert("worker_entry/src/tape.blood", single_change(tape, "namespace projects\n", "namespace worker_entry\n")?)
+    for reader in ["tape", "tape_pieces"] {
+        let text = path_read("${root}/tools/export/projects/src/${reader}.blood")?
+        files.insert("worker_entry/src/${reader}.blood", single_change(text, "namespace projects\n", "namespace worker_entry\n")?)
+    }
+    let reels = typed && pieces_seconds(project) > 0
+    if reels {
+        pieces_files(root, [], mut files)?
+        files.insert("worker_entry/src/reel.blood", stage_fill(single_template(root, "reel")?, values)?)
+    } else { files.insert("worker_entry/src/reel.blood", SINGLE_NO_REEL.clone()) }
     if typed {
         let check = typed_entry(single_template(root, "validate")?, project)
         let run = single_template(root, "single_typed")?
@@ -56,7 +63,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
             text.push(single_picture(single_template(root, "meter_typed")?, project))
         }
         files.insert("worker_entry/src/session.blood", text)
-        files.insert("worker_entry/package.blood", typed_manifest(name, false, has(project, "recorder")))
+        files.insert("worker_entry/package.blood", typed_manifest(name, false, typed_beside(project)))
         return
     }
     files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
@@ -91,8 +98,6 @@ priv fn single_reports(mut files: Map<str, str>, root: str, project: std.json.Va
     for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
     own.insert("MEMORY", "${1024 * single_number(asked, "memoryKiB")}")
     own.insert("KEPT", "${3600 * single_number(asked, "minutes")}")
-    let places = single_number(field(project, "pictures"), "places")
-    own.insert("REST", "${places + single_number(field(field(project, "messages"), "server"), "part")}")
     files.insert("worker_entry/src/report.blood", stage_fill(single_template(root, "report")?, own)?)
 }
 
@@ -136,6 +141,13 @@ fn ProbeMeter.wants(m: ProbeMeter, length: u32) -> bool { false }
 fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {}
 
 fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBroken } {}
+"#
+/// A game whose players record in one piece has nothing to write pieces with.
+priv const SINGLE_NO_REEL: str = r#"namespace worker_entry
+
+fn reel_write(bytes: [u8], reel: TapeReel) -> Vec<u8> fails { Refused } {
+    fail Refused { message: "This recording is in pieces, and the game no longer records that way. Set tape.pieces in its export.json to save a branch of it." }
+}
 "#
 priv const SINGLE_PROBE: str = "if args.len() == 6 && (args[0] == \"probe\""
 priv const SINGLE_PAINT: str = "if args.len() == 8 && (args[0] == \"probe-paint\" || args[0] == \"probe-run\" || args[0] == \"probe-trace\") { return probe(args) }\n    "
@@ -389,6 +401,13 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("INBOXAT", "${start}")
     out.insert("INBOXROOM", "${if inbox { history - places - part - start } else { 0u64 }}")
     out.insert("PLACES", "${places}")
+    out.insert("REST", "${places + part}")
+    // A world of words hears nothing, so its recordings never come in pieces and its recorder does not link rend.
+    out.insert("OPENED", if typed { "i == rend.pixels.ACCESS || i == rend.pixels.OPENED || i == rend.pixels.FORM" } else { "false" })
+    if typed && pieces_seconds(project) > 0 {
+        out.insert("SHAPE", pieces_shape(project))
+        out.insert("REELWORDS", "${pieces_room(project)}")
+    }
     out.insert("REASON", if part != 0 { single_reason(part) } else { "\"\"" })
     out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")
     out.insert("OPENINGS", "${opening.len()}")

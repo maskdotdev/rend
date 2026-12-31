@@ -20,6 +20,11 @@ test "a game names its room by the folder" {
         for wrong in [string_value(""), string_value("/room"), std.json.Value.Bool { value: true }] {
             assert room_joined_message(wrong) == "games/duck/export.json needs room as the folder of its room, such as \"room\""
         }
+        // Somebody in a full room fills one recording in ten minutes, so it comes in pieces of a minute unless the game says otherwise.
+        for (tape, good) in [("", "60"), (",\"tape\":{\"pieces\":20}", "20")] {
+            let said = reeling_said("{\"room\":\"room\"$tape}", "/repo", "games/duck")?
+            assert field(html_json(said), "tape").encode() == "{\"pieces\":$good}"
+        }
         path_put("/repo/games/duck/room/room.json", ROOM_EXAMPLE)?
         assert room_joined_message(string_value("room")).starts_with("games/duck/room/room.json needs 'me', the record in 'shows'")
         path_put("/repo/games/duck/room/room.json", room_window_example().replace("\"seats\": 4", "\"seats\": 40"))?

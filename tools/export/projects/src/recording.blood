@@ -7,6 +7,8 @@ priv struct Query {
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str, players: bool = false,
     /// The files and folders of a command that verifies many recordings. Then `file` and `shown` are empty.
     many: Vec<str> = [],
+    /// The option --piece as it was given, for the commands that this one prints.
+    part: str = "",
 }
 
 /// How a device draws, which only games with presentation.detail let it choose.
@@ -14,6 +16,8 @@ const LOOK_OPTIONS: [str; 2] = ["detail", "calm"]
 const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
 /// These need a player, which launch.blood opens.
 const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
+/// More pieces than anybody can record.
+priv const PIECE_COUNT: u64 = 1_000_000
 
 priv fn recording_help() -> str {
     r#"Usage
@@ -41,6 +45,8 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
                   Fork replaces it and then hands over to the policy
   --rules NAME    play an earlier build of the game that is still in .rend/recorders
   --patch FILE    use the game as it would be with a patch from tune, without applying it
+  --piece N       only piece N of a recording that came in pieces, or several with N-M, or N- for all from N on.
+                  Inputs then count from the beginning of the first one. Without it all pieces play as one run
   --json          with replay and fork, print the cause, the file and line and what to do next as JSON when
                   the command fails
 
@@ -104,7 +110,7 @@ Inspect answers one question about a recording of a typed world, by the names of
 }
 
 priv fn recording_option(op: str, key: str) -> bool {
-    if key == "at" || key == "patch" || key == "policy" { return true }
+    if core_among(["at", "patch", "policy", "piece"], key) { return true }
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
     if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
@@ -194,11 +200,32 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         if !given.contains("at") { fail Invalid { message: "Choose the input to replace with --at N" } }
         if !given.contains("keys") && !given.contains("point") { fail Invalid { message: "Choose the new input with --keys or --point" } }
     }
-    Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players }
+    let part = if given.lookup("piece") is .Some(text) { recording_piece(text)?; " --piece $text" } else { "" }
+    Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players, part }
+}
+
+/// The first and the last piece that --piece asks for. The last is 0 when it goes to the end.
+priv fn recording_piece(text: str) -> (u32, u32) fails { Invalid } {
+    let bad = "--piece takes one piece such as 3, several such as 3-5, or 3- for all from there on"
+    let at = text.find("-") ?? text.len()
+    let from = play_whole(text[..at], "piece", 1, PIECE_COUNT) catch { Invalid { .. } => fail Invalid { message: bad } }
+    if at == text.len() { return (from.to_u32(), from.to_u32()) }
+    if at + 1 == text.len() { return (from.to_u32(), 0) }
+    let to = play_whole(text[at + 1..], "piece", from, PIECE_COUNT) catch { Invalid { .. } => fail Invalid { message: bad } }
+    (from.to_u32(), to.to_u32())
+}
+
+/// Writes the chosen pieces to a file of their own in `dir`. The commands play that like any other recording, so inputs
+/// count from its beginning.
+priv fn recording_part(q: Query, dir: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let (from, to) = recording_piece(q.given.lookup("piece") ?? "")?
+    let file = "$dir/part.${explain_text(field(q.project, "tape"), "extension")}"
+    live_write(file, tape_cut(tape_format(q.project), player_bytes(q.file)?, from, to)?)?
+    file
 }
 
 priv fn recording_file(project: std.json.Value, game: str, file: str) needs { std.sys.Fs } fails { Invalid } {
-    let max = if has(project, "messages") { 10u64 } else { 2u64 }
+    let max = tape_room(project) >> 20
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
         std.sys.IoError { kind, .. } => {
             if kind != .NotFound { fail path_failure(kind, "stat", file) }
@@ -289,6 +316,17 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
         return (bug_replay(root, q, compiler, made)?.encode(), 0)
     }
     recording_file(q.project, q.game, q.file)?
+    if q.part == "" { return recording_asked(root, cwd, op, q, compiler)? }
+    let dir = "$root/.rend/.part-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(dir)?
+    defer { let _ = try build_clear(dir) }
+    q.file = recording_part(q, dir)?
+    recording_asked(root, cwd, op, q, compiler)?
+}
+
+/// Answers a question about one recording, which is a file that exists.
+priv fn recording_asked(root: str, cwd: str, op: str, q: Query, compiler: str) -> (str, u8)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     if op == "inspect" { return (inspect_recording(root, cwd, q, compiler)?, 0) }
     if q.given.contains("sheet") {
         return try { (shots_sheet(root, cwd, q, compiler)?, 0) } catch {

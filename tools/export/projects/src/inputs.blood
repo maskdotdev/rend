@@ -1,5 +1,10 @@
 namespace projects
 
+/// Seconds of a piece in a recording that comes in pieces. The recordings of a game in a room always do.
+priv const PIECE_LEAST: u64 = 10
+priv const PIECE_MOST: u64 = 600
+priv const PIECE_USUAL: u64 = 60
+
 // The lengths here are the engine messages in a recording, including kind and count.
 priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64) -> std.json.Value fails { Invalid } {
     core_record(screen, "screen setting", ["min", "max", "pixel"], config)?
@@ -201,6 +206,16 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         if engine > 0 { inbox.push("engineWords", std.json.Value.from_u64(engine)) }
         out.push("messages", inbox.finish())
         history += 2 + words + queue * (2 + words) + engine
+    }
+    let tape = field(base, "tape")
+    if has(tape, "pieces") || has(raw, "room") {
+        require_typed(typed, "tape.pieces", config)?
+        if engine == 0 && queue == 0 { fail Invalid { message: "${config} needs messages beside tape.pieces. Without them an hour fits into one recording" } }
+        let seconds = if has(tape, "pieces") { core_whole(field(tape, "pieces"), "tape.pieces", PIECE_LEAST, PIECE_MOST, config)? } else { PIECE_USUAL }
+        let cut = std.json.object()
+        for key in core_keys(tape) { if key != "pieces" { cut.push(key, field(tape, key)) } }
+        cut.push("pieces", std.json.Value.from_u64(seconds))
+        out.push("tape", cut.finish())
     }
     out.push("history", std.json.Value.from_u64(history))
     if raw.get_view("recorder") is .Some(asked) {

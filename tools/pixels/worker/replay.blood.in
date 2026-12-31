@@ -1,9 +1,40 @@
 namespace worker_entry
 
+const REPLAY_REST: u64 = @REST@ // the end of the history that a later piece of a recording brings with it
+
 // Replay never synthesizes arrivals. Only messages present on the tape can enter the session.
 fn replay_open(mut run: @PREFIX@RendRun, t: Recording)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, t.data.view_of()[t.first..t.until], false)?
     if !run.open_version(t.seed, t.profile, t.version) { fail Refused { message: "The game refused rend_open" } }
+    if t.reel.number > 1 { replay_adopt(mut run, t.reel)? }
+}
+
+/// Goes on where the pieces before this one ended. The first piece needs none of it, because it begins with the seed.
+fn replay_adopt(mut run: @PREFIX@RendRun, reel: TapeReel) fails { Refused } {
+    let world = run.world.len()
+    let out = world + REPLAY_REST
+    if reel.world != world || reel.rest != REPLAY_REST || reel.state.len() != out + run.output.len() {
+        fail Refused { message: "Piece ${reel.number} of this recording comes from a build with another World, so it cannot go on here." }
+    }
+    let _ = std.slice.copy_from(mut run.world, reel.state.view_of()[..world])
+    let kept = run.notes.len() - REPLAY_REST
+    for i in 0..kept { run.notes[i] = 0 }
+    for i in 0..REPLAY_REST { run.notes[kept + i] = reel.state[world + i] }
+    for i in 0..run.output.len() {
+        // Who plays, and how the session was opened, is said by this one.
+        if !(@OPENED@) { run.output[i] = reel.state[out + i] }
+    }
+}
+
+/// Where one piece ends and the next begins, the world has to be the one with which that begins. `next` counts them.
+fn replay_joint(run: @PREFIX@RendRun, t: Recording, tick: u32, mut next: u64) fails { Refused } {
+    if next == t.reel.joints.len() || t.reel.joints[next].tick != tick { return }
+    let joint = t.reel.joints[next]
+    let hash = run.hash()
+    if hash != joint.hash {
+        fail Refused { message: "Replay diverged from the recorded state. Before input ${tick}, where piece ${joint.number} begins, it has world hash ${hash}, and the recording names ${joint.hash}" }
+    }
+    next += 1
 }
 
 fn replay_step(mut run: @PREFIX@RendRun, t: Recording, p: Press)@NEEDS@ fails { Refused } {

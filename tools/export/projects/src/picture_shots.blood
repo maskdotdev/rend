@@ -77,7 +77,7 @@ priv fn shots_starts(root: str, cwd: str, q: Query, compiler: str) -> (Vec<u64>,
     let given = Map.new<str, str>()
     for key in ["when", "patch", "rules"] { if q.given.lookup(key) is .Some(text) { given.insert(key.clone(), text.clone()) } }
     given.insert("json", "")
-    let asked = Query { project: q.project.clone(), game: q.game.clone(), file: q.file.clone(), shown: q.shown.clone(), given, scripts: [], mode: "inspect", save: "" }
+    let asked = Query { project: q.project.clone(), game: q.game.clone(), file: q.file.clone(), shown: q.shown.clone(), given, scripts: [], mode: "inspect", save: "", part: q.part.clone() }
     let told = std.json.Value.parse(inspect_recording(root, cwd, asked, compiler)?) ?? fail Invalid { message: "Incomplete recording report" }
     let starts = typed_whole(told, "starts")
     if starts == 0 { fail Invalid { message: "'${q.given.lookup("when") ?? ""}' never holds in this recording" } }

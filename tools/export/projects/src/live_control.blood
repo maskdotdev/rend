@@ -196,7 +196,7 @@ priv fn live_check(m: WasmModule, bytes: [u8], project: std.json.Value, player: 
     }
     let tape = tape_open(tape_format(project), html_unbase64(explain_text(reply, "tape")) ?? fail Invalid { message: "$player sent no recording" })?
     if tape.until > tape.first { initial = tape.data[tape.first..tape.until].to_vec() }
-    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), initial)?
+    runs_begin(m, mut seat, tape, initial)?
     for tick in 0..tape.length {
         let press = tape.input(tick)
         runs_step(m, mut seat, press, tape.data[press.start..press.end])?
@@ -272,7 +272,8 @@ priv fn live_execute(mut s: Dev, mut run: DevRun, ask: std.json.Value) -> std.js
         // Keep every original until all players confirm the return. When one of them goes away during it, the other
         // can still get its run back.
         if command == "branch" { for i in 0..players.len() { s.live.slots[live_slot(s.live, players[i])].original = replies[i].clone() } }
-        data = [live_saved(one) for one in saved]
+        data = Vec.new<std.json.Value>()
+        for one in saved { data.push(live_saved(project, one)?) }
         replies = live_send(mut s, mut run, players, "restore", data)?
         for i in 0..players.len() {
             for key in ["hash", "inputs", "seed"] {
@@ -300,9 +301,14 @@ priv fn live_execute(mut s: Dev, mut run: DevRun, ask: std.json.Value) -> std.js
 priv fn live_same(a: std.json.Value, b: std.json.Value, key: str) -> bool { core_integer(field(a, key)) == core_integer(field(b, key)) }
 
 /// What a player needs to go back to a run.
-priv fn live_saved(saved: std.json.Value) -> std.json.Value {
+priv fn live_saved(project: std.json.Value, saved: std.json.Value) -> std.json.Value fails { Invalid } {
     let out = std.json.object()
-    out.push("tape", string_value(explain_text(saved, "tape")))
+    let tape = explain_text(saved, "tape")
+    // A player reads only ordinary recordings, also when it writes them in pieces.
+    if tape != "" && pieces_seconds(project) > 0 {
+        tape = html_base64(tape_whole(tape_format(project), html_unbase64(tape) ?? fail Invalid { message: "The saved run cannot be read" })?)
+    }
+    out.push("tape", string_value(tape))
     if has(saved, "first") { out.push("first", field(saved, "first")) }
     out.push("hash", field(saved, "hash"))
     (move out).finish()

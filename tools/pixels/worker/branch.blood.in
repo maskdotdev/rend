@@ -60,8 +60,10 @@ fn moment_fault(run: @PREFIX@RendRun, t: Recording, at: u32) -> Refused@NEEDS@ {
 fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -> Moment@NEEDS@ fails { Refused } {
     let moment = Moment {}
     let stop = at ?? t.length
+    let joint: u64 = 0
     replay_open(mut run, t)?
     for tick in 0..t.length {
+        replay_joint(run, t, tick, mut joint)?
         let press = t.input(tick)
         if tick == stop {
             moment.input = press_json(t, press)
@@ -110,6 +112,14 @@ fn verify_each(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } 
 /// The inside of a JSON object, to put more fields around it.
 fn members(object: str) -> str { object[1..object.len() - 1].clone() }
 
+/// Words of messages that a branch of this recording may have.
+fn tape_most(t: Recording) -> u64 { if t.reel.number == 0 { TAIL } else { TAPE_LONGEST } }
+
+/// Which part of the run a recording in pieces has, for a report.
+fn pieces_json(reel: TapeReel) -> str {
+    if reel.number == 0 { "" } else { ",\"pieces\":{\"from\":${reel.number},\"to\":${reel.number + reel.count - 1},\"before\":${reel.before}}" }
+}
+
 /// Copies the inputs before `until`. The first one already holds the opening stage.
 fn copy_prefix(mut tape: Tape, t: Recording, until: u32) fails { Refused } {
     if !tape.keep && t.mail.is_empty() { tape.length = until; return }
@@ -119,8 +129,11 @@ fn copy_prefix(mut tape: Tape, t: Recording, until: u32) fails { Refused } {
     }
 }
 
-fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs } fails { Refused } {
-    try { std.sys.Fs.write(save, tape.encode(t.seed, t.profile, hash))? } catch {
+/// A branch of a recording in pieces is one too, because its beginning may be in the middle of a run.
+fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+    let bytes = tape.encode(t.seed, t.profile, hash)
+    if t.reel.number != 0 { bytes = reel_write(bytes, t.reel)? }
+    try { std.sys.Fs.write(save, bytes)? } catch {
         std.sys.IoError { .. } => fail Refused { message: "Cannot write the recording to ${save}." },
     }
 }
@@ -135,7 +148,7 @@ fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
 /// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
 fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: Press, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
-    let tape = Tape { keep: save != "-", magic: t.magic }
+    let tape = Tape { keep: save != "-", magic: t.magic, most: tape_most(t) }
     copy_prefix(mut tape, t, at)?
     start.restore(mut run, t, at)?
     replay_step(mut run, t, press)?
@@ -157,7 +170,7 @@ fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: P
     let ended = members(run_state(run)?)
     if save != "-" { write_tape(tape, t, run.hash(), save)? }
     let replaced = press_json(t, press)
-    "{\"seed\":${t.seed},\"inputs\":${tape.length},${ended},\"parent\":${t.final_hash},\"at\":{\"tick\":${at},\"input\":${start.input},${start.state},\"replacement\":${replaced}}}\n"
+    "{\"seed\":${t.seed},\"inputs\":${tape.length},${ended}${pieces_json(t.reel)},\"parent\":${t.final_hash},\"at\":{\"tick\":${at},\"input\":${start.input},${start.state},\"replacement\":${replaced}}}\n"
 }
 
 /// One try. Its tape is only written when somebody keeps the try. `batch` is reused by every tick that needs it.
@@ -288,12 +301,12 @@ fn branch(t: Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE@ } fails 
         return fork(mut run, t, start, tick, press, policy, limit, save)?
     }
 
-    let report = "{\"seed\":${t.seed},\"inputs\":${t.length},${members(run_state(run)?)}"
+    let report = "{\"seed\":${t.seed},\"inputs\":${t.length},${members(run_state(run)?)}${pieces_json(t.reel)}"
     if at.is_some() { report.push(",\"at\":{\"tick\":${tick},\"input\":${start.input},${start.state}}") }
     report.push(",\"verified\":true")
     if practices {
         if start.over { fail Refused { message: "The run was already over before input ${tick}. Practice from an earlier one" } }
-        let g = Try { tape: Tape { keep: save != "-", magic: t.magic } }
+        let g = Try { tape: Tape { keep: save != "-", magic: t.magic, most: tape_most(t) } }
         if g.tape.keep { copy_prefix(mut g.tape, t, tick)? }
         report.push(",\"tries\":[")
         for i in 0..scripts.len() {

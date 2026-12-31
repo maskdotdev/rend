@@ -94,3 +94,25 @@ test "the bug recorder is a setting of typed games with limits of its own" {
         assert old.contains("recorder") && !old.starts_with("{")
     }
 }
+
+test "recordings come in pieces for a game that hears enough to fill one" {
+    provide { std.sys.MemFs } {
+        let heard = r#""renderer":"quads","messages":{"words":4,"queue":2}"#
+        assert field(std.json.Value.parse(configured("{$heard}")?)?, "tape").encode() == "null"
+        for (tape, good) in [(r#""tape":{"pieces":10}"#, "10"), (r#""tape":{"pieces":600}"#, "600")] {
+            assert field(std.json.Value.parse(reeling_said("{$heard,$tape}")?)?, "tape").encode() == "{\"pieces\":$good}"
+        }
+        assert reeling_said("{$heard,\"tape\":{\"pieces\":9}}")? == "game needs tape.pieces from 10 to 600"
+        assert reeling_said("{$heard,\"tape\":{\"pieces\":601}}")? == "game needs tape.pieces from 10 to 600"
+        assert reeling_said(r#"{"tape":{"pieces":60}}"#)? == "game needs messages beside tape.pieces. Without them an hour fits into one recording"
+    }
+}
+
+/// Like `configured`, with the recordings of the settings, which are checked before the inbox.
+priv fn reeling_said(source: str, root: str = "/work", home: str = "games/x") -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let raw = canonical(std.json.Value.parse(source)?)
+    let base = std.json.object()
+    for (key, value) in [("typed", std.json.Value.parse("true")?), ("history", std.json.Value.from_u64(32)), ("width", std.json.Value.from_u64(320)), ("height", std.json.Value.from_u64(200))] { base.push(key, value) }
+    if has(raw, "tape") { base.push("tape", field(raw, "tape")) }
+    try { inputs(raw, base.finish(), "game", root, home)?.encode() } catch { Invalid { message } => message }
+}

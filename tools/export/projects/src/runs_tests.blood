@@ -73,6 +73,8 @@ test "only a run that a page can have sent is kept" {
     ] { assert runs_judged(old, new) == "The page sent $says" }
     assert runs_judged("a ü 🎈", std.text.repeat("🎈", 100)) == ""
     assert runs_judged("\"tape\":\"T", "\"tape\":\"U") == "Replay file is not in MTH1 format"
+    // The first word of a recording in pieces, which no page of a playtest writes.
+    assert runs_judged("\"tape\":\"", "\"tape\":\"cGNzMQAA") == "The page sent no recording"
 }
 
 test "a note says when, where and under which rules" {

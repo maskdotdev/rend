@@ -93,7 +93,7 @@ priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -
     let policy = try { play_policy(q.project, q.given.lookup("policy"))? } catch {
         Invalid { message } => {
             if (field(q.project, "policies").at(0) ?? .Null).as_str() is .Some(name) {
-                message.push("\nTry ./rend inspect ${q.game} ${explain_shell(q.shown)} --why --policy $name")
+                message.push("\nTry ./rend inspect ${q.game} ${explain_shell(q.shown)}${q.part} --why --policy $name")
             }
             fail Invalid { message }
         },

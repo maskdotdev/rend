@@ -1,6 +1,6 @@
 // Reads a recording. The checks, their order and their sentences match openTape in platform/web/pixel-tape.mjs and
 // tools/pixels/tape.mjs. All of the file is checked before the first tick is played. The native recorder takes a copy
-// of this file, so it uses nothing else of this package but Invalid.
+// of this file and of tape_pieces.blood, so they use nothing else of this package but Invalid.
 namespace projects
 
 priv const TAPE_HEADER: u64 = 6 // magic, seed, profile, length, final hash, checksum
@@ -51,6 +51,8 @@ struct Recording {
     near: Vec<u32>,
     /// Where the messages of each tick are, or 0. Empty for a recording without messages.
     mail: Vec<u32>,
+    /// What it has beyond that when it came in pieces.
+    reel: TapeReel = TapeReel {},
 }
 
 /// One tick. Its messages are data[start..end], including the first screen.
@@ -65,13 +67,19 @@ priv fn tape_size(size: u64) fails { Invalid } {
 }
 
 priv fn tape_open(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid } {
+    if tape_pieced(bytes) { return tape_joined(format, bytes)? }
+    tape_read(format, bytes, TAPE_MOST)?
+}
+
+/// `most` is how many words of messages there may be.
+priv fn tape_read(format: TapeFormat, bytes: [u8], most: u64) -> Recording fails { Invalid } {
     let size = bytes.len()
     let magic: u32 = if size < 4 { 0 } else { std.bytes.load_u32_le(bytes, 0) }
     for one in format.retired { if one.magic == magic { fail Invalid { message: one.why.clone() } } }
     let tailed = format.hears && size >= (TAPE_HEADER + 2) * 4 && bytes[15] >= 128
     if !tailed {
         tape_size(size)?
-    } else if size % 4 != 0 || size > (TAPE_HEADER + TAPE_TICKS * 2 + TAPE_MOST + 1) * 4 {
+    } else if size % 4 != 0 || size > (TAPE_HEADER + TAPE_TICKS * 2 + most + 1) * 4 {
         fail Invalid { message: "Invalid message file size." }
     }
 
@@ -90,7 +98,7 @@ priv fn tape_open(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid 
     if tailed {
         if !sound { fail Invalid { message: "Replay checksum does not match." } }
         let used = data[count - 1].to_u64()
-        if used == 0 || used > TAPE_MOST || used + TAPE_HEADER + 3 > count {
+        if used == 0 || used > most || used + TAPE_HEADER + 3 > count {
             fail Invalid { message: "Invalid replay message block." }
         }
         tail = count - 1 - used

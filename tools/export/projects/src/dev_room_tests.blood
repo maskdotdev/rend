@@ -232,6 +232,9 @@ priv fn dev_says(mut dev: PictureHost, words: str) -> str needs { std.sys.Proces
     loop { let line = page_line(mut dev)?; if line.contains(words) { return line } }
 }
 
+/// Waits until the preview listens. Its launcher would miss a signal that comes earlier, and nobody would end it.
+priv fn dev_waits(mut dev: PictureHost) needs { std.sys.Process } { let _ = try { dev_says(mut dev, "\"urls\"")? } }
+
 /// The numbers at the start of a world, as a page has it now. In Orchard they are state, seat and tick, five for every
 /// walker, four for every leaf, five for every tree and every basket, three for every hat and then what the player has.
 priv fn dev_numbers(mut c: Chrome, tab: str) -> Vec<i64> needs { std.sys.Process } fails { Invalid } {
@@ -321,26 +324,31 @@ priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: st
 
 priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Invalid } { std.sys.Fs.write(file, bytes) ?? fail Invalid { message: "Cannot write $file" } }
 
+/// Orchard under another name, for a test that changes it.
+priv fn dev_copy(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let home = ".rend/qa/$name"
+    let seen: Set<str> = Set.new()
+    let files: Vec<Watched> = []
+    dev_below("$root/tests/games/orchard", mut seen, mut files)
+    for file in files {
+        let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
+        if path_is_dir(file.path) { build_make(to)?; continue }
+        build_write(to, path_read(file.path)?.replace("orchard_window", name))?
+    }
+    home
+}
+
 @tag("browser") @timeout(ms: 180000)
 test "dev room: three windows meet, an edit starts a new match and nothing is left behind" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        // Its rules change, so it is a copy with a name of its own.
         let name = "orchard${std.sys.Process.pid()}"
-        let home = ".rend/qa/$name"
-        let seen: Set<str> = Set.new()
-        let files: Vec<Watched> = []
-        dev_below("$root/tests/games/orchard", mut seen, mut files)
-        for file in files {
-            let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
-            if path_is_dir(file.path) { build_make(to)?; continue }
-            build_write(to, path_read(file.path)?.replace("orchard_window", name))?
-        }
+        let home = dev_copy(root, name)?
         let pictures = "$root/.rend/qa/dev-room"
         build_make(pictures)?
         let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--players", "3", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
         let said = match try { chrome_open()? } {
-            .Err(Invalid { message }) => message,
+            .Err(Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_meeting(mut c, mut dev, "$root/$home", pictures)? }
                 let thrown = chrome_close(move c)
@@ -351,8 +359,12 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
         picture_leave(move dev)
         for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
         assert said == ""
-        let left: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list("$root/.rend/pixels/rooms/orchard")? if entry.name.starts_with("dev-")]
-        assert left.is_empty()
+        // Another test can play in this room at the same time. What belongs to a process that has ended is left behind.
+        for entry in std.sys.Fs.list("$root/.rend/pixels/rooms/orchard")? {
+            if !entry.name.starts_with("dev-") { continue }
+            let owner = std.num.parse_u64(entry.name.split("-")[1]) ?? 0
+            assert (try { std.sys.Process.kill(owner, 0)? }) is .Ok(_)
+        }
     }
 }
 
@@ -406,7 +418,7 @@ test "dev room: a second game takes the same way, with keys and with a finger" {
         build_make(pictures)?
         let dev = picture_host(root, "$root/rend", ["dev", "./tests/games/ring", "--players", "4", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
         let said = match try { chrome_open()? } {
-            .Err(Invalid { message }) => message,
+            .Err(Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_ring(mut c, mut dev, pictures)? }
                 let thrown = chrome_close(move c)
@@ -416,5 +428,56 @@ test "dev room: a second game takes the same way, with keys and with a finger" {
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
         picture_leave(move dev)
         assert said == ""
+    }
+}
+
+/// Somebody plays for longer than two pieces and saves. The recording is all that is used afterwards.
+priv fn dev_reels(mut c: Chrome, mut dev: PictureHost, root: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let urls = stage_strings(field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
+    let tabs: Vec<str> = []
+    for i in 0..2u64 {
+        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        dev_enters(mut c, tabs[i], "$i")?
+    }
+    for (code, ticks) in [("ArrowRight", 500u64), ("ArrowDown", 900), ("ArrowLeft", 1310)] {
+        c.hold(tabs[0], code)?
+        c.until(tabs[0], "'' + (rendTest.stats().recorded > $ticks)", "true")?
+    }
+    c.press(tabs[0], "V")?
+    build_save("$root/$home/one.orc", c.save()?)?
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "dev room: what a page recorded in a room plays without it, from every piece" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let name = "orchardreel${std.sys.Process.pid()}"
+        let home = dev_copy(root, name)?
+        let settings = path_read("$root/$home/export.json")?
+        build_write("$root/$home/export.json", single_change(settings, "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?)?
+        let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--players", "2", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { chrome_open()? } {
+            .Err(Invalid { message }) => { dev_waits(mut dev); message },
+            .Ok(c) => {
+                let done = try { dev_reels(mut c, mut dev, root, home)? }
+                let thrown = chrome_close(move c)
+                "${pond_said(done)}$thrown"
+            },
+        }
+        std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
+        picture_leave(move dev)
+        let shown: Vec<str> = []
+        if said == "" {
+            for part in ["", "--piece 1", "--piece 2", "--piece 2-", "--piece 3", "--piece 2-3 --at 600"] {
+                let args: Vec<str> = ["replay", "./$home", "$root/$home/one.orc"]
+                if part != "" { for word in part.split(" ") { args.push(word.clone()) } }
+                let done = build_run("$root/rend", args, root)?
+                let (r, reel) = (html_json(done.out), field(html_json(done.out), "pieces"))
+                shown.push(if done.status == 0 { "${typed_whole(reel, "from")}-${typed_whole(reel, "to")} ${typed_flag(r, "verified")}" } else { done.err })
+            }
+        }
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        assert said == ""
+        assert shown == ["1-3 true", "1-1 true", "2-2 true", "2-3 true", "3-3 true", "2-3 true"]
     }
 }

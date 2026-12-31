@@ -115,7 +115,7 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
     let _ = pace_address(ask.host, ask.port)?
     let tape: Vec<u8> = []
     if ask.replay != "" {
-        tape = player_bytes(path_resolve(cwd, ask.replay))?
+        tape = tape_whole(tape_format(project), player_bytes(path_resolve(cwd, ask.replay))?)?
         let ticks = tape_open(tape_format(project), tape)?.length.to_u64()
         // Three seconds to warm up and one left before the controls go back to the player.
         if ticks < 300 { fail Invalid { message: "${ask.replay} is ${report_fixed(ticks.to_f64() / 60.0, 1)} seconds long, and measuring takes at least 5" } }

@@ -74,7 +74,7 @@ priv fn picture_reel(m: WasmModule, bytes: [u8], project: std.json.Value, art: [
     let seat = runs_seat(m, bytes, project, names, true, live, true)?
     let view = picture_view(m, mut seat, project, art)?
     let initial = if tape.until > tape.first { [word for word in tape.data[tape.first..tape.until]] } else { seat.game.initial.clone() }
-    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), initial)?
+    runs_begin(m, mut seat, tape, initial)?
     let reel = PictureReel { seat, view }
     picture_before(mut reel.seat)
     reel

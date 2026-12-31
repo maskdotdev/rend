@@ -36,7 +36,7 @@ function mask(name, value, low) {
 export function tapeFormat({ words, width, height, keys, tape, save, messages, screen, fingers, wheel, typing, pictures }) {
   if (!tape || typeof tape !== "object") throw Error("Recordings need tape settings")
   for (const key of Object.keys(tape)) {
-    if (!["magic", "profile", "extension", "retired"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
+    if (!["magic", "profile", "extension", "retired", "pieces"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
   }
   const names = tape.magic
   if (!Array.isArray(names) || !names.length || names.length > 32 || new Set(names).size !== names.length ||

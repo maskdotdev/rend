@@ -1,0 +1,215 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "pieces:" --engine native
+//
+// Recordings that come in pieces, asked from outside. The module of a page writes them, as it does for a player, and says
+// what the world was before every tick. The commands play in machine code and have to say the same from every piece on.
+// The game hears messages and has no room, because nothing here is about rooms.
+
+const HEARS: [(str, str); 1] = [
+    ("    fn draw(w: Self,", "    // A gust carries the moth.\n    fn receive(mut w: Self, kind: u32, words: [u32]) {\n        if kind == 16 && words.len() == 1 { w.x = std.num.min(w.x + words[0].to_i32(), WIDTH - 1); w.lights[7].drop += 1000 }\n    }\n\n    fn draw(w: Self,"),
+]
+const IN_PIECES: str = "\"messages\": { \"words\": 1, \"queue\": 2 },\n  \"tape\": { \"pieces\": 10, "
+const REEL: u64 = 600 // ticks
+
+/// The moth with messages and pieces of ten seconds. It cannot be hit, so that a run lasts as long as a test wants.
+fn reeling(root: str) -> Moth needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let edits = HEARS.to_vec()
+    edits.push(("                w.outcome = 2\n                return\n", "                w.passed += 100\n"))
+    edits.push(("if w.tick == LONG { w.outcome = 1 }", "if w.tick == LONG * 10 { w.outcome = 1 }"))
+    let m = moth(root, edits)?
+    edit("${m.home}/export.json", "\"tape\": { ", IN_PIECES)?
+    m
+}
+
+/// Keys that change every so often, and a gust before, at and after every joint.
+fn gusts(ticks: u64) -> Vec<projects.Moved> {
+    let out: Vec<projects.Moved> = []
+    for t in 0..ticks {
+        let one = projects.Moved { keys: [0u32, 1, 2, 2, 1][t / 37 % 5] }
+        let at = t % REEL
+        if at < 2 || at == 77 || at == REEL - 1 { one.words = [16, 1, (t / REEL + 3).to_u32()] }
+        if t % REEL == 0 { one.words = [16, 1, 2, 16, 1, 5] }
+        out.push(one)
+    }
+    out
+}
+
+/// The run as a page plays and writes it.
+fn reeled(m: Moth, seed: u32, moves: [projects.Moved]) -> projects.Reeled
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken } { reeled_at(m.root, m.home, seed, moves)? }
+
+fn reeled_at(root: str, home: str, seed: u32, moves: [projects.Moved]) -> projects.Reeled
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken } {
+    projects.witness_reel(root, home, seed, moves) catch { projects.Invalid { message } => fail broken(message) }
+}
+
+fn together(pieces: [Vec<u8>], from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..to { for byte in pieces[i] { out.push(byte) } }
+    out
+}
+
+/// A field of the world, by its number.
+fn seen(said: std.json.Value, name: str) -> str { text(said, "at.world.$name") }
+
+@timeout(ms: 600000)
+test "pieces: every piece plays alone and all of them together, and each question has the same answer" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = reeling(root)?
+        defer { m.gone() }
+        let (length, seed) = (2 * REEL + 250, 7u32)
+        let moves = gusts(length)
+        let run = reeled(m, seed, moves)?
+        assert run.pieces.len() == 3 && run.worlds.len() == length + 1
+        let (whole_one, late) = ("${m.home}/all", "${m.home}/late")
+        write(whole_one, together(run.pieces, 0, 3))?
+        write(late, together(run.pieces, 1, 3))? // somebody who kept only what came last
+        let end = "${hashed(run.worlds[length])}"
+
+        // The same run as one ordinary recording, written by another part of the tools, ends in the same world.
+        write("${m.home}/plain", projects.moves_file(root, m.home, seed, moves)?)?
+        let plain_one = report(root, ["replay", m.home.clone(), "${m.home}/plain"])?
+        assert text(plain_one, "hash") == end && text(plain_one, "inputs") == "$length" && text(plain_one, "pieces") == "null"
+        let all = report(root, ["replay", m.home.clone(), whole_one.clone()])?
+        assert text(all, "hash") == end && text(all, "inputs") == "$length" && text(all, "verified") == "true"
+        assert text(all, "pieces.from") == "1" && text(all, "pieces.to") == "3" && text(all, "pieces.before") == "0"
+
+        // The file, the option, the ticks before it and the ticks in it.
+        for (from_late, piece, first, before, ticks) in [
+            (false, "1", 1u64, 0u64, REEL), (false, "2", 2, REEL, REEL), (false, "3", 3, 2 * REEL, 250), (false, "1-2", 1, 0, 2 * REEL),
+            (false, "2-3", 2, REEL, REEL + 250), (false, "2-", 2, REEL, REEL + 250), (true, "", 2, REEL, REEL + 250), (true, "3", 3, 2 * REEL, 250)
+        ] {
+            let file = if from_late { late.clone() } else { whole_one.clone() }
+            let part: Vec<str> = if piece == "" { [] } else { ["--piece", piece.clone()] }
+            let done = report(root, joined(["replay", m.home.clone(), file.clone()], part))?
+            assert "$piece ${text(done, "hash")} ${text(done, "inputs")}" == "$piece ${hashed(run.worlds[before + ticks])} $ticks"
+            assert text(done, "pieces.from") == "$first" && text(done, "pieces.before") == "$before" && text(done, "seed") == "$seed"
+            // Inputs count from where the first piece begins. The last one lies beyond a joint if there is one.
+            for tick in [0u64, 1, 77, ticks - 1, ticks] {
+                let said = report(root, joined(["inspect", m.home.clone(), file.clone(), "--at", "$tick", "--json"], part))?
+                let world = run.worlds[before + tick]
+                assert "$piece $tick ${seen(said, "tick")} ${seen(said, "x")} ${seen(said, "passed")}" == "$piece $tick ${world[0]} ${world[4]} ${world[3]}"
+            }
+            // The module of a page draws the same picture there.
+            if !from_late && (piece == "2-3" || piece == "3") {
+                let (here, there) = ("${m.home}/here-$first.png", "${m.home}/there-$first.png")
+                let _ = told(root, joined(["replay", m.home.clone(), file.clone(), "--at", "70", "--frame", here.clone()], part))?
+                let _ = told(root, ["replay", m.home.clone(), "${m.home}/plain", "--at", "${before + 70}", "--frame", there.clone()])?
+                assert bytes(here)? == bytes(there)?
+            }
+            let track = at(report(root, joined(["inspect", m.home.clone(), file.clone(), "--track", "x", "--json"], part))?, "track")
+            assert list(at(track, "x.values")) == ["${run.worlds[before + i][4]}" for i in 0..ticks + 1]
+        }
+    }
+}
+
+@timeout(ms: 600000)
+test "pieces: a branch of any piece is a recording in pieces again" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = reeling(root)?
+        defer { m.gone() }
+        let moves = gusts(3 * REEL - 20)
+        let run = reeled(m, 9, moves)?
+        let file = "${m.home}/late"
+        write(file, together(run.pieces, 1, 3))?
+        // Other keys in the tick before the joint and in the one after it.
+        for (name, at_tick) in [("a", 40u64), ("b", REEL - 1), ("c", REEL), ("d", 2 * REEL - 25)] {
+            let to = "${m.home}/$name"
+            let forked = report(root, ["fork", m.home.clone(), file.clone(), "--at", "$at_tick", "--keys", "left", "--recorded", "--save", to.clone()])?
+            let other = gusts(3 * REEL - 20)
+            other[REEL + at_tick].keys = 1
+            let truth = reeled(m, 9, other)?
+            assert "$name ${text(forked, "hash")}" == "$name ${hashed(truth.worlds[3 * REEL - 20])}"
+            assert text(forked, "pieces.from") == "2" && text(forked, "pieces.before") == "$REEL"
+            // The page would have written the same bytes, except for what is left of the player's last piece.
+            assert bytes(to)? == together(truth.pieces, 1, 3)
+            assert text(report(root, ["replay", m.home.clone(), to])?, "hash") == text(forked, "hash")
+        }
+        // The piece that was chosen for a branch has its number.
+        let one = report(root, ["fork", m.home.clone(), file.clone(), "--piece", "3", "--at", "5", "--keys", "right", "--policy", "still", "--ticks", "700", "--save", "${m.home}/long"])?
+        assert text(one, "pieces.from") == "3"
+        let again = report(root, ["replay", m.home.clone(), "${m.home}/long"])?
+        assert text(again, "hash") == text(one, "hash") && text(again, "pieces.from") == "3" && text(again, "pieces.to") == "4"
+    }
+}
+
+@timeout(ms: 600000)
+test "pieces: damage, a gap and another build are named, and a player gets the whole run or a word why not" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = reeling(root)?
+        defer { m.gone() }
+        let run = reeled(m, 3, gusts(2 * REEL + 100))?
+        let file = "${m.home}/one"
+        write(file, together(run.pieces, 0, 3))?
+        // One bit in the second piece.
+        let hurt = run.pieces.clone()
+        hurt[1] = bent(hurt[1], hurt[1].len() / 4 - 3)
+        write("${m.home}/hurt", together(hurt, 0, 3))?
+        let said = refused(root, ["replay", m.home.clone(), "${m.home}/hurt"])?
+        assert said.contains("iece 2") && said.contains("--piece")
+        for piece in ["1", "3"] { assert text(report(root, ["replay", m.home.clone(), "${m.home}/hurt", "--piece", piece.clone()])?, "verified") == "true" }
+        assert refused(root, ["replay", m.home.clone(), "${m.home}/hurt", "--piece", "2"])?.contains("iece 2")
+        // One piece is missing.
+        let gap = together(run.pieces, 0, 1)
+        for byte in run.pieces[2] { gap.push(byte) }
+        write("${m.home}/gap", gap)?
+        assert refused(root, ["replay", m.home.clone(), "${m.home}/gap"])?.contains("iece 2")
+        for (piece, why) in [("4", "piece"), ("0", "--piece takes one piece"), ("3-2", "--piece takes one piece"), ("x", "--piece takes one piece")] {
+            assert refused(root, ["replay", m.home.clone(), file.clone(), "--piece", piece.clone()])?.contains(why)
+        }
+        assert refused(root, ["replay", m.home.clone(), file.clone(), file.clone(), "--piece", "1"])?.contains("single recording")
+
+        // A player starts from the beginning of a run, so it cannot take what is left without it.
+        assert refused(root, ["replay", m.home.clone(), file.clone(), "--piece", "2-", "--target", "web"])?.contains("begins with piece 2")
+
+        // Other rules part from it in the first piece. The third one alone begins in a recorded world, and its end differs.
+        m.rewrite("w.passed += 1\n", "w.passed += 2\n")?
+        let parted = refused(root, ["replay", m.home.clone(), file.clone()])?
+        assert parted.contains("Before input $REEL, where piece 2 begins") && parted.contains("first differ at moment ")
+        assert refused(root, ["replay", m.home.clone(), file.clone(), "--piece", "3"])?.contains("--piece 3 --against ")
+
+        // A later piece brings a world along, so it needs the same fields. The first one begins with the seed.
+        m.rewrite("    x: i32 = 160,\n", "    x: i32 = 160, dust: u32 = 0,\n")?
+        assert refused(root, ["replay", m.home.clone(), file.clone(), "--piece", "2"])?.contains("comes from a build with another World")
+    }
+}
+
+/// Words of a piece before its state, and where it says how many of them are the world and how many follow it.
+const FRONT: u64 = 13
+
+@timeout(ms: 600000)
+test "pieces: what a server was asked goes on in the next piece" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "market")?
+        defer { remove([dir.clone()]) }
+        let _ = run("/bin/cp", ["-R", "$root/tests/games/market", "$dir/market"])?
+        let game = "$dir/market"
+        edit("$game/export.json", "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?
+        // Nobody answers, and the game asks all the same. It does so once more right before the joint.
+        edit("$game/src/market.blood", "if line > 2 { let _ = w.server.ask([HERE])", "if line != CONNECTED { let _ = w.server.ask([HERE])")?
+        let length = REEL + 200
+        let moves: Vec<projects.Moved> = [projects.Moved { keys: if t % 100 == 99 { 1u32 } else { 0 } } for t in 0..length]
+        let run = reeled_at(root, game, 5, moves)?
+        assert run.pieces.len() == 2
+        let late = run.pieces[1].clone()
+        let (world, rest) = (std.bytes.load_u32_le(late, 32).to_u64(), std.bytes.load_u32_le(late, 36).to_u64())
+        assert rest > 0
+        let kept = [std.bytes.load_u32_le(late, 4 * (FRONT + world + i)) for i in 0..rest]
+        assert kept.view_of().any({ word => word == 3 })
+        write("$dir/all", together(run.pieces, 0, 2))?
+        for (part, inputs) in [("1-2", length), ("2", 200)] {
+            let done = report(root, ["replay", game.clone(), "$dir/all", "--piece", part.clone()])?
+            assert "${text(done, "hash")} ${text(done, "inputs")}" == "${hashed(run.worlds[length])} $inputs"
+        }
+        // Written once more by the terminal, the second piece has the same bytes, with what was asked in its front.
+        for (part, from) in [("1-2", 0u64), ("2", 1)] {
+            let _ = report(root, ["fork", game.clone(), "$dir/all", "--piece", part.clone(), "--at", "0", "--keys", "0", "--recorded", "--save", "$dir/again-$part"])?
+            assert bytes("$dir/again-$part")? == together(run.pieces, from, 2)
+        }
+    }
+}

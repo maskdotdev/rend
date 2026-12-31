@@ -188,6 +188,14 @@ priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.V
     // Only typed games can go back to any input.
     let at: Option<u64> = .None
     if rematch && typed_flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(play_whole(text, "at", 0, PLAY_MOST_TICKS - 1)?) } }
-    let opened = launch_players(root, q.project, target, Launch { file: q.file.clone(), tape: player_bytes(q.file)?, rematch, at })?
+    let tape = player_bytes(q.file)?
+    let file = q.file.clone()
+    if tape_pieced(tape) {
+        // The Mac player opens a file, and goes on reading it after this command.
+        tape = tape_whole(tape_format(q.project), tape)?
+        file = "$root/.rend/pixels/${explain_text(q.project, "name")}/${kept_hash([std.text.to_hex(tape)])[..24]}.${explain_text(field(q.project, "tape"), "extension")}"
+        packet_publish(file, tape)?
+    }
+    let opened = launch_players(root, q.project, target, Launch { file, tape, rematch, at })?
     assess_with(report, "opened", opened)
 }

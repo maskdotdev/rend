@@ -178,6 +178,7 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
         out.push(player_export("transport_event", "(state: u64, kind: u32, line: u32, stream: u32, code: u32, ms: f64, bytes: [u8]) { room_page.event(state, kind, line, stream, code, ms, bytes) }"))
         out.push(player_export("transport_order", "(state: u64, mut into: [u8]) -> u32 { room_page.order(state, mut into) }"))
     }
+    if player_reels(job) { out.push(pieces_text(project)) }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
     if job.developer != "" { out.push(player_answers(job, defines)) }
     if job.developer == "press" {

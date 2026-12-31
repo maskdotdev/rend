@@ -1,18 +1,22 @@
 namespace worker_entry
 
-// The recordings of this game. tape.blood reads them. It is the reader of ./rend runs, copied beside this file.
+// The recordings of this game. tape.blood and tape_pieces.blood read them. They are the reader of ./rend runs, copied
+// beside this file.
 
 const DECODE_KEYS: u32 = @KEYS@
 const DECODE_QUEUE: u32 = @QUEUE@
 
 struct Invalid { message: str }
 
-fn decode(bytes: [u8]) -> Recording fails { Refused } {
-    let format = TapeFormat {
+fn decode_format() -> TapeFormat {
+    TapeFormat {
         magics: [@MAGICS@], // one for each version of the rules, oldest first
         names: @MAGICNAMES@, retired: [@RETIRED@],
         keys: DECODE_KEYS, profile: PROFILE, width: @BOUNDX@, height: @BOUNDY@, down: Y_SHIFT, run: RUN_SHIFT,
         hears: INBOX_ROOM != 0, queue: DECODE_QUEUE, words: @MESSAGEWORDS@, engine: [@ENGINE@], first: @FIRST@,
     }
-    tape_open(format, bytes) catch { Invalid { message } => fail Refused { message } }
+}
+
+fn decode(bytes: [u8]) -> Recording fails { Refused } {
+    tape_open(decode_format(), bytes) catch { Invalid { message } => fail Refused { message } }
 }

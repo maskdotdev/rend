@@ -48,7 +48,7 @@ priv fn sample_opening(seat: RunsSeat, tape: Recording) -> Vec<u32> {
 /// Repeats recorded inputs in the memory that a seat has left behind and gives the hash at the end.
 priv fn sample_repeat(kit: SampleKit, mut seat: RunsSeat, tape: Recording) -> u32 fails { Invalid } {
     let opening = sample_opening(seat, tape)
-    runs_open(kit.module, mut seat, tape.seed, tape.profile, tape.version.to_u64(), opening)?
+    runs_begin(kit.module, mut seat, tape, opening)?
     for tick in 0..tape.length {
         let press = tape.input(tick)
         runs_step(kit.module, mut seat, press, tape.data[press.start..press.end])?
@@ -64,7 +64,7 @@ priv fn sample_begin(kit: SampleKit, task: SampleTask, every: u64) -> SampleRun 
     let pressed = picture_room(m, mut seat.machine, 3)?.at
     let view: Option<PictureView> = if draws { .Some(picture_view(m, mut seat, kit.project, kit.art)?) } else { .None }
     let opening = sample_opening(seat, tape)
-    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), opening)?
+    runs_begin(m, mut seat, tape, opening)?
     let length = tape.length.to_u64()
     SampleRun {
         seat, view, note: tape_note(kit.format, opening), played: SamplePlayed { ran: true }, pressed, own: sample_own(task.player),
