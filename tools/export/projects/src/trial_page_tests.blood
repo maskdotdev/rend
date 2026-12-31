@@ -327,6 +327,39 @@ test "trial page: it opens offline with its save, keeps progress and then forget
     }
 }
 
+/// Opens a page that reads its save first of all, has it do something, closes the window and returns what it read and what is left.
+priv fn probe_leave(kind: str, does: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid, Unshown } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    let early = "<!doctype html><script>const first = localStorage.getItem('rend.lamp')</script>"
+    let path = lab_page(made.dir, probe_page(release_lamp(), 5, "").replace("<!doctype html>", early))?
+    let ask = TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .Some(3) }
+    let (p, _) = page_open(kind, page_browser(kind, false)?, false, ask)?
+    defer page_close(move p)
+    let first = page_look(mut p, "function () { $does; return first }", PAGE_ANSWER)?.as_str() ?? "nothing"
+    probe_shut(mut p)?
+    let left = page_save(mut p)?
+    "$kind read $first and left ${if left is .Some(word) { "$word" } else { "nothing" }}"
+}
+
+// Chromium used to lose the save about once in four times, so one good run says little.
+@tag("browser")
+@timeout(ms: 240000)
+test "trial page: every page shares its storage with the one that looks for the last save" {
+    provide { std.sys.Host } {
+        for _ in 0..16 { assert probe_leave("chromium", "localStorage.setItem('rend.lamp', '5')")? == "chromium read 3 and left 5" }
+        assert probe_leave("webkit", "localStorage.setItem('rend.lamp', '5')")? == "webkit read 3 and left 5"
+    }
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: a save that the game removed does not come back" {
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] { assert probe_leave(kind, "localStorage.removeItem('rend.lamp')")? == "$kind read 3 and left nothing" }
+    }
+}
+
 @tag("browser")
 @timeout(ms: 60000)
 test "trial page: a browser that quits counts, and one that never opens a page does not" {
