@@ -364,6 +364,20 @@ test "a window learns that the room is full, over, in other hands or a new one" 
     e.m.host.heard(900, net.CONTROL, Hello { kind: TICKET, stamp: e.m.host.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }.write().view_of(), e.m.now)
     e.run(1000)
     assert e.w.inside.state == TAKEN
+    // The match ends. Its room takes nobody any more, and the next one does.
+    let e = evening(13, 2, Road { delay_ms: 20 })
+    e.presses(4000, JOINS)
+    assert e.w.inside.state == PLAYING
+    e.m.host.close(e.m.now)
+    e.run(1000)
+    assert e.w.inside.state == OVER
+    e.presses(1000, JOINS)
+    assert e.w.inside.state == OVER
+    e.m.restart(98)
+    e.run(1000)
+    assert e.w.inside.state == OVER
+    e.presses(4000, JOINS)
+    assert e.w.inside.state == PLAYING && e.strange == 0 && e.replays()
     let e = evening(12, 2, Road { delay_ms: 20 })
     e.presses(4000, JOINS)
     e.m.restart(99)

@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 114] = [
+priv const ROOM_GUARDS: [Guard; 115] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -95,6 +95,7 @@ priv const ROOM_GUARDS: [Guard; 114] = [
     Guard { name: "a picture is whole or not there", file: "rooms/window", from: "    let next = place * stride\n", to: "    let next = place * stride\n    i.place = place.to_u32()\n", finds: "a world believes only what" },
     Guard { name: "more than a world has places for waits a step", file: "rooms/player", from: " || (once > 0 && once + one.once > AT_ONCE)", to: "", finds: "a window that is away for a moment" },
     Guard { name: "a world that asks is told everything", file: "rooms/player", from: "    if words[0] & NEEDS != 0 { p.anew = true }\n", to: "", finds: "whoever leaves gives the seat back" },
+    Guard { name: "a match that ended is no server that is gone", file: "rooms/player", from: " .Over => OVER,", to: "", finds: "a window learns that" },
     Guard { name: "a room that began anew is told anew", file: "rooms/player", from: "p.begun = g.begun; p.anew = true;", to: "p.begun = g.begun;", finds: "a window learns that" },
     Guard { name: "a hidden window says that it is there", file: "rooms/player", from: "    if g.pace.steers(now, SPARE) is .Some(tick) { if tick > g.holds.last { g.holds.say(tick, Hold {}) } }\n    g.says(now)\n", to: "", finds: "a hidden window stays in the room" },
     Guard { name: "a hidden window leaves after a minute", file: "rooms/player", from: "    if now > p.last + STAYS_NS { p.rests = true; p.closes = true; g.anew = false; g.welcomed = 0; return }\n", to: "", finds: "a hidden window stays in the room" },
