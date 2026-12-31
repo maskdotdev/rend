@@ -49,6 +49,8 @@ priv fn room_staged(root: str, project: std.json.Value, mut files: Map<str, str>
     let home = explain_text(project, "home")
     let folder = stage_path(root, explain_text(project, "name"), home, own)
     if !files.contains(path_join(folder, "package.blood")) {
+        // The painter of a game is a program of its own and need not know the room.
+        if !files.contains(stage_path(root, explain_text(project, "name"), home, path_join(home, "package.blood"))) { return }
         let way = path_relative(path_resolve(root, home), path_resolve(root, own))
         fail Invalid { message: "${path_join(home, "package.blood")} needs the package of its room: Dep { name: \"$name\", source: .Path { path: \"$way\" } }" }
     }

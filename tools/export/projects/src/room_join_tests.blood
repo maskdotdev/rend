@@ -43,6 +43,7 @@ test "a build gets the records and the window beside the room's own rules" {
         room_fixture()?
         let project = parse_settings(r#"{"name":"duck","home":"games/duck","room":{"home":"games/duck/room","name":"pond"}}"#)?
         let none = Map.new<str, str>()
+        none.insert("games/duck/package.blood", "")
         assert room_staged_message(project, mut none) == "games/duck/package.blood needs the package of its room: Dep { name: \"pond\", source: .Path { path: \"room\" } }"
         let files = Map.new<str, str>()
         files.insert("games/duck/room/package.blood", ROOM_PACKAGE.clone())
@@ -51,6 +52,11 @@ test "a build gets the records and the window beside the room's own rules" {
         assert (files.lookup("games/duck/room/src/window.blood") ?? "").contains("pub struct Window")
         // The same files again would overwrite what an author wrote.
         assert room_staged_message(project, mut files).starts_with("games/duck/room/src/records.blood has a name that Rend needs")
+        // A painter is built without its game and gets nothing, unless it uses the room's package itself.
+        let painter = Map.new<str, str>()
+        painter.insert("games/duck/painter/package.blood", "")
+        room_staged("/repo", project, mut painter)?
+        assert painter.len() == 1
         // A game without a room gets nothing.
         let other = Map.new<str, str>()
         room_staged("/repo", parse_settings(r#"{"name":"duck","home":"games/duck"}"#)?, mut other)?
