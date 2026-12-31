@@ -1,0 +1,47 @@
+namespace rooms
+
+// A line without delay or loss, from the rules straight to a window. The seat need not be taken.
+pub struct Watch {
+    pub seat: u64,
+    pub seen: bool = false,
+    priv tick: u32 = 0,
+    priv kept: Table = Table {}
+}
+
+pub fn Watch.new(seat: u64) -> Watch { Watch { seat } }
+
+/// Whether the window has asked to join. Until then it ignores even a whole picture.
+pub fn wants(words: [u32]) -> bool { words.len() >= 3 && words[0] & WANTS != 0 }
+
+/// Adds a room tick to this step's news. Two ticks can fall in one step of a slower window. Both sets
+/// of changes have to arrive in order, and nothing needs predicting beyond the last picture.
+pub fn Watch.picture<R: Room>(mut w: Watch, r: Replay<R>, mut news: Vec<u32>) fails { Parted } {
+    let tick = r.tick
+    let v = View {}
+    R.view(r.room, w.seat, mut v)
+    if !v.rows.is_empty() { w.seen = true }
+    let s = sight(v, r.plan.shapes, true)
+    if s.wrong != 0 { fail Parted { tick, why: "The view of seat ${w.seat} has a repeated record or one outside its limits." } }
+    if news.is_empty() {
+        news.push(PLAYING | (if w.tick == 0 { FRESH } else { 0 }) | (w.seat.to_u32() << 8) | (1 << 16))
+        news.push(tick)
+        news.push(tick)
+        news.push(0)
+    }
+    news[1] = tick
+    news[2] = tick
+    let squeezed = 0u64
+    let (rows, whole) = pack_rows(s.newest, r.plan.shapes, false, NEWS_WORDS * 4, tick, mut squeezed)
+    let picture = Handed { what: PICTURE, at: 0, tick, once: 0, bytes: move rows }
+    picture.write(mut news)
+    for bytes in move changes(w.kept, s, r.plan.shapes, tick) {
+        let change = Handed { what: CHANGES, at: 0, tick, once: 0, bytes: move bytes }
+        change.write(mut news)
+    }
+    if !whole || news.len() > NEWS_WORDS { fail Parted { tick, why: "The whole view of seat ${w.seat} does not fit in one step of the window." } }
+    w.kept = s.kept
+    w.tick = tick
+}
+
+/// The last picture stays where it was.
+pub fn Watch.over(w: Watch) -> Vec<u32> { [OVER | (w.seat.to_u32() << 8), w.tick, w.tick, 0] }

@@ -327,6 +327,19 @@ A match like the first one with all 16 players on the Mac itself, as programs ov
 
 A recording is only as trustworthy as whoever gave it to you. It is read within its bounds, but a made-up one can hold a state that no match could reach.
 
+### Watch from one seat
+
+```sh
+./rend room GAME --watch match.rpc --seat 1 --save night.tape
+./rend inspect GAME night.tape --at 120
+./rend room GAME --watch match.rpc --sheet match.png
+./rend room GAME --watch match.rpc --sheet finish.mp4 --at 600-780
+```
+
+Name the game with the window. For Arena that is `tests/games/ring`. The first policy joins, then the window sees what the rules showed that seat, even while it was empty. Nothing comes late. The last picture stays for a second.
+
+Seats start at 0. Without `--save` the recording goes beside the match, as `match.rpc.seat-0.orc` for Orchard. With [pictures](pixels.md#see-a-whole-run-at-once) it stays only if you ask to save it. Use `--frame` or `--sheet` as with replay. Count inputs of the window at 60 a second, including the steps it took to join (`joined` in the report).
+
 ## Who gets in
 
 The room never sees a password. Whoever knows the players, such as a login service, asks the room for a ticket and hands it to the player.

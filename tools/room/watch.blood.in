@@ -1,0 +1,117 @@
+namespace room_entry
+
+// Play the window with the same script interface as a headless replay. Its only inputs after
+// joining are the news from the room. Copy the world only where a piece begins or ends.
+const RULES: rend.play.Rules = rend.play.Rules { @RULES@ }
+const BOX: rend.play.Inbox = rend.play.Inbox { @INBOX@ }
+const SHAPE: reels.Shape = @SHAPE@
+const REST: u64 = @HISTORY@ - @REST@
+const SPAN: u64 = std.mem.size_of<@GAME@.World>()
+const SECOND: u64 = 60
+
+shareable extern service Snapshot {
+    fn copy(@ptr mut to: [u32], from: @GAME@.World, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+}
+
+struct Film {
+    world: [@GAME@.World; 1] = [@GAME@.World {}],
+    history: Vec<u32> = Vec.filled(@HISTORY@, 0u32),
+    output: Vec<u32> = Vec.filled(rend.play.OUTPUT, 0u32),
+    state: Vec<u32>,
+    piece: Vec<u32>,
+    saved: std.bytes.Bytes = std.bytes.Bytes.new(),
+    inputs: u64 = 0,
+    pieces: u64 = 0
+}
+
+fn Film.begin(mut f: Film, seed: u32) needs { Snapshot } fails { rooms.Parted } {
+    let none: [@GAME@.World; 0] = []
+    if rend.play.open<@GAME@.World>(RULES, seed, 0, 1, 0, mut f.world, mut f.history, mut none, mut f.output, BOX) != 1 {
+        fail rooms.Parted { tick: 0, why: "The window refused to open." }
+    }
+    let _ = Snapshot.copy(mut f.state, f.world[0], std.ffi.CSize.from_u64(SPAN))
+    if !reels.begin(mut f.piece, SHAPE, seed, 0, f.state, f.history.view_of()[REST..], f.output) {
+        fail rooms.Parted { tick: 0, why: "The first piece of the window recording did not fit." }
+    }
+}
+
+fn Film.step(mut f: Film, keys: u32, news: [u32], tick: u32, last: bool = false) needs { Snapshot } fails { rooms.Parted } {
+    let at = rend.play.NOTES + 2 + BOX.words.to_u64()
+    let length = if news.is_empty() { 0u64 } else { 2 + news.len() }
+    if length > 0 {
+        f.history[at] = rooms.NEWS
+        f.history[at + 1] = news.len().to_u32()
+        for i in 0..news.len() { f.history[at + 2 + i] = news[i] }
+    }
+    f.history[rend.play.NOTES] = length.to_u32()
+    let none: [@GAME@.World; 0] = []
+    if rend.play.advance<@GAME@.World>(RULES, keys, 0, 0, rend.pixels.SOURCE_SCRIPT, mut f.world, mut f.history, mut none, mut f.output, BOX) != 1 {
+        fail rooms.Parted { tick, why: "The window refused input ${f.inputs}." }
+    }
+    f.inputs += 1
+    let full = reels.note(mut f.piece, SHAPE, keys, 0, 0, f.history.view_of()[at..at + length])
+    if !full && !last { return }
+    let _ = Snapshot.copy(mut f.state, f.world[0], std.ffi.CSize.from_u64(SPAN))
+    let words = reels.cut(mut f.piece, f.state)
+    for word in f.piece.view_of()[..words] { f.saved.push_u32_le(word) }
+    f.pieces += 1
+    if !last && !reels.next(mut f.piece, SHAPE, f.state, f.history.view_of()[REST..], f.output) {
+        fail rooms.Parted { tick, why: "The next piece of the window recording did not fit." }
+    }
+}
+
+fn Film.wants(f: Film) -> bool {
+    let at = rend.play.NOTES + 2
+    rooms.wants(f.history.view_of()[at..at + f.history[at - 1].to_u64()])
+}
+
+fn watch(args: [str]) needs { std.sys.Fs, std.sys.Stdio, Memory, Snapshot } fails { rooms.Parted, std.sys.IoError } {
+    let (all, broken) = rooms.pieces(std.sys.Fs.read(args[0])?)
+    if broken is .Some(why) { fail rooms.Parted { tick: 0, why } }
+    if all.is_empty() { fail rooms.Parted { tick: 0, why: "There is no whole piece in this recording." } }
+    let plan = @PACKAGE@.plan()
+    let seat = std.num.parse_u64(args[1]) ?? plan.seats
+    if seat >= plan.seats { fail rooms.Parted { tick: 0, why: "--seat goes from 0 to ${plan.seats - 1}." } }
+    let first = all[0].first
+    let seed = (all[0].room & 0xffffffff).to_u32()
+    let rate = all[0].second.to_u64()
+    if rate != plan.ticks { fail rooms.Parted { tick: first, why: "The room no longer plays at $rate ticks a second." } }
+    let r = rooms.Replay.new<@STATE@>(move plan, move all, first, { w => load(w) })?
+    let f = Film { state: Vec.filled(SPAN / 4, 0u32), piece: Vec.filled(SHAPE.least(SPAN / 4 + @REST@ + rend.play.OUTPUT) + @ROOM@, 0u32) }
+    f.begin(seed)?
+    while !f.wants() {
+        if f.inputs == 10 * SECOND { fail rooms.Parted { tick: 0, why: "The first policy did not ask to join the room in ten seconds. Have it call join() through the game's controls." } }
+        let keys = rend.play.agent<@GAME@.World>(RULES, f.world, 0, mut f.history, BOX)
+        f.step(keys, [], 0)?
+    }
+    let joined = f.inputs
+    let w = rooms.Watch.new(seat)
+    let news: Vec<u32> = []
+    // Tick one is in the first step after joining. Count from there in whole numbers, so
+    // even a rate that does not divide 60 has no drift at the end of the recording.
+    let steps = ((r.last() - first + 1).to_u64() * SECOND + rate - 1) / rate
+    for step in 0..steps {
+        news.clear()
+        while r.tick < r.last() && (r.tick + 1 - first).to_u64() * SECOND / rate == step {
+            if !r.next({ z => words(z) })? { fail rooms.Parted { tick: r.tick, why: "The recording ended early." } }
+            r.play({ z => words(z) })?
+            w.picture(r, mut news)?
+        }
+        if !f.wants() { fail rooms.Parted { tick: r.tick, why: "The window left the room." } }
+        f.step(0, news, r.tick)?
+    }
+    if !w.seen { fail rooms.Parted { tick: r.tick, why: "There was nothing to show from seat $seat." } }
+    f.step(0, w.over(), r.tick)?
+    for i in 1..SECOND { f.step(0, [], r.tick, i + 1 == SECOND)? }
+    std.sys.Fs.write_atomic(args[2], f.saved.view_of())?
+    std.sys.Stdio.write_out("{\"saved\":${std.json.encode<str>(args[2])},\"seat\":$seat,\"from\":$first,\"to\":${r.tick},\"ticksPerSecond\":$rate,\"joined\":$joined,\"inputs\":${f.inputs},\"pieces\":${f.pieces},\"bytes\":${f.saved.len()}}\n")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Memory, Snapshot } {
+        try { watch(std.os.args())?; 0 } catch {
+            rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Tick $tick: $why"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); 1 }
+        }
+    }
+}
