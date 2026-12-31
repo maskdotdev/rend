@@ -42,3 +42,10 @@ test "a description that makes no sense is refused with the word that is wrong" 
         }
     }
 }
+
+test "room: two checkouts never play in each other's lab" {
+    let mine = room_image_name("FROM ubuntu", "0.0.26")
+    assert mine == room_image_name("FROM ubuntu", "0.0.26")
+    assert mine != room_image_name("FROM ubuntu\nRUN more", "0.0.26")
+    assert mine != room_image_name("FROM ubuntu", "0.0.27")
+}

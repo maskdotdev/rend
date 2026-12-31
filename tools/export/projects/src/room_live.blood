@@ -2,7 +2,7 @@
 // Linux, which is the only system that can lose packets below QUIC and TCP on purpose.
 namespace projects
 
-priv const ROOM_IMAGE: str = "rend-net-rooms-lab"
+priv const ROOM_LAB: str = "benchmarks/net/lab/Dockerfile"
 priv const ROOM_NET: str = "platform/net"
 priv const ROOM_LIVE: str = "tools/room/live"
 /// `quic` belongs to a build only if the computer has ngtcp2. The other one gets an empty package of that name.
@@ -51,6 +51,12 @@ priv fn room_live_built(root: str, g: RoomGame, outside: bool = false) -> str
     try { kernel_built(root, Kernel { home: "rooms/${g.name}/${if outside { "outside" } else { "live" }}", title: "The room of ${g.settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "match" })? } catch { Invalid { message } => fail Invalid { message: room_places(message, g) } }
 }
 
+/// The name of the lab's image, from everything that goes into it. Two checkouts whose labs differ get two images, and
+/// neither plays in the other's.
+priv fn room_image_name(recipe: str, compiler: str) -> str { "rend-net-rooms-lab:${kept_hash([recipe.clone(), compiler.clone()])[..12]}" }
+
+priv fn room_image(root: str) -> str needs { std.sys.Fs } fails { Invalid } { room_image_name(path_read("$root/$ROOM_LAB")?, path_read("$root/tools/bootstrap")?) }
+
 priv fn room_docker(root: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { Invalid } {
     try { build_run("docker", args, root)? } catch { Invalid { .. } => fail Invalid { message: "--lab needs Docker, because only Linux can lose packets below QUIC on purpose. Without it, use --sockets" } }
 }
@@ -60,8 +66,9 @@ priv fn room_lab_built(root: str, g: RoomGame) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let files = room_live_files(root, g, .Ngtcp2)?
     room_layout(root, g)?
-    if room_docker(root, ["image", "inspect", ROOM_IMAGE.clone()])?.status != 0 { std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes") }
-    let made = room_docker(root, ["build", "-q", "-t", ROOM_IMAGE.clone(), "-f", "benchmarks/net/lab/Dockerfile", "tools"])?
+    let image = room_image(root)?
+    if room_docker(root, ["image", "inspect", image.clone()])?.status != 0 { std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes") }
+    let made = room_docker(root, ["build", "-q", "-t", image.clone(), "-f", ROOM_LAB.clone(), "tools"])?
     if made.status != 0 { fail Invalid { message: "The lab could not be built\n${made.err}".trim().clone() } }
     let home = std.os.env("HOME") ?? ""
     let packages = "$home/.cache/blood/v1/pkgs"
@@ -78,7 +85,7 @@ priv fn room_lab_built(root: str, g: RoomGame) -> str
         if fetched.killed || fetched.status != 0 { fail Invalid { message: "$title needs packages that could not be fetched\n${fetched.err}".trim().clone() } }
         let built = room_docker(root, [
             "run", "--rm", "--init", "--name", "rend-net-rooms-build-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$work:/stage:ro", "-v", "$dir:/out",
-            ROOM_IMAGE.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab && blood build room_entry.main --release -o /out/match --frozen"
+            image.clone(), "sh", "-c", "cp -r /stage /lab && cd /lab && blood build room_entry.main --release -o /out/match --frozen"
         ])?
         if built.status != 0 { fail Invalid { message: room_places("$title did not compile\n${built.out}${built.err}", g).trim().clone() } }
         build_clear(work)?
@@ -123,7 +130,7 @@ priv fn room_live(root: str, g: RoomGame, o: RoomAsked, players: u64) -> std.jso
         args.append_cloned(["--tmpfs", "/small:size=${kib}k"])
         job.push("shelf", string_value("/small"))
     }
-    args.append_cloned([ROOM_IMAGE.clone(), "/app/match", "match", job.finish().encode()])
+    args.append_cloned([room_image(root)?, "/app/match", "match", job.finish().encode()])
     let ran = room_docker(root, args)?
     if ran.status != 0 { fail Invalid { message: if ran.err.trim() == "" { "The match stopped without a result." } else { ran.err.trim().clone() } } }
     room_live_kept(dir, o)?
@@ -136,6 +143,7 @@ priv fn room_outside(root: str, g: RoomGame, o: RoomAsked, exe: str, dir: str, m
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let mine = room_live_built(root, g, true)?
     let name = "rend-net-rooms-${std.sys.Process.pid()}"
+    let image = room_image(root)?
     build_make("$dir/outside")?
     let base = 0u64
     // Another program may have one of these ports. Then the next ones are tried.
@@ -148,7 +156,7 @@ priv fn room_outside(root: str, g: RoomGame, o: RoomAsked, exe: str, dir: str, m
             "--tmpfs", "/match:size=2g,mode=700", "-v", "${std.path.parent(exe) ?? ""}:/app:ro", "-v", "$dir:/out"
         ]
         if o.numbers.lookup("disk") is .Some(kib) { args.append_cloned(["--tmpfs", "/small:size=${kib}k"]) }
-        args.append_cloned([ROOM_IMAGE.clone(), "sleep", "infinity"])
+        args.append_cloned([image.clone(), "sleep", "infinity"])
         let began = room_docker(root, args)?
         if began.status == 0 { base = first; break }
         why = began.err.trim().clone()

@@ -243,20 +243,27 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     copied("$root/platform/net/package.blood", "$place/sockets/package.blood")?
     copied("$root/tools/room/live/quic.lock", "$place/package.lock")?
     write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\"], $ROOM_GRANTS }\n")?
-    let sound = room_quic(place, "")?
+    let sound = room_quic(root, place, "")?
     need(sound.code == 0, "The tests of the sockets fail with QUIC:\n${sound.out}${sound.err}")?
     say("With QUIC all tests of the sockets pass.")
     edited("$place/sockets/src/air.blood", "if events >= a.most_events {", "if events >= a.most_events * 1000 {")?
-    let silent = room_quic(place, "a flood ends in an alarm")?
+    let silent = room_quic(root, place, "a flood ends in an alarm")?
     need(silent.code != 0 && "${silent.out}${silent.err}".contains("failed=1 "), "No test notices a flood without an alarm:\n${silent.out}${silent.err}")?
     say("Without \"a flood ends in an alarm\": noticed by \"a flood ends in an alarm\"")
 }
 
-priv fn room_quic(place: str, word: str) -> Ran needs { std.sys.Process, std.sys.Env } fails { Wrong } {
+/// The image that ./rend room --lab made for this checkout. Its name follows from what is in it.
+priv fn room_image(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let hash = std.crypto.Sha256.new()
+    for part in [read("$root/benchmarks/net/lab/Dockerfile")?, read("$root/tools/bootstrap")?] { hash.update("${part.len()}\0"); hash.update(part) }
+    "rend-net-rooms-lab:${std.text.to_hex(hash.finish().to_vec())[..12]}"
+}
+
+priv fn room_quic(root: str, place: str, word: str) -> Ran needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Wrong } {
     let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
     ran("docker", [
         "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$place:/stage:ro",
-        "rend-net-rooms-lab", "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test sockets -k '$word' --format=compact"
+        room_image(root)?, "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test sockets -k '$word' --format=compact"
     ], place, [])?
 }
 
@@ -307,7 +314,8 @@ priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     write("$served/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"echo\"], $ROOM_GRANTS }\n")?
     let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
     let name = "rend-net-rooms-mac-${std.sys.Process.pid()}"
-    let made = ran("docker", ["run", "--rm", "--init", "--name", name.clone(), "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$served:/stage", "rend-net-rooms-lab", "sh", "-ec",
+    let image = room_image(root)?
+    let made = ran("docker", ["run", "--rm", "--init", "--name", name.clone(), "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$served:/stage", image.clone(), "sh", "-ec",
         "cp -r /stage /lab; cd /lab; blood build echo.main --release -o /stage/out/echo --frozen; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout /stage/papers/key.pem -out /stage/papers/cert.pem -days 2 -subj /CN=room.test -addext subjectAltName=DNS:room.test"], root, [])?
     need(made.code == 0, "The server for the calls did not compile:\n${made.out}${made.err}")?
 
@@ -316,7 +324,7 @@ priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     for i in 0u64..8 {
         let first = 20000 + (std.sys.Process.pid().to_u64() * 7 + i * 131) % 900 * 40
         let ports = "127.0.0.1:$first-${first + MAC_PORTS * 5 - 1}:5120-${5120 + MAC_PORTS * 5 - 1}/udp"
-        let began = ran("docker", ["run", "-d", "--rm", "--init", "--name", name.clone(), "--cap-add", "NET_ADMIN", "-p", ports, "-v", "$served/out:/app:ro", "-v", "$served/papers:/papers:ro", "rend-net-rooms-lab", "sleep", "infinity"], root, [])?
+        let began = ran("docker", ["run", "-d", "--rm", "--init", "--name", name.clone(), "--cap-add", "NET_ADMIN", "-p", ports, "-v", "$served/out:/app:ro", "-v", "$served/papers:/papers:ro", image.clone(), "sleep", "infinity"], root, [])?
         if began.code == 0 { base = first; break }
         why = began.err.clone()
         let _ = ran("docker", ["rm", "-f", name.clone()], root, [])?
