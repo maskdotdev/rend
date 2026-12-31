@@ -6,7 +6,7 @@ A room is the part of an online game that runs on a server. You write its rules 
 ./rend room tests/games/orchard --delay 150 --loss 5
 ```
 
-Players join from a browser, from the Mac app of the same game or without a window. Phones, accounts and a public server are later steps. [Orchard](../tests/games/orchard) and [Arena](../tests/games/arena/room), whose window is in [`tests/games/ring`](../tests/games/ring), are tests of this package and no games to play.
+Players join from a browser, from the Mac app of the same game or without a window. Phones, accounts and a public server are later steps. [Orchard](../tests/games/orchard) and [Arena](../tests/games/arena/room), whose window is in [`tests/games/ring`](../tests/games/ring), are tests of this package and no games to play. [Vigil](vigil.md) is one, for up to sixteen people against waves of foes.
 
 A game without the word `room` in its `export.json` does not contain any of this. Rend does not look into the folder `room` when it builds one.
 
