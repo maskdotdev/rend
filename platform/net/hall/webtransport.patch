@@ -1,6 +1,15 @@
 --- a/endpoint.blood
 +++ b/endpoint.blood
-@@ -1028,6 +1028,15 @@ priv fn Server.drain_conn_state(
+@@ -942,6 +942,8 @@ pub linear struct Server {
+     priv qevents: Vec<quic.ServerEvent>,
+     priv events: Vec<ServerEvent> = [],
+     priv event_head: u64 = 0,
++    /// Events of `quic` in the last `drive_once`.
++    priv drained: u64 = 0,
+ }
+ 
+ /// Binds a live UDP HTTP/3 server on `local` (port `0` selects an ephemeral port).
+@@ -1028,6 +1030,15 @@ priv fn Server.drain_conn_state(
              .StreamReset { stream_id, error_code } => s.events.push(.StreamReset { conn_id, stream_id, error_code })
              .GoAway { id } => s.events.push(.GoAway { conn_id, id })
              .Datagram { stream_id, data } => s.events.push(.Datagram { conn_id, stream_id, data: move data })
@@ -16,7 +25,15 @@
              .Closed { is_application, code } => s.events.push(.PeerClosed { conn_id, is_application, code })
              .InformationalHeaders { .. } => ()
          }
-@@ -1497,6 +1506,143 @@ pub fn Server.send_datagram(
+@@ -1195,6 +1206,7 @@ pub fn Server.drive_once(
+         }
+         batch.push(ev)
+     }
++    s.drained = batch.len()
+     let closed_conns: Vec<u64> = []
+     for ev in batch {
+         match ev {
+@@ -1497,6 +1509,147 @@ pub fn Server.send_datagram(
      if res is .Err(e) { fail e }
  }
  
@@ -151,6 +168,10 @@
 +        .None => [],
 +    }
 +}
++
++/// Events of `quic` that the last `drive_once` took. `quic.Server` keeps 65,536 between two calls and
++/// then drops the oldest without a word, so a caller that sees that many has lost some.
++pub fn Server.last_drained(s: Server) -> u64 { s.drained }
 +
 +/// Counts and estimates of the QUIC connection, such as its congestion window.
 +pub fn Server.conn_stats(s: Server, conn_id: u64) -> quic.ConnStats needs { quic.Native } fails { Error } {

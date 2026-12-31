@@ -13,7 +13,7 @@ struct Peer {
     broken: Option<quic.StreamId> = .None, // the one that the page wants broken
     halted: Option<quic.StreamId> = .None, more: u64 = 0, // the one that it wants no more of, and when to say more on it
     whole: u32 = 0, // things that the server needs from the page
-    moves: net_page.Moves,
+    moves: net_page.Moves, echoes: Vec<std.bytes.Bytes> = [], // datagrams to give back. A game keeps only the newest, but here each one counts
     owes: bool = false, // a word that the page may break its stream off
     told: bool = false, started: u64 = 0 // when there was nothing missing but the stop
 }
@@ -28,7 +28,7 @@ fn Peer.row(p: Peer, stream: quic.StreamId) -> Option<u64> {
 }
 
 /// Opens the streams of the server.
-fn Peer.begin(mut p: Peer, mut h: Hall) needs { quic.Native } {
+fn Peer.begin(mut p: Peer, mut h: hall.Hall) needs { quic.Native } {
     for key in 11u8..19 {
         let both = key == 15 || key == 16
         let made = h.stream(p.a, both) ?? { p.fact("a", "no room for stream ${key}"); continue }
@@ -42,41 +42,43 @@ fn Peer.begin(mut p: Peer, mut h: Hall) needs { quic.Native } {
     }
 }
 
-fn Peer.take(mut p: Peer, mut h: Hall, n: News) needs { quic.Native, std.sys.Clock } {
-    if n.kind == web_line.OPENED {
-        let at = h.at(n.visit) ?? return
-        if h.visits[at].path == "/a" { p.a = n.visit; p.begin(mut h) } else if h.visits[at].path == "/b" { p.b = n.visit }
+fn Peer.take(mut p: Peer, mut h: hall.Hall, n: hall.News) needs { quic.Native, std.sys.Clock } {
+    if n.what == hall.What.Opened {
+        let path = h.path(n.visit)
+        p.story = "${p.story}${path} is visit ${n.visit}: ${n.text}\n"
+        if path == "/a" { p.a = n.visit; p.begin(mut h) } else if path == "/b" { p.b = n.visit }
         return
     }
-    if n.kind == web_line.CLOSED || n.kind == web_line.BROKEN || n.kind == web_line.REFUSED {
-        let stream = if n.stream is .Some(s) { "${s.raw()}" } else { "-" }
-        p.story = "${p.story}${(std.sys.Clock.now() - p.began) / 1_000_000} ms, visit ${n.visit}: event ${n.kind} of stream ${stream}, ${n.code} ${std.text.from_utf8_lossy(n.bytes.view_of())}\n"
+    let kind = match n.what { .Broken => "broke off", .Refused => "is not wanted any more", .Ended => "ended", .Over => "is over", _ => "brought something" }
+    if n.what == hall.What.Over || n.what == hall.What.Broken || n.what == hall.What.Refused {
+        let stream = if n.stream is .Some(s) { "stream ${s.raw()}" } else { "it" }
+        p.story = "${p.story}${(std.sys.Clock.now() - p.began) / 1_000_000} ms, visit ${n.visit}: ${stream} ${kind}, ${n.code} ${n.text}\n"
     }
-    if n.kind == web_line.CLOSED {
-        p.fact(if n.visit == p.a { "a" } else if n.visit == p.b { "b" } else { "i" }, std.text.from_utf8_lossy(n.bytes.view_of()))
+    if n.what == hall.What.Over {
+        p.fact(if n.visit == p.a { "a" } else if n.visit == p.b { "b" } else { "i" }, n.text)
         return
     }
     if n.visit == p.b {
-        if n.kind == web_line.HEARD && n.bytes.byte(0) == net_page.QUIT { p.fact("b", "asked to end"); h.leave(p.b, 9, "go home") }
+        if n.what == hall.What.Heard && n.bytes.byte(0) == net_page.QUIT { p.fact("b", "asked to end"); h.leave(p.b, 9, "go home") }
         return
     }
     if n.visit != p.a { return }
-    if n.kind == web_line.MOVED {
+    if n.what == hall.What.Moved {
         p.moves.take(n.bytes.view_of())
-        if h.at(p.a) is .Some(at) { h.server.send_datagram(h.visits[at].conn, h.visits[at].session, n.bytes.view_of()) catch { _ => () } }
+        p.echoes.push(n.bytes.clone())
         return
     }
     let stream = n.stream ?? return
-    if n.kind == web_line.REFUSED { p.fact("a", "stopped ${n.code}"); if n.stream == p.halted { p.halted = .None }; return }
-    if n.kind == web_line.ARRIVED { p.rows.push(Row { stream, check: net_page.check_of(0), both: n.code == 1 }); return }
-    let at = p.row(stream) ?? { p.fact("a", "event ${n.kind} of an unknown stream"); return }
-    if n.kind == web_line.BROKEN {
+    if n.what == hall.What.Refused { p.fact("a", "stopped ${n.code}"); if n.stream == p.halted { p.halted = .None }; return }
+    if n.what == hall.What.Arrived { p.rows.push(Row { stream, check: net_page.check_of(0), both: n.code == 1 }); return }
+    let at = p.row(stream) ?? { p.fact("a", "an unknown stream ${kind}"); return }
+    if n.what == hall.What.Broken {
         // The answer of the page to a stop is a reset as well.
         if p.rows[at].tag == net_page.LEAVE { p.fact("a", "reset ${n.code}"); p.whole += 1 }
         else if p.rows[at].tag != net_page.ENOUGH { p.fact("a", "stream ${p.rows[at].check.key} broke, ${n.code}") }
         return
     }
-    if n.kind == web_line.ENDED {
+    if n.what == hall.What.Ended {
         let key = p.rows[at].check.key
         if p.rows[at].tag == net_page.ECHO { h.say(p.a, stream, [], true) }
         if p.rows[at].tag == net_page.TALK { return }
@@ -122,7 +124,7 @@ fn Peer.wire(mut p: Peer, mut w: Wire, heard: [Heard]) {
 /// Serves one trial, until everything has come that has to come, or the time is up.
 fn play_peer(o: Outing, within: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.os.Libc } fails { Broken } {
     let here = std.sys.SocketAddr.unspecified(PORT)
-    let h = hall_open(here, "near", ["/a", "/b", "/i"], 1, 1)?
+    let h = hall_open(here, "near", hall.Rules { paths: ["/a", "/b", "/i"] })?
     defer h.close()
     let door = wire_listen(here)?
     defer std.sys.Net.close_quiet(move door)
@@ -133,7 +135,7 @@ fn play_peer(o: Outing, within: u64) needs { quic.Native, std.sys.Net, std.sys.P
     let end = until
     let count = 0u64
     while std.sys.Clock.now() < end {
-        for n in h.hear(1)? { p.take(mut h, n) }
+        for n in h.hear(1) catch { sockets.Trouble { why } => fail Broken { why } } { p.take(mut h, n) }
         if p.talk is .Some(talk) {
             if p.owes { p.owes = false; h.say(p.a, talk, [net_page.LEAVE], false) }
             if p.whole == NEEDS && p.started == 0 {
@@ -143,7 +145,11 @@ fn play_peer(o: Outing, within: u64) needs { quic.Native, std.sys.Net, std.sys.P
             if p.whole == NEEDS && !p.told && (p.halted is .None || std.sys.Clock.now() > p.started + 2_000_000_000) { p.told = true; h.say(p.a, talk, [net_page.ENOUGH], false) }
         }
         if p.halted is .Some(one) && std.sys.Clock.now() > p.more { p.more = std.sys.Clock.now() + 50_000_000; h.say(p.a, one, net_page.piece(18, 0, 100).view_of(), false) }
-        h.flush()?
+        h.flush() catch { sockets.Trouble { why } => fail Broken { why } }
+        while !p.echoes.is_empty() && !h.waits(p.a) {
+            let _ = h.throw(p.a, p.echoes.remove(0) ?? break)
+            h.flush() catch { sockets.Trouble { why } => fail Broken { why } }
+        }
         while wire_accept(door, count)? is .Some(w) { wires.push_linear(move w); count += 1 }
         let i = 0u64
         while i < wires.len() {
@@ -154,12 +160,10 @@ fn play_peer(o: Outing, within: u64) needs { quic.Native, std.sys.Net, std.sys.P
             if wires[i].dead && wires[i].path == "/f" { p.fact("f", wires[i].ended()) }
             if wires[i].dead { let w = wires.swap_remove(i) ?? break; w.close() } else { i += 1 }
         }
-        for s in std.mem.replace(mut h.said, []) { p.fact("c", if s == "/nowhere refused" { "refused" } else { s }) }
+        for path in h.turned_away() { p.fact("c", if path == "/nowhere" { "refused" } else { "${path} refused" }) }
         // What should not be there may still come after all the rest.
         if end == until && p.facts.len() >= net_page.PEER.len { end = std.sys.Clock.now() + 2_000_000_000 }
     }
     save("${o.job.dir()}/peer", std.bytes.of_str(std.text.join(p.facts, "\n")).view_of())?
-    let text = p.story.clone()
-    for v in h.visits { text = "${text}${v.path}: ${v.asked}. ${v.end}\n" }
-    save("${o.job.dir()}/peer.story", std.bytes.of_str(text).view_of())?
+    save("${o.job.dir()}/peer.story", std.bytes.of_str(p.story).view_of())?
 }

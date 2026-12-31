@@ -2,7 +2,7 @@
 // Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
 // Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
 // pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
-// and QUIC, which need Linux in Docker.
+// and QUIC, for apps and for browsers, which need Linux in Docker.
 namespace checks
 
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
@@ -135,6 +135,24 @@ priv const ROOM_GUARDS: [Guard; 107] = [
     Guard { name: "nothing follows a goodbye", file: "sockets/wire", from: "    if w.leaving { return true }\n", to: "", finds: "a goodbye is answered" },
 ]
 
+/// The same for the server of browsers, platform/net/hall. It cannot do without QUIC, so its tests play in the container.
+priv const HALL_GUARDS: [Guard; 14] = [
+    Guard { name: "nobody gets in at another path", file: "hall/hall", from: " && h.rules.paths.contains(path)", to: "", finds: "nobody gets in at another path" },
+    Guard { name: "a connection has one session at a time", file: "hall/hall", from: "if !known || h.calls[at].since is .None {", to: "if !known {", finds: "a connection has one session at a time" },
+    Guard { name: "a connection asks only so often", file: "hall/hall", from: "h.calls[at].asks > ASKS", to: "h.calls[at].asks > ASKS * 100", finds: "whoever asks again and again" },
+    Guard { name: "a connection needs a session", file: "hall/hall", from: "now > at + h.empty_ns", to: "now > at + h.empty_ns * 100", finds: "a connection without a session" },
+    Guard { name: "after a session there may be another", file: "hall/hall", from: "h.calls[i].since = .Some(std.sys.Clock.now())", to: "h.calls[i].asks += 0", finds: "a connection has one session at a time" },
+    Guard { name: "a session that lives keeps its connection", file: "hall/hall", from: "    h.calls[at].since = .None\n", to: "", finds: "a page of draft 02" },
+    Guard { name: "a message on the session itself is only so long", file: "hall/hall", from: "{ h.drop_call(conn, TOO_MUCH, \"a message on the session itself was too large\"); return }", to: "return", finds: "a message on the session itself" },
+    Guard { name: "a goodbye is answered", file: "hall/hall", from: "        h.server.webtransport_end(conn, session, []) catch { _ => () }\n        h.over(at, true, code, reason)", to: "        h.over(at, true, code, reason)", finds: "a goodbye is understood" },
+    Guard { name: "an end without a word is answered", file: "hall/hall", from: "        h.server.webtransport_end(conn, session, []) catch { _ => () }\n        h.over(at, true, 0, \"\")", to: "        h.over(at, true, 0, \"\")", finds: "a page that ends its session" },
+    Guard { name: "a page opens only so many streams", file: "hall/hall", from: "h.visits[at].came > h.rules.streams", to: "h.visits[at].came > h.rules.streams * 100", finds: "whoever opens stream after stream" },
+    Guard { name: "a flood ends every visit", file: "hall/hall", from: "events >= h.most_events", to: "events >= h.most_events * 1000", finds: "after a flood every page" },
+    Guard { name: "only the newest movement waits for a page", file: "hall/hall", from: "    h.visits[at].loose = .Some(move bytes)\n", to: "    if !late { h.visits[at].loose = .Some(move bytes) }\n", finds: "a page of draft 02" },
+    Guard { name: "a line has no stream for both ways", file: "hall/lines", from: "{ if n.code == 1 { news.over.push(n.visit) } }", to: "()", finds: "a line has no stream for both ways" },
+    Guard { name: "a line has only so many streams", file: "sockets/air", from: "    if at == THREADS { return false }\n", to: "", finds: "a line has only so many streams" }
+]
+
 /// What the packages below `http` may do.
 priv const ROOM_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
@@ -261,7 +279,7 @@ priv fn room_deaths(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
 }
 
 /// What only Linux can show, in the container of ./rend room --lab: a full disk, and QUIC. The image has to be there or is made.
-priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let whole = bench_open(root, "lab", false)?
     defer bench_close(whole)
     let args = ["room", "tests/games/orchard", "--lab", "--players", "4", "--seconds", "16", "--delay", "50", "--disk", "4", "--piece", "3", "--json"]
@@ -275,26 +293,59 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     say("Without \"a full disk ends only the recording\": noticed by the judge of a match")
 
     let place = b.kept("quic")
-    try { std.sys.Fs.make_dir_all("$place/sockets")? } catch { e => fail file_trouble(e) }
+    try { std.sys.Fs.make_dir_all("$place/sockets")?; std.sys.Fs.make_dir_all("$place/hall")? } catch { e => fail file_trouble(e) }
     copied("$root/packages/net", "$place/net")?
     copied("$root/platform/net/src", "$place/sockets/src")?
     copied("$root/platform/net/package.blood", "$place/sockets/package.blood")?
+    copied("$root/platform/net/hall/src", "$place/hall/src")?
+    copied("$root/platform/net/hall/package.blood", "$place/hall/package.blood")?
+    copied(ran(ran("$root/rend", ["projects-path"], root, [])?.out.trim(), [root.clone(), root.clone(), "h3"], root, [])?.out.trim(), "$place/h3")?
     copied("$root/tools/room/live/quic.lock", "$place/package.lock")?
-    write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\"], $ROOM_GRANTS }\n")?
-    let sound = room_quic(place, "")?
-    need(sound.code == 0, "The tests of the sockets fail with QUIC:\n${sound.out}${sound.err}")?
-    say("With QUIC all tests of the sockets pass.")
+    write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"hall\", \"h3\"], $ROOM_GRANTS }\n")?
+    let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
+    for name in ["sockets", "hall"] {
+        let sound = room_quic(packages, place, name, "")?
+        need(sound.code == 0, "The tests of $name fail with QUIC:\n${sound.out}${sound.err}")?
+    }
+    say("With QUIC all tests of the sockets and of the server for browsers pass.")
+    let jobs: Vec<u64> = []
+    for i in 0..HALL_GUARDS.len { jobs.push(i) }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { hall_without(b, packages, place, job)? } })
+    for i in 0..done.len() {
+        let g = HALL_GUARDS[i].clone()
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => {
+                let told = "${ran.out}${ran.err}"
+                need(told.contains("picked=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
+                need(ran.code != 0 && told.contains("failed=1 "), "No test notices when this is missing: ${g.name}\n$told")?
+                say("Without \"${g.name}\": noticed by \"${g.finds}\"")
+            }
+        }
+    }
     edited("$place/sockets/src/air.blood", "if events >= a.most_events {", "if events >= a.most_events * 1000 {")?
-    let silent = room_quic(place, "a flood ends in an alarm")?
+    let silent = room_quic(packages, place, "sockets", "a flood ends in an alarm")?
     need(silent.code != 0 && "${silent.out}${silent.err}".contains("failed=1 "), "No test notices a flood without an alarm:\n${silent.out}${silent.err}")?
     say("Without \"a flood ends in an alarm\": noticed by \"a flood ends in an alarm\"")
 }
 
-priv fn room_quic(place: str, word: str) -> Ran needs { std.sys.Process, std.sys.Env } fails { Wrong } {
-    let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
+/// The server for browsers without one of its safeguards.
+priv fn hall_without(b: Bench, packages: str, sound: str, job: u64) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let g = HALL_GUARDS[job].clone()
+    let place = b.kept("hall$job")
+    copied(sound, place)?
+    let slash = g.file.find("/") ?? fail Wrong { message: "No file: ${g.file}" }
+    edited("$place/${g.file[..slash]}/src/${g.file[slash + 1..]}.blood", g.from, g.to)?
+    let done = room_quic(packages, place, "hall", g.finds)?
+    try { std.sys.Fs.remove_tree(place)? } catch { e => fail file_trouble(e) }
+    done
+}
+
+/// Tests one of the packages in a container of its own.
+priv fn room_quic(packages: str, place: str, package: str, word: str) -> Ran needs { std.sys.Process } fails { Wrong } {
     ran("docker", [
-        "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$place:/stage:ro",
-        "rend-net-rooms-lab", "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test sockets -k '$word' --format=compact"
+        "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}-${std.path.file_name(place) ?? ""}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$place:/stage:ro",
+        "rend-net-rooms-lab", "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test $package -k '$word' --format=compact"
     ], place, [])?
 }
 

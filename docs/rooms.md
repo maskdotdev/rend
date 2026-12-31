@@ -6,7 +6,7 @@ A room is the part of an online game that runs on a server. You write its rules 
 ./rend room tests/games/orchard --delay 150 --loss 5
 ```
 
-Players join from a browser or without a window. The Mac player, accounts and a public server are later steps. [Orchard](../tests/games/orchard/room) and [Arena](../tests/games/arena/room) are tests of this package and no games to play.
+Players join from a browser or without a window. The Mac player, accounts and a public server are later steps. [Orchard](../tests/games/orchard) and [Arena](../tests/games/arena/room), whose window is in [`tests/games/ring`](../tests/games/ring), are tests of this package and no games to play.
 
 A game without the word `room` in its `export.json` does not contain any of this. Rend does not look into the folder `room` when it builds one.
 
@@ -244,6 +244,18 @@ The room never sees a password. Whoever knows the players, such as a login servi
 | One address | 16 lines at once and 32 knocks, two more in every second. A school shares one address |
 | A flood | more than `asked` wishes in a second over a while end the line. So does anything that no player sends |
 
+### Three doors into one room
+
+| Who comes | How | Where |
+| --- | --- | --- |
+| A program or an app | QUIC, as `rend-room` | the first UDP port |
+| A browser | WebTransport over HTTP/3, drafts 02 and 07 | a UDP port of its own |
+| Everybody where UDP does not get through | a WebSocket | a TCP port |
+
+They play in the same room and see the same. The two UDP ports are needed because Blood's HTTP/3 takes nobody who speaks anything else. The server writes the browsers' port into `session` in the folder of the match and the SHA-256 of its certificate into `hash`. An invitation has both.
+
+A browser gets in only at the path of the room, with one session in each connection, 16 streams at most and no message over 4 KiB. Whoever sends more, asks again and again or opens a connection without a session is cut off, and everybody else plays on. A page says goodbye in a message of its own and lets the room hang up. Without that, a browser that ends its connection right after its last word can take that word along.
+
 Whoever steals a ticket before its owner uses it gets in instead of them. So hand it out over an encrypted way only.
 
 **A room that is late sheds, in this order:** the decoration, then movement in the distance three times out of four, then it takes nobody else. An answer is never left out. A single player on a slow line gets less without anybody else noticing. After three seconds without trouble one step comes back.
@@ -270,12 +282,12 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 
 ## How it is kept
 
-`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as on a Mac.
+`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room, and `platform/net/hall` the sessions of browsers, with a [patch for `http.h3`](../platform/net/hall/upstream.md) that only a staged copy gets. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as on a Mac.
 
 ```sh
 ./rend blood test packages/rooms packages/net
 ./tools/checks/run rooms            # takes out each safeguard and has a test notice
 ./tools/checks/run rooms --live     # the same with a server that dies
-./tools/checks/run rooms --lab      # the same with a full disk and a flood of QUIC, in Docker
+./tools/checks/run rooms --lab      # the same with a full disk, a flood of QUIC and the browsers' door, in Docker
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

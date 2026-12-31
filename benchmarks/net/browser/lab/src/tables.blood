@@ -193,12 +193,12 @@ const DOORS: [str; 4] = ["near", "fortnight", "longer", "rsa"]
 
 /// A server with a certificate of its own at each of four ports, for half a minute at most.
 fn open_doors(o: Outing) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { Broken } {
-    let halls = Vec.new_linear<Hall>()
+    let halls = Vec.new_linear<hall.Hall>()
     defer halls.drain_with { move h => h.close() }
-    for i in 0..DOORS.len { halls.push_linear(hall_open(std.sys.SocketAddr.unspecified(PORT + i.to_u16()), DOORS[i], ["/play"], 1, 1)?) }
+    for i in 0..DOORS.len { halls.push_linear(hall_open(std.sys.SocketAddr.unspecified(PORT + i.to_u16()), DOORS[i], hall.Rules { paths: ["/play"] })?) }
     let until = std.sys.Clock.now() + 30_000_000_000
     while std.sys.Clock.now() < until && !(std.sys.Fs.exists("${o.job.dir()}/page1.drift") catch { _ => false }) {
-        for i in 0..halls.len() { let _ = halls[i].hear(1)?; halls[i].flush()? }
+        for i in 0..halls.len() { let _ = halls[i].hear(1) catch { sockets.Trouble { why } => fail Broken { why } }; halls[i].flush() catch { sockets.Trouble { why } => fail Broken { why } } }
     }
 }
 

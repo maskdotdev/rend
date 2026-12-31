@@ -11,13 +11,16 @@ const ALPN: str = "rend-room"
 /// `quic` keeps at most this many events and then drops the oldest without a word, whoever it belonged to.
 const EVENTS: u64 = 65_536
 
-struct Thread { channel: Option<u8>, id: Option<quic.StreamId>, tx: std.bytes.Bytes, cutter: net.Cutter }
+pub struct Thread { pub channel: Option<u8>, pub id: Option<quic.StreamId>, pub tx: std.bytes.Bytes, pub cutter: net.Cutter }
 
-/// What both ends have in common.
-struct Threads { outs: Vec<Thread> = [], ins: Vec<Thread> = [], loose: Option<std.bytes.Bytes> = .None }
+/// What both ends have in common, and a session of WebTransport in `hall` as well.
+pub struct Threads { pub outs: Vec<Thread> = [], pub ins: Vec<Thread> = [], pub loose: Option<std.bytes.Bytes> = .None }
+
+/// Every channel keeps its stream. Somebody who opens one after the other only wants to fill the memory of this end.
+const THREADS: u64 = 16
 
 /// False if an older movement had not even left when this one came.
-fn Threads.say(mut t: Threads, channel: u8, move bytes: std.bytes.Bytes) -> bool {
+pub fn Threads.say(mut t: Threads, channel: u8, move bytes: std.bytes.Bytes) -> bool {
     // Only the newest movement waits. Behind a slow line an old one would only be in its way.
     if channel == net.LOOSE { let late = t.loose is .Some(_); t.loose = .Some(move bytes); return !late }
     let at = 0u64
@@ -32,10 +35,11 @@ fn Threads.say(mut t: Threads, channel: u8, move bytes: std.bytes.Bytes) -> bool
 }
 
 /// Takes in what a stream brought and hands on every message that is complete. False if it makes no sense.
-fn Threads.hear(mut t: Threads, id: u64, stream: quic.StreamId, bytes: [u8], mut all: Vec<Message>) -> bool {
+pub fn Threads.hear(mut t: Threads, id: u64, stream: quic.StreamId, bytes: [u8], mut all: Vec<Message>) -> bool {
     if bytes.len == 0 { return true }
     let at = 0u64
     while at < t.ins.len() && t.ins[at].id != .Some(stream) { at += 1 }
+    if at == THREADS { return false }
     if at == t.ins.len() { t.ins.push(Thread { channel: .None, id: .Some(stream), tx: std.bytes.Bytes.new(), cutter: net.Cutter.new() }) }
     let from = 0u64
     if t.ins[at].channel is .None { t.ins[at].channel = .Some(bytes[0]); from = 1 }
@@ -50,7 +54,7 @@ fn Threads.is_waiting(t: Threads) -> bool {
 }
 
 /// Whether a datagram of this size would leave at once.
-fn has_room(s: quic.ConnStats, len: u64) -> bool { s.bytes_in_flight + len + 80 <= s.cwnd }
+pub fn has_room(s: quic.ConnStats, len: u64) -> bool { s.bytes_in_flight + len + 80 <= s.cwnd }
 
 /// A player needs three streams and few bytes. More would only help whoever wants to fill the server's memory.
 fn transport() -> quic.TransportConfig {

@@ -1,0 +1,5 @@
+Package {
+    name: "hall"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [Dep { name: "sockets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

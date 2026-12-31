@@ -1,0 +1,81 @@
+namespace hall
+
+// Sessions of WebTransport as lines, just as `sockets.Lines` has them over QUIC. Every channel has a stream of its own in
+// each direction, whose first byte names it, and what may get lost travels in datagrams. A program that takes browsers
+// opens this beside its `sockets.Lines` and treats both alike.
+
+/// Lines are numbered from here on. The numbers of `sockets.Lines` never get that far, so they tell who a line belongs to.
+pub const FIRST: u64 = 1 << 40
+
+struct Guest { visit: u64, threads: sockets.Threads = sockets.Threads {} }
+
+pub linear struct Lines { hall: Hall, priv guests: Vec<Guest> = [] }
+
+/// `most` browsers may be connected at once. A session has to ask for `path`.
+pub fn Lines.open(here: std.sys.SocketAddr, papers: sockets.Papers, path: str, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
+    let hall = Hall.open(here, papers, Rules { paths: [path.clone()], most, first: FIRST })?
+    Lines { hall: move hall }
+}
+
+pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Lines { hall, .. } = move l
+    hall.close()
+}
+
+pub fn Lines.port(l: Lines) -> u16 { l.hall.port() }
+pub fn Lines.alarms(l: Lines) -> u64 { l.hall.alarms }
+pub fn Lines.busiest(l: Lines) -> u64 { l.hall.peak }
+
+/// Adds what has come. It waits for nothing.
+pub fn Lines.hear(mut l: Lines, mut news: sockets.News) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sockets.Trouble } {
+    for n in move l.hall.hear(0)? {
+        match n.what {
+            .Opened => {
+                l.guests.push(Guest { visit: n.visit })
+                news.opened.push(sockets.Caller { id: n.visit, network: l.hall.network(n.visit), whole: false })
+            },
+            .Moved => news.heard.push(sockets.Message { id: n.visit, channel: net.LOOSE, bytes: move n.bytes }),
+            .Heard => {
+                let stream = n.stream ?? continue
+                for i in 0..l.guests.len() {
+                    if l.guests[i].visit != n.visit { continue }
+                    if !l.guests[i].threads.hear(n.visit, stream, n.bytes.view_of(), mut news.heard) { news.over.push(n.visit) }
+                    break
+                }
+            },
+            // Every channel stays for as long as the line. Without one of them the line is no use to anybody.
+            .Ended | .Broken | .Refused | .Over => news.over.push(n.visit),
+            .Arrived => { if n.code == 1 { news.over.push(n.visit) } }
+        }
+    }
+}
+
+/// Puts something on its way. False if this line is so slow that an older movement had not even left.
+pub fn Lines.say(mut l: Lines, id: u64, channel: u8, move bytes: std.bytes.Bytes) -> bool {
+    if channel == net.LOOSE { return l.hall.throw(id, move bytes) }
+    for i in 0..l.guests.len() { if l.guests[i].visit == id { return l.guests[i].threads.say(channel, move bytes) } }
+    true
+}
+
+pub fn Lines.flush(mut l: Lines) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { sockets.Trouble } {
+    for i in 0..l.guests.len() {
+        let id = l.guests[i].visit
+        for k in 0..l.guests[i].threads.outs.len() {
+            if l.guests[i].threads.outs[k].tx.len() == 0 { continue }
+            if l.guests[i].threads.outs[k].id is .None { l.guests[i].threads.outs[k].id = l.hall.stream(id, false) }
+            let stream = l.guests[i].threads.outs[k].id ?? break
+            l.hall.say(id, stream, l.guests[i].threads.outs[k].tx.view_of(), false)
+            l.guests[i].threads.outs[k].tx.clear()
+        }
+    }
+    l.hall.flush()?
+}
+
+/// Hangs up. Whoever hung up themselves is forgotten here.
+pub fn Lines.end(mut l: Lines, id: u64) needs { quic.Native, std.sys.Clock } { l.leave(id, 0, "") }
+
+/// Hangs up with a code and a reason for the browser.
+pub fn Lines.leave(mut l: Lines, id: u64, code: u32, reason: str) needs { quic.Native, std.sys.Clock } {
+    l.guests.retain { g => g.visit != id }
+    l.hall.leave(id, code, reason)
+}

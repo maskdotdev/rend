@@ -10,7 +10,7 @@ priv const ROOM_QUIC: str = "Dep { name: \"quic\", source: .Blood, caps: [.Clock
 priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// The room of a game together with sockets, as one workspace.
-priv fn room_live_files(root: str, g: RoomGame, quic: bool) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+priv fn room_live_files(root: str, g: RoomGame, quic: bool) -> Map<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let (files, members) = room_files(root, g, false)?
     let rules = room_rules(files)
     for (home, to) in [(ROOM_NET.clone(), "sockets"), (ROOM_LIVE.clone(), "tools/live")] {
@@ -18,9 +18,13 @@ priv fn room_live_files(root: str, g: RoomGame, quic: bool) -> Map<str, str> nee
         files.insert("$to/package.blood", path_read("$root/$home/package.blood")?)
         members.push(to.clone())
     }
-    if quic { files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_QUIC)) }
-    else {
-        for (from, to) in [("air.blood", "sockets/src/air.blood"), ("package.blood", "sockets/package.blood"), ("quic/package.blood", "quic/package.blood"), ("quic/src/native.blood", "quic/src/native.blood")] { files.insert(to.clone(), path_read("$root/$ROOM_NET/plain/$from")?) }
+    members.push("hall")
+    if quic {
+        files.insert("tools/live/package.blood", (files.lookup("tools/live/package.blood") ?? "").replace("Dep { name: \"quic\" }", ROOM_QUIC))
+        hall_files(root, "hall", mut files)?
+        members.push("h3")
+    } else {
+        for (from, to) in [("air.blood", "sockets/src/air.blood"), ("package.blood", "sockets/package.blood"), ("quic/package.blood", "quic/package.blood"), ("quic/src/native.blood", "quic/src/native.blood"), ("hall/package.blood", "hall/package.blood"), ("hall/src/lines.blood", "hall/src/lines.blood")] { files.insert(to.clone(), path_read("$root/$ROOM_NET/plain/$from")?) }
         members.push("quic")
     }
     let all = "[.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]"

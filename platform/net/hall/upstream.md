@@ -1,6 +1,6 @@
 # What `http.h3` needs for WebTransport
 
-`webtransport.patch` turns the locked `http.h3` into one that can serve WebTransport. The lab applies it when it puts its sources together. Nothing of it has been sent upstream. Once a release of the package can do what this page lists, the patch can go.
+`webtransport.patch` turns the locked `http.h3` into one that can serve WebTransport. `room_hall.blood` in `tools/export/projects/src/` applies it to a copy when a room, a lab or a check puts its sources together. The package in the cache stays as it was. Nothing of it has been sent upstream. Once a release of the package can do what this page lists, the patch can go.
 
 ## What the patch adds
 
@@ -8,6 +8,7 @@
 - **Streams.** The type `0x54` for one direction and the signal `0x41` for both, each with the number of its session. The shipped package drops the first and takes the second for a damaged request, so a browser waits for an answer that never comes.
 - **Endings.** Codes of an application are mapped to those of HTTP/3 and back, for a reset and for a stop. When the session ends, its streams end with `0x170d7b68`. A stream of a session that is not open is refused with `0x3994bd84`.
 - **Closing.** `CapsuleReader` cuts capsules out of the CONNECT stream, `encode_webtransport_close` and `decode_webtransport_close` handle code and reason, and `Server.webtransport_end` answers a peer that closed.
+- **What got lost on the way.** `quic.Server` keeps 65,536 events and drops the oldest without a word. `Server.last_drained` says how many the last turn took out, so that whoever serves can tell a flood and end it.
 - **Ten tests**, which split every message at every byte.
 
 ## What upstream would still need
@@ -32,4 +33,4 @@ All of them use the same bytes on a stream, whatever the draft. They differ in t
 | Firefox 162 | the same | draft 02 |
 | WebKit 26.5 of Playwright | settings `0xc671706a` and `0x14e9cd29`, flow control of draft 13 (`0x2b61` 8 MiB, `0x2b64` and `0x2b65` 100), no header | draft 07. It also offers draft 14, which nothing here can answer |
 
-Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three. What else is worth knowing about them is in [the lab's page](README.md).
+Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three. What else is worth knowing about them is in [the lab's page](../../../benchmarks/net/browser/README.md).

@@ -1,0 +1,11 @@
+Package {
+    name: "hall"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "net" }
+        Dep { name: "sockets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "quic", source: .Blood, caps: [.Clock, .Fs, .Net], allow_ffi: true }
+        Dep { name: "h3", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

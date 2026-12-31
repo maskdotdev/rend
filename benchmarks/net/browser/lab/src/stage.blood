@@ -8,9 +8,15 @@ namespace net_lab
 
 struct Seated { id: u64, threads: Threads = Threads {} }
 
+/// The shipped server for browsers with one of the certificates of the lab.
+fn hall_open(here: std.sys.SocketAddr, certificate: str, move rules: hall.Rules) -> hall.Hall needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Fs } fails { Broken } {
+    let papers = sockets.Papers { certificate: read("${FOLDER}/${certificate}.pem")?, key: read("${FOLDER}/${certificate}-key.pem")? }
+    hall.Hall.open(here, papers, move rules) catch { sockets.Trouble { why } => fail Broken { why } }
+}
+
 linear struct Stage {
     tape: net_bench.RoomTape,
-    hall: Hall,
+    hall: hall.Hall,
     door: std.os.Fd,
     wires: Vec<Wire>,
     guests: Vec<Seated> = [],
@@ -44,8 +50,8 @@ fn Stage.end(mut s: Stage, id: u64, now: u64) needs { quic.Native, std.sys.Net, 
     let before = s.guests.len()
     s.guests.retain { g => g.id != id }
     if s.guests.len() == before { return }
+    if s.hall.path(id) != "" { s.tell("session ${id} ended here, another line has the seat") }
     s.hall.leave(id, 1, "another line has the seat")
-    if s.hall.at(id) is .Some(v) { s.tell("session ${id} ${s.hall.visits[v].end}") }
     if !s.done { s.tape.closed(id, now) }
 }
 
@@ -67,15 +73,19 @@ fn Stage.take(mut s: Stage, heard: Vec<Heard>, over: Vec<u64>, fault: u8) needs 
 fn Stage.hear(mut s: Stage, ms: u64, fault: u8) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.os.Libc } fails { Broken } {
     let heard: Vec<Heard> = []
     let over: Vec<u64> = []
-    for n in move s.hall.hear(ms)? {
-        if n.kind == web_line.OPENED {
+    for n in move s.hall.hear(ms) catch { sockets.Trouble { why } => fail Broken { why } } {
+        if n.what == hall.What.Opened {
+            s.tell("session ${n.visit}, ${s.hall.path(n.visit)}: ${n.text}")
             s.guests.push(Seated { id: n.visit })
             if !s.done { s.tape.opened(n.visit, std.sys.Clock.now()) }
-        } else if n.kind == web_line.MOVED { heard.push(Heard { id: n.visit, channel: net.LOOSE, bytes: move n.bytes })
-        } else if n.kind == web_line.HEARD {
+        } else if n.what == hall.What.Moved { heard.push(Heard { id: n.visit, channel: net.LOOSE, bytes: move n.bytes })
+        } else if n.what == hall.What.Heard {
             let stream = n.stream ?? continue
             for i in 0..s.guests.len() { if s.guests[i].id == n.visit { if !s.guests[i].threads.hear(n.visit, stream, n.bytes.view_of(), mut heard) { over.push(n.visit) } } }
-        } else if n.kind == web_line.CLOSED || n.kind == web_line.BROKEN || n.kind == web_line.REFUSED { if !over.contains(n.visit) { over.push(n.visit) } }
+        } else if n.what == hall.What.Over || n.what == hall.What.Broken || n.what == hall.What.Refused {
+            if n.what == hall.What.Over { s.tell("session ${n.visit} ${n.text}") }
+            if !over.contains(n.visit) { over.push(n.visit) }
+        }
     }
     s.take(heard, over, fault)
     while wire_accept(s.door, s.next * 2 + 1)? is .Some(w) {
@@ -115,9 +125,9 @@ fn Stage.speak(mut s: Stage) needs { quic.Native, std.sys.Net, std.sys.Clock, st
             s.hall.say(id, stream, s.guests[i].threads.outs[k].tx.view_of(), false)
             s.guests[i].threads.outs[k].tx.clear()
         }
-        if std.Option.take(mut s.guests[i].threads.loose) is .Some(bytes) { if s.hall.at(id) is .Some(v) { s.hall.visits[v].loose = .Some(bytes) } }
+        if std.Option.take(mut s.guests[i].threads.loose) is .Some(bytes) { let _ = s.hall.throw(id, bytes) }
     }
-    s.hall.flush()?
+    s.hall.flush() catch { sockets.Trouble { why } => fail Broken { why } }
 }
 
 /// Plays the room to its end. With `again` it goes on where another server died.
@@ -138,10 +148,10 @@ fn play_stage(o: Outing, again: bool) needs { quic.Native, std.sys.Net, std.sys.
     }
     let here = std.sys.SocketAddr.unspecified(PORT)
     let first = highest / 2 + 1
-    let hall = hall_open(here, "near", ["/play"], first * 2, 2)?
-    let door = wire_listen(here) catch { Broken { why } => { hall.close(); fail Broken { why } } }
-    let log = std.sys.Fs.open("${dir}/live${if again { "2" } else { "1" }}", .CreateNew) catch { e => { hall.close(); std.sys.Net.close_quiet(move door); fail Broken { why: "${e}" } } }
-    let s = Stage { tape, hall: move hall, door: move door, wires: Vec.new_linear<Wire>(), next: first, log: move log }
+    let sessions = hall_open(here, "near", hall.Rules { paths: ["/play"], first: first * 2, step: 2 })?
+    let door = wire_listen(here) catch { Broken { why } => { sessions.close(); fail Broken { why } } }
+    let log = std.sys.Fs.open("${dir}/live${if again { "2" } else { "1" }}", .CreateNew) catch { e => { sessions.close(); std.sys.Net.close_quiet(move door); fail Broken { why: "${e}" } } }
+    let s = Stage { tape, hall: move sessions, door: move door, wires: Vec.new_linear<Wire>(), next: first, log: move log }
     defer {
         let Stage { hall: done, door: shut, wires, log: file, .. } = move s
         done.close()
@@ -172,9 +182,9 @@ fn play_stage(o: Outing, again: bool) needs { quic.Native, std.sys.Net, std.sys.
         if near == 0 && s.left.to_u64() == net_bench.SEATS { near = std.sys.Clock.now() + 2_000_000_000; end = std.num.min(end, near) }
     }
     let text = s.story.clone()
-    for v in s.hall.visits {
-        text = "${text}session ${v.id}, ${v.path}: ${v.asked}. ${v.end}"
-        if (try s.hall.server.conn_stats(v.conn)) is .Ok(c) { text = "${text}. ${c.pkt_sent} UDP packets sent, ${c.pkt_lost} lost, ${c.pkt_recv} received, ${c.smoothed_rtt_ns / 1_000_000} ms there and back" }
+    for g in s.guests {
+        text = "${text}session ${g.id}"
+        if s.hall.stats(g.id) is .Some(c) { text = "${text}. ${c.pkt_sent} UDP packets sent, ${c.pkt_lost} lost, ${c.pkt_recv} received, ${c.smoothed_rtt_ns / 1_000_000} ms there and back" }
         text = "${text}\n"
     }
     save("${dir}/server${if again { "2" } else { "1" }}.story", std.bytes.of_str(text).view_of())?

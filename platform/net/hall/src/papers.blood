@@ -1,0 +1,19 @@
+namespace hall
+
+/// The SHA-256 of a certificate as 64 hexadecimal digits. With it a page may call a server that no authority has signed for.
+/// Browsers take that only from a certificate with an ECDSA key that is valid for at most 14 days.
+pub fn fingerprint(certificate: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_lossy(certificate)
+    let (first, last) = ("-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----")
+    let from = text.find(first) ?? return .None
+    let to = text.find(last) ?? return .None
+    if to < from { return .None }
+    // A lossy reading may have moved letters, so the places count in what was read.
+    let letters = std.bytes.of_str(text)
+    let body: Vec<u8> = []
+    for i in from + first.len()..to { if letters[i] > 32 { body.push(letters[i]) } }
+    let der = std.enc.base64_decode_vec(body, .Standard) catch { _ => return .None }
+    let digest: Vec<u8> = []
+    for b in std.crypto.sha256(der) { digest.push(b) }
+    .Some(std.text.to_hex(digest))
+}

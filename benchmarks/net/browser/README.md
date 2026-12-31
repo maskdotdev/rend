@@ -101,7 +101,7 @@ Another page stood in front for 30 seconds, over both ways.
 
 ## The transport
 
-`platform/web/transport.mjs` opens a WebTransport session or a WebSocket and carries bytes to and from the module. It has 139 lines and adds 1.3 KB with Brotli, or 1.4 KB with gzip, to a page. It decides nothing. When to try again, when to give UDP up, what to leave out and what a message means is all in `page/src` and `packages/net`, in Blood.
+`platform/web/transport.mjs` opens a WebTransport session or a WebSocket and carries bytes to and from the module. It has 149 lines and adds 1.4 KB with Brotli, or 1.5 KB with gzip, to a page of this lab. The page of a game with a room also uses `joinRoom` from it and gets 1.5 or 1.7 KB. It decides nothing. When to try again, when to give UDP up, what to leave out and what a message means is all in `page/src` and `packages/net`, in Blood.
 
 `trials` gives it everything at once, nine lines side by side: streams in both directions, echoes, a reset, a stop, 300 datagrams, a refused session, a wrong certificate, nobody there, and both ends closing first. Then it plays again with each of nine faults in the transport. Every one is noticed in Chromium and Firefox, and eight in WebKit. The ninth takes away a code that WebKit never gives.
 
@@ -128,8 +128,8 @@ Another page stood in front for 30 seconds, over both ways.
 - A page cannot see what the kernel still holds back. Over the WebSocket it leaves old movement out only while `bufferedAmount` is not zero.
 - The WebSocket is not encrypted, as in the native half. WebTransport is.
 - WebKit has WebTransport only on macOS, so its pages run outside the container. Docker hands their UDP packets on one by one, but it ends their TCP connections and begins others. Losses therefore meet Linux's TCP, as with the other browsers, and the numbers of WebKit over the WebSocket also contain that step. A changed address of the player is one that only the server sees.
-- `http.h3` needs a patch to speak WebTransport. [Upstream notes](upstream.md) say what it does, what is missing and which draft every browser speaks.
+- `http.h3` needs a patch to speak WebTransport. [Upstream notes](../../../platform/net/hall/upstream.md) say what it does, what is missing and which draft every browser speaks.
 
 ## Where things are
 
-`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `src/` stages all of it as a workspace of its own and starts it. No game and no page of Rend uses any of this yet.
+`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `src/` stages all of it as a workspace of its own and starts it. The server of its sessions is `platform/net/hall`, the one that every [room](../../../docs/rooms.md) uses, so the trials here test what ships.

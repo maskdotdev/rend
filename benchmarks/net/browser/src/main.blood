@@ -26,7 +26,6 @@ const OUT: str = ".rend/net-browser/out"
 const BASE: str = "rend-net-browser-base"
 const IMAGE: str = "rend-net-browser-lab"
 const HERE: str = "benchmarks/net/browser"
-const H3: str = "393de0f268ff1bf53662c4c1e4ec606c4888ab166364b1f18dde2b2f0891feb5" // the locked http.h3, which the patch is for
 
 const TASKS: [str; 9] = ["measure", "quick", "recover", "trials", "trial", "hidden", "certificates", "proof", "patch"]
 
@@ -108,40 +107,21 @@ fn blood(folder: str, move words: Vec<str>) -> str needs { std.sys.Process } fai
     got.stdout.trim()
 }
 
-/// Puts the sources together as a workspace of their own, with `http.h3` as the patch makes it. The game's workspace knows
-/// nothing of `quic`.
+/// Puts the sources together as a workspace of their own, with `http.h3` as the project tool patches it for every server of
+/// browsers. The game's workspace knows nothing of `quic`.
 fn stage() needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Stuck } {
     // Only this program writes there, and a source that is gone must not stay.
     let _ = ask("rm", ["-rf", STAGE.clone()])?
-    let _ = ask("mkdir", ["-p", "${STAGE}/bench", "${STAGE}/lab", "${STAGE}/page", OUT.clone()])?
-    let _ = ask("cp", ["-R", "${HERE}/deps", "${HOME}/"])?
-    let _ = blood("${HOME}/deps", ["pkg", "fetch"])?
-    let _ = ask("cp", ["-R", "${packages()?}/${H3}", "${STAGE}/h3"])?
-    let _ = ask("chmod", ["-R", "u+w", "${STAGE}/h3"])?
-    let _ = ask("git", ["apply", "--no-index", "--directory=${STAGE}/h3", "${HERE}/webtransport.patch"])?
-    rename()?
+    let _ = ask("mkdir", ["-p", "${STAGE}/bench", "${STAGE}/lab", "${STAGE}/page", "${STAGE}/sockets", "${STAGE}/hall", OUT.clone()])?
+    let here = ask("pwd", [])?
+    let _ = ask("cp", ["-R", ask(ask("./rend", ["projects-path"])?, [here.clone(), here.clone(), "h3"])?, "${STAGE}/h3"])?
     for (from, to) in [
-        ("packages/net", "net"), ("platform/net/page", "line"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
+        ("packages/net", "net"), ("platform/net/page", "line"), ("platform/net/package.blood", "sockets/"), ("platform/net/src", "sockets/src"), ("platform/net/hall/package.blood", "hall/"), ("platform/net/hall/src", "hall/src"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
         ("${HERE}/page/package.blood", "page/"), ("${HERE}/page/src", "page/src"), ("benchmarks/net/lab/src", "lab/src"),
         ("${HERE}/lab/package.blood", "lab/"), ("${HERE}/lab/src", "lab/"), // its main.blood takes the place of the other lab's
         ("${HERE}/lab/workspace.blood", ""), ("${HERE}/lab/package.lock", ""), ("platform/web/transport.mjs", "")
     ] { let _ = ask("cp", ["-R", from.clone(), "${STAGE}/${to}"])? }
     let _ = blood(STAGE, ["pkg", "fetch", "--frozen"])?
-}
-
-/// A member of a workspace has a name of its own, and its dependencies come from Blood.
-fn rename() needs { std.sys.Fs } fails { Stuck } {
-    for e in std.sys.Fs.list("${STAGE}/h3") catch { e => fail Stuck { why: "${e}" } } {
-        if !e.name.ends_with(".blood") { continue }
-        let path = "${STAGE}/h3/${e.name}"
-        let bytes = std.sys.Fs.read(path) catch { e => fail Stuck { why: "${path}: ${e}" } }
-        let text = std.text.from_utf8_lossy(bytes.view_of())
-        let next = if e.name == "package.blood" {
-            text.replace("name: \"http.h3\"", "name: \"h3\"").replace("Dep { name: \"http\", caps", "Dep { name: \"http\", source: .Blood, caps").replace("Dep { name: \"quic\", allow_ffi", "Dep { name: \"quic\", source: .Blood, allow_ffi")
-        } else { text.replace("namespace http.h3\n", "namespace h3\n") }
-        if next == text { fail Stuck { why: "${path} is not what the patch was made for" } }
-        std.sys.Fs.write(path, std.bytes.of_str(next)) catch { e => fail Stuck { why: "${path}: ${e}" } }
-    }
 }
 
 /// What the ordinary checks leave out, because these parts live in a workspace of their own.

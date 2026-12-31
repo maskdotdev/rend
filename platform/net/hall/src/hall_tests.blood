@@ -1,0 +1,427 @@
+namespace hall
+
+// A browser written by hand, so that it can also say what no browser would. The real ones play in `benchmarks/net/browser`.
+
+const MS: u64 = 1_000_000
+
+fn command(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { sockets.Trouble } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let got = std.sys.Process.run(c) catch { _ => fail sockets.Trouble { why: "${program} did not run" } }
+    std.text.from_utf8_lossy(got.stdout)
+}
+
+/// A certificate as browsers take it, and what `openssl` says about it.
+fn trust(asks: bool) -> (sockets.Papers, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { sockets.Trouble } {
+    let at = "/tmp/rend-hall-${std.sys.Clock.now()}"
+    let _ = command("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${at}.key", "-out", "${at}.pem", "-days", "2", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test"])?
+    let p = sockets.Papers {
+        certificate: std.bytes.Bytes.from_vec(std.sys.Fs.read("${at}.pem") catch { e => fail sockets.Trouble { why: "${e}" } }),
+        key: std.bytes.Bytes.from_vec(std.sys.Fs.read("${at}.key") catch { e => fail sockets.Trouble { why: "${e}" } })
+    }
+    let print = if asks { command("openssl", ["x509", "-in", "${at}.pem", "-noout", "-fingerprint", "-sha256"])? } else { "" }
+    std.sys.Fs.remove("${at}.pem") catch { _ => () }
+    std.sys.Fs.remove("${at}.key") catch { _ => () }
+    (p, print)
+}
+
+test "a page gets the hash of a certificate as openssl has it" {
+    provide { std.sys.Host } {
+        let (papers, print) = trust(true) catch { _ => (sockets.Papers {}, "") }
+        let theirs = print[(print.find("=") ?? 0) + 1..].trim().replace(":", "").lower()
+        assert theirs.len() == 64
+        assert fingerprint(papers.certificate.view_of()) == .Some(theirs)
+        assert fingerprint(papers.key.view_of()) is .None
+        assert fingerprint([]) is .None
+    }
+}
+
+fn home(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port } }
+
+struct Read { stream: quic.StreamId, bytes: std.bytes.Bytes = std.bytes.Bytes.new(), ended: bool = false, broken: bool = false }
+
+linear struct Page {
+    fd: std.os.Fd, tls: quic.ClientTlsCtx, conn: quic.Connection, local: std.sys.SocketAddr, to: std.sys.SocketAddr,
+    draft: u64,
+    opened: bool = false, dead: bool = false,
+    reads: Vec<Read> = [],
+    moved: Vec<std.bytes.Bytes> = [],
+    session: Option<quic.StreamId> = .None
+}
+
+fn dial(port: u16, papers: sockets.Papers, draft: u64) -> Page needs { quic.Native, std.sys.Net, std.sys.Clock } fails { sockets.Trouble } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0)) catch { e => fail sockets.Trouble { why: "${e}" } }
+    errdefer std.sys.Net.close_quiet(move fd)
+    let mine = 0u16
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Net.connect_fd(fd, home(port))?
+        mine = std.sys.Net.local_port(fd)?
+    } catch { e => fail sockets.Trouble { why: "${e}" } }
+    let local = std.sys.SocketAddr.unspecified(mine)
+    let room = quic.TransportConfig { enable_datagrams: true, max_datagram_frame_size: 2048, initial_max_streams_uni: 100, initial_max_streams_bidi: 100 }
+    let config = quic.ClientConfig { server_name: "room.test", ca_pem: .Some(std.bytes.Bytes.from_vec(papers.certificate.view_of().to_vec())), transport: room.clone() }
+    let tls = quic.ClientTlsCtx.new(config) catch { e => fail sockets.Trouble { why: "${e}" } }
+    errdefer tls.close()
+    let conn = quic.Connection.client_with_tls(tls, "room.test", room, local, home(port), std.sys.Clock.now()) catch { e => fail sockets.Trouble { why: "${e}" } }
+    Page { fd: move fd, tls: move tls, conn: move conn, local, to: home(port), draft }
+}
+
+fn Page.close(move p: Page) needs { quic.Native, std.sys.Net } {
+    let Page { fd, tls, conn, .. } = move p
+    conn.destroy()
+    tls.close()
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Two numbers as HTTP/3 writes them, for a stream, a frame, a setting or a capsule.
+fn pair(a: u64, b: u64, mut out: std.bytes.Bytes) { let _ = h3.encode_frame_header(a, b, mut out) catch { _ => 0 } }
+
+fn Page.write(mut p: Page, stream: quic.StreamId, bytes: [u8], ends: bool) needs { quic.Native } fails { sockets.Trouble } {
+    let _ = p.conn.stream_write(stream, bytes, ends) catch { e => fail sockets.Trouble { why: "${e}" } }
+}
+
+/// What a browser sends before anything else. Draft 02 and draft 07 announce themselves with different numbers.
+fn Page.begin(mut p: Page) needs { quic.Native } fails { sockets.Trouble } {
+    let settings = std.bytes.Bytes.new()
+    pair(0x08, 1, mut settings)
+    pair(0x33, 1, mut settings)
+    pair(p.draft, 1, mut settings)
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    pair(4, settings.len(), mut out)
+    out.push_bytes(settings.view_of())
+    let control = p.conn.open_uni_stream() catch { e => fail sockets.Trouble { why: "${e}" } }
+    p.write(control, out.view_of(), false)?
+}
+
+/// Asks for a session.
+fn Page.ask(mut p: Page, path: str) -> quic.StreamId needs { quic.Native, std.sys.Random } fails { sockets.Trouble } {
+    let stream = p.conn.open_bidi_stream() catch { e => fail sockets.Trouble { why: "${e}" } }
+    let out = std.bytes.Bytes.new()
+    try {
+        let coder = h3.QpackEncoder.new(0, 0, false)?
+        let (block, rest) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        coder.encode_section(stream.raw(), [h3.Header.new(":method", "CONNECT"), h3.Header.new(":protocol", "webtransport"), h3.Header.new(":scheme", "https"), h3.Header.new(":authority", "room.test"), h3.Header.new(":path", path), h3.Header.new("origin", "https://room.test")], mut block, mut rest)?
+        let _ = h3.encode_headers_frame(block.view_of(), mut out)?
+    } catch { e => fail sockets.Trouble { why: "${e}" } }
+    p.write(stream, out.view_of(), false)?
+    p.session = .Some(stream)
+    stream
+}
+
+/// Bytes on the stream of the session itself.
+fn Page.tell(mut p: Page, bytes: [u8], ends: bool) needs { quic.Native } fails { sockets.Trouble } {
+    let out = std.bytes.Bytes.new()
+    pair(0, bytes.len, mut out)
+    out.push_bytes(bytes)
+    p.write(p.session ?? return, out.view_of(), ends)?
+}
+
+/// A stream of its own in the session.
+fn Page.open(mut p: Page, both: bool, bytes: [u8], ends: bool) -> quic.StreamId needs { quic.Native } fails { sockets.Trouble } {
+    let made = try { if both { p.conn.open_bidi_stream()? } else { p.conn.open_uni_stream()? } } catch { e => fail sockets.Trouble { why: "${e}" } }
+    let out = std.bytes.Bytes.new()
+    pair(if both { 0x41 } else { 0x54 }, (p.session ?? made).raw(), mut out)
+    out.push_bytes(bytes)
+    p.write(made, out.view_of(), ends)?
+    made
+}
+
+fn Page.throw(mut p: Page, bytes: [u8]) needs { quic.Native } {
+    let out = std.bytes.Bytes.new()
+    let _ = h3.encode_h3_datagram(p.session ?? return, bytes, mut out) catch { _ => 0 }
+    p.conn.send_datagram(out.view_of()) catch { _ => () }
+}
+
+fn Page.turn(mut p: Page) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let packet = std.bytes.Bytes.new()
+    while !p.dead {
+        packet.clear()
+        let got = std.sys.Net.recv_from(p.fd, mut packet, 2048) catch { _ => break }
+        p.conn.read_packet(packet.view_of()[0..got.len], p.local, p.to, now) catch { _ => p.dead = true }
+    }
+    if !p.dead && (p.conn.next_expiry_ns() ?? std.u64.MAX) <= now { p.conn.handle_expiry(now) catch { _ => p.dead = true } }
+    while p.conn.next_event() is .Some(event) {
+        match event {
+            .HandshakeCompleted => p.opened = true,
+            .StreamReadable { id, .. } => {
+                let at = p.at(id)
+                let got = p.conn.stream_read(id, mut p.reads[at].bytes, 65536) catch { _ => continue }
+                if got.fin { p.reads[at].ended = true }
+            },
+            .StreamReset { id, .. } => { let at = p.at(id); p.reads[at].broken = true },
+            .DatagramReceived => {
+                let bytes = std.bytes.Bytes.new()
+                if (p.conn.recv_datagram(mut bytes) catch { _ => .None }) is .Some(_) { p.moved.push(bytes) }
+            },
+            .ConnectionClosed { .. } => p.dead = true,
+            _ => ()
+        }
+    }
+    while !p.dead {
+        packet.clear()
+        let n = p.conn.write_packet(mut packet, now) catch { _ => { p.dead = true; 0 } }
+        if n == 0 { break }
+        std.sys.Net.send(p.fd, packet.view_of()[0..n]) catch { _ => () }
+    }
+}
+
+fn Page.at(mut p: Page, stream: quic.StreamId) -> u64 {
+    for i in 0..p.reads.len() { if p.reads[i].stream == stream { return i } }
+    p.reads.push(Read { stream })
+    p.reads.len() - 1
+}
+
+/// The number with which the server answered a request, and what it then said on the session itself.
+fn Page.answer(p: Page, stream: quic.StreamId) -> (str, std.bytes.Bytes, bool) {
+    let said = std.bytes.Bytes.new()
+    let status = ""
+    for r in p.reads {
+        if r.stream != stream { continue }
+        let at = 0u64
+        while true {
+            let head = h3.decode_frame_header(r.bytes.view_of(), at) catch { _ => break }
+            let from = at + head.header_len
+            at = from + head.payload_len
+            if at > r.bytes.len() { break }
+            if head.frame_type == 0 { said.push_bytes(r.bytes.view_of()[from..at]) }
+            if head.frame_type != 1 { continue }
+            let decoder = h3.QpackDecoder.new(0, 0, 65536, 100)
+            match (try decoder.decode_section(r.bytes.view_of()[from..at])) {
+                .Ok(.Decoded { headers, .. }) => { for h in headers { if h.name == ":status" { status = h.value.clone() } } },
+                _ => ()
+            }
+        }
+        return (status, said, r.ended)
+    }
+    (status, said, false)
+}
+
+fn play(mut h: Hall, mut p: Page, ms: u64, mut news: Vec<News>) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
+    let end = std.sys.Clock.now() + ms * MS
+    while std.sys.Clock.now() < end {
+        for n in move h.hear(1)? { news.push(move n) }
+        h.flush()?
+        p.turn()
+    }
+}
+
+/// How a page behaves, and what is wrong with the answer.
+@derive(Copy, Eq)
+enum Case { Talks, SaysGoodbye, JustEnds, Elsewhere, Twice, AsksOn, Silent, TooLarge, Streams, Breaks }
+
+fn case(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } fails { sockets.Trouble } {
+    let (papers, _) = trust(false)?
+    let h = Hall.open(home(0), papers, Rules { paths: ["/play"], streams: 3 })?
+    defer h.close()
+    h.empty_ns = 300 * MS
+    let p = dial(h.port(), papers, draft)?
+    defer p.close()
+    let news: Vec<News> = []
+    play(mut h, mut p, 60, mut news)?
+    if !p.opened { return "no connection" }
+    p.begin()?
+    if which == .Silent {
+        play(mut h, mut p, 150, mut news)?
+        if p.dead { return "it had no time to ask" }
+        play(mut h, mut p, 400, mut news)?
+        return if p.dead { "" } else { "a connection without a session may stay" }
+    }
+    let first = p.ask(if which == .Elsewhere { "/other" } else { "/play" })?
+    play(mut h, mut p, 60, mut news)?
+    let (status, _, _) = p.answer(first)
+    if which == .Elsewhere {
+        let away = h.turned_away()
+        return if status != "404" || !news.is_empty() || away.len() != 1 || away[0] != "/other" { "it got ${status}" } else { "" }
+    }
+    if status != "200" || news.len() != 1 || news[0].what != .Opened { return "it got ${status} and ${news.len()} news" }
+    let visit = news[0].visit
+    if h.path(visit) != "/play" || h.network(visit) == 0 { return "nobody knows where it came from" }
+    news.clear()
+    // It has been here for longer than one without a session may.
+    play(mut h, mut p, 350, mut news)?
+    if p.dead || !news.is_empty() { return "it could not stay" }
+    let again = first
+    match which {
+        .Talks => {
+            let one = p.open(false, [1, 2, 3], false)?
+            let two = p.open(true, [4], true)?
+            p.throw([5, 6])
+            play(mut h, mut p, 60, mut news)?
+            let words = ""
+            for n in news { words = "${words}${match n.what { .Arrived => "a${n.code}", .Heard => "h${n.bytes.len()}", .Ended => "e", .Moved => "m${n.bytes.len()}", _ => "?" }} " }
+            for part in ["a0 h3 ", "a1 h1 e ", "m2 "] { if !words.contains(part) { return "the server heard ${words}" } }
+            h.say(visit, two, [7, 7], true)
+            let made = h.stream(visit, false) ?? return "no stream"
+            h.say(visit, made, [8], false)
+            h.say(visit, made, [8, 8], false)
+            // Of two movements in one moment only the newer one leaves.
+            if !h.throw(visit, std.bytes.Bytes.from_vec([9])) || h.throw(visit, std.bytes.Bytes.from_vec([9, 9])) { return "an old movement was not counted" }
+            h.stop(visit, one, 3)
+            play(mut h, mut p, 60, mut news)?
+            let (a, b) = (p.at(two), p.at(made))
+            if p.reads[a].bytes.view_of() != [7, 7] || !p.reads[a].ended { return "no answer on the stream of the page" }
+            let head = std.bytes.Bytes.new()
+            pair(0x54, first.raw(), mut head)
+            head.push_bytes([8, 8, 8])
+            if p.reads[b].bytes.view_of() != head.view_of() { return "the stream of the server brought something else" }
+            if p.moved.len() != 1 || p.moved[0].view_of() != [first.raw().to_u8() / 4, 9, 9] { return "${p.moved.len()} datagrams" }
+            h.leave(visit, 7, "enough")
+            play(mut h, mut p, 60, mut news)?
+            let (_, said, ended) = p.answer(first)
+            let want = std.bytes.Bytes.new()
+            h3.encode_webtransport_close(7, "enough", mut want) catch { _ => () }
+            return if said.view_of() == want.view_of() && ended { "" } else { "the page does not know why it had to go" }
+        },
+        .SaysGoodbye => {
+            let word = std.bytes.Bytes.new()
+            h3.encode_webtransport_close(9, "bye", mut word) catch { _ => () }
+            // In pieces, as a network may bring it.
+            p.tell(word.view_of()[0..3], false)?
+            play(mut h, mut p, 30, mut news)?
+            p.tell(word.view_of()[3..], true)?
+        },
+        .JustEnds => p.tell([], true)?,
+        .Twice => { again = p.ask("/play")? },
+        .AsksOn => { for _ in 0..8 { let _ = p.ask("/play")? } },
+        .TooLarge => {
+            let word = std.bytes.Bytes.new()
+            pair(0x1234, 65_537, mut word)
+            p.tell(word.view_of(), false)?
+        },
+        .Streams => { for _ in 0..4 { let _ = p.open(false, [1], true)? } },
+        .Breaks => p.conn.stream_reset(first, 0x10c) catch { _ => () },
+        _ => ()
+    }
+    play(mut h, mut p, 80, mut news)?
+    let (last, _, ended) = p.answer(again)
+    let over = ""
+    for n in news { if n.what == .Over { over = "${n.code} ${n.text}" } }
+    match which {
+        .Twice => {
+            if last != "429" || !over.is_empty() { return "the second session got ${last}" }
+            // After the first one is over there may be another.
+            p.session = .Some(first)
+            p.tell([], true)?
+            play(mut h, mut p, 60, mut news)?
+            let third = p.ask("/play")?
+            play(mut h, mut p, 60, mut news)?
+            let (late, _, _) = p.answer(third)
+            if late == "200" { "" } else { "nobody may come back, ${late}" }
+        },
+        .SaysGoodbye => if over == "1 closed in order, 9 bye" && ended && !p.dead { "" } else { "the goodbye was ${over}" },
+        .JustEnds => if over == "1 closed in order, 0 " && ended && !p.dead { "" } else { "the end was ${over}" },
+        .Breaks => if over.starts_with("0 broke, ") { "" } else { "the break was ${over}" },
+        _ => if p.dead && over.starts_with("0 broke, ") { "" } else { "it may go on, ${over}" }
+    }
+}
+
+fn tried(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } { (try { case(which, draft)? } catch { sockets.Trouble { why } => why }) }
+
+test "a page of draft 02 talks both ways" { provide { quic.Native, std.sys.Host } { assert tried(.Talks, 0x2b603742) == "" } }
+test "a page of draft 07 talks both ways" { provide { quic.Native, std.sys.Host } { assert tried(.Talks, 0xc671706a) == "" } }
+test "a goodbye is understood and answered" { provide { quic.Native, std.sys.Host } { assert tried(.SaysGoodbye, 0x2b603742) == "" } }
+test "a page that ends its session without a word ends it in order" { provide { quic.Native, std.sys.Host } { assert tried(.JustEnds, 0x2b603742) == "" } }
+test "a session that breaks off is over" { provide { quic.Native, std.sys.Host } { assert tried(.Breaks, 0x2b603742) == "" } }
+test "nobody gets in at another path" { provide { quic.Native, std.sys.Host } { assert tried(.Elsewhere, 0x2b603742) == "" } }
+test "a connection has one session at a time" { provide { quic.Native, std.sys.Host } { assert tried(.Twice, 0x2b603742) == "" } }
+test "whoever asks again and again is cut off" { provide { quic.Native, std.sys.Host } { assert tried(.AsksOn, 0x2b603742) == "" } }
+test "a connection without a session does not stay" { provide { quic.Native, std.sys.Host } { assert tried(.Silent, 0x2b603742) == "" } }
+test "a message on the session itself that is too large ends it" { provide { quic.Native, std.sys.Host } { assert tried(.TooLarge, 0x2b603742) == "" } }
+test "whoever opens stream after stream is cut off" { provide { quic.Native, std.sys.Host } { assert tried(.Streams, 0x2b603742) == "" } }
+
+fn line_play(mut l: Lines, mut p: Page, ms: u64, mut news: sockets.News) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
+    let end = std.sys.Clock.now() + ms * MS
+    while std.sys.Clock.now() < end {
+        l.hear(mut news)?
+        l.flush()?
+        p.turn()
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// A session as a line of a room. With `both` the page opens a stream on which the room could answer, which no player does.
+fn line(both: bool) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } fails { sockets.Trouble } {
+    let (papers, _) = trust(false)?
+    let l = Lines.open(home(0), papers, "/play", 4)?
+    defer l.close()
+    let p = dial(l.port(), papers, 0x2b603742)?
+    defer p.close()
+    let news = sockets.News {}
+    line_play(mut l, mut p, 60, mut news)?
+    p.begin()?
+    let first = p.ask("/play")?
+    line_play(mut l, mut p, 60, mut news)?
+    if news.opened.len() != 1 || news.opened[0].id < FIRST || news.opened[0].whole { return "nobody came" }
+    let id = news.opened[0].id
+    let said = std.bytes.Bytes.new()
+    said.push_byte(2)
+    net.frame([1, 2, 3], mut said)
+    net.frame([4], mut said)
+    // A length without what belongs to it.
+    said.push_bytes([9, 0, 1])
+    let _ = p.open(both, said.view_of(), false)?
+    p.throw([5])
+    line_play(mut l, mut p, 60, mut news)?
+    if both { return if news.over.contains(id) { "" } else { "it may stay" } }
+    if news.heard.len() != 3 || !news.over.is_empty() { return "${news.heard.len()} messages came" }
+    let sum = 0u64
+    for m in news.heard { sum += m.channel.to_u64() * m.bytes.len() }
+    if sum != 2 * 3 + 2 + 255 { return "they came on other channels" }
+    let _ = l.say(id, 0, std.bytes.Bytes.from_vec([6]))
+    let _ = l.say(id, 0, std.bytes.Bytes.from_vec([7, 7]))
+    let _ = l.say(id, net.LOOSE, std.bytes.Bytes.from_vec([8]))
+    line_play(mut l, mut p, 60, mut news)?
+    let want = std.bytes.Bytes.new()
+    pair(0x54, first.raw(), mut want)
+    want.push_byte(0)
+    net.frame([6], mut want)
+    net.frame([7, 7], mut want)
+    let found = false
+    for r in p.reads { if r.bytes.view_of() == want.view_of() { found = true } }
+    if !found || p.moved.len() != 1 { return "the page heard something else" }
+    l.end(id)
+    line_play(mut l, mut p, 60, mut news)?
+    let (_, _, ended) = p.answer(first)
+    if ended { "" } else { "the page still waits" }
+}
+
+test "a session is a line like the others" { provide { quic.Native, std.sys.Host } { assert (try { line(false)? } catch { sockets.Trouble { why } => why }) == "" } }
+test "a line has no stream for both ways" { provide { quic.Native, std.sys.Host } { assert (try { line(true)? } catch { sockets.Trouble { why } => why }) == "" } }
+
+test "a line has only so many streams" {
+    let (threads, heard): (sockets.Threads, Vec<sockets.Message>) = (sockets.Threads {}, [])
+    let taken = 0u64
+    for n in 0u64..40 { if threads.hear(1, quic.StreamId.from_raw(n * 4 + 2)?, [1], mut heard) { taken += 1 } }
+    assert taken == 16
+    // Those that are there go on.
+    assert threads.hear(1, quic.StreamId.from_raw(2)?, [1, 0, 7], mut heard) && heard.len() == 1
+}
+
+/// Somebody floods the server, which then cannot say whose word was lost.
+fn flood() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } fails { sockets.Trouble } {
+    let (papers, _) = trust(false)?
+    let h = Hall.open(home(0), papers, Rules { paths: ["/play"] })?
+    defer h.close()
+    let p = dial(h.port(), papers, 0x2b603742)?
+    defer p.close()
+    let news: Vec<News> = []
+    play(mut h, mut p, 60, mut news)?
+    p.begin()?
+    let _ = p.ask("/play")?
+    play(mut h, mut p, 60, mut news)?
+    if news.len() != 1 || h.alarms != 0 { return "nobody came" }
+    // A stream causes two events, one for itself and one for its bytes. However many datagrams come, they are one.
+    h.most_events = 4
+    for i in 0u8..6 { let _ = p.open(false, [i], false)? }
+    p.turn()
+    std.sys.Clock.sleep(std.time.millis(5))
+    play(mut h, mut p, 60, mut news)?
+    let over = false
+    for n in news { if n.what == .Over { over = true } }
+    if h.alarms == 0 || h.peak < 4 { "nobody noticed" } else if over && p.dead { "" } else { "a visit went on with holes" }
+}
+
+test "after a flood every page starts afresh" { provide { quic.Native, std.sys.Host } { assert (try { flood()? } catch { sockets.Trouble { why } => why }) == "" } }

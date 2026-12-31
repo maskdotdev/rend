@@ -1,0 +1,19 @@
+namespace hall
+
+// Stands where ../../hall stands when QUIC is part of the build. No browser ever comes in here, so all of it is empty.
+// Without UDP they use the WebSocket like everybody else.
+
+pub const FIRST: u64 = 1 << 40
+
+pub linear struct Lines {}
+
+pub fn Lines.open(here: std.sys.SocketAddr, papers: sockets.Papers, path: str, most: u64) -> Lines fails { sockets.Trouble } { Lines {} }
+pub fn Lines.close(move l: Lines) { let Lines { .. } = move l }
+pub fn Lines.port(l: Lines) -> u16 { 0 }
+pub fn Lines.alarms(l: Lines) -> u64 { 0 }
+pub fn Lines.busiest(l: Lines) -> u64 { 0 }
+pub fn Lines.hear(mut l: Lines, mut news: sockets.News) fails { sockets.Trouble } {}
+pub fn Lines.say(mut l: Lines, id: u64, channel: u8, move bytes: std.bytes.Bytes) -> bool { true }
+pub fn Lines.flush(mut l: Lines) fails { sockets.Trouble } {}
+pub fn Lines.end(mut l: Lines, id: u64) {}
+pub fn fingerprint(certificate: [u8]) -> Option<str> { .None }

@@ -1,0 +1,327 @@
+namespace hall
+
+// The sessions that browsers hold with a server over WebTransport, in the drafts 02 and 07. It carries them and says how
+// each of them began and ended. What is said on them is the business of whoever opened the hall. `lines.blood` makes the
+// same kind of line of them that the package `sockets` has.
+//
+// It has a port of its own, because `http.h3` takes nobody but HTTP/3 and an app speaks something else.
+
+@derive(Copy, Eq)
+pub enum What {
+    Opened,  // a session. `text` says what the browser told about itself
+    Arrived, // a stream of the browser. The code is 1 if both can write on it
+    Heard,   // bytes on a stream
+    Ended,   // the browser has nothing more to say on a stream
+    Broken,  // it broke a stream off, with this code
+    Refused, // it wants to read no more of a stream, with this code
+    Moved,   // a datagram
+    Over     // the session. The code is 1 if somebody ended it in order, and `text` says how
+}
+
+/// Something that happened to a visit.
+pub struct News { pub what: What, pub visit: u64, pub stream: Option<quic.StreamId> = .None, pub code: u32 = 0, pub bytes: std.bytes.Bytes = std.bytes.Bytes.new(), pub text: str = "" }
+
+/// Who may come in.
+pub struct Rules {
+    pub paths: Vec<str>, // that a session may ask for
+    pub most: u64 = 64, // connections at once. More than that are not even listened to
+    pub streams: u64 = 16, // that a browser may open in one session, in all its time
+    pub first: u64 = 1, pub step: u64 = 1 // the number of the first visit, and how much further each next one is
+}
+
+struct Pending { stream: quic.StreamId, tx: std.bytes.Bytes, ends: bool }
+
+struct Visit {
+    id: u64,
+    conn: u64, session: quic.StreamId,
+    path: str,
+    capsules: h3.CapsuleReader = h3.CapsuleReader.new(),
+    pending: Vec<Pending> = [],
+    seen: Vec<quic.StreamId> = [],
+    came: u64 = 0, // streams of the browser
+    loose: Option<std.bytes.Bytes> = .None // the newest datagram, while there is no room for it
+}
+
+/// A connection. It is only worth keeping while it has a session.
+struct Call { conn: u64, network: u64, since: Option<u64>, asks: u32 = 0 }
+
+pub linear struct Hall {
+    priv server: h3.Server,
+    priv rules: Rules,
+    priv visits: Vec<Visit> = [],
+    priv calls: Vec<Call> = [],
+    priv next: u64,
+    priv news: Vec<News> = [],
+    priv refused: Vec<str> = [],
+    most_events: u64 = EVENTS, empty_ns: u64 = EMPTY_NS, alarms: u64 = 0, peak: u64 = 0
+}
+
+const DRAFT: str = "sec-webtransport-http3-draft"
+/// `quic` keeps at most this many events and then drops the oldest without a word, whoever it belonged to.
+const EVENTS: u64 = 65_536
+/// How long a connection may be there without a session. A browser that has just said goodbye needs a while to hear the answer.
+const EMPTY_NS: u64 = 5_000_000_000
+/// How often a connection may ask for one.
+const ASKS: u32 = 8
+const NO_ERROR: u64 = 0x100
+const TOO_MUCH: u64 = 0x107
+
+/// A session needs one stream for itself, three for HTTP/3 and few of its own.
+fn transport() -> quic.TransportConfig {
+    quic.TransportConfig {
+        enable_datagrams: true, max_datagram_frame_size: 2048, max_idle_timeout_ms: 10_000, handshake_timeout_ms: 5_000, congestion_control: .Cubic,
+        initial_max_streams_uni: 16, initial_max_streams_bidi: 16, initial_max_data: 262_144,
+        initial_max_stream_data_uni: 65_536, initial_max_stream_data_bidi_local: 65_536, initial_max_stream_data_bidi_remote: 65_536
+    }
+}
+
+/// Listens at `here`. The certificate has to be one that browsers take, see `fingerprint`.
+pub fn Hall.open(here: std.sys.SocketAddr, papers: sockets.Papers, move rules: Rules) -> Hall needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
+    let config = quic.ServerConfig {
+        cert_pem: std.bytes.Bytes.from_vec(papers.certificate.view_of().to_vec()), key_pem: std.bytes.Bytes.from_vec(papers.key.view_of().to_vec()),
+        transport: transport(), max_connections: rules.most
+    }
+    let settings = h3.Settings { enable_connect_protocol: true, enable_datagram: true, webtransport: true, max_field_section_size: 16_384 }
+    let server = h3.Server.bind(here, config, h3.Config { settings, max_encoded_header_block: 16_384 }) catch { e => fail sockets.Trouble { why: "${e}" } }
+    let next = rules.first
+    Hall { server: move server, rules, next }
+}
+
+pub fn Hall.close(move h: Hall) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll } {
+    let Hall { server, .. } = move h
+    server.close()
+}
+
+pub fn Hall.port(h: Hall) -> u16 { h.server.local_addr().port() }
+
+/// The paths of those that were turned away since the last time.
+pub fn Hall.turned_away(mut h: Hall) -> Vec<str> { std.mem.replace(mut h.refused, []) }
+
+/// What a visit asked for, or nothing if it is over.
+pub fn Hall.path(h: Hall, visit: u64) -> str { match h.at(visit) { .Some(at) => h.visits[at].path.clone(), .None => "" } }
+
+/// Stands for the address that a visit came from.
+pub fn Hall.network(h: Hall, visit: u64) -> u64 {
+    let at = h.at(visit) ?? return 0
+    for c in h.calls { if c.conn == h.visits[at].conn { return c.network } }
+    0
+}
+
+pub fn Hall.stats(h: Hall, visit: u64) -> Option<quic.ConnStats> needs { quic.Native } {
+    let at = h.at(visit) ?? return .None
+    match (try h.server.conn_stats(h.visits[at].conn)) { .Ok(s) => .Some(s), .Err(_) => .None }
+}
+
+fn header(headers: [h3.Header], name: str) -> str {
+    for h in headers { if h.name == name { return h.value.clone() } }
+    ""
+}
+
+fn hex(n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(n, 0, .Lower)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn Hall.find(h: Hall, conn: u64, session: quic.StreamId) -> Option<u64> {
+    for i in 0..h.visits.len() { if h.visits[i].conn == conn && h.visits[i].session == session { return .Some(i) } }
+    .None
+}
+
+fn Hall.at(h: Hall, id: u64) -> Option<u64> {
+    for i in 0..h.visits.len() { if h.visits[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A request. Only a session for a path that is known gets one, and a connection has one session at a time.
+fn Hall.asked(mut h: Hall, conn: u64, stream: quic.StreamId, headers: [h3.Header]) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = 0u64
+    while at < h.calls.len() && h.calls[at].conn != conn { at += 1 }
+    if at == h.calls.len() { return }
+    h.calls[at].asks += 1
+    if h.calls[at].asks > ASKS { h.drop_call(conn, TOO_MUCH, "it asked too often"); return }
+    let path = header(headers, ":path")
+    let known = header(headers, ":method") == "CONNECT" && header(headers, ":protocol").starts_with("webtransport") && h.rules.paths.contains(path)
+    if !known || h.calls[at].since is .None {
+        // A list that nobody reads may not grow with whatever strangers ask for.
+        if h.refused.len() < 64 { h.refused.push(path) }
+        h.server.send_headers(conn, stream, [h3.Header.new(":status", if known { "429" } else { "404" })], true) catch { _ => () }
+        return
+    }
+    let text = "protocol ${header(headers, ":protocol")}, origin ${header(headers, "origin")}"
+    for one in headers { if one.name.starts_with("sec-webtransport") { text = "${text}, ${one.name} ${one.value}" } }
+    text = "${text}, settings"
+    for (name, value) in h.server.peer_settings_sent(conn) { text = "${text} ${hex(name)}=${value}" }
+    h.server.send_headers(conn, stream, [h3.Header.new(":status", "200"), h3.Header.new(DRAFT, "draft02")], false) catch { _ => return }
+    h.calls[at].since = .None
+    h.visits.push(Visit { id: h.next, conn, session: stream, path })
+    h.news.push(News { what: .Opened, visit: h.next, text })
+    h.next += h.rules.step
+}
+
+/// Forgets a visit. Its connection may stay a little, so that the last word arrives.
+fn Hall.forget(mut h: Hall, at: u64) -> u64 needs { std.sys.Clock } {
+    let v = h.visits.swap_remove(at) ?? return 0
+    for i in 0..h.calls.len() { if h.calls[i].conn == v.conn { h.calls[i].since = .Some(std.sys.Clock.now()) } }
+    v.id
+}
+
+/// The visit is over, in order if somebody said so with a code.
+fn Hall.over(mut h: Hall, at: u64, in_order: bool, code: u32, reason: str) needs { std.sys.Clock } {
+    let visit = h.forget(at)
+    h.news.push(News { what: .Over, visit, code: if in_order { 1 } else { 0 }, text: if in_order { "closed in order, ${code} ${reason}" } else { "broke, ${reason}" } })
+}
+
+/// Ends a connection at once, and with it the visit that it carries.
+fn Hall.drop_call(mut h: Hall, conn: u64, code: u64, reason: str) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = 0u64
+    while at < h.visits.len() { if h.visits[at].conn == conn { h.over(at, false, 0, reason) } else { at += 1 } }
+    h.calls.retain { c => c.conn != conn }
+    h.server.close_conn(conn, code, reason) catch { _ => () }
+}
+
+/// What stands on the stream of the session itself.
+fn Hall.capsule(mut h: Hall, conn: u64, session: quic.StreamId, bytes: [u8], ends: bool) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = h.find(conn, session) ?? return
+    h.visits[at].capsules.feed(bytes)
+    while true {
+        // One that is too large never comes to its end, and all that follows would only wait for it.
+        let next = h.visits[at].capsules.next() catch { _ => { h.drop_call(conn, TOO_MUCH, "a message on the session itself was too large"); return } }
+        let one = next ?? break
+        if one.kind != h3.CAPSULE_WEBTRANSPORT_CLOSE { continue }
+        let (code, reason) = h3.decode_webtransport_close(one.value.view_of()) catch { _ => (0u32, "a damaged end") }
+        h.server.webtransport_end(conn, session, []) catch { _ => () }
+        h.over(at, true, code, reason)
+        return
+    }
+    // Without a word it is an end in order too, with the code 0.
+    if ends {
+        h.server.webtransport_end(conn, session, []) catch { _ => () }
+        h.over(at, true, 0, "")
+    }
+}
+
+fn Hall.tell(mut h: Hall, what: What, conn: u64, session: quic.StreamId, stream: quic.StreamId, code: u32, move bytes: std.bytes.Bytes) needs { quic.Native, std.sys.Net, std.sys.Clock } {
+    let at = h.find(conn, session) ?? return
+    let visit = h.visits[at].id
+    if !h.visits[at].seen.contains(stream) && what != .Refused {
+        h.visits[at].seen.push(stream)
+        h.visits[at].came += 1
+        if h.visits[at].came > h.rules.streams { h.drop_call(conn, TOO_MUCH, "it opened too many streams"); return }
+        h.news.push(News { what: .Arrived, visit, stream: .Some(stream), code: if stream.is_bidirectional() { 1 } else { 0 } })
+    }
+    if what == .Heard && bytes.len() == 0 { return }
+    h.news.push(News { what, visit, stream: .Some(stream), code, bytes })
+}
+
+/// Waits for the network, but no longer than `ms`, and collects what has happened.
+pub fn Hall.hear(mut h: Hall, ms: u64) -> Vec<News> needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random } fails { sockets.Trouble } {
+    h.server.drive_once(ms) catch { e => fail sockets.Trouble { why: "${e}" } }
+    while h.server.next_event() is .Some(event) {
+        match event {
+            .PeerConnected { conn_id, peer_addr } => h.calls.push(Call { conn: conn_id, network: sockets.network_of(peer_addr), since: .Some(std.sys.Clock.now()) }),
+            .Headers { conn_id, stream_id, headers, .. } => h.asked(conn_id, stream_id, headers),
+            .Data { conn_id, stream_id, data, fin } => h.capsule(conn_id, stream_id, data.view_of(), fin),
+            .Finished { conn_id, stream_id } => h.capsule(conn_id, stream_id, [], true),
+            .StreamReset { conn_id, stream_id, error_code } => { if h.find(conn_id, stream_id) is .Some(at) { h.over(at, false, 0, "its stream was reset, ${error_code}") } },
+            .Datagram { conn_id, stream_id, data } => { if h.find(conn_id, stream_id) is .Some(at) { h.news.push(News { what: .Moved, visit: h.visits[at].id, bytes: move data }) } },
+            .WebTransportData { conn_id, stream_id, session_id, data, fin } => {
+                h.tell(.Heard, conn_id, session_id, stream_id, 0, move data)
+                if fin { h.tell(.Ended, conn_id, session_id, stream_id, 0, std.bytes.Bytes.new()) }
+            },
+            .WebTransportReset { conn_id, stream_id, session_id, code } => h.tell(.Broken, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
+            .WebTransportStopped { conn_id, stream_id, session_id, code } => h.tell(.Refused, conn_id, session_id, stream_id, code ?? 0, std.bytes.Bytes.new()),
+            .PeerClosed { conn_id, is_application, code } => {
+                let at = 0u64
+                while at < h.visits.len() { if h.visits[at].conn == conn_id { h.over(at, false, 0, "${if is_application { "the browser" } else { "QUIC" }} ended the connection, ${code}") } else { at += 1 } }
+                h.calls.retain { c => c.conn != conn_id }
+            },
+            _ => ()
+        }
+    }
+    let events = h.server.last_drained()
+    h.peak = std.num.max(h.peak, events)
+    let now = std.sys.Clock.now()
+    let useless: Vec<u64> = []
+    if events >= h.most_events {
+        // Somebody flooded the server, and nobody can say whose word was dropped. So every visit ends here. The players call
+        // again, and their sessions repeat whatever did not arrive.
+        h.alarms += 1
+        for c in h.calls { useless.push(c.conn) }
+    } else { for c in h.calls { if c.since is .Some(at) && now > at + h.empty_ns { useless.push(c.conn) } } }
+    for conn in useless { h.drop_call(conn, NO_ERROR, "the server starts afresh") }
+    std.mem.replace(mut h.news, [])
+}
+
+/// Opens a stream of a visit, or says that this is not possible now.
+pub fn Hall.stream(mut h: Hall, visit: u64, both: bool) -> Option<quic.StreamId> needs { quic.Native } {
+    let at = h.at(visit) ?? return .None
+    let made = h.server.webtransport_open(h.visits[at].conn, h.visits[at].session, both) catch { _ => return .None }
+    h.visits[at].seen.push(made)
+    .Some(made)
+}
+
+/// Writes to a stream as soon as there is room. With `ends` nothing follows.
+pub fn Hall.say(mut h: Hall, visit: u64, stream: quic.StreamId, bytes: [u8], ends: bool) {
+    let at = h.at(visit) ?? return
+    for i in 0..h.visits[at].pending.len() {
+        if h.visits[at].pending[i].stream == stream { h.visits[at].pending[i].tx.push_bytes(bytes); h.visits[at].pending[i].ends = ends; return }
+    }
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes)
+    h.visits[at].pending.push(Pending { stream, tx, ends })
+}
+
+/// Sends a datagram as soon as there is room. A newer one takes the place of one that still waits, and then this is false.
+pub fn Hall.throw(mut h: Hall, visit: u64, move bytes: std.bytes.Bytes) -> bool {
+    let at = h.at(visit) ?? return true
+    let late = h.visits[at].loose is .Some(_)
+    h.visits[at].loose = .Some(move bytes)
+    !late
+}
+
+/// Whether the newest datagram still waits for room.
+pub fn Hall.waits(h: Hall, visit: u64) -> bool { if h.at(visit) is .Some(at) { h.visits[at].loose is .Some(_) } else { false } }
+
+pub fn Hall.reset(mut h: Hall, visit: u64, stream: quic.StreamId, code: u32) needs { quic.Native } {
+    let at = h.at(visit) ?? return
+    h.visits[at].pending.retain { p => p.stream != stream }
+    h.server.webtransport_reset(h.visits[at].conn, stream, code) catch { _ => () }
+}
+
+/// Asks the browser to say no more on this stream.
+pub fn Hall.stop(mut h: Hall, visit: u64, stream: quic.StreamId, code: u32) needs { quic.Native } {
+    let at = h.at(visit) ?? return
+    h.server.webtransport_stop(h.visits[at].conn, stream, code) catch { _ => () }
+}
+
+/// Ends a visit. Its streams break off, so nobody should still read them.
+pub fn Hall.leave(mut h: Hall, visit: u64, code: u32, reason: str) needs { quic.Native, std.sys.Clock } {
+    let at = h.at(visit) ?? return
+    h.server.webtransport_close(h.visits[at].conn, h.visits[at].session, code, reason) catch { _ => () }
+    let _ = h.forget(at)
+}
+
+/// Sends what there is room for.
+pub fn Hall.flush(mut h: Hall) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { sockets.Trouble } {
+    for v in 0..h.visits.len() {
+        let (conn, session) = (h.visits[v].conn, h.visits[v].session)
+        for i in 0..h.visits[v].pending.len() {
+            let stream = h.visits[v].pending[i].stream
+            let size = h.visits[v].pending[i].tx.len()
+            if size == 0 && !h.visits[v].pending[i].ends { continue }
+            // A stream that the browser wants no more takes nothing and says so in an event.
+            let took = h.server.webtransport_write(conn, stream, h.visits[v].pending[i].tx.view_of(), h.visits[v].pending[i].ends) catch { _ => size }
+            h.visits[v].pending[i].tx.consume(took)
+            if took == size { h.visits[v].pending[i].ends = false }
+        }
+        if h.visits[v].loose is .Some(bytes) {
+            let stats = h.server.conn_stats(conn) catch { _ => continue }
+            if sockets.has_room(stats, bytes.len()) {
+                h.server.send_datagram(conn, session, bytes.view_of()) catch { _ => () }
+                h.visits[v].loose = .None
+            }
+        }
+    }
+    h.server.flush_all() catch { e => fail sockets.Trouble { why: "${e}" } }
+}

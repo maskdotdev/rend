@@ -112,6 +112,10 @@ fn play_trial(o: Outing) -> Verdict needs { std.sys.Process, std.sys.Fs, std.sys
         }
         for w in net_page.compare(who, all, found) { v.wrongs.push(w.clone()) }
     }
+    if !(std.sys.Fs.exists("${o.job.dir()}/page1") catch { _ => false }) {
+        let log = (read_text("${o.job.dir()}/page1.log") catch { _ => "" }).trim().split("\n")
+        for i in std.num.max(log.len(), 6) - 6..log.len() { v.wrongs.push("the page brought nothing. The browser says ${log[i]}") }
+    }
     for l in read_text("${o.job.dir()}/page1.errors")?.split("\n") { if l != "" { v.wrongs.push("the page threw ${l}") } }
     v
 }
@@ -165,7 +169,7 @@ fn trials(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Cloc
         if !well { bad += 1 }
         let what = if o.fault == 0 { "${o.job.line.round} ms and ${o.job.line.loss / 10}% loss" } else { "a transport that ${damages()[o.fault.to_u64() - 1].name}" }
         say("${if well { "ok " } else { "BAD" }} ${name}, ${what}: ${count}${if o.fault == 0 { "" } else if noticed { ", such as ${lines[lines.len() - 2]}" } else { ", so nobody noticed" }}")
-        if o.fault == 0 { for l in lines { if l.starts_with("${name} ") || l.starts_with("page ") || l.starts_with("server ") || l.starts_with("the page threw") || l.contains(" datagrams were here ") || l.starts_with("the network dropped") || l.contains(" pictures ") { say("    ${l}") } } }
+        if o.fault == 0 { for l in lines { if l.starts_with("${name} ") || l.starts_with("page ") || l.starts_with("server ") || l.starts_with("the page ") || l.contains(" datagrams were here ") || l.starts_with("the network dropped") || l.contains(" pictures ") { say("    ${l}") } } }
         if !count.ends_with(" wrong") { say(std.text.join(lines, "\n")) }
     }
     bad
