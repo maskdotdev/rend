@@ -284,7 +284,16 @@ priv fn room_without(b: Bench, blood: str, sound: str, job: u64, home: str) -> R
 }
 
 /// The room beside a preview. Its tests are those of the project tool, which takes longer to compile.
-priv const PREVIEW_GUARDS: [Guard; 17] = [
+priv const PREVIEW_GUARDS: [Guard; 26] = [
+    Guard { name: "rules alone change the page revision", file: "dev_build", from: "    if room != \"\" { hash.update(path_relative(root, room)) }\n", to: "", finds: "either half of an edit" },
+    Guard { name: "a window edit starts another match", file: "dev", from: "s.party.edited = true", to: "s.party.edited = false", finds: "either half of an edit" },
+    Guard { name: "bots need seats too", file: "dev_room", from: "p.players + p.bots > seats", to: "p.players > seats", finds: "windows and bots share" },
+    Guard { name: "a recorded moment has a file and a tick", file: "preview_options", from: "given.values.contains(\"--from\") != given.values.contains(\"--at\") || ", to: "", finds: "windows and bots share" },
+    Guard { name: "the room knows which seat to give the first window", file: "dev_room", from: "(\"seat\", s.party.seat)", to: "(\"seat\", 16u64)", finds: "windows and bots share" },
+    Guard { name: "the same bad line leads the bots to the room", file: "dev_room", from: "{ return port }", to: "{ return \"$${p.port}\" }", finds: "windows and bots share" },
+    Guard { name: "an incompatible recording is not tried again", file: "dev_room", from: "            s.party.tries = DEV_TRIES\n", to: "", finds: "an incompatible recording" },
+    Guard { name: "the preview holds the pipe of the room and bots", file: "dev", from: "kind == .Windows || kind == .Room || kind == .Line", to: "kind == .Windows || kind == .Line", finds: "the bots and server end" },
+    Guard { name: "again closes the room and its bots", file: "dev_room", from: " || s.party.again || ", to: " || ", finds: "the bots and server end" },
     Guard { name: "a door is only for the pages of this preview", file: "dev", from: "        if request.origin.is_none() { return .Some(serve_plain(403, \"Refused.\")) }\n        s.party", to: "        s.party", finds: "only the page of a player gets" },
     Guard { name: "nobody knocks for a player who is not there", file: "dev_room", from: "who == 0 || who > p.players || ", to: "who == 0 || ", finds: "an address says which player" },
     Guard { name: "a page belongs to a player", file: "dev", from: "        if s.party.players > 0 && who == 0 { return .Some(serve_plain(404, \"Not found.\")) }\n", to: "", finds: "every player has a page" },

@@ -12,6 +12,7 @@ Control the players opened by ./rend dev [GAME]. Use --paused at startup for tic
   branch, return     replay the checkpoint or restore the untouched original
   worlds             show the current position and the two restore points
   reset              restart with the preview seed and clear local branches
+  again              end the match of --players and open the room again for everyone
   record --save FILE save a recording verified from its starting seed
   capture            save a paused picture of each player
   verify             capture and check each player's recording by replaying it

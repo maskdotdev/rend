@@ -246,6 +246,17 @@ test "dev room: the last window can be the Mac app, and it has a place among the
     assert dev_app_seat(s) == 0
 }
 
+test "dev room: either half of an edit starts another match" {
+    let one = dev_revision(std.crypto.Sha256.new(), "/r", "/r/one/match")
+    let two = dev_revision(std.crypto.Sha256.new(), "/r", "/r/two/match")
+    assert one != two
+    provide { std.sys.MemFs } {
+        let s = dev_party_example()
+        dev_take(mut s, .Some(DevBuilt { next: DevRevision { revision: two, project: runs_moth() }, room: "/one" }), "", 1000)?
+        assert s.party.edited
+    }
+}
+
 test "dev room: an edit makes another app, unless nobody has one any more" {
     provide { std.sys.MemFs } {
         build_make("/r")?
@@ -453,7 +464,7 @@ priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: st
 priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Invalid } { std.sys.Fs.write(file, bytes) ?? fail Invalid { message: "Cannot write $file" } }
 
 /// Orchard under another name, for a test that changes it.
-priv fn dev_copy(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn dev_copy(root: str, name: str, room: str = "orchard") -> str needs { std.sys.Fs } fails { Invalid } {
     let home = ".rend/qa/$name"
     let seen: Set<str> = Set.new()
     let files: Vec<Watched> = []
@@ -461,7 +472,7 @@ priv fn dev_copy(root: str, name: str) -> str needs { std.sys.Fs } fails { Inval
     for file in files {
         let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
         if path_is_dir(file.path) { build_make(to)?; continue }
-        build_write(to, path_read(file.path)?.replace("orchard_window", name))?
+        build_write(to, path_read(file.path)?.replace("orchard_window", name).replace("orchard", room))?
     }
     home
 }
@@ -659,5 +670,175 @@ test "dev room: what a page recorded in a room plays without it, from every piec
         for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
         assert said == ""
         assert shown == ["1-3 true", "1-1 true", "2-2 true", "2-3 true", "3-3 true", "2-3 true"]
+    }
+}
+
+test "dev room: windows and bots share the seats, and a chosen seat needs a recording" {
+    for option in ["--bots", "--from", "--at", "--seat"] {
+        assert dev_options_said(["duck", option.clone(), "2"]).contains("--players")
+    }
+    for option in ["--from", "--at", "--seat"] {
+        assert dev_options_said(["duck", "--players", "1", option.clone(), "2"]).contains("recorded moment")
+    }
+    let given = preview_dev(["duck", "--players", "1", "--bots", "7", "--from", "game.rpc", "--at", "123", "--seat", "7"])?
+    let p = DevParty { players: 1 }
+    dev_seats(mut p, given, "/play", "Pond", 8)?
+    assert p.from == "/play/game.rpc" && p.seat == 7 && p.at == 123 && p.bots == 7
+    assert dev_who(p, "/2/room").0 == 0
+    let s = dev_party_example()
+    s.party.bots = 7
+    s.party.at = 123
+    s.party.seat = 2
+    let job = dev_room_job(s)
+    assert typed_whole(job, "windows") == 4 && typed_whole(job, "bots") == 7
+    assert typed_whole(job, "at") == 123 && typed_whole(job, "seat") == 2
+    assert dev_bot_port(s.party)? == "9003"
+    p.players = 2
+    assert (try { dev_seats(mut p, given, "/play", "Pond", 8)? }) is .Err(_)
+}
+
+test "dev room: an incompatible recording is reported once until another build" {
+    provide { std.sys.MemFs } {
+        let s = dev_party_example()
+        dev_room_over(mut s, dev_room_ended(2, "Cannot start at tick 28."), 0)
+        assert s.party.tries == DEV_TRIES && s.said == ["room   Cannot start at tick 28."]
+        dev_room_new(mut s.party, "/other")
+        assert s.party.tries == 0
+    }
+}
+
+test "dev room: the bots and server end when the command closes its pipe" {
+    provide { std.sys.Host } {
+        let s = dev_party_example()
+        s.party.dir = ""
+        s.party.bots = 7
+        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        let done = try {
+            dev_spawn(mut run, .Room, s.current, std.sys.command("/bin/cat"), "")?
+            let waited = (run.children[0].child.wait_within(200 * DEV_MS) ?? .None).is_none()
+            s.party.again = true
+            dev_room(mut s, mut run)?
+            waited && (run.children[0].child.wait_within(2000 * DEV_MS) ?? .None).is_some()
+        }
+        dev_close(mut s, move run)
+        assert done is .Ok(true)
+    }
+}
+
+/// A person sees the bot in the next seat move. A restored player has the same place after a restart and an edit.
+priv fn dev_with_bots(mut c: Chrome, mut dev: PictureHost, root: str, home: str, name: str, bots: u64, from: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let urls = stage_strings(field(first, "urls"))
+    page_want("the number of windows", "${urls.len()}", "1")?
+    let parent = "$root/.rend/pixels/rooms/grove$name"
+    let dir = ""
+    for e in std.sys.Fs.list(parent) ?? [] { if e.name.starts_with("dev-${typed_whole(first, "pid")}-") { dir = "$parent/${e.name}" } }
+    let tab = c.visit("${urls[0]}&test", DEV_MEETS, false)?
+    let seat = if from { 1u64 } else { 0u64 }
+    let own = 5 + 5 * seat
+    let place = ""
+    for turn in 0..(if from { 4u64 } else { 1u64 }) {
+        if turn == 1 || turn == 3 {
+            c.until(tab, DEV_STATE, "5,$seat")?
+            c.hold(tab, "Space")?
+            c.until(tab, DEV_STATE, "2,$seat")?
+        } else { dev_enters(mut c, tab, "$seat")? }
+        c.release(tab, "Space")?
+        let start = dev_numbers(mut c, tab)?
+        if from && (start[2] < 300 || start[2] > 450) { fail Invalid { message: "Expected tick 300, saw ${start[2]}" } }
+        let here = "${start[own]} ${start[own + 1]}"
+        if turn == 0 { place = here } else { page_want("the place after starting again", here, place)? }
+        let moved = false
+        for _ in 0..150 {
+            std.sys.Clock.sleep(std.time.millis(30))
+            let now = dev_numbers(mut c, tab)?
+            for n in 0..bots + 1 {
+                let i = 5 + n * 5
+                if n != seat && now[i - 2] != 0 && start[i - 2] != 0 && now[i] != start[i] { moved = true }
+            }
+            if moved { break }
+            if !from { start = now }
+        }
+        if !moved { fail Invalid { message: "No bot moved on visit $turn" } }
+        if turn == 3 { break }
+        std.sys.Clock.sleep(std.time.millis(250))
+        if turn == 0 {
+            let done = build_run("$root/rend", ["live", "./$home", "again"], root)?
+            if done.status != 0 { fail Invalid { message: done.err.clone() } }
+        } else if turn == 1 {
+            let rules = "$root/$home/room/src/orchard.blood"
+            build_write(rules, single_change(path_read(rules)?, "const LONG: u32 = 108000", "const LONG: u32 = 420")?)?
+            let _ = dev_says(mut dev, "has new rules")?
+        } else {
+            let _ = dev_says(mut dev, "ended its match")?
+            for _ in 0..100 {
+                if path_exists("$dir/room-4") { break }
+                std.sys.Clock.sleep(std.time.millis(30))
+            }
+        }
+        let counts = html_json(path_read("$dir/server-${turn + 1}.json")?)
+        page_want("tickets", "${typed_whole(counts, "tickets")}", "${bots + 1}")?
+        page_want("connections", "${typed_whole(counts, "cutOff")}", "${bots + 1}")?
+        page_want("newcomers", "${typed_whole(counts, "joined")}", if from { "0" } else { "${bots + 1}" })?
+        if !from { break }
+    }
+    c.close_tab(tab)?
+}
+
+/// Killing the command must leave no one behind, even on a bad line. Only the folders of this test can go.
+priv fn dev_gone(root: str, name: str, pid: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let parent = ".rend/pixels/rooms/grove$name"
+    for _ in 0..100 {
+        let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
+        if left.status != 0 { fail Invalid { message: left.err.clone() } }
+        if !left.out.contains("$parent/dev-$pid-") {
+            for (dir, prefix) in [(parent.clone(), "dev-$pid-"), (".rend/pixels", ".live-$name.$pid.")] {
+                for e in std.sys.Fs.list("$root/$dir") ?? [] { if e.name.starts_with(prefix) { build_clear("$root/$dir/${e.name}")? } }
+            }
+            return true
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    false
+}
+
+@tag("browser") @timeout(ms: 240000)
+test "dev room: bots play beside one window, come back after an edit and end with the preview" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let name = "pickers${std.sys.Process.pid()}"
+        let home = dev_copy(root, name, "grove$name")?
+        let file = "$root/.rend/qa/$name.rpc"
+        let made = build_run("$root/rend", ["room", "./$home", "--players", "8", "--seed", "5", "--seconds", "12", "--save", file.clone()], root)?
+        assert made.status == 0
+        let said = ""
+        {
+            let c = chrome_open()?
+            errdefer { let _ = chrome_close(move c) }
+            for (bots, from) in [(15u64, false), (7, true)] {
+                let args: Vec<str> = ["dev", "./$home", "--players", "1", "--bots", "$bots", "--seed", "5", "--no-open", "--json"]
+                if from { for word in ["--from", file.clone(), "--at", "300", "--seat", "1", "--delay", "40", "--uneven", "5", "--loss", "1"] { args.push(word.clone()) } }
+                let dev = picture_host(root, "$root/rend", args, "The preview")?
+                let pid = std.sys.IoChild.pid(dev.child).to_u64()
+                let done = try { dev_with_bots(mut c, mut dev, root, home, name, bots, from)? }
+                std.sys.Process.kill(pid, if from { 9 } else { std.os.SIGINT }) ?? ()
+                picture_leave(move dev)
+                said = pond_said(done)
+                if !dev_gone(root, name, pid)? { said = "A room with bots stayed behind. $said" }
+                if said != "" { break }
+            }
+            said = "$said${chrome_close(move c)}"
+        }
+        if said == "" {
+            let rules = "$root/$home/room/src/orchard.blood"
+            build_write(rules, single_change(path_read(rules)?, "pub seed: u64", "pub extra: u64 = 0, pub seed: u64")?)?
+            let refused = build_run("$root/rend", ["dev", "./$home", "--players", "1", "--from", file.clone(), "--at", "300", "--no-open"], root)?
+            if refused.status == 0 || !refused.err.contains("Cannot resume the recording") || !refused.err.contains("bytes long") {
+                said = "Expected a refusal about the size of the room, got ${refused.out}${refused.err}"
+            }
+        }
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name", ".rend/pixels/rooms/grove$name", ".rend/qa/$name.rpc"] { build_clear("$root/$folder")? }
+        assert said == ""
     }
 }
