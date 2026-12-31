@@ -1,0 +1,404 @@
+namespace rooms_bench
+
+// A copy of Orchard (tests/games/orchard/room) with its generated records so the benchmark runs directly without staging.
+
+const CROUCH: u16 = 1
+
+@derive(Copy, Eq) @repr(C) struct Walker { seat: u32 = 0, x: u32 = 0, y: u32 = 0, crouches: u32 = 0 }
+impl rooms.Record for Walker {
+    fn kind() -> u8 { 1 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.seat.to_i64(), 0)); out.push(rooms.above(r.x.to_i64(), 0)); out.push(rooms.above(r.y.to_i64(), 0)); out.push(rooms.above(r.crouches.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Walker { seat: w[0], x: w[1], y: w[2], crouches: w[3] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Leaf { number: u32 = 0, x: u32 = 0, y: u32 = 0 }
+impl rooms.Record for Leaf {
+    fn kind() -> u8 { 2 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.number.to_i64(), 0)); out.push(rooms.above(r.x.to_i64(), 0)); out.push(rooms.above(r.y.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Leaf { number: w[0], x: w[1], y: w[2] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Tree { number: u32 = 0, x: u32 = 0, y: u32 = 0, apples: u32 = 0 }
+impl rooms.Record for Tree {
+    fn kind() -> u8 { 3 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.number.to_i64(), 0)); out.push(rooms.above(r.x.to_i64(), 0)); out.push(rooms.above(r.y.to_i64(), 0)); out.push(rooms.above(r.apples.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Tree { number: w[0], x: w[1], y: w[2], apples: w[3] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Basket { seat: u32 = 0, x: u32 = 0, y: u32 = 0, apples: u32 = 0 }
+impl rooms.Record for Basket {
+    fn kind() -> u8 { 4 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.seat.to_i64(), 0)); out.push(rooms.above(r.x.to_i64(), 0)); out.push(rooms.above(r.y.to_i64(), 0)); out.push(rooms.above(r.apples.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Basket { seat: w[0], x: w[1], y: w[2], apples: w[3] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Hat { seat: u32 = 0, hat: u32 = 1 }
+impl rooms.Record for Hat {
+    fn kind() -> u8 { 5 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.seat.to_i64(), 0)); out.push(rooms.above(r.hat.to_i64(), 1)) }
+    fn get(w: [u32]) -> Self { Hat { seat: w[0], hat: (w[1].to_i64() + 1).to_u32() } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Purse { apples: u32 = 0, coins: u32 = 0, hat: u32 = 0, busy: u32 = 0 }
+impl rooms.Record for Purse {
+    fn kind() -> u8 { 6 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.apples.to_i64(), 0)); out.push(rooms.above(r.coins.to_i64(), 0)); out.push(rooms.above(r.hat.to_i64(), 0)); out.push(rooms.above(r.busy.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Purse { apples: w[0], coins: w[1], hat: w[2], busy: w[3] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Splash { seat: u32 = 0, by: u32 = 0 }
+impl rooms.Record for Splash {
+    fn kind() -> u8 { 7 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.seat.to_i64(), 0)); out.push(rooms.above(r.by.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Splash { seat: w[0], by: w[1] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Pick { tree: u32 = 0 }
+impl rooms.Record for Pick {
+    fn kind() -> u8 { 8 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.tree.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Pick { tree: w[0] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Drop { basket: u32 = 0 }
+impl rooms.Record for Drop {
+    fn kind() -> u8 { 9 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.basket.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Drop { basket: w[0] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Throw { x: i32 = 0, y: i32 = 0 }
+impl rooms.Record for Throw {
+    fn kind() -> u8 { 10 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.x.to_i64(), -127)); out.push(rooms.above(r.y.to_i64(), -127)) }
+    fn get(w: [u32]) -> Self { Throw { x: (w[0].to_i64() - 127).to_i32(), y: (w[1].to_i64() - 127).to_i32() } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Want { hat: u32 = 1 }
+impl rooms.Record for Want {
+    fn kind() -> u8 { 11 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.hat.to_i64(), 1)) }
+    fn get(w: [u32]) -> Self { Want { hat: (w[0].to_i64() + 1).to_u32() } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Fetch { who: u32 = 0 }
+impl rooms.Record for Fetch {
+    fn kind() -> u8 { 12 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.who.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Fetch { who: w[0] } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Earn { who: u32 = 0, coins: u32 = 1 }
+impl rooms.Record for Earn {
+    fn kind() -> u8 { 13 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.who.to_i64(), 0)); out.push(rooms.above(r.coins.to_i64(), 1)) }
+    fn get(w: [u32]) -> Self { Earn { who: w[0], coins: (w[1].to_i64() + 1).to_u32() } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Buy { who: u32 = 0, hat: u32 = 1 }
+impl rooms.Record for Buy {
+    fn kind() -> u8 { 14 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.who.to_i64(), 0)); out.push(rooms.above(r.hat.to_i64(), 1)) }
+    fn get(w: [u32]) -> Self { Buy { who: w[0], hat: (w[1].to_i64() + 1).to_u32() } }
+}
+
+@derive(Copy, Eq) @repr(C) struct Owns { coins: u32 = 0, hat: u32 = 0 }
+impl rooms.Record for Owns {
+    fn kind() -> u8 { 15 }
+    fn put(r: Self, mut out: Vec<u32>) { out.push(rooms.above(r.coins.to_i64(), 0)); out.push(rooms.above(r.hat.to_i64(), 0)) }
+    fn get(w: [u32]) -> Self { Owns { coins: w[0], hat: w[1] } }
+}
+
+fn orchard_plan() -> rooms.Plan {
+    rooms.Plan { version: 1, seats: 16, ticks: 60, keys: 1, back_ms: 300, asks: 20, shapes: [
+        rooms.Shape { name: "Walker", way: .Newest, keys: 1, fields: [rooms.Field { name: "seat", least: 0, most: 15 }, rooms.Field { name: "x", least: 0, most: 32000 }, rooms.Field { name: "y", least: 0, most: 19200 }, rooms.Field { name: "crouches", least: 0, most: 1 }] },
+        rooms.Shape { name: "Leaf", way: .Newest, decoration: true, keys: 1, fields: [rooms.Field { name: "number", least: 0, most: 5 }, rooms.Field { name: "x", least: 0, most: 32000 }, rooms.Field { name: "y", least: 0, most: 19200 }] },
+        rooms.Shape { name: "Tree", way: .Kept, keys: 1, fields: [rooms.Field { name: "number", least: 0, most: 23 }, rooms.Field { name: "x", least: 0, most: 32000 }, rooms.Field { name: "y", least: 0, most: 19200 }, rooms.Field { name: "apples", least: 0, most: 3 }] },
+        rooms.Shape { name: "Basket", way: .Kept, keys: 1, fields: [rooms.Field { name: "seat", least: 0, most: 15 }, rooms.Field { name: "x", least: 0, most: 32000 }, rooms.Field { name: "y", least: 0, most: 19200 }, rooms.Field { name: "apples", least: 0, most: 9999 }] },
+        rooms.Shape { name: "Hat", way: .Kept, keys: 1, fields: [rooms.Field { name: "seat", least: 0, most: 15 }, rooms.Field { name: "hat", least: 1, most: 9 }] },
+        rooms.Shape { name: "Purse", way: .Kept, fields: [rooms.Field { name: "apples", least: 0, most: 5 }, rooms.Field { name: "coins", least: 0, most: 1000000 }, rooms.Field { name: "hat", least: 0, most: 9 }, rooms.Field { name: "busy", least: 0, most: 1 }] },
+        rooms.Shape { name: "Splash", way: .Once, fields: [rooms.Field { name: "seat", least: 0, most: 15 }, rooms.Field { name: "by", least: 0, most: 15 }] },
+        rooms.Shape { name: "Pick", way: .Ask, fields: [rooms.Field { name: "tree", least: 0, most: 23 }] },
+        rooms.Shape { name: "Drop", way: .Ask, fields: [rooms.Field { name: "basket", least: 0, most: 15 }] },
+        rooms.Shape { name: "Throw", way: .Ask, fields: [rooms.Field { name: "x", least: -127, most: 127 }, rooms.Field { name: "y", least: -127, most: 127 }] },
+        rooms.Shape { name: "Want", way: .Ask, fields: [rooms.Field { name: "hat", least: 1, most: 9 }] },
+        rooms.Shape { name: "Fetch", way: .Order, fields: [rooms.Field { name: "who", least: 0, most: 4294967294 }] },
+        rooms.Shape { name: "Earn", way: .Order, fields: [rooms.Field { name: "who", least: 0, most: 4294967294 }, rooms.Field { name: "coins", least: 1, most: 5 }] },
+        rooms.Shape { name: "Buy", way: .Order, fields: [rooms.Field { name: "who", least: 0, most: 4294967294 }, rooms.Field { name: "hat", least: 1, most: 9 }] },
+        rooms.Shape { name: "Owns", way: .Answer, fields: [rooms.Field { name: "coins", least: 0, most: 1000000 }, rooms.Field { name: "hat", least: 0, most: 9 }] }
+    ] }
+}
+
+const WIDTH: i32 = 32000
+const HEIGHT: i32 = 19200
+const PACE: i32 = 48
+const REACH: i64 = 800
+const FLIGHT: i64 = 4800
+const BODY: i64 = 320
+const NEAR: i64 = 6400
+const SIGHT: i64 = 11200
+const HIDES: i64 = 960
+const PAST: u64 = 32
+const COOL: u32 = 30
+const GROWS: u32 = 600
+const LONG: u32 = 108000
+
+@derive(Copy) @repr(C)
+struct Person {
+    there: u32 = 0, life: u32 = 0, who: u32 = 0, since: u32 = 0,
+    x: i32 = 0, y: i32 = 0, crouches: u32 = 0,
+    apples: u32 = 0, ready: u32 = 0, basket: u32 = 0, coins: u32 = 0, hat: u32 = 0,
+    order: u32 = 0, hit: u32 = 0, by: u32 = 0, hits: u32 = 0, fell: u32 = 0
+}
+
+@derive(Copy) @repr(C)
+struct Trunk { x: i32 = 0, y: i32 = 0, apples: u32 = 0, grows: u32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+struct Spot { x: i32 = 0, y: i32 = 0 }
+
+@derive(Copy) @repr(C)
+struct Trace { x: i32 = 0, y: i32 = 0, crouches: u32 = 0 }
+
+@derive(Copy) @repr(C)
+struct Orchard {
+    seed: u64 = 0, tick: u32 = 0, refused: u32 = 0,
+    people: [Person; 16] = [Person {}; 16],
+    trunks: [Trunk; 24] = [Trunk {}; 24],
+    past: [Trace; 512] = [Trace {}; 512]
+}
+
+impl rooms.Room for Orchard {
+    fn open(seed: u64) -> Self {
+        let z = Orchard { seed }
+        let rng = std.rand.seeded(seed)
+        for i in 0..24u64 {
+            let x = (i % 6).to_i32() * 5300 + 400 + rng.below(4500).to_i32()
+            let y = (i / 6).to_i32() * 4800 + 400 + rng.below(4000).to_i32()
+            z.trunks[i] = Trunk { x, y, apples: 3 }
+        }
+        z
+    }
+
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        z.tick += 1
+        for i in 0..16u64 {
+            let s = seats[i]
+            if s.taken && s.life != z.people[i].life {
+                let at = home(i)
+                z.people[i] = Person { there: 1, x: at.x, y: at.y + 900, who: s.who, life: s.life, since: z.tick }
+                z.people[i].order = store.ask(Fetch { who: s.who })
+            }
+            if !s.taken { z.people[i] = Person { life: z.people[i].life }; continue }
+            let at = walk(Spot { x: z.people[i].x, y: z.people[i].y }, s.hold)
+            z.people[i].x = at.x
+            z.people[i].y = at.y
+            z.people[i].crouches = if s.hold.keys & CROUCH != 0 { 1 } else { 0 }
+        }
+        for i in 0..16u64 { z.past[(z.tick.to_u64() % PAST) * 16 + i] = z.people[i].trace() }
+        for l in mail { z.reads(l, mut store) }
+        for i in 0..24u64 { if z.trunks[i].apples < 3 && z.tick >= z.trunks[i].grows { z.trunks[i].apples += 1; z.trunks[i].grows = z.tick + GROWS } }
+    }
+
+    fn view(z: Self, seat: u64, mut out: rooms.View) {
+        let me = z.people[seat]
+        for i in 0..16u64 {
+            let w = z.people[i]
+            if w.there == 0 { continue }
+            let hides = hidden(me.trace(), w.trace())
+            if w.hit == z.tick && (!hides || w.by.to_u64() == seat) { out.show(Splash { seat: i.to_u32(), by: w.by }) }
+            if hides { continue }
+            let row = Walker { seat: i.to_u32(), x: w.x.to_u32(), y: w.y.to_u32(), crouches: w.crouches }
+            if apart(me.x, me.y, w.x, w.y) > NEAR { out.far(row) } else { out.show(row) }
+            if w.hat > 0 { out.show(Hat { seat: i.to_u32(), hat: w.hat }) }
+        }
+        for i in 0..24u64 { let t = z.trunks[i]; if apart(me.x, me.y, t.x, t.y) <= SIGHT { out.show(Tree { number: i.to_u32(), x: t.x.to_u32(), y: t.y.to_u32(), apples: t.apples }) } }
+        for i in 0..16u64 {
+            let at = home(i)
+            if z.people[i].there != 0 && apart(me.x, me.y, at.x, at.y) <= SIGHT { out.show(Basket { seat: i.to_u32(), x: at.x.to_u32(), y: at.y.to_u32(), apples: z.people[i].basket }) }
+        }
+        out.show(Purse { apples: me.apples, coins: me.coins, hat: me.hat, busy: if me.order == 0 { 0 } else { 1 } })
+        for i in 0..6u32 { out.show(Leaf { number: i, x: (z.tick * (7 + i) + i * 5000) % 32000, y: (z.tick * 11 + i * 3100) % 19200 }) }
+    }
+
+    fn hears(z: Self, from: u64, to: u64) -> bool { apart(z.people[from].x, z.people[from].y, z.people[to].x, z.people[to].y) <= 8000 }
+    fn over(z: Self) -> bool { z.tick >= LONG }
+}
+
+fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
+    if l.from == rooms.STORE {
+        let owns = l.read<Owns>() ?? return
+        for i in 0..16u64 { if z.people[i].order == l.number { z.people[i].coins = owns.coins; z.people[i].hat = owns.hat; z.people[i].order = 0 } }
+        return
+    }
+    let i = l.from
+    let me = z.people[i]
+    if l.read<Pick>() is .Some(p) {
+        let t = z.trunks[p.tree.to_u64()]
+        if t.apples == 0 || me.apples >= 5 || apart(me.x, me.y, t.x, t.y) > REACH { z.refused += 1; return }
+        if t.apples == 3 { z.trunks[p.tree.to_u64()].grows = z.tick + GROWS }
+        z.trunks[p.tree.to_u64()].apples -= 1
+        z.people[i].apples += 1
+    }
+    if l.read<Drop>() is .Some(d) {
+        let at = home(i)
+        if d.basket.to_u64() != i || me.apples == 0 || me.order != 0 || apart(me.x, me.y, at.x, at.y) > REACH { z.refused += 1; return }
+        z.people[i].basket = std.num.min(me.basket + me.apples, 9999)
+        z.people[i].apples = 0
+        z.people[i].order = store.ask(Earn { who: me.who, coins: me.apples })
+    }
+    if l.read<Want>() is .Some(w) {
+        if me.order != 0 { z.refused += 1; return }
+        z.people[i].order = store.ask(Buy { who: me.who, hat: w.hat })
+    }
+    if l.read<Throw>() is .Some(t) {
+        let then = z.tick.saturating_sub(l.back)
+        let row = (then.to_u64() % PAST) * 16
+        if (me.apples == 0 && me.fell <= then) || z.tick < me.ready || (t.x == 0 && t.y == 0) { z.refused += 1; return }
+        z.people[i].apples = me.apples.saturating_sub(1)
+        z.people[i].ready = z.tick + COOL
+        let best = FLIGHT + 1
+        let whom: Option<u64> = .None
+        for k in 0..16u64 {
+            let at = z.past[row + k]
+            if k == i || z.people[k].there == 0 || z.people[k].since > then || hidden(z.past[row + i], at) { continue }
+            if struck(Spot { x: me.x, y: me.y }, Spot { x: at.x, y: at.y }, t) is .Some(far) { if far < best { best = far; whom = .Some(k) } }
+        }
+        if whom is .Some(k) {
+            z.people[k].hits += 1
+            z.people[k].hit = z.tick
+            z.people[k].by = i.to_u32()
+            if z.people[k].apples > 0 { z.people[k].apples -= 1; z.people[k].fell = z.tick }
+        }
+    }
+}
+
+fn Person.trace(p: Person) -> Trace { Trace { x: p.x, y: p.y, crouches: p.crouches } }
+
+fn hidden(me: Trace, at: Trace) -> bool {
+    let far = apart(me.x, me.y, at.x, at.y)
+    far > SIGHT || (at.crouches != 0 && grass(at.x, at.y) && far > HIDES)
+}
+
+fn walk(at: Spot, hold: rooms.Hold) -> Spot {
+    let (x, y) = (hold.x.to_i32(), hold.y.to_i32())
+    let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)
+    let pace = if hold.keys & CROUCH != 0 { PACE / 2 } else { PACE }
+    Spot { x: std.num.clamp(at.x + x * pace / long, 0, WIDTH), y: std.num.clamp(at.y + y * pace / long, 0, HEIGHT) }
+}
+
+fn struck(me: Spot, at: Spot, t: Throw) -> Option<i64> {
+    let (x, y) = ((at.x - me.x).to_i64(), (at.y - me.y).to_i64())
+    let (tx, ty) = (t.x.to_i64(), t.y.to_i64())
+    let far = apart(me.x, me.y, at.x, at.y)
+    let beside = (x * ty - y * tx).abs() / std.num.max((tx * tx + ty * ty).to_u64().isqrt().to_i64(), 1)
+    if x * tx + y * ty > 0 && beside <= BODY && far <= FLIGHT { .Some(far) } else { .None }
+}
+
+fn home(seat: u64) -> Spot { Spot { x: (seat % 8).to_i32() * 4000 + 2000, y: if seat < 8 { 6200 } else { 13000 } } }
+fn grass(x: i32, y: i32) -> bool { x % 11000 > 7600 && y > 2000 && y < 17000 }
+fn apart(ax: i32, ay: i32, bx: i32, by: i32) -> i64 { let (x, y) = ((ax - bx).to_i64(), (ay - by).to_i64()); (x * x + y * y).to_u64().isqrt().to_i64() }
+
+struct Picker { rng: std.rand.Rng, goal: Spot = Spot {}, tree: Option<u32> = .None, looks: u32 = 0, x: i32 = 0, y: i32 = 0, crouches: bool = false }
+
+impl rooms.Bot for Picker {
+    fn sit(seed: u64) -> Self { Picker { rng: std.rand.seeded(seed) } }
+
+    fn play(mut b: Self, seen: rooms.Seen, mut asks: rooms.Asks) -> rooms.Hold {
+        let (x, y) = Picker.stand(seen) ?? return rooms.Hold {}
+        let purse = seen.one<Purse>() ?? return rooms.Hold {}
+        if b.looks == 0 { b.decides(seen, x, y, purse); b.looks = 20 + b.rng.below(20).to_u32() }
+        b.looks -= 1
+        let far = apart(x, y, b.goal.x, b.goal.y)
+        if far < REACH && b.looks % 15 == 0 {
+            if b.tree is .Some(tree) { if purse.apples < 5 { asks.ask(Pick { tree }) } }
+            else if purse.apples > 0 && purse.busy == 0 { asks.ask(Drop { basket: seen.seat.to_u32() }) }
+        }
+        if purse.apples > 0 && b.rng.below(90) == 0 {
+            for w in seen.all<Walker>() {
+                let (dx, dy) = (w.x.to_i32() - x, w.y.to_i32() - y)
+                let long = apart(0, 0, dx, dy)
+                if w.seat.to_u64() == seen.seat || long > FLIGHT || long < 127 { continue }
+                asks.ask(Throw { x: (dx.to_i64() * 127 / long).to_i32(), y: (dy.to_i64() * 127 / long).to_i32() })
+                break
+            }
+        }
+        if purse.busy == 0 && purse.hat < 9 && purse.coins >= price(purse.hat + 1) && b.rng.below(120) == 0 { asks.ask(Want { hat: purse.hat + 1 }) }
+        if b.rng.below(1800) == 0 { asks.write("The best ones are in tree ${b.rng.below(24)}.") }
+        let (wx, wy) = if far < REACH / 2 { (0i32, 0i32) } else { (((b.goal.x - x).to_i64() * 127 / far).to_i32(), ((b.goal.y - y).to_i64() * 127 / far).to_i32()) }
+        b.x = b.hand(b.x, wx)
+        b.y = b.hand(b.y, wy)
+        rooms.Hold { keys: if b.crouches { CROUCH } else { 0 }, x: b.x.to_i8(), y: b.y.to_i8() }
+    }
+
+    fn stand(seen: rooms.Seen) -> Option<(i32, i32)> {
+        for w in seen.all<Walker>() {
+            if w.seat.to_u64() != seen.seat { continue }
+            let at = Spot { x: w.x.to_i32(), y: w.y.to_i32() }
+            for hold in seen.ahead { at = walk(at, hold) }
+            return .Some((at.x, at.y))
+        }
+        .None
+    }
+}
+
+fn Picker.hand(mut b: Picker, at: i32, wants: i32) -> i32 {
+    let next = at + (wants - at) / 4 + if b.rng.below(3) == 0 { b.rng.below(7).to_i32() - 3 } else { 0 }
+    if (wants - at).abs() < 4 && b.rng.below(3) != 0 { next = at }
+    std.num.clamp(next, -127, 127)
+}
+
+fn Picker.decides(mut b: Picker, seen: rooms.Seen, x: i32, y: i32, purse: Purse) {
+    b.crouches = b.rng.below(4) == 0
+    b.tree = .None
+    if purse.apples >= 3 || (purse.apples > 0 && b.rng.below(8) == 0) { b.goal = home(seen.seat); return }
+    let best = std.i64.MAX
+    for t in seen.all<Tree>() {
+        let far = apart(x, y, t.x.to_i32(), t.y.to_i32()) + ((t.number.to_u64() * 7 + seen.seat * 5) % 11).to_i64() * 300
+        if t.apples > 0 && far < best { best = far; b.tree = .Some(t.number); b.goal = Spot { x: t.x.to_i32(), y: t.y.to_i32() } }
+    }
+    if b.tree is .None { b.goal = Spot { x: b.rng.below(32000).to_i32(), y: b.rng.below(19200).to_i32() } }
+}
+
+struct Till { purses: Map<u32, Owns> = Map.new<u32, Owns>() }
+
+impl rooms.Shop for Till {
+    fn open() -> Self { Till {} }
+    fn serve(mut s: Self, order: rooms.Order) -> Option<rooms.Order> {
+        if order.read<Fetch>() is .Some(f) { return .Some(order.answer(s.of(f.who))) }
+        if order.read<Earn>() is .Some(e) {
+            let p = s.of(e.who)
+            p.coins = std.num.min(p.coins + e.coins, 1_000_000)
+            s.purses.insert(e.who, p)
+            return .Some(order.answer(p))
+        }
+        if order.read<Buy>() is .Some(b) {
+            let p = s.of(b.who)
+            if p.coins >= price(b.hat) && p.hat != b.hat { p.coins -= price(b.hat); p.hat = b.hat; s.purses.insert(b.who, p) }
+            return .Some(order.answer(p))
+        }
+        .None
+    }
+}
+
+fn Till.of(s: Till, who: u32) -> Owns { s.purses.lookup(who) ?? Owns {} }
+fn price(hat: u32) -> u32 { hat * 4 }
+
+shareable extern service OrchardMem {
+    fn copy(@ptr mut to: [u32], from: Orchard, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+    fn back(mut to: Orchard, @ptr from: [u32], bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+}
+
+const ORCHARD_SIZE: u64 = std.mem.size_of<Orchard>()
+
+fn orchard_words(z: Orchard) -> Vec<u32> needs { OrchardMem } {
+    let out = Vec.filled(ORCHARD_SIZE / 4, 0u32)
+    let _ = OrchardMem.copy(mut out.view_of_mut(), z, std.ffi.CSize.from_u64(ORCHARD_SIZE))
+    out
+}
+
+fn orchard_load(from: [u32]) -> Orchard needs { OrchardMem } {
+    let z = Orchard {}
+    if from.len() * 4 == ORCHARD_SIZE { let _ = OrchardMem.back(mut z, from, std.ffi.CSize.from_u64(ORCHARD_SIZE)) }
+    z
+}

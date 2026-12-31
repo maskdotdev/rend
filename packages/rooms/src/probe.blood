@@ -1,0 +1,406 @@
+namespace rooms
+
+// Repeatable per-part measurements for one core, used by benchmarks/rooms.
+// Nothing in a game or player calls this, so WebAssembly exports leave it out.
+
+pub struct PartStat {
+    pub name: str,
+    pub median_ns: u64,
+    pub min_ns: u64,
+    pub max_ns: u64,
+    pub insns: u64,
+    pub allocs: u64,
+    pub bytes: u64,
+    pub copies: u64
+}
+
+pub struct BenchSummary {
+    pub title: str,
+    pub ticks: u64,
+    pub seats: u64,
+    pub rounds: u64,
+    pub parts: Vec<PartStat>,
+    pub tape_hash: u32,
+    pub taps_hash: u32,
+    pub compared: u64,
+    pub records: u64
+}
+
+struct Sample { ns: u64, insns: u64, allocs: u64, bytes: u64, copies: u64 }
+
+fn summarize(name: str, samples: [Sample], ticks: u64) -> PartStat {
+    let n = samples.len()
+    let ns: Vec<u64> = []
+    let insns: Vec<u64> = []
+    for s in samples { ns.push(s.ns / ticks); insns.push(s.insns / ticks) }
+    ns.sort()
+    insns.sort()
+    let mid = n / 2
+    let last = samples[n - 1]
+    PartStat {
+        name: name.clone(), median_ns: ns[mid], min_ns: ns[0], max_ns: ns[n - 1],
+        insns: insns[mid], allocs: last.allocs / ticks, bytes: last.bytes / ticks, copies: last.copies / ticks
+    }
+}
+
+fn hash_bytes(h: u32, bytes: [u8]) -> u32 {
+    let out = h
+    for b in bytes { out = (out ^ b.to_u32()).wrapping_mul(0x0100_0193) }
+    out
+}
+
+/// Measures every part of a tick and a full match + judge for one room.
+pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop + std.Storable>(
+    title: str, plan: Plan, seed: u64, players: u64, road: Road, seconds: u64, rounds: u64,
+    words: (R) -> Vec<u32>, load: ([u32]) -> R
+) -> BenchSummary fails { Parted } {
+    let hw = std.perf.HwCounters.open()
+    defer hw.close()
+    let sample_ticks = 180u64
+
+    // Warm up a live match for 3 seconds so every player is seated and playing, then record `sample_ticks` of real inputs.
+    let warm: Match<R, B, S> = Match.new(plan.clone(), seed, players, Road { delay_ms: road.delay_ms, sway_ms: road.sway_ms, loss: road.loss })
+    warm.host.tape = Tape.new(plan.clone(), seed, 1, 60)
+    warm.run(3000, words)
+    let start_tick = warm.host.tick
+    warm.run((sample_ticks * 1000 / plan.ticks) + 200, words)
+    let warm_tape = warm.tape(words)
+    let (warm_pieces, _) = pieces(warm_tape.view_of())
+    let rep = Replay.new(plan.clone(), move warm_pieces, start_tick + 1, load)?
+    // Advance replay to `start_tick`.
+    while rep.tick < start_tick {
+        if !rep.next(words)? { break }
+        rep.play(words)?
+    }
+    let tick_seats: Vec<Vec<Seat>> = []
+    let tick_mail: Vec<Vec<Letter>> = []
+    let states: Vec<R> = []
+    let init_room = rep.room
+    for _ in 0..sample_ticks {
+        if !rep.next(words)? { break }
+        tick_seats.push(rep.seats.clone())
+        tick_mail.push(rep.mail.clone())
+        rep.play(words)?
+        states.push(rep.room)
+    }
+    let n_ticks = states.len()
+
+    // Prepare views, sights, change packets, packed rows, and held bytes for isolated stages.
+    let init_sights: Vec<Sight> = []
+    for seat in 0..players {
+        let v = View {}
+        Room.view<R>(init_room, seat, mut v)
+        init_sights.push(sight(v, plan.shapes, true))
+    }
+    let all_sights: Vec<Vec<Sight>> = []
+    for t in 0..n_ticks {
+        let row: Vec<Sight> = []
+        for seat in 0..players {
+            let v = View {}
+            Room.view<R>(states[t], seat, mut v)
+            row.push(sight(v, plan.shapes, true))
+        }
+        all_sights.push(move row)
+    }
+
+    let all_changes: Vec<Vec<Vec<std.bytes.Bytes>>> = []
+    let all_packed: Vec<Vec<std.bytes.Bytes>> = []
+    for t in 0..n_ticks {
+        let t_changes: Vec<Vec<std.bytes.Bytes>> = []
+        let t_packed: Vec<std.bytes.Bytes> = []
+        let squeezed = 0u64
+        for seat in 0..players {
+            let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
+            let ch = changes(prev, all_sights[t][seat], plan.shapes, start_tick + t.to_u32() + 1)
+            t_changes.push(move ch)
+            let (pk, _) = pack_rows(all_sights[t][seat].newest, plan.shapes, false, LOOSE_MOST - 28, start_tick + t.to_u32() + 1, mut squeezed)
+            t_packed.push(move pk)
+        }
+        all_changes.push(move t_changes)
+        all_packed.push(move t_packed)
+    }
+
+    let parts: Vec<PartStat> = []
+    let sink = 0u64
+
+    // 1. step
+    let s_step: Vec<Sample> = []
+    for _ in 0..rounds {
+        let room = init_room
+        let store = Store {}
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            Room.step<R>(mut room, tick_seats[t], tick_mail[t], mut store)
+            store.orders.clear()
+        }
+        let d = sp.end_with(hw)
+        sink ^= store.next.to_u64()
+        s_step.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("step", s_step, n_ticks))
+
+    // 2. view (16 seats per tick)
+    let s_view: Vec<Sample> = []
+    for _ in 0..rounds {
+        let acc = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            for seat in 0..players {
+                let v = View {}
+                Room.view<R>(states[t], seat, mut v)
+                acc += v.rows.len()
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_view.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("view", s_view, n_ticks))
+
+    // 3. sight (16 seats per tick)
+    let s_sight: Vec<Sample> = []
+    for _ in 0..rounds {
+        let views: Vec<View> = []
+        for t in 0..n_ticks {
+            for seat in 0..players {
+                let v = View {}
+                Room.view<R>(states[t], seat, mut v)
+                views.push(move v)
+            }
+        }
+        let acc = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for i in 0..views.len() {
+            let s = sight(views[i], plan.shapes, true)
+            acc += s.newest.rows.len() + s.kept.rows.len()
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_sight.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("sight", s_sight, n_ticks))
+
+    // 4. changes (16 seats per tick)
+    let s_changes: Vec<Sample> = []
+    for _ in 0..rounds {
+        let acc = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            let tick = start_tick + t.to_u32() + 1
+            for seat in 0..players {
+                let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
+                let ch = changes(prev, all_sights[t][seat], plan.shapes, tick)
+                acc += ch.len()
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_changes.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("changes", s_changes, n_ticks))
+
+    // 5. digest (16 seats per tick)
+    let s_digest: Vec<Sample> = []
+    for _ in 0..rounds {
+        let acc = 0u32
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            let tick = start_tick + t.to_u32() + 1
+            for seat in 0..players {
+                let s = all_sights[t][seat]
+                acc ^= s.newest.digest(plan.shapes, s.kept.digest(plan.shapes, tick))
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.to_u64().black_box()
+        s_digest.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("digest", s_digest, n_ticks))
+
+    // 6. pack_rows (16 seats per tick)
+    let s_pack: Vec<Sample> = []
+    for _ in 0..rounds {
+        let acc = 0u64
+        let squeezed = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            let tick = start_tick + t.to_u32() + 1
+            for seat in 0..players {
+                let (bytes, _) = pack_rows(all_sights[t][seat].newest, plan.shapes, false, LOOSE_MOST - 28, tick, mut squeezed)
+                acc += bytes.len()
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_pack.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("pack_rows", s_pack, n_ticks))
+
+    // 7. session (lanes + holds/steers for 16 seats per tick)
+    let s_session: Vec<Sample> = []
+    for _ in 0..rounds {
+        let h_sess: Vec<net.Session> = []
+        let g_sess: Vec<net.Session> = []
+        let h_steers: Vec<Steers> = []
+        let g_holds: Vec<Holds> = []
+        for _ in 0..players {
+            h_sess.push(net.Session.new(LANES))
+            g_sess.push(net.Session.new(LANES))
+            h_steers.push(Steers {})
+            g_holds.push(Holds {})
+        }
+        let acc = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            let tick = start_tick + t.to_u32() + 1
+            for seat in 0..players {
+                let hold = tick_seats[t][seat].hold
+                g_holds[seat].say(tick, hold)
+                let up = std.bytes.Bytes.new()
+                g_holds[seat].write(mut up)
+                let _ = h_steers[seat].hear(up.view_of(), plan.keys)
+                let _ = h_steers[seat].settle(tick, 12)
+                for body in all_changes[t][seat] { let _ = h_sess[seat].lanes[0].say(body.view_of()) }
+                for lane in 0..LANES {
+                    while true {
+                        let bytes = std.bytes.Bytes.new()
+                        if !h_sess[seat].lanes[lane].next(mut bytes) { break }
+                        let _ = g_sess[seat].take((lane + 1).to_u8(), bytes.view_of())
+                        acc += bytes.len()
+                    }
+                }
+                let copies = std.bytes.Bytes.new()
+                acc += h_sess[seat].lanes[0].again_within(REPEATS, 800, mut copies).to_u64()
+                let _ = h_sess[seat].lanes[0].confirm(g_sess[seat].lanes[0].heard())
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_session.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("session", s_session, n_ticks))
+
+    // 8. unpack_seen (unpack_rows + Seen.moved + Seen.changed + guest digest, 16 seats per tick)
+    let s_unpack: Vec<Sample> = []
+    let final_seens: Vec<Seen> = []
+    for round in 0..rounds {
+        let seens: Vec<Seen> = []
+        for seat in 0..players {
+            seens.push(Seen { seat, tick: start_tick, steers: start_tick, shapes: plan.shapes.clone(), newest: init_sights[seat].newest.clone(), kept: init_sights[seat].kept.clone() })
+        }
+        let acc = 0u32
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            let tick = start_tick + t.to_u32() + 1
+            for seat in 0..players {
+                let used = 0u64
+                if unpack_rows(all_packed[t][seat].view_of(), seens[seat].shapes, mut used) is .Some(rows) {
+                    seens[seat].tick = tick
+                    seens[seat].moved(move rows, true, 60)
+                }
+                seens[seat].once = Table {}
+                for body in all_changes[t][seat] { let _ = seens[seat].changed(body.view_of()) }
+                acc ^= seens[seat].newest.digest(seens[seat].shapes, seens[seat].kept.digest(seens[seat].shapes, tick))
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.to_u64().black_box()
+        s_unpack.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+        if round == 0 { final_seens = move seens }
+    }
+    parts.push(summarize("unpack_seen", s_unpack, n_ticks))
+
+    // 9. bot (Bot.play + Bot.stand, 16 seats per tick)
+    let s_bot: Vec<Sample> = []
+    for _ in 0..rounds {
+        let bots: Vec<B> = []
+        for seat in 0..players { bots.push(Bot.sit<B>(seed * 1000 + seat)) }
+        let acc = 0u64
+        let sp = std.perf.Span.begin_with(hw)
+        for _ in 0..n_ticks {
+            for seat in 0..players {
+                let asks = Asks {}
+                let hold = Bot.play<B>(mut bots[seat], final_seens[seat], mut asks)
+                acc += hold.keys.to_u64() + asks.list.len()
+                if Bot.stand<B>(final_seens[seat]) is .Some((x, y)) { acc += (x + y).to_u64() }
+            }
+        }
+        let d = sp.end_with(hw)
+        sink ^= acc.black_box()
+        s_bot.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("bot", s_bot, n_ticks))
+
+    // 10. tape (turn + check + end + work, amortized per tick)
+    let s_tape: Vec<Sample> = []
+    for _ in 0..rounds {
+        let tape = Tape.new(plan.clone(), seed, 1, 60)
+        let sp = std.perf.Span.begin_with(hw)
+        for t in 0..n_ticks {
+            if tape.begins() { tape.begin(start_tick + t.to_u32() + 1, words(states[t]), 1) }
+            tape.turn(tick_seats[t], tick_mail[t], [])
+            if tape.checks() { tape.check(words(states[t])) }
+            let _ = tape.work()
+        }
+        tape.end(words(states[n_ticks - 1]))
+        while tape.work() {}
+        let d = sp.end_with(hw)
+        let bytes_out = 0u64
+        for p in tape.done { bytes_out += p.len() }
+        sink ^= bytes_out.black_box()
+        s_tape.push(Sample { ns: d.elapsed_ns, insns: d.hw.instructions ?? 0, allocs: d.allocs, bytes: d.heap_bytes, copies: d.buffer_copies })
+    }
+    parts.push(summarize("tape", s_tape, n_ticks))
+
+    // 11 & 12. full match and judge
+    let s_match: Vec<Sample> = []
+    let s_judge: Vec<Sample> = []
+    let tape_hash = 0u32
+    let taps_hash = 0u32
+    let compared = 0u64
+    let records = 0u64
+    let full_ticks = 1u64
+    for round in 0..rounds {
+        let sp_m = std.perf.Span.begin_with(hw)
+        let m: Match<R, B, S> = Match.new(plan.clone(), seed, players, road)
+        m.host.tape = Tape.new(plan.clone(), seed, 1, 60)
+        m.listens = true
+        for i in 0..players { m.guests[i].logs = true }
+        m.run(seconds * 1000, words)
+        let tape = m.tape(words)
+        let d_m = sp_m.end_with(hw)
+        full_ticks = std.num.max(m.host.tick.to_u64(), 1)
+        s_match.push(Sample { ns: d_m.elapsed_ns, insns: d_m.hw.instructions ?? 0, allocs: d_m.allocs, bytes: d_m.heap_bytes, copies: d_m.buffer_copies })
+
+        if round == 0 {
+            tape_hash = hash_bytes(0x811c_9dc5u32, tape.view_of())
+            let th = 0x811c_9dc5u32
+            for tap in m.taps {
+                th = blend(th, tap.tick)
+                th = blend(th, tap.seat.to_u32() | (tap.channel.to_u32() << 8))
+                th = hash_bytes(th, tap.bytes.view_of())
+            }
+            taps_hash = th
+        }
+
+        let sp_j = std.perf.Span.begin_with(hw)
+        let (all, _) = pieces(tape.view_of())
+        let first = all[0].first
+        let judged_res: Result<Judge, Parted> = try {
+            let replay = Replay.new(plan.clone(), move all, first, load)?
+            let j = Judge.of<R, B>(mut replay, m.taps, words)?
+            for i in 0..players { let n = m.notes(i); j.compare(n, m.ticks, 3_000_000_000) }
+            j
+        }
+        let d_j = sp_j.end_with(hw)
+        let j = judged_res?
+        compared = j.compared
+        records = j.records
+        s_judge.push(Sample { ns: d_j.elapsed_ns, insns: d_j.hw.instructions ?? 0, allocs: d_j.allocs, bytes: d_j.heap_bytes, copies: d_j.buffer_copies })
+    }
+    let _ = sink.black_box()
+    parts.push(summarize("match", s_match, full_ticks))
+    parts.push(summarize("judge", s_judge, full_ticks))
+
+    BenchSummary { title: title.clone(), ticks: full_ticks, seats: players, rounds, parts, tape_hash, taps_hash, compared, records }
+}
