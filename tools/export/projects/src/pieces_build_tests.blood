@@ -91,6 +91,31 @@ priv fn piece_paint(m: WasmModule, mut machine: WasmMachine, e: PieceBench, stag
     out
 }
 
+test "pieces: a painter's name can stand behind its packages and a comment with another" {
+    provide { std.sys.MemFs } {
+        path_put("/repo/game/painter/package.blood", "// name: \"old\"\nPackage { caps: [], deps: [Dep { name: \"rend\" }], name: \"brushes\" }")?
+        let project = std.json.Value.parse(r#"{"pieces":{"painter":"game/painter"}}"#)?
+        let painter = pieces_painter("/repo", project)?
+        assert painter.name == "brushes" && painter.home == "game/painter"
+    }
+}
+
+test "pieces: a painter is read only inside the folder of its game" {
+    provide { std.sys.MemFs } {
+        path_put("/work/games/x/painter/src/painter.blood", "paint")?
+        path_put("/work/games/kit/package.blood", "Package { name: \"kit\", caps: [] }")?
+        path_put("/away/package.blood", "Package { caps: [] }")?
+        for painter in ["../kit", "../../../away", ".."] {
+            assert pieces_asked("\"painter\":\"$painter\"") == "game needs pieces.painter to name a folder of the game with a package.blood"
+        }
+        // What stands behind a link is not even read, so nothing of it shows in the message.
+        std.sys.Fs.symlink("/away/package.blood", "/work/games/x/painter/package.blood")?
+        let project = std.json.Value.parse(r#"{"home":"games/x","pieces":{"painter":"games/x/painter"}}"#)?
+        let said = try { pieces_painter("/work", project)?.name } catch { Invalid { message } => message }
+        assert said == "games/x/painter/package.blood must be in this repository or the game's folder, without links"
+    }
+}
+
 test "pieces: a compiled painter gives the same pixels in any bands and on any instance" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
