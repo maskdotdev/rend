@@ -66,7 +66,7 @@ fn transport() -> quic.TransportConfig {
 
 struct Peer { conn: u64, threads: Threads = Threads {} }
 
-linear struct Air { server: quic.Server, peers: Vec<Peer> = [], most_events: u64 = EVENTS, alarms: u64 = 0, peak: u64 = 0 }
+linear struct Air { server: quic.Server, peers: Vec<Peer> = [], dgram: std.bytes.Bytes = std.bytes.Bytes.zeroed(2048), scratch: std.bytes.Bytes = std.bytes.Bytes.new(), most_events: u64 = EVENTS, alarms: u64 = 0, peak: u64 = 0 }
 
 fn air_open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Air needs { quic.Native, std.sys.Net, std.sys.Poll } fails { Trouble } {
     let config = quic.ServerConfig {
@@ -120,19 +120,19 @@ fn Air.hear(mut a: Air, mut opened: Vec<(u64, u64)>, mut heard: Vec<Message>, mu
         return
     }
     // First who comes and goes and what is certain, then where everybody is.
-    let bytes = std.bytes.Bytes.new()
     for (conn, stream) in streams {
-        bytes.clear()
-        while (a.server.stream_read(conn, stream, mut bytes, 65536) catch { _ => break }).bytes_read > 0 {}
+        a.scratch.clear()
+        while (a.server.stream_read(conn, stream, mut a.scratch, 65536) catch { _ => break }).bytes_read > 0 {}
         for i in 0..a.peers.len() {
-            if a.peers[i].conn == conn { if !a.peers[i].threads.hear(conn, stream, bytes.view_of(), mut heard) { over.push(conn) } }
+            if a.peers[i].conn == conn { if !a.peers[i].threads.hear(conn, stream, a.scratch.view_of(), mut heard) { over.push(conn) } }
         }
     }
     for conn in moved {
         while true {
-            let one = std.bytes.Bytes.new()
-            if (a.server.recv_datagram(conn, mut one) catch { _ => break }) is .None { break }
-            heard.push(Message { id: conn, channel: net.LOOSE, bytes: one })
+            let .Some(got) = (a.server.recv_datagram_into(conn, mut a.dgram.slice_mut(0, 2048)) catch { _ => break }) else { break }
+            let one = std.bytes.Bytes.with_capacity(got)
+            one.push_bytes(a.dgram.view_of()[0..got])
+            heard.push(Message { id: conn, channel: net.LOOSE, bytes: move one })
         }
     }
 }
@@ -175,6 +175,7 @@ linear struct Link {
     to: std.sys.SocketAddr,
     threads: Threads = Threads {},
     packet: std.bytes.Bytes = std.bytes.Bytes.new(),
+    dgram: std.bytes.Bytes = std.bytes.Bytes.zeroed(2048),
     opened: bool = false,
     dead: bool = false,
     said: u64 = 0, // when it last had something to say
@@ -238,9 +239,10 @@ fn Link.hear(mut l: Link, now: u64, mut all: Vec<Message>) needs { quic.Native, 
         if !l.threads.hear(0, id, l.packet.view_of(), mut all) { l.dead = true }
     }
     while moved && !l.dead {
-        let bytes = std.bytes.Bytes.new()
-        if (l.conn.recv_datagram(mut bytes) catch { _ => break }) is .None { break }
-        all.push(Message { id: 0, channel: net.LOOSE, bytes })
+        let .Some(got) = (l.conn.recv_datagram_into(mut l.dgram.slice_mut(0, 2048)) catch { _ => break }) else { break }
+        let bytes = std.bytes.Bytes.with_capacity(got)
+        bytes.push_bytes(l.dgram.view_of()[0..got])
+        all.push(Message { id: 0, channel: net.LOOSE, bytes: move bytes })
     }
 }
 

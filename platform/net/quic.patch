@@ -1,3 +1,46 @@
+diff --git a/conn.blood b/conn.blood
+index 134ce6a..e38cca2 100644
+--- a/conn.blood
++++ b/conn.blood
+@@ -795,11 +795,16 @@ pub fn Connection.recv_datagram(
+     mut c: Connection,
+     mut out: std.bytes.Bytes,
+ ) -> Option<u64> needs { Native } fails { Error } {
+-    let cap: u64 = 65_536
++    let cap: u64 = 2048
+     let start = out.len()
+     out.resize(start + cap, 0u8)
+     let len_out = std.ffi.CSize.from_u64(0)
+     let rc = Native.dgram_recv(c.ptr, mut out.slice_mut(start, start + cap), mut len_out)
++    if rc == BQ_ERR_BUF_TOO_SMALL {
++        let need = len_out.to_u64()
++        out.resize(start + need, 0u8)
++        rc = Native.dgram_recv(c.ptr, mut out.slice_mut(start, start + need), mut len_out)
++    }
+     if rc == 0i32 {
+         out.truncate(start)
+         return .None
+@@ -813,6 +818,18 @@ pub fn Connection.recv_datagram(
+     .Some(got)
+ }
+ 
++/// Pops the next received RFC 9221 unreliable datagram directly into caller-provided `buf`.
++pub fn Connection.recv_datagram_into(
++    mut c: Connection,
++    mut buf: [u8],
++) -> Option<u64> needs { Native } fails { Error } {
++    let len_out = std.ffi.CSize.from_u64(0)
++    let rc = Native.dgram_recv(c.ptr, mut buf, mut len_out)
++    if rc == 0i32 { return .None }
++    if rc < 0i32 { fail map_ffi_err(rc, 0) }
++    .Some(len_out.to_u64())
++}
++
+ /// Generates an RFC 9000 §17.2.1 Version Negotiation packet advertising QUIC v1 (`0x00000001`).
+ ///
+ /// Pass the client's `scid` as `client_scid` (becomes VN DCID) and the client's `dcid` as
+diff --git a/endpoint.blood b/endpoint.blood
+index f4602c6..b7750e9 100644
 --- a/endpoint.blood
 +++ b/endpoint.blood
 @@ -663,6 +663,29 @@ pub fn Server.bind(
@@ -94,4 +137,21 @@
 +
  /// Opens a server-initiated bidirectional stream (`1, 5, 9, ...`) on `conn_id`.
  pub fn Server.open_bidi_stream(mut s: Server, conn_id: u64) -> StreamId needs { Native } fails { Error } {
+     let slot = s.slot_for(conn_id)?
+@@ -1253,6 +1325,16 @@ pub fn Server.recv_datagram(
+     s.peers[slot].conn.recv_datagram(mut out)?
+ }
+ 
++/// Pops the next received RFC 9221 unreliable datagram from `conn_id` directly into `buf`.
++pub fn Server.recv_datagram_into(
++    mut s: Server,
++    conn_id: u64,
++    mut buf: [u8],
++) -> Option<u64> needs { Native } fails { Error } {
++    let slot = s.slot_for(conn_id)?
++    s.peers[slot].conn.recv_datagram_into(mut buf)?
++}
++
+ /// Returns the negotiated ALPN protocol on `conn_id`.
+ pub fn Server.negotiated_alpn(s: Server, conn_id: u64) -> Option<str> needs { Native } fails { Error } {
      let slot = s.slot_for(conn_id)?
