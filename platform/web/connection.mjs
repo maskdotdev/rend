@@ -7,7 +7,7 @@ const BUSY = 250, IDLE = 5000; // between two pings, after something was sent an
 const PATIENCE = 8000, LONGEST = 30_000; // a line that is silent this long is dead. A new one gets more after each that failed
 const SOON = 4000; // the same after a sleep, when it probably is
 const SPREAD = 2000, SELDOM = 15_000; // the longest wait before the first attempt to come back, and before a later one
-const HELD = 10_000; // a line that worked this long was a good one
+const HELD = 10_000; // a line that worked this long and answered was a good one
 const LATE = 1000; // what is `latest` is worth nothing after this
 const DAY = 24 * 3_600_000; // a server remembers its answers this long if it does not say otherwise. Nothing older than half of it is sent again
 const NAP = 1000, SET = 500; // the page slept if a timer comes this late, or if its two clocks came apart this much
@@ -100,6 +100,9 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
 
   // Behind a welcome may come a lot at once. A slow line would never get through if each attempt ended as soon as the last.
   const patience = () => line?.sure ? PATIENCE : Math.min(LONGEST, PATIENCE * 2 ** Math.max(0, tries - 1));
+
+  /** Until when a ping needs its pong, whatever else comes. Without one nobody knows whether the server still hears this page. */
+  const owed = ({ sure, ping }) => ping.at + LONGEST * (sure ? 1 : 2 ** Math.min(2, Math.max(0, tries - 1)));
 
   async function connect() {
     cancel?.();
@@ -245,8 +248,8 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       else if (kind === "say") put(mine.early, frame);
       return pump();
     }
-    mine.limit = mine.ping ? at + patience() : Infinity;
-    if (at - mine.since > HELD) tries = 0;
+    mine.limit = mine.ping ? Math.min(at + patience(), owed(mine)) : Infinity;
+    if (mine.sure && at - mine.since > HELD) tries = 0;
     if (kind === "pong") {
       if (first !== mine.ping?.k) return;
       clock.note(second, mine.ping.at);
