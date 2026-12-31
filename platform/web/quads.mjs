@@ -668,6 +668,9 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     if (same && (!ADAPTIVE || !resize)) return false
     if (ADAPTIVE && startup?.waiting(simple)) return same ? false : null
     length = 0
+    // Retire a deferred clear only on submission. An unchanged list or
+    // a pending resize above still leaves the opening on the surface.
+    if (ADAPTIVE && quads.held) quads.held = undefined
     if (ADAPTIVE) resize?.()
     quads.draw(words)
     remember(words)
@@ -736,6 +739,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const vertex = text(parts[0]), fragment = text(parts[1])
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
+    if (ADAPTIVE) quads.held = undefined
     const start = ADAPTIVE && !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
     if (!shown && (!ADAPTIVE || !start)) {
       quads.begin(vertex, fragment)
@@ -754,6 +758,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     }))
     const failed = decoded.find(result => result.status === "rejected")
     if (failed) {
+      if (ADAPTIVE) quads.held = undefined
       quads.discard()
       for (const result of decoded) result.value?.close()
       throw failed.reason
@@ -765,7 +770,11 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
       next.opened = back.splice(back.length - repeats.pages.length)
       next.numbers = files.slice(files.length - repeats.pages.length)
     }
-    return { abort() { quads.discard(); close(next) }, commit() {
+    return { abort() {
+      if (ADAPTIVE) quads.held = undefined
+      quads.discard()
+      close(next)
+    }, commit() {
       const old = shown
       if (!ADAPTIVE || !start?.replay) length = 0
       // The card may be back already, but it was gone when the page asked how to open these.
@@ -781,13 +790,22 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
       close(old)
       if (late && !quads.gl.isContextLost()) onRestore()
       if (ADAPTIVE) {
+        if (!ready || !start) quads.held = undefined
         startup = ready ? start : undefined
         return startup?.commit()
       }
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
-  const onLost = event => { event.preventDefault(); ready = false; length = 0; startup = undefined; quads.forget(); lost?.() }
+  const onLost = event => {
+    event.preventDefault()
+    ready = false
+    length = 0
+    startup = undefined
+    if (ADAPTIVE) quads.held = undefined
+    quads.forget()
+    lost?.()
+  }
   const onRestore = async () => {
     const art = shown
     if (art) try {
@@ -811,6 +829,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
     if (!preserve && length) {
+      if (ADAPTIVE) quads.held = undefined
       if (ADAPTIVE && startup?.replay) startup.replay()
       else quads.draw(still.subarray(0, length))
     }
@@ -825,6 +844,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     canvas.removeEventListener("webglcontextrestored", onRestore)
     ready = false
     startup = undefined
+    if (ADAPTIVE) quads.held = undefined
     close(shown)
     shown = undefined
     quads.destroy()
