@@ -77,6 +77,29 @@ pub fn more<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, table: [u3
     n.to_u32()
 }
 
+/// Fills `table` for a stage from all files of the project, which lie in `bytes`. `places` has where each one begins and how long it
+/// is, the one of number 1 first. Returns how many the stage needs, or REFUSED_FILES.
+pub fn gather<P: rend.Painter>(mut p: P, order: rend.Order, stage: u32, places: [u32], bytes: [u8], spans: [u32], tiled: [u8],
+                               mut table: [u32]) -> u32 {
+    let count = 0u64
+    // Every file can name others. As often as a page does it, so that a painter works on both or on neither.
+    for _ in 0..6 {
+        let asked = [0u32; 16]
+        let n = more<P>(mut p, order, stage, table[..3 * count], bytes, spans, tiled, mut asked)
+        if n == 0 { return count.to_u32() }
+        if n == REFUSED_FILES || count + n.to_u64() > FILES || table.len() < 3 * (count + n.to_u64()) { return REFUSED_FILES }
+        for number in asked[..n.to_u64()] {
+            if number == 0 || 2 * number.to_u64() > places.len() { return REFUSED_FILES }
+            let at = 2 * (number.to_u64() - 1)
+            table[3 * count] = number
+            table[3 * count + 1] = places[at]
+            table[3 * count + 2] = places[at + 1]
+            count += 1
+        }
+    }
+    REFUSED_FILES
+}
+
 /// Which optional tiles that the finished piece did not get could change it, with the lowest bit for the first.
 pub fn misses<P: rend.Painter>(mut p: P, order: rend.Order, table: [u32], bytes: [u8], spans: [u32], tiled: [u8]) -> u32 {
     let .Some(b) = bench(order, FINISHED, 0, order.asked().height, table, bytes, spans, tiled) else { return 0xffffffff }

@@ -8,6 +8,7 @@ namespace projects
 priv const PAGE_PATIENCE: u64 = 15 * SERVE_SECOND // until the game has drawn
 priv const PAGE_ANSWER: u64 = 30 * SERVE_SECOND // for the page to load, and for any one answer
 priv const PAGE_FRAMES: u64 = 30 // how long a game draws before its receipt
+priv const PAGE_PAINTED: u64 = 120 // and how long one whose painters begin meanwhile
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers on the fourth, and it ends when
 /// the third closes, which happens with this program, however that ends. The folder goes last. Only an unusual end says something.
 priv const TRIAL_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log" || tail -n 1 "$dir/log" >&2; rm -rf "$dir""#
@@ -60,7 +61,9 @@ priv struct TrialPage {
     begins: str,
     /// Hears the orders: a session of Chromium, or a page of WebKit in `context` whose target is in `targets`.
     page: str = "", context: str = "", targets: Vec<(str, str)> = [],
-    patience: u64 = PAGE_PATIENCE,
+    patience: u64 = PAGE_PATIENCE, frames: u64 = PAGE_FRAMES,
+    /// Where the tiles of painted pieces lie, in small letters. Each one asked for counts as a tile that the server does not have.
+    tiles: Vec<str> = [],
     loaded: bool = false,
     /// The window was closed, or the whole browser ended.
     gone: bool = false, ended: bool = false,
@@ -142,8 +145,12 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
         let name = string_value(slot).encode()
         begins = "if (location.protocol === 'file:' && localStorage.getItem($name) === null) localStorage.setItem($name, '$word')"
     } }
+    // A page that cannot be read says so when it opens.
+    let page = path_read(ask.path) ?? ""
+    let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
     TrialPage { child: move child, webkit: kind == "webkit", windowed, width: release_number(field(ask.contract, "width").encode()) ?? 0, height: release_number(field(ask.contract, "height").encode()) ?? 0,
-        path: ask.path.clone(), address: launch_address(ask.path), slot, save: ask.save, begins }
+        path: ask.path.clone(), address: launch_address(ask.path), slot, save: ask.save, begins,
+        frames, tiles: page_tiles(export_host(page) ?? "") }
 }
 
 /// Closes the browser with everything that its pages stored.
@@ -195,7 +202,10 @@ priv fn page_watch(mut p: TrialPage, session: str) fails { Invalid } {
         ("Runtime.enable", "{}"), ("Log.enable", "{}"), ("Network.enable", "{}"),
         ("Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}"),
         ("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}"), ("Runtime.runIfWaitingForDebugger", "{}"),
-    ] { let _ = page_send(mut p, one.0, one.1)? }
+    ] {
+        if one.0 == "Runtime.runIfWaitingForDebugger" && !p.tiles.is_empty() { let _ = page_send(mut p, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"http*\"}]}")? }
+        let _ = page_send(mut p, one.0, one.1)?
+    }
     p.page = before
 }
 
@@ -235,7 +245,7 @@ priv fn page_present(mut p: TrialPage) -> str needs { std.sys.Clock } fails { In
         if std.sys.Clock.now() > until { fail Invalid { message: "the game drew nothing within ${p.patience / SERVE_SECOND} seconds" } }
         std.sys.Clock.sleep(std.time.millis(50))
     }
-    let shown = page_shown(mut p, PAGE_FRAMES)?
+    let shown = page_shown(mut p, p.frames)?
     page_checked(p)?
     let picture = shown ?? fail Invalid { message: "the game stopped drawing" }
     if picture.0 != p.width || picture.1 != p.height { fail Invalid { message: "the game draws ${picture.0}x${picture.1}, expected ${p.width}x${p.height}" } }
@@ -448,7 +458,19 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
         "Console.messageAdded" => if explain_text(field(params, "message"), "level") == "error" { p.problems.push(trial_line(explain_text(field(params, "message"), "text"))) }
         "Network.requestWillBeSent" => if !p.webkit { page_asked(mut p, explain_text(field(params, "request"), "url")) }
         "Network.webSocketCreated" => page_asked(mut p, explain_text(params, "url"))
-        "Network.requestIntercepted" => {
+        // Only a page with tiles pauses its requests here.
+        "Fetch.requestPaused" => {
+            let before = p.page.clone()
+            let request = field(params, "requestId").encode()
+            p.page = of.clone()
+            let _ = if page_tile(p.tiles, explain_text(field(params, "request"), "url")) {
+                page_send(mut p, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":204,\"responseHeaders\":[{\"name\":\"access-control-allow-origin\",\"value\":\"*\"}]}")?
+            } else { page_send(mut p, "Fetch.continueRequest", "{\"requestId\":$request}")? }
+            p.page = before
+        }
+        "Network.requestIntercepted" => if page_tile(p.tiles, explain_text(field(params, "request"), "url")) {
+            let _ = page_send(mut p, "Network.interceptRequestWithResponse", "{\"requestId\":${field(params, "requestId").encode()},\"content\":\"\",\"base64Encoded\":false,\"mimeType\":\"text/plain\",\"status\":204,\"statusText\":\"No Content\",\"headers\":{\"access-control-allow-origin\":\"*\"}}")?
+        } else {
             page_asked(mut p, explain_text(field(params, "request"), "url"))
             let _ = page_send(mut p, "Network.interceptRequestWithError", "{\"requestId\":${field(params, "requestId").encode()},\"errorType\":\"General\"}")?
         }
@@ -466,7 +488,44 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
 
 priv fn page_asked(mut p: TrialPage, url: str) {
     for near in ["file:", "data:", "blob:", "about:"] { if url.starts_with(near) { return } }
+    if page_tile(p.tiles, url) { return }
     p.problems.push("the game asked for $url")
+}
+
+/// The addresses in the settings of a page's painted pieces, such as `https://host/{z}/{x}/{y}`.
+priv fn page_tiles(host: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = export_find(host, "address:\"", 0)
+    while from < host.len() {
+        let at = from + 9
+        let end = export_find(host, "\"", at)
+        if host[end..].starts_with("\",mostKiB:") { out.push(page_small(host[at..end])) }
+        from = export_find(host, "address:\"", at)
+    }
+    out
+}
+
+/// In small letters, as a browser writes the name of a server.
+priv fn page_small(text: str) -> str { std.text.from_utf8_lossy([std.text.ascii_lower(byte) for byte in std.bytes.of_str(text)]) }
+
+/// Whether one of the addresses becomes `url` with numbers for {z}, {x} and {y}.
+priv fn page_tile(tiles: [str], url: str) -> bool {
+    let said = page_small(url)
+    for tile in tiles {
+        let parts = tile.split("{")
+        if parts.len() != 4 || !said.starts_with(parts[0]) { continue }
+        let at = parts[0].len()
+        let fits = true
+        for part in parts[1..] {
+            let first = at
+            while at < said.len() && said.byte(at) >= '0' && said.byte(at) <= '9' { at += 1 }
+            let rest = part[export_find(part, "}", 0) + 1..]
+            if at == first || !said[at..].starts_with(rest) { fits = false; break }
+            at += rest.len()
+        }
+        if fits && at == said.len() { return true }
+    }
+    false
 }
 
 /// The first line, without the place in the program.

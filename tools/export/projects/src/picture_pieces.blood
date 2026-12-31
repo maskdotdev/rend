@@ -40,6 +40,7 @@ priv fn piece_orders(m: WasmModule, mut seat: RunsSeat, v: PictureView, mut fram
         let key = piece_key(frame, from + 4 * row)
         let words = wasm_call(m, mut seat.machine, "rend_order", [seat.room.world.at, seat.game.span,
             key[0].to_u64(), key[1].to_u64(), key[2].to_u64(), key[3].to_u64(), v.order.at, 1])? & 0xffff_ffff
+        if words == 0xffff_ffff { fail Invalid { message: "The game shows ${piece_told(key)}, which is larger than pieces.side" } }
         if words > v.order.words { fail Invalid { message: "The game wrote an order that is too long" } }
         let head = [0u8; 4]
         std.bytes.store_u32_le_slice(mut head, 0, words.to_u32())

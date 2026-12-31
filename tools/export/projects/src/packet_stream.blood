@@ -66,10 +66,20 @@ priv fn stream_vp(image: Texture, chunks: [Vec<u8>], mut out: std.bytes.Bytes) -
 
 priv fn native_page(input: [u8], mask: bool) -> Vec<u8> fails { Invalid } {
     let chunks: Vec<Vec<u8>> = []
-    let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
+    let image = stream_opened(input,mask,mut chunks)?
+    stream_image(image,chunks,mask)?
+}
+
+priv fn library_page(input: [u8]) -> Vec<u8> fails { Invalid } {
+    let chunks: Vec<Vec<u8>> = []
+    let image = stream_opened(input,false,mut chunks)?
+    stream_page(image,chunks,false)?
+}
+
+priv fn stream_opened(input: [u8], mask: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
+    if input.len() >= 4 && packet_has(input,0,"RIFF") {
         web_chunks("Streamed picture",input,!mask,mut chunks)?
     } else { texture_png(input,"Streamed picture")? }
-    stream_image(image,chunks,mask)?
 }
 
 priv fn stream_image(image: Texture, chunks: [Vec<u8>], mask: bool) -> Vec<u8> fails { Invalid } {
@@ -78,6 +88,13 @@ priv fn stream_image(image: Texture, chunks: [Vec<u8>], mask: bool) -> Vec<u8> f
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w%8 != 0 || h%8 != 0 {
         fail packet_invalid("Picture dimensions must be multiples of 8 up to 4096")
     }
+    stream_page(image,chunks,mask)?
+}
+
+// The same for any sides up to 4096, which only opener.blood reads.
+priv fn stream_page(image: Texture, chunks: [Vec<u8>], mask: bool) -> Vec<u8> fails { Invalid } {
+    let w = image.width
+    let h = image.height
     let out = std.bytes.Bytes.new()
     out.push_str("RPI2")
     out.push_u32_le(w.to_u32())

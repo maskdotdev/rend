@@ -86,7 +86,7 @@ existing formats.
 
 ## Show pictures by name
 
-*Under construction. A page and the pictures of `./rend replay` and `./rend check` show a library. The Mac player and the portable player do not yet, and a build for one of them refuses `library`. `./rend dev` opens such a game in the browser, and asks for a refresh when a picture changed.*
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` and `./rend check` show a library. `./rend dev` exchanges the rules while the game runs, after which its pictures come again. It asks for a restart when a picture changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring other pictures. The portable player has a library where it has [painted pieces](#paint-parts-of-the-picture). The packages for Windows and Android were built and opened so far, but not played.*
 
 Creatures, items and portraits often come in hundreds, and a picture needs only a few of them. Put each into a file of its own, in one folder of the game, and name the folder in `export.json`.
 
@@ -104,7 +104,7 @@ c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
 
 - `art` places a picture like `put` does with a piece of the atlas, and `art_over` stretches it over an area like `sprite`. Both take turns, tints, flashes, outlines and mirrors.
 - Files that end in `_0`, `_1` and so on, or `_00`, `_01`, are frames. The build also writes them as an array under the name without the number, here `creatures/wolf_walk_0.png` and those after it. A gap between them stops the build.
-- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size, and a page opens those whose sides are multiples of 8 with a little less work and memory. Other kinds of files in it do nothing.
+- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size, and a player opens those whose sides are multiples of 8 with a little less work and memory. Other kinds of files in it do nothing.
 - A misspelled name stops the build at its line, and two files that would get the same constant stop it with both names.
 - Atlas pages stay for letters, for what a material reads and for the pictures that are always in view. A game with a library has room for 10 of them, with those of `pictures`.
 - It needs the quads renderer.
@@ -113,24 +113,28 @@ A picture is a number to the game, 32 bits made from its name. A world can keep 
 
 `./rend replay`, `./rend check` and tests always see every picture whole and sharp.
 
-A page opens a picture when the game first shows it, and keeps it until another one needs the room.
+A player opens a picture when the game first shows it, and keeps it until another one needs the room.
 
-- **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page or an app and as long as the download from a site. Pictures that are always in view belong in the atlas.
 - **`soon_art`** names pictures that will show soon, so that they are there in time. They come once everything in view is there, the first of them first, and take only room that is free or that nothing has shown lately. A game names up to 64. Like `draw` it reads the world and cannot change it.
 
   ```blood
   fn soon_art(w: World, mut coming: rend.Coming) { coming.add(rend.art.ROOMS_HALL, 400) } // likely to show in 400 ms
   ```
 - **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit.
-- **`"blocks": true`** keeps the pictures on the card in blocks of 4 by 4 pixels, a quarter of the bytes, if the card knows any: BC7, else ASTC, BC3 or ETC2. More of them then fit into `memoryMiB`. The page makes the blocks itself, so files and downloads stay as they are. Colors differ a little from the file, most where several that do not lie on one line meet within a block, as in small pixel art. In the test game that is less than a third of a level of 255 on average with BC7 and ASTC, up to 1.4 with BC3 and 3.5 with ETC2. Each side of a picture then takes a multiple of 32 texels on the card, so a library of tiny pictures gains nothing. Without the setting, and on a card without blocks, every pixel is as in the file. `./rend replay` always shows it that way.
+- **`"blocks": true`** keeps the pictures on the card in blocks of 4 by 4 pixels, a quarter of the bytes, if the card knows any: BC7, else ASTC, BC3 or ETC2. More of them then fit into `memoryMiB`. The player makes the blocks itself, so files and downloads stay as they are. Colors differ a little from the file, most where many that do not lie on a line meet within a block, as in small pixel art. In the test game that is less than a third of a level of 255 on average with BC7 and ASTC, up to 1.4 with BC3 and 3.5 with ETC2. Each side of a picture then takes a multiple of 32 texels on the card, so a library of tiny pictures gains nothing. Without the setting, and on a card without blocks, every pixel is as in the file. `./rend replay` always shows it that way.
 - **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
-- **A file that fails** leaves only its own place empty, and the page asks for it again after a while.
-- An offline export carries all files. A served page fetches those that it shows, and each keeps its address until its content changes.
+- **A file that fails** leaves only its own place empty, and the player asks for it again after a while.
+- An offline page carries all files, and an app has them in one, `library.bin`, from which it reads one picture at a time. A served page fetches those that it shows, and each keeps its address until its content changes.
 
 ## Paint parts of the picture
 
-*Under construction. A page and the pictures of `./rend replay` show pieces. The Mac player and the portable player do not yet, and
-a build for one of them refuses `pieces`.*
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces, also those from
+[tiles](#pieces-from-the-tiles-of-a-server). `./rend dev` exchanges the rules while the game runs, after which its pieces are painted
+again. It asks for a restart when the painter or its files changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring another
+painter. The portable player has pieces on macOS, Linux, iOS, Android and
+Windows with an x64 processor, where the computer that exports can compile for the target. An Android package with tiles was played in an emulator with Android 9 so far.
+The packages for Windows were built and opened, but not played.*
 
 A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
 parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
@@ -199,15 +203,18 @@ not come again.
 ```
 
 `painter` is the folder of that package. No piece may be wider or higher than `side`, a multiple of 8 from 64 to 2048 and 512 by
-itself. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
-how many work at once, 1 to 4 and usually 2. `filesMiB` is the room of each for files as they came, usually 16, and
+itself. A larger one ends the picture with an error. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
+how many work at once, 1 to 4 and usually 2. A native player takes fewer if the pieces that wait for the card could fill more than
+half of `memoryMiB`. `filesMiB` is the room of each for files as they came, usually 16, and
 all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
-begins anew for its next job, and its memory is free until then. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+begins anew for its next job, and its memory is free until then. A native player has all files in one that it maps, so there neither
+limit applies and a painter keeps what it wants. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
 
 `"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
 and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than
-one step of 255 on average in finished pieces and by two or three in drafts of an eighth. A block suffers most when it has several
-colors that do not lie on one line. Without the setting every pixel stays as it was painted.
+one step of 255 on average in finished pieces and by two or three in drafts of an eighth. Each half of an opaque block has colors on a
+line of their own, so a road with a dark rim keeps the water beside it. A block suffers most when it has more colors than that, or
+several with different alphas. Without the setting every pixel stays as it was painted.
 
 | On the card | With | Else with | Else |
 | --- | --- | --- | --- |
@@ -237,19 +244,24 @@ fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
 together. A painter gets a job once every tile of that stage is there, and finds them in `given.tiles`, in the order in which the game
 named them. Each one has its `key` and its `bytes`.
 
+Players other than a page have no place where an address could begin, so for them each one starts with `https://`. Only this
+computer itself, as `http://127.0.0.1` or `http://localhost`, may do without. They fetch with what their system has for it, which is
+libcurl on Linux. An Android package asks for the permission to use the network only if its game has tiles.
+
 | What the server says | What happens |
 | --- | --- |
 | 200 | The painter gets the bytes. Packed ones are unpacked first, also when the server did not say that they are. |
 | 204 or 404 | Nothing is there, which is an answer too. The painter gets the tile with no bytes and paints what belongs there. |
 | Anything else, or no answer in 30 seconds | The tile is asked for again after 250 ms, then after twice as long each time up to 8 seconds. What was shown stays. |
-| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console says so. |
+| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console or the log says so. |
 
 Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
 nobody needs any more is given up at once when another waits for its place, and otherwise after a second, so a camera that turns
 back finds it still on its way. Each time that this was too soon, the same tile gets twice as long, so a slow server gets there too. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
 were not needed for longest leave first. It counts a tile on its way as large as the ones before it were, so for a moment there can be
-more. A single piece whose tiles need more gets them all the same. A server on another host has to
-allow requests from the page. Tiles never reach the world or a recording.
+more. A single piece whose tiles need more gets them all the same. A browser also keeps tiles between two visits as the server
+allows, and other players fetch them anew after each start. A server on another host has to allow requests from a page. Tiles
+never reach the world or a recording.
 
 Some tiles only make a piece better, such as those beside it when a line should go on across the edge. Name them after `final`.
 

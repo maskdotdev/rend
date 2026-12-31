@@ -83,7 +83,10 @@ fn halved_of(place: u32) -> u32 { place >> 21 & 3 }
 /// The sides of a picture in squares.
 fn Library.across(l: Library, h: Held, halved: u32) -> u32 { squares(h.size & 0xffff, halved, l.unit) }
 fn Library.down(l: Library, h: Held, halved: u32) -> u32 { squares(h.size >> 16, halved, l.unit) }
-fn squares(side: u32, halved: u32, unit: u32) -> u32 { ((side + 8 * unit - 1) / (8 * unit) * unit + (1 << halved) - 1) >> halved }
+fn squares(side: u32, halved: u32, unit: u32) -> u32 {
+    let more = 8 * unit - 1 // `unit` is a power of two
+    ((side + more & ~more) / 8 + (1 << halved) - 1) >> halved
+}
 
 /// It begins at a multiple of so many squares.
 fn Library.grid(l: Library, halved: u32) -> u32 { std.num.max(l.unit >> halved, 1) }
@@ -293,19 +296,26 @@ fn step(side: u32) -> u32 {
     s
 }
 
-/// The first free rectangle of that size at a multiple of `grid`.
+/// The first free rectangle of that size at a multiple of `grid`. In blocks one that is halved goes to the last layers, where it takes no
+/// place from those that begin only at every fourth square.
 fn Library.free(l: Library, w: u32, h: u32, grid: u32) -> Option<Spot> {
     let words = (l.wide / 32).to_u64()
     let right = std.num.max(step(w), grid)
     let below = std.num.max(step(h), grid)
-    for layer in 0..l.layers {
+    for i in 0..l.layers {
+        let layer = if grid < l.unit { l.layers - 1 - i } else { i }
         let y = 0u32
         while y + h <= l.high {
             let taken = [0u32; 8]
-            for i in y..y + h {
+            let i = y
+            let all = 0u32
+            while i < y + h && all != 0xffffffff {
                 let row = l.row(layer, i)
-                for k in 0..words { taken[k] |= l.map[row + k] }
+                all = 0xffffffff
+                for k in 0..words { taken[k] |= l.map[row + k]; all &= taken[k] }
+                i += 1
             }
+            if all == 0xffffffff { y += below; continue }
             let x = 0u32
             while x + w <= l.wide {
                 let hit = 0xffffffffu32
@@ -346,9 +356,18 @@ fn Library.worn(mut l: Library, w: u32, h: u32, grid: u32, until: u32) -> Option
     let high = l.high / CELL
     let across = (w + CELL - 1) / CELL
     let down = (h + CELL - 1) / CELL
+    // The pictures of each layer: 1 and the first in `kept`, and behind each the next.
+    let first = [0u16; 32]
+    let next = [0u16; 1024]
+    for i in 0..l.count.to_u64() {
+        let layer = spot_of(l.held[l.kept[i].to_u64()].place).layer.to_u64()
+        next[i] = first[layer]
+        first[layer] = (i + 1).to_u16()
+    }
     for layer in 0..l.layers {
         for i in 0..(wide * high).to_u64() { l.ages[i] = 0 }
-        for i in 0..l.count.to_u64() { let n = l.kept[i].to_u64(); l.age(layer, n, l.held[n].place, l.held[n].seen) }
+        let i = first[layer.to_u64()].to_u64()
+        while i != 0 { let n = l.kept[i - 1].to_u64(); l.age(layer, n, l.held[n].place, l.held[n].seen); i = next[i - 1].to_u64() }
         // What is on its way stays, and what the last list still shows.
         for i in 0..COMING { l.age(layer, l.loads[i].picture.to_u64(), l.loads[i].place, 0xffffffff) }
         for i in 0..l.leaving.to_u64() { l.age(layer, l.left[i].picture.to_u64(), l.left[i].place, 0xffffffff) }
@@ -363,9 +382,11 @@ fn Library.worn(mut l: Library, w: u32, h: u32, grid: u32, until: u32) -> Option
     // Between small ones in view no cell is free of them. There it takes the place of an old one that is as large.
     for i in 0..l.count.to_u64() {
         let e = l.held[l.kept[i].to_u64()]
+        if e.seen >= cost { continue }
         let halved = halved_of(e.place)
-        let at = spot_of(e.place)
-        if e.seen < cost && l.across(e, halved) >= w && l.down(e, halved) >= h && (at.x | at.y) % grid == 0 { cost = e.seen; best = .Some(Gap { at, w, h }) }
+        let old = spot_of(e.place)
+        let at = Spot { x: old.x + grid - 1 & ~(grid - 1), y: old.y + grid - 1 & ~(grid - 1), layer: old.layer }
+        if at.x + w <= old.x + l.across(e, halved) && at.y + h <= old.y + l.down(e, halved) { cost = e.seen; best = .Some(Gap { at, w, h }) }
     }
     best
 }
@@ -516,7 +537,7 @@ fn Library.held_up(l: Library) -> bool {
     false
 }
 
-/// The ticket of the file that is decoded next, or 0. Ask only when the one before is over.
+/// The ticket of the file that is decoded next, or 0. A host may have several of them wait, but then nothing more urgent passes them.
 pub fn Library.decode(mut l: Library) -> u32 {
     let best = COMING
     let least = 0xffffffffffffffffu64
@@ -609,7 +630,7 @@ pub fn Library.arrived(mut l: Library, ticket: u32, rows: u32) -> bool {
     if i == COMING { return false }
     let high = l.down(l.held[l.loads[i].picture.to_u64()], 0) * 8
     if rows == 0 && l.loads[i].state == ASKED { l.loads[i].state = READY; return true }
-    if rows == 0 || rows & 7 != 0 || rows > high - l.loads[i].got { return false }
+    if rows == 0 || rows & (8 * l.unit - 1) != 0 || rows > high - l.loads[i].got { return false }
     l.loads[i].got += rows
     true
 }

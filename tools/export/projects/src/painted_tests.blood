@@ -13,6 +13,7 @@ priv fn bits_at(p: [u32], block: u64, from: u32, count: u32) -> u32 {
 }
 
 priv fn read_bc7(p: [u32], block: u64, i: u64) -> [u32;4] {
+    if bits_at(p,block,0,2) == 2 { return read_halves(p,block,i) }
     assert bits_at(p,block,0,7) == 64 // mode 6
     let weights = [0u32,4,9,13,17,21,26,30,34,38,43,47,51,55,60,64]
     let k = weights[(if i == 0 { bits_at(p,block,65,3) } else { bits_at(p,block,64+4*i.to_u32(),4) }).to_u64()]
@@ -25,7 +26,111 @@ priv fn read_bc7(p: [u32], block: u64, i: u64) -> [u32;4] {
     out
 }
 
+/// The second halves of the first 32 partitions of BC7 as its specification draws them, a line of four after the other.
+priv const SECOND_HALVES: [str; 32] = [
+    "0011001100110011", "0001000100010001", "0111011101110111", "0001001100110111",
+    "0000000100010011", "0011011101111111", "0001001101111111", "0000000100110111",
+    "0000000000010011", "0011011111111111", "0000000101111111", "0000000000010111",
+    "0001011111111111", "0000000011111111", "0000111111111111", "0000000000001111",
+    "0000100011101111", "0111000100000000", "0000000010001110", "0111001100010000",
+    "0011000100000000", "0000100011001110", "0000000010001100", "0111001100110001",
+    "0011000100010000", "0000100010001100", "0110011001100110", "0011011001101100",
+    "0001011111101000", "0000111111110000", "0111000110001110", "0011100110011100",
+]
+
+/// Mode 1 of BC7: two halves with six bits a channel, a bit that each half shares and eight steps.
+priv fn read_halves(p: [u32], block: u64, i: u64) -> [u32;4] {
+    let way = SECOND_HALVES[bits_at(p,block,2,6).to_u64()]
+    let side = if way.byte(i) == 49 { 1u32 } else { 0 }
+    // The specification marks this pixel of the second half. Its index and the very first have two bits.
+    let marked = 15u64
+    let at = bits_at(p,block,2,6)
+    for w in [17u32,19,20,24,26,27,30,31] { if w == at { marked = 2 } }
+    for w in [18u32,21,22,25,28,29] { if w == at { marked = 8 } }
+    let from = 82u32
+    for n in 0..i { from += if n == 0 || n == marked { 2 } else { 3 } }
+    let k = [0u32,9,18,27,37,46,55,64][bits_at(p,block,from,if i == 0 || i == marked { 2u32 } else { 3 }).to_u64()]
+    let out = [255u32;4]
+    for c in 0..3u32 {
+        let ends = [0u32;2]
+        for e in 0..2u32 {
+            let v = bits_at(p,block,8+24*c+12*side+6*e,6)<<1|bits_at(p,block,80+side,1)
+            ends[e.to_u64()] = v<<1|v>>6
+        }
+        out[c.to_u64()] = ((64-k)*ends[0]+k*ends[1]+32)>>6
+    }
+    out
+}
+
+/// The partition of a pixel in a small block that has two, as the specification of ASTC computes it.
+@overflow(wrap)
+priv fn astc_side(seed: u32, i: u32) -> u32 {
+    let r = seed+1024
+    r ^= r>>15; r -= r<<17; r += r<<7; r += r<<4; r ^= r>>5; r += r<<16; r ^= r>>7; r ^= r>>3; r ^= r<<6; r ^= r>>17
+    let odd = if seed&2 != 0 { 4u32 } else { 5 }
+    let one = if seed&1 != 0 { odd } else { 5 }
+    let two = if seed&1 != 0 { 5 } else { odd }
+    let x = i%4*2
+    let y = i/4*2
+    let a = ((r&15)*(r&15)>>one)*x+((r>>4&15)*(r>>4&15)>>two)*y+(r>>14)&63
+    let b = ((r>>8&15)*(r>>8&15)>>one)*x+((r>>12&15)*(r>>12&15)>>two)*y+(r>>10)&63
+    if a >= b { 0 } else { 1 }
+}
+
+/// ASTC with two partitions of red, green and blue in six bits, and the weights 0, 32 and 64.
+priv fn read_two(p: [u32], block: u64, i: u64) -> [u32;4] {
+    assert bits_at(p,block,11,2) == 1 && bits_at(p,block,23,6) == 32
+    let side = astc_side(bits_at(p,block,13,10),i.to_u32())
+    // Five weights stand in eight bits, which count down from the top of the block.
+    let n = i.to_u32()
+    let t = 0u32
+    for bit in 0..8u32 { if n/5*8+bit < 26 { t |= bits_at(p,block,127-n/5*8-bit,1)<<bit } }
+    let trits: [u32;5] = [0;5]
+    let c = t&31
+    if t>>2&7 == 7 { c = t>>5<<2|t&3; trits[4] = 2; trits[3] = 2 } else if t>>5&3 == 3 { trits[4] = 2; trits[3] = t>>7 } else { trits[4] = t>>7; trits[3] = t>>5&3 }
+    if c&3 == 3 { trits[2] = 2; trits[1] = c>>4; trits[0] = (c>>3&1)<<1|(c>>2&1&~(c>>3)) } else if c>>2&3 == 3 { trits[2] = 2; trits[1] = 2; trits[0] = c&3 } else {
+        trits[2] = c>>4
+        trits[1] = c>>2&3
+        trits[0] = (c>>1&1)<<1|(c&1&~(c>>1))
+    }
+    let k = trits[(n%5).to_u64()]*32
+    let out = [255u32;4]
+    let sums = [0u32;2]
+    for c in 0..3u32 {
+        let a = bits_at(p,block,29+36*side+12*c,6)
+        let b = bits_at(p,block,35+36*side+12*c,6)
+        a = a<<2|a>>4
+        b = b<<2|b>>4
+        sums[0] += a
+        sums[1] += b
+        out[c.to_u64()] = ((a*(64-k)+b*k)*257+32)>>14
+    }
+    // Otherwise blue would be contracted.
+    assert sums[0] <= sums[1]
+    out
+}
+
+/// ASTC with one partition of red, green and blue in eight bits, and weights of three bits.
+priv fn read_three(p: [u32], block: u64, i: u64) -> [u32;4] {
+    let n = 3*i.to_u32()
+    let k = [0u32,9,18,27,37,46,55,64][(bits_at(p,block,127-n,1)|bits_at(p,block,126-n,1)<<1|bits_at(p,block,125-n,1)<<2).to_u64()]
+    let out = [255u32;4]
+    let sums = [0u32;2]
+    for c in 0..3u32 {
+        let a = bits_at(p,block,17+16*c,8)
+        let b = bits_at(p,block,25+16*c,8)
+        sums[0] += a
+        sums[1] += b
+        out[c.to_u64()] = ((a*(64-k)+b*k)*257+32)>>14
+    }
+    // Otherwise blue would be contracted.
+    assert sums[0] <= sums[1]
+    out
+}
+
 priv fn read_astc(p: [u32], block: u64, i: u64) -> [u32;4] {
+    if bits_at(p,block,0,11) == 0x51 { return read_two(p,block,i) }
+    if bits_at(p,block,0,17) == 0x10053 { return read_three(p,block,i) }
     assert bits_at(p,block,0,17) == 0x18042
     let low = bits_at(p,block,127-2*i.to_u32(),1)
     let high = bits_at(p,block,126-2*i.to_u32(),1)
@@ -132,6 +237,70 @@ test "a color that lies before both ends of its block harms no other" {
     let p = picture.clone()
     let _ = painted_blocks(mut p,4,4,4)
     for i in 5..16u64 { assert read_bc7(p.view_of(),0,i)[0] <= 1 }
+}
+
+test "a road with a dark rim keeps the water beside it" {
+    // Three colors that do not lie on one line, with soft edges, in many directions.
+    let picture: Vec<u32> = []
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let turn = (x/16*4+y/16).to_f64()*0.39
+            let far = ((x%16).to_f64()-7.5)*turn.cos()+((y%16).to_f64()-7.5)*turn.sin()
+            let road = std.num.clamp(3.0-far.abs()+0.5,0.0,1.0)
+            let rim = std.num.clamp(4.5-far.abs()+0.5,0.0,1.0)
+            let color = 0xff000000u32
+            for c in 0..3u32 {
+                let water = (0x7a6024>>(8*c)&255).to_f64()
+                let dark = (0x445a6d>>(8*c)&255).to_f64()
+                let bright = (0x769bb5>>(8*c)&255).to_f64()
+                let under = water+(dark-water)*rim
+                color |= (under+(bright-under)*road+0.5).to_u32()<<(8*c)
+            }
+            picture.push(color)
+        }
+    }
+    let bc7 = missed(picture,64,4)
+    let astc = missed(picture,64,3)
+    // With one line for each block both were 53 at worst and more than 3 on average.
+    assert bc7.0 <= 10 && bc7.1 < 0.7
+    assert astc.0 <= 22 && astc.1 < 1.0
+}
+
+test "soft edges of two colors keep their steps" {
+    // Dark letters on a bright ground, whose edges have every color between.
+    let picture: Vec<u32> = []
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let ink = std.num.clamp(2.5-((x.to_f64()*0.7+y.to_f64()*1.3)%8.0-4.0).abs(),0.0,1.0)
+            let v = (255.0-225.0*ink+0.5).to_u32()
+            picture.push(0xff000000|v<<16|v<<8|v)
+        }
+    }
+    let bc7 = missed(picture,64,4)
+    let astc = missed(picture,64,3)
+    // With four steps in ASTC it was 42 at worst.
+    assert bc7.0 <= 10 && bc7.1 < 2.0
+    assert astc.0 <= 18 && astc.1 < 4.0
+}
+
+test "two ends of almost the same brightness never turn blue into another color" (seed: u64) {
+    // Half of each block has two such colors, the other half one far away. The reader asserts how the ends are ordered.
+    let dice = seed*7919+1
+    let picture: Vec<u32> = Vec.filled(4096,0xff000000u32)
+    for block in 0..256u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Less red and about as much more blue.
+        let less = 24+(dice>>33)%24
+        let near = [0x505050+(dice>>40)%8*0x10101,0x505050+(dice>>40)%8*0x10101-less+(less-4+(dice>>50)%9)*0x10000]
+        for i in 0..16u64 {
+            let color = if i%4 < 2 { near[i/4%2] } else { 0xf0e020u64 }
+            picture[(block/16*4+i/4)*64+block%16*4+i%4] = 0xff000000|color.to_u32()
+        }
+    }
+    assert missed(picture,64,3).0 <= 4
+    let p = picture.clone()
+    let _ = painted_blocks(mut p,64,64,3)
+    for block in 0..256u64 { assert p[4*block]&0x7ff == 0x51 }
 }
 
 test "an alpha of its own stays exact where it matters" {

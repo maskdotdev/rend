@@ -185,7 +185,7 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if job.developer == "press" && player_pieces(project) {
         // The tools paint a piece without a desk, a card or a clock. An order that was refused has no words.
         out.push(player_export("rend_order_size", "() -> u32 { std.mem.size_of<rend.Order>().to_u32() }"))
-        out.push(player_export("rend_order", "(r: [World], painter: u32, place: u32, version: u32, size: u32, mut o: [rend.Order]) -> u32 {\n    let p = rend.Piece { painter, place, version, width: size & 0xffff, height: size >> 16 }\n    o[0].begin(p)\n    World.piece(r[0], p, mut o[0])\n    if o[0].whole() { o[0].length() } else { 0 }\n}"))
+        out.push(player_export("rend_order", "(r: [World], painter: u32, place: u32, version: u32, size: u32, mut o: [rend.Order]) -> u32 {\n    let p = rend.Piece { painter, place, version, width: size & 0xffff, height: size >> 16 }\n    if std.num.max(p.width, p.height) > ${field(field(project, "pieces"), "side").as_u64() ?? 0} { return 0xffffffff }\n    o[0].begin(p)\n    World.piece(r[0], p, mut o[0])\n    if o[0].whole() { o[0].length() } else { 0 }\n}"))
     }
     if job.developer == "press" {
         // Writes the keys and the place to press, or returns 0 when the game's own policy decides.

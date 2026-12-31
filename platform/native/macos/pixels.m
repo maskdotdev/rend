@@ -18,6 +18,12 @@
 #ifdef REND_QUADS
 #include "pixel_quads.h"
 static uint32_t *packets; // The list on screen, in memory that the graphics card reads.
+#ifdef REND_PIECES
+#include "pixel_pieces.h"
+#endif
+#ifdef REND_LIBRARY
+#include "pixel_named.h"
+#endif
 #elif defined REND_PACKED
 #include "pixel_packets.h"
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
@@ -263,6 +269,13 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha | choice, list, REND_FRAME_SPAN, out, OUTPUTS));
     char error[512];
+#ifdef REND_PIECES
+    if (!pieces_settle(list, REND_FRAME_WORDS, error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+    const CGSize across = picture.drawableSize;
+    if (!named_settle(list, REND_FRAME_WORDS, (uint32_t)MAX(across.width, 1), (uint32_t)MAX(across.height, 1), error)) die(@(error));
+#endif
     if (shown && !quads_show(error)) die(@(error));
     packets = list;
 #ifdef TAPE_SCREEN
@@ -928,6 +941,19 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     const CFTimeInterval until = target;
 #endif
     show_buttons();
+#ifdef REND_LIBRARY
+    const CFTimeInterval uploads = CACurrentMediaTime(); // Pieces and pictures share the time.
+#endif
+#ifdef REND_PIECES
+    char problem[512];
+    if (pieces_fill(now, problem)) dirty = true;
+    if (*problem) die(@(problem));
+#endif
+#ifdef REND_LIBRARY
+    char trouble[512];
+    if (named_fill(uploads, trouble)) dirty = true;
+    if (*trouble) die(@(trouble));
+#endif
 #ifdef REND_TYPED_PRACTICE
     const float hinting = practice && (at_loss || (flags & WAITING));
     if (hint.opacity != hinting) hint.opacity = hinting;
@@ -1015,6 +1041,11 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 // Runs after a refresh, so no tick or draw is halfway through.
 static void reload(void) {
     if (closed) return;
+#ifdef REND_QUADS
+    const bool drawn = packets; // Since the last game took over.
+#else
+    const bool drawn = true;
+#endif
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
     const PreviewSession session = {
         .run = run, .history = history, .previous = previous, .output = out, .wall = wall,
@@ -1023,12 +1054,24 @@ static void reload(void) {
         .seed = seed, .profile = recording.profile, .version = recording.version, .access = access,
     };
     if (preview_refresh(&session)) {
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
+        char error[512];
+#endif
+#ifdef REND_PIECES
+        if (!pieces_exchange(error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+        if (!named_exchange(error)) die(@(error));
+#endif
         pixel_audio_start(art, art_words);
+#ifdef REND_QUADS
+        packets = NULL; // The list on screen names places that the new game has not filled.
+#endif
         recording.failed = true; // It would mix two sets of rules.
         dirty = true;
         buttons_shown = 0;
         last = 0; // Loading does not count as play.
-    } else if (preview_asked()) {
+    } else if (drawn && preview_asked()) {
         static uint32_t pixels[PIXELS];
         if (read_front(pixels)) preview_answer(&session, pixels);
     }
@@ -1413,6 +1456,12 @@ static void load_art(void) {
     char error[512];
     if (!packet_prepare(art, art_words, REND_WIDTH, REND_HEIGHT, error)) die(@(error));
 #endif
+#ifdef REND_PIECES
+    if (!pieces_open(run, error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+    if (!named_open(run, error)) die(@(error));
+#endif
 }
 
 static void load_profile(void) {
@@ -1516,6 +1565,12 @@ static void show_test_window(void) {
     pixel_audio_stop();
 #ifdef TAPE_BAG
     bag_leave();
+#endif
+#ifdef REND_PIECES
+    pieces_close();
+#endif
+#ifdef REND_LIBRARY
+    named_close();
 #endif
 #ifdef REND_PACKED
     packet_close();

@@ -13,13 +13,15 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
     if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
-    let edits = std.json.object()
+    let texts = Map.new<str, str>()
     for (file, from, to) in changes {
         let path = "tests/games/$name/$file"
-        let text = path_read("$root/$path")?
+        let text = texts.lookup(path) ?? path_read("$root/$path")?
         if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
-        edits.push(path, string_value(text.replace(from, to)))
+        texts.insert(path, text.replace(from, to))
     }
+    let edits = std.json.object()
+    for path in texts.keys() { edits.push(path, string_value(texts.lookup(path) ?? "")) }
     if changes.len() != 0 { project = pond_with(project, "edits", edits.finish()) }
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = player_checked(root, project, "web", "press")?
@@ -61,17 +63,22 @@ priv fn pieces_rest(mut c: Chrome, tab: str, what: str, places: u64 = 10) needs 
 
 /// Compares a page at rest with what the processor paints for its world.
 fn PieceGame.agrees(g: PieceGame, root: str, mut c: Chrome, tab: str, what: str, wide: [u64] = PIECES_WIDE) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    pond_agrees(what, g.paint(root, c.words(tab, "rendTest.snapshot()")?, wide)?, c.look(tab)?, wide[0])?
+}
+
+/// The picture of these words of a world, painted without any player.
+fn PieceGame.paint(g: PieceGame, root: str, world: [u8], wide: [u64] = PIECES_WIDE) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let tape = pond_tape(wide)
     tape.data = []
     tape.until = 0
     let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
-    let world = c.words(tab, "rendTest.snapshot()")?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
     let lists: Vec<Vec<u8>> = [picture_drawn(g.module, mut reel.seat, reel.view, 256)?]
     let e = easel_new(root, g.project, .None)
     let made = try { easel_develop(mut e, move lists)? }
     easel_leave(move e, made is .Ok(_))
-    pond_agrees(what, made?[0], c.look(tab)?, wide[0])?
+    let pictures = made?
+    pictures.remove(0) ?? []
 }
 
 /// How many pixels of the drawers show their bare wood, which only an empty one does.
@@ -295,7 +302,7 @@ test "painted: WebKit: blocks take less of the card, look the same and give way 
 // ---- Tiles of a server ----
 
 /// What the test's own server does. The page asks while the test waits for it, so the server only works between two questions.
-priv struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool, low: bool }
+struct Stones { late: u64, waiting: Vec<(ServeRequest, u64)>, asked: Map<str, u64>, bytes: u64, coarse: bool, low: bool }
 
 /// The color of a stone of the finished wall. The coarse tiles have the one in the middle of what they stand for.
 priv fn stone_color(source: str, column: u64, row: u64) -> [u8; 3] {
@@ -325,6 +332,8 @@ priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
     if z == 6 && x == 46 && y == 0 {
         return ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(std.compress.gzip.compress_level(Vec.filled(1 << 20, 7u8), 6)) }
     }
+    // One has moved.
+    if z == 6 && x == 3 && y == 0 && words[1] == "stones" { return ServeReply { status: 302, headers: [cors[0].clone(), ("Location", path.replace("/stones/", "/moved/"))] } }
     // One of them needs a second try.
     if z == 6 && x == 2 && y == 0 && tries == 0 { return ServeReply { status: 503, headers: move cors } }
     let raw: Vec<u8> = []
@@ -336,7 +345,7 @@ priv fn Stones.reply(mut w: Stones, path: str) -> ServeReply {
     ServeReply { headers: move cors, body: std.bytes.Bytes.from_vec(move body) }
 }
 
-priv fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
+fn Stones.turn(mut w: Stones, mut s: Serve) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Invalid } {
     let now = std.sys.Clock.now()
     let new = try { serve_turn(mut s, .Some(0))? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server stopped" } }
     for q in new { w.waiting.push((q.clone(), now + w.late)) }

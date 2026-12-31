@@ -126,6 +126,8 @@ priv fn Chrome.take(mut c: Chrome, heard: std.json.Value) fails { Invalid } {
             if !known { c.tabs.push(tab.clone()) }
             c.fresh.push(tab)
         },
+        "Inspector.targetCrashed" => fail Invalid { message: "The browser's page crashed" },
+        "Target.targetDestroyed" => if field(what, "crashed").as_bool() == .Some(true) { fail Invalid { message: "The browser's page crashed" } },
         "Target.didCommitProvisionalTarget" => {
             let proxy = explain_text(heard, "pageProxyId")
             for i in 0..c.tabs.len() { if c.tabs[i].proxy == proxy { c.tabs[i].target = explain_text(what, "newTargetId") } }

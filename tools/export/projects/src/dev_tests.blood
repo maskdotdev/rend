@@ -235,17 +235,17 @@ test "dev: options have one meaning each" {
     assert dev_number(given, "--port", 65535)?.is_none()
 }
 
-test "dev: a painter and a library are part of a page, and both are watched" {
+test "dev: a painter and a library are part of a player, and both are watched" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         for (name, part, mark) in [("museum", "pieces", "code"), ("album", "library", "revision")] {
             let game = Found { name: name.clone(), home: "tests/games/$name" }
-            assert dev_page_only(root, game)?
+            assert !dev_page_only(root, game)?
             let project = dev_project(root, resolve_game(root, game, .None, false, true)?.project.clone())?
             assert explain_text(field(project, part), mark).len() == 12 && explain_text(field(project, part), "revision").len() == 12
             let wanted = if name == "museum" { "/tests/games/museum/painter/src/painter.blood" } else { "/tests/games/album/pictures/flag wave_0.png" }
             assert [file.path.clone() for file in dev_watch(root, game)? if file.path.ends_with(wanted)].len() == 1
         }
-        assert !dev_page_only(root, Found { name: "pier", home: "tests/games/pier" })?
+        assert dev_page_only(root, Found { name: "mosaic", home: "tests/games/mosaic" })?
     }
 }

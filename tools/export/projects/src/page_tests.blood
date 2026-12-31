@@ -342,6 +342,10 @@ priv fn page_driven(mut c: Chrome, url: str) needs { std.sys.Fs, std.sys.Process
     page_want("the other page", c.say(other, "seen")?, ",100,100,true")?
     let _ = c.ask(other, "new Promise(done => setTimeout(done, 50))")?
     page_want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
+    // Nobody waits for an answer of a page that is gone. Only Chromium can be told to do that.
+    if c.kit { return }
+    let gone = match try { c.order(other, "Page.crash")? } { .Ok(_) => "nothing", .Err(Invalid { message }) => message.clone() }
+    page_want("a crash", gone, "The browser's page crashed")?
 }
 
 @tag("browser") @timeout(ms: 60000)

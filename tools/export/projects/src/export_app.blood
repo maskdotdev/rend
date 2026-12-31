@@ -15,6 +15,8 @@ priv fn export_app(root: str, project: std.json.Value, version: u64, temp: str) 
     let files: Vec<ExportFile> = [export_file(title, player_bytes("$app/Contents/MacOS/$title")?)]
     let art = art_build(root, project)?
     if art != "" { files.push(export_file("game.rpk", player_bytes(art)?)) }
+    if player_pieces(project) { files.push(export_file("pieces.bin", pieces_packed(root, project)?)) }
+    if library_of(project) { files.push(export_file("library.bin", library_packed(root, project)?)) }
     // Neither the user's options nor the attributes of a Mac file belong in the package.
     export_tool("zip", ["-q", "-9", "-X", "-r", temp.clone(), app[path_folder(app).len() + 1..].clone()], path_folder(app), ["ZIPOPT=", "COPYFILE_DISABLE=1"])?
     let folder = export_scratch(root, "app")?
@@ -64,9 +66,15 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     let contents = "$app/Contents"
     let drawn = draw_truthy(field(project, "art")) || draw_truthy(field(project, "presentation"))
     let wanted: Vec<str> = ["$contents/Info.plist", "$contents/MacOS/$title", "$contents/_CodeSignature/CodeResources"]
+    // What a painter reads and the pictures of a library.
+    let more: Vec<str> = []
+    if player_pieces(project) { more.push("pieces.bin") }
+    if library_of(project) { more.push("library.bin") }
     if drawn { wanted.push("$contents/Resources/game.rpk") }
+    for name in more { wanted.push("$contents/Resources/$name") }
     if draw_truthy(field(project, "icon")) { wanted.push("$contents/Resources/Game.icns") }
-    let names: Vec<str> = [entry.name.clone() for entry in zip_open(data)?]
+    let entries = zip_open(data)?
+    let names: Vec<str> = [entry.name.clone() for entry in entries]
     export_need(export_app_whole(names, wanted, "$contents/Resources/"), "the ZIP does not hold exactly one complete app")?
 
     let _ = app_run("ditto", ["-x", "-k", artifact.clone(), folder.clone()], root)?
@@ -86,7 +94,13 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     let packed: Vec<u8> = if drawn { player_bytes("$folder/$contents/Resources/game.rpk")? } else { [] }
     let art = packet_prefix(packed)?
     let files: Vec<ExportFile> = [export_file(title, code)]
+    let content = packed.len()
     if drawn { files.push(export_file("game.rpk", packed)) }
+    for name in more {
+        // The ZIP makes them smaller, and the artwork is packed already.
+        for entry in entries { if entry.name.ends_with("/$name") { content += entry.packed } }
+        files.push(export_file(name, player_bytes("$folder/$contents/Resources/$name")?))
+    }
     let most = typed_whole(project, "downloadLimit")
     export_need(data.len() < most, "the download has ${data.len()} bytes and must stay under $most")?
     let sizes = std.json.object()
@@ -94,8 +108,8 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     sizes.push("downloadBytes", std.json.Value.from_u64(data.len()))
     sizes.push("installedBytes", std.json.Value.from_u64(installed))
     sizes.push("compressedBytes", std.json.Value.from_u64(data.len()))
-    sizes.push("shellBytes", std.json.Value.from_u64(data.len() - packed.len()))
-    sizes.push("contentBytes", std.json.Value.from_u64(packed.len()))
+    sizes.push("shellBytes", std.json.Value.from_u64(data.len() - content))
+    sizes.push("contentBytes", std.json.Value.from_u64(content))
     sizes.push("files", export_files(files))
     ExportApp { exe, art, sizes: (move sizes).finish() }
 }

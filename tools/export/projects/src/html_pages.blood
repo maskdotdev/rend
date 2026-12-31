@@ -9,9 +9,10 @@ priv const PAGES_CODE: [str; 15] = ["bake", "blocks", "html_dense", "packet_byte
 /// Smaller: a lossless WebP, or the same PNG if that is no smaller.
 /// Mask: the letters of a font.
 /// Native: a picture, or letters, for a player with machine code.
+/// Library: a picture that a game shows by name, for such a player.
 /// Packed: not a page but a whole block of artwork, deflated for a download.
 /// Gpu: blocks for the graphics card, in the formats and layouts of bake.blood. `early` puts small levels in front.
-priv enum PageKind { Smaller, Mask, Packed, Native { mask: bool }, Gpu { format: u32, layout: u8, early: bool } }
+priv enum PageKind { Smaller, Mask, Packed, Library, Native { mask: bool }, Gpu { format: u32, layout: u8, early: bool } }
 
 /// The converted pages that this code has made.
 priv struct Pages { folder: str, code: str }
@@ -22,7 +23,7 @@ priv fn pages_open(root: str) -> Pages needs { std.sys.Fs } fails { Invalid } {
 
 priv fn pages_named(kind: PageKind) -> str {
     match kind {
-        .Smaller => "smaller", .Mask => "mask", .Packed => "packed",
+        .Smaller => "smaller", .Mask => "mask", .Packed => "packed", .Library => "library",
         .Native { mask } => if mask { "native-mask" } else { "native" },
         .Gpu { format, layout, early } => "gpu $format $layout $early",
     }
@@ -30,7 +31,7 @@ priv fn pages_named(kind: PageKind) -> str {
 
 priv fn pages_make(kind: PageKind, page: [u8]) -> Vec<u8> fails { Invalid } {
     match kind {
-        .Smaller => page_smaller(page)?, .Mask => mask_page(page)?, .Packed => html_dense(page)?,
+        .Smaller => page_smaller(page)?, .Mask => mask_page(page)?, .Packed => html_dense(page)?, .Library => library_page(page)?,
         .Native { mask } => native_page(page, mask)?,
         .Gpu { format, layout, early } => bake_gpu(page, format, layout, early)?,
     }

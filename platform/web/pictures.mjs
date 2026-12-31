@@ -1281,8 +1281,9 @@ export function createPieces(config, ask, redraw, card) {
   let courier // brings the tiles
   let world, desk, buffer, act, gl, colors, soft, white, spent = 0, last = 0, sent = 0, list = 0
 
-  function warn(message) {
-    if (!warned.has(message)) console.warn("Painted pieces: " + message)
+  // An error is the game's fault, and the trial of a release goes by it.
+  function warn(message, kind = "warn") {
+    if (!warned.has(message)) console[kind]("Painted pieces: " + message)
     warned.add(message)
   }
 
@@ -1332,7 +1333,7 @@ export function createPieces(config, ask, redraw, card) {
 
   function ended(index, failed, ticket = painters[index].ticket) {
     if (painters[index]) painters[index].ticket = 0
-    if (failed) { warn(failed); jobs.delete(ticket) }
+    if (failed) { warn(failed, "error"); jobs.delete(ticket) }
     ask("rend_desk_ended", desk, 1, index, ticket, failed ? 1 : 0, now())
     work()
   }
@@ -1574,9 +1575,14 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   function heard({ data }) {
     const { ticket, blob, error, port, rows, more } = data, job = jobs.get(ticket)
     if (blob && job) {
-      return createImageBitmap(blob, options).then(bitmap => worker.postMessage({ place: 0, ticket, bitmap, base: job.base, format: packing(job.base) }, [bitmap]), error => {
+      const asked = worker
+      return createImageBitmap(blob, options).catch(error => ({ error })).then(bitmap => {
+        // After `open` another worker decodes, and tickets begin anew.
+        if (worker !== asked) return bitmap.close?.()
+        if (!bitmap.error && jobs.get(ticket) === job) return worker.postMessage({ place: 0, ticket, bitmap, base: job.base, format: packing(job.base) }, [bitmap])
+        bitmap.close?.()
         decoding = 0
-        failed(ticket, error)
+        if (bitmap.error) failed(ticket, bitmap.error)
         decode()
       })
     }

@@ -52,8 +52,10 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
     if !player_module(job.target) && job.target != "native" && player_device(job.target) is .None {
         fail Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
-    if has(job.project, "pieces") && job.target != "web" { fail Invalid { message: "Only a page can show painted pieces so far, not a player for ${job.target}" } }
-    if library_of(job.project) && job.target != "web" { fail Invalid { message: "Only a page can show the pictures of a library so far, not a player for ${job.target}" } }
+    if has(job.project, "pieces") && job.target != "web" {
+        let why = pieces_abroad(job.project, "A player for ${job.target}")
+        if why != "" { fail Invalid { message: why } }
+    }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(job.root, job.project, plan, false, mut files)?

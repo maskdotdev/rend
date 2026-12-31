@@ -22,6 +22,21 @@ bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t 
 // previous picture intact. Pass nil for a capture, which needs only a list. Finish a screen list with quads_show.
 uint32_t *quads_list(CAMetalLayer *layer, double seconds);
 bool quads_show(char error[512]);
+@protocol MTLTexture, MTLCommandBuffer;
+#ifdef REND_PIECES
+// What a game paints while it plays, see pixel_pieces.m. `soft` is nil unless the game has something beside its colors.
+bool quads_stacks(id<MTLTexture> colors, id<MTLTexture> soft, char error[512]);
+#endif
+#ifdef REND_LIBRARY
+// The pictures of a library, see pixel_named.m.
+void quads_library(id<MTLTexture> stack);
+#endif
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
+#include <stdatomic.h>
+// Work of the card that comes before the next picture. Commit it, or the queue is never released. If the card fails to do it, `spoiled`
+// becomes true on another thread.
+id<MTLCommandBuffer> quads_aside(atomic_bool *spoiled, char error[512]);
+#endif
 // Release an idle Metal queue without disturbing the last picture or a list still in use.
 // A hidden window may trim immediately. A static visible view keeps the queue warm briefly.
 // Returns true when no work is outstanding and the host may release its drawables.
@@ -34,7 +49,6 @@ id<MTLDevice> quads_card(void);
 extern void (*quads_receipt)(const uint32_t *bgra, size_t count);
 #endif
 #ifdef REND_QA
-@protocol MTLTexture, MTLCommandBuffer;
 // A completed logical-size BGRA picture. The caller controls its lifetime.
 id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]);
 extern void (^quads_timed)(double seconds); // Hears how long the card worked on each picture, on a thread of its own.

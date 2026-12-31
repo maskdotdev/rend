@@ -170,6 +170,48 @@ test "trial page: the words over a game are back after its screenshot" {
     }
 }
 
+priv const PROBE_TILES: str = "tiles:[{address:\"https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1\",mostKiB:64},{address:\"near/{y}-{x}-{z}\",mostKiB:8}],name:{address:\"elsewhere\"}"
+
+test "trial page: the addresses of tiles are known by their numbers" {
+    let tiles = page_tiles(PROBE_TILES)
+    assert std.text.join(tiles, " ") == "https://tiles.invalid/day/{z}/{x}/{y}.bin?key=1 near/{y}-{x}-{z}"
+    assert page_tile(tiles, "https://tiles.invalid/day/3/40/5.bin?key=1") && page_tile(tiles, "near/1-2-3")
+    for url in ["https://tiles.invalid/day/3/40/5.bin", "https://tiles.invalid/day/3/40/.bin?key=1", "https://tiles.invalid/day/3/40/5.bin?key=12", "https://tiles.invalid/night/3/40/5.bin?key=1", ""] {
+        assert !page_tile(tiles, url)
+    }
+}
+
+/// Asks for something from the page or from a worker and complains about any answer but an empty tile.
+priv const PROBE_ASKS: str = r#"
+async function ask(url) {
+    const said = await fetch(url).then(r => r.arrayBuffer().then(b => r.status + "/" + b.byteLength), String)
+    if (said !== "204/0") throw Error("a tile came as " + said)
+}
+if (WORKER) new Worker(URL.createObjectURL(new Blob([ask + ";ask('" + "URL" + "').catch(e => postMessage(e.message))"]))).onmessage = e => console.error(e.data)
+else ask("URL")"#
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: each tile counts as one that the server does not have, and all else is still refused" {
+    provide { std.sys.Host } {
+        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(html_deflate(std.bytes.of_str(PROBE_TILES)))}</script>"
+        for kind in ["chromium", "webkit"] { for worker in ["true", "false"] {
+            for (url, said) in [("https://tiles.invalid/day/3/40/5.bin?key=1", ""), ("https://tiles.invalid/night/3/40/5.bin?key=1", "asked for https://tiles.invalid/night/3/40/5.bin?key=1")] {
+                let made = lab_new()?
+                defer lab_end(move made)
+                let code = PROBE_ASKS.replace("WORKER", worker).replace("URL\"", "$url\"")
+                let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
+                let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
+                    .Ran { .. } => ""
+                    .Broke { message } => message
+                    .Unseen { message } => "unseen: $message"
+                }
+                assert "$kind $worker ${if said != "" && done.contains(said) { said } else { done }}" == "$kind $worker $said"
+            }
+        } }
+    }
+}
+
 /// Closes the window as a player does.
 priv fn probe_shut(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
     let page = p.page.clone()

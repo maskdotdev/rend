@@ -45,9 +45,7 @@ priv fn halves() -> [Tile; 3] {
 
 /// A card on which the first `rows` places are finished.
 priv fn finished(rows: u32) -> Vec<State> {
-    let all: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, pace: Pace {}, tiled: 0, stale: 0, fixed: 0, packed: 0,
-        busy: [0; 4], owner: [0; 256], hints: [0; 512], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
-    assert all[0].open(200, 4)
+    let all = states(200, 4)
     let list = floor([], rows, 200, 100)
     assert all[0].settle(mut list, 0)
     paint_all(mut all[0], 0)
