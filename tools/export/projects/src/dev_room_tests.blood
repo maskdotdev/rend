@@ -143,6 +143,21 @@ test "dev room: a match that ends and a room that breaks are told apart, and bot
     }
 }
 
+test "dev room: a room that always fails is left alone until the next edit" {
+    provide { std.sys.Host } {
+        let s = dev_party_example()
+        s.party.exe = "/usr/bin/true"
+        s.party.dir = ""
+        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        s.party.tries = 3
+        let left = try { dev_room(mut s, mut run)?; run.children.len() }
+        s.party.tries = 2
+        let again = try { dev_room(mut s, mut run)?; run.children.len() }
+        dev_close(mut s, move run)
+        assert left is .Ok(0) && again is .Ok(1) && s.party.life == 2
+    }
+}
+
 test "dev room: only the last recordings stay" {
     provide { std.sys.MemFs } {
         let p = dev_party_example().party
@@ -161,10 +176,11 @@ test "dev room: a room is ready when this life of it says so" {
     provide { std.sys.MemFs } {
         let p = DevParty { dir: "/room", life: 2 }
         build_make("/room")?
-        for (file, text) in [("room-1", "5"), ("port", "9001"), ("desk", "")] { build_write("/room/$file", text)? }
+        for (file, text) in [("room-1", "5"), ("port", "9001"), ("desk", "9002\n")] { build_write("/room/$file", text)? }
         dev_room_ready(mut p)
         assert p.port == 0 // the ports are those of the life before
         build_write("/room/room-2", "6")?
+        build_write("/room/desk", "")?
         dev_room_ready(mut p)
         assert p.port == 0 // half written
         build_write("/room/desk", "9002\n")?

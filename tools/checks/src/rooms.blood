@@ -1,4 +1,4 @@
-// ./tools/checks/run rooms [--live | --lab]
+// ./tools/checks/run rooms [--live | --lab | --preview]
 // Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
 // Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
 // pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
@@ -254,6 +254,40 @@ priv fn room_without(b: Bench, blood: str, sound: str, job: u64, home: str) -> R
     let done = ran(blood, ["test", home.clone(), "-k", g.finds.clone(), "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
     try { std.sys.Fs.remove_tree(place)? } catch { e => fail file_trouble(e) }
     done
+}
+
+/// The room beside a preview. Its tests are those of the project tool, which takes longer to compile.
+priv const PREVIEW_GUARDS: [Guard; 9] = [
+    Guard { name: "a door is only for the pages of this preview", file: "dev", from: "        if request.origin.is_none() { return .Some(serve_plain(403, \"Refused.\")) }\n        s.party", to: "        s.party", finds: "only the page of a player gets" },
+    Guard { name: "nobody knocks for a player who is not there", file: "dev_room", from: "who == 0 || who > p.players || ", to: "who == 0 || ", finds: "an address says which player" },
+    Guard { name: "a page belongs to a player", file: "dev", from: "        if s.party.players > 0 && who == 0 { return .Some(serve_plain(404, \"Not found.\")) }\n", to: "", finds: "every player has a page" },
+    Guard { name: "a ticket is a whole line", file: "dev_room", from: "if line.ends_with(\"\\n\") {", to: "if line != \"\" {", finds: "a ticket is what the desk gave" },
+    Guard { name: "a room that fails at its start is counted", file: "dev_room", from: "if now < s.party.began + DEV_LASTS { s.party.tries + 1 } else { 1 }", to: "1", finds: "a match that ends and a room that breaks" },
+    Guard { name: "a room that always fails is left alone", file: "dev_room", from: "} else if s.party.tries < DEV_TRIES { dev_room_start", to: "} else { dev_room_start", finds: "a room that always fails" },
+    Guard { name: "only the last recordings stay", file: "dev_room", from: "    while numbers.len() >= DEV_KEEPS {", to: "    while false {", finds: "only the last recordings stay" },
+    Guard { name: "the ports of the life before do not count", file: "dev_room", from: "    if !path_exists(\"$${p.dir}/room-$${p.life}\") { return }\n", to: "", finds: "a room is ready when this life" },
+    Guard { name: "an address that is half written does not count", file: "dev_room", from: "said.find(\" \") ?? return \"\"", to: "said.find(\" \") ?? said.len()", finds: "a room is ready when this life" },
+]
+
+priv fn room_previews(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "previews", false)?
+    defer bench_close(whole)
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let place = whole.kept("tools")
+    let from = "$root/tools/export/projects"
+    copied(from, place)?
+    write("$place/workspace.blood", "Workspace { members: [\".\"] }\n")?
+    for g in PREVIEW_GUARDS {
+        let file = "src/${g.file}.blood"
+        let args = ["test", ".", "-k", "dev room: ${g.finds}", "--format=compact"]
+        edited("$place/$file", g.from, g.to)?
+        let done = ran(blood, args, place, ["BLOOD_NO_VERDICT_CACHE=1"])?
+        need(piece_noticed(g, done)?, "No test notices when this is missing: ${g.name}\n${done.out}${done.err}")?
+        copied_over("$from/$file", "$place/$file")?
+    }
+    let sound = ran(blood, ["test", ".", "-k", "dev room:", "--skip-tag", "browser", "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1"])?
+    need(sound.code == 0, "The tests fail although nothing is missing:\n${sound.out}${sound.err}")?
+    say("The tests noticed all ${PREVIEW_GUARDS.len} missing safeguards of a preview's room, and pass with them.")
 }
 
 /// What only a server that dies can show, with the first word of what has to be found.

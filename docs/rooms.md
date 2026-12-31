@@ -291,5 +291,6 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ./tools/checks/run rooms            # takes out each safeguard and has a test notice
 ./tools/checks/run rooms --live     # the same with a server that dies
 ./tools/checks/run rooms --lab      # the same with a full disk, a flood of QUIC and the browsers' door, in Docker
+./tools/checks/run rooms --preview  # the same with the room beside ./rend dev GAME --players N
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

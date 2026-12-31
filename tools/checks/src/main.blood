@@ -98,6 +98,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "rooms" if options.is_empty() => room_guards(root)?,
         "rooms" if live && alone => room_deaths(root)?,
         "rooms" if options.len() == 1 && has(options, "--lab") => room_lab(root)?,
+        "rooms" if options.len() == 1 && has(options, "--preview") => room_previews(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,
