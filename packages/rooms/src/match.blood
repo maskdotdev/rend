@@ -39,6 +39,8 @@ pub struct Match<R: Room, B: Bot, S: Shop> {
     priv offsets: Vec<u64> = [],
     priv lines: Vec<Option<u64>> = [], // the newest path of each guest
     priv deaf: Vec<u64> = [], // until when nothing gets through to or from them
+    priv still: Vec<u64> = [], // until when their computer does something else, and what comes for them lies there
+    priv unread: Vec<Flight> = [],
     priv paths: Vec<Path> = [],
     priv slots: Vec<Vec<Flight>> = [],
     priv answers: std.VecDeque<Reply> = std.VecDeque.new<Reply>(),
@@ -62,6 +64,7 @@ pub fn Match.new<R: Room, B: Bot, S: Shop>(plan: Plan, seed: u64, players: u64, 
         m.offsets.push(m.rng.below(1_000_000) * MS + m.rng.below(16) * MS)
         m.lines.push(.None)
         m.deaf.push(0)
+        m.still.push(0)
     }
     m.fill()
     for i in 0..players { m.admit(i) }
@@ -79,6 +82,10 @@ pub fn Match.admit<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64) 
 
 /// Nothing gets through to this player or from them for a while. Nobody is told.
 pub fn Match.cut<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64, ms: u64) { m.deaf[guest] = m.now + ms * MS }
+
+/// The player's computer does something else for a while, as a page does that makes room in its memory. What came in the
+/// meantime is read all at once.
+pub fn Match.stall<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64, ms: u64) { m.still[guest] = m.now + ms * MS }
 
 /// The server's process ends and another one begins, with whatever the shop has written down.
 pub fn Match.restart<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, seed: u64) {
@@ -100,6 +107,7 @@ pub fn Match.run<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, ms: u64, words
 fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec<u32>) {
     m.now += MS
     let ms = m.now / MS
+    for f in move std.mem.replace(mut m.unread, []) { m.lands(move f) }
     let slot = std.mem.replace(mut m.slots[ms % SLOTS], [])
     for f in move slot { m.lands(move f) }
     while m.answers.front() is .Some(first) {
@@ -136,7 +144,7 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
 }
 
 /// Whether this player looks in this millisecond.
-fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { (m.now / MS + i * 7) * 60 / 1000 != (m.now / MS + i * 7 - 1) * 60 / 1000 }
+fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { m.now >= m.still[i] && (m.now / MS + i * 7) * 60 / 1000 != (m.now / MS + i * 7 - 1) * 60 / 1000 }
 
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
@@ -231,6 +239,7 @@ fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) 
         } else { m.host.heard(f.line, f.channel, f.bytes.view_of(), m.now) }
         return
     }
+    if m.now < m.still[i] { m.unread.push(move f); return }
     // What an old line still brings is nobody's any more.
     if m.lines[i] != .Some(f.line) { return }
     if f.channel == 254 { m.guests[i].opened() }

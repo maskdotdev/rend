@@ -6,6 +6,7 @@ namespace rooms
 
 const STEP_NS: u64 = 16_666_667 // of a game with a window
 const JUMP_NS: u64 = 250_000_000 // further off than this, a clock is set and not turned
+const AT_ONCE_NS: u64 = STEP_NS * 5 // a page that stood still plays so much of it at once and forgets the rest
 const LOST_NS: u64 = 15_000_000_000 // without a word for this long, the player is told that nobody is there
 const STAYS_NS: u64 = 60_000_000_000 // that somebody stays in the room who does not look
 const LOOKS_NS: u64 = 300_000_000 // without a step for this long, nobody looks
@@ -89,9 +90,10 @@ pub fn Player.before<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, mut out: 
     p.beats = false
     if !p.wants { return }
     if p.rests { p.rests = false; p.word = now; g.anew = true }
+    let stood = p.last > 0 && now > p.last + AT_ONCE_NS
     p.last = now
     p.watches(mut g, now)
-    p.hears(mut g, now)
+    p.hears(mut g, now, stood)
     let tick_ns = g.plan.tick_ns()
     p.clock = turned(p.clock, now)
     if g.next == 0 || p.clock > g.next + JUMP_NS { g.next = p.clock; g.base = .None }
@@ -125,7 +127,9 @@ pub fn Player.before<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, mut out: 
 /// Goes on by one step, and a little faster or slower where the real time is ahead or behind.
 fn turned(clock: u64, now: u64) -> u64 {
     let next = clock + STEP_NS
-    if clock == 0 || now > next + JUMP_NS || next > now + JUMP_NS { return now }
+    if clock == 0 || next > now + JUMP_NS { return now }
+    // What the page forgot is skipped. After the steps that it still plays, the clock is right again.
+    if now > next + AT_ONCE_NS { return now - (AT_ONCE_NS - STEP_NS) }
     if now >= next { next + std.num.min((now - next) / 16, STEP_NS / 8) } else { next - std.num.min((next - now) / 16, STEP_NS / 8) }
 }
 
@@ -148,15 +152,17 @@ fn Player.watches<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
     } else { g.watch(now) }
 }
 
-/// Takes over what came in, and notes how late it usually is.
-fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
+/// Takes over what came in, and notes how late it usually is. What lay there while the page `stood` still says nothing about
+/// the line. If it counted, everybody would be drawn late for seconds after every such moment.
+fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
     if g.begun != p.begun { p.begun = g.begun; p.anew = true; p.queue.clear(); p.late = 0; p.shown = 0 }
+    let tick = g.plan.tick_ns()
     for h in move std.mem.replace(mut g.handed, []) {
         p.word = std.num.max(p.word, h.at)
-        if h.what == PICTURE {
-            let late = (g.pace.passed(h.at) ?? 0).saturating_sub(h.tick.to_u64() * g.plan.tick_ns())
-            // Up at once and down slowly, so that this stays above nearly all of them.
-            if late > p.late { p.late += (late - p.late) / 4 } else { p.late -= (p.late - late) / 256 }
+        if h.what == PICTURE && !stood {
+            let late = (g.pace.passed(h.at) ?? 0).saturating_sub(h.tick.to_u64() * tick)
+            // Small steps up and far smaller ones down end where one picture in 33 is later.
+            if late > p.late { p.late += tick / 16 } else { p.late = p.late.saturating_sub(tick / 512) }
         }
         p.queue.push(move h)
     }
@@ -228,7 +234,7 @@ pub fn Player.idle<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64) {
     if now < p.nodded + NODS_NS { return }
     p.nodded = now
     p.watches(mut g, now)
-    p.hears(mut g, now)
+    p.hears(mut g, now, true)
     if !g.playing() || g.anew { return }
     if g.pace.steers(now, SPARE) is .Some(tick) { if tick > g.holds.last { g.holds.say(tick, Hold {}) } }
     g.says(now)

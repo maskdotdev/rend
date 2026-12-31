@@ -56,7 +56,7 @@ priv struct Moment { at: u64, state: u32, tick: u32, body: Option<Swims>, drawn:
 /// A match in which the first player has a window. The others are divers.
 priv struct Evening {
     m: Match<Pond, Diver, Baker>, p: Player = Player {}, w: Lake = Lake {}, ponds: Vec<Pond> = [], moments: Vec<Moment> = [],
-    tape: Vec<(Vec<u32>, Hold, u32)> = [], hidden: bool = false, asks: bool = false, still: bool = false, strange: u64 = 0
+    tape: Vec<(Vec<u32>, Hold, u32)> = [], hidden: bool = false, looked: u64 = 0, asks: bool = false, still: bool = false, strange: u64 = 0
 }
 
 priv const JOINS: u32 = 1
@@ -94,28 +94,35 @@ priv fn Evening.presses(mut e: Evening, ms: u64, move first: u32) {
             continue
         }
         if !e.m.looks(0) { continue }
-        let n = e.moments.len()
-        // Walks about, sometimes with a stick that turns in the middle of a tick.
-        let turn = n / 23 % 5
-        let hold = if e.still { Hold {} } else { Hold { keys: if n % 200 < 40 { 1 } else { 0 }, x: ([100i32, -60, 0, 127, -127][turn]).to_i8(), y: ([-127i32, 80, 0, 10, 127][turn]).to_i8() } }
-        let presses = first | if e.asks && n % 150 == 0 { ASKING } else { 0 }
-        first = 0
-        let w = e.w
-        let said: Vec<u32> = []
-        e.m.window(0, mut e.p, { news =>
-            said = news.to_vec()
-            w.plays(news, hold, presses)
-            let words = [0u32; 100]
-            let count = w.inside.send(mut words)
-            words[..count.to_u64()].to_vec()
-        })
-        e.w = w
-        e.tape.push((move said, hold, presses))
-        let drawn = [Swims { seat: 99 }; 4]
-        for i in 0..4u64 { if w.duck(i) is .Some(d) { drawn[i] = d } }
-        if w.inside.state == PLAYING && e.p.queue.is_empty() && !w.agrees(e.m.guests[0].seen) { e.strange += 1 }
-        e.moments.push(Moment { at: e.m.now, state: w.inside.state, tick: w.inside.tick, body: w.inside.mine<Swims>(), drawn, shown: e.p.shown, aim: w.inside.aim, newest: w.past[w.inside.place.to_u64() * 21], heard: w.heard })
+        // A page plays what it missed, but no more than five steps, all at the same moment. Only the last one is seen.
+        let due = if e.looked == 0 { 1 } else { std.num.clamp(((e.m.now - e.looked) / MS * 60 + 500) / 1000, 1, 5) }
+        e.looked = e.m.now
+        for left in 0..due { e.plays(first, left + 1 == due); first = 0 }
     }
+}
+
+priv fn Evening.plays(mut e: Evening, first: u32, seen: bool) {
+    let n = e.tape.len()
+    // Walks about, sometimes with a stick that turns in the middle of a tick.
+    let turn = n / 23 % 5
+    let hold = if e.still { Hold {} } else { Hold { keys: if n % 200 < 40 { 1 } else { 0 }, x: ([100i32, -60, 0, 127, -127][turn]).to_i8(), y: ([-127i32, 80, 0, 10, 127][turn]).to_i8() } }
+    let presses = first | if e.asks && n % 150 == 0 { ASKING } else { 0 }
+    let w = e.w
+    let said: Vec<u32> = []
+    e.m.window(0, mut e.p, { news =>
+        said = news.to_vec()
+        w.plays(news, hold, presses)
+        let words = [0u32; 100]
+        let count = w.inside.send(mut words)
+        words[..count.to_u64()].to_vec()
+    })
+    e.w = w
+    e.tape.push((move said, hold, presses))
+    if w.inside.state == PLAYING && e.p.queue.is_empty() && !w.agrees(e.m.guests[0].seen) { e.strange += 1 }
+    if !seen { return }
+    let drawn = [Swims { seat: 99 }; 4]
+    for i in 0..4u64 { if w.duck(i) is .Some(d) { drawn[i] = d } }
+    e.moments.push(Moment { at: e.m.now, state: w.inside.state, tick: w.inside.tick, body: w.inside.mine<Swims>(), drawn, shown: e.p.shown, aim: w.inside.aim, newest: w.past[w.inside.place.to_u64() * 21], heard: w.heard })
 }
 
 priv fn Evening.seat(e: Evening) -> Option<u64> { e.m.host.seat(e.m.line(0)) }
@@ -177,6 +184,27 @@ test "somebody with a window goes in, moves at once and sees the others where th
     assert e.w.asks == 8 && e.m.host.places[me].session.lanes[0].heard() == 8
     assert e.replays()
     let _ = pond_after(mut e.m, 3_000_000_000)
+}
+
+/// How old everybody else was in each picture of seven seconds, in microseconds, on a page that stands still five times.
+priv fn stalled(ms: u64) -> Vec<u32> {
+    let e = evening(5, 4, Road { delay_ms: 75, sway_ms: 5, loss: 500 })
+    e.presses(4000, JOINS)
+    let from = e.moments.len()
+    for _ in 0..5 { if ms > 0 { e.m.stall(0, ms) }; e.run(1500) }
+    let ages: Vec<u32> = []
+    for n in from..e.moments.len() { let o = e.moments[n]; assert o.state == PLAYING; ages.push(((o.at - e.m.ticks[0]).saturating_sub(o.shown) / 1000).to_u32() + 16_667) }
+    assert ages.len() > 300 && e.strange == 0 && e.replays()
+    ages
+}
+
+test "a page that stood still now and then draws the others no later than before" {
+    let calm = stalled(0)
+    for ms in [80u64, 160, 400] {
+        let still = stalled(ms)
+        assert share_of(still, 500) < share_of(calm, 500) + 5000
+        assert share_of(still, 990) < 150_000
+    }
 }
 
 /// A message in which nobody has moved.
