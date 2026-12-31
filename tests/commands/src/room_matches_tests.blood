@@ -78,3 +78,33 @@ test "room: matches stop when the rules say and refuse a field that inspect woul
         assert refused(root, ["room", ORCHARD, "--matches", "1", "--loss", "2"])?.contains("network")
     }
 }
+
+@timeout(ms: 600000)
+test "room: matches compare the skills of bots, and a match of one can be played again" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "skills")?
+        defer remove([dir.clone()])
+        let mine = "$dir/orchard"
+        if run("/bin/cp", ["-R", "$root/$ORCHARD", mine.clone()])?.code != 0 { fail broken("cannot copy the game") }
+        edit("$mine/room/room.json", "\"tells\": {", "\"skills\": [\"idle\", \"keen\"], \"tells\": {")?
+        // The idle ones never think of anything to do.
+        edit("$mine/room/src/picker.blood", "    fn play(", "    fn trained(seed: u64, skill: u32) -> Self { Picker { looks: if skill == 0 { 100000 } else { 0 }, ..Picker.sit(seed) } }\n\n    fn play(")?
+        let args: Vec<str> = ["room", mine.clone(), "--seed", "77", "--seconds", "30", "--players", "4", "--json"]
+        let v = report(root, joined(args, ["--matches", "3", "--skill", "idle,keen"]))?
+        assert count(v, "rows") == 6 && count(v, "groups") == 2
+        assert text(v, "groups.0.skill") == "idle" && text(v, "groups.1.skill") == "keen" && text(v, "rows.3.skill") == "keen" && text(v, "rows.3.seed") == "77"
+        assert text(v, "groups.0.tells.basket.most") == "0"
+        // The keen ones play like those who were not told.
+        let plain = report(root, joined(args, ["--matches", "3"]))?
+        for i in 0..3u64 { assert text(plain, "rows.$i.tells") == text(v, "rows.${i + 3}.tells") }
+        let one = report(root, joined(args, ["--matches", "1", "--skill", "keen", "--save", "$dir/keen.rpc"]))?
+        assert text(one, "rows.0") == text(v, "rows.3")
+        assert text(report(root, ["replay", mine.clone(), "$dir/keen.rpc"])?, "verified") == "true"
+        assert refused(root, ["room", mine.clone(), "--matches", "1", "--skill", "best"])?.contains("idle, keen")
+        assert refused(root, ["room", mine.clone(), "--matches", "1", "--skill", "keen,keen"])?.contains("once")
+        assert refused(root, ["room", mine.clone(), "--matches", "1", "--skill", "idle,keen", "--save", "$dir/x.rpc"])?.contains("one skill")
+        assert refused(root, ["room", mine.clone(), "--skill", "keen"])?.contains("--matches")
+        assert refused(root, ["room", ORCHARD, "--matches", "1", "--skill", "keen"])?.contains("no skills")
+    }
+}

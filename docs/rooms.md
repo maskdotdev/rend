@@ -260,11 +260,25 @@ Give the numbers you care about names in `room/room.json`. Each entry of `tells`
 
 With `glances` of six a bot decides every sixth tick, ten times a second at 60 ticks per second. Between decisions it keeps holding what it held. Seat zero decides for turns divisible by six, seat one a tick later, and so on. This applies to bots with a network too. The default is every tick.
 
+**How well they play.** Rules that only sure hands can win are hard for people. Let the bot play like several of them, and name these skills from the weakest to the best.
+
+```json
+{ "skills": ["new", "fair", "good"] }
+```
+
+```blood
+impl rooms.Bot for Keeper {
+    fn sit(seed: u64) -> Self { ... }
+    fn trained(seed: u64, skill: u32) -> Self { Keeper { skill, ..Keeper.sit(seed) } }
+```
+
+`--skill new,good` plays the same seeds once with each, beside every player count, and `skill` counts from zero in the order of the list. Without `--skill` the bots come from `sit`, where the seed may decide. What makes a bot weak is up to you. A slow eye, an unsteady hand and an idea that stays for too long say more about people than a slower walk.
+
 **What the bots see.** Each seat gets only its own `view`. The bots start seated and the line is steady. A decision steers the first tick after a round trip plus two ticks to spare. At 60 ticks per second, `--delay 150` puts the picture twelve ticks behind the turn. The bot knows what it held in between, and wishes look back at most as far as `back` allows. The shop answers after 40 ms. There is no time spent joining or measuring the way, no chat, packet loss, bandwidth limit or judgement of pictures. Use the ordinary single match to test the network.
 
-**How to read it.** Each column gives duration in seconds and each number's mean, least, 10th percentile, median, 90th percentile and most. Percentiles interpolate between neighbours. If all values are zero or one, the share is the percentage of ones. The first seed at each extreme lets you play that match again. Use the same player count, delay and time limit with `--matches 1 --seed N --save FILE`. Only that command records a batch match.
+**How to read it.** Each column gives duration in seconds and each number's mean, least, 10th percentile, median, 90th percentile and most. Percentiles interpolate between neighbours. If all values are zero or one, the share is the percentage of ones. The first seed at each extreme lets you play that match again. Use the same player count, skill, delay and time limit with `--matches 1 --seed N --save FILE`. Only that command records a batch match.
 
-`--json` gives one summary per player count in `groups` and one entry per match in `rows`, in player-count order then seed order. Each row has `players`, `seed`, `ticks`, `seconds`, `over` (whether the rules ended it) and `tells`. Rates count the time spent playing on all workers together, excluding the build and the report. `timesRealTime` divides the seconds played by the seconds taken.
+`--json` gives one summary per player count and skill in `groups` and one entry per match in `rows`, in player-count order, then skill, then seed. Each row has `players`, `skill` if you chose some, `seed`, `ticks`, `seconds`, `over` (whether the rules ended it) and `tells`. Rates count the time spent playing on all workers together, excluding the build and the report. `timesRealTime` divides the seconds played by the seconds taken.
 
 ## What it costs
 

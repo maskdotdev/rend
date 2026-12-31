@@ -24,26 +24,29 @@ pub struct Sprint<R: Room, B: Bot, S: Shop> {
     priv turns: Vec<Scheduled> = [],
     priv away: u32,
     priv wait: u32,
+    priv skill: Option<u32>,
     priv mail: Vec<Letter> = [],
     priv seen: Seen,
     priv view: View = View {}
 }
 
 /// The first tick after a round trip and two to spare, as in Guest. The store answers after 40 ms as in Match.
-pub fn Sprint.new<R: Room, B: Bot, S: Shop>(plan: Plan, players: u64, delay_ms: u64, seed: u64) -> Sprint<R, B, S> {
+pub fn Sprint.new<R: Room, B: Bot, S: Shop>(plan: Plan, players: u64, delay_ms: u64, seed: u64, skill: Option<u32> = .None) -> Sprint<R, B, S> {
     let away = (delay_ms * plan.ticks / 1000).to_u32() + 1 + SPARE
     let wait = ((40 * plan.ticks + 999) / 1000).to_u32()
-    let m = Sprint<R, B, S> { room: R.open(seed), shop: S.open(), plan: plan.clone(), away, wait, seen: Seen { shapes: plan.shapes.clone() } }
+    let m = Sprint<R, B, S> { room: R.open(seed), shop: S.open(), plan: plan.clone(), away, wait, skill, seen: Seen { shapes: plan.shapes.clone() } }
     for i in 0..plan.seats {
         if i < players {
             m.seats.push(Seat { taken: true, here: true, who: 1000 + i.to_u32(), life: 1 })
-            m.bots.push(B.sit(seed * 1000 + i))
+            m.bots.push(seated<B>(seed * 1000 + i, skill))
             m.asking.push(Bucket { left: 20_000 })
         } else { m.seats.push(Seat {}) }
     }
     for _ in 0..std.num.max(away, wait) + 1 { m.turns.push(Scheduled {}) }
     m
 }
+
+fn seated<B: Bot>(seed: u64, skill: Option<u32>) -> B { if skill is .Some(n) { B.trained(seed, n) } else { B.sit(seed) } }
 
 /// A new match on the same seats. Nothing in flight or in the store survives it.
 pub fn Sprint.again<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>, seed: u64) {
@@ -53,7 +56,7 @@ pub fn Sprint.again<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>, seed: u64)
     m.store.next = 1
     m.tape = Tape {}
     for i in 0..m.bots.len() {
-        m.bots[i] = B.sit(seed * 1000 + i)
+        m.bots[i] = seated<B>(seed * 1000 + i, m.skill)
         m.asking[i] = Bucket { left: 20_000 }
     }
     for i in 0..m.turns.len() {

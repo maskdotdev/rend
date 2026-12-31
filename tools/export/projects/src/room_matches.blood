@@ -27,6 +27,11 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let counts: Vec<u64> = if o.counts.is_empty() { [g.settings.seats] } else { o.counts.clone() }
     for n in counts { if n > g.settings.seats { fail Invalid { message: "${g.settings.title} has ${g.settings.seats} seats" } } }
+    for name in o.skills {
+        if !core_among(g.settings.skills, name) { fail Invalid { message: if g.settings.skills.is_empty() { "The bots of ${g.settings.title} have no skills. Name them in room.json, such as \"skills\": [\"new\", \"good\"]" } else { "The bots of ${g.settings.title} know ${std.text.join(g.settings.skills, ", ")}, and not '$name'" } } }
+    }
+    // Without a choice there is one lot, in which the seeds decide how well each bot plays.
+    let ways: Vec<str> = if o.skills.is_empty() { [""] } else { o.skills.clone() }
     let tells = room_tells(g, room_layout(root, g)?)?
     let exe = room_program(root, g)?
     let size = o.numbers.lookup("matches") ?? 1
@@ -35,10 +40,13 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
     let seconds = o.numbers.lookup("seconds") ?? 1800
     let rows = std.buf.new<std.json.Value>()
     let groups: Vec<std.json.Value> = []
-    for players in counts {
+    let lots: Vec<(u64, str)> = []
+    for n in counts { for w in ways { lots.push((n, w.clone())) } }
+    for (players, way) in lots {
         let wish = std.json.object()
         for (key, n) in [("seed", seed), ("matches", size), ("players", players), ("delay", delay), ("seconds", seconds)] { wish.push(key, std.json.Value.from_u64(n)) }
         for key in ["piece", "jobs"] { if o.numbers.lookup(key) is .Some(n) { wish.push(key, std.json.Value.from_u64(n)) } }
+        for i in 0..g.settings.skills.len() { if g.settings.skills[i] == way { wish.push("skill", std.json.Value.from_u64(i)) } }
         wish.push("save", string_value(o.save))
         let offsets = std.buf.new<std.json.Value>()
         for at in tells.offsets { offsets.push(std.json.Value.from_u64(at)) }
@@ -68,6 +76,7 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
             if o.json {
                 let one = std.json.object()
                 one.push("players", std.json.Value.from_u64(players))
+                if way != "" { one.push("skill", string_value(way)) }
                 one.push("seed", std.json.Value.from_u64(seed + i))
                 one.push("ticks", std.json.Value.from_u64(time))
                 one.push("seconds", media_number(duration))
@@ -80,6 +89,7 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
         if wall <= 0.0 { fail bad }
         let group = std.json.object()
         group.push("players", std.json.Value.from_u64(players))
+        if way != "" { group.push("skill", string_value(way)) }
         group.push("jobs", field(raw, "jobs"))
         group.push("ticks", std.json.Value.from_u64(ticks))
         group.push("wallSeconds", media_number(wall))
@@ -144,6 +154,11 @@ priv fn room_distribution(mut v: Vec<f64>, seed: u64, share: bool) -> std.json.V
 }
 
 priv fn room_columns(groups: [std.json.Value], names: [str], mut lines: Vec<str>) {
+    if groups.len() > 0 && has(groups[0], "skill") {
+        let cells = proof_pad("Skill", 20)
+        for g in groups { cells.push(proof_pad(explain_text(g, "skill"), 16)) }
+        lines.push(cells.trim_end().clone())
+    }
     for (label, key) in [("Players", "players"), ("Workers", "jobs"), ("Matches/s", "matchesPerSecond"), ("Ticks/s", "ticksPerSecond"), ("Times real time", "timesRealTime")] {
         room_line(groups, label, key, mut lines)
     }

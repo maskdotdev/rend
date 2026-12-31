@@ -4,7 +4,7 @@ namespace room_play
 struct Finish { seed: u64, ticks: u32, over: bool, values: Vec<u32> = [] }
 pub struct Lane { rows: Vec<Finish> = [], tape: std.bytes.Bytes = std.bytes.Bytes.new() }
 
-pub struct Batch { priv w: Wish, priv size: u64, priv pick: Vec<u64>, priv next: std.sync.Atomic<u32> }
+pub struct Batch { priv w: Wish, priv size: u64, priv pick: Vec<u64>, priv skill: Option<u32>, priv next: std.sync.Atomic<u32> }
 pub service Lanes { fn play(batch: Batch, most: u64) -> (Vec<Lane>, u64, u64); }
 
 pub fn work<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, batch: Batch, words_of: (R) -> Vec<u32>) -> Lane {
@@ -13,7 +13,7 @@ pub fn work<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.
     let lane = Lane {}
     let index = batch.next.fetch_add(1, std.sync.Ordering.Relaxed).to_u64()
     if index < size {
-        let m: rooms.Sprint<R, B, S> = rooms.Sprint.new(plan, w.players, w.delay, w.seed + index)
+        let m: rooms.Sprint<R, B, S> = rooms.Sprint.new(plan, w.players, w.delay, w.seed + index, batch.skill)
         while index < size {
             let seed = w.seed + index
             if !lane.rows.is_empty() { m.again(seed) }
@@ -38,7 +38,8 @@ fn matches(text: str) -> str needs { std.sys.Fs, Lanes } fails { Refused, std.sy
     let size = number(v, "matches", 1)
     let offsets = v.get("offsets") ?? .Null
     let pick: Vec<u64> = [(offsets.at(i) ?? .Null).as_u64() ?? 0 for i in 0..offsets.len()]
-    let batch = Batch { w: w.clone(), size, pick, next: std.sync.Atomic.new(0u32) }
+    let skill: Option<u32> = if (v.get("skill") ?? .Null).as_u64() is .Some(n) { .Some(n.to_u32()) } else { .None }
+    let batch = Batch { w: w.clone(), size, pick, skill, next: std.sync.Atomic.new(0u32) }
     let (lanes, jobs, ns) = Lanes.play(batch, std.num.min(size, number(v, "jobs", 256)))
     let rows: Vec<Finish> = []
     for lane in move lanes {

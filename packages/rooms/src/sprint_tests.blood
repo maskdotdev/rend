@@ -16,6 +16,7 @@ priv struct HungryDuck { looks: u32 = 0, tick: u32 = 0, steer: u32 = 0, ahead: V
 
 impl Bot for HungryDuck {
     fn sit(seed: u64) -> Self { HungryDuck {} }
+    fn trained(seed: u64, skill: u32) -> Self { HungryDuck { looks: skill * 10 } }
     fn play(mut b: Self, seen: Seen, mut asks: Asks) -> Hold {
         b.looks += 1
         b.tick = seen.tick
@@ -26,6 +27,20 @@ impl Bot for HungryDuck {
         Hold { x: (b.looks % 100).to_i8() }
     }
     fn stand(seen: Seen) -> Option<(i32, i32)> { .None }
+}
+
+test "a sprint seats bots of the chosen skill, also when it starts over" {
+    let m: Sprint<Pond, HungryDuck, Baker> = Sprint.new(pond_plan(4), 2, 0, 8, .Some(3))
+    m.run(1, pond_words)
+    assert m.bots[0].looks == 31 && m.bots[1].looks == 31
+    m.again(9)
+    assert m.bots[0].looks == 30 && m.bots[1].looks == 30
+    // Whoever has no skills plays as they always do.
+    let d: Sprint<Pond, Diver, Baker> = Sprint.new(pond_plan(4), 4, 150, 7, .Some(1))
+    let same: Sprint<Pond, Diver, Baker> = Sprint.new(pond_plan(4), 4, 150, 7)
+    d.run(300, pond_words)
+    same.run(300, pond_words)
+    assert pond_words(d.room) == pond_words(same.room)
 }
 
 test "a sprint shows a seat only its own bread, and nothing while the shop is busy" {

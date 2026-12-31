@@ -18,3 +18,10 @@ test "room matches: glances are optional and leave the default records alone" {
     assert room_of(p.replace("\"glances\": 1", "\"glances\": 0")) is .Err(_)
     assert room_of(p.replace("{ \"tick\": \"tick\" }", "[]")) is .Err(_)
 }
+
+test "room matches: skills are names of their own, and the default records do not know them" {
+    let p = ROOM_EXAMPLE.replace("\"seats\": 4", "\"seats\": 4, \"skills\": [\"new\", \"good\"]")
+    let s = room_settings(parse_settings(p)?, "pond")?
+    assert s.skills == ["new", "good"] && s.text == room_settings(parse_settings(ROOM_EXAMPLE)?, "pond")?.text
+    for bad in ["[]", "\"new\"", "[\"new\", \"new\"]", "[\"New\"]", "[\"a,b\"]", "[1]"] { assert room_of(p.replace("[\"new\", \"good\"]", bad)) is .Err(_) }
+}

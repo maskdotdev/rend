@@ -53,6 +53,9 @@ pub fn Asks.write(mut a: Asks, line: str) { a.lines.push(line.clone()) }
 pub trait Bot {
     fn sit(seed: u64) -> Self
 
+    /// The same for somebody who plays like one of the `skills` in room.json, counted from 0. With `sit` the seed decides.
+    fn trained(seed: u64, skill: u32) -> Self { Self.sit(seed) }
+
     /// Looks once a tick, asks for whatever they want and says what they hold.
     fn play(mut b: Self, seen: Seen, mut asks: Asks) -> Hold
 

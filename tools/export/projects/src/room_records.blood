@@ -5,9 +5,9 @@ namespace projects
 
 /// What a room's settings say, after they were checked.
 /// `window` is what a game with a window gets beside the records. It is empty without the word `me`.
-priv struct RoomSettings { title: str, room: str, bot: str, shop: str, seats: u64, ticks: u64, body: u64, text: str, window: str }
+priv struct RoomSettings { title: str, room: str, bot: str, shop: str, seats: u64, ticks: u64, body: u64, skills: Vec<str>, text: str, window: str }
 
-priv const ROOM_KEYS: [str; 18] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers", "me", "glances", "tells"]
+priv const ROOM_KEYS: [str; 19] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers", "me", "glances", "tells", "skills"]
 priv const ROOM_LARGEST: i64 = 4_294_967_294
 
 /// `package` is the namespace that the records come into.
@@ -21,6 +21,14 @@ priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails {
     let glances = room_number(raw, "glances", 1, 1, 1_000_000)?
     if has(raw, "glances") && field(raw, "glances").is_null() { fail Invalid { message: "glances in room.json needs a positive whole number" } }
     if has(raw, "tells") && !field(raw, "tells").is_object() { fail Invalid { message: "tells in room.json needs an object with a field name for each number" } }
+    let skills: Vec<str> = []
+    let ways = field(raw, "skills")
+    if !ways.is_null() && ways.len() == 0 { fail Invalid { message: "skills in room.json needs a list of names, from the weakest to the best" } }
+    for i in 0..ways.len() {
+        let name = (ways.at(i) ?? .Null).as_str() ?? ""
+        if !path_valid_name(name) || core_among(skills, name) { fail Invalid { message: "Each of the skills in room.json needs a lowercase name of its own" } }
+        skills.push(name)
+    }
     let body = room_number(raw, "body", 0, 0, 1_000_000)?
     let title = explain_text(raw, "title")
     if title == "" { fail Invalid { message: "room.json needs a title" } }
@@ -70,7 +78,7 @@ priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails {
     out.push("}")
     out.push("")
     let window = if has(raw, "me") { room_window(package, explain_text(raw, "me"), seats, body, places)? } else { "" }
-    RoomSettings { title, room: names[0].clone(), bot: names[1].clone(), shop: names[2].clone(), seats, ticks, body, text: std.text.join(out, "\n"), window }
+    RoomSettings { title, room: names[0].clone(), bot: names[1].clone(), shop: names[2].clone(), seats, ticks, body, skills, text: std.text.join(out, "\n"), window }
 }
 
 priv fn core_strings(all: [str]) -> Vec<str> { [one.clone() for one in all] }
