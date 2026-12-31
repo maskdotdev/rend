@@ -18,6 +18,7 @@ priv fn room_help() -> str {
   ./rend room GAME --lab [--mac N] [--kill SECOND] [--no-udp N] [--deaf N] [--since SECOND] [--moves SECONDS]
                    [--nap SECOND] [--disk KIB] [...]
   ./rend room GAME --test
+  ./rend room GAME --watch FILE [--seat N] [--save FILE] [--sheet FILE.png|FILE.mp4 | --frame FILE.png] [--at N]
   ./rend replay GAME FILE
   ./rend inspect GAME FILE [--at N | --when 'CONDITION' | --track NAMES | --against FILE] [--fields NAMES] [--json]
   ./rend fork GAME FILE --at N --seat N [--keys KEYS] [--stick X,Y] [--ticks N] [--until N] [--save FILE]
@@ -36,6 +37,7 @@ tick, and compares that with what they held and with every byte that was sent.
   --seed N        another match. The same number is the same match again
   --save FILE     keep the recording
   --test          run the tests in the folder `room` instead
+  --watch FILE    make a window recording from seat 0 or --seat N. Pictures take the options of ./rend replay
 
 The match runs in one program, faster than a clock and with a network made of numbers. What it says about the rules, the
 players' pictures and the recording holds for every network. How long a tick takes, it cannot say. Two more ways can:
@@ -123,6 +125,15 @@ priv fn room_entry(g: RoomGame, rules: str, by: str = "room_play", needs: str = 
     let state = "${g.name}.${g.settings.room}"
     let bot = "${g.name}.${g.settings.bot}"
     let shop = if g.settings.shop.contains(".") { g.settings.shop.clone() } else { "${g.name}.${g.settings.shop}" }
+    "${room_memory(state)}pub fn main() -> u8 {
+    provide { $needs, Memory } {
+        $by.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
+    }
+}
+"
+}
+
+priv fn room_memory(state: str) -> str {
     "namespace room_entry
 // A room is one flat struct, so copying its bytes is saving it.
 shareable extern service Memory {
@@ -139,11 +150,6 @@ fn load(from: [u32]) -> $state needs { Memory } {
     let z = $state {}
     if from.len() * 4 == SIZE { let _ = Memory.back(mut z, from, std.ffi.CSize.from_u64(SIZE)) }
     z
-}
-pub fn main() -> u8 {
-    provide { $needs, Memory } {
-        $by.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
-    }
 }
 "
 }
@@ -243,8 +249,9 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
 }
 
 priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     if args.is_empty() || core_among(args, "--help") || core_among(args, "-h") { return (room_help(), 0) }
+    for word in args { if word == "--watch" || word.starts_with("--watch=") { return room_watch(root, cwd, args)? } }
     let o = room_options(cwd, args)?
     let g = room_game(root, cwd, o.game)?
     if o.tests { return room_test(root, g)? }
@@ -428,7 +435,7 @@ priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, show
     project.push("title", string_value(g.settings.title))
     project.push("typed", .Bool { value: true })
     project.push("policies", media_list([]))
-    project.push("room", g.raw)
+    project.push("roomRules", g.raw)
     let q = Query { project: project.finish(), game: g.called.clone(), file: file.clone(), shown: shown.clone(), given: given.clone(), scripts: [], mode: "inspect", save: "" }
     let text = given.lookup(mode) ?? ""
     let at = if mode == "at" { given.lookup("at") ?? "-" } else { "*" }
