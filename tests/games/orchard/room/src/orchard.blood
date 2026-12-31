@@ -15,7 +15,7 @@ pub const BODY: i64 = 320
 const NEAR: i64 = 6400
 const SIGHT: i64 = 11200 // nobody sees farther
 const HIDES: i64 = 960
-const PAST: u64 = 16 // ticks that the room remembers, more than anybody may look back
+const PAST: u64 = 32 // ticks that the room remembers, more than anybody may look back (`back` in room.json)
 pub const COOL: u32 = 30 // ticks from one throw to the next
 const GROWS: u32 = 600
 const LONG: u32 = 108000 // half an hour
@@ -29,7 +29,8 @@ pub struct Person {
     pub basket: u32 = 0, pub coins: u32 = 0, pub hat: u32 = 0,
     pub order: u32 = 0, // what the store has not answered yet
     pub hit: u32 = 0, pub by: u32 = 0, // when an apple hit them last, and whose it was
-    pub hits: u32 = 0
+    pub hits: u32 = 0,
+    pub fell: u32 = 0 // when an apple was knocked out of their hands
 }
 
 @derive(Copy) @repr(C)
@@ -44,7 +45,7 @@ pub struct Orchard {
     pub refused: u32 = 0, // wishes that the rules did not allow
     pub people: [Person; 16] = [Person {}; 16],
     pub trunks: [Trunk; 24] = [Trunk {}; 24],
-    pub past: [Spot; 256] = [Spot {}; 256] // where everybody was, tick by tick
+    pub past: [Spot; 512] = [Spot {}; 512] // where everybody was, tick by tick
 }
 
 impl rooms.Room for Orchard {
@@ -135,11 +136,12 @@ fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
         z.people[i].order = store.ask(Buy { who: me.who, hat: w.hat })
     }
     if l.read<Throw>() is .Some(t) {
-        if me.apples == 0 || z.tick < me.ready || (t.x == 0 && t.y == 0) { z.refused += 1; return }
-        z.people[i].apples -= 1
-        z.people[i].ready = z.tick + COOL
-        // It hits whoever was there in the picture that the player threw at.
+        // It hits whoever was there in the picture that the player threw at. What fell out of their hands since then, they had
+        // already thrown. The pause is longer than anybody may look back, so that helps them once.
         let then = z.tick.saturating_sub(l.back)
+        if (me.apples == 0 && me.fell <= then) || z.tick < me.ready || (t.x == 0 && t.y == 0) { z.refused += 1; return }
+        z.people[i].apples = me.apples.saturating_sub(1)
+        z.people[i].ready = z.tick + COOL
         let best = FLIGHT + 1
         let whom: Option<u64> = .None
         for k in 0..16u64 {
@@ -150,7 +152,7 @@ fn Orchard.reads(mut z: Orchard, l: rooms.Letter, mut store: rooms.Store) {
             z.people[k].hits += 1
             z.people[k].hit = z.tick
             z.people[k].by = i.to_u32()
-            if z.people[k].apples > 0 { z.people[k].apples -= 1 }
+            if z.people[k].apples > 0 { z.people[k].apples -= 1; z.people[k].fell = z.tick }
         }
     }
 }

@@ -1,7 +1,7 @@
 {
   "title": "Orchard", "version": 1,
   "room": "Orchard", "bot": "Picker", "shop": "Till",
-  "seats": 16, "ticks": 60, "back": 150, "asked": 20, "body": 320,
+  "seats": 16, "ticks": 60, "back": 300, "asked": 20, "body": 320,
   "keys": ["crouch"], "me": "Walker",
   "shows": {
     "Walker": { "as": "newest", "key": 1, "smooth": ["x", "y"], "fields": { "seat": [0, 15], "x": [0, 32000], "y": [0, 19200], "crouches": [0, 1] } },

@@ -70,6 +70,22 @@ test "a throw meets whoever was there in the picture, and nobody behind the thro
     assert z.people[1].hits == 1 && z.people[2].hits == 0
 }
 
+test "whoever threw before they could see that their apple was gone has thrown it" {
+    let (z, seats, store) = planted()
+    z.people[0].x = 10000; z.people[0].y = 9000; z.people[0].apples = 1
+    z.people[1].x = 12000; z.people[1].y = 9000; z.people[1].apples = 1
+    for _ in 0..5 { Orchard.step(mut z, seats, [], mut store) }
+    Orchard.step(mut z, seats, [rooms.letter(1, Throw { x: -127, y: 0 })], mut store)
+    assert z.people[0].apples == 0 && z.people[0].hits == 1
+    for _ in 0..5 { Orchard.step(mut z, seats, [], mut store) }
+    let late = z
+    // Five ticks ago the player saw that nothing was left.
+    Orchard.step(mut late, seats, [rooms.letter(0, Throw { x: 127, y: 0 }, 5)], mut store)
+    assert late.people[1].hits == 0
+    Orchard.step(mut z, seats, [rooms.letter(0, Throw { x: 127, y: 0 }, 8)], mut store)
+    assert z.people[1].hits == 1 && z.people[0].apples == 0
+}
+
 test "apples count only in the thrower's own basket, and coins go to nobody else" {
     let (z, seats, store) = planted()
     z.people[0].apples = 3

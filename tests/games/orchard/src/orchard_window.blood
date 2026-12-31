@@ -23,6 +23,7 @@ const TAP: u32 = 9 // steps. A press that lasts longer is walking
 const HANDS: u32 = 15 // steps between two wishes for an apple or the basket
 const CLAIM: u32 = 120 // steps in which the room has to confirm a hit
 const LONG: u32 = 20 // steps that a hit shows
+const GIVES: u32 = 60 // steps in which the room has to take the apples that go into the basket
 
 /// A hit that the picture showed at once, until the room says so too.
 @derive(Copy, Eq) @repr(C)
@@ -37,6 +38,7 @@ pub struct World {
     pub room: orchard.Window = orchard.Window.new(),
     pub held: u32 = 0, pub pressed: u32 = 0, pub faces_x: i32 = 127, pub faces_y: i32 = 0,
     pub hands: u32 = 0,
+    pub gives: u32 = 0, // steps, while the apples are on their way into the basket
     pub ready: u32 = 0, // the tick of the next throw
     pub flight: Flight = Flight {},
     pub claims: [Claim; 8] = [Claim {}; 8],
@@ -101,7 +103,7 @@ fn World.ahead(w: World) -> (i32, i32) {
 fn World.throws(mut w: World, x: i32, y: i32) {
     let me = w.room.own() ?? return
     let purse = w.room.purse() ?? return
-    if purse.apples == 0 || w.room.tick < w.ready || (x == 0 && y == 0) { return }
+    if purse.apples == 0 || w.gives > 0 || w.room.tick < w.ready || (x == 0 && y == 0) { return }
     let t = orchard.Throw { x, y }
     if !w.room.ask(t) { return }
     w.ready = w.room.tick + orchard.COOL
@@ -160,6 +162,7 @@ impl rend.play.Game for World {
         for k in 0..16u64 { if w.splashes[k] > 0 { w.splashes[k] -= 1 } }
         w.hears()
         if w.hands > 0 { w.hands -= 1 }
+        w.gives = if (w.room.purse() ?? orchard.Purse {}).apples == 0 { 0 } else { w.gives.saturating_sub(1) }
         if w.room.state != rooms.PLAYING { return }
         if fresh & THROW != 0 { let (x, y) = w.ahead(); w.throws(x, y) }
         // The words about the hat are a button too, and nobody is thrown at behind them.
@@ -198,7 +201,7 @@ fn World.reaches(mut w: World, hat: bool) {
     if w.hands > 0 { return }
     let home = orchard.home(w.room.seat.to_u64())
     if purse.apples > 0 && purse.busy == 0 && orchard.apart(me.x.to_i32(), me.y.to_i32(), home.x, home.y) < orchard.REACH {
-        if w.room.ask(orchard.Drop { basket: w.room.seat }) { w.hands = HANDS }
+        if w.room.ask(orchard.Drop { basket: w.room.seat }) { w.hands = HANDS; w.gives = GIVES }
         return
     }
     if purse.apples >= 5 { return }
