@@ -8,9 +8,13 @@ The [native lab](../README.md) showed that movement in datagrams stays fresh whe
 ./rend blood run net_browser.main -- measure browser=3     # WebKit on this Mac, about 6 minutes
 ./rend blood run net_browser.main -- recover browser=1     # what goes wrong, and how it ends
 ./rend blood run net_browser.main -- trials browser=1      # everything the transport has to do, and faults in it
+./rend blood run net_browser.main -- ends                  # how a server may end a session without killing the page
 ./rend blood run net_browser.main -- hidden                # another page in front for half a minute
 ./rend blood run net_browser.main -- certificates          # which certificates a page may accept
 ./rend blood run net_browser.main -- proof                 # which packets were UDP, and which of them Linux dropped
+./rend blood run net_browser.main -- room browser=2 seconds=600 delay=150 loss=50   # a real game in a room of 16
+./rend blood run net_browser.main -- judge browser=2 delay=150 loss=50              # judges the last such evening again
+./rend blood run net_browser.main -- shots                 # hits that the room does not confirm, thousands of them, in memory
 ./rend blood run net_browser.main -- patch                 # the tests of the patched http.h3, and a fault they notice
 ./rend blood run net_browser.main -- check                 # types and tests without a container
 ./rend blood run net_bench.main -- replay .rend/net-browser/out/chromium   # the tapes again, without a server
@@ -59,6 +63,7 @@ Five plays of 60 seconds for each line, two players, 150 ms there and back. The 
 
 - It gives no code when the server stops a stream.
 - It draws no pictures and calls no `requestAnimationFrame` in a hidden page. The connection goes on.
+- The whole tab can die when a stream of the server ends right before its session. A room never ends one, and it takes no two-way streams, with which the same happens. `ends` counts it, and [the notes on the library](../../../platform/net/hall/upstream.md#a-flaw-in-chromium) have the numbers. The trial's session that the server ends has a one-way stream in Chromium and a two-way stream in the others.
 
 **Firefox 162**
 
@@ -100,6 +105,54 @@ Another page stood in front for 30 seconds, over both ways.
 - After the return the page caught up in the first picture. Nothing was wrong at the end.
 - WebKit runs without a window here, so this is not tested there.
 
+## A whole game in a full room
+
+`room` plays Orchard from `tests/games/`, as `./rend export` would ship it, against the server of `./rend room`. The page has one of the 16 seats and plays itself. Programs in the same network have the other 15, over QUIC. Linux delays and loses the packets of all of them. The page notes for every picture what it drew and which tick it steered, the room notes what `view` showed to each seat, and afterwards the two are compared: every position in every picture, and every hit.
+
+Measured on 2026-12-31 with Chromium 151, Firefox 162 and WebKit 26.5, each window by itself. Ten minutes at 150 ms there and back and 5% loss:
+
+| | Limit | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- | --- |
+| Longest time with nothing newer | 1000 ms | 157 ms | 156 ms | 145 ms |
+| Age of the positions as drawn, worst 1% | 150 ms | 124 ms | 118 ms | 115 ms |
+| Own position off, worst 1% | 0.5 bodies | 0.00 | 0.00 | 0.00 |
+| Correction of the own body in one picture, worst 1% | 0.125 bodies | 0.00 | 0.00 | 0.00 |
+| Largest correction of the own body | 1 body | 0.00 | 0.00 | 0.05 |
+| Pictures that differ from what the rules showed | 0 | 0 of 36,150 | 0 of 35,467 | 0 of 36,159 |
+| To the page | 32 KiB/s | 12.6 | 13.1 | 12.5 |
+| From the page | 10 KiB/s | 7.4 | 8.7 | 8.4 |
+| The network's share of a picture, slowest 1% | 2 ms | 0.06 ms | 0.14 ms | 0.12 ms |
+| Hits drawn at once that the room never confirmed | | 0 of 48 | 0 of 53 | 0 of 56 |
+
+A minute each for the rest:
+
+| | Limit | Chromium | Firefox | WebKit |
+| --- | --- | --- | --- | --- |
+| Hidden for half a minute, back in the picture after | 1000 ms | 90 ms | 96 ms | 93 ms, only kept from drawing |
+| Without UDP, in the room over the WebSocket after | 5000 ms | 4832 ms | 4813 ms | 4833 ms |
+| There, own position off, worst 1% | 0.5 bodies | **2.66** | **2.74** | **2.75** |
+| There, correction of the own body in one picture, worst 1% | 0.125 bodies | **0.19** | **0.20** | **0.18** |
+| There, hits drawn at once that the room never confirmed | | 0 of 2 | 1 of 3 | 1 of 2 |
+
+At 2% loss for a minute every limit of the first table holds too, and none of 19 hits was left unconfirmed. `shots` counts thousands of them in memory: 0 of 4,510.
+
+**What was missed:**
+
+- **The own body behind a WebSocket at 5% loss.** TCP holds the steering back behind every lost packet, so it reaches the room too late. Without loss the same way has 0.00 for both. Everybody else misses the age there as well: half of the positions are 210 ms old already, and up to 0.66 seconds pass without a newer picture. [Rooms](../../../docs/rooms.md#what-it-costs) says the same of programs.
+- **One position in Chromium**, of 225,777, by a check that the lab makes on top of the limits. Nobody may be drawn more than a sixteenth of a body beside the way that they took. For ten ticks nothing had come about somebody far away, who turned a corner in that time. They were drawn on the straight line, 20.5 units beside their way instead of at most 20. Behind a WebSocket that happens about 250 times a minute, and the judge counts it there by itself.
+
+WebKit runs without a window on the Mac and always believes that somebody looks. The lab keeps its page from drawing for half a minute and lets its timers run once a second. That tests our part of the page, and not what WebKit does with a page behind another one.
+
+The limits were fixed before anything was measured. `room` prints what was missed and never moves one.
+
+**What the first long evenings found**, and nothing shorter had:
+
+- Hits on somebody whom the high grass had hidden from the thrower, or who hid right afterwards. The rules of a game that hides somebody need [two more lines](../../../docs/rooms.md#join-it-from-a-window).
+- Everybody was drawn 100 ms later than necessary for minutes after a bad moment.
+- A room looks back 150 ms by default. That is less than the way there and back plus the time that a picture needs, so for players 150 ms away it refused 6 of 100 hits. Orchard looks back 300.
+
+**A computer that suddenly has much to do** shows somebody the wrong place for their own body. The player measures the way every few seconds and steers two ticks ahead of it. Until the next measurement a page or a line that got slower steers too late, and the room uses what was held before. That lasts for 4 to 8 seconds each time. A page that is always slow is not affected: in memory the own body was never wrong at 15 pictures a second. So measure on a quiet computer, and look at the pictures a second before believing a missed limit.
+
 ## The transport
 
 `platform/web/transport.mjs` opens a WebTransport session or a WebSocket and carries bytes to and from the module. It has 149 lines and adds 1.4 KB with Brotli, or 1.5 KB with gzip, to a page of this lab. The page of a game with a room also uses `joinRoom` from it and gets 1.5 or 1.7 KB. It decides nothing. When to try again, when to give UDP up, what to leave out and what a message means is all in `page/src` and `packages/net`, in Blood.
@@ -119,7 +172,7 @@ Another page stood in front for 30 seconds, over both ways.
 - **Safari.** WebKit here is Playwright's build on macOS. Nobody has opened the page in Safari itself, on a Mac or a phone.
 - The internet, Wi-Fi, phones and networks that treat UDP worse than TCP. All of this is one computer.
 - Browsers on Intel. The builds are for 64-bit ARM.
-- More than two players, and lines that are full instead of lossy.
+- Lines that are full instead of lossy, and more than one page in the same room. The other fifteen here are programs.
 
 ## What makes it fair
 
@@ -133,4 +186,4 @@ Another page stood in front for 30 seconds, over both ways.
 
 ## Where things are
 
-`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `src/` stages all of it as a workspace of its own and starts it. The server of its sessions is `platform/net/hall`, the one that every [room](../../../docs/rooms.md) uses, so the trials here test what ships.
+`page/` is the module of the page. `lab/` has the server, the troubles and the tables, and shares its wire with the native lab. `ends.blood` there ends thousands of sessions in four ways. `evening.blood` plays a game in a full room and `evening_judge.blood` judges it. `shots/` lets sixteen windows of Orchard throw at each other in memory. `src/` stages all of it as a workspace of its own and starts it. The server of its sessions is `platform/net/hall`, the one that every [room](../../../docs/rooms.md) uses, so the trials here test what ships.
