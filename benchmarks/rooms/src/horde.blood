@@ -92,6 +92,7 @@ struct HordeMob { kind: u32 = 0, x: i32 = 0, y: i32 = 0, hp: u32 = 0, max_hp: u3
 struct Horde {
     seed: u64 = 0,
     tick: u32 = 0,
+    pad: u32 = 0,
     blows: [Blow; 2] = [Blow {}; 2],
     heroes: [HordeHero; 16] = [HordeHero {}; 16],
     mobs: [HordeMob; 150] = [HordeMob {}; 150]

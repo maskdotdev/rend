@@ -14,6 +14,8 @@ pub fn View.show<T: Record>(mut v: View, r: T) { v.add<T>(r, false) }
 /// Shows something in the distance. While the room or the line is busy, its movement comes less often.
 pub fn View.far<T: Record>(mut v: View, r: T) { v.add<T>(r, true) }
 
+fn View.clear(mut v: View) { v.rows.clear(); v.words.clear() }
+
 fn View.add<T: Record>(mut v: View, r: T, far: bool) {
     v.rows.push(Row { kind: T.kind(), far, at: v.words.len().to_u32() })
     r.put(mut v.words)
@@ -22,11 +24,69 @@ fn View.add<T: Record>(mut v: View, r: T, far: bool) {
 /// Records in the order of their kind and key, so that two tables can be compared from the top.
 struct Table { rows: Vec<Row> = [], words: Vec<u32> = [] }
 
+fn Table.clear(mut t: Table) { t.rows.clear(); t.words.clear() }
+
+fn Table.copy_from(mut dst: Table, src: Table) {
+    dst.rows.clear()
+    dst.rows.append_copy(src.rows)
+    dst.words.clear()
+    dst.words.append_copy(src.words)
+}
+
 fn Table.row(t: Table, i: u64, fields: u64) -> [u32] { t.words.view_of()[t.rows[i].at.to_u64()..t.rows[i].at.to_u64() + fields] }
 
 fn Table.push(mut t: Table, kind: u8, far: bool, words: [u32]) {
     t.rows.push(Row { kind, far, at: t.words.len().to_u32() })
     for w in words { t.words.push(w) }
+}
+
+/// Inserts a row in `(kind, key)` order. Returns true if the same key was already present.
+fn Table.insert_row(mut t: Table, kind: u8, far: bool, words: [u32], keys: u64) -> bool {
+    let n = t.rows.len()
+    if n > 0 {
+        let last = t.rows[n - 1]
+        let c = if last.kind != kind { if last.kind < kind { -1 } else { 1 } }
+            else { order(t.words.view_of()[last.at.to_u64()..last.at.to_u64() + keys], words, keys) }
+        if c < 0 { t.push(kind, far, words); return false }
+        if c == 0 { return true }
+        let lo = 0u64
+        let hi = n - 1
+        let tw = t.words.view_of()
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let other = t.rows[mid]
+            let mc = if other.kind != kind { if other.kind < kind { -1 } else { 1 } }
+                else { order(tw[other.at.to_u64()..other.at.to_u64() + keys], words, keys) }
+            if mc == 0 { return true }
+            if mc < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        let at = t.words.len().to_u32()
+        for w in words { t.words.push(w) }
+        t.rows.insert_copy(lo, Row { kind, far, at }) ?? ()
+        return false
+    }
+    t.push(kind, far, words)
+    false
+}
+
+/// Finds the half-open slice of rows of `kind` in a sorted table.
+fn Table.kind_range(t: Table, kind: u8) -> (u64, u64) {
+    let rows = t.rows.view_of()
+    let n = rows.len()
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if rows[mid].kind < kind { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == n || rows[lo].kind != kind { return (0, 0) }
+    let end_lo = lo + 1
+    let end_hi = n
+    while end_lo < end_hi {
+        let mid = end_lo + (end_hi - end_lo) / 2
+        if rows[mid].kind <= kind { end_lo = mid + 1 } else { end_hi = mid }
+    }
+    (lo, end_lo)
 }
 
 /// Which of two records of one kind comes first, by the fields that tell them apart.
@@ -44,9 +104,26 @@ fn same(a: [u32], b: [u32]) -> bool {
 /// One number for a whole table. Both sides work it out by themselves and compare.
 fn Table.digest(t: Table, shapes: [Shape], before: u32) -> u32 {
     let h = before ^ 0x9e3779b9
-    for i in 0..t.rows.len() {
-        h = blend(h, t.rows[i].kind.to_u32())
-        for w in t.row(i, shapes[t.rows[i].kind.to_u64() - 1].fields.len()) { h = blend(h, w) }
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for r in rows {
+        h = blend(h, r.kind.to_u32())
+        let n = shapes[r.kind.to_u64() - 1].fields.len()
+        let at = r.at.to_u64()
+        for w in words[at..at + n] { h = blend(h, w) }
+    }
+    h
+}
+
+fn Table.digest_forms(t: Table, forms: [Form], before: u32) -> u32 {
+    let h = before ^ 0x9e3779b9
+    let rows = t.rows.view_of()
+    let words = t.words.view_of()
+    for r in rows {
+        h = blend(h, r.kind.to_u32())
+        let n = forms[r.kind.to_u64() - 1].fields.to_u64()
+        let at = r.at.to_u64()
+        for w in words[at..at + n] { h = blend(h, w) }
     }
     h
 }
@@ -59,38 +136,40 @@ fn blend(h: u32, w: u32) -> u32 {
 /// A view after it was checked and sorted.
 struct Sight { newest: Table = Table {}, kept: Table = Table {}, once: Table = Table {}, wrong: u64 = 0 }
 
+fn Sight.clear(mut s: Sight) {
+    s.newest.clear()
+    s.kept.clear()
+    s.once.clear()
+    s.wrong = 0
+}
+
+/// Checks everything against the precompiled descriptions and sorts it into `out`.
+fn sight_into(v: View, forms: [Form], decoration: bool, mut out: Sight) {
+    out.clear()
+    let rows = v.rows.view_of()
+    let all_words = v.words.view_of()
+    let n_rows = rows.len()
+    for i in 0..n_rows {
+        let row = rows[i]
+        let kind = row.kind.to_u64()
+        let from = row.at.to_u64()
+        if kind == 0 || kind > forms.len() { out.wrong += 1; continue }
+        let k = kind - 1
+        let to = if i + 1 < n_rows { rows[i + 1].at.to_u64() } else { all_words.len() }
+        let words = all_words[from..to]
+        if !forms[k].allows(words) || !(forms[k].way == .Newest || forms[k].way == .Kept || forms[k].way == .Once) { out.wrong += 1; continue }
+        if forms[k].decoration && !decoration { continue }
+        if forms[k].way == .Once { out.once.push(row.kind, row.far, words); continue }
+        let twice = if forms[k].way == .Newest { out.newest.insert_row(row.kind, row.far, words, forms[k].keys.to_u64()) }
+            else { out.kept.insert_row(row.kind, row.far, words, forms[k].keys.to_u64()) }
+        if twice { out.wrong += 1; continue }
+    }
+}
+
 /// Checks everything against the descriptions and sorts it. What is outside its limits, or there twice, is left out and
 /// counted, because half a number would be a lie.
 fn sight(v: View, shapes: [Shape], decoration: bool) -> Sight {
     let out = Sight {}
-    let places: Vec<u64> = []
-    for i in 0..v.rows.len() {
-        let kind = v.rows[i].kind.to_u64()
-        let from = v.rows[i].at.to_u64()
-        if kind == 0 || kind > shapes.len() { out.wrong += 1; continue }
-        let shape = shapes[kind - 1]
-        let words = v.words.view_of()[from..if i + 1 < v.rows.len() { v.rows[i + 1].at.to_u64() } else { v.words.len() }]
-        if !shape.allows(words) || !(shape.way == .Newest || shape.way == .Kept || shape.way == .Once) { out.wrong += 1; continue }
-        if shape.decoration && !decoration { continue }
-        if shape.way == .Once { out.once.push(v.rows[i].kind, v.rows[i].far, words); continue }
-        // Almost everything comes in order already, so this looks from the end.
-        let at = places.len()
-        let twice = false
-        while at > 0 {
-            let other = v.rows[places[at - 1]]
-            let c = if other.kind != v.rows[i].kind { if other.kind < v.rows[i].kind { -1 } else { 1 } }
-                else { order(v.words.view_of()[other.at.to_u64()..other.at.to_u64() + shape.fields.len()], words, shape.keys) }
-            if c <= 0 { twice = c == 0; break }
-            at -= 1
-        }
-        if twice { out.wrong += 1; continue }
-        places.insert(at, i) ?? () // `at` is inside
-    }
-    for i in places {
-        let row = v.rows[i]
-        let shape = shapes[row.kind.to_u64() - 1]
-        let words = v.words.view_of()[row.at.to_u64()..row.at.to_u64() + shape.fields.len()]
-        if shape.way == .Newest { out.newest.push(row.kind, row.far, words) } else { out.kept.push(row.kind, row.far, words) }
-    }
+    sight_into(v, compile_forms(shapes), decoration, mut out)
     out
 }

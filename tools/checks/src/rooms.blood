@@ -49,10 +49,10 @@ priv const ROOM_GUARDS: [Guard; 130] = [
 
     // What players are told.
     Guard { name: "a seat gets its own view", file: "rooms/host", from: "R.view(h.room, seat, mut v)", to: "R.view(h.room, (seat + 1) % h.places.len(), mut v)", finds: "four players over 150 ms" },
-    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            out.put(GONE_ROW, before.rows[i].kind, shape, before.row(i, shape.fields.len())[..shape.keys])\n", to: "            let _ = shape.keys\n", finds: "four players over 150 ms" },
+    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            out.put(GONE_ROW, b_rows[i].kind, forms[k_idx], b_words[ba..ba + forms[k_idx].keys.to_u64()])\n", to: "            let _ = forms[k_idx].keys\n", finds: "four players over 150 ms" },
     Guard { name: "a message of changes fits into a datagram", file: "rooms/wire", from: "    if c.b.len() > SPAN - 140 { c.ends() }\n", to: "", finds: "many changes at once go in" },
     Guard { name: "a change waits for its picture", file: "rooms/guest", from: "        if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
-    Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!shape.allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
+    Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!forms[k].allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
     Guard { name: "a record that is there twice is not shown", file: "rooms/view", from: "        if twice { out.wrong += 1; continue }\n", to: "", finds: "a record outside its limits, or there twice" },
     Guard { name: "chat stays close", file: "rooms/host", from: "(to == seat || R.hears(h.room, seat, to))", to: "true", finds: "chat reaches whoever is close" },
     Guard { name: "chat stays out of a recording", file: "rooms/host", from: "    line.push_bytes(body)\n    for to in", to: "    line.push_bytes(body)\n    h.tape.main.push_bytes(body)\n    for to in", finds: "chat reaches whoever is close" },
@@ -67,7 +67,7 @@ priv const ROOM_GUARDS: [Guard; 130] = [
     Guard { name: "a player does not steer by the first answers alone", file: "rooms/guest", from: "if g.answers >= WARM { WARM_NS } else { COLD_NS }", to: "WARM_NS", finds: "a player steers as soon as" },
 
     // A room that is late, and a line that is slow.
-    Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
+    Guard { name: "the decoration goes first", file: "rooms/view", from: "        if forms[k].decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
     Guard { name: "a late room takes nobody else", file: "rooms/host", from: "        if h.level >= 3 { return .Some(.Busy) }\n", to: "", finds: "a room that is late" },
     Guard { name: "a slow line gets less", file: "rooms/host", from: "if h.places[seat].jams >= 4 {", to: "if false {", finds: "a line that cannot take everything" },
     Guard { name: "a line that recovered gets everything again", file: "rooms/host", from: "    h.eased(seat)\n", to: "", finds: "a line that cannot take everything" },

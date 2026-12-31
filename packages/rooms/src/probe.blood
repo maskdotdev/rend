@@ -85,12 +85,15 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     }
     let n_ticks = states.len()
 
+    let forms = compile_forms(plan.shapes)
     // Prepare views, sights, change packets, packed rows, and held bytes for isolated stages.
     let init_sights: Vec<Sight> = []
     for seat in 0..players {
         let v = View {}
         Room.view<R>(init_room, seat, mut v)
-        init_sights.push(sight(v, plan.shapes, true))
+        let s = Sight {}
+        sight_into(v, forms, true, mut s)
+        init_sights.push(move s)
     }
     let all_sights: Vec<Vec<Sight>> = []
     for t in 0..n_ticks {
@@ -98,22 +101,27 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
         for seat in 0..players {
             let v = View {}
             Room.view<R>(states[t], seat, mut v)
-            row.push(sight(v, plan.shapes, true))
+            let s = Sight {}
+            sight_into(v, forms, true, mut s)
+            row.push(move s)
         }
         all_sights.push(move row)
     }
 
     let all_changes: Vec<Vec<Vec<std.bytes.Bytes>>> = []
     let all_packed: Vec<Vec<std.bytes.Bytes>> = []
+    let prep_ch = Changes {}
+    let prep_chosen: Vec<bool> = []
     for t in 0..n_ticks {
         let t_changes: Vec<Vec<std.bytes.Bytes>> = []
         let t_packed: Vec<std.bytes.Bytes> = []
         let squeezed = 0u64
         for seat in 0..players {
             let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
-            let ch = changes(prev, all_sights[t][seat], plan.shapes, start_tick + t.to_u32() + 1)
-            t_changes.push(move ch)
-            let (pk, _) = pack_rows(all_sights[t][seat].newest, plan.shapes, false, LOOSE_MOST - 28, start_tick + t.to_u32() + 1, mut squeezed)
+            changes_forms(prev, all_sights[t][seat], forms, start_tick + t.to_u32() + 1, mut prep_ch)
+            t_changes.push(prep_ch.done())
+            let pk = std.bytes.Bytes.new()
+            let _ = pack_rows_into(all_sights[t][seat].newest, forms, false, LOOSE_MOST - 28, start_tick + t.to_u32() + 1, mut squeezed, mut prep_chosen, mut pk)
             t_packed.push(move pk)
         }
         all_changes.push(move t_changes)
@@ -143,10 +151,11 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     let s_view: Vec<Sample> = []
     for _ in 0..rounds {
         let acc = 0u64
+        let v = View {}
         let sp = std.perf.Span.begin_with(hw)
         for t in 0..n_ticks {
             for seat in 0..players {
-                let v = View {}
+                v.clear()
                 Room.view<R>(states[t], seat, mut v)
                 acc += v.rows.len()
             }
@@ -169,9 +178,10 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
             }
         }
         let acc = 0u64
+        let s = Sight {}
         let sp = std.perf.Span.begin_with(hw)
         for i in 0..views.len() {
-            let s = sight(views[i], plan.shapes, true)
+            sight_into(views[i], forms, true, mut s)
             acc += s.newest.rows.len() + s.kept.rows.len()
         }
         let d = sp.end_with(hw)
@@ -184,13 +194,14 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     let s_changes: Vec<Sample> = []
     for _ in 0..rounds {
         let acc = 0u64
+        let ch = Changes {}
         let sp = std.perf.Span.begin_with(hw)
         for t in 0..n_ticks {
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
                 let prev = if t == 0 { init_sights[seat].kept } else { all_sights[t - 1][seat].kept }
-                let ch = changes(prev, all_sights[t][seat], plan.shapes, tick)
-                acc += ch.len()
+                changes_forms(prev, all_sights[t][seat], forms, tick, mut ch)
+                acc += ch.done().len()
             }
         }
         let d = sp.end_with(hw)
@@ -208,7 +219,7 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
                 let s = all_sights[t][seat]
-                acc ^= s.newest.digest(plan.shapes, s.kept.digest(plan.shapes, tick))
+                acc ^= s.newest.digest_forms(forms, s.kept.digest_forms(forms, tick))
             }
         }
         let d = sp.end_with(hw)
@@ -222,12 +233,15 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     for _ in 0..rounds {
         let acc = 0u64
         let squeezed = 0u64
+        let chosen: Vec<bool> = []
+        let out = std.bytes.Bytes.new()
         let sp = std.perf.Span.begin_with(hw)
         for t in 0..n_ticks {
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
-                let (bytes, _) = pack_rows(all_sights[t][seat].newest, plan.shapes, false, LOOSE_MOST - 28, tick, mut squeezed)
-                acc += bytes.len()
+                out.clear()
+                let _ = pack_rows_into(all_sights[t][seat].newest, forms, false, LOOSE_MOST - 28, tick, mut squeezed, mut chosen, mut out)
+                acc += out.len()
             }
         }
         let d = sp.end_with(hw)
@@ -286,21 +300,24 @@ pub fn probe_room<R: Room + Copy + std.Storable, B: Bot + std.Storable, S: Shop 
     for round in 0..rounds {
         let seens: Vec<Seen> = []
         for seat in 0..players {
-            seens.push(Seen { seat, tick: start_tick, steers: start_tick, shapes: plan.shapes.clone(), newest: init_sights[seat].newest.clone(), kept: init_sights[seat].kept.clone() })
+            seens.push(Seen { seat, tick: start_tick, steers: start_tick, forms: forms.clone(), newest: init_sights[seat].newest.clone(), kept: init_sights[seat].kept.clone() })
         }
+        let scratch_rows = Table {}
+        let scratch_merge = Table {}
+        let scratch_stirred: Vec<u32> = []
         let acc = 0u32
         let sp = std.perf.Span.begin_with(hw)
         for t in 0..n_ticks {
             let tick = start_tick + t.to_u32() + 1
             for seat in 0..players {
                 let used = 0u64
-                if unpack_rows(all_packed[t][seat].view_of(), seens[seat].shapes, mut used) is .Some(rows) {
+                if unpack_rows_into(all_packed[t][seat].view_of(), seens[seat].forms, mut scratch_rows, mut used) is .Some(_) {
                     seens[seat].tick = tick
-                    seens[seat].moved(move rows, true, 60)
+                    seens[seat].moved_from(mut scratch_rows, true, 60, mut scratch_merge, mut scratch_stirred)
                 }
-                seens[seat].once = Table {}
+                seens[seat].once.clear()
                 for body in all_changes[t][seat] { let _ = seens[seat].changed(body.view_of()) }
-                acc ^= seens[seat].newest.digest(seens[seat].shapes, seens[seat].kept.digest(seens[seat].shapes, tick))
+                acc ^= seens[seat].newest.digest_forms(seens[seat].forms, seens[seat].kept.digest_forms(seens[seat].forms, tick))
             }
         }
         let d = sp.end_with(hw)

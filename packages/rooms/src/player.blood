@@ -181,8 +181,8 @@ fn Player.hears<B: Bot>(mut p: Player, mut g: Guest<B>, now: u64, stood: bool) {
         let all = Changes.new(g.seen.tick)
         for i in 0..g.seen.kept.rows.len() {
             let kind = g.seen.kept.rows[i].kind
-            let shape = g.seen.shapes[kind.to_u64() - 1]
-            all.put(SET, kind, shape, g.seen.kept.row(i, shape.fields.len()))
+            let k = kind.to_u64() - 1
+            all.put(SET, kind, g.seen.forms[k], g.seen.kept.row(i, g.seen.forms[k].fields.to_u64()))
         }
         for bytes in move all.done() { p.queue.push(Handed { what: CHANGES, at: now, tick: g.seen.tick, once: 0, bytes: move bytes }) }
         p.queue.push(g.pictured(now))

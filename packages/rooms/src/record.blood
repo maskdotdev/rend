@@ -40,12 +40,71 @@ pub fn above(value: i64, least: i64) -> u32 {
 
 fn Field.span(f: Field) -> u32 { above(f.most, f.least) }
 
+/// How many bits a number up to `span` needs.
+fn span_width(span: u32) -> u64 { if span == 0 { 0 } else { (32 - span.leading_zeros()).to_u64() } }
+
 /// How many bits a number of this field needs.
-fn Field.width(f: Field) -> u64 {
-    let span = f.span().to_u64()
-    let n = 0u64
-    while n < 32 && (span >> n) != 0 { n += 1 }
-    n
+fn Field.width(f: Field) -> u64 { span_width(f.span()) }
+
+/// Precomputed limits and bit widths of a shape, kept flat so packing, unpacking and checking never chase pointers.
+struct Form {
+    way: Way,
+    decoration: bool = false,
+    keys: u8 = 0,
+    fields: u8 = 0,
+    bits: u16 = 0,
+    spans: [u32; 16] = [0u32; 16],
+    widths: [u8; 16] = [0u8; 16]
+}
+
+fn Form.of(s: Shape) -> Form {
+    let n = std.num.min(s.fields.len(), WIDEST)
+    let spans: [u32; 16] = [0u32; 16]
+    let widths: [u8; 16] = [0u8; 16]
+    let total = 0u64
+    for i in 0..n {
+        let sp = s.fields[i].span()
+        let w = span_width(sp)
+        spans[i] = sp
+        widths[i] = w.to_u8()
+        total += w
+    }
+    Form { way: s.way, decoration: s.decoration, keys: s.keys.to_u8(), fields: n.to_u8(), bits: total.to_u16(), spans, widths }
+}
+
+fn compile_forms(shapes: [Shape]) -> Vec<Form> {
+    let out: Vec<Form> = []
+    for s in shapes { out.push(Form.of(s)) }
+    out
+}
+
+fn Form.allows(f: Form, words: [u32]) -> bool {
+    let n = f.fields.to_u64()
+    if words.len() != n { return false }
+    for i in 0..n { if words[i] > f.spans[i] { return false } }
+    true
+}
+
+fn Form.pack_to(f: Form, words: [u32], count: u64, mut b: BitBuf, mut out: std.bytes.Bytes) {
+    for i in 0..count { b.put(mut out, words[i], f.widths[i].to_u64()) }
+}
+
+fn Form.pack(f: Form, words: [u32], count: u64, mut out: Bits) { f.pack_to(words, count, mut out.buf, mut out.out) }
+
+/// `.None` if the bytes end too early or a number is outside its limits.
+fn Form.unpack_buf(f: Form, bytes: [u8], mut at: u64, count: u64, mut out: [u32; 16]) -> Option<()> {
+    for i in 0..count {
+        let n = bits(bytes, mut at, f.widths[i].to_u64()) ?? return .None
+        if n > f.spans[i] { return .None }
+        out[i] = n
+    }
+    .Some(())
+}
+
+/// The form with this number, if it goes this way.
+fn formed(forms: [Form], kind: u8, way: Way) -> Option<u64> {
+    let at = kind.to_u64()
+    if at == 0 || at > forms.len() || forms[at - 1].way != way { .None } else { .Some(at - 1) }
 }
 
 /// Whether every number is inside its limits.
@@ -105,33 +164,64 @@ pub fn way_name(w: Way) -> str {
     match w { .Ask => "ask", .Order => "order", .Answer => "answer", .Newest => "newest", .Kept => "kept", .Once => "once" }
 }
 
-/// Numbers next to each other, each with as many bits as it needs.
-struct Bits { out: std.bytes.Bytes = std.bytes.Bytes.new(), hold: u64 = 0, count: u64 = 0 }
+/// Bit accumulator that writes directly into a byte buffer, 32 bits at a time.
+@derive(Copy)
+struct BitBuf { hold: u64 = 0, count: u64 = 0 }
 
-fn Bits.put(mut b: Bits, value: u32, width: u64) {
+fn BitBuf.put(mut b: BitBuf, mut out: std.bytes.Bytes, value: u32, width: u64) {
     b.hold |= value.to_u64() << b.count
     b.count += width
-    while b.count >= 8 {
-        b.out.push_byte((b.hold & 255).to_u8())
-        b.hold >>= 8
-        b.count -= 8
+    if b.count >= 32 {
+        out.push_u32_le((b.hold & 0xffff_ffff).to_u32())
+        b.hold >>= 32
+        b.count -= 32
     }
 }
 
 /// Fills the last byte.
-fn Bits.end(mut b: Bits) { if b.count > 0 { b.put(0, 8 - b.count) } }
+fn BitBuf.end(mut b: BitBuf, mut out: std.bytes.Bytes) {
+    while b.count >= 8 {
+        out.push_byte((b.hold & 255).to_u8())
+        b.hold >>= 8
+        b.count -= 8
+    }
+    if b.count > 0 {
+        out.push_byte((b.hold & 255).to_u8())
+        b.hold = 0
+        b.count = 0
+    }
+}
 
-fn Bits.len(b: Bits) -> u64 { b.out.len() + if b.count > 0 { 1 } else { 0 } }
+/// Numbers next to each other, each with as many bits as it needs.
+struct Bits { out: std.bytes.Bytes = std.bytes.Bytes.new(), buf: BitBuf = BitBuf {} }
+
+fn Bits.clear(mut b: Bits) { b.out.clear(); b.buf = BitBuf {} }
+
+fn Bits.put(mut b: Bits, value: u32, width: u64) { b.buf.put(mut b.out, value, width) }
+
+/// Fills the last byte.
+fn Bits.end(mut b: Bits) { b.buf.end(mut b.out) }
+
+fn Bits.len(b: Bits) -> u64 { b.out.len() + (b.buf.count + 7) / 8 }
+
+@cold
+fn bits_tail(bytes: [u8], byte_at: u64, end_byte: u64) -> u64 {
+    let v = 0u64
+    let shift = 0u64
+    for i in byte_at..end_byte {
+        v |= bytes[i].to_u64() << shift
+        shift += 8
+    }
+    v
+}
 
 fn bits(bytes: [u8], mut at: u64, width: u64) -> Option<u32> {
+    if width == 0 { return .Some(0) }
     if at + width > bytes.len() * 8 { return .None }
-    let n = 0u64
-    let got = 0u64
-    while got < width {
-        let take = std.num.min(8 - at % 8, width - got)
-        n |= ((bytes[at / 8].to_u64() >> (at % 8)) & ((1u64 << take) - 1)) << got
-        got += take
-        at += take
-    }
-    .Some(n.to_u32())
+    let byte_at = at >> 3
+    let bit_off = at & 7
+    let raw = if byte_at + 8 <= bytes.len() { std.bytes.load_u64_le(bytes, byte_at) }
+        else { bits_tail(bytes, byte_at, (at + width + 7) >> 3) }
+    at += width
+    .Some(((raw >> bit_off) & ((1u64 << width) - 1)).to_u32())
 }
