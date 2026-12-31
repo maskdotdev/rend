@@ -154,7 +154,7 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
     } }
     // A page that cannot be read says so when it opens.
     let page = path_read(ask.path) ?? ""
-    let tiles = page_tiles(export_host(page) ?? "")
+    let tiles = page_tiles(export_host(page) ?? "", ask.contract)
     if !tiles.is_empty() { begins = "$begins\nObject.defineProperty(document, 'baseURI', { value: ${string_value(PAGE_HOME).encode()} })" }
     let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
     TrialPage { child: move child, webkit: kind == "webkit", windowed, width: release_number(field(ask.contract, "width").encode()) ?? 0, height: release_number(field(ask.contract, "height").encode()) ?? 0,
@@ -503,17 +503,28 @@ priv fn page_asked(mut p: TrialPage, url: str) {
 }
 
 /// The addresses in the settings of a page's painted pieces, such as `https://host/{z}/{x}/{y}`.
-priv fn page_tiles(host: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let key = "{address:"
+priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
+    // The adapter may have addresses of its own. Only the player's pieces.tiles can supply these.
+    if !host.contains("tiles:[") { return [] }
+    let key = "={name:"
+    let title = ",title:${field(contract, "title").encode()},width:"
+    let start = 0u64
     let at = export_find(host, key, 0)
     while at < host.len() {
-        at += key.len()
-        let (address, after) = export_quoted(host, at) ?? ("", at)
-        if address != "" && host[after..].starts_with(",mostKiB:") { out.push(address) }
+        let (_, after) = export_quoted(host, at + key.len()) ?? ("", at + key.len())
+        if host[after..].starts_with(title) {
+            if start != 0 { return [] }
+            start = at + 1
+        }
         at = export_find(host, key, after)
     }
-    out
+    if start == 0 { return [] }
+    let settings = (export_settings_at(host, start) ?? return []).all
+    for name in ["width", "height"] {
+        if core_integer(field(settings, name)) != core_integer(field(contract, name)) { return [] }
+    }
+    let tiles = pieces_tiles(field(settings, "pieces"), "page") ?? return []
+    [explain_text(tile, "address") for tile in tiles.view_of()]
 }
 
 /// Like the player, replace the first occurrence of each coordinate.

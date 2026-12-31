@@ -86,7 +86,11 @@ fn ExportLiteral.value(mut r: ExportLiteral, depth: u64) -> std.json.Value fails
 priv fn export_settings(program: str, project: std.json.Value) -> ExportSettings fails { Invalid } {
     let start = "={name:${field(project, "name").encode()},title:${field(project, "title").encode()},"
     if export_count(program, start) != 1 { fail export_unread() }
-    let reader = ExportLiteral { text: program.clone(), at: export_find(program, start, 0) + 1 }
+    export_settings_at(program, export_find(program, start, 0) + 1)?
+}
+
+priv fn export_settings_at(program: str, start: u64) -> ExportSettings fails { Invalid } {
+    let reader = ExportLiteral { text: program.clone(), at: start }
     let all = reader.value(0)?
     ExportSettings { all, from: reader.from, to: reader.to }
 }
