@@ -467,7 +467,7 @@ fn World.banner(w: World, night: rules.Night, mut c: rend.Canvas) {
         let (name, hint) = match night.wave + 1 {
             1 => ("MOTHS", "THEY WANT THE LIGHT. CUT THEM DOWN BEFORE THEY BURN IN IT"),
             2 => ("SKITTERS", "THEY LEAP AT YOU. STRIKE THROUGH THEM, NOTHING HURTS YOU THEN"),
-            3 => ("BOTH", "CARRY EMBERS TO THE LIGHT. IT GROWS WITH EACH OF THEM"),
+            3 => ("MOTHS AND SKITTERS", "CARRY EMBERS TO THE LIGHT. IT GROWS WITH EACH OF THEM"),
             4 => ("A SENTINEL", "STRIKE IT FROM BEHIND, OR WITH FIVE EMBERS ON YOU"),
             5 => ("A CLOUD", "SPREAD AROUND THE LIGHT"),
             6 => ("THE GUARD", "STAND BESIDE WHOEVER FELL, AND THEY GET UP"),
