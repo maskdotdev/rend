@@ -448,6 +448,12 @@ For [Foxfire](pixels.md#try-an-update-in-foxfire), `./rend ota start` creates a 
 
 If an earlier build used different controls or capabilities, choose a separate `--dir` from `create` onward. The earlier installation and save can stay in place.
 
+### Try a smaller web module
+
+If `game.wasm` is close to the 8 MiB limit, try `"compactWeb": true` in `export.json`. Rend asks `wasm-ld` to remove padding from code references with `--compress-relocations`. The linker must support that option. Omit the setting or set it to `false` for the usual build.
+
+This applies to web modules, including previews and both `web` and `online` exports. It keeps the compiler's optimization level and leaves native and portable players alone. The 8 MiB limit still applies to the uncompressed module. A smaller module may save little after compression. The whole offline page or the first visit to an online game must still stay under `downloadLimit`. Compare the exports and [time the game](#play-the-same-on-every-device) on the devices you care about.
+
 ### Put a game on a site
 
 ```sh

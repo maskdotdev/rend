@@ -69,7 +69,7 @@ priv fn normalized(raw: std.json.Value, config: str, location: Location, rendere
     add(mut out, extra, "audio")
     add(mut out, base, "save")
     for key in ["server", "sounds", "vibration"] { add(mut out, extra, key) }
-    for key in ["buttons", "policies", "metrics", "tape", "observations", "downloadLimit", "odds", "waits"] {
+    for key in ["buttons", "policies", "metrics", "tape", "observations", "downloadLimit", "compactWeb", "odds", "waits"] {
         add(mut out, if has(input, key) { input } else { base }, key)
     }
     for key in ["music", "settings", "reader"] { add(mut out, extra, key) }
