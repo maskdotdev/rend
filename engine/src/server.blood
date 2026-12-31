@@ -47,6 +47,10 @@ pub fn Server.ask(mut s: Server, words: [u32]) -> u32 { s.add(words, 0) }
 /// out an old one when its line is slow.
 pub fn Server.latest(mut s: Server, words: [u32]) -> u32 { s.add(words, LATEST) }
 
+/// How many more requests this tick has room for. Look before you ask, since one too many stops the run and nothing takes it back.
+/// It counts what every part of the game asked in this tick. After an error it is 0.
+pub fn Server.room(s: Server) -> u32 { if s.lost != 0 { 0 } else { SERVER_REQUESTS - s.many } }
+
 priv fn Server.add(mut s: Server, words: [u32], mark: u32) -> u32 {
     if words.len() > SERVER_WORDS { s.lost = ASKED_TOO_LONG; return 0 }
     if s.many == SERVER_REQUESTS { s.lost = ASKED_TOO_MANY; return 0 }

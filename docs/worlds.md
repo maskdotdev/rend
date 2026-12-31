@@ -481,6 +481,17 @@ fn receive(mut w: Self, kind: u32, words: [u32]) {
 }
 ```
 
+**When a tick may want more than fits, look at `w.server.room()` first.** It says how many more requests this tick has room for. Asking first and looking at the number that comes back is too late, since one too many has already stopped the run.
+
+```blood
+while w.sent < w.orders && w.server.room() != 0 { let _ = w.server.ask([ORDER, w.sent]); w.sent += 1 }
+```
+
+- **What did not fit is yours to keep.** Nothing waits in the engine and nothing is asked again by itself. Here `sent` stays behind `orders`, and the next tick goes on from there.
+- **The whole tick shares the room.** `ask` and `latest` take one place each, and `step` finds only what `receive`, `typed` or `fingers` left. To keep a place for something important, ask for it first or leave the rest at `room() > 1`.
+- **It counts requests and not words.** One that is longer than `messages.words` still stops the run.
+- **It speaks of this tick alone.** The room is whole again in the next one, whether or not the line is slow. The `room` that an [adapter gets](#tell-what-happened) is about messages on their way into the game.
+
 ### Know what the server knows
 
 The adapter says what a fact or a list is now, as often as it likes. Rend brings the world there.
