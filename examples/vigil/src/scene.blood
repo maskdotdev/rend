@@ -213,13 +213,18 @@ fn World.shines(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
         let hot = b.embers >= rules.FIRE
         for e in 0..b.embers {
             let turn = w.time * 420 + e * 65536 / b.embers
-            c.glow(rend.around(x + sway(turn, 24 * P), y - 24 * P + swing(turn, 9 * P), if hot { 9 * P } else { 7 * P }), if hot { 0xffd060ff } else { 0xff8a30e0 }, true)
+            let (ex, ey) = (x + sway(turn, 30 * P), y - 20 * P + swing(turn, 11 * P))
+            c.glow(rend.around(ex, ey, 7 * P), if hot { 0xffa03070 } else { 0xff702850 }, true)
+            c.disc(ex, ey, if hot { 36 } else { 28 }, if hot { 0xffe8a0ff } else { 0xffa050ff })
         }
         if b.dash > 0 {
-            let (sx, sy) = (b.fx * 52 * P / 127, b.fy * 52 * P / 127)
-            let way = rend.bearing(b.fx, b.fy)
-            c.bar(x - sx / 2, y - 26 * P - sy / 2, 74 * 16, 14 * 16, way, rend.fade(CLOAKS[k], b.dash * 50), true)
-            c.bar(x - sx / 3, y - 26 * P - sy / 3, 66 * 16, 5 * 16, way, rend.fade(0xffffffff, b.dash * 60), true)
+            // What a strike leaves behind it gets thinner the older it is.
+            for n in 0..9i32 {
+                let (sx, sy) = (x - b.fx * n * 10 * P / 127, y - 26 * P - b.fy * n * 10 * P / 127)
+                let part = b.dash * (10 - n.to_u32()) * 7
+                c.glow(rend.around(sx, sy, (19 - n * 3 / 2) * P), rend.fade(CLOAKS[k], part), true)
+                c.glow(rend.around(sx, sy, (8 - n * 2 / 3) * P), rend.fade(0xffffffff, part), true)
+            }
         }
         if b.hearts == 0 {
             c.ring(flat(x, y, rules.REACH), rend.fade(CLOAKS[k], (500 + swing(w.time * 900, 300)).to_u32()), 60)
@@ -245,7 +250,9 @@ fn World.flame(w: World, mut c: rend.Canvas) {
     let high = 90 + w.light * 2 + w.gains * 2
     let beat = swing(w.time * 1900, 10) + swing(w.time * 3100, 6)
     let scale = (high.to_i32() + beat).to_u32()
-    c.glow(rend.area(x - 90 * P, y - 34 * P, 180 * P, 68 * P), rend.fade(0xff9030ff, 300 + w.light * 4), true)
+    let far = (110 + w.light.to_i32() * 26 / 10) * P
+    c.glow(flat(x, y, far), rend.fade(0xc05a18ff, 160 + w.light * 2), true)
+    c.glow(flat(x, y, far / 3), rend.fade(0xff9030ff, 260 + w.light * 3), true)
     let up = scale.to_i32() * 26 * P / 256
     c.put(symbol(FLAME), rend.Put { x, y: y - up + 4 * P, scale, wide: (256 + swing(w.time * 2700, 18)).to_u32(), color: if w.dims > 0 && w.dims / 5 % 2 == 1 { 0xc080ffff } else { 0xffffffff }, flash: w.gains * 20 })
     c.put(symbol(FLAME), rend.Put { x, y: y - up * 5 / 4, scale: scale * 5 / 4, mirror: true, wide: (240 + swing(w.time * 2100, 30)).to_u32(), color: 0xffa04060, add: true })
@@ -426,9 +433,11 @@ fn World.counts(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
     c.sprite(rend.area(x - 34, y - 10, 34, 34), symbol(FLAME), 0xffffffff)
     let _ = c.number(FACE, w.light, x + 308, y - 3, 20, 0xffe8c0ff)
     if night.state == rules.FIGHT {
-        c.centered(FACE, "WAVE     OF 8", 480, 40, 18, 0xe8ecffff)
-        let _ = c.number(FACE, night.wave, 483, 40, 18, 0xffffffff)
-        let _ = c.number(FACE, night.left, 480 + 78, 40, 18, 0xd0a0ffff)
+        let pen = c.text(FACE, "WAVE ", 420, 40, 18, 0xc8d0ecff)
+        pen = c.number(FACE, night.wave, pen, 40, 18, 0xffffffff)
+        pen = c.text(FACE, " OF 8", pen, 40, 18, 0xc8d0ecff)
+        c.sprite(rend.area(pen + 14, 36, 25, 22), rend.Rect { x: 720, y: 310, w: 50, h: 44 }, 0xffffffff)
+        let _ = c.number(FACE, night.left, pen + 42, 40, 18, 0xe0b8ffff)
     }
     if w.me() is .Some(b) {
         for n in 0..rules.HEARTS { c.sprite(rend.area(18 + n.to_i32() * 34, 494, 32, 32), symbol(HEART), if n < b.hearts { 0xffffffff } else { 0x20202890 }) }
@@ -475,7 +484,10 @@ fn World.banner(w: World, night: rules.Night, mut c: rend.Canvas) {
     let won = night.state == rules.DAWN
     c.glow(rend.area(60, 40, 840, 460), 0x04060ed8)
     c.centered(FACE, if won { "THE LIGHT STILL BURNS" } else { "THE LIGHT IS OUT" }, 480, 76, 44, if won { 0xffe0a0ff } else { 0xb090ffff })
-    if !won { c.centered(FACE, "THE NIGHT ENDED IN WAVE     OF 8", 480, 124, 18, 0xc0c8e0ff); let _ = c.number(FACE, night.wave, 562, 124, 18, 0xffffffff) }
+    if !won {
+        let pen = c.text(FACE, "THE NIGHT ENDED IN WAVE ", 352, 124, 18, 0xc0c8e0ff)
+        let _ = c.number(FACE, night.wave, pen, 124, 18, 0xffffffff)
+    }
     let many = 0i32
     for k in 0..16u64 { if w.room.tally(k) is .Some(_) { many += 1 } }
     let high = std.num.min(30, 330 / std.num.max(many, 1))

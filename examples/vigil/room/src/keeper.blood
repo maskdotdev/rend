@@ -1,14 +1,30 @@
 namespace rules
 
 /// Somebody who keeps the light without a window. They see what a player sees, and never what a foe is about to decide.
-/// The seed makes some of them quick and sure and others slow. All of them go for what is most urgent near them, gather
-/// embers when nothing is, and lift whoever fell.
+/// All of them go for what is most urgent near them, gather embers when nothing is, and lift whoever fell. They differ in
+/// how much they notice, how well they aim and how long they stay with an idea.
 pub struct Keeper {
     rng: std.rand.Rng,
-    skill: u32 = 0, // 0 to 2
-    wait: u32 = 0, // looks until they notice the next thing
-    gives: bool = false, // on the way to the light with embers
-    x: i32 = 0, y: i32 = 0
+    skill: u32 = 0, // as in room.json: new, fair, good
+    wait: u32 = 0, // looks until the next strike
+    stays: u32 = 0, // looks until they think again about where to go
+    goal: Wish = Wish {},
+    gives: bool = false // on the way to the light with embers
+}
+
+/// How many of a hundred leaps and rings somebody notices in time.
+const NOTICES: [u32; 3] = [45, 75, 95]
+/// How far beside the target a hand strikes at most, in 127ths.
+const SHAKES: [i32; 3] = [36, 18, 6]
+/// Looks between two strikes, and as many again by chance. There are ten in a second.
+const PAUSES: [u32; 3] = [4, 2, 0]
+/// Looks for which they stay with an idea.
+const STAYS: [u32; 3] = [6, 3, 1]
+
+/// Whether they see this one coming. The same danger gets the same answer in every look.
+fn Keeper.notices(b: Keeper, me: Bearer, what: u32, from: u32) -> bool {
+    let n = (what.to_u64() * 7919 + from.to_u64() * 104729 + me.seat.to_u64() * 1299709) * 2654435761
+    ((n >> 16) % 100).to_u32() < NOTICES[b.skill.to_u64()]
 }
 
 /// A place to go to and how much they want to.
@@ -22,6 +38,8 @@ impl rooms.Bot for Keeper {
         Keeper { rng, skill }
     }
 
+    fn trained(seed: u64, skill: u32) -> Self { Keeper { skill: std.num.min(skill, 2), ..Keeper.sit(seed) } }
+
     fn play(mut b: Self, seen: rooms.Seen, mut asks: rooms.Asks) -> rooms.Hold {
         let me = body(seen) ?? return rooms.Hold {}
         if me.hearts == 0 { return rooms.Hold {} }
@@ -31,9 +49,10 @@ impl rooms.Bot for Keeper {
         if me.dash == 0 {
             if b.dodges(seen, me, foes, tick) is .Some(hold) { return hold }
             if b.wait > 0 { b.wait -= 1 }
-            else if b.cuts(me, foes, tick) is .Some(hold) { b.wait = 2 - b.skill + b.rng.below(3).to_u32(); return hold }
+            else if b.cuts(me, foes, tick) is .Some(hold) { let p = PAUSES[b.skill.to_u64()]; b.wait = p + b.rng.below(p.to_u64() + 2).to_u32(); return hold }
         }
-        let to = b.wants(seen, me, foes, tick)
+        if b.stays > 0 { b.stays -= 1 } else { b.goal = b.wants(seen, me, foes, tick); b.stays = STAYS[b.skill.to_u64()] - 1 }
+        let to = b.goal
         let (dx, dy) = (to.x - x, to.y - y)
         if dx.abs() < 12 * POINT && dy.abs() < 12 * POINT { return rooms.Hold {} }
         let (hx, hy) = toward(dx, dy)
@@ -64,13 +83,13 @@ fn Keeper.dodges(mut b: Keeper, seen: rooms.Seen, me: Bearer, foes: [Foe], tick:
     for r in seen.all<Ring>() {
         if tick < r.from { continue }
         let away = apart(x, y, r.x.to_i32(), r.y.to_i32()) - (tick - r.from).to_i32() * WAVE
-        if away < 0 || away > 420 - b.skill.to_i32() * 60 || me.sparks == 0 { continue }
+        if away < 0 || away > 420 - b.skill.to_i32() * 60 || me.sparks == 0 || !b.notices(me, 64 + r.number, r.from) { continue }
         let (hx, hy) = toward(r.x.to_i32() - x, r.y.to_i32() - y)
         return .Some(rooms.Hold { keys: STRIKE, x: hx.to_i8(), y: hy.to_i8() })
     }
     for f in foes {
         let leaps = f.does(tick) == LEAPS || (f.next == LEAPS && tick + 4 + b.skill * 4 >= f.from + f.first)
-        if !leaps { continue }
+        if !leaps || !b.notices(me, f.number, f.x2 ^ f.y2) { continue }
         // Where it will be nearest, in the next third of a second.
         for ahead in 0..5u32 {
             let at = f.at(tick + ahead * 4)
@@ -95,11 +114,12 @@ fn Keeper.cuts(mut b: Keeper, me: Bearer, foes: [Foe], tick: u32) -> Option<room
     // One is kept back for getting away, unless they are bold.
     if me.sparks == 0 || (me.sparks == 1 && b.skill == 0) { return .None }
     let (x, y) = (me.x.to_i32(), me.y.to_i32())
+    let ahead = if b.skill == 0 { 1u32 } else { 5 } // whoever is new strikes at where it is, and not where it will be
     let best = 0i32
     let aim = (0i32, 0i32)
     for f in foes {
         if f.does(tick + 5) == RISES { continue }
-        let at = f.at(tick + 5)
+        let at = f.at(tick + ahead)
         if !near(x, y, at.x, at.y, 116 * POINT) { continue }
         let (hx, hy) = toward(at.x - x, at.y - y)
         if hx == 0 && hy == 0 { continue }
@@ -112,13 +132,13 @@ fn Keeper.cuts(mut b: Keeper, me: Bearer, foes: [Foe], tick: u32) -> Option<room
             let beside = (ox * hy - oy * hx).abs() / 127
             if on < 0 || on > 118 * POINT || beside > girth(o.kind) + 8 * POINT { continue }
             let strike = Bearer { fx: hx, fy: hy, dash: 6, ..me }
-            if strike.parried(o, tick + 6) { count -= 2 } else { count += if o.kind == SENTINEL { 3 } else if o.kind == LORD { 2 } else { 2 } }
+            if b.skill > 0 && strike.parried(o, tick + 6) { count -= 2 } else { count += if o.kind == SENTINEL { 3 } else if o.kind == LORD { 2 } else { 2 } }
         }
         if count > best { best = count; aim = (hx, hy) }
     }
     if best <= 0 { return .None }
     // A hand is not exact.
-    let shake = 14 - b.skill.to_i32() * 5
+    let shake = SHAKES[b.skill.to_u64()]
     let (hx, hy) = toward(aim.0 + b.rng.below(2 * shake.to_u64() + 1).to_i32() - shake, aim.1 + b.rng.below(2 * shake.to_u64() + 1).to_i32() - shake)
     .Some(rooms.Hold { keys: STRIKE, x: hx.to_i8(), y: hy.to_i8() })
 }
@@ -145,7 +165,7 @@ fn Keeper.wants(mut b: Keeper, seen: rooms.Seen, me: Bearer, foes: [Foe], tick: 
         let worth = 420 - far + mine.to_i32() * 6 + match f.kind { MOTH => std.num.max(200 - apart(at.x, at.y, SEAL_X, SEAL_Y) / 16, 0), SKITTER => 20, SENTINEL => 60, _ => 90 }
         if worth <= best.worth { continue }
         let to = at
-        if f.kind == SENTINEL && f.does(tick) != RESTS {
+        if b.skill > 0 && f.kind == SENTINEL && f.does(tick) != RESTS {
             // Not into its face: around it.
             let (fx, fy) = toward(f.x2.to_i32() - f.x1.to_i32(), f.y2.to_i32() - f.y1.to_i32())
             let left = fx * (y - at.y) / 16 - fy * (x - at.x) / 16 > 0
