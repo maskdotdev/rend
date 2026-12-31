@@ -94,6 +94,9 @@ priv fn elsewhere_described(mut b: Bench) needs { std.sys.Fs, std.sys.Process, s
     same(text(game, "project.name")?, moth.name, "Its name")?
     need(yes(game, "project.typed")? && yes(game, "project.pad")?, "The defaults are missing")?
     same(count(game, "project.downloadLimit")?, 1000000, "The limit of a download")?
+    need(lacks(at(game, "project")?, "compactWeb"), "A new game asked for a compact web module")?
+    let compact = b.moth(r#"{"compactWeb":true}"#)?
+    need(yes(b.report(["games", compact.home.clone(), "--json"])?, "project.compactWeb")?, "The web build setting is missing")?
     need(lacks(at(game, "project")?, "words"), "A typed world has a number of words")?
     let targets = at(game, "targets")?
     for i in 0..targets.len() { same(refusal_of(at(targets, "$i")?), "", "A refusal")? }
@@ -153,7 +156,8 @@ priv fn without_compiler(b: Bench, moth: Moth, target: str, arch: str, more: [st
     let args: Vec<str> = ["export", moth.home.clone(), "--target", target.clone(), "--out", b.kept("exports")]
     if arch != "wasm32" { args.push("--arch"); args.push(arch.clone()) }
     for word in more { args.push(word.clone()) }
-    let done = ran("${b.root}/rend", args, b.outside, ["BLOOD=/no/compiler"])?
+    // The caller may already have selected a compiler for the player.
+    let done = ran("${b.root}/rend", args, b.outside, ["BLOOD=/no/compiler", "REND_BLOOD=/no/compiler"])?
     need(done.code != 0, "./rend ${spoken(args)} worked without a compiler")?
     done.err
 }

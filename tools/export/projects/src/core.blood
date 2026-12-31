@@ -8,9 +8,9 @@ priv const CORE_WORDS: u64 = 4194304
 priv const CORE_NOTES: u64 = 32
 priv const CORE_TAPE_UNITS: u64 = 2048
 
-priv const CORE_SETTINGS: [str; 46] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
+priv const CORE_SETTINGS: [str; 47] = ["title", "id", "renderer", "display", "description", "width", "height", "words",
     "history", "keys", "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations",
-    "downloadLimit", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
+    "downloadLimit", "compactWeb", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons",
     "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", "pieces", "library", "art", "icon", "demo",
     "pad", "touch", "backdrop", "recordedReplies", "recorder"]
 priv const CORE_SWITCHES: [str; 7] = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
@@ -119,6 +119,11 @@ pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { Invalid 
     core_tape_format(tape)?
     out.push("observations", std.json.Value.from_u64(observations))
     out.push("downloadLimit", std.json.Value.from_u64(download))
+    // Keep the serialized settings of an ordinary build unchanged.
+    if has(raw, "compactWeb") {
+        let compact = field(raw, "compactWeb").as_bool() ?? fail Invalid { message: "$config needs true or false for compactWeb" }
+        if compact { out.push("compactWeb", .Bool { value: true }) }
+    }
     out.push("odds", odds)
     if has(raw, "waits") { out.push("waits", waits) }
     out.finish()

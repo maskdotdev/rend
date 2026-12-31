@@ -187,13 +187,44 @@ priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun need
     build_blood(by.compiler, args, cwd, .Some(by.env.clone()))?
 }
 
+priv fn player_compact_web(job: PlayerJob) -> bool { job.target == "web" && typed_flag(job.project, "compactWeb") }
+
+/// Blood 0.0.26 lets us choose the linker but does not admit --compress-relocations in a package.
+/// For this build alone the compiler calls this tool back with the arguments of the final link.
+priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args: [str]) -> BuildRun
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let path = player_ask("$root/rend", ["projects-path"], root, by.env)?
+    let tool = std.sys.Fs.resolve(path) ?? fail Invalid { message: "Cannot find $path for the web link" }
+    let env = [row.clone() for row in by.env if !row.starts_with("BLOOD_WASM_LD=") && !row.starts_with("REND_COMPACT_LD=")]
+    env.push("BLOOD_WASM_LD=$tool")
+    env.push("REND_COMPACT_LD=$linker")
+    build_blood(by.compiler, args, work, .Some(env))?
+}
+
+/// Pass through the selected linker's diagnostics and exit status. Never retry without the flag.
+priv fn player_link(linker: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let command = std.sys.command(linker)
+    for arg in args { std.sys.arg(mut command, arg) }
+    if !core_among(args, "--version") { std.sys.arg(mut command, "--compress-relocations") }
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let env = ["$name=$value" for (name, value) in std.sys.Env.vars() if name != "REND_COMPACT_LD" && name != "BLOOD_WASM_LD"]
+    env.push("BLOOD_WASM_LD=$linker")
+    command.env = .Some(env)
+    let done = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Cannot start $linker: ${kind.message()}"); return 1 }
+    }
+    if done.status is .Code { code } { return code }
+    std.sys.Stdio.eprintln("$linker stopped during the link")
+    1
+}
+
 /// Writes game.h and game.a for "native", game.h and a library for a device, or game.wasm for "web" and "portable",
 /// into `dir`. A typed game also gets world.json, which describes its World, and a module is only built when every
 /// byte of that world is its own. The sources are staged in `room`, which a caller who may have to stop this can
 /// remove.
 priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, room: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let _ = player_linker(job.root, player_module(job.target), by)?
     let work = "$room/stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     build_make(work)?
     let made = try { player_make(job, stage, by, dir, work)? }
@@ -224,19 +255,22 @@ priv fn player_flags(target: str, mac: bool) -> Vec<str> {
 
 priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, work: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    let module = player_module(job.target)
+    let linker = player_linker(job.root, module, by)?
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
     build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${player_desks(job.project)}")?
     build_make(dir)?
     let header = "$dir/game.h"
-    let module = player_module(job.target)
     let args: Vec<str> = ["build", "${job.name}.rend_open", "--release"]
     args.append_cloned(player_flags(job.target, player_mac()))
     if job.typed || !module { args.push("--emit-header"); args.push(header.clone()) }
     let file = "$dir/${player_output(job.target)}"
     args.push("-o")
     args.push(file.clone())
-    let built = player_blood(by, work, args)?
+    let built = if player_compact_web(job) {
+        player_compact(job.root, by, linker[linker.len() - 1], work, args)?
+    } else { player_blood(by, work, args)? }
     if built.killed || built.status != 0 {
         let reason = "${built.out}${built.err}".trim()
         fail Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
@@ -285,13 +319,20 @@ priv fn player_checked(root: str, project: std.json.Value, target: str, develope
     to
 }
 
+/// The web link does not change a game's artwork, native app or portable module.
+priv fn player_cache_settings(project: std.json.Value, web: bool = false) -> str {
+    if !web && has(project, "compactWeb") { return without_keys(project, ["compactWeb"]).encode() }
+    project.encode()
+}
+
 /// Names everything that decides what a build becomes, and the code here that writes and checks it. The staged files hold
 /// what a patch made of them, so rules have the same name before and after someone applies it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let project = without_keys(job.project, ["patch", "edits", "numbered"])
-    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), project.encode()]
+    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
     rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)
+    if player_compact_web(job) { rows.push(path_read("${job.root}/tools/export/projects/entry.blood.in")?) }
     rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
     for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
     kept_hash(rows)

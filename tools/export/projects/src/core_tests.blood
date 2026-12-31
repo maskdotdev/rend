@@ -30,6 +30,16 @@ test "core fills in a world of words" {
     core_expect(core_worded(""), r#"{"typed":false,"title":"Old","id":"a.old","display":"Old","description":"Run.","width":320,"height":200,"words":64,"history":0,"keys":3,"bindings":{"Space":1},"controls":{"primary":0,"secondary":0,"point":0,"blur":0,"confirm":0,"left":0,"right":0,"up":0,"down":0},"art":false,"icon":false,"demo":false,"pad":false,"touch":false,"backdrop":false,"recordedReplies":false,"policies":[],"metrics":{},"tape":{"magic":["RND1"],"extension":"tape","profile":0},"observations":1,"downloadLimit":1000000,"odds":{}}"#)
 }
 
+test "compact web: only true asks for a smaller module" {
+    core_expect(core_typed(r#","compactWeb":false"#), core_typed(""))
+    core_expect(core_worded(r#","compactWeb":false"#), core_worded(""))
+    assert core_typed(r#","compactWeb":true"#).contains(r#""compactWeb":true"#)
+    assert core_worded(r#","compactWeb":true"#).contains(r#""compactWeb":true"#)
+    for wrong in ["1", "\"true\"", "null", "{}"] {
+        core_says(core_typed(",\"compactWeb\":$wrong"), "needs true or false for compactWeb")
+    }
+}
+
 test "core keeps every setting a game wrote" {
     core_expect(core_worded(r#","history":9,"observations":2,"downloadLimit":5,"backdrop":true,"touch":true,"buttons":null,"save":{"web":"w.b","mac":"M"},"policies":["pilot","idle"],"metrics":{"best":"max","ticks":"sum"},"waits":"A title.","odds":{"4278190080":"Seals","x":"y","3":"Blade"}"#),
         "games/x/export.json has odds for '3', which is no mask within tape.profile")
