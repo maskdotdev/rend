@@ -403,6 +403,22 @@ window.lowest = 0
 }
 """
 
+/// Much more memory than the two layers take that a card with such short textures has. Every picture is whole all the same.
+priv fn album_short(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    for blocks in [false, true] {
+        let g = album_game(root, "{}", 512, blocks)?
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${ALBUM_NARROW.replace("4096", "2048")}")?
+        c.go(tab, "file://${g.url}?seed=5&test")?
+        c.until(tab, PAGE_READY, "ready")?
+        let _ = c.ask(tab, "advance(1)")?
+        album_rest(mut c, tab, "the start")?
+        let now = c.ask(tab, "rendLibrary()")?
+        for side in ["wide", "high"] { if field(now, side).as_u64() != .Some(2048) { fail Invalid { message: "The sheet is not 2,048 texels $side: ${c.say(tab, "JSON.stringify(rendLibrary())")?}" } } }
+        // Blocks change colors a little, so only pixels are compared with the reference.
+        if !blocks { g.agrees(root, mut c, tab, "a card with short textures")? }
+    }
+}
+
 /// A page whose decoder cannot open files, as in some WebKits, and that opens them itself, but only when the test says so.
 priv const ALBUM_HOLD: str = """
 window.waiting = []; window.holding = false; window.warnings = 0
@@ -454,6 +470,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "refused" => album_refused(root, mut c)?,
             "dropped" => album_dropped(root, mut c)?,
             "narrow" => album_narrow(root, mut c)?,
+            "short" => album_short(root, mut c)?,
             "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
@@ -469,6 +486,8 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
 test "album: a driver that keeps blocks of an array only at the top of a layer loses none" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "dropped") } }
 @tag("browser") @timeout(ms: 90000)
 test "album: a card with short textures shows the same from far down its sheet" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "narrow") } }
+@tag("browser") @timeout(ms: 90000)
+test "album: much memory never keeps a card with short textures from showing its pictures" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "short") } }
 
 @tag("browser") @timeout(ms: 90000)
 test "album: blocks that a driver names and then refuses give way to others" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "refused") } }
