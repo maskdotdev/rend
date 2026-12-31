@@ -41,7 +41,7 @@ fn browser_start(browser: u8, mine: str, hides: bool, draws: bool) -> Option<std
             "--disable-gpu", "--password-store=basic", "--disable-dev-shm-usage", "--disable-popup-blocking"]
     }
     if draws && browser == CHROMIUM { words.push("--enable-unsafe-swiftshader") }
-    if hides && !draws && browser == FIREFOX { words.push("--marionette") }
+    if hides && browser == FIREFOX { words.push("--marionette") }
     words.push("http://127.0.0.1:${HOME}/")
     let c = std.sys.command("/bin/sh")
     for w in ["-c", SHELL.clone(), "sh", "${mine}.log"] { std.sys.arg(mut c, w) }
@@ -52,11 +52,11 @@ fn browser_start(browser: u8, mine: str, hides: bool, draws: bool) -> Option<std
 
 const SCREEN: str = ":7"
 
-/// A screen in memory for a Firefox that draws.
-fn screen_start(browser: u8) -> Option<std.sys.IoChild> needs { std.sys.Process } fails { Broken } {
-    if browser != FIREFOX { return .None }
-    let c = std.sys.command("Xvfb")
-    for w in [SCREEN.clone(), "-screen", "0", "1024x768x24", "-nolisten", "tcp"] { std.sys.arg(mut c, w) }
+/// A screen in memory for a Firefox that draws, or with `words` for the program that makes its window small.
+fn screen_start(browser: u8, words: [str]) -> Option<std.sys.IoChild> needs { std.sys.Process } fails { Broken } {
+    if browser != FIREFOX || words.is_empty() { return .None }
+    let c = std.sys.command(words[0])
+    for w in words[1..] { std.sys.arg(mut c, w) }
     .Some(move (std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { e => fail Broken { why: "${e}" } }))
 }
 

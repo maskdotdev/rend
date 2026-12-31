@@ -104,7 +104,7 @@ fn road() needs { std.sys.Process } fails { Broken } {
 /// What stands in front of the game's own script. It measures from outside, through what every page with ?test shows, and
 /// changes nothing in the page. After each picture it notes when that was, how many steps are recorded, how long the network's
 /// part of the module took since the picture before, how long all steps took, and what the staged game put at the end of its world.
-const FRONT: [str; 50] = [
+const FRONT: [str; 57] = [
     "<script>(() => {",
     "const zero = performance.now(), now = () => performance.now() - zero, post = (path, body) => fetch(path, { method: 'POST', body });",
     "history.replaceState(null, '', '?test');",
@@ -124,8 +124,15 @@ const FRONT: [str; 50] = [
     "  }",
     "  return { module: made.module, instance: { exports } };",
     "};",
-    "const frame = window.requestAnimationFrame;",
-    "window.requestAnimationFrame = callback => frame.call(window, at => { callback(at); look(); });",
+    "let still = null, beat = 0;",
+    "const frame = window.requestAnimationFrame, every = window.setInterval;",
+    "window.requestAnimationFrame = callback => frame.call(window, async at => { if (still) at = await still; callback(at); look(); });",
+    "window.setInterval = (callback, ms) => every.call(window, () => { if (still && now() < beat + 1000) return; beat = now(); callback(); }, ms);",
+    "function cover() {",
+    "  for (const [name, get] of [['hidden', () => !!still], ['visibilityState', () => still ? 'hidden' : 'visible']]) Object.defineProperty(document, name, { get });",
+    "  still = new Promise(go => setTimeout(() => { still = null; document.dispatchEvent(new Event('visibilitychange')); go(performance.now()); }, 30000));",
+    "  document.dispatchEvent(new Event('visibilitychange'));",
+    "}",
     "function look() {",
     "  const s = window.rendTest?.stats();",
     "  if (!s || s.frames === frames) return;",
@@ -145,7 +152,7 @@ const FRONT: [str; 50] = [
     "  words[0] = offset % 2 ** 32; words[1] = offset / 2 ** 32; words.set(some, 2);",
     "  const order = await (await post('/chunk', words)).text();",
     "  if (order === 'end') return end();",
-    "  if (order === 'hide') { if (await (await post('/hide', '')).text() === 'open') open('/away'); else setTimeout(post, 30000, '/show', ''); }",
+    "  if (order === 'hide') ({ open: () => open('/away'), cover, wait: () => setTimeout(post, 30000, '/show', '') })[await (await post('/hide', '')).text()]();",
     "  setTimeout(tell, 2000);",
     "}",
     "async function end() {",
@@ -184,9 +191,12 @@ fn serve_window(e: Evening) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
     // The room draws its secrets after it opened, and nobody gets a ticket before that.
     let opens = std.sys.Clock.now() + 10_000_000_000
     while !(try { let _ = invitation(e)?; true } catch { Broken { why } => { if std.sys.Clock.now() > opens { fail Broken { why } }; false } }) { std.sys.Clock.sleep(std.time.millis(100)) }
-    let screen = screen_start(e.browser)?
+    let screen = screen_start(e.browser, ["Xvfb", SCREEN.clone(), "-screen", "0", "1024x768x24", "-nolisten", "tcp"])?
     defer browser_stop(move screen)
     while e.browser == FIREFOX && !(std.sys.Fs.exists("/tmp/.X11-unix/X7") catch { _ => false }) && std.sys.Clock.now() < opens { std.sys.Clock.sleep(std.time.millis(20)) }
+    let windows: Vec<str> = if e.hides { split("/usr/bin/env DISPLAY=${SCREEN} jwm") } else { [] }
+    let manager = screen_start(e.browser, windows)?
+    defer browser_stop(move manager)
     let browser = browser_start(e.browser, "${FOLDER}/window", e.hides, true)?
     defer browser_stop(move browser)
     let limit = std.sys.Clock.now() + (e.seconds + 60) * 1_000_000_000
@@ -216,7 +226,8 @@ fn serve_window(e: Evening) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
                 if since > 0 && now >= since + CAME + e.seconds * 1_000_000_000 { order = "end"; to = now; up = traffic("way")?.sent - sent }
                 pages.answer(q.visitor, text, std.bytes.of_str(order).view_of())
             },
-            "/hide" => pages.answer(q.visitor, text, std.bytes.of_str("open").view_of()),
+            "/hide" => pages.answer(q.visitor, text, std.bytes.of_str(hide(e.browser, true)?).view_of()),
+            "/show" => { show(e.browser)?; pages.answer(q.visitor, text, []) },
             "/away" => pages.answer(q.visitor, "text/html", std.bytes.of_str(ELSEWHERE).view_of()),
             "/error" => { errors = "${errors}${std.text.from_utf8_lossy(q.body.view_of())}\n"; pages.answer(q.visitor, text, []) },
             "/tape" => { save("${home}/tape", q.body.view_of())?; pages.answer(q.visitor, text, []) },

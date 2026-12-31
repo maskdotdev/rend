@@ -36,12 +36,18 @@ fn webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { Stuck } {
 
 linear struct Seat { port: u64, visits: str = "", browser: Option<std.sys.IoChild> = .None, next: u64 = 0 }
 
-/// Who serves pages at this port, or nothing. Docker takes every call and hangs up again if there is nobody.
-fn asks(port: u64) -> str needs { std.sys.Net } {
+/// Who serves pages at this port, or nothing. Docker takes every call and hangs up again if there is nobody. While the lab
+/// still builds the road to the page it does not even do that, and Linux gives up only after two minutes. So this asks again.
+fn asks(port: u64) -> str needs { std.sys.Net, std.sys.Clock } {
     let said = std.bytes.Bytes.new()
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) ?? return ""
     std.sys.Net.send(fd, std.bytes.of_str("GET /which HTTP/1.1\r\n\r\n").view_of()) ?? ()
-    while (std.sys.Net.recv_upto(fd, mut said, 4096) ?? 0) > 0 {}
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while std.sys.Clock.now() < until {
+        let got = std.sys.Net.recv_upto(fd, mut said, 4096) catch { e => { if e.kind != .WouldBlock && !e.is_interrupted() { break }; std.sys.Clock.sleep(std.time.millis(2)); continue } }
+        if got == 0 { break }
+    }
     std.sys.Net.close_quiet(move fd)
     let text = std.text.from_utf8_lossy(said.view_of())
     if !text.starts_with("HTTP/1.1 200 ") { return "" }

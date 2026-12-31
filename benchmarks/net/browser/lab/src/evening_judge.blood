@@ -10,6 +10,7 @@ const JOINS: u32 = 1 // rooms.CONNECTING
 const BODY: i64 = 320 // how wide a body is
 const NEAR: f64 = 20.0 // a sixteenth of it. A body that is drawn so close to a place stands there
 const LOOKS: u64 = 120 // ticks that somebody drawn may be behind before they are nowhere
+const APART: u64 = 90 // ticks between two pictures that somebody may be drawn between over TCP: half a second without news, and whoever is far away may be a second older
 
 /// One picture.
 @derive(Copy)
@@ -50,6 +51,26 @@ fn Truths.stood(t: Truths, at: u64, seat: u64) -> Option<(f64, f64)> {
     .Some((a.x.to_f64() + (b.x - a.x).to_f64() * part, a.y.to_f64() + (b.y - a.y).to_f64() * part))
 }
 
+/// Whether this is on the straight line between two places where somebody really was, not long before or after each other. When
+/// no picture comes for half a second the page draws everybody on such a line, and whoever walked around a corner cuts it.
+fn Truths.between(t: Truths, at: u64, seat: u64, x: f64, y: f64) -> bool {
+    let tick = at >> 16
+    for a in std.num.max(tick.saturating_sub(APART), 1)..tick + 1 {
+        let p = t.at(a, seat)
+        if !p.stands { continue }
+        for b in a + 1..a + APART + 1 { // both may be older, because a room that is behind leaves out who is far away
+            let q = t.at(b, seat)
+            if !q.stands { continue }
+            let (px, py) = (p.x.to_f64(), p.y.to_f64())
+            let (dx, dy) = (q.x.to_f64() - px, q.y.to_f64() - py)
+            let length = dx * dx + dy * dy
+            let part = if length == 0.0 { 0.0 } else { std.num.clamp(((x - px) * dx + (y - py) * dy) / length, 0.0, 1.0) }
+            if apart(px + dx * part, py + dy * part, x, y) <= NEAR { return true }
+        }
+    }
+    false
+}
+
 fn apart(ax: f64, ay: f64, bx: f64, by: f64) -> f64 { ((ax - bx) * (ax - bx) + (ay - by) * (ay - by)).sqrt() }
 
 /// All pictures of the page, on the clock of the room.
@@ -85,7 +106,7 @@ fn share(all: [f64], thousandths: u64) -> f64 {
 struct Found {
     pictures: u64 = 0, longest: f64 = 0.0, // ms between two of them
     joined: f64 = 0.0, wait: f64 = 0.0, stale: f64 = 0.0,
-    ages: Vec<f64> = [], nowhere: Vec<str> = [],
+    ages: Vec<f64> = [], nowhere: Vec<str> = [], corners: u64 = 0,
     own: Vec<f64> = [], steps: Vec<f64> = [], // bodies
     compared: u64 = 0, distant: u64 = 0, different: Vec<str> = [],
     network: Vec<f64> = [],
@@ -95,8 +116,8 @@ struct Found {
 
 fn ms(ns: u64) -> f64 { ns.to_f64() / 1e6 }
 
-/// `shown` is when the page came back in front, or 0 if it never was behind.
-fn found(all: [Look], t: Truths, shown: u64) -> Found {
+/// `shown` is when the page came back in front, or 0 if it never was behind. `slow` is an evening over TCP.
+fn found(all: [Look], t: Truths, shown: u64, slow: bool) -> Found {
     let f = Found {}
     let seat = 0u64
     let (asked, since) = (0u64, 0u64)
@@ -127,7 +148,7 @@ fn found(all: [Look], t: Truths, shown: u64) -> Found {
         if aim > 0 && aim <= t.ticks {
             let s = t.at(aim, seat)
             f.compared += 1
-            // A room that is behind leaves out some of what is far away. Then only the single positions below can be compared.
+            // A room or a line that is behind leaves out some of what is far away. Then only the single positions below can be compared.
             if w[7] != s.moves && w[7] != s.bare { if s.distant { f.distant += 1 } else { f.different.push("the positions of tick ${aim}") } }
             // Changes come with the picture that they belong to, or a little before the next one.
             let known = false
@@ -147,7 +168,7 @@ fn found(all: [Look], t: Truths, shown: u64) -> Found {
                 if t.stood(q, who) is .Some((sx, sy)) { if apart(x, y, sx, sy) <= NEAR { age = .Some(ms(l.at.saturating_sub(t.when(q)))); break } }
                 q = if q & 16383 == 0 { q - 16384 } else { q & 0xffff_ffff_ffff_c000 }
             }
-            if age is .Some(old) { f.ages.push(old) } else { f.nowhere.push("seat ${who} at ${x}, ${y} near tick ${moment >> 16}") }
+            if age is .Some(old) { f.ages.push(old) } else if slow && t.between(moment, who, x, y) { f.corners += 1 } else { f.nowhere.push("seat ${who} at ${x}, ${y} near tick ${moment >> 16}") }
         }
         // The own body, against where it was when the room had heard what the player did.
         let mine = ((w[1].to_u64() - std.num.min(w[1].to_u64(), 1)) << 16) + (w[3] >> 16).to_u64()
@@ -203,7 +224,21 @@ const HARMS: [(str, str); 9] = [
     ("one other thing that is kept", "view"), ("somebody drawn beside their way", "nowhere"), ("a slow network part in every fiftieth picture", "network")
 ]
 
-fn harmed(all: [Look], harm: u64) -> Vec<Look> {
+/// A picture that lacks nobody, the first from the middle on or else the last before it. Only in one of those the digest of all
+/// positions has to be right. Behind a slow line there may be none, and then only the single positions are compared.
+fn whole_look(all: [Look], t: Truths) -> Option<u64> {
+    let best: Option<u64> = .None
+    let start = all[0].at + 2 * CAME
+    for i in 0..all.len {
+        let w = all[i].words
+        if all[i].at < start || w[0] & 255 != IN || w[5] == 0 || t.at(w[5].to_u64(), (w[0] >> 8 & 15).to_u64()).distant { continue }
+        best = .Some(i)
+        if i >= all.len / 2 { break }
+    }
+    best
+}
+
+fn harmed(all: [Look], harm: u64, whole: u64) -> Vec<Look> {
     let out = all.to_vec()
     let middle = out.len() / 2
     for i in 0..out.len() {
@@ -215,7 +250,7 @@ fn harmed(all: [Look], harm: u64) -> Vec<Look> {
             3 => if i / 30 % 20 == 0 { w[16 + seat] += 320 },
             4 => if i / 40 % 2 == 0 { w[16 + seat] += 64 },
             5 => if i == middle { w[16 + seat] += 640 },
-            6 => if i == middle { w[7] ^= 1 },
+            6 => if i == whole { w[7] ^= 1 },
             7 => if i == middle { w[8] ^= 1 },
             8 => if i >= middle { for k in 0..16u64 { if k != seat && w[9] >> k.to_u32() & 1 == 1 { w[16 + k] = w[16 + k] ^ (400 << 16) } } },
             _ => if i % 50 == 0 { out[i].network = 30000 }
@@ -252,10 +287,12 @@ fn judge_evening(e: Evening, only: u64, faults: bool) -> u64 needs { std.sys.Fs,
     let (bytes, ns) = (std.num.parse_f64(ups[0]) ?? 0.0, std.num.parse_f64(ups[1]) ?? 1.0)
     let up = bytes / 1024.0 / (ns / 1e9)
     let down = sent / 1024.0 / (ns / 1e9 + 3.0)
-    let f = found(all, t, shown)
+    let f = found(all, t, shown, e.muted)
     let missed = 0u64
     let result = std.json.object()
+    let held: Vec<str> = []
     for l in limits(e, f, down, up) {
+        if l.holds() { held.push(l.id.clone()) }
         say("  ${if l.holds() { "ok    " } else { "MISSED" }} ${l.what}: ${cut(l.value)}${if l.unit == "" { "" } else { " ${l.unit}" }}, at most ${cut(l.most)}")
         if !l.holds() { missed += 1 }
         result.push(l.id, std.json.Value.from_f64(l.value))
@@ -265,9 +302,10 @@ fn judge_evening(e: Evening, only: u64, faults: bool) -> u64 needs { std.sys.Fs,
     say("  ${f.pictures} pictures, ${cut(rate)} a second, the longest pause between two ${cut(f.longest)} ms. In the room ${cut(f.joined)} ms after asking, with ${sessions} calls over WebTransport and ${sockets_used} over WebSocket")
     say("  Half of the positions were at most ${cut(share(f.ages, 500))} ms old. ${f.ages.len()} of them and ${f.compared} pictures were compared with the rules. The longest between two newer pictures ${cut(f.wait)} ms")
     say("  Hits drawn at once: ${f.drawn}, confirmed ${f.confirmed}, never confirmed ${f.unconfirmed}. The network's part of half of the pictures took at most ${cut(share(f.network, 500))} ms")
-    for (name, value) in [("pictures", f.pictures.to_f64()), ("rate", rate), ("distant", f.distant.to_f64()), ("tickLateMs", late), ("pause", f.longest), ("joined", f.joined), ("newer", f.wait), ("ageHalf", share(f.ages, 500)), ("hits", f.drawn.to_f64()), ("confirmed", f.confirmed.to_f64()), ("unconfirmed", f.unconfirmed.to_f64()), ("networkHalf", share(f.network, 500)), ("sessions", sessions.to_f64()), ("sockets", sockets_used.to_f64())] { result.push(name, std.json.Value.from_f64(value)) }
+    for (name, value) in [("pictures", f.pictures.to_f64()), ("rate", rate), ("distant", f.distant.to_f64()), ("corners", f.corners.to_f64()), ("tickLateMs", late), ("pause", f.longest), ("joined", f.joined), ("newer", f.wait), ("ageHalf", share(f.ages, 500)), ("hits", f.drawn.to_f64()), ("confirmed", f.confirmed.to_f64()), ("unconfirmed", f.unconfirmed.to_f64()), ("networkHalf", share(f.network, 500)), ("sessions", sessions.to_f64()), ("sockets", sockets_used.to_f64())] { result.push(name, std.json.Value.from_f64(value)) }
     save("${home}/result.json", std.bytes.of_str(result.finish().encode()).view_of())?
-    if f.distant > 0 { say("  In ${f.distant} pictures some of what was far away was older, because the room was behind") }
+    if f.distant > 0 { say("  In ${f.distant} pictures some of what was far away was older, because the room or the line was behind") }
+    if f.corners > 0 { say("  ${f.corners} times somebody cut a corner, on the straight line between two places where they were, because no picture came in between") }
     if late > 8.0 { say("  Something else kept this computer busy. The room's own clock was up to ${cut(late)} ms late, and every number contains that") }
     for w in f.different[..std.num.min(f.different.len(), 3)] { say("  different: ${w}") }
     for w in f.nowhere[..std.num.min(f.nowhere.len(), 3)] { say("  nowhere: ${w}") }
@@ -278,15 +316,19 @@ fn judge_evening(e: Evening, only: u64, faults: bool) -> u64 needs { std.sys.Fs,
     let rows = report.get("limits") ?? .Null
     for i in 0..rows.len() { if ((rows.at(i) ?? .Null).get("holds") ?? .Null).as_bool() == .Some(false) { wrong += 1 } }
     if wrong > 0 { say("  ${wrong} limits were missed by the other fifteen, see ${home}/report.json") }
-    if faults && !e.hides && !e.muted {
-        let blind = 0u64
+    if faults && !e.hides {
+        let (blind, tried) = (0u64, 0u64)
+        let whole = whole_look(all, t)
+        if whole is .None { say("  In every picture somebody far away was missing, so only the single positions could be compared") }
         for k in 1..HARMS.len + 1 {
             if only != 0 && k != only { continue }
             let (what, id) = HARMS[k - 1]
-            let bad = limits(e, found(harmed(all, k), t, shown), down, up)
+            if !held.contains(id) || (k == 6 && whole is .None) { continue } // what is missed already cannot show whether it would have been noticed
+            tried += 1
+            let bad = limits(e, found(harmed(all, k, whole ?? 0), t, shown, e.muted), down, up)
             if !bad.view_of().any({ l => l.id == id && !l.holds() }) { say("  BLIND to ${what}"); blind += 1 }
         }
-        if blind > 0 { missed += blind } else { say("  It notices all ${HARMS.len} kinds of damage to these notes") }
+        if blind > 0 { missed += blind } else { say("  It notices all ${tried} kinds of damage to these notes") }
     }
     missed
 }

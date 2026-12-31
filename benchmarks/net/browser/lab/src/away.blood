@@ -2,6 +2,9 @@ namespace net_lab
 
 // Takes a page out of sight. In Chromium another page comes in front. Firefox without a window opens one there too, but keeps
 // the first awake, so its window is made small by its remote control, which speaks lines of JSON with their length before them.
+// On a screen in memory that needs somebody who looks after windows, or nothing happens. WebKit runs without a window on the
+// Mac and always believes that somebody looks. The whole evening keeps it from drawing instead (`cover` in evening.blood),
+// which says how our part of the page behaves, but not what WebKit does with a page behind another one.
 
 const MARIONETTE: u16 = 2828
 
@@ -44,7 +47,8 @@ fn answer(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> str needs { std
 const SESSION: str = r#""WebDriver:NewSession",{}"#
 
 /// What the page should do itself, if anything.
-fn hide(browser: u8) -> str needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+fn hide(browser: u8, draws: bool) -> str needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    if browser == WEBKIT && draws { return "cover" }
     if browser != FIREFOX { return "open" }
     marionette([SESSION, r#""WebDriver:MinimizeWindow",{}"#])?
     "wait"
