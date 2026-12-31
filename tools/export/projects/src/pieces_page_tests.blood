@@ -319,7 +319,7 @@ priv fn pieces_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env
 }
 
 /// Chrome on an Adreno 830 keeps blocks only when they begin at the top of a layer, and reports no error for the others.
-priv const PIECES_DROPS: str = r#"var dropped = 0, kept = 0; { const send = WebGL2RenderingContext.prototype.compressedTexSubImage3D
+const PIECES_DROPS: str = r#"var dropped = 0, kept = 0; { const send = WebGL2RenderingContext.prototype.compressedTexSubImage3D
   WebGL2RenderingContext.prototype.compressedTexSubImage3D = function(way, level, x, y, ...rest) {
     if (y) dropped++
     else { kept++; send.call(this, way, level, x, y, ...rest) }

@@ -21,7 +21,8 @@ bool quads_cells(Quads *q, unsigned side, unsigned cells, const uint32_t pack[2]
 void quads_piece(Quads *q, bool beside, unsigned cell, unsigned y, unsigned width, unsigned rows, const void *data);
 #endif
 #ifdef REND_LIBRARY
-// Pictures that a game shows by name, see docs/drawing.md. The number of the encoder for the best blocks that the card knows, or 0.
+// Pictures that a game shows by name, see docs/drawing.md. The number of the encoder for the best blocks that the card keeps
+// anywhere in a layer, or 0. It tries them, so ask before `quads_library`.
 uint32_t quads_library_pack(void);
 // Makes room for equal layers with three smaller copies. False without any change if the card has none.
 bool quads_library(Quads *q, unsigned wide, unsigned high, unsigned layers, uint32_t pack);

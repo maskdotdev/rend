@@ -361,6 +361,24 @@ priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
     }
 }
 
+/// A driver that loses without a word what does not begin at the top of a layer. Then the library takes pixels, exactly as in the files.
+priv fn album_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (exact, plain) = album_views(mut c, c.visit("file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
+    for hidden in ["", "bptc|astc|s3tc"] {
+        let what = "with a driver that drops blocks, without '$hidden'"
+        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", hidden)}\n$PIECES_DROPS")?
+        c.go(tab, url)?
+        c.until(tab, PAGE_READY, "ready")?
+        let (shown, now) = album_views(mut c, tab, what)?
+        if (c.ask(tab, "dropped")?.as_u64() ?? 0) == 0 { fail Invalid { message: "Nothing was dropped $what" } }
+        for i in 0..3u64 { if album_level(exact[i], shown[i]) > 1 { fail Invalid { message: "Picture $i is ${pond_apart(exact[i], shown[i], PIECES_WIDE[0]).mean} apart $what" } } }
+        if album_room(now) != album_room(plain) { fail Invalid { message: "The card has ${album_room(now)} texels $what" } }
+        let error = c.say(tab, "String($PAGE_CARD.getError())")?
+        if error != "0" { fail Invalid { message: "WebGL refused a call $what: $error" } }
+    }
+}
+
 /// A page whose decoder cannot open files, as in some WebKits, and that opens them itself, but only when the test says so.
 priv const ALBUM_HOLD: str = """
 window.waiting = []; window.holding = false; window.warnings = 0
@@ -410,6 +428,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "both" => album_both(root, mut c)?,
             "blocks" => album_blocks(root, mut c)?,
             "refused" => album_refused(root, mut c)?,
+            "dropped" => album_dropped(root, mut c)?,
             "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
@@ -420,6 +439,9 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
     assert said == ""
 }
+
+@tag("browser") @timeout(ms: 90000)
+test "album: a driver that keeps blocks only at the top of a layer gets pixels" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "dropped") } }
 
 @tag("browser") @timeout(ms: 90000)
 test "album: blocks that a driver names and then refuses give way to others" { provide { std.sys.Host, std.tasks.PoolTasks } { album_in("chromium", "refused") } }

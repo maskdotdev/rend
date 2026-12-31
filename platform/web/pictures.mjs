@@ -1690,6 +1690,43 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     ask("rend_library_lost", at, 1, layers)
   }
 
+  // A driver may name blocks that it refuses, or lose without a word all that are not sent from the top of a layer. So one goes
+  // below the top of a small array and comes back through a shader. These bytes are white in every kind.
+  function keeps() {
+    const way = gl.TEXTURE_2D_ARRAY, trial = gl.createTexture(), pixel = new Uint8Array(4)
+    gl.activeTexture(gl.TEXTURE0 + UNIT)
+    gl.bindTexture(way, trial)
+    gl.texStorage3D(way, 1, kind, 64, 64, 4)
+    gl.compressedTexSubImage3D(way, 0, 32, 32, 2, 4, 4, 1, kind, new Uint8Array(16).fill(255).fill(252, 0, 1).fill(253, 1, 2))
+    if (!gl.getError()) {
+      const program = gl.createProgram(), target = gl.createFramebuffer(), room = gl.createRenderbuffer()
+      for (const [stage, text] of [[gl.VERTEX_SHADER, "void main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }"],
+        [gl.FRAGMENT_SHADER, "uniform highp sampler2DArray uTrial; out highp vec4 color; void main() { color = texelFetch(uTrial, ivec3(33, 33, 2), 0); }"]]) {
+        const shader = gl.createShader(stage)
+        gl.shaderSource(shader, "#version 300 es\n" + text)
+        gl.compileShader(shader)
+        gl.attachShader(program, shader)
+        gl.deleteShader(shader)
+      }
+      gl.linkProgram(program)
+      gl.useProgram(program)
+      gl.uniform1i(gl.getUniformLocation(program, "uTrial"), UNIT)
+      gl.bindRenderbuffer(gl.RENDERBUFFER, room)
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, room)
+      gl.viewport(0, 0, 1, 1)
+      gl.drawArrays(gl.POINTS, 0, 1)
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.deleteFramebuffer(target)
+      gl.deleteRenderbuffer(room)
+      gl.deleteProgram(program)
+    }
+    gl.deleteTexture(trial)
+    return pixel[1] && pixel[3]
+  }
+
   choose(card)
   return {
     /** How many bytes of the game's memory it needs. */
@@ -1723,6 +1760,12 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
           open()
         }
         while (gl.getError()) if (gl.isContextLost()) return
+        if (format && !keeps()) {
+          // The card may be lost over them. Never ask for them again.
+          refused.add(name)
+          if (gl.isContextLost()) return
+          continue
+        }
         const way = gl.TEXTURE_2D_ARRAY
         made = gl.createTexture()
         gl.activeTexture(gl.TEXTURE0 + UNIT)
@@ -1732,15 +1775,8 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
         gl.texParameteri(way, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
         gl.texStorage3D(way, COPIES, kind, wide, high, layers)
         const error = gl.getError()
-        if (!error || error !== gl.OUT_OF_MEMORY && !format) return
+        if (error !== gl.OUT_OF_MEMORY) return
         gl.deleteTexture(made)
-        if (error !== gl.OUT_OF_MEMORY) {
-          // The driver names blocks that it does not take, and may have lost the card over them. Never ask for them again.
-          refused.add(name)
-          made = undefined
-          if (gl.isContextLost()) return
-          continue
-        }
         if (layers === 2) throw Error("The graphics card has no memory for the pictures of the library")
         layers = Math.max(2, layers >> 1)
         lost()
