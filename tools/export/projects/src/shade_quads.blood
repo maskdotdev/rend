@@ -40,11 +40,16 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
     let pieces = shade_says(parts, SHADE_PIECES_LINE)
     let beside = shade_says(parts, SHADE_BESIDE_LINE)
     let named = shade_says(parts, SHADE_LIBRARY_LINE)
-    for (name, there, one) in [("uPieces", pieces, "PAINTED, art.atlas, false, 1"), ("uBeside", beside, "PAINTED, art.beside, true, 1"), ("uLibrary", named, "NAMED, art.atlas, false, 4")] {
+    for (name, there, one) in [("uPieces", pieces, "PAINTED, art.atlas, false, 1"), ("uBeside", beside, "PAINTED, art.beside, true, 1")] {
         if !there { continue }
         hosts.push(ShadeHost { name: name.clone(), way: "uniform", kind: "sampler2DArray", flat: false })
         fields = "$fields    $name: ShadePictures,\n"
         filled = "$filled        $name: shade_own(art, q.page == $one),\n"
+    }
+    if named {
+        hosts.push(ShadeHost { name: "uLibrary", way: "uniform", kind: "sampler2D", flat: false })
+        fields = "$fields    uLibrary: ShadePicture,\n"
+        filled = "$filled        uLibrary: shade_own(art, q.page == NAMED, art.atlas, false, 4).one,\n"
     }
     let values = false
     for part in parts { values = values || part.1.contains(SHADE_VALUES_LINE) }
@@ -87,7 +92,7 @@ priv fn shade_says(parts: [(str, str)], line: str) -> bool {
 }
 
 /// And only for one with a library.
-priv const SHADE_LIBRARY_LINE: str = "uniform highp sampler2DArray uLibrary;"
+priv const SHADE_LIBRARY_LINE: str = "uniform highp sampler2D uLibrary;"
 
 /// And only for one with numbers for a picture.
 priv const SHADE_VALUES_LINE: str = "flat in uvec4 vValues;"

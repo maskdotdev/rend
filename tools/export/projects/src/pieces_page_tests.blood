@@ -196,8 +196,8 @@ test "painted: WebKit: a painter that fails or stops leaves only its own piece e
 priv const PIECES_CARD: str = r#"var hidden = "@"; { const ask = WebGL2RenderingContext.prototype.getExtension
   WebGL2RenderingContext.prototype.getExtension = function(name) { return hidden && RegExp(hidden).test(name) ? null : ask.call(this, name) } }"#
 /// A driver that names these blocks and then refuses a texture of them, as the one of a phone does. That one also loses the card.
-priv const PIECES_REFUSES: str = r#"var tried = []; { const store = WebGL2RenderingContext.prototype.texStorage3D
-  WebGL2RenderingContext.prototype.texStorage3D = function(way, levels, format, ...size) {
+priv const PIECES_REFUSES: str = r#"var tried = []; for (const name of ["texStorage2D", "texStorage3D"]) { const store = WebGL2RenderingContext.prototype[name]
+  WebGL2RenderingContext.prototype[name] = function(way, levels, format, ...size) {
     if (![@].includes(format)) return store.call(this, way, levels, format, ...size)
     tried.push(format)
     store.call(this, way, levels, 1, ...size)

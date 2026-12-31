@@ -29,8 +29,8 @@ typedef struct { uint8_t *bytes; void *own; } LibraryRoom;
 bool library_room(size_t size, LibraryRoom *room);
 void library_leave(LibraryRoom room);
 
-// Rows of one smaller copy, from `at` in a room to a place of a layer, all in texels. `row` is the bytes of one row, or of four in blocks.
-typedef struct { size_t at, row, size; uint32_t level, x, y, layer, width, height; } LibraryCopy;
+// Rows of one smaller copy, from `at` in a room to a place on the sheet, all in texels. `row` is the bytes of one row, or of four in blocks.
+typedef struct { size_t at, row, size; uint32_t level, x, y, width, height; } LibraryCopy;
 void library_copy(LibraryRoom room, const LibraryCopy *copy);
 
 // Asks the policy in the game's module. `act` has eight words for LIBRARY_NEXT. After an error everything is 0.

@@ -481,7 +481,7 @@ test "pieces: the shared shaders read painted pieces only for a game that asks" 
             let corners = std.text.from_utf8_lossy(packet_code(root, vert, pages, true, true)?)
             assert corners.contains("flat out uint vPage;") && corners.contains("if (vPage == 14u) vAt.zw")
             let named = std.text.from_utf8_lossy(packet_code(root, frag, pages, true, false, false, false, true)?)
-            assert named.contains("sampler2DArray uLibrary") && named.contains("if ((vPage & 15u) == 15u)") && !named.contains("uPieces")
+            assert named.contains("sampler2D uLibrary") && named.contains("if ((vPage & 15u) == 15u)") && !named.contains("uPieces")
             assert !without.contains("uLibrary") && !without.contains("15u") && !both.contains("uLibrary")
             for text in [color, both, corners, named] { assert !text.contains("@") && !text.contains("//") }
         }

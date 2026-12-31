@@ -12,21 +12,21 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
-#if defined(REND_PIECES) || defined(REND_LIBRARY)
+#ifdef REND_PIECES
 #define PIECE_FUNCTIONS(X) \
     X(PFNGLCOMPRESSEDTEXIMAGE3DPROC, glCompressedTexImage3D) \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC, glCompressedTexSubImage3D)
 #else
 #define PIECE_FUNCTIONS(X)
 #endif
-#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
+#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS) || defined(REND_LIBRARY)
 #define BLOCK_FUNCTIONS(X) \
     X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, glCompressedTexSubImage2D)
 #else
 #define BLOCK_FUNCTIONS(X)
 #endif
-#if defined(REND_REPEATS) || defined(REND_PIECES) || defined(REND_LIBRARY)
+#if defined(REND_REPEATS) || defined(REND_PIECES)
 #define REPEAT_FUNCTIONS(X) \
     X(PFNGLTEXIMAGE3DPROC, glTexImage3D) \
     X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D)
@@ -389,81 +389,34 @@ enum { LIBRARY = 12, COPIES = 4 }; // Its unit, in front of the pictures that re
 // BC7, ASTC, BC3 and ETC2 by the numbers of blocks.blood. A texel takes one byte in each.
 static GLenum library_format(uint32_t pack) { return pack == 4 ? 0x8E8C : pack == 3 ? 0x93B0 : pack == 1 ? 0x83F3 : 0x9278; }
 
-// A driver may name blocks that it refuses, or lose without a word all that are not sent from the top of a layer. So one goes below
-// the top of a small array and comes back through a shader. These bytes are white in every kind.
-static bool library_keeps(uint32_t pack) {
-    static const char place[] = "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0; }";
-    static const char color[] = "uniform highp sampler2DArray uTrial; out vec4 color; void main() { color = texelFetch(uTrial, ivec3(33, 33, 2), 0); }";
-    uint8_t white[16], pixel[4] = {0};
-    char error[REND_ERROR];
-    GLint shown;
-    GLuint trial, room, target, array;
-    memset(white, 255, sizeof white);
-    white[0] = 252;
-    white[1] = 253;
-    while (glGetError() != GL_NO_ERROR) {}
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &shown);
-    glGenTextures(1, &trial);
-    glActiveTexture(GL_TEXTURE0 + LIBRARY);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, trial);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
-#ifdef REND_MOBILE
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, library_format(pack), 64, 64, 4);
-#else
-    glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, 0, library_format(pack), 64, 64, 4, 0, 64 * 64 * 4, NULL);
-#endif
-    glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 32, 32, 2, 4, 4, 1, library_format(pack), sizeof white, white);
-    const GLuint program = glGetError() == GL_NO_ERROR ? link_variant((Part){place, sizeof place - 1}, (Part){color, sizeof color - 1}, false, error) : 0;
-    if (program) {
-        glUseProgram(program);
-        glUniform1i(glGetUniformLocation(program, "uTrial"), LIBRARY);
-        room = new_texture(GL_TEXTURE0, GL_NEAREST);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        glGenFramebuffers(1, &target);
-        glBindFramebuffer(GL_FRAMEBUFFER, target);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, room, 0);
-        glGenVertexArrays(1, &array);
-        glBindVertexArray(array);
-        glViewport(0, 0, 1, 1);
-        glDrawArrays(GL_POINTS, 0, 1);
-        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)shown);
-        glDeleteVertexArrays(1, &array);
-        glDeleteFramebuffers(1, &target);
-        glDeleteTextures(1, &room);
-        glDeleteProgram(program);
-    }
-    glDeleteTextures(1, &trial);
-    return pixel[1] && pixel[3];
-}
-
 uint32_t quads_library_pack(void) {
 #ifdef REND_MOBILE
     const uint32_t pack = SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr") ? 3 : 2;
 #else
     const uint32_t pack = SDL_GL_ExtensionSupported("GL_ARB_texture_compression_bptc") ? 4 : SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
 #endif
-    return pack && library_keeps(pack) ? pack : 0;
+    return pack;
 }
 
-bool quads_library(Quads *q, unsigned wide, unsigned high, unsigned layers, uint32_t pack) {
+unsigned quads_side(void) {
+    GLint side = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &side);
+    return (unsigned)side;
+}
+
+bool quads_library(Quads *q, unsigned wide, unsigned high, uint32_t pack) {
     while (glGetError() != GL_NO_ERROR) {}
     q->library_pack = pack;
-    glGenTextures(1, &q->library);
-    glActiveTexture(GL_TEXTURE0 + LIBRARY);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, q->library);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, COPIES - 1);
+    q->library = new_texture(GL_TEXTURE0 + LIBRARY, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, COPIES - 1);
 #ifdef REND_MOBILE // As for the pieces, all of it is there now or never.
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY, COPIES, pack ? library_format(pack) : GL_RGBA8, (GLsizei)wide, (GLsizei)high, (GLsizei)layers);
+    glTexStorage2D(GL_TEXTURE_2D, COPIES, pack ? library_format(pack) : GL_RGBA8, (GLsizei)wide, (GLsizei)high);
 #else
     for (int k = 0; k < COPIES; k++) {
         const GLsizei w = (GLsizei)(wide >> k), h = (GLsizei)(high >> k);
-        if (pack) glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, k, library_format(pack), w, h, (GLsizei)layers, 0, w * h * (GLsizei)layers, NULL);
-        else glTexImage3D(GL_TEXTURE_2D_ARRAY, k, GL_RGBA8, w, h, (GLsizei)layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        if (pack) glCompressedTexImage2D(GL_TEXTURE_2D, k, library_format(pack), w, h, 0, w * h, NULL);
+        else glTexImage2D(GL_TEXTURE_2D, k, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     }
 #endif
     if (glGetError() == GL_NO_ERROR) return true;
@@ -472,12 +425,12 @@ bool quads_library(Quads *q, unsigned wide, unsigned high, unsigned layers, uint
     return false;
 }
 
-void quads_library_part(Quads *q, unsigned level, unsigned x, unsigned y, unsigned layer, unsigned width, unsigned rows, const void *data) {
+void quads_library_part(Quads *q, unsigned level, unsigned x, unsigned y, unsigned width, unsigned rows, const void *data) {
     const GLenum pack = q->library_pack ? library_format(q->library_pack) : 0;
     glActiveTexture(GL_TEXTURE0 + LIBRARY);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (pack) glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)width, (GLsizei)rows, 1, pack, (GLsizei)(width * rows), data);
-    else glTexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)layer, (GLsizei)width, (GLsizei)rows, 1, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    if (pack) glCompressedTexSubImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)rows, pack, (GLsizei)(width * rows), data);
+    else glTexSubImage2D(GL_TEXTURE_2D, (GLint)level, (GLint)x, (GLint)y, (GLsizei)width, (GLsizei)rows, GL_RGBA, GL_UNSIGNED_BYTE, data);
 }
 #endif
 

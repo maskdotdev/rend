@@ -222,7 +222,7 @@ static void begin(const uint32_t *act) {
 
 static void upload(const uint32_t *act) {
     Job *job = job_of(act[0]);
-    const uint32_t first = act[1], rows = act[2], place = act[3], wide = act[4], halved = place >> 21 & 3;
+    const uint32_t first = act[1], rows = act[2], place = act[3], wide = act[4], halved = place >> 22 & 3;
     const unsigned i = first / act[6];
     if (!job || i >= STRIPS || !job->strips[i].rows) return;
     const uint32_t y = first % act[6];
@@ -236,7 +236,7 @@ static void upload(const uint32_t *act) {
         const size_t from = format ? (size_t)(y >> k) * width : (size_t)(y >> k) * row;
         const LibraryCopy copy = {
             .at = at[k] + from, .row = row, .size = format ? (size_t)(rows >> k) * width : (size_t)(rows >> k) * row, .level = level,
-            .x = (place & 255) * 8 >> level, .y = ((place >> 8 & 255) * 8 >> level) + (first >> k), .layer = place >> 16 & 31, .width = width, .height = rows >> k,
+            .x = (place & 2047) * 8 >> level, .y = ((place >> 11 & 2047) * 8 >> level) + (first >> k), .width = width, .height = rows >> k,
         };
         library_copy(room, &copy);
     }

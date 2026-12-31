@@ -51,9 +51,6 @@ if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its pla
             target_link_libraries(pieces PRIVATE ${REND_FETCH_LIBRARIES})
         endif()
     endif()
-    if(NOT WIN32) # The step "top" plays a driver that loses blocks.
-        set_source_files_properties("${desktop}/quads.c" PROPERTIES COMPILE_DEFINITIONS "glCompressedTexSubImage3D=sent_glCompressedTexSubImage3D")
-    endif()
     if(REND_LIBRARY)
         target_sources(pieces PRIVATE "${platform}/export/named.c" "${platform}/pieces/native/library.c")
         target_include_directories(pieces PRIVATE "${REND_OPENER}")

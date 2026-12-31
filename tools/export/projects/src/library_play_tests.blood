@@ -7,7 +7,7 @@ priv const ALBUM_HOLE: str = "3a4c44"
 
 priv fn album_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
     let told = pieces_mac_play(root, dir, kind, steps, ALBUM_HOLE)?
-    for i in 0..told.len() { std.sys.Stdio.eprintln("$kind step $i: ${told[i].empty} missing, ${told[i].unfinished} unsharp, ${told[i].used} on the card, ${told[i].worst} missing at worst, blocks of kind ${told[i].named}") }
+    for i in 0..told.len() { std.sys.Stdio.eprintln("$kind step $i: ${told[i].empty} missing, ${told[i].unfinished} unsharp, ${told[i].used} on the card, ${told[i].worst} missing at worst") }
     told
 }
 
@@ -86,8 +86,7 @@ priv fn album_native_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, st
 priv fn album_native_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = album_game(root, "{}", 0, true)?
     pieces_made(root, dir, kind, g.project)?
-    let told = album_play(root, dir, kind, [(0, 1, 0, "rest"), (8, 1, 0, "rest"), (4, 1, 0, "rest"), (0, 1, 0, if kind == "metal" { "rest" } else { "lost" }), (0, 1, 0, if kind == "metal" { "rest" } else { "top" })])?
-    if kind != "metal" && told[told.len() - 1].packs { fail Invalid { message: "A driver that keeps blocks only at the top of a layer got some" } }
+    let told = album_play(root, dir, kind, [(0, 1, 0, "rest"), (8, 1, 0, "rest"), (4, 1, 0, "rest"), (0, 1, 0, if kind == "metal" { "rest" } else { "lost" })])?
     for i in 0..told.len() {
         if !told[i].packs { album_agrees(root, g, told[i], "The $kind player without blocks at step $i")?; continue }
         let wanted = g.paint(root, told[i].world)?

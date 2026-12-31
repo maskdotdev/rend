@@ -494,8 +494,8 @@ bool quads_stacks(id<MTLTexture> colors, id<MTLTexture> soft, char error[512]) {
 #endif
 
 #ifdef REND_LIBRARY
-void quads_library(id<MTLTexture> stack) {
-    pictures[pages + 1 + REPEATS + PIECES] = stack;
+void quads_library(id<MTLTexture> sheet) {
+    pictures[pages + 1 + REPEATS + PIECES] = sheet;
     samplers[pages + 1 + REPEATS + PIECES] = samplers[0]; // It has smaller copies like the atlas.
 }
 #endif

@@ -3,9 +3,8 @@
 // pieces FOLDER EMPTY, then for each step KEYS TICKS PAUSE UNTIL PICTURE. FOLDER ends in a slash and has the files of an export.
 // EMPTY is the color of a place without its piece, as RRGGBB. PAUSE are the milliseconds between two ticks. UNTIL says when to
 // take the picture: "now", "draft" with something in every place, "rest", "idle", which is "rest" and before each tick the painters
-// end all that they have to do, however busy this computer is, "lost", which is "rest" after the card lost everything, "top", which
-// is "lost" with a driver that from now on loses all blocks that do not begin at the top of a layer, or a number, which waits until
-// so many are unfinished. The words
+// end all that they have to do, however busy this computer is, "lost", which is "rest" after the card lost everything, or a number,
+// which waits until so many are unfinished. The words
 // of the world and the list go beside the picture. Each step prints how many pieces and pictures were empty, unfinished and on the
 // card, the most empty ones of any tick, the most pixels of that color since the last one, and which blocks the card has for the
 // colors of pieces and for pictures, or 0.
@@ -16,7 +15,6 @@
 #ifdef REND_LIBRARY
 #include "../../platform/export/named.h"
 #endif
-#define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,16 +30,8 @@ static Quads *quads;
 static Pieces *pieces;
 #endif
 static const char *folder;
-static uint32_t picture[PIXELS], hole, named;
-static bool drops;
+static uint32_t picture[PIXELS], hole;
 static char error[REND_ERROR];
-
-#ifndef _WIN32
-// quads.c calls this instead of the function without `sent_`.
-void APIENTRY sent_glCompressedTexSubImage3D(GLenum way, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum kind, GLsizei bytes, const void *data) {
-    if (!drops || !y) glCompressedTexSubImage3D(way, level, x, y, z, w, h, d, kind, bytes, data);
-}
-#endif
 
 static _Noreturn void stop(const char *why) {
     fprintf(stderr, "pieces: %s\n", why);
@@ -107,7 +97,6 @@ static void show(void) {
     check(pieces_show(pieces, quads, error), "no pieces");
 #endif
 #ifdef REND_LIBRARY
-    named = quads_library_pack();
     check(named_show(quads, error), "no library");
 #endif
 }
@@ -216,8 +205,7 @@ int main(int argc, char **argv) {
         const char *until = argv[i + 3];
         uint32_t told[3], worst = 0;
         unsigned most = 0;
-        drops |= *until == 't';
-        if (*until == 'l' || *until == 't') show();
+        if (*until == 'l') show();
         for (int t = atoi(argv[i + 1]); t > 0; t--) {
             check(CALL(VM_ADVANCE, keys, 0, 0, RECORDING, STATE) == 1, "a tick failed");
             refresh();
@@ -244,9 +232,12 @@ int main(int argc, char **argv) {
         keep(argv[i + 4], "", turned, sizeof turned);
         keep(argv[i + 4], ".world", vm_view(game, run), SESSION_WORDS * 4);
         keep(argv[i + 4], ".list", vm_view(game, frame), (size_t)frame.words * 4);
-        uint32_t pack[2] = {0};
+        uint32_t pack[2] = {0}, named = 0;
 #ifdef REND_PIECES
         quads_pack(pack);
+#endif
+#ifdef REND_LIBRARY
+        named = quads_library_pack();
 #endif
         printf("%u %u %u %u %u %u %u\n", told[0], told[1], told[2], worst, most, pack[0], named);
         fflush(stdout); // A test may wait for the end of a step.

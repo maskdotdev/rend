@@ -76,7 +76,7 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #endif
 #endif
 #ifdef REND_LIBRARY
-        [VM_LIBRARY_OPEN] = 6, [VM_LIBRARY_SIDE] = 3, [VM_LIBRARY_SETTLE] = 9, [VM_LIBRARY_BUDGET] = 5, [VM_LIBRARY_NEXT] = 4,
+        [VM_LIBRARY_OPEN] = 7, [VM_LIBRARY_SIDE] = 3, [VM_LIBRARY_SETTLE] = 9, [VM_LIBRARY_BUDGET] = 5, [VM_LIBRARY_NEXT] = 4,
         [VM_LIBRARY_ARRIVED] = 4, [VM_LIBRARY_DECODE] = 2, [VM_LIBRARY_FAILED] = 4, [VM_LIBRARY_LOST] = 3, [VM_LIBRARY_MISSING] = 2,
         [VM_LIBRARY_UNSHARP] = 2, [VM_LIBRARY_USED] = 2,
 #endif
@@ -135,7 +135,7 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #ifdef REND_LIBRARY
 #define L(i) (pieces_Library *)vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
     case VM_LIBRARY_SIZE: result = rend_library_size(); break;
-    case VM_LIBRARY_OPEN: result = rend_library_open(L(0), S(2), c[4], c[5]); break;
+    case VM_LIBRARY_OPEN: result = rend_library_open(L(0), S(2), c[4], c[5], c[6]); break;
     case VM_LIBRARY_SIDE: result = rend_library_side(L(0), c[2]); break;
     case VM_LIBRARY_SETTLE: result = rend_library_settle(S(0), L(2), S(4), c[6], c[7], c[8]); break;
     case VM_LIBRARY_BUDGET: rend_library_budget(L(0), c[2], c[3], c[4]); break;

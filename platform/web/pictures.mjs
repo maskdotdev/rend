@@ -1531,15 +1531,16 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   const options = { strips: config.strips ?? numbered.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const table = Uint8Array.fromBase64?.(encoded) ?? Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
   const now = () => performance.now() >>> 0, jobs = new Map(), warned = new Set()
-  let buffer, at, act, world, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
+  let buffer, at, act, world, gl, made, layers, wide, high, limit, worker, decoding, spent = 0, last = 0, sent = 0
   let format, kind, name // how the card keeps them: 0 for pixels, else the number for the encoder
   const refused = new Set()
 
-  // Asks the card which blocks it knows, and says whether that is news.
+  // Asks the card which blocks it knows and how large a texture can be, and says whether that is news.
   function choose(card) {
-    const old = format;
+    const old = format, before = limit
+    limit = card?.getParameter(card.MAX_TEXTURE_SIZE) ?? 4096;
     [name, format, kind] = config.blocks && card && KINDS.find(([name]) => !refused.has(name) && card.getExtension(name)) || [, 0, card?.RGBA8]
-    return old !== format
+    return old !== format || before !== limit
   }
   // The encoder leaves out as many of the largest copies as nobody needs.
   function packing(base) { return format && (format | base << 4) }
@@ -1576,10 +1577,15 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     const size = ask("rend_library_size")
     new Uint8Array(buffer, at, size).fill(0)
     new Uint8Array(buffer, at + size).set(table)
-    const most = ask("rend_library_open", at, 1, at + size, table.length / 4, memoryMiB * 1024, format ? 1 : 0)
+    const most = ask("rend_library_open", at, 1, at + size, table.length / 4, memoryMiB * 1024, format ? 1 : 0, limit)
     if (!most) throw Error("Give library.memoryMiB room for at least two layers")
     layers ??= most
-    if (layers < most) ask("rend_library_lost", at, 1, layers)
+    clear()
+  }
+
+  // The card has nothing yet, on a sheet for so many layers.
+  function clear() {
+    ask("rend_library_lost", at, 1, layers)
     wide = ask("rend_library_side", at, 1, 0)
     high = ask("rend_library_side", at, 1, 1)
   }
@@ -1646,14 +1652,14 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   }
 
   function copy(ticket, y, rows, place, width) {
-    const { strips, port } = jobs.get(ticket), strip = strips[0], halved = place >> 21 & 3
+    const { strips, port } = jobs.get(ticket), strip = strips[0], halved = place >> 22 & 3
     gl.activeTexture(gl.TEXTURE0 + UNIT)
     for (let k = halved; k < COPIES; k++) {
       const level = k - halved, w = width >> k, h = rows >> k
-      const left = (place & 255) * 8 >> level, top = ((place >> 8 & 255) * 8 >> level) + (y >> k), layer = place >> 16 & 31
+      const left = (place & 2047) * 8 >> level, top = ((place >> 11 & 2047) * 8 >> level) + (y >> k)
       const row = format ? w : w * 4, pixels = strip.levels[k].subarray((y - strip.y >> k) * row).subarray(0, h * row)
-      if (format) gl.compressedTexSubImage3D(gl.TEXTURE_2D_ARRAY, level, left, top, layer, w, h, 1, kind, pixels)
-      else gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, left, top, layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      if (format) gl.compressedTexSubImage2D(gl.TEXTURE_2D, level, left, top, w, h, kind, pixels)
+      else gl.texSubImage2D(gl.TEXTURE_2D, level, left, top, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
       sent += pixels.length
     }
     if (y + rows < strip.y + strip.rows) return
@@ -1687,44 +1693,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
   function lost() {
     made = undefined
     for (const ticket of [...jobs.keys()]) drop(ticket)
-    ask("rend_library_lost", at, 1, layers)
-  }
-
-  // A driver may name blocks that it refuses, or lose without a word all that are not sent from the top of a layer. So one goes
-  // below the top of a small array and comes back through a shader. These bytes are white in every kind.
-  function keeps() {
-    const way = gl.TEXTURE_2D_ARRAY, trial = gl.createTexture(), pixel = new Uint8Array(4)
-    gl.activeTexture(gl.TEXTURE0 + UNIT)
-    gl.bindTexture(way, trial)
-    gl.texStorage3D(way, 1, kind, 64, 64, 4)
-    gl.compressedTexSubImage3D(way, 0, 32, 32, 2, 4, 4, 1, kind, new Uint8Array(16).fill(255).fill(252, 0, 1).fill(253, 1, 2))
-    if (!gl.getError()) {
-      const program = gl.createProgram(), target = gl.createFramebuffer(), room = gl.createRenderbuffer()
-      for (const [stage, text] of [[gl.VERTEX_SHADER, "void main() { gl_Position = vec4(0, 0, 0, 1); gl_PointSize = 1.0; }"],
-        [gl.FRAGMENT_SHADER, "uniform highp sampler2DArray uTrial; out highp vec4 color; void main() { color = texelFetch(uTrial, ivec3(33, 33, 2), 0); }"]]) {
-        const shader = gl.createShader(stage)
-        gl.shaderSource(shader, "#version 300 es\n" + text)
-        gl.compileShader(shader)
-        gl.attachShader(program, shader)
-        gl.deleteShader(shader)
-      }
-      gl.linkProgram(program)
-      gl.useProgram(program)
-      gl.uniform1i(gl.getUniformLocation(program, "uTrial"), UNIT)
-      gl.bindRenderbuffer(gl.RENDERBUFFER, room)
-      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 1, 1)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, target)
-      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, room)
-      gl.viewport(0, 0, 1, 1)
-      gl.drawArrays(gl.POINTS, 0, 1)
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.deleteFramebuffer(target)
-      gl.deleteRenderbuffer(room)
-      gl.deleteProgram(program)
-    }
-    gl.deleteTexture(trial)
-    return pixel[1] && pixel[3]
+    clear()
   }
 
   choose(card)
@@ -1760,23 +1729,24 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
           open()
         }
         while (gl.getError()) if (gl.isContextLost()) return
-        if (format && !keeps()) {
-          // The card may be lost over them. Never ask for them again.
-          refused.add(name)
-          if (gl.isContextLost()) return
-          continue
-        }
-        const way = gl.TEXTURE_2D_ARRAY
+        const way = gl.TEXTURE_2D
         made = gl.createTexture()
         gl.activeTexture(gl.TEXTURE0 + UNIT)
         gl.bindTexture(way, made)
         for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(way, side, gl.CLAMP_TO_EDGE)
         gl.texParameteri(way, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(way, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
-        gl.texStorage3D(way, COPIES, kind, wide, high, layers)
+        gl.texStorage2D(way, COPIES, kind, wide, high)
         const error = gl.getError()
-        if (error !== gl.OUT_OF_MEMORY) return
+        if (!error || error !== gl.OUT_OF_MEMORY && !format) return
         gl.deleteTexture(made)
+        if (error !== gl.OUT_OF_MEMORY) {
+          // The driver names blocks that it does not take, and may have lost the card over them. Never ask for them again.
+          refused.add(name)
+          made = undefined
+          if (gl.isContextLost()) return
+          continue
+        }
         if (layers === 2) throw Error("The graphics card has no memory for the pictures of the library")
         layers = Math.max(2, layers >> 1)
         lost()
@@ -1784,7 +1754,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     },
     lost,
     stats: () => ({ missing: ask("rend_library_missing", at, 1), unsharp: ask("rend_library_unsharp", at, 1), used: ask("rend_library_used", at, 1),
-      layers, wide, high, sent, coming: jobs.size, decoding: !!decoding,
-      card: layers * wide * high * (format ? 1 : 4) * 85 / 64 }),
+      wide, high, sent, coming: jobs.size, decoding: !!decoding,
+      card: wide * high * (format ? 1 : 4) * 85 / 64 }),
   }
 }

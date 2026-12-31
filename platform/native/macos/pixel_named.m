@@ -33,8 +33,8 @@
 
 static const void *world;
 static pieces_Library *state;
-static id<MTLTexture> stack;
-static uint32_t layers, pack;
+static id<MTLTexture> sheet;
+static uint32_t layers, held, pack; // `held` are the layers of `sheet`.
 static int file = -1;
 static id<MTLCommandBuffer> copies; // For what goes to the card in this refresh.
 static id<MTLBlitCommandEncoder> to;
@@ -83,7 +83,7 @@ void library_copy(LibraryRoom room, const LibraryCopy *c) {
         }
     }
     [to copyFromBuffer:(__bridge id<MTLBuffer>)room.own sourceOffset:c->at sourceBytesPerRow:c->row sourceBytesPerImage:0
-        sourceSize:MTLSizeMake(c->width, c->height, 1) toTexture:stack destinationSlice:c->layer destinationLevel:c->level
+        sourceSize:MTLSizeMake(c->width, c->height, 1) toTexture:sheet destinationSlice:0 destinationLevel:c->level
         destinationOrigin:MTLOriginMake(c->x, c->y, 0)];
 }
 
@@ -103,13 +103,13 @@ uint32_t library_ask(LibraryCall call, uint32_t a, uint32_t b, uint32_t act[8]) 
     return 0;
 }
 
-static id<MTLTexture> made(uint32_t count) {
+enum { SIDE = 16384 }; // Every Mac that draws with Metal 3 has textures with sides of so many texels.
+
+static id<MTLTexture> made(void) {
     MTLTextureDescriptor *form = [MTLTextureDescriptor new];
-    form.textureType = MTLTextureType2DArray;
     form.pixelFormat = pack ? MTLPixelFormatBC7_RGBAUnorm : MTLPixelFormatRGBA8Unorm;
     form.width = rend_library_side(state, 1, 0);
     form.height = rend_library_side(state, 1, 1);
-    form.arrayLength = count;
     form.mipmapLevelCount = 4;
     form.storageMode = MTLStorageModePrivate;
     form.usage = MTLTextureUsageShaderRead;
@@ -130,14 +130,18 @@ bool named_open(const void *of, char error[512]) {
     size_t words;
     const uint32_t *table = library_table(&words);
     if (rend_library_size() != sizeof *state || !(state = calloc(1, sizeof *state))) return refuse(error, "no memory for the library");
-    layers = rend_library_open(state, 1, table, words, REND_LIBRARY_MEMORY * 1024, pack != 0);
+    layers = rend_library_open(state, 1, table, words, REND_LIBRARY_MEMORY * 1024, pack != 0, SIDE);
     if (layers < 2) return refuse(error, "Give library.memoryMiB room for at least two layers");
-    if (stack) layers = (uint32_t)stack.arrayLength; // A game that takes over has the same settings and gets the same memory.
-    while (layers > 1 && !stack && !(stack = made(layers))) layers = layers == 3 ? 2 : layers / 2;
-    if (!stack) return refuse(error, "The graphics card has no memory for the pictures of the library");
-    rend_library_lost(state, 1, layers);
+    if (held) layers = held; // A game that takes over has the same settings and gets the same memory.
+    for (;;) {
+        rend_library_lost(state, 1, layers);
+        if (sheet || (sheet = made())) break;
+        if (layers == 2) return refuse(error, "The graphics card has no memory for the pictures of the library");
+        layers = layers == 3 ? 2 : layers / 2;
+    }
+    held = layers;
     library_card(pack);
-    quads_library(stack);
+    quads_library(sheet);
     return true;
 }
 
@@ -189,7 +193,7 @@ const char *named_try(void *library, const void *copy, uint32_t *list, uint32_t 
     size_t size;
     const uint32_t *table = library_table(&size);
     pieces_Library *trial = calloc(1, sizeof *trial);
-    const char *wrong = !trial || g.library_open(trial, 1, table, size, REND_LIBRARY_MEMORY * 1024, pack != 0) < 2 ? "library_open"
+    const char *wrong = !trial || g.library_open(trial, 1, table, size, REND_LIBRARY_MEMORY * 1024, pack != 0, SIDE) < 2 ? "library_open"
         : !g.library_settle(copy, 1, trial, 1, list, words, REND_WIDTH, REND_HEIGHT, 0) ? "library_settle" : NULL;
     free(trial);
     if (!wrong) tried = g;

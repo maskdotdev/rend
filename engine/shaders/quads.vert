@@ -8,7 +8,7 @@ uniform vec2 uScreen; // how many pixels of the screen that covers
 uniform sampler2D uAtlas;
 // @PAGE@ uniform sampler2D uPage@N@;
 // @PIECES@ uniform highp sampler2DArray uPieces;
-// @LIBRARY@ uniform highp sampler2DArray uLibrary;
+// @LIBRARY@ uniform highp sampler2D uLibrary;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
 // @VALUES@ flat out uvec4 vValues; // the numbers of this picture, which take the first two boxes
@@ -57,14 +57,15 @@ void main() {
     // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
     // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
-    // @LIBRARY@ // The host has put into `from` where a picture lies in squares of 8 texels, the layer and how often the sides of what is
-    // @LIBRARY@ // there are halved. The pixels get a source on a sheet as large as if nothing were. The rest goes above the page.
+    // @LIBRARY@ // The host has put into `from` where a picture lies in squares of 8 texels, and above how often the sides of what is
+    // @LIBRARY@ // there are halved. The pixels get a source on a sheet as large as if nothing were, counted from the last multiple of 256
+    // @LIBRARY@ // squares, or `from` could not hold it. Those multiples and the halves go above the page.
     // @LIBRARY@ uint halved = 0u;
     // @LIBRARY@ if (vPage == 15u) {
-    // @LIBRARY@     halved = aPlace.w >> 21u & 3u;
-    // @LIBRARY@     vSheet = vec2(textureSize(uLibrary, 0).xy) * float(1u << halved);
-    // @LIBRARY@     vQuad.x = (aPlace.w & 255u | (aPlace.w & 65280u) << 8u) << (3u + halved);
-    // @LIBRARY@     vPage |= (aPlace.w >> 16u & 31u) << 4u | halved << 9u;
+    // @LIBRARY@     halved = aPlace.w >> 22u & 3u;
+    // @LIBRARY@     vSheet = vec2(textureSize(uLibrary, 0)) * float(1u << halved);
+    // @LIBRARY@     vQuad.x = (aPlace.w & 255u | (aPlace.w >> 11u & 255u) << 16u) << (3u + halved);
+    // @LIBRARY@     vPage |= (aPlace.w >> 8u & 7u) << 4u | (aPlace.w >> 19u & 7u) << 7u | halved << 10u;
     // @LIBRARY@ }
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.

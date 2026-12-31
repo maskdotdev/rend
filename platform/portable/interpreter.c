@@ -172,7 +172,7 @@ static const Signature methods[VM_METHODS] = {
 #endif
 #endif
 #ifdef REND_LIBRARY
-    [VM_LIBRARY_SIZE] = {"rend_library_size", 0, 1, false}, [VM_LIBRARY_OPEN] = {"rend_library_open", 6, 1, false},
+    [VM_LIBRARY_SIZE] = {"rend_library_size", 0, 1, false}, [VM_LIBRARY_OPEN] = {"rend_library_open", 7, 1, false},
     [VM_LIBRARY_SIDE] = {"rend_library_side", 3, 1, false}, [VM_LIBRARY_SETTLE] = {"rend_library_settle", 9, 1, false},
     [VM_LIBRARY_BUDGET] = {"rend_library_budget", 5, 0, false}, [VM_LIBRARY_NEXT] = {"rend_library_next", 4, 1, false},
     [VM_LIBRARY_ARRIVED] = {"rend_library_arrived", 4, 1, false}, [VM_LIBRARY_DECODE] = {"rend_library_decode", 2, 1, false},
