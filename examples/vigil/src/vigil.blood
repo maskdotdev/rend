@@ -1,0 +1,268 @@
+namespace vigil
+
+// Vigil with a window. The rules are in the folder `room`. This shows them, and says what the player holds.
+//
+// Arrows or WASD walk and Space strikes in that direction. With a mouse and keys, a click strikes towards the pointer. With a
+// finger or the mouse alone, hold to walk there and tap to strike there. 1 to 4 call something to the others.
+//
+// A blow shows in the step in which it lands, because the window asks the same question as the room, about the same places.
+// The room says so a moment later. If it does not, the foe is there again.
+
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+const UP: u32 = 4
+const DOWN: u32 = 8
+const PRESS: u32 = 16 // a finger, or the button of a mouse
+const STRIKE: u32 = 256
+const CALL: u32 = 512 // the first of four
+
+const TAP: u32 = 9 // steps. A press that lasts longer is walking
+const KEYED: u32 = 240 // steps for which a hand on the keys is remembered
+const WISH: u32 = 12 // steps for which a strike waits until there is one
+const CLAIM: u32 = 90 // steps in which the room has to say that a foe is gone
+const FLASH: u32 = 12
+const SPEAKS: u32 = 150 // steps for which a call shows
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    pub room: rules.Window = rules.Window.new(),
+    pub time: u32 = 0,
+    pub held: u32 = 0, pub pressed: u32 = 0, pub keyed: u32 = 0,
+    pub wish: u32 = 0, pub aims: u32 = 0, pub aim_x: i32 = 0, pub aim_y: i32 = 0,
+    pub dash: u32 = 0, pub met: [u32; 2] = [0u32; 2], // the foes that the own strike met
+    pub hits: [u32; 64] = [0u32; 64], // steps for which each foe still flashes
+    pub lost: [u32; 64] = [0u32; 64], // steps for which each is taken for dead before the room says so
+    pub blows: [u32; 64] = [0u32; 64], // that the room did not confirm yet
+    pub hurts: [u32; 16] = [0u32; 16],
+    pub calls: [u32; 16] = [0u32; 16], pub said: [u32; 16] = [0u32; 16],
+    pub light: u32 = 60, pub dims: u32 = 0, pub gains: u32 = 0, // how the light changed lately
+    pub shake: u32 = 0, pub dawn: u32 = 0, pub rested: u32 = 0,
+    pub falls: rend.Bursts = rend.Bursts {}, pub sparks: rend.Bursts = rend.Bursts {},
+    pub slain: u32 = 0, pub claimed: u32 = 0, pub confirmed: u32 = 0, pub refused: u32 = 0
+}
+
+/// The body that the player steers, as the rules have it now.
+fn World.me(w: World) -> Option<rules.Bearer> { if w.room.state == rooms.PLAYING || w.room.state == rooms.AWAY { w.room.own() } else { .None } }
+
+/// From the player to the place under the pointer.
+fn pointed(me: rules.Bearer, input: rend.play.Input) -> (i32, i32) {
+    (input.x.to_i32() * rules.POINT - me.x.to_i32(), input.y.to_i32() * rules.POINT - me.y.to_i32())
+}
+
+/// A strike in about the direction of a foe goes to that foe. Keys know only eight directions.
+fn World.bends(w: World, me: rules.Bearer, x: i32, y: i32) -> (i32, i32) {
+    let (fx, fy) = rules.toward(x, y)
+    let best = 60i32 // in 127ths, how far beside the way it may be
+    let to = (fx, fy)
+    for n in 0..64u64 {
+        let f = w.room.foe(n) ?? continue
+        if w.lost[n] > 0 || f.does(w.room.tick + 4) == rules.RISES { continue }
+        let at = f.at(w.room.tick + 4)
+        let (dx, dy) = (at.x - me.x.to_i32(), at.y - me.y.to_i32())
+        if !rules.near(0, 0, dx, dy, 130 * rules.POINT) { continue }
+        let (tx, ty) = rules.toward(dx, dy)
+        let beside = (tx * fy - ty * fx).abs() / 127
+        if tx * fx + ty * fy <= 0 || beside >= best { continue }
+        best = beside
+        to = (tx, ty)
+    }
+    to
+}
+
+fn World.holds(mut w: World, input: rend.play.Input, fresh: u32, tapped: bool) -> rooms.Hold {
+    let me = w.me() ?? return rooms.Hold {}
+    let x: i32 = 0
+    let y: i32 = 0
+    if input.keys & LEFT != 0 { x -= 127 }
+    if input.keys & RIGHT != 0 { x += 127 }
+    if input.keys & UP != 0 { y -= 127 }
+    if input.keys & DOWN != 0 { y += 127 }
+    w.keyed = if x != 0 || y != 0 { KEYED } else { w.keyed.saturating_sub(1) }
+    let (px, py) = pointed(me, input)
+    if input.keys & PRESS != 0 && w.pressed > TAP && w.keyed == 0 && !rules.near(0, 0, px, py, 14 * rules.POINT) {
+        let (tx, ty) = rules.toward(px, py)
+        x = tx
+        y = ty
+    }
+    if fresh & STRIKE != 0 {
+        w.wish = WISH
+        w.aim_x = 0
+        w.aim_y = 0
+    }
+    if (fresh & PRESS != 0 && w.keyed > 0) || (tapped && w.keyed == 0) {
+        w.wish = WISH
+        w.aim_x = px
+        w.aim_y = py
+    }
+    let keys = 0u16
+    if w.wish > 0 {
+        w.wish -= 1
+        if me.sparks > 0 && me.dash <= 1 && me.hearts > 0 {
+            if w.aim_x == 0 && w.aim_y == 0 {
+                let (tx, ty) = if x != 0 || y != 0 { w.bends(me, x, y) } else { w.bends(me, me.fx, me.fy) }
+                w.aim_x = tx
+                w.aim_y = ty
+            }
+            keys = rules.STRIKE
+            w.wish = 0
+            w.aims = 3
+        }
+    }
+    // The direction stays for a moment, because the room takes the key with the next tick and not with this step.
+    if w.aims > 0 {
+        w.aims -= 1
+        let (tx, ty) = rules.toward(w.aim_x, w.aim_y)
+        x = tx
+        y = ty
+    }
+    rooms.Hold { keys, x: x.to_i8(), y: y.to_i8() }
+}
+
+/// What the room says happened. Whatever showed already does not show twice.
+fn World.hears(mut w: World) {
+    for n in 0..16u64 {
+        let s = w.room.slain(n) ?? continue
+        let i = s.number.to_u64()
+        if s.by == w.room.seat { w.slain += 1 }
+        if w.lost[i] > 0 { w.lost[i] = 0; w.blows[i] = 0; if s.by == w.room.seat { w.confirmed += 1 }; continue }
+        w.fall(s.kind, s.x.to_i32(), s.y.to_i32(), 0)
+    }
+    for n in 0..16u64 {
+        let h = w.room.hit(n) ?? continue
+        let i = h.number.to_u64()
+        if h.by == w.room.seat && h.parried == 0 && w.blows[i] > 0 { w.blows[i] -= 1; w.confirmed += 1; continue }
+        if h.by == w.room.seat && h.parried != 0 { continue }
+        if h.parried == 0 { w.hits[i] = FLASH }
+        if w.room.foe(i) is .Some(f) { let at = f.at(w.room.tick); w.spark(if h.parried != 0 { CLANG } else { BLOOD }, at.x, at.y, 0) }
+    }
+    for n in 0..16u64 {
+        let h = w.room.hurt(n) ?? continue
+        w.hurts[h.seat.to_u64()] = 24
+        if w.room.bearer(h.seat.to_u64()) is .Some(b) { w.spark(EMBERS, b.x.to_i32(), b.y.to_i32(), 0) }
+        if h.seat == w.room.seat { w.shake = 24 }
+    }
+    for n in 0..8u64 {
+        let c = w.room.called(n) ?? continue
+        w.calls[c.seat.to_u64()] = SPEAKS
+        w.said[c.seat.to_u64()] = c.what
+    }
+    let night = w.room.night() ?? return
+    if night.light < w.light { w.dims = 30 } else if night.light > w.light { w.gains = 20 }
+    w.light = night.light
+    w.dawn = if night.state == rules.DAWN { std.num.min(w.dawn + 1, 240) } else { 0 }
+    w.rested = if night.state == rules.REST { w.rested + 1 } else { 0 }
+}
+
+/// Shows at once what the own strike will do.
+fn World.fights(mut w: World) {
+    for n in 0..64u64 {
+        w.hits[n] = w.hits[n].saturating_sub(1)
+        if w.room.foe(n).is_none() { w.lost[n] = 0; w.blows[n] = 0; continue }
+        if w.lost[n] == 0 { continue }
+        w.lost[n] -= 1
+        if w.lost[n] == 0 { w.blows[n] = 0; w.refused += 1 }
+    }
+    let me = w.me() ?? return
+    if me.dash > w.dash {
+        w.met = [0u32; 2]
+        w.spark(DUST, me.x.to_i32(), me.y.to_i32(), rend.bearing(-me.fx, -me.fy))
+    }
+    w.dash = me.dash
+    if me.dash == 0 { return }
+    for n in 0..64u64 {
+        let f = w.room.foe(n) ?? continue
+        if w.lost[n] > 0 || w.met[n / 32] >> (n % 32).to_u32() & 1 == 1 || !me.meets(f, w.room.tick) { continue }
+        w.met[n / 32] |= 1u32 << (n % 32).to_u32()
+        let at = f.at(w.room.tick)
+        let way = rend.bearing(me.fx, me.fy)
+        if me.parried(f, w.room.tick) { w.spark(CLANG, (at.x + me.x.to_i32()) / 2, (at.y + me.y.to_i32()) / 2, way + 32768); continue }
+        w.claimed += 1
+        w.blows[n] += 1
+        w.hits[n] = FLASH
+        if f.kind != rules.LORD && f.health <= w.blows[n] {
+            w.lost[n] = CLAIM
+            w.fall(f.kind, at.x, at.y, way)
+        } else { w.spark(BLOOD, at.x, at.y, way) }
+        w.shake = std.num.max(w.shake, 6)
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn receive(mut w: Self, kind: u32, words: [u32]) { w.room.receive(kind, words) }
+    fn send(w: Self, mut words: [u32]) -> u32 { w.room.send(mut words) }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.time += 1
+        let fresh = input.keys & (w.held ^ 0xffffffff)
+        let tapped = w.held & PRESS != 0 && input.keys & PRESS == 0 && w.pressed <= TAP
+        w.held = input.keys
+        w.pressed = if input.keys & PRESS != 0 { w.pressed + 1 } else { 0 }
+        let away = w.room.state != rooms.PLAYING && w.room.state != rooms.CONNECTING && w.room.state != rooms.AWAY && w.room.state != rooms.GONE
+        if away && fresh & (STRIKE | PRESS) != 0 {
+            let time = w.time
+            let held = w.held
+            w = World { time, held, room: w.room }
+            w.room.join()
+        }
+        let hold = w.holds(input, fresh, tapped)
+        w.room.step(hold)
+        w.shake = w.shake.saturating_sub(1)
+        w.dims = w.dims.saturating_sub(1)
+        w.gains = w.gains.saturating_sub(1)
+        for k in 0..16u64 { w.hurts[k] = w.hurts[k].saturating_sub(1); w.calls[k] = w.calls[k].saturating_sub(1) }
+        w.hears()
+        w.fights()
+        if w.room.state != rooms.PLAYING { return }
+        for n in 0..4u32 { if fresh & (CALL << n) != 0 { let _ = w.room.ask(rules.Call { what: n }); break } }
+    }
+
+    fn pad(rules: rend.play.Rules, screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 {
+        match button { 0 | 2 | 5 | 7 | 9 => STRIKE, 1 => CALL, 3 => CALL << 1, 4 => CALL << 2, 6 => CALL << 3, 12 => UP, 13 => DOWN, 14 => LEFT, 15 => RIGHT, _ => 0 }
+    }
+
+    /// 0 cuts down what is near and carries embers to the light.
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { w.plays() }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = if w.room.night() is .Some(n) { n.wave } else { 0 }
+        fields[1] = w.light
+        fields[2] = w.slain
+        fields[3] = w.claimed
+        fields[4] = w.confirmed
+        fields[5] = w.refused
+        6
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { w.shows(before, blend, mut c) }
+}
+
+/// A plain player for tests. The bot of the room plays better.
+fn World.plays(w: World) -> u32 {
+    if w.room.state != rooms.PLAYING { return if w.held == 0 && (w.room.state == rooms.OUT || w.room.state == rooms.OVER) { STRIKE } else { 0 } }
+    let me = w.room.own() ?? return 0
+    let (x, y) = (me.x.to_i32(), me.y.to_i32())
+    let goal = rules.Spot { x: rules.SEAL_X, y: rules.SEAL_Y }
+    let strikes = false
+    if me.embers < 4 || w.light >= 100 {
+        let best = 100000i32
+        for n in 0..64u64 {
+            let f = w.room.foe(n) ?? continue
+            let at = f.at(w.room.tick + 8)
+            let far = rules.apart(x, y, at.x, at.y)
+            if w.lost[n] == 0 && far < best { best = far; goal = at; strikes = far < 105 * rules.POINT && f.does(w.room.tick + 4) != rules.RISES }
+        }
+        for n in 0..48u64 {
+            let e = w.room.ember(n) ?? continue
+            let far = rules.apart(x, y, e.x.to_i32(), e.y.to_i32()) + 60 * rules.POINT
+            if far < best { best = far; goal = rules.Spot { x: e.x.to_i32(), y: e.y.to_i32() }; strikes = false }
+        }
+    }
+    let keys = 0u32
+    let slack = 12 * rules.POINT
+    if goal.x < x - slack { keys |= LEFT } else if goal.x > x + slack { keys |= RIGHT }
+    if goal.y < y - slack { keys |= UP } else if goal.y > y + slack { keys |= DOWN }
+    if strikes && me.sparks > 0 && w.held & STRIKE == 0 { keys |= STRIKE }
+    keys
+}

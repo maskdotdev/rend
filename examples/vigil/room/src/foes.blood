@@ -1,0 +1,83 @@
+namespace rules
+
+// Whatever comes out of the dark walks in straight stretches, and says each a quarter of a second before it begins. So a
+// foe is where a formula puts it: every player sees it in the very tick that they steer, however far away the server is,
+// and what they see is what the room judges. It also costs next to nothing, because a foe only thinks at a corner.
+//
+// A `Foe` is two stretches: from x, y to x1, y1 in `first` ticks from the tick `from` on, doing `act`, and then to x2, y2
+// in `second` ticks, doing `next`.
+
+pub const MOTH: u32 = 0 // flies into the light and dims it
+pub const SKITTER: u32 = 1 // hunts the bearers
+pub const SENTINEL: u32 = 2 // behind a shield. Its charge goes through everybody
+pub const LORD: u32 = 3 // the last one
+
+pub const RISES: u32 = 0 // it only appears, and nothing touches it
+pub const WALKS: u32 = 1
+pub const AIMS: u32 = 2 // it stands and shows where it will leap
+pub const LEAPS: u32 = 3 // this hurts
+pub const RESTS: u32 = 4 // no shield
+pub const BURNS: u32 = 5 // it reaches the light when this ends
+pub const SLAMS: u32 = 6 // a ring runs over the floor when this ends
+pub const CALLS: u32 = 7 // others come when this ends
+
+/// Ticks that a stretch is known before it begins. No stretch is shorter than this.
+pub const LEAD: u32 = 15
+pub const FIRE: u32 = 5 // embers with which a strike breaks a shield
+pub const WAVE: i32 = 64 // how far a ring runs in one tick
+pub const FADES: u32 = 105 // ticks after which a ring is gone
+
+/// Where it is in a tick.
+pub fn Foe.at(f: Foe, tick: u32) -> Spot {
+    if tick <= f.from { return Spot { x: f.x.to_i32(), y: f.y.to_i32() } }
+    let gone = tick - f.from
+    if gone < f.first { return Spot { x: along(f.x, f.x1, gone, f.first), y: along(f.y, f.y1, gone, f.first) } }
+    let more = std.num.min(gone - f.first, f.second)
+    Spot { x: along(f.x1, f.x2, more, f.second), y: along(f.y1, f.y2, more, f.second) }
+}
+
+fn along(from: u32, to: u32, part: u32, whole: u32) -> i32 {
+    let a = from.to_i32()
+    if whole == 0 { return to.to_i32() }
+    a + (to.to_i32() - a) * part.to_i32() / whole.to_i32()
+}
+
+/// What it does in a tick.
+pub fn Foe.does(f: Foe, tick: u32) -> u32 { if tick < f.from + f.first { f.act } else { f.next } }
+
+/// Where it looks. Whoever stands still still leans a little to one side.
+pub fn Foe.looks(f: Foe, tick: u32) -> (i32, i32) {
+    if tick < f.from + f.first { (f.x1.to_i32() - f.x.to_i32(), f.y1.to_i32() - f.y.to_i32()) }
+    else { (f.x2.to_i32() - f.x1.to_i32(), f.y2.to_i32() - f.y1.to_i32()) }
+}
+
+/// How wide it is, from its middle.
+pub fn girth(kind: u32) -> i32 { match kind { MOTH => 20 * POINT, SKITTER => 22 * POINT, SENTINEL => 30 * POINT, _ => 58 * POINT } }
+
+/// Whether a strike of this bearer meets it in this tick. A window asks this too, so a blow is seen at once.
+pub fn Bearer.meets(b: Bearer, f: Foe, tick: u32) -> bool {
+    if b.dash == 0 || f.does(tick) == RISES { return false }
+    let at = f.at(tick)
+    near(b.x.to_i32(), b.y.to_i32(), at.x, at.y, girth(f.kind) + 14 * POINT)
+}
+
+/// Whether its shield stops this strike. The shield is in front, and down while it rests or charges.
+pub fn Bearer.parried(b: Bearer, f: Foe, tick: u32) -> bool {
+    if f.kind != SENTINEL || b.embers >= FIRE { return false }
+    let does = f.does(tick)
+    if does != WALKS && does != AIMS { return false }
+    let (x, y) = f.looks(tick)
+    let (tx, ty) = toward(x, y)
+    b.fx * tx + b.fy * ty < -5000 // more than from the side
+}
+
+/// The width of a leap, for those in its way.
+pub fn bite(kind: u32) -> i32 { match kind { SKITTER => 24 * POINT, SENTINEL => 34 * POINT, _ => 56 * POINT } }
+
+/// Whether the ring runs over this place in this tick.
+pub fn Ring.meets(r: Ring, x: i32, y: i32, tick: u32) -> bool {
+    if tick <= r.from { return false }
+    let far = (tick - r.from).to_i32() * WAVE
+    let away = apart(x, y, r.x.to_i32(), r.y.to_i32())
+    away <= far && away > far - 120
+}

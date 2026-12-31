@@ -1,0 +1,99 @@
+namespace rules
+
+// What comes in which wave, how much of it, and from where.
+
+/// Moths, skitters, sentinels and lords for one bearer, and in how many ticks all of them have come.
+struct Wave { moths: u32, skitters: u32 = 0, sentinels: u32 = 0, lords: u32 = 0, within: u32 }
+
+pub const WAVES: u32 = 8
+
+fn wave(n: u32) -> Wave {
+    match n {
+        1 => Wave { moths: 7, within: 900 },
+        2 => Wave { moths: 0, skitters: 6, within: 900 },
+        3 => Wave { moths: 8, skitters: 4, within: 960 },
+        4 => Wave { moths: 6, sentinels: 1, within: 840 },
+        5 => Wave { moths: 22, within: 780 }, // a cloud of them
+        6 => Wave { moths: 0, skitters: 7, sentinels: 2, within: 1080 },
+        7 => Wave { moths: 12, skitters: 7, sentinels: 1, within: 1080 },
+        _ => Wave { moths: 14, skitters: 0, lords: 1, within: 1800 }
+    }
+}
+
+/// The night goes on: a wave begins, somebody comes out of the dark, a wave is over, or all of it is.
+fn Vigil.goes(mut z: Vigil) {
+    if z.light == 0 { z.ends(OUT); return }
+    if z.state == REST {
+        if z.tick < z.until { return }
+        z.wave += 1
+        z.state = FIGHT
+        z.until = z.tick // when it began
+        z.crew = 0
+        for i in 0..16u64 { z.crew += z.people[i].there }
+        let w = wave(z.wave)
+        // Four together do more than four times as much as one, but not by much.
+        let more = z.crew.saturating_sub(1)
+        z.to_come = [w.moths + w.moths * more * 6 / 10, w.skitters + w.skitters * more * 6 / 10, w.sentinels + w.sentinels * more / 4, w.lords]
+        z.gap = std.num.max(w.within / std.num.max(z.left(), 1), 4)
+        z.comes = z.tick + 1
+        z.moves = z.tick
+        return
+    }
+    if z.to_come[0] + z.to_come[1] + z.to_come[2] + z.to_come[3] > 0 { if z.tick >= z.comes && z.alive < 60 { z.enters(); z.comes = z.tick + z.gap } }
+    else if z.alive == 0 {
+        z.waves[(z.wave - 1).to_u64()] = z.tick - z.until
+        if z.wave == WAVES { z.ends(DAWN); return }
+        z.state = REST
+        z.until = z.tick + PAUSE
+        for i in 0..16u64 { if z.people[i].there != 0 { if z.bearers[i].hearts == 0 { z.stands(i, HEARTS) } else { z.bearers[i].hearts = HEARTS } } }
+    }
+}
+
+fn Vigil.ends(mut z: Vigil, how: u32) {
+    z.state = how
+    z.ended = z.tick
+    z.until = z.tick + AFTER
+}
+
+/// One more of those that are still to come. They come through a gate that wanders, so that everybody has to turn.
+fn Vigil.enters(mut z: Vigil) {
+    if z.tick >= z.moves { z.gate = z.roll(65536); z.moves = z.tick + 200 + z.roll(200) }
+    let kind = LORD
+    if z.to_come[3] == 0 {
+        let pick = z.roll(z.to_come[0] + z.to_come[1] + z.to_come[2])
+        kind = MOTH
+        while pick >= z.to_come[kind.to_u64()] { pick -= z.to_come[kind.to_u64()]; kind += 1 }
+    }
+    z.to_come[kind.to_u64()] -= 1
+    let turn = (z.gate + z.roll(12000) + if z.crew > 3 && z.roll(2) == 0 { 32768 } else { 0 }) & 65535
+    let (cx, cy) = around(turn)
+    let at = floor(SEAL_X + cx * 460 * POINT / 1024, SEAL_Y + 60 * POINT + cy * 236 * POINT / 1024)
+    z.born(kind, at)
+}
+
+/// A point on a circle of 1024, for one of 65,536 directions. Straight between sixteen corners is round enough for a gate.
+fn around(turn: u32) -> (i32, i32) {
+    let x: [i32; 17] = [1024, 946, 724, 392, 0, -392, -724, -946, -1024, -946, -724, -392, 0, 392, 724, 946, 1024]
+    let n = (turn / 4096).to_u64()
+    let part = (turn % 4096).to_i32()
+    let m = (n + 12) % 16
+    (x[n] + (x[n + 1] - x[n]) * part / 4096, x[m] + (x[m + 1] - x[m]) * part / 4096)
+}
+
+fn Vigil.born(mut z: Vigil, kind: u32, at: Spot) {
+    for _ in 0..64 {
+        z.slot = (z.slot + 1) % 64
+        if z.beasts[z.slot.to_u64()].alive == 0 { break }
+    }
+    let n = z.slot.to_u64()
+    if z.beasts[n].alive != 0 { return }
+    z.alive += 1
+    let more = z.crew.saturating_sub(1)
+    let hp = match kind { MOTH => 1, SKITTER => 1, SENTINEL => 3 + z.crew / 4, _ => 22 + 12 * more }
+    let (x, y) = (at.x.to_u32(), at.y.to_u32())
+    // It leans toward the light, so that it looks there from the first moment.
+    let lean = floor(at.x + (SEAL_X - at.x) / 60, at.y + (SEAL_Y - at.y) / 60)
+    let up = if kind == LORD { 90 } else { 45 }
+    let f = Foe { number: n.to_u32(), kind, x, y, x1: x, y1: y, x2: lean.x.to_u32(), y2: lean.y.to_u32(), from: z.tick, first: 16, second: up, act: RISES, next: RISES, health: pips(hp, hp) }
+    z.beasts[n] = Beast { alive: 1, hp, most: hp, thinks: z.tick + 16 + up - LEAD, path: f }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "games.rend.vigil", "title": "Vigil", "display": "Vigil",
+  "description": "Up to sixteen keep one light alive until the morning. A strike is a leap forward, through whatever stands there. Bring the embers of the fallen to the light.",
+  "renderer": "quads", "width": 960, "height": 540, "room": "room",
+  "presentation": { "quads": 6000, "atlas": { "from": "vigil", "art": "cast.png" }, "background": ["@examples/riftfall/assets/chambers/4.webp"] },
+  "keys": 8191, "touch": false,
+  "bindings": {
+    "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "ArrowUp": 4, "KeyW": 4, "ArrowDown": 8, "KeyS": 8,
+    "Space": 256, "KeyJ": 256, "KeyZ": 256, "Digit1": 512, "Digit2": 1024, "Digit3": 2048, "Digit4": 4096
+  },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8, "primary": 16, "point": 32 }, "buttons": {},
+  "waits": "It waits for its room.",
+  "policies": ["keeper"],
+  "metrics": { "wave": "last", "light": "last", "slain": "last", "claimed": "last", "confirmed": "last", "refused": "last" },
+  "tape": { "magic": ["VGL1"], "extension": "vgl" }
+}

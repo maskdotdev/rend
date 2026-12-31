@@ -1,0 +1,496 @@
+namespace vigil
+
+// How the night looks. Nothing here changes the world.
+//
+// First the floor and everybody on it, the lower ones in front. Then the dark falls on all of that, and lights take some of
+// it away again. What shines, such as flames, embers and warnings, comes after the dark, and the words come last.
+
+// Painted capitals. `./rend art vigil` prints them beside the sheet.
+const FACE: rend.Letters = rend.Letters { x: 592, y: 360, w: 28, h: 38, columns: 12, widths: [
+        9, 10, 13, 19, 20, 25, 25, 8, 16, 16, 13, 16, 9, 13, 9, 15, 22, 14, 21, 20,
+        21, 19, 22, 19, 21, 22, 9, 9, 17, 16, 16, 16, 25, 23, 23, 25, 25, 21, 20, 25,
+        25, 14, 14, 25, 21, 25, 25, 25, 23, 25, 25, 21, 22, 25, 23, 25, 25, 23, 22,
+    ] }
+/// The cloak of each seat.
+const CLOAKS: [u32; 16] = [0xf0525aff, 0x4fa3f0ff, 0xffc23cff, 0xa877f5ff, 0x3fd69aff, 0xff86c2ff, 0x5fe0f0ff, 0xe0985aff,
+    0xc4e650ff, 0xf0f4f8ff, 0xff8238ff, 0x7486ffff, 0xdc5aa8ff, 0x8cc468ff, 0xfff08cff, 0x9caabcff]
+
+const FLAME: u32 = 3 // among the symbols
+const HEART: u32 = 8
+const SLASH: u32 = 0
+const SHIELD: u32 = 6
+const P: i32 = 16 // rules.POINT
+
+const CLANG: u32 = 0 // a strike that a shield stopped
+const BLOOD: u32 = 1 // a strike that something survived
+const EMBERS: u32 = 2 // a bearer is hurt
+const DUST: u32 = 3 // a strike begins
+
+/// The first four belong to `spark` and the others to `fall`.
+const SPARKS: [rend.Recipe; 5] = [
+    rend.Recipe { count: 16, life: [10, 22], speed: [60, 150], cone: 26000, drag: 60, size: [40, 70], grow: 60, colors: [0xffffffff, 0xcfe6ffff, 0x7fb0ffc0, 0x4060ff00], add: true, streak: 700 },
+    rend.Recipe { count: 12, life: [12, 26], speed: [30, 110], cone: 24000, drag: 70, size: [50, 110], grow: 60, colors: [0xffd0ffff, 0xd070ffff, 0x8030e0b0, 0x40108000], add: true, streak: 300 },
+    rend.Recipe { count: 22, life: [20, 46], speed: [30, 130], drag: 50, gravity: 700, size: [50, 100], grow: 80, colors: [0xffffc0ff, 0xffa040ff, 0xff5020c0, 0xa0200000], add: true },
+    rend.Recipe { count: 7, life: [14, 26], speed: [10, 50], cone: 16000, scatter: 120, drag: 80, gravity: -200, size: [160, 280], grow: 420, colors: [0x8f9cc850, 0x7f8cb840, 0x6f7ca820, 0x5f6c9800] },
+    rend.Recipe { count: 1, life: [16, 16], size: [900, 900], grow: 420, colors: [0xffffffa0, 0xffc0ff70, 0xb060ff30, 0x6020c000], add: true }
+]
+const FALLS: [rend.Recipe; 4] = [
+    // Smoke, dust of wings, splinters and one flash.
+    rend.Recipe { count: 7, life: [24, 44], speed: [8, 40], scatter: 200, drag: 50, gravity: -160, size: [260, 520], grow: 440, colors: [0x2a1440c0, 0x22103890, 0x180c3050, 0x10082000] },
+    rend.Recipe { count: 18, life: [24, 60], speed: [16, 96], scatter: 160, drag: 60, gravity: -120, size: [40, 90], grow: 60, colors: [0xffe0ffff, 0xd080ffff, 0x9040ffb0, 0x40108000], add: true },
+    rend.Recipe { grain: .Disc, count: 14, life: [26, 50], speed: [40, 150], cone: 40000, drag: 30, gravity: 1800, size: [30, 80], grow: 120, colors: [0x5a3a78ff, 0x46305eff, 0x322244ff, 0x20143000] },
+    rend.Recipe { count: 1, life: [12, 12], size: [1300, 1300], grow: 480, colors: [0xffffffc0, 0xff90ff70, 0x9040ff30, 0x40108000], add: true }
+]
+
+fn World.spark(mut w: World, what: u32, x: i32, y: i32, way: u32) {
+    let looks = match what { CLANG => 0b10001u32, BLOOD => 0b10010, EMBERS => 0b00100, _ => 0b01000 }
+    let up = if what == DUST { 2 * P } else { 22 * P }
+    w.sparks.begin(rend.Burst { looks, x, y: y - up, born: w.time, seed: w.time ^ x.to_u32() << 8, turn: way & 65535 })
+}
+
+fn World.fall(mut w: World, kind: u32, x: i32, y: i32, way: u32) {
+    let looks = match kind { MOTH => 0b1010u32, SKITTER => 0b1111, _ => 0b1111 }
+    w.falls.begin(rend.Burst { looks, x, y: y - 18 * P, born: w.time, seed: w.time ^ y.to_u32() << 8, turn: way & 65535 })
+}
+
+const MOTH: u32 = 0
+const SKITTER: u32 = 1
+const SENTINEL: u32 = 2
+
+fn swing(turn: u32, size: i32) -> i32 { (rend.sin(turn & 65535).to_i64() * size.to_i64() / 65536).to_i32() }
+fn sway(turn: u32, size: i32) -> i32 { swing(turn + 16384, size) }
+
+/// One color on the way to another, in thousandths.
+fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let out = 0u32
+    for n in 0..4u32 {
+        let (x, y) = (a >> n * 8 & 255, b >> n * 8 & 255)
+        out |= (x * (1000 - part) + y * part) / 1000 << n * 8
+    }
+    out
+}
+
+fn symbol(n: u32) -> rend.Rect { rend.Rect { x: 360 + n % 4 * 56, y: 350 + n / 4 * 56, w: 56, h: 56 } }
+fn knight(n: u32) -> rend.Rect { rend.Rect { x: n % 4 * 100, y: n / 4 * 86, w: 100, h: 86 } }
+fn cloak(n: u32) -> rend.Rect { rend.Rect { x: 400 + n % 4 * 100, y: n / 4 * 86, w: 100, h: 86 } }
+
+/// The moment that a picture shows, in 65536ths of a tick of the room.
+fn World.clock(w: World) -> i64 { w.room.tick.to_i64() * 65536 - 65536 + w.room.phase().to_i64() }
+
+/// Where a foe is in between two ticks.
+fn hovers(f: rules.Foe, clock: i64) -> (i32, i32) {
+    let tick = std.num.max(clock >> 16, 0).to_u32()
+    let part = (clock & 65535) >> 8
+    let (a, b) = (f.at(tick), f.at(tick + 1))
+    (rend.between(a.x, b.x, part.to_u32()), rend.between(a.y, b.y, part.to_u32()))
+}
+
+/// Everything of one picture that several parts of it need.
+@derive(Copy)
+struct Look { clock: i64, tick: u32, time: u32, blend: u32, xs: [i32; 80] = [0i32; 80], ys: [i32; 80] = [0i32; 80], there: [bool; 80] = [false; 80], runs: [bool; 16] = [false; 16] }
+
+fn World.look(w: World, before: World, blend: u32) -> Look {
+    let (was, now) = (before.clock(), w.clock())
+    // After a jump the picture begins anew.
+    if now < was || now - was > 65536 * 8 { was = now }
+    let clock = was + (now - was) * blend.to_i64() / 256
+    let l = Look { clock, tick: std.num.max(clock >> 16, 0).to_u32(), time: w.time, blend }
+    for k in 0..16u64 {
+        let b = w.room.bearer(k) ?? continue
+        let a = before.room.bearer(k) ?? b
+        if rules.apart(a.x.to_i32(), a.y.to_i32(), b.x.to_i32(), b.y.to_i32()) > 60 * P { a = b }
+        l.there[k] = true
+        l.xs[k] = rend.between(a.x.to_i32(), b.x.to_i32(), blend)
+        l.ys[k] = rend.between(a.y.to_i32(), b.y.to_i32(), blend)
+        l.runs[k] = a.x != b.x || a.y != b.y
+    }
+    for n in 0..64u64 {
+        let f = w.room.foe(n) ?? continue
+        if w.lost[n] > 0 { continue }
+        l.there[n + 16] = true
+        let (x, y) = hovers(f, clock)
+        l.xs[n + 16] = x
+        l.ys[n + 16] = y
+    }
+    l
+}
+
+fn World.shows(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    let l = w.look(before, blend)
+    let night = w.room.night() ?? rules.Night { state: rules.DARK, light: 60 }
+    let jolt = (w.shake * 256 - std.num.min(blend, w.shake * 256)).to_i32() / 256
+    c.look(rend.Camera { x: 480 * P + swing(w.time * 21000, jolt * 5), y: 270 * P + swing(w.time * 15000 + 9000, jolt * 4), unit: P.to_u32() })
+    c.backdrop(rend.area(-16 * P, -9 * P, 992 * P, 558 * P), 0xffffffff)
+    w.floor(l, night, mut c)
+
+    // Whoever stands lower stands in front.
+    let order = [0u32; 80]
+    let many = 0u64
+    for n in 0..80u64 {
+        if !l.there[n] { continue }
+        let key = (l.ys[n] + 4096).to_u32() << 8 | n.to_u32()
+        let at = many
+        while at > 0 && order[at - 1] > key { order[at] = order[at - 1]; at -= 1 }
+        order[at] = key
+        many += 1
+    }
+    for n in 0..many {
+        let who = (order[n] & 255).to_u64()
+        if who < 16 { w.person(l, who, mut c) } else { w.beast(l, who - 16, mut c) }
+    }
+    w.falls.draw(FALLS, rend.moment(before.time, w.time, blend), mut c)
+
+    w.dark(l, night, mut c)
+    w.shines(l, night, mut c)
+    w.sparks.draw(SPARKS, rend.moment(before.time, w.time, blend), mut c)
+    w.marks(l, mut c)
+    c.stage()
+    w.board(l, night, mut c)
+}
+
+/// What lies flat: the seal, shadows, rings and the ways of whoever is about to leap.
+fn World.floor(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
+    for n in 0..80u64 {
+        if !l.there[n] { continue }
+        let wide = if n < 16 { 22 * P } else if w.room.foe(n - 16) is .Some(f) { rules.girth(f.kind) } else { 0 }
+        c.glow(rend.area(l.xs[n] - wide * 5 / 4, l.ys[n] - wide / 2, wide * 5 / 2, wide), 0x000410c0)
+    }
+}
+
+/// The night, and what takes it away.
+fn World.dark(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
+    let shade = mix(0x12162cff, 0x343c5cff, w.light * 10)
+    if night.state == rules.OUT { shade = 0x0c0e1cff }
+    shade = mix(shade, 0x9c8a80ff, w.dawn * 1000 / 240)
+    c.dusk(shade)
+    if night.state != rules.OUT {
+        let flicker = swing(w.time * 2300, 4) + swing(w.time * 3700, 3)
+        let far = (130 + w.light.to_i32() * 42 / 10 + flicker) * P
+        c.light(rules.SEAL_X, rules.SEAL_Y - 10 * P, far.to_u32(), mix(0x5a3c20ff, 0x9a7848ff, w.light * 10))
+        c.light(rules.SEAL_X, rules.SEAL_Y - 10 * P, (far / 2).to_u32(), 0x3c2814ff)
+    }
+    for k in 0..16u64 {
+        if !l.there[k] { continue }
+        let b = w.room.bearer(k) ?? continue
+        let mine = k == w.room.seat.to_u64()
+        c.light(l.xs[k], l.ys[k] - 20 * P, ((if mine { 130 } else { 95 }) + b.embers * 6) * 16, if b.hearts == 0 { 0x281c30ff } else if mine { 0x6a6058ff } else { 0x4a4440ff })
+    }
+    for n in 0..64u64 {
+        if !l.there[n + 16] { continue }
+        let f = w.room.foe(n) ?? continue
+        c.light(l.xs[n + 16], l.ys[n + 16] - 16 * P, (rules.girth(f.kind) * 3).to_u32(), 0x40285cff)
+    }
+}
+
+/// Things with a light of their own, over the dark.
+fn World.shines(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
+    // Who comes near enough feeds the light, so the edge of that shows whenever somebody carries something.
+    let me = w.me()
+    if me is .Some(b) { if b.embers > 0 && w.light < 100 { c.ring(flat(rules.SEAL_X, rules.SEAL_Y, rules.HEARTH), 0xffb050a0, 40) } }
+    for n in 0..8u64 {
+        let r = w.room.ring(n) ?? continue
+        let gone = l.clock - r.from.to_i64() * 65536
+        if gone <= 0 || gone > rules.FADES.to_i64() * 65536 { continue }
+        let far = (gone * rules.WAVE.to_i64() >> 16).to_i32()
+        let left = 1000 - (gone * 700 / (rules.FADES.to_i64() * 65536)).to_u32()
+        c.ring(flat(r.x.to_i32(), r.y.to_i32(), far), rend.fade(0xff5090e0, left), (120 * P / std.num.max(far / P, 12) * 1000 / (16 * 16)).to_u32() / 8 + 20)
+        c.ring(flat(r.x.to_i32(), r.y.to_i32(), std.num.max(far - 60, 1)), rend.fade(0xffc0e0a0, left), 14)
+    }
+    for n in 0..64u64 { if l.there[n + 16] { w.warns(l, n, mut c) } }
+    for n in 0..48u64 {
+        let e = w.room.ember(n) ?? continue
+        let (x, y) = (e.x.to_i32(), e.y.to_i32() - 5 * P - swing(w.time * 700 + n.to_u32() * 9000, 3 * P))
+        c.glow(rend.around(x, y, 15 * P), 0xff7a2090, true)
+        c.disc(x, y, 40, 0xffc060ff)
+        c.disc(x, y, 20, 0xffffe0ff)
+    }
+    if night.state != rules.OUT { w.flame(mut c) }
+    for k in 0..16u64 {
+        if !l.there[k] { continue }
+        let b = w.room.bearer(k) ?? continue
+        let (x, y) = (l.xs[k], l.ys[k])
+        // What they carry circles around them. Five of them burn hotter, because they break a shield.
+        let hot = b.embers >= rules.FIRE
+        for e in 0..b.embers {
+            let turn = w.time * 420 + e * 65536 / b.embers
+            c.glow(rend.around(x + sway(turn, 24 * P), y - 24 * P + swing(turn, 9 * P), if hot { 9 * P } else { 7 * P }), if hot { 0xffd060ff } else { 0xff8a30e0 }, true)
+        }
+        if b.dash > 0 {
+            let (sx, sy) = (b.fx * 52 * P / 127, b.fy * 52 * P / 127)
+            let way = rend.bearing(b.fx, b.fy)
+            c.bar(x - sx / 2, y - 26 * P - sy / 2, 74 * 16, 14 * 16, way, rend.fade(CLOAKS[k], b.dash * 50), true)
+            c.bar(x - sx / 3, y - 26 * P - sy / 3, 66 * 16, 5 * 16, way, rend.fade(0xffffffff, b.dash * 60), true)
+        }
+        if b.hearts == 0 {
+            c.ring(flat(x, y, rules.REACH), rend.fade(CLOAKS[k], (500 + swing(w.time * 900, 300)).to_u32()), 60)
+            for n in 0..18u32 {
+                let turn = n * 65536 / 18 + 49152
+                c.disc(x + sway(turn, rules.REACH), y + swing(turn, rules.REACH * 2 / 3), 40, if n * 5 < b.lift { 0xffffffff } else { 0xffffff38 })
+            }
+        }
+    }
+    for n in 0..64u64 {
+        if w.hits[n] == 0 || !l.there[n + 16] { continue }
+        let f = w.room.foe(n) ?? continue
+        c.put(symbol(SLASH), rend.Put { x: l.xs[n + 16], y: l.ys[n + 16] - 20 * P, scale: 200 + (FLASH - w.hits[n]) * 14 + rules.girth(f.kind).to_u32() / 8, turn: n.to_u32() * 11000, color: rend.fade(0xfff0ffff, w.hits[n] * 80), add: true })
+    }
+}
+
+/// A circle that lies on the floor.
+fn flat(x: i32, y: i32, r: i32) -> rend.Area { rend.area(x - r, y - r * 2 / 3, 2 * r, r * 4 / 3) }
+
+/// The light itself. How large it is says how the night goes.
+fn World.flame(w: World, mut c: rend.Canvas) {
+    let (x, y) = (rules.SEAL_X, rules.SEAL_Y)
+    let high = 90 + w.light * 2 + w.gains * 2
+    let beat = swing(w.time * 1900, 10) + swing(w.time * 3100, 6)
+    let scale = (high.to_i32() + beat).to_u32()
+    c.glow(rend.area(x - 90 * P, y - 34 * P, 180 * P, 68 * P), rend.fade(0xff9030ff, 300 + w.light * 4), true)
+    let up = scale.to_i32() * 26 * P / 256
+    c.put(symbol(FLAME), rend.Put { x, y: y - up + 4 * P, scale, wide: (256 + swing(w.time * 2700, 18)).to_u32(), color: if w.dims > 0 && w.dims / 5 % 2 == 1 { 0xc080ffff } else { 0xffffffff }, flash: w.gains * 20 })
+    c.put(symbol(FLAME), rend.Put { x, y: y - up * 5 / 4, scale: scale * 5 / 4, mirror: true, wide: (240 + swing(w.time * 2100, 30)).to_u32(), color: 0xffa04060, add: true })
+    c.glow(rend.around(x, y - up, 70 * P), rend.fade(0xffb060ff, 200 + w.light * 3), true)
+}
+
+/// What a foe is about to do.
+fn World.warns(w: World, l: Look, n: u64, mut c: rend.Canvas) {
+    let f = w.room.foe(n) ?? return
+    let does = f.does(l.tick)
+    let (x, y) = (l.xs[n + 16], l.ys[n + 16])
+    if does == rules.AIMS && f.next == rules.LEAPS && l.tick < f.from + f.first {
+        // The way of the leap, which is known from now on. It fills up until the leap begins.
+        let left = f.from + f.first - l.tick
+        let part = 1000 - std.num.min(left, rules.LEAD) * 1000 / rules.LEAD
+        let (ax, ay, bx, by) = (f.x1.to_i32(), f.y1.to_i32(), f.x2.to_i32(), f.y2.to_i32())
+        let wide = (rules.bite(f.kind) * 3 / 2).to_u32()
+        c.line(ax, ay, bx, by, wide, 0xff305050)
+        c.line(ax, ay, ax + (bx - ax) * part.to_i32() / 1000, ay + (by - ay) * part.to_i32() / 1000, wide, 0xff507870)
+        c.disc(bx, by, 60, 0xff90a0c0)
+    }
+    if does == rules.AIMS || does == rules.CALLS {
+        let beat = if w.time / 5 % 2 == 0 { 0xff4060ff } else { 0xffb0a0ff }
+        let up = match f.kind { SKITTER => 40 * P, SENTINEL => 84 * P, _ => 150 * P }
+        c.bar(x, y - up, 4 * 16, 11 * 16, 0, beat)
+        c.disc(x, y - up + 10 * P, 36, beat)
+    }
+    if does == rules.SLAMS || f.next == rules.SLAMS {
+        let r = rules.girth(f.kind) + 30 * P
+        c.ring(flat(f.x1.to_i32(), f.y1.to_i32(), r), 0xff4070c0, 80)
+    }
+    if f.kind == SENTINEL && (does == rules.WALKS || does == rules.AIMS) {
+        let (dx, dy) = f.looks(l.tick)
+        let way = rend.bearing(dx, dy)
+        for k in 0..5u32 {
+            let turn = way + k * 5200 + 65536 - 10400
+            c.bar(x + sway(turn, 40 * P), y - 16 * P + swing(turn, 28 * P), 13 * 16, 4 * 16, turn + 16384 & 65535, 0x9fd0ffd0, true)
+        }
+    }
+    if f.kind == SENTINEL && does != rules.RISES {
+        for k in 0..std.num.min(f.health.saturating_sub(w.blows[n]), 8) { c.disc(x + (k.to_i32() * 9 - f.health.to_i32() * 9 / 2 + 4) * P, y - 76 * P, 48, 0xff5a50ff) }
+    }
+}
+
+fn World.person(w: World, l: Look, k: u64, mut c: rend.Canvas) {
+    let b = w.room.bearer(k) ?? return
+    let (x, y) = (l.xs[k], l.ys[k])
+    let left = b.fx < 0
+    if b.hearts == 0 {
+        let turn = if left { 49152u32 } else { 16384 }
+        c.put(knight(1), rend.Put { x, y: y - 8 * P, scale: 200, turn, mirror: left, color: 0x9098a8ff })
+        c.put(cloak(1), rend.Put { x, y: y - 8 * P, scale: 200, turn, mirror: left, color: mix(CLOAKS[k], 0x303848ff, 350) })
+        return
+    }
+    let pose = if b.dash > 9 { 2 } else if b.dash > 3 { 10 } else if b.dash > 0 { 11 } else if l.runs[k] { 4 + w.time / 5 % 4 } else { w.time / 36 % 2 }
+    let up = 33 * P
+    let flash = std.num.min(w.hurts[k] * 40, 900)
+    // Nothing hurts whoever flickers.
+    let seen = if b.safe > 0 && b.dash == 0 && w.time / 4 % 2 == 0 { 450u32 } else { 1000 }
+    if b.dash > 0 {
+        for n in 1..4i32 {
+            c.put(cloak(pose), rend.Put { x: x - b.fx * n * 15 * P / 127, y: y - up - b.fy * n * 15 * P / 127, scale: 205, mirror: left, color: rend.fade(CLOAKS[k], (520 - n * 130).to_u32()) })
+        }
+    }
+    c.put(knight(pose), rend.Put { x, y: y - up, scale: 205, mirror: left, color: rend.fade(0xffffffff, seen), flash })
+    c.put(cloak(pose), rend.Put { x, y: y - up, scale: 205, mirror: left, color: rend.fade(CLOAKS[k], seen), flash })
+}
+
+fn World.beast(w: World, l: Look, n: u64, mut c: rend.Canvas) {
+    let f = w.room.foe(n) ?? return
+    let (x, y) = (l.xs[n + 16], l.ys[n + 16])
+    let does = f.does(l.tick)
+    let (dx, _) = f.looks(l.tick)
+    let left = dx < 0
+    let id = n.to_u32()
+    let flash = w.hits[n] * 70
+    let color = 0xffffffffu32
+    let lift = 0i32
+    if does == rules.RISES {
+        let whole = f.first + f.second
+        let part = std.num.min(l.tick.saturating_sub(f.from) * 1000 / std.num.max(whole, 1), 1000)
+        c.glow(rend.area(x - rules.girth(f.kind) * 2, y - rules.girth(f.kind), rules.girth(f.kind) * 4, rules.girth(f.kind) * 2), rend.fade(0x8030ffff, 900 - part * 6 / 10))
+        color = rend.fade(0x7a60c0ff, part * 8 / 10)
+        lift = (part.to_i32() - 1000) * 14 * P / 1000
+    }
+    // Red creeps in while it aims.
+    if does == rules.AIMS { color = if w.time / 4 % 2 == 0 { 0xff8070ff } else { 0xffd0c8ff } }
+    if does == rules.RESTS { color = 0xa8a8c0ff }
+    match f.kind {
+        MOTH => {
+            let from = rend.Rect { x: 720 + (w.time / 4 + id) % 4 * 50, y: 310, w: 50, h: 44 }
+            c.put(from, rend.Put { x, y: y - 24 * P + swing(w.time * 900 + id * 7000, 4 * P) - lift, scale: 240, mirror: left, color, flash })
+        }
+        SKITTER => {
+            let pose = match does { LEAPS => 3, AIMS | RESTS => 0, _ => (w.time / 4 + id) % 4 }
+            let (wide, hop) = match does {
+                AIMS => (290u32, 0i32),
+                LEAPS => {
+                    let gone = l.tick.saturating_sub(if l.tick < f.from + f.first { f.from } else { f.from + f.first })
+                    (300u32, swing(std.num.min(gone, 17) * 32768 / 17, 22 * P))
+                }
+                _ => (256u32, 0i32)
+            }
+            c.put(rend.Rect { x: 720 + pose * 64, y: 260, w: 64, h: 44 }, rend.Put { x, y: y - 17 * P - hop - lift, scale: 250, wide, mirror: left, color, flash })
+        }
+        SENTINEL => {
+            let pose = match does { AIMS => 3u32, LEAPS => 2, RESTS => 0, _ => w.time / 10 % 3 }
+            if does == LEAPS { for k in 1..4i32 { c.put(rend.Rect { x: 360 + pose * 88, y: 260, w: 88, h: 86 }, rend.Put { x: x - dx * k / 22, y: y - 39 * P - f.looks(l.tick).1 * k / 22, scale: 256, mirror: left, color: rend.fade(0xff6050ff, (400 - k * 100).to_u32()) }) } }
+            c.put(rend.Rect { x: 360 + pose * 88, y: 260, w: 88, h: 86 }, rend.Put { x, y: y - 39 * P - lift, scale: 256, mirror: left, color, flash })
+        }
+        _ => {
+            let pose = match does { AIMS | CALLS => 2u32, LEAPS | SLAMS | RESTS => 3, _ => w.time / 14 % 2 }
+            c.put(rend.Rect { x: pose % 2 * 176, y: 260 + pose / 2 * 154, w: 176, h: 154 }, rend.Put { x, y: y - 70 * P - lift, scale: 270, mirror: left, color, flash })
+        }
+    }
+}
+
+const AIMS: u32 = 2
+const LEAPS: u32 = 3
+const RESTS: u32 = 4
+const SLAMS: u32 = 6
+const CALLS: u32 = 7
+
+/// Small things about a bearer that have to be read in the middle of a fight.
+fn World.marks(w: World, l: Look, mut c: rend.Canvas) {
+    for k in 0..16u64 {
+        if !l.there[k] { continue }
+        let b = w.room.bearer(k) ?? continue
+        let (x, y) = (l.xs[k], l.ys[k])
+        if w.calls[k] > 0 {
+            let word = match w.said[k] { 0 => "HERE!", 1 => "HELP!", 2 => "THE LIGHT!", _ => "THANKS!" }
+            c.centered(FACE, word, x, y - 92 * P, 17 * P, rend.fade(mix(CLOAKS[k], 0xffffffff, 500), w.calls[k] * 40))
+        }
+        if k != w.room.seat.to_u64() || b.hearts == 0 { continue }
+        c.ring(flat(x, y, 26 * P), 0xffffffb0, 60)
+        for n in 0..rules.SPARKS {
+            let at = x + (n.to_i32() * 13 - 13) * P
+            c.disc(at, y + 22 * P, 72, 0x000000a0)
+            if n < b.sparks { c.disc(at, y + 22 * P, 52, 0xffe08aff) }
+            else if n == b.sparks { c.disc(at, y + 22 * P, (rules.GLOWS - std.num.min(b.wait, rules.GLOWS)) * 40 / rules.GLOWS + 1, 0xc09a50ff) }
+        }
+    }
+}
+
+/// What the player has, how the night goes, and what a title screen says.
+fn World.board(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
+    if w.room.state == rooms.PLAYING || w.room.state == rooms.AWAY {
+        w.counts(l, night, mut c)
+        w.banner(night, mut c)
+    }
+    if w.room.state == rooms.PLAYING { return }
+    let (said, next) = match w.room.state {
+        rooms.OUT => ("VIGIL", "KEEP THE LIGHT ALIVE UNTIL THE MORNING"),
+        rooms.CONNECTING => ("VIGIL", "CONNECTING"),
+        rooms.AWAY => ("THE LINE IS DOWN", "YOUR PLACE IS KEPT"),
+        rooms.FULL => ("THE CIRCLE IS FULL", "PRESS SPACE TO TRY AGAIN"),
+        rooms.OVER => ("THE NIGHT IS OVER", "PRESS SPACE FOR ANOTHER"),
+        rooms.GONE => ("NOBODY ANSWERS", "STILL TRYING"),
+        rooms.TAKEN => ("YOU PLAY ELSEWHERE", "PRESS SPACE TO PLAY HERE"),
+        _ => ("THERE IS A NEW VERSION", "LOAD THE GAME AGAIN")
+    }
+    c.glow(rend.area(80, 120, 800, 260), 0x04060ee8)
+    c.centered(FACE, said, 480, 190, 60, 0xffffffff)
+    c.centered(FACE, next, 480, 262, 22, 0xffd890ff)
+    if w.room.state == rooms.OUT {
+        c.centered(FACE, "WALK: ARROWS OR WASD    STRIKE: SPACE OR A CLICK    CALL: 1 TO 4", 480, 330, 16, 0xc0cce8ff)
+        if w.time / 40 % 3 != 0 { c.centered(FACE, "PRESS SPACE", 480, 366, 24, 0xffffffff) }
+    }
+}
+
+fn World.counts(w: World, l: Look, night: rules.Night, mut c: rend.Canvas) {
+    // The light, which is what all of them play for.
+    let (x, y) = (330i32, 16i32)
+    c.solid(rend.area(x - 3, y - 3, 306, 20), 0x04060ec0)
+    let color = if w.dims > 0 && w.dims / 5 % 2 == 1 { 0xc060ffff } else if w.light < 25 && w.time / 12 % 2 == 0 { 0xff4030ff } else { mix(0xff6a28ff, 0xffc860ff, w.light * 10) }
+    c.solid(rend.area(x, y, w.light.to_i32() * 3, 14), color)
+    if w.gains > 0 { c.solid(rend.area(x, y, w.light.to_i32() * 3, 14), rend.fade(0xffffffff, w.gains * 30)) }
+    c.sprite(rend.area(x - 34, y - 10, 34, 34), symbol(FLAME), 0xffffffff)
+    let _ = c.number(FACE, w.light, x + 308, y - 3, 20, 0xffe8c0ff)
+    if night.state == rules.FIGHT {
+        c.centered(FACE, "WAVE     OF 8", 480, 40, 18, 0xe8ecffff)
+        let _ = c.number(FACE, night.wave, 483, 40, 18, 0xffffffff)
+        let _ = c.number(FACE, night.left, 480 + 78, 40, 18, 0xd0a0ffff)
+    }
+    if w.me() is .Some(b) {
+        for n in 0..rules.HEARTS { c.sprite(rend.area(18 + n.to_i32() * 34, 494, 32, 32), symbol(HEART), if n < b.hearts { 0xffffffff } else { 0x20202890 }) }
+        c.sprite(rend.area(132, 492, 34, 34), symbol(FLAME), if b.embers > 0 { 0xffffffff } else { 0x30303890 })
+        let _ = c.number(FACE, b.embers, 168, 499, 22, if b.embers >= rules.FIRE { 0xffe070ff } else { 0xffffffff })
+        if b.embers >= rules.FIRE { c.sprite(rend.area(202, 494, 30, 30), symbol(SHIELD), 0xffffffff) }
+        if b.hearts == 0 { c.centered(FACE, "A FRIEND BESIDE YOU LIFTS YOU UP", 480, 470, 20, 0xffffffff) }
+    }
+    // Everybody else in one row, so that one sees who is down.
+    let at = 936i32
+    for n in 0..16u64 {
+        let k = 15 - n
+        if !l.there[k] || k == w.room.seat.to_u64() { continue }
+        let b = w.room.bearer(k) ?? continue
+        c.disc(at, 508, 9, 0x04060ec0)
+        c.disc(at, 508, 7, if b.hearts > 0 { CLOAKS[k] } else { 0x404450ff })
+        for h in 0..b.hearts { c.disc(at + h.to_i32() * 6 - 6, 522, 2, 0xff6a6aff) }
+        at -= 24
+    }
+}
+
+/// The words between two waves and at the end.
+fn World.banner(w: World, night: rules.Night, mut c: rend.Canvas) {
+    if night.state == rules.REST {
+        let left = night.until.saturating_sub(w.room.tick)
+        let seen = std.num.min(w.rested * 40, 1000)
+        let (name, hint) = match night.wave + 1 {
+            1 => ("MOTHS", "THEY WANT THE LIGHT. CUT THEM DOWN BEFORE THEY BURN IN IT"),
+            2 => ("SKITTERS", "THEY LEAP AT YOU. STRIKE THROUGH THEM, NOTHING HURTS YOU THEN"),
+            3 => ("BOTH", "CARRY EMBERS TO THE LIGHT. IT GROWS WITH EACH OF THEM"),
+            4 => ("A SENTINEL", "STRIKE IT FROM BEHIND, OR WITH FIVE EMBERS ON YOU"),
+            5 => ("A CLOUD", "SPREAD AROUND THE LIGHT"),
+            6 => ("THE GUARD", "STAND BESIDE WHOEVER FELL, AND THEY GET UP"),
+            7 => ("ALL OF THEM", "THE MORNING IS NEAR"),
+            _ => ("THE LORD OF THE DARK", "STRIKE THROUGH ITS RINGS, AND HIT IT WHILE IT RESTS")
+        }
+        c.glow(rend.area(140, 66, 680, 120), rend.fade(0x04060ed0, seen))
+        c.centered(FACE, name, 480, 84, 40, rend.fade(0xffffffff, seen))
+        c.centered(FACE, hint, 480, 132, 16, rend.fade(0xffd890ff, seen))
+        if left > 0 && left < 240 { c.centered(FACE, match left / 60 { 0 => "1", 1 => "2", 2 => "3", _ => "4" }, 480, 156, 26, 0xffffffff) }
+        return
+    }
+    if night.state != rules.DAWN && night.state != rules.OUT { return }
+    let won = night.state == rules.DAWN
+    c.glow(rend.area(60, 40, 840, 460), 0x04060ed8)
+    c.centered(FACE, if won { "THE LIGHT STILL BURNS" } else { "THE LIGHT IS OUT" }, 480, 76, 44, if won { 0xffe0a0ff } else { 0xb090ffff })
+    if !won { c.centered(FACE, "THE NIGHT ENDED IN WAVE     OF 8", 480, 124, 18, 0xc0c8e0ff); let _ = c.number(FACE, night.wave, 562, 124, 18, 0xffffffff) }
+    let many = 0i32
+    for k in 0..16u64 { if w.room.tally(k) is .Some(_) { many += 1 } }
+    let high = std.num.min(30, 330 / std.num.max(many, 1))
+    c.sprite(rend.area(436, 150, 24, 24), symbol(4), 0xffffffff)
+    c.sprite(rend.area(516, 150, 24, 24), symbol(FLAME), 0xffffffff)
+    c.sprite(rend.area(596, 150, 24, 24), symbol(HEART), 0xffffffff)
+    let y = 180i32
+    for k in 0..16u64 {
+        let t = w.room.tally(k) ?? continue
+        c.disc(378, y + high / 2 - 3, std.num.min(high / 3, 9).to_u32(), CLOAKS[k])
+        let size = std.num.min(high - 4, 22)
+        let color = if k == w.room.seat.to_u64() { 0xffffffff } else { 0xb8c0d8ff }
+        let _ = c.number(FACE, t.slain, 436, y, size, color)
+        let _ = c.number(FACE, t.fed, 516, y, size, color)
+        let _ = c.number(FACE, t.lifted, 596, y, size, color)
+        y += high
+    }
+}

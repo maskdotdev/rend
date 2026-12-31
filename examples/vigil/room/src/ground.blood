@@ -1,0 +1,79 @@
+namespace rules
+
+// The floor and how a bearer moves on it. The room and the picture of the player who steers use the same lines, so both
+// agree to the last bit. Places are in sixteenths of a point, on a picture of 960 by 540.
+
+pub const POINT: i32 = 16
+/// The seal, where the light burns.
+pub const SEAL_X: i32 = 480 * POINT
+pub const SEAL_Y: i32 = 276 * POINT
+
+const PACE: i32 = 40 // on foot, in one tick
+pub const DASH: u32 = 12 // ticks that a strike lasts. Nothing hurts in them
+const LUNGE: [i32; 12] = [230, 220, 210, 200, 185, 170, 150, 130, 110, 90, 70, 50] // how far each of them goes
+pub const SPARKS: u32 = 3 // strikes that a bearer has at once
+pub const GLOWS: u32 = 45 // ticks until the next one is there again
+
+@derive(Copy, Eq)
+pub struct Spot { pub x: i32, pub y: i32 }
+
+/// How far two places on the floor are from each other. It is seen at a slant, so a step up the picture counts for more.
+pub fn apart(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
+    let (x, y) = ((ax - bx).to_i64(), (ay - by).to_i64() * 3 / 2)
+    (x * x + y * y).to_u64().isqrt().to_i32()
+}
+
+/// The same question without a root, for the many who are far away.
+pub fn near(ax: i32, ay: i32, bx: i32, by: i32, far: i32) -> bool {
+    let (x, y) = ((ax - bx).to_i64(), (ay - by).to_i64() * 3 / 2)
+    x * x + y * y <= far.to_i64() * far.to_i64()
+}
+
+/// A direction at the length of 127.
+pub fn toward(x: i32, y: i32) -> (i32, i32) {
+    let (a, b) = (x.to_i64(), y.to_i64())
+    let long = (a * a + b * b).to_u64().isqrt().to_i64()
+    if long == 0 { return (0, 0) }
+    ((a * 127 / long).to_i32(), (b * 127 / long).to_i32())
+}
+
+/// The nearest place that is still on the floor. The ruins cut its lower corners off.
+pub fn floor(x: i32, y: i32) -> Spot {
+    let y = std.num.clamp(y, 172 * POINT, 512 * POINT)
+    let wide = std.num.min(424 * POINT, 424 * POINT - (y - 396 * POINT) * 17 / 10)
+    Spot { x: std.num.clamp(x, SEAL_X - wide, SEAL_X + wide), y }
+}
+
+impl rooms.Moves for Bearer {
+    fn steer(s: Self, hold: rooms.Hold) -> Self {
+        let b = s
+        if b.safe > 0 { b.safe -= 1 }
+        if b.hearts == 0 { b.dash = 0; return b }
+        if b.wait > 0 {
+            b.wait -= 1
+            if b.wait == 0 { b.sparks = std.num.min(b.sparks + 1, SPARKS); if b.sparks < SPARKS { b.wait = GLOWS } }
+        }
+        if b.dash > 0 { b.dash -= 1 }
+        let (hx, hy) = (hold.x.to_i32(), hold.y.to_i32())
+        let far = 0i32
+        if b.dash == 0 {
+            if hx != 0 || hy != 0 {
+                let long = std.num.min((hx * hx + hy * hy).to_u32().isqrt().to_i32(), 127)
+                let (fx, fy) = toward(hx, hy)
+                b.fx = fx
+                b.fy = fy
+                far = PACE * long / 127
+            }
+            if hold.keys & STRIKE != 0 && b.sparks > 0 {
+                b.sparks -= 1
+                if b.wait == 0 { b.wait = GLOWS }
+                b.dash = DASH
+            }
+        }
+        if b.dash > 0 { far = LUNGE[(DASH - b.dash).to_u64()] }
+        let at = floor(b.x.to_i32() + b.fx * far / 127, b.y.to_i32() + b.fy * far / 127)
+        b.x = at.x.to_u32()
+        b.y = at.y.to_u32()
+        b
+    }
+}

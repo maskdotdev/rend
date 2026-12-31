@@ -1,0 +1,134 @@
+namespace rules
+
+// What a foe does next. It decides at the end of a stretch, a quarter of a second before the next one begins.
+
+/// One tick for all of them.
+fn Vigil.walks(mut z: Vigil) {
+    for n in 0..64u64 {
+        if z.beasts[n].alive == 0 { continue }
+        let f = z.beasts[n].path
+        if z.tick == f.from + f.first { z.arrives(n, f.act, Spot { x: f.x1.to_i32(), y: f.y1.to_i32() }) }
+        if z.beasts[n].alive == 0 { continue }
+        if f.does(z.tick) == LEAPS {
+            let at = f.at(z.tick)
+            let wide = bite(f.kind)
+            for i in 0..16u64 { if z.people[i].there != 0 && near(z.bearers[i].x.to_i32(), z.bearers[i].y.to_i32(), at.x, at.y, wide) { let _ = z.hurts(i) } }
+        }
+        if z.tick >= z.beasts[n].thinks { z.decides(n) }
+    }
+}
+
+/// Something that a foe did is done.
+fn Vigil.arrives(mut z: Vigil, n: u64, act: u32, at: Spot) {
+    let kind = z.beasts[n].path.kind
+    if act == BURNS {
+        z.dims(match kind { MOTH => 2, SKITTER => 1, _ => 6 })
+        if kind == MOTH { z.beasts[n].alive = 0; z.alive -= 1 }
+    }
+    if act == SLAMS {
+        let r = (z.ring % 8).to_u64()
+        z.ring = (z.ring + 1) % 8
+        z.rings[r] = Ring { number: r.to_u32(), x: at.x.to_u32(), y: at.y.to_u32(), from: z.tick }
+        if near(at.x, at.y, SEAL_X, SEAL_Y, 150 * POINT) { z.dims(4) }
+    }
+    if act == CALLS {
+        for _ in 0..2 + z.crew / 2 {
+            if z.alive >= 60 { break }
+            let to = floor(at.x + z.roll(240 * 16).to_i32() - 120 * POINT, at.y + z.roll(120 * 16).to_i32() - 60 * POINT)
+            z.born(SKITTER, to)
+        }
+    }
+}
+
+/// The nearest bearer on their feet, if one is within `far`.
+fn Vigil.nearest(z: Vigil, at: Spot, far: i32) -> Option<Spot> {
+    let best = far
+    let whom: Option<Spot> = .None
+    for i in 0..16u64 {
+        let b = z.bearers[i]
+        if z.people[i].there == 0 || b.hearts == 0 || !near(at.x, at.y, b.x.to_i32(), b.y.to_i32(), best) { continue }
+        best = apart(at.x, at.y, b.x.to_i32(), b.y.to_i32())
+        whom = .Some(Spot { x: b.x.to_i32(), y: b.y.to_i32() })
+    }
+    whom
+}
+
+/// The next stretch: so many ticks, so far toward a place, doing this.
+struct Next { act: u32, ticks: u32, to: Spot, far: i32, past: bool = false }
+
+fn Vigil.decides(mut z: Vigil, n: u64) {
+    let f = z.beasts[n].path
+    let at = Spot { x: f.x2.to_i32(), y: f.y2.to_i32() }
+    let next = match f.kind { MOTH => z.moth(at), SKITTER => z.skitter(at, f), SENTINEL => z.sentinel(at, f), _ => z.lord(n, at, f) }
+    let (x, y) = (next.to.x - at.x, next.to.y - at.y)
+    let long = ((x.to_i64() * x.to_i64() + y.to_i64() * y.to_i64()).to_u64().isqrt()).to_i64()
+    let far = if next.past { next.far.to_i64() } else { std.num.min(next.far.to_i64(), long) }
+    let to = if long == 0 { at } else { floor((at.x.to_i64() + x.to_i64() * far / long).to_i32(), (at.y.to_i64() + y.to_i64() * far / long).to_i32()) }
+    z.beasts[n].path = Foe {
+        x: f.x1, y: f.y1, x1: f.x2, y1: f.y2, x2: to.x.to_u32(), y2: to.y.to_u32(),
+        from: f.from + f.first, first: f.second, second: next.ticks, act: f.next, next: next.act, ..f
+    }
+    z.beasts[n].thinks = f.from + f.first + f.second + next.ticks - LEAD
+}
+
+/// It flutters to the light and burns there.
+fn Vigil.moth(mut z: Vigil, at: Spot) -> Next {
+    let away = apart(at.x, at.y, SEAL_X, SEAL_Y)
+    if away < 40 * POINT { return Next { act: BURNS, ticks: 24, to: Spot { x: SEAL_X, y: SEAL_Y }, far: away } }
+    let ticks = 22 + z.roll(14)
+    // To one side, less so the nearer it is.
+    let side = z.roll(161).to_i32() - 80
+    let (x, y) = (SEAL_X - at.x, SEAL_Y - at.y)
+    Next { act: WALKS, ticks, to: Spot { x: at.x + x - y * side / 100, y: at.y + y + x * side / 200 }, far: 21 * ticks.to_i32() }
+}
+
+/// It runs at whoever is nearest, crouches, and leaps to where they were when it made up its mind.
+fn Vigil.skitter(mut z: Vigil, at: Spot, f: Foe) -> Next {
+    let sight = z.nearest(at, 2000 * POINT)
+    if f.next == AIMS { return Next { act: LEAPS, ticks: 17, to: sight ?? Spot { x: f.x2.to_i32() * 2 - f.x1.to_i32(), y: f.y2.to_i32() * 2 - f.y1.to_i32() }, far: 140 * POINT, past: true } }
+    if f.next == LEAPS { return Next { act: RESTS, ticks: 46, to: Spot { x: f.x2.to_i32() * 2 - f.x1.to_i32(), y: f.y2.to_i32() * 2 - f.y1.to_i32() }, far: 24, past: true } }
+    let prey = sight ?? {
+        // Nobody stands, so it gnaws at the light.
+        let seal = Spot { x: SEAL_X, y: SEAL_Y }
+        if near(at.x, at.y, seal.x, seal.y, 40 * POINT) { return Next { act: BURNS, ticks: 60, to: seal, far: 24 } }
+        seal
+    }
+    if near(at.x, at.y, prey.x, prey.y, 118 * POINT) && f.next != RISES { return Next { act: AIMS, ticks: 30, to: prey, far: 24 } }
+    let ticks = 20 + z.roll(10)
+    let side = z.roll(101).to_i32() - 50
+    let (x, y) = (prey.x - at.x, prey.y - at.y)
+    Next { act: WALKS, ticks, to: Spot { x: at.x + x - y * side / 100, y: at.y + y + x * side / 100 }, far: 31 * ticks.to_i32() }
+}
+
+/// It walks to the light behind its shield, and charges at whoever comes near.
+fn Vigil.sentinel(mut z: Vigil, at: Spot, f: Foe) -> Next {
+    let on = Spot { x: f.x2.to_i32() * 2 - f.x1.to_i32(), y: f.y2.to_i32() * 2 - f.y1.to_i32() }
+    let seal = Spot { x: SEAL_X, y: SEAL_Y }
+    let beside = near(at.x, at.y, seal.x, seal.y, 52 * POINT)
+    let sight = z.nearest(at, 250 * POINT)
+    if f.next == AIMS {
+        if beside { return Next { act: BURNS, ticks: 18, to: seal, far: 24 } }
+        return Next { act: LEAPS, ticks: 26, to: sight ?? on, far: 300 * POINT, past: true }
+    }
+    if f.next == LEAPS || f.next == BURNS { return Next { act: RESTS, ticks: 70, to: on, far: 24, past: true } }
+    if beside { return Next { act: AIMS, ticks: 50, to: seal, far: 24 } }
+    if sight is .Some(s) { if f.next != RISES { return Next { act: AIMS, ticks: 48, to: s, far: 24, past: true } } }
+    let ticks = 40 + z.roll(16)
+    Next { act: WALKS, ticks, to: seal, far: 15 * ticks.to_i32() }
+}
+
+/// It walks to the edge of the seal. Then it slams, charges and calls, in turn, with a rest after each.
+fn Vigil.lord(mut z: Vigil, n: u64, at: Spot, f: Foe) -> Next {
+    let on = Spot { x: f.x2.to_i32() * 2 - f.x1.to_i32(), y: f.y2.to_i32() * 2 - f.y1.to_i32() }
+    let seal = Spot { x: SEAL_X, y: SEAL_Y }
+    let turn = z.beasts[n].turn % 4
+    let sight = z.nearest(at, 2000 * POINT) ?? seal
+    if f.next == AIMS { return if turn == 2 { Next { act: LEAPS, ticks: 34, to: sight, far: 360 * POINT, past: true } } else { Next { act: SLAMS, ticks: 18, to: on, far: 24, past: true } } }
+    if f.next == LEAPS || f.next == SLAMS || f.next == CALLS { z.beasts[n].turn += 1; return Next { act: RESTS, ticks: 80, to: on, far: 24, past: true } }
+    if f.next == RESTS || near(at.x, at.y, seal.x, seal.y, 130 * POINT) {
+        if f.next == RESTS && !near(at.x, at.y, seal.x, seal.y, 130 * POINT) && z.roll(2) == 0 { return Next { act: WALKS, ticks: 70, to: seal, far: 70 * 14 } }
+        if turn == 3 { return Next { act: CALLS, ticks: 60, to: sight, far: 24 } }
+        return Next { act: AIMS, ticks: if turn == 2 { 60 } else { 54 }, to: sight, far: 24 }
+    }
+    Next { act: WALKS, ticks: 60, to: seal, far: 60 * 14 }
+}

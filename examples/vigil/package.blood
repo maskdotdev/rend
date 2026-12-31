@@ -1,0 +1,1 @@
+Package { name: "vigil", caps: [], deps: [Dep { name: "rend" }, Dep { name: "rooms" }, Dep { name: "rules", source: .Path { path: "room" } }] }

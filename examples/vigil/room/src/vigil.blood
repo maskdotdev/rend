@@ -1,0 +1,290 @@
+namespace rules
+
+// Up to sixteen keep one light alive until the morning. What comes out of the dark wants the light or the bearers. A strike
+// is a leap forward: it cuts down what it goes through, and nothing hurts in it. What falls leaves an ember. Whoever carries
+// embers to the light feeds it, and whoever keeps five of them can break a shield. A bearer who falls is lifted by whoever
+// stands beside them, or in the end by the light, which has to pay for it. If the light goes out, the night is lost.
+
+pub const DARK: u32 = 0 // nobody has come yet
+pub const REST: u32 = 1 // until the next wave
+pub const FIGHT: u32 = 2
+pub const DAWN: u32 = 3 // it is over, and the light still burns
+pub const OUT: u32 = 4 // it is over, and it does not
+
+pub const HEARTS: u32 = 3
+pub const CARRIES: u32 = 10
+pub const HEARTH: i32 = 66 * POINT // so near one feeds the light
+pub const REACH: i32 = 40 * POINT // so near one lifts a friend
+pub const LIFTS: u32 = 90 // ticks that it takes one friend
+const SHOCK: u32 = 80 // ticks in which nothing hurts again
+const SAVED: u32 = 540 // ticks until the light lifts somebody itself
+const PRICE: u32 = 6 // what that costs it
+const PAUSE: u32 = 300 // between two waves
+const AFTER: u32 = 600 // ticks for the last picture
+const COLD: u32 = 1200 // ticks until an ember is gone
+const LONG: u32 = 54000 // a quarter of an hour. No night lasts for so long
+
+/// What the room knows about a bearer beside their body.
+@derive(Copy) @repr(C)
+pub struct Person {
+    pub struck: u64 = 0, // the foes that this strike has met already, one bit each
+    pub there: u32 = 0, pub life: u32 = 0, pub since: u32 = 0,
+    pub fell: u32 = 0, // the tick
+    pub slain: u32 = 0, pub fed: u32 = 0, pub lifted: u32 = 0,
+    pub hurt: u32 = 0, // how often, over the whole night
+    pub called: u32 = 0, pub what: u32 = 0
+}
+
+@derive(Copy) @repr(C)
+pub struct Beast {
+    pub alive: u32 = 0, pub hp: u32 = 0, pub most: u32 = 0,
+    pub turn: u32 = 0, // what the lord has done so far
+    pub thinks: u32 = 0, // the tick of its next decision
+    pub path: Foe = Foe {}
+}
+
+/// Something that happened in this tick, for everybody's picture.
+@derive(Copy) @repr(C)
+pub struct News { pub kind: u32 = 0, pub a: u32 = 0, pub b: u32 = 0, pub c: u32 = 0, pub d: u32 = 0, pub e: u32 = 0 }
+const N_SLAIN: u32 = 1
+const N_HIT: u32 = 2
+const N_HURT: u32 = 3
+
+@derive(Copy) @repr(C)
+pub struct Vigil {
+    pub luck: u64 = 1,
+    pub tick: u32 = 0,
+    pub state: u32 = DARK, pub wave: u32 = 0, pub light: u32 = 60,
+    pub until: u32 = 0, // when the next wave begins, or the room closes
+    pub crew: u32 = 0, // how many there were when the wave began
+    pub to_come: [u32; 4] = [0u32; 4], // of each kind
+    pub comes: u32 = 0, // the tick of the next one
+    pub gap: u32 = 0, pub gate: u32 = 0, pub moves: u32 = 0,
+    pub alive: u32 = 0, pub slot: u32 = 0, pub ember: u32 = 0, pub ring: u32 = 0,
+    pub bearers: [Bearer; 16] = [Bearer {}; 16],
+    pub people: [Person; 16] = [Person {}; 16],
+    pub beasts: [Beast; 64] = [Beast {}; 64],
+    pub embers: [Ember; 48] = [Ember {}; 48],
+    pub cold: [u32; 48] = [0u32; 48], // when each of them is gone. 0 if there is none
+    pub rings: [Ring; 8] = [Ring {}; 8],
+    pub news: [News; 48] = [News {}; 48], pub told: u32 = 0,
+    // For whoever simulates it.
+    pub hurts: u32 = 0, pub downs: u32 = 0, pub saves: u32 = 0, pub dimmed: u32 = 0, pub spent: u32 = 0, pub parries: u32 = 0,
+    pub ended: u32 = 0, pub waves: [u32; 8] = [0u32; 8] // how long each one took
+}
+
+/// A number below `n`.
+fn Vigil.roll(mut z: Vigil, n: u32) -> u32 {
+    let s = z.luck
+    s ^= s >> 12
+    s ^= s << 25
+    s ^= s >> 27
+    z.luck = s
+    ((s.wrapping_mul(0x2545f4914f6cdd1d) >> 33) % n.to_u64()).to_u32()
+}
+
+fn Vigil.tells(mut z: Vigil, news: News) { if z.told < 48 { z.news[z.told.to_u64()] = news; z.told += 1 } }
+
+/// Where a seat stands when it comes in: around the light.
+pub fn place(seat: u64) -> Spot {
+    let around: [i32; 32] = [96, 0, -96, 0, 0, 56, 0, -56, 68, 40, -68, 40, 68, -40, -68, -40, 130, 24, -130, 24, 130, -24, -130, -24, 36, 80, -36, 80, 36, -80, -36, -80]
+    Spot { x: SEAL_X + around[seat * 2] * POINT, y: SEAL_Y + around[seat * 2 + 1] * POINT }
+}
+
+impl rooms.Room for Vigil {
+    fn open(seed: u64) -> Self { Vigil { luck: (seed ^ 0x9e3779b97f4a7c15) | 1 } }
+
+    fn step(mut z: Self, seats: [rooms.Seat], mail: [rooms.Letter], mut store: rooms.Store) {
+        z.tick += 1
+        z.told = 0
+        z.sits(seats)
+        for l in mail {
+            if l.read<Call>() is .Some(c) { z.people[l.from].called = z.tick; z.people[l.from].what = c.what }
+        }
+        if z.state == DARK || z.state == DAWN || z.state == OUT { return }
+        z.walks()
+        z.strikes()
+        z.rolls()
+        z.gathers()
+        z.lifts()
+        z.goes()
+    }
+
+    fn view(z: Self, seat: u64, mut out: rooms.View) {
+        for i in 0..16u64 { if z.people[i].there != 0 { out.show(z.bearers[i]) } }
+        for n in 0..64u64 { if z.beasts[n].alive != 0 { out.show(z.beasts[n].path) } }
+        for n in 0..48u64 { if z.cold[n] != 0 { out.show(z.embers[n]) } }
+        for n in 0..8u64 { if z.rings[n].from != 0 { out.show(z.rings[n]) } }
+        out.show(Night { state: z.state, wave: z.wave, light: z.light, left: std.num.min(z.left(), 1023), until: z.until })
+        // In between, so that it costs nothing while everybody is busy.
+        if z.state != FIGHT {
+            for i in 0..16u64 {
+                let p = z.people[i]
+                if p.there != 0 { out.show(Tally { seat: i.to_u32(), slain: std.num.min(p.slain, 1023), fed: std.num.min(p.fed, 1023), lifted: std.num.min(p.lifted, 255) }) }
+            }
+        }
+        for n in 0..z.told.to_u64() {
+            let e = z.news[n]
+            match e.kind {
+                N_SLAIN => out.show(Slain { number: e.e, kind: e.a, x: e.b, y: e.c, by: e.d }),
+                N_HIT => out.show(Hit { number: e.a, by: e.b, parried: e.c }),
+                _ => out.show(Hurt { seat: e.a, hearts: e.b })
+            }
+        }
+        for i in 0..16u64 { let p = z.people[i]; if p.there != 0 && p.called == z.tick { out.show(Called { seat: i.to_u32(), what: p.what }) } }
+    }
+
+    fn over(z: Self) -> bool { ((z.state == DAWN || z.state == OUT) && z.tick >= z.until) || z.tick >= LONG }
+}
+
+fn Vigil.left(z: Vigil) -> u32 { z.alive + z.to_come[0] + z.to_come[1] + z.to_come[2] + z.to_come[3] }
+
+/// Who is there, and one tick on foot for each.
+fn Vigil.sits(mut z: Vigil, seats: [rooms.Seat]) {
+    for i in 0..16u64 {
+        let s = seats[i]
+        if !s.taken { if z.people[i].there != 0 { z.people[i] = Person { life: z.people[i].life } }; continue }
+        if s.life != z.people[i].life || z.people[i].there == 0 {
+            let at = place(i)
+            z.people[i] = Person { there: 1, life: s.life, since: z.tick }
+            z.bearers[i] = Bearer { seat: i.to_u32(), x: at.x.to_u32(), y: at.y.to_u32(), fx: if at.x < SEAL_X { -127 } else { 127 }, sparks: SPARKS, safe: 90, hearts: HEARTS }
+            if z.state == DARK { z.state = REST; z.until = z.tick + PAUSE }
+        }
+        z.bearers[i] = rooms.Moves.steer<Bearer>(z.bearers[i], s.hold)
+        if z.bearers[i].dash == DASH { z.people[i].struck = 0 }
+    }
+}
+
+/// Everybody who strikes meets whatever is in the way, each of them once.
+fn Vigil.strikes(mut z: Vigil) {
+    for i in 0..16u64 {
+        if z.people[i].there == 0 || z.bearers[i].dash == 0 { continue }
+        for n in 0..64u64 {
+            if z.beasts[n].alive == 0 || z.people[i].struck >> n.to_u32() & 1 == 1 || !z.bearers[i].meets(z.beasts[n].path, z.tick) { continue }
+            z.people[i].struck |= 1u64 << n.to_u32()
+            if z.bearers[i].parried(z.beasts[n].path, z.tick) {
+                z.parries += 1
+                z.tells(News { kind: N_HIT, a: n.to_u32(), b: i.to_u32(), c: 1 })
+                continue
+            }
+            z.beasts[n].hp -= 1
+            if z.beasts[n].hp == 0 { z.falls(n, i); continue }
+            z.beasts[n].path.health = pips(z.beasts[n].hp, z.beasts[n].most)
+            z.tells(News { kind: N_HIT, a: n.to_u32(), b: i.to_u32() })
+        }
+    }
+}
+
+fn pips(hp: u32, most: u32) -> u32 { if most <= 15 { hp } else { (hp * 15 + most - 1) / most } }
+
+/// A foe is cut down. That gives the strike back, and leaves embers.
+fn Vigil.falls(mut z: Vigil, n: u64, by: u64) {
+    let kind = z.beasts[n].path.kind
+    let at = z.beasts[n].path.at(z.tick)
+    z.beasts[n].alive = 0
+    z.alive -= 1
+    z.people[by].slain += 1
+    z.bearers[by].sparks = std.num.min(z.bearers[by].sparks + 1, SPARKS)
+    if z.bearers[by].sparks == SPARKS { z.bearers[by].wait = 0 }
+    z.tells(News { kind: N_SLAIN, a: kind, b: at.x.to_u32(), c: at.y.to_u32(), d: by.to_u32(), e: n.to_u32() })
+    let many = match kind { MOTH => z.roll(2), SKITTER => 1, SENTINEL => 4, _ => 12 }
+    z.scatters(at, many)
+}
+
+/// Leaves embers on the floor around a place.
+fn Vigil.scatters(mut z: Vigil, at: Spot, many: u32) {
+    for _ in 0..many {
+        let wide = if many == 1 { 1 } else { 40 * POINT }
+        let to = floor(at.x + z.roll(2 * wide.to_u32()).to_i32() - wide, at.y + z.roll(wide.to_u32() + 1).to_i32() - wide / 2)
+        let n = (z.ember % 48).to_u64()
+        z.ember = (z.ember + 1) % 48
+        z.embers[n] = Ember { number: n.to_u32(), x: to.x.to_u32(), y: to.y.to_u32() }
+        z.cold[n] = z.tick + COLD
+    }
+}
+
+/// A leap or a ring meets a bearer. False if nothing can hurt them now.
+fn Vigil.hurts(mut z: Vigil, i: u64) -> bool {
+    let b = z.bearers[i]
+    if b.hearts == 0 || b.safe > 0 || b.dash > 0 { return false }
+    z.hurts += 1
+    z.people[i].hurt += 1
+    z.bearers[i].hearts -= 1
+    z.bearers[i].safe = SHOCK
+    // Whatever they carried lies on the floor again.
+    if b.embers > 0 { z.scatters(Spot { x: b.x.to_i32(), y: b.y.to_i32() }, b.embers); z.bearers[i].embers = 0 }
+    if z.bearers[i].hearts == 0 { z.downs += 1; z.people[i].fell = z.tick; z.bearers[i].lift = 0; z.bearers[i].sparks = 0; z.bearers[i].wait = 0 }
+    z.tells(News { kind: N_HURT, a: i.to_u32(), b: z.bearers[i].hearts })
+    true
+}
+
+fn Vigil.rolls(mut z: Vigil) {
+    for n in 0..8u64 {
+        let r = z.rings[n]
+        if r.from == 0 { continue }
+        if z.tick > r.from + FADES { z.rings[n].from = 0; continue }
+        for i in 0..16u64 { if z.people[i].there != 0 && r.meets(z.bearers[i].x.to_i32(), z.bearers[i].y.to_i32(), z.tick) { let _ = z.hurts(i) } }
+    }
+}
+
+/// Embers are picked up by walking over them, and given to the light beside it.
+fn Vigil.gathers(mut z: Vigil) {
+    for n in 0..48u64 {
+        if z.cold[n] == 0 { continue }
+        if z.tick >= z.cold[n] { z.cold[n] = 0; continue }
+        let e = z.embers[n]
+        for i in 0..16u64 {
+            let b = z.bearers[i]
+            // Not in the moment in which they were knocked out of somebody's hands.
+            if z.people[i].there == 0 || b.hearts == 0 || b.embers >= CARRIES || b.safe > SHOCK - 30 { continue }
+            if near(b.x.to_i32(), b.y.to_i32(), e.x.to_i32(), e.y.to_i32(), 26 * POINT) { z.bearers[i].embers += 1; z.cold[n] = 0; break }
+        }
+    }
+    if z.tick % 5 != 0 { return }
+    for i in 0..16u64 {
+        let b = z.bearers[i]
+        if z.people[i].there == 0 || b.hearts == 0 || b.embers == 0 || z.light >= 100 || !near(b.x.to_i32(), b.y.to_i32(), SEAL_X, SEAL_Y, HEARTH) { continue }
+        z.bearers[i].embers -= 1
+        z.people[i].fed += 1
+        z.light += 1
+    }
+}
+
+/// Whoever fell gets up when somebody stands beside them for a while, and quicker with two.
+fn Vigil.lifts(mut z: Vigil) {
+    for i in 0..16u64 {
+        if z.people[i].there == 0 || z.bearers[i].hearts != 0 { continue }
+        let b = z.bearers[i]
+        let hands = 0u32
+        for k in 0..16u64 {
+            let f = z.bearers[k]
+            if z.people[k].there != 0 && f.hearts != 0 && near(b.x.to_i32(), b.y.to_i32(), f.x.to_i32(), f.y.to_i32(), REACH) { hands += 1 }
+        }
+        z.bearers[i].lift = if hands > 0 { std.num.min(b.lift + hands, LIFTS) } else { b.lift.saturating_sub(if z.tick % 2 == 0 { 1 } else { 0 }) }
+        if z.bearers[i].lift >= LIFTS {
+            for k in 0..16u64 {
+                let f = z.bearers[k]
+                if z.people[k].there != 0 && f.hearts != 0 && near(b.x.to_i32(), b.y.to_i32(), f.x.to_i32(), f.y.to_i32(), REACH) { z.people[k].lifted += 1 }
+            }
+            z.saves += 1
+            z.stands(i, 2)
+        } else if z.tick >= z.people[i].fell + SAVED {
+            z.dims(PRICE)
+            z.spent += PRICE
+            z.stands(i, 2)
+        }
+    }
+}
+
+fn Vigil.stands(mut z: Vigil, i: u64, hearts: u32) {
+    z.bearers[i].hearts = hearts
+    z.bearers[i].lift = 0
+    z.bearers[i].safe = 90
+    z.bearers[i].sparks = SPARKS
+    z.bearers[i].wait = 0
+}
+
+fn Vigil.dims(mut z: Vigil, by: u32) {
+    z.dimmed += by
+    z.light = z.light.saturating_sub(by)
+}

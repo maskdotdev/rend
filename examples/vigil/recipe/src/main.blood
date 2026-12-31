@@ -1,0 +1,67 @@
+namespace vigil_recipe
+
+// Puts the figures of Riftfall, which Vigil borrows, onto one sheet. The cloak of the knight becomes a layer of its own in
+// shades of gray, so that sixteen bearers wear sixteen colors without sixteen sheets.
+
+priv struct Piece { file: str, x: i64, y: i64, w: u64, h: u64 }
+
+priv fn pieces() -> Vec<Piece> {
+    [
+        Piece { file: "knight.webp", x: 0, y: 0, w: 400, h: 258 },
+        Piece { file: "lord.webp", x: 0, y: 260, w: 352, h: 308 },
+        Piece { file: "sentinel.webp", x: 360, y: 260, w: 352, h: 86 },
+        Piece { file: "symbols.webp", x: 360, y: 350, w: 224, h: 224 },
+        Piece { file: "skitter.webp", x: 720, y: 260, w: 256, h: 44 },
+        Piece { file: "moth.webp", x: 720, y: 310, w: 200, h: 44 },
+    ]
+}
+
+/// How much of a pixel is the red of the cloak, from 0 to 255. Gold has far more green than blue, and red has not.
+priv fn red(p: u32) -> u32 {
+    let (r, g, b) = ((p & 255).to_i32(), ((p >> 8) & 255).to_i32(), ((p >> 16) & 255).to_i32())
+    let far = std.num.clamp((r - std.num.max(g, b) * 31 / 20 - 8) * 255 / 40, 0, 255)
+    let gray = std.num.clamp((20 + r * 18 / 100 - (g - b)) * 255 / 20, 0, 255)
+    (far * gray / 255).to_u32()
+}
+
+fn cloak(src: projects.Texture) -> projects.Texture {
+    let out = brush.sheet(src.width, src.height)
+    for i in 0..src.pixels.len() {
+        let p = src.pixels[i]
+        let part = red(p)
+        if p >> 24 == 0 || part == 0 { continue }
+        let (r, g, b) = (p & 255, (p >> 8) & 255, (p >> 16) & 255)
+        let v = std.num.min(r * 5 / 4 + std.num.max(g, b) * 3 / 5, 255)
+        out.pixels[i] = v | v << 8 | v << 16 | ((p >> 24) * part / 255) << 24
+    }
+    out
+}
+
+priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { projects.Invalid, std.sys.IoError } {
+    let sheet = brush.sheet(1024, 576)
+    let inputs: Vec<str> = []
+    for p in pieces() {
+        let path = "$root/examples/riftfall/assets/${p.file}"
+        let image = brush.load(path)?
+        if image.width != p.w || image.height != p.h { fail projects.Invalid { message: "Expected ${p.w}×${p.h} in $path and found ${image.width}×${image.height}" } }
+        brush.draw(mut sheet, image, p.x, p.y)
+        if p.file == "knight.webp" { brush.draw(mut sheet, cloak(image), 400, 0) }
+        inputs.push(path)
+    }
+    let font = "$root/tools/art/strikes/cinzel-latin-900-normal.woff2"
+    let letters = fonts.stamp_letters(mut sheet, font, 592, 360, 28, 38, 12)?
+    inputs.push(font)
+    std.sys.Fs.write("$out/cast.png", projects.png_file(sheet)?)?
+    std.sys.Fs.write("$out/letters.blood", std.bytes.of_str("$letters\n"))?
+    std.sys.Fs.write("$out/inputs.json", std.bytes.of_str(std.json.encode<Vec<str>>(inputs)))?
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 4 { std.sys.Stdio.eprintln("Expected ROOT OUTPUT RENDERER FROM"); return 1 }
+    try { prepare(args[0], args[1])?; 0 } catch {
+        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); 2 },
+    }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { run(std.os.args()) } }

@@ -1,0 +1,27 @@
+{
+  "title": "Vigil", "version": 1,
+  "room": "Vigil", "bot": "Keeper",
+  "seats": 16, "ticks": 60, "back": 100, "asked": 4, "body": 512,
+  "keys": ["strike"], "me": "Bearer", "glances": 6,
+  "tells": { "state": "state", "wave": "wave", "light": "light", "hurts": "hurts", "downs": "downs", "saves": "saves", "dimmed": "dimmed", "spent": "spent", "parries": "parries",
+    "wave1": "waves[0]", "wave2": "waves[1]", "wave3": "waves[2]", "wave4": "waves[3]", "wave5": "waves[4]", "wave6": "waves[5]", "wave7": "waves[6]", "wave8": "waves[7]" },
+  "shows": {
+    "Bearer": { "as": "newest", "key": 1, "smooth": ["x", "y"], "fields": {
+      "seat": [0, 15], "x": [0, 15360], "y": [0, 8640], "fx": [-127, 127], "fy": [-127, 127],
+      "dash": [0, 12], "sparks": [0, 3], "wait": [0, 45], "safe": [0, 90], "hearts": [0, 3], "embers": [0, 10], "lift": [0, 90] } },
+    "Foe": { "as": "kept", "key": 1, "fields": {
+      "number": [0, 63], "kind": [0, 3], "x": [0, 15360], "y": [0, 8640], "x1": [0, 15360], "y1": [0, 8640], "x2": [0, 15360], "y2": [0, 8640],
+      "from": [0, 60000], "first": [0, 255], "second": [0, 255], "act": [0, 7], "next": [0, 7], "health": [0, 15] } },
+    "Ember": { "as": "kept", "key": 1, "fields": { "number": [0, 47], "x": [0, 15360], "y": [0, 8640] } },
+    "Ring": { "as": "kept", "key": 1, "fields": { "number": [0, 7], "x": [0, 15360], "y": [0, 8640], "from": [0, 60000] } },
+    "Night": { "as": "kept", "fields": { "state": [0, 4], "wave": [0, 15], "light": [0, 100], "left": [0, 1023], "until": [0, 60000] } },
+    "Tally": { "as": "kept", "key": 1, "fields": { "seat": [0, 15], "slain": [0, 1023], "fed": [0, 1023], "lifted": [0, 255] } },
+    "Slain": { "as": "once", "most": 16, "fields": { "number": [0, 63], "kind": [0, 3], "x": [0, 15360], "y": [0, 8640], "by": [0, 15] } },
+    "Hit": { "as": "once", "most": 16, "fields": { "number": [0, 63], "by": [0, 15], "parried": [0, 1] } },
+    "Hurt": { "as": "once", "most": 16, "fields": { "seat": [0, 15], "hearts": [0, 3] } },
+    "Called": { "as": "once", "fields": { "seat": [0, 15], "what": [0, 3] } }
+  },
+  "asks": {
+    "Call": { "what": [0, 3] }
+  }
+}
