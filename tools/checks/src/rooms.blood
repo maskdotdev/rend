@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 130] = [
+priv const ROOM_GUARDS: [Guard; 131] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -90,6 +90,7 @@ priv const ROOM_GUARDS: [Guard; 130] = [
     Guard { name: "a fork keeps the answers that were on their way", file: "rooms/fork", from: " || l.number < common", to: " || l.number < common * 0", finds: "a fork that changes nothing" },
 
     // A window, inside and outside of its world.
+    Guard { name: "a watched step keeps all its changes", file: "rooms/watch", from: "        change.write(mut news)", to: "        let _ = change", finds: "watching two room ticks" },
     Guard { name: "a short press is never lost", file: "rooms/window", from: "Hold { keys: i.pressed.to_u16(), ..hold }", to: "hold", finds: "a short press between two ticks" },
     Guard { name: "a step without news steers nothing again", file: "rooms/window", from: "    i.due = 0\n    i.others(", to: "    i.others(", finds: "a short press between two ticks" },
     Guard { name: "a turn is given up little by little", file: "rooms/window", from: "        if body > 0 { less = std.num.min(less, std.num.max(body / 12, 1).to_i64()) }\n", to: "        less = off.abs()\n", finds: "a room that moves the body" },

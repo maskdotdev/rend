@@ -461,3 +461,32 @@ test "no message can break a world" (seed: u64) {
         for n in 0..4u64 { if w.now[n * 4] != 0 { assert w.now[n * 4 + 1] <= 3 && w.now[n * 4 + 2] <= 2000 && w.now[n * 4 + 3] <= 2000 } }
     }
 }
+
+test "watching two room ticks in one step keeps both events and draws the second view" {
+    let (all, _) = pieces(recorded(3, 1000).view_of())
+    let r = Replay.new(pond_plan(4), all, 1, pond_from) catch { e => { assert e.why == ""; return } }
+    let watch = Watch.new(2)
+    let lake = Lake {}
+    lake.inside.join()
+    let news: Vec<u32> = []
+    // A duck arrives, quacks, changes its mind and quacks again before the next frame.
+    for tick in 1..3u32 {
+        r.tick = tick
+        r.room.tick = tick
+        r.room.ducks[2] = Duck { there: true, x: tick.to_i32(), bread: tick, quacks: tick }
+        watch.picture(r, mut news) catch { e => { assert e.why == ""; return } }
+    }
+    lake.step(news, Hold { x: 100 })
+    assert lake.inside.tick == 2 && lake.inside.aim == 2 && lake.inside.seat == 2
+    assert lake.duck(2) == .Some(Swims { seat: 2, x: 2 }) && lake.kept[1] == 2 && lake.heard == 2
+    // The seat is given back. Its view still has the ripple, but no duck or purse.
+    news.clear()
+    r.tick = 3
+    r.room.tick = 3
+    r.room.ducks[2] = Duck { order: 1 }
+    watch.picture(r, mut news) catch { e => { assert e.why == ""; return } }
+    lake.step(news, Hold {})
+    assert lake.inside.tick == 3 && lake.duck(2) is .None && lake.kept[0] == 0 && lake.heard == 2
+    lake.step(watch.over(), Hold {})
+    assert lake.inside.state == OVER && lake.inside.tick == 3
+}
