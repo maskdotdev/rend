@@ -170,13 +170,13 @@ test "trial page: the words over a game are back after its screenshot" {
     }
 }
 
-priv const PROBE_TILES: str = "tiles:[{address:\"https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1\",mostKiB:64},{address:\"near/{y}-{x}-{z}\",mostKiB:8}],name:{address:\"elsewhere\"}"
+priv const PROBE_TILES: str = "tiles:[{address:\"https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1\",mostKiB:64},{address:\"near/{y}-{x}-{z}\",mostKiB:8},{address:\"../a b/{z}/{x}/{y}\",mostKiB:8}],name:{address:\"elsewhere\"}"
 
 test "trial page: the addresses of tiles are known by their numbers" {
     let tiles = page_tiles(PROBE_TILES)
-    assert std.text.join(tiles, " ") == "https://tiles.invalid/day/{z}/{x}/{y}.bin?key=1 near/{y}-{x}-{z}"
-    assert page_tile(tiles, "https://tiles.invalid/day/3/40/5.bin?key=1") && page_tile(tiles, "near/1-2-3")
-    for url in ["https://tiles.invalid/day/3/40/5.bin", "https://tiles.invalid/day/3/40/.bin?key=1", "https://tiles.invalid/day/3/40/5.bin?key=12", "https://tiles.invalid/night/3/40/5.bin?key=1", ""] {
+    assert std.text.join(tiles, " ") == "https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1 near/{y}-{x}-{z} ../a b/{z}/{x}/{y}"
+    assert page_tile(tiles, "https://Tiles.invalid/day/3/40/5.bin?key=1") && page_tile(tiles, "near/1-2-3")
+    for url in ["https://Tiles.invalid/day/3/40/5.bin", "https://Tiles.invalid/day/3/40/.bin?key=1", "https://Tiles.invalid/day/3/40/5.bin?key=12", "https://Tiles.invalid/Day/3/40/5.bin?key=1", "https://Tiles.invalid/night/3/40/5.bin?key=1", ""] {
         assert !page_tile(tiles, url)
     }
 }
@@ -187,8 +187,9 @@ async function ask(url) {
     const said = await fetch(url).then(r => r.arrayBuffer().then(b => r.status + "/" + b.byteLength), String)
     if (said !== "204/0") throw Error("a tile came as " + said)
 }
-if (WORKER) new Worker(URL.createObjectURL(new Blob([ask + ";ask('" + "URL" + "').catch(e => postMessage(e.message))"]))).onmessage = e => console.error(e.data)
-else ask("URL")"#
+const url = new URL("PLACE", document.baseURI).href
+if (WORKER) new Worker(URL.createObjectURL(new Blob([ask + ";ask('" + url + "').catch(e => postMessage(e.message))"]))).onmessage = e => console.error(e.data)
+else ask(url)"#
 
 @tag("browser")
 @timeout(ms: 60000)
@@ -196,16 +197,24 @@ test "trial page: each tile counts as one that the server does not have, and all
     provide { std.sys.Host } {
         let host = "<script type=\"text/plain\" id=\"host\">${html_embed(html_deflate(std.bytes.of_str(PROBE_TILES)))}</script>"
         for kind in ["chromium", "webkit"] { for worker in ["true", "false"] {
-            for (url, said) in [("https://tiles.invalid/day/3/40/5.bin?key=1", ""), ("https://tiles.invalid/night/3/40/5.bin?key=1", "asked for https://tiles.invalid/night/3/40/5.bin?key=1")] {
+            for (place, said) in [
+                ("https://tiles.invalid/day/3/40/5.bin?key=1", ""), ("https://tiles.invalid/night/3/40/5.bin?key=1", "asked for https://tiles.invalid/night/3/40/5.bin?key=1"),
+                // Beside the page, where a file of the same name is not read. Nor is it when a page names it in full.
+                ("near/5-40-3", ""), ("../a b/3/40/5", ""), ("near/5-40-x", "asked for https://page.invalid/near/5-40-x"), ("SECRET", "refused"),
+            ] {
                 let made = lab_new()?
                 defer lab_end(move made)
-                let code = PROBE_ASKS.replace("WORKER", worker).replace("URL\"", "$url\"")
+                try { std.sys.Fs.create_dir_mode("${made.dir}/near", STORE_FOLDER)? } catch { std.sys.IoError { .. } => fail Invalid { message: "no folder" } }
+                for name in ["5-40-3", "5-40-x"] { build_write("${made.dir}/near/$name", "private")? }
+                let code = PROBE_ASKS.replace("WORKER", worker).replace("PLACE", if place == "SECRET" { "file://${made.dir}/near/5-40-3" } else { place })
                 let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
                 let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
                     .Ran { .. } => ""
                     .Broke { message } => message
                     .Unseen { message } => "unseen: $message"
                 }
+                // Each browser has its own words for a file that it does not read.
+                if place == "SECRET" && done != "" && !done.starts_with("unseen") && !done.contains("a tile came as 2") { done = "refused" }
                 assert "$kind $worker ${if said != "" && done.contains(said) { said } else { done }}" == "$kind $worker $said"
             }
         } }

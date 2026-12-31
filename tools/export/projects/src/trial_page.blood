@@ -14,6 +14,13 @@ priv const PAGE_PAINTED: u64 = 120 // and how long one whose painters begin mean
 priv const TRIAL_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log" || tail -n 1 "$dir/log" >&2; rm -rf "$dir""#
 /// All but files. An offline WebKit would not open files either, so there each request is refused by itself.
 priv const PAGE_FAR: str = "^(?!file:|data:|blob:|about:)"
+/// Where a page with tiles seems to lie. No browser fetches from beside a file, not even to be told that nothing is there. The name
+/// can never belong to a server, and every request to it is answered or refused here.
+priv const PAGE_HOME: str = "https://page.invalid/"
+/// The addresses of tiles as the browser will ask for them. Words stand in for the numbers, since it would encode the braces.
+priv const PAGE_PLACES: str = r#"function () {
+    return { places: TILES.map(tile => new URL(tile.replace('{z}', 'rend-z').replace('{x}', 'rend-x').replace('{y}', 'rend-y'), HOME).href) }
+}"#
 /// Copies the canvas after some frames. Only the game can choose its context, and the buffer of a WebGL one may be gone as soon as
 /// the picture is on the screen. Then a screenshot counts, but only of a canvas that fills the page.
 priv const PAGE_CANVAS: str = r#"async function () {
@@ -62,7 +69,7 @@ priv struct TrialPage {
     /// Hears the orders: a session of Chromium, or a page of WebKit in `context` whose target is in `targets`.
     page: str = "", context: str = "", targets: Vec<(str, str)> = [],
     patience: u64 = PAGE_PATIENCE, frames: u64 = PAGE_FRAMES,
-    /// Where the tiles of painted pieces lie, in small letters. Each one asked for counts as a tile that the server does not have.
+    /// Where the tiles of painted pieces lie, as the browser asks for them. Each one counts as a tile that the server does not have.
     tiles: Vec<str> = [],
     loaded: bool = false,
     /// The window was closed, or the whole browser ended.
@@ -147,10 +154,12 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
     } }
     // A page that cannot be read says so when it opens.
     let page = path_read(ask.path) ?? ""
+    let tiles = page_tiles(export_host(page) ?? "")
+    if !tiles.is_empty() { begins = "$begins\nObject.defineProperty(document, 'baseURI', { value: ${string_value(PAGE_HOME).encode()} })" }
     let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
     TrialPage { child: move child, webkit: kind == "webkit", windowed, width: release_number(field(ask.contract, "width").encode()) ?? 0, height: release_number(field(ask.contract, "height").encode()) ?? 0,
         path: ask.path.clone(), address: launch_address(ask.path), slot, save: ask.save, begins,
-        frames, tiles: page_tiles(export_host(page) ?? "") }
+        frames, tiles }
 }
 
 /// Closes the browser with everything that its pages stored.
@@ -237,6 +246,7 @@ priv fn page_moved(mut p: TrialPage, page: str, target: str) {
 
 /// Opens the page and returns the SHA-256 of what it has drawn after a while.
 priv fn page_present(mut p: TrialPage) -> str needs { std.sys.Clock } fails { Invalid } {
+    page_places(mut p)?
     page_visit(mut p)?
     let until = std.sys.Clock.now() + p.patience
     loop {
@@ -499,31 +509,35 @@ priv fn page_tiles(host: str) -> Vec<str> {
     while from < host.len() {
         let at = from + 9
         let end = export_find(host, "\"", at)
-        if host[end..].starts_with("\",mostKiB:") { out.push(page_small(host[at..end])) }
+        if host[end..].starts_with("\",mostKiB:") { out.push(host[at..end].clone()) }
         from = export_find(host, "address:\"", at)
     }
     out
 }
 
-/// In small letters, as a browser writes the name of a server.
-priv fn page_small(text: str) -> str { std.text.from_utf8_lossy([std.text.ascii_lower(byte) for byte in std.bytes.of_str(text)]) }
+/// Gives every address its host, by the rules of the browser that will ask for it.
+priv fn page_places(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
+    if p.tiles.is_empty() { return }
+    let tiles = "[${std.text.join([string_value(tile).encode() for tile in p.tiles], ",")}]"
+    let said = page_look(mut p, PAGE_PLACES.replace("HOME", string_value(PAGE_HOME).encode()).replace("TILES", tiles), PAGE_ANSWER)?
+    p.tiles = [(one.as_str() ?? "").replace("rend-z", "{z}").replace("rend-x", "{x}").replace("rend-y", "{y}") for one in player_items(said, "places")]
+}
 
 /// Whether one of the addresses becomes `url` with numbers for {z}, {x} and {y}.
 priv fn page_tile(tiles: [str], url: str) -> bool {
-    let said = page_small(url)
     for tile in tiles {
         let parts = tile.split("{")
-        if parts.len() != 4 || !said.starts_with(parts[0]) { continue }
+        if parts.len() != 4 || !url.starts_with(parts[0]) { continue }
         let at = parts[0].len()
         let fits = true
         for part in parts[1..] {
             let first = at
-            while at < said.len() && said.byte(at) >= '0' && said.byte(at) <= '9' { at += 1 }
+            while at < url.len() && url.byte(at) >= '0' && url.byte(at) <= '9' { at += 1 }
             let rest = part[export_find(part, "}", 0) + 1..]
-            if at == first || !said[at..].starts_with(rest) { fits = false; break }
+            if at == first || !url[at..].starts_with(rest) { fits = false; break }
             at += rest.len()
         }
-        if fits && at == said.len() { return true }
+        if fits && at == url.len() { return true }
     }
     false
 }
