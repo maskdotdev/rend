@@ -181,6 +181,7 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
         if painter != "" {
             for flag in ["-DREND_PIECES", "-I", painter.clone(), "$mac/pixel_pieces.m", "$root/$PIECES_HOME/native/painters.c", "$painter/painter.a"] { out.push(flag.clone()) }
             if draw_truthy(field(field(project, "pieces"), "blocks")) { out.push("-DREND_PIECES_BLOCKS") }
+            if pieces_cover(project) { out.push("-DREND_PIECES_COVERS") }
             if pieces_tiled(project) {
                 for flag in ["-DREND_PIECES_TILES", "$root/$PIECES_HOME/native/tiles.c", "$root/$PIECES_HOME/native/fetch_apple.m"] { out.push(flag.clone()) }
             }

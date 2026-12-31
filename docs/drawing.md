@@ -323,10 +323,12 @@ In all of these cases it draws the quad as before:
 A piece that stands in counts as shown all the same. It keeps its place on the card and is there at once when a hole opens. No world
 learns what was left out, and the picture is the same to the last bit. The rest of the picture stays in its order, so `dusk` and lights work as before. `./rend replay`,
 `./rend check` and `--paint` always have everything, so `--paint` counts more than a page paints. A host leaves things out by calling
-`rend_desk_cover` after `rend_desk_settle`. One that does not draws everything.
+`rend_desk_cover` after `rend_desk_settle`, with the size of its framebuffer. Pages, the Mac player and the portable player do. One that does
+not draws everything, and so does a player with a module that has no such call.
 
-[Atrium](../tests/games/atrium) has a floor that fills the stage and samples that each have a place of their own. At rest its page paints the
-stage once instead of three times. The look at the list goes through the marked pieces at most 512 times, needs no memory between pictures and adds
+[Atrium](../tests/games/atrium) has a floor that fills the stage and samples that each have a place of their own. At rest a page or a native player
+paints the stage once instead of three times. The look at the list goes through the marked pieces at most 512 times, needs no memory between
+pictures and adds
 2 KB to the packed page. A game without the setting stays the same to the last byte.
 
 ### Pieces in the pictures of a recording

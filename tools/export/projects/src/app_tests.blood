@@ -93,6 +93,8 @@ test "each kind of app gets its own flags and name" {
     assert !flags.contains("REND_PIECES") && !flags.contains("painter")
     let drawn = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"blocks":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), " ")
     for part in [" -DREND_PIECES -I /p ", "/pixel_pieces.m ", "/native/painters.c /p/painter.a ", " -DREND_PIECES_BLOCKS "] { assert drawn.contains(part) }
+    assert !drawn.contains("REND_PIECES_COVERS")
+    assert core_among(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"covers":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), "-DREND_PIECES_COVERS")
     // And only one with a library has the opener of its pictures.
     assert !drawn.contains("REND_LIBRARY") && !drawn.contains("opener")
     let named = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"library":{"blocks":true}}"#), plain, "/i", "/g", "", "/o", "/x", library), " ")

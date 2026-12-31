@@ -252,6 +252,13 @@ bool pieces_settle(Pieces *p, Slice list, char *error) {
     return !*error;
 }
 
+#ifdef REND_PIECES_COVERS
+bool pieces_cover(Pieces *p, Slice list, int width, int height, char *error) {
+    ASK(VM_DESK_COVER, DESK, list.at, list.words, (uint32_t)SDL_max(width, 0), (uint32_t)SDL_max(height, 0));
+    return !*error;
+}
+#endif
+
 bool pieces_fill(Pieces *p, bool drawn, char *error) {
     const uint64_t now = SDL_GetTicksNS(), since = now - p->last;
     const bool ended = hear(p, error);
