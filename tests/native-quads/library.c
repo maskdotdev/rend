@@ -4,6 +4,7 @@
 // with 0. All of it happens OPENS times, each with a new thread. Each picture prints its number, whether it came, a hash of all its copies and the bytes
 // that the heap holds more than before. The last line has the milliseconds of all, the most bytes held and those after the end.
 // library.c is built with another name for malloc, so that only the opener's own calls are counted for REFUSED.
+#undef malloc
 #include "../../platform/pieces/native/library.h"
 #include <errno.h>
 #include <pthread.h>
@@ -13,7 +14,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#undef malloc
 
 static _Thread_local uint32_t asked, refused; // Allocations of the opener for this picture, and which one fails.
 void *host_malloc(size_t size);
