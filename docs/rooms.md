@@ -153,7 +153,7 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 
 **A window that nobody sees**, such as a page in the background or a hidden app, draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
-**The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes [in pieces](pixel-tape.md#recordings-in-pieces) of a minute, and the page keeps those of the last hour. `"tape": { "pieces": 30 }` changes how long one is. What players write to each other does not reach a window yet, because it would end up in there.
+**The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes [in pieces](pixel-tape.md#recordings-in-pieces) of a minute, and the page and the Mac app keep those of the last hour. `"tape": { "pieces": 30 }` changes how long one is. What players write to each other does not reach a window yet, because it would end up in there.
 
 ### Join it from the Mac app
 

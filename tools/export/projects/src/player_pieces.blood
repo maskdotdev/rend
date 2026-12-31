@@ -11,8 +11,11 @@ priv fn pieces_seconds(project: std.json.Value) -> u64 { typed_whole(field(proje
 /// Words of memory for the inputs of a piece.
 priv fn pieces_room(project: std.json.Value) -> u64 { PIECES_TICK * 60 * pieces_seconds(project) }
 
-/// A finished recording needs none of this, and practice is on no recording.
-priv fn player_reels(job: PlayerJob) -> bool { job.developer == "" && pieces_seconds(job.project) > 0 && job.target == "web" }
+/// A finished recording needs none of this, and practice is on no recording. The build of the Mac app says that it writes pieces,
+/// because the other players with machine code write ordinary recordings.
+priv fn player_reels(job: PlayerJob) -> bool {
+    job.developer == "" && pieces_seconds(job.project) > 0 && (job.target == "web" || job.target == "native" && player_asks(job.project, "reels"))
+}
 
 /// Puts the package beside the game.
 priv fn pieces_files(root: str, names: [str], mut files: Map<str, str>) needs { std.sys.Fs } fails { Invalid } {

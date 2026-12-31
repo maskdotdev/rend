@@ -71,7 +71,7 @@ priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchang
     let found = Found { name: name.clone(), home: home.clone() }
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let module = player_checked(root, project, "web", "")?
-    let machine = if native { player_checked(root, project, "native", "")? } else { "" }
+    let machine = if native { player_checked(root, app_reels(project), "native", "")? } else { "" }
     let room = if kind == "room" { dev_room_built(root, project)? } else { "" }
     // A typed world has a size and a layout that only its build knows.
     project = html_sized(project, if native { machine } else { module })?

@@ -1,0 +1,211 @@
+// ./tools/checks/run pieces --mac
+// The Mac player records in pieces as a page does. The real player plays without a window, and the module of a page plays the
+// same ticks here and writes with the same calls. Both have to give the same bytes. Then the commands play each piece alone.
+namespace checks
+
+/// The ticks of a piece of ten seconds, and those of a run that loses its first two pieces.
+priv const REEL_TICKS: u64 = 600
+priv const REEL_LONG: u64 = 217250
+
+/// The inputs of tests/games/reel_qa.h.
+priv fn reel_keys(tick: u64) -> u32 { (tick / 37 % 2).to_u32() }
+
+priv fn reel_mail(tick: u64) -> Vec<u32> {
+    let at = tick % REEL_TICKS
+    let mail: Vec<u32> = []
+    if at < 2 || at == 77 || at == REEL_TICKS - 1 { mail = [16, 1, (tick / 7 + 3).to_u32()] }
+    if at == 0 { mail.push(17); mail.push(0) }
+    mail
+}
+
+/// What a page keeps of a run of so many ticks, and the worlds where its pieces begin and after each part in `ends`.
+priv struct ReelRun { pieces: Vec<Vec<u8>>, hashes: Vec<u32> }
+
+priv fn reel_run(b: Bench, project: std.json.Value, ticks: u64, ends: [u64]) -> ReelRun needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let m = machine_of(b.sized(project)?, bytes_of("${b.module(project, false)?}/game.wasm")?, true)?
+    m.reset(7, [])?
+    let size = m.call("rend_reel_size", [])?.to_u64()
+    let (reel, news) = (m.room(size, false)?, m.room(16, false)?)
+    let state = [m.world.at, m.words, m.past.at, m.past.words, m.answer.at, m.answer.words, reel.at, reel.words]
+    let out = ReelRun { pieces: [], hashes: [] }
+    let begun = joined_words([0, 7, 0], state)
+    need(m.call("rend_reel", begun)? == 1, "The page begins no piece")?
+    let open = false
+    for t in 0..ticks {
+        let mail = reel_mail(t)
+        m.tick(reel_keys(t), 0, 0, mail)?
+        if ends.any({ e => e == t + 1 }) { out.hashes.push(m.hash()) }
+        m.put(news, mail)
+        open = m.call("rend_reel_note", [reel_keys(t).to_u64(), 0, 0, news.at, mail.len(), reel.at, reel.words])? == 0
+        if open { continue }
+        out.pieces.push(reel_cut(mut m, reel)?)
+        if out.pieces.len() > 3600 / 10 - 1 { let _ = out.pieces.remove(0) ?? [] }
+        need(m.call("rend_reel", joined_words([1, 0, 0], state))? == 1, "The page begins no other piece")?
+    }
+    if open { out.pieces.push(reel_cut(mut m, reel)?) }
+    out
+}
+
+priv fn reel_cut(mut m: Machine, reel: Room) -> Vec<u8> fails { Wrong } {
+    let words = m.call("rend_reel_cut", [m.world.at, m.words, reel.at, reel.words])?.to_u64()
+    m.run.memory[reel.at..reel.at + 4 * words].to_vec()
+}
+
+priv fn joined_words(first: [u64], more: [u64]) -> Vec<u64> { let all = first.to_vec(); for one in more { all.push(one) }; all }
+
+priv fn reel_together(pieces: [Vec<u8>]) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for one in pieces { for byte in one { all.push(byte) } }
+    all
+}
+
+/// What the player wrote in each case has to be this.
+priv struct ReelWant { first: Vec<u8>, second: Vec<u8>, long: Vec<u8>, tape: str, waits: Vec<u8> }
+
+priv const REEL_STEADY: str = r#"{ "words": 3, "queue": 4, "continuous": true }"#
+priv const REEL_WAITS: str = r#"{ "words": 3, "queue": 4 }"#
+
+/// The relay with pieces of ten seconds. A recording ends in lower case, which no page of this check opens.
+priv fn reel_games(mut b: Bench) -> (str, std.json.Value, std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let tape = r#"{ "magic": ["RLY1"], "extension": "rly", "pieces": 10 }"#
+    let (steady, waits) = (b.fixture("relay")?, b.fixture("relay")?)
+    let one = b.with(steady, [("messages", REEL_STEADY.clone()), ("tape", tape.clone())])?
+    (steady, one, b.with(waits, [("messages", REEL_WAITS.clone()), ("tape", tape.clone())])?)
+}
+
+priv fn reel_app(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/reel_qa.h\"}}")?
+    "$app/Contents/MacOS/${text(game, "title")?}"
+}
+
+/// Why the player did not pass a case, or nothing.
+priv fn reel_case(b: Bench, app: str, home: str, what: str, want: ReelWant) -> str needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let (first, second) = ("$home/$what-first", "$home/$what-second")
+    overwritten(first, [])?
+    overwritten(second, [])?
+    let args: Vec<str> = if what == "follow" { ["--replay", want.tape.clone()] } else { [] }
+    let ticks = if what == "long" { REEL_LONG } else { 2 * REEL_TICKS + 250 }
+    let done = limited(b, 60, app, args, ["CASE=${if what == "long" { "run" } else { what.clone() }}", "TICKS=$ticks", "FIRST=$first", "SECOND=$second", "REND_SAVE_FOLDER=$home/saves"])?
+    if done.code != 0 { return "It ended with ${done.code}, signal ${done.signal}: ${done.err}" }
+    if what == "run" && bytes_of(first)? != want.first { return "The recording of the first 700 ticks is another one" }
+    if what == "run" && bytes_of(second)? != want.second { return "The recording is another one" }
+    if what == "long" && bytes_of(second)? != want.long { return "The recording of the last hour is another one" }
+    if what == "follow" && bytes_of(first)? != bytes_of(want.tape)? { return "It wrote another recording than it played" }
+    if what == "wait" && bytes_of(second)? != want.waits { return "The recording of a game that waited is another one" }
+    ""
+}
+
+priv const REEL_CASES: [str; 5] = ["run", "long", "follow", "reload", "wait"]
+
+priv const REEL_GUARDS: [Watch; 9] = [
+    Watch { name: "a finished piece is kept", file: "pixel_reel.h", from: "    [reel_kept addObject:reel_cut()];\n", to: "", finds: "run", steady: true },
+    Watch { name: "a piece goes on after the one before", file: "pixel_reel.h", from: "    reel_begin(1);", to: "    reel_begin(0);", finds: "run", steady: true },
+    Watch { name: "only the last hour is kept", file: "pixel_reel.h", from: "    if (reel_kept.count > 3600 / REND_PIECES - 1) [reel_kept removeObjectAtIndex:0];\n", to: "", finds: "long", steady: true },
+    Watch { name: "a run has no piece of the one before", file: "pixel_reel.h", from: "    reel_kept = [NSMutableArray new];", to: "    reel_kept = reel_kept ?: [NSMutableArray new];", finds: "run", steady: true },
+    Watch { name: "who follows a recording writes an ordinary one", file: "pixel_reel.h", from: "    reeling = !watching;", to: "    reeling = true;", finds: "follow", steady: true },
+    Watch { name: "no recording without a tick", file: "pixel_reel.h", from: "recording.failed || !recording.length", to: "recording.failed", finds: "run", steady: true },
+    Watch { name: "a reload ends the recording", file: "pixel_reel.h", from: "    if (recording.failed) return;\n", to: "", finds: "reload", steady: true },
+    Watch { name: "nobody saves a run of two sets of rules", file: "pixel_reel.h", from: "recording.failed || !recording.length", to: "!recording.length", finds: "reload", steady: true },
+    Watch { name: "a tick that waits for a press is in no piece", file: "pixels.m", from: "    if (reeling && flags & RECORD) reel_note", to: "    if (reeling) reel_note", finds: "wait", steady: false },
+]
+
+priv const REEL_LANES: u64 = 3
+
+priv fn reel_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "reel", false)?
+    defer bench_close(b)
+    need(b.darwin, "Only a Mac has the player that this checks")?
+    b.home = b.outside.clone()
+    let (place, steady, waits) = reel_games(mut b)?
+    let home = b.kept("mac")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+
+    let ends = [REEL_TICKS, 700, 2 * REEL_TICKS, 2 * REEL_TICKS + 250]
+    let ((all_of, some), long, (one, two)) = all {
+        (reel_run(b, steady, 2 * REEL_TICKS + 250, ends)?, reel_run(b, steady, 700, [])?),
+        reel_run(b, steady, REEL_LONG, [REEL_LONG])?,
+        (reel_app(b, steady)?, reel_app(b, waits)?)
+    }
+    let want = ReelWant { first: reel_together(some.pieces), second: reel_together(all_of.pieces), long: reel_together(long.pieces), tape: b.kept("ordinary"), waits: reel_waited(b, waits)? }
+    overwritten(want.tape, reel_ordinary(b, steady)?)?
+    let cases = REEL_CASES.to_vec()
+    let done = std.tasks.par_map_dynamic(cases, 1, { what => try { reel_case(b, if what == "wait" { two.clone() } else { one.clone() }, home, what, want)? } })
+    for i in 0..done.len() {
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(why) => need(why == "", "The Mac player, case ${REEL_CASES[i]}: $why")?,
+        }
+    }
+    let goes_on = tape_read(steady, bytes_of("$home/follow-second")?)?
+    need(goes_on.ticks.len() == 1400, "After an ordinary recording the player wrote ${goes_on.ticks.len()} ticks")?
+    let world = b.machine(steady)?
+    world.replay(goes_on)?
+    reel_plays(b, place, "$home/run-second", all_of.hashes)?
+    let last = b.report(["replay", place.clone(), "$home/long-second"])?
+    same("${at(last, "hash")?.encode()} ${at(last, "pieces.from")?.encode()} ${at(last, "pieces.to")?.encode()} ${at(last, "inputs")?.encode()}",
+        "${long.hashes[0]} 4 363 ${359 * REEL_TICKS + 50}", "The last hour")?
+    say("The Mac player wrote the same pieces as a page, kept the last hour of ${REEL_LONG / 3600} minutes, and each piece plays alone.")
+
+    let lanes: Vec<u64> = []
+    for i in 0..REEL_LANES { lanes.push(i) }
+    for one in std.tasks.par_map_dynamic(lanes, 1, { lane => try { reel_without(b, home, want, lane)? } }) { if one is .Err(Wrong { message }) { fail Wrong { message: message.clone() } } }
+    say("The Mac player without each of ${REEL_GUARDS.len()} safeguards: noticed every time.")
+}
+
+/// Ten ticks after a press. The tick of the press is the first.
+priv fn reel_waited(b: Bench, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let m = machine_of(b.sized(project)?, bytes_of("${b.module(project, false)?}/game.wasm")?, true)?
+    m.reset(7, [])?
+    let size = m.call("rend_reel_size", [])?.to_u64()
+    let reel = m.room(size, false)?
+    let state = [m.world.at, m.words, m.past.at, m.past.words, m.answer.at, m.answer.words, reel.at, reel.words]
+    need(m.call("rend_reel", joined_words([0, 7, 0], state))? == 1, "The page begins no piece")?
+    for t in 0u64..10 {
+        let keys = if t == 0 { 1u32 } else { 0u32 }
+        m.tick(keys, 0, 0, [])?
+        let _ = m.call("rend_reel_note", [keys.to_u64(), 0, 0, reel.at, 0, reel.at, reel.words])?
+    }
+    reel_cut(mut m, reel)?
+}
+
+/// The first 700 ticks as an ordinary recording.
+priv fn reel_ordinary(b: Bench, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let (m, tape) = (b.machine(project)?, tape_new(project, 7)?)
+    m.reset(7, [])?
+    for t in 0u64..700 {
+        m.tick(reel_keys(t), 0, 0, reel_mail(t))?
+        tape.add(reel_keys(t), 0, 0, reel_mail(t))?
+    }
+    tape.encode(m.state())
+}
+
+/// The commands on what the Mac player wrote: each piece alone, across the joints, one field, and a branch.
+priv fn reel_plays(b: Bench, place: str, file: str, hashes: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    for (piece, hash, before, ticks) in [("1", hashes[0], 0u64, REEL_TICKS), ("2", hashes[2], REEL_TICKS, REEL_TICKS), ("3", hashes[3], 2 * REEL_TICKS, 250), ("1-2", hashes[2], 0, 2 * REEL_TICKS), ("2-", hashes[3], REEL_TICKS, REEL_TICKS + 250)] {
+        let done = b.report(["replay", place.clone(), file.clone(), "--piece", piece.clone()])?
+        same("$piece ${at(done, "hash")?.encode()} ${at(done, "inputs")?.encode()} ${at(done, "pieces.before")?.encode()}", "$piece $hash $ticks $before", "What a piece plays")?
+        for tick in [0u64, 1, ticks - 1, ticks] {
+            let seen = b.report(["inspect", place.clone(), file.clone(), "--piece", piece.clone(), "--at", "$tick", "--json"])?
+            same(at(seen, "at.world.tick")?.encode(), "${before + tick}", "The world at input $tick of piece $piece")?
+        }
+    }
+    let branch = b.kept("branch")
+    let _ = b.report(["fork", place.clone(), file.clone(), "--piece", "2-", "--at", "$REEL_TICKS", "--keys", "1", "--ticks", "${REEL_TICKS + 5}", "--save", branch.clone(), "--json"])?
+    let done = b.report(["replay", place.clone(), branch])?
+    same("${at(done, "pieces.from")?.encode()} ${at(done, "inputs")?.encode()}", "2 ${REEL_TICKS + 5}", "A branch across a joint")?
+}
+
+/// Every third safeguard, in a private copy of what the player is made from.
+priv fn reel_without(whole: Bench, home: str, want: ReelWant, lane: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("guards$lane", MAC_PARTS, "\"engine\", \"engine/pieces\"")?
+    let mac = "${b.root}/platform/native/macos"
+    let (_, steady, waits) = reel_games(mut b)?
+    for i in 0..REEL_GUARDS.len() {
+        if i % REEL_LANES != lane { continue }
+        let g = REEL_GUARDS[i]
+        edited("$mac/${g.file}", g.from, g.to)?
+        let app = reel_app(b, if g.steady { steady.clone() } else { waits.clone() })?
+        need(reel_case(b, app, b.kept(""), g.finds, want)? != "", "Nobody notices without this: ${g.name}")?
+        copied_over("${whole.root}/platform/native/macos/${g.file}", "$mac/${g.file}")?
+    }
+}

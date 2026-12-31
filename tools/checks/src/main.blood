@@ -34,7 +34,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser] [--mac]
                          text fields, keyboards, focus and what a shared page keeps to itself
-  pieces                 check that a test notices each missing safeguard of recordings in pieces
+  pieces [--mac]         check that a test notices each missing safeguard of recordings in pieces. --mac plays in the Mac
+                         player, as it is and without each of its own safeguards
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
   rooms [--live] [--lab] [--preview] [--mac] [--app]
@@ -99,6 +100,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "squares" if known => squares(root, browser)?,
         "typing" if anywhere => typing(root, browser, mac)?,
         "pieces" if options.is_empty() => piece_guards(root)?,
+        "pieces" if options.len() == 1 && has(options, "--mac") => reel_mac(root)?,
         "preview-play" if options.is_empty() => preview_play(root)?,
         "recorder" if options.is_empty() => recorder_faults(root)?,
         "rooms" if options.is_empty() => room_guards(root)?,

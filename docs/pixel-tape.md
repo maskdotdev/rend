@@ -29,7 +29,7 @@ Every pixel game records and replays input with the same two players. The game s
 
 ## Recordings in pieces
 
-An ordinary recording goes from the first input to the last. It holds an hour of keys and 8 MiB of messages. Somebody in a full room hears about 10 KiB a second and fills it in ten minutes or so. With `tape.pieces` the page cuts its recording every so often, keeps the pieces of the last hour and saves them one after the other in one file. So a file may begin in the middle of a run.
+An ordinary recording goes from the first input to the last. It holds an hour of keys and 8 MiB of messages. Somebody in a full room hears about 10 KiB a second and fills it in ten minutes or so. With `tape.pieces` the page and the Mac app cut their recording every so often, keep the pieces of the last hour and save them one after the other in one file. So a file may begin in the middle of a run.
 
 ```sh
 ./rend replay GAME FILE              # all pieces as one recording, compared wherever one begins
@@ -40,7 +40,7 @@ An ordinary recording goes from the first input to the last. It holds an hour of
 
 **Inputs count from the beginning of the first piece that is played.** The report says in `pieces` which ones these were and how many inputs of the run came `before`. A fork is saved in pieces again and keeps their numbers. When one piece is damaged, the command names it and says how to play the others.
 
-Every player starts at the beginning of a run. `--target`, `--evidence`, `--practice` in a player, `./rend pace` and `./rend devices` take a recording in pieces if it has its first one and at most 8 MiB of messages, and say so otherwise. The report, `--frame`, `--sheet`, `fork` and `inspect` need no beginning. The Mac and SDL players and `./rend playtest --save` write ordinary recordings, and so does the page of a [playtest](games.md#let-people-play).
+Every player starts at the beginning of a run. `--target`, `--evidence`, `--practice` in a player, `./rend pace` and `./rend devices` take a recording in pieces if it has its first one and at most 8 MiB of messages, and say so otherwise. The report, `--frame`, `--sheet`, `fork` and `inspect` need no beginning. The SDL player and `./rend playtest --save` write ordinary recordings, and so do the page of a [playtest](games.md#let-people-play) and every player that followed a recording and goes on from its end.
 
 [engine/pieces](../engine/pieces/src/pieces.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/export/projects/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
 

@@ -74,7 +74,7 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
         if (recording.failed || (flags & DISPOSABLE)) return @"Reset before recording after a reload, full tape or practice.";
         if (recording.length) {
             size_t n = 0;
-            const uint32_t *data = tape_bytes(&recording, run, &n);
+            const uint32_t *data = recorded(&n);
             if (!data) return @"Could not record the world.";
             reply[@"tape"] = [[NSData dataWithBytes:data length:n] base64EncodedStringWithOptions:0];
         }

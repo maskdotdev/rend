@@ -33,8 +33,13 @@ enum {
 #else
 #define PREVIEW_TYPING(X)
 #endif
+#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#define PREVIEW_REEL(X) X(reel_size) X(reel) X(reel_note) X(reel_cut)
+#else
+#define PREVIEW_REEL(X)
+#endif
 #define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
-    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X)
+    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X) PREVIEW_REEL(X)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -73,6 +78,12 @@ static PreviewGame preview_game = {
 #define rend_desk_take preview_game.desk_take
 #define rend_desk_taken preview_game.desk_taken
 #define rend_desk_shows preview_game.desk_shows
+#endif
+#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#define rend_reel_size preview_game.reel_size
+#define rend_reel preview_game.reel
+#define rend_reel_note preview_game.reel_note
+#define rend_reel_cut preview_game.reel_cut
 #endif
 
 // The host's own buffers. A reload replaces the art, the wall and the output in place.

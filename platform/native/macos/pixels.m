@@ -498,6 +498,19 @@ static uint32_t deliver_opening(void) {
 #include "pixel_typing.h"
 #endif
 
+#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#define REND_REEL
+#include "pixel_reel.h"
+#endif
+
+// The recording so far, as a file. The run goes on, and the next call or tick ends what this points to.
+static const uint32_t *recorded(size_t *bytes) {
+#ifdef REND_REEL
+    if (reeling) return reel_bytes(bytes);
+#endif
+    return tape_bytes(&recording, run, bytes);
+}
+
 static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
@@ -522,6 +535,9 @@ static void reset_game(void) {
 #endif
     tape_start(&recording, seed, rend_profile(run, WORLD));
     recording.version = version;
+#ifdef REND_REEL
+    reel_start();
+#endif
     read_flags();
     release_inputs(false);
     set_pace();
@@ -558,10 +574,10 @@ static void take_over(bool home) {
 static void save_replay(void) {
     size_t n;
 #ifdef REND_TYPED_PRACTICE
-    const uint32_t *bytes = practice ? replay.words : tape_bytes(&recording, run, &n);
+    const uint32_t *bytes = practice ? replay.words : recorded(&n);
     if (practice) n = replay_bytes;
 #else
-    const uint32_t *bytes = tape_bytes(&recording, run, &n);
+    const uint32_t *bytes = recorded(&n);
 #endif
     if (!bytes) {
         NSAlert *alert = [NSAlert new];
@@ -915,6 +931,10 @@ static void tick(void) {
 #endif
 #ifdef REND_TYPED_PRACTICE
     if (!practice) // Practice borrows the original file and never records a second tape.
+#endif
+#ifdef REND_REEL
+    if (reeling && flags & RECORD) reel_note(out[KEYS], px, py, history + INBOX, n);
+    else
 #endif
 #ifdef TAPE_MESSAGE_WORDS
     if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + INBOX, n);

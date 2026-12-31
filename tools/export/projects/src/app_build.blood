@@ -32,6 +32,11 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
 /// Whether the app joins a room.
 priv fn app_meets(project: std.json.Value) -> bool { draw_truthy(field(project, "room")) }
 
+/// The project for a library that writes recordings in pieces, if the game has any.
+priv fn app_reels(project: std.json.Value) -> std.json.Value {
+    if pieces_seconds(project) > 0 { assess_with(project, "reels", .Bool { value: true }) } else { project.clone() }
+}
+
 /// Whether this is a Mac with Apple silicon.
 priv fn app_silicon(root: str) -> bool needs { std.sys.Process } fails { Invalid } {
     player_mac() && app_run("/usr/bin/uname", ["-m"], root)? == "arm64"
@@ -51,7 +56,7 @@ priv fn app_run(program: str, args: Vec<str>, root: str) -> str needs { std.sys.
 priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let ask = app_asked(given, options, app_silicon(root)?)?
-    let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
+    let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { app_reels(given) }
     if app_meets(given) { started = assess_with(started, "meets", .Bool { value: true }) }
     let game = player_checked(root, started, "native", "")?
     let art = art_build(root, given)?

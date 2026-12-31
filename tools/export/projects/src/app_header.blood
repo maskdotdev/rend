@@ -26,6 +26,7 @@ priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
     if draw_truthy(typing) {
         for one in [("", "kind"), ("_FIELDS", "fields"), ("_BYTES", "bytes")] { text = "$text#define REND_TYPING${one.0} ${app_number(typing, one.1, 0)}\n" }
     }
+    if pieces_seconds(project) > 0 { text = "$text#define REND_PIECES ${pieces_seconds(project)}\n" }
     if !draw_truthy(field(field(project, "messages"), "queue")) { return text }
     for one in app_server(project) { text = "$text#define REND_${one.0} ${one.1}\n" }
     text

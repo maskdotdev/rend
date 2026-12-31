@@ -52,6 +52,19 @@ test "only a game with messages has their part of the player" {
     assert asks == "$plain#define REND_CONTINUOUS 1\n#define REND_SERVER 40\n#define REND_ASKS 9\n#define REND_FACTS 2\n#define REND_FACT_WORDS 7\n#define REND_ROWS {3, 0}\n#define REND_WIDE {2, 1}\n"
 }
 
+test "only the Mac app and a page write recordings in pieces" {
+    let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
+    let reels = try { app_header(app_changed(r#"{"tape":{"pieces":60}}"#))? } catch { Invalid { message } => message.clone() }
+    assert !plain.contains("PIECES") && reels.contains("#define REND_PIECES 60\n")
+    let (without, with) = (std.json.Value.parse("{\"tape\":{}}")?, std.json.Value.parse("{\"tape\":{\"pieces\":60}}")?)
+    assert app_reels(without) == without
+    // The app's own build asks for them. A recorder, a phone and a page with practice get none.
+    for (project, target, developer, good) in [
+        (without.clone(), "web", "", false), (with.clone(), "web", "", true), (with.clone(), "web", "practice", false),
+        (with.clone(), "native", "", false), (app_reels(with), "native", "", true), (app_reels(with), "native", "practice", false), (app_reels(without), "native", "", false),
+    ] { assert player_reels(player_job("", project, target, developer)) == good }
+}
+
 test "only a game with typed text has text fields in its player" {
     let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
     let typing = try { app_header(app_changed(r#"{"typing":{"kind":3,"fields":2,"bytes":19,"words":8},"messages":{"queue":0}}"#))? } catch { Invalid { message } => message.clone() }

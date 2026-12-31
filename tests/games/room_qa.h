@@ -23,6 +23,7 @@ static void tick(void);
 static void reset_game(void);
 static void set_visible(bool visible);
 static void room_start(void);
+static const uint32_t *recorded(size_t *bytes);
 static id<NSObject> room_awake;
 
 // Everything that the player asks of its room, as the page counts it.
@@ -63,7 +64,7 @@ static void take_order(char order) {
     if (order == 'a') fprintf(stderr, "%s\n", room_awake ? "awake" : "asleep");
     if (order == 'e') {
         size_t bytes = 0;
-        const uint32_t *data = tape_bytes(&recording, run, &bytes);
+        const uint32_t *data = recorded(&bytes);
         exit(data && [[NSData dataWithBytes:data length:bytes] writeToFile:@(getenv("TAPE")) atomically:YES] ? 0 : 8);
     }
 }

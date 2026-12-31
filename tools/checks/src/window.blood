@@ -210,12 +210,12 @@ priv fn app_plays(b: Bench, project: std.json.Value, app: str, server: str, what
             s.takes("e")?
             let done = s.app.wait_within(20 * SECOND) ?? .None
             need(done == .Some(.Code { code: 0 }), "The app kept no recording")?
-            let tape = tape_read(project, bytes_of(b.kept("tape-$name"))?)?
-            let mail = 0u64
-            for t in tape.ticks { mail += t.mail.len() }
-            need(mail > 1000, "The recording has only $mail words from the room")?
-            let world = b.machine(project)?
-            world.replay(tape)?
+            // The recorder plays it without the room, in pieces as a page writes it.
+            let file = b.kept("tape-$name")
+            let kept = bytes_of(file)?
+            need(kept.len() > 4000 && kept[..4].to_vec() == [112, 99, 115, 49], "The recording has only ${kept.len()} bytes, or no pieces")?
+            let done = b.report(["replay", text(project, "home")?, file])?
+            same("${at(done, "pieces.from")?.encode()} ${at(done, "pieces.to")?.encode()} ${at(done, "verified")?.encode()}", "1 1 true", "The recording of the app")?
         },
         "door" => { s.joins(r, 10 * SECOND)?; same(s.knocks.clone(), [knock.clone(), knock.clone(), knock.clone()], "What the door heard")? },
         "nobody" => {
