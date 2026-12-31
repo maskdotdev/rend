@@ -139,6 +139,7 @@ At 2% loss for a minute every limit of the first table holds too, and none of 19
 **What was missed:**
 
 - **The own body behind a WebSocket at 5% loss.** TCP holds the steering back behind every lost packet, so it reaches the room too late. Without loss the same way has 0.00 for both. Everybody else misses the age there as well: half of the positions are 210 ms old already, and up to 0.66 seconds pass without a newer picture. [Rooms](../../../docs/rooms.md#what-it-costs) says the same of programs.
+- **The five seconds until the WebSocket, now and then.** When the evening was played again with another seed, WebKit was in the room after 5,266 ms, because the WebSocket's own first packets can get lost too. The three runs in the table and one more in Chromium took 4.8 seconds.
 - **One position in Chromium**, of 225,777, by a check that the lab makes on top of the limits. Nobody may be drawn more than a sixteenth of a body beside the way that they took. For ten ticks nothing had come about somebody far away, who turned a corner in that time. They were drawn on the straight line, 20.5 units beside their way instead of at most 20. Behind a WebSocket that happens about 250 times a minute, and the judge counts it there by itself.
 
 WebKit runs without a window on the Mac and always believes that somebody looks. The lab keeps its page from drawing for half a minute and lets its timers run once a second. That tests our part of the page, and not what WebKit does with a page behind another one.

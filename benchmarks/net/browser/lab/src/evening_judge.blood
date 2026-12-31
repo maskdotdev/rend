@@ -225,13 +225,15 @@ const HARMS: [(str, str); 9] = [
 ]
 
 /// A picture that lacks nobody, the first from the middle on or else the last before it. Only in one of those the digest of all
-/// positions has to be right. Behind a slow line there may be none, and then only the single positions are compared.
+/// positions has to be right. Behind a slow line there may be none, and then only the single positions are compared. Like the
+/// judge it begins some time after the page came in, or it could damage a picture that nobody looks at.
 fn whole_look(all: [Look], t: Truths) -> Option<u64> {
     let best: Option<u64> = .None
-    let start = all[0].at + 2 * CAME
+    let since = 0u64
     for i in 0..all.len {
         let w = all[i].words
-        if all[i].at < start || w[0] & 255 != IN || w[5] == 0 || t.at(w[5].to_u64(), (w[0] >> 8 & 15).to_u64()).distant { continue }
+        if since == 0 && w[0] & 255 == IN { since = all[i].at }
+        if since == 0 || all[i].at < since + CAME || w[0] & 255 != IN || w[5] == 0 || t.at(w[5].to_u64(), (w[0] >> 8 & 15).to_u64()).distant { continue }
         best = .Some(i)
         if i >= all.len / 2 { break }
     }
