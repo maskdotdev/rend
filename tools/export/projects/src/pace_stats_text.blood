@@ -53,6 +53,7 @@ priv fn pace_explain(result: std.json.Value) -> str {
         lines.push("  It changed its rhythm: ${std.text.join(changes, ", ")}")
     }
     if field(result, "quick").as_bool() ?? false { lines.push("  A worker listened to the display, because this browser holds a page at 60") }
+    if has(result, "touched") { lines.push("  A finger was on the screen for ${explain_text(result, "touched")} of ${explain_text(result, "pictures")} pictures") }
     let late = "  ${explain_text(result, "pictures")} pictures, ${explain_text(result, "late")} missed intervals at the observed pace, ${explain_text(result, "lateAt60")} at 60 Hz"
     if has(result, "lateAtMax") { late.push(", ${explain_text(result, "lateAtMax")} at the ${explain_text(result, "refresh")} Hz screen maximum") }
     lines.push("$late, longest wait ${pace_decimal(result, "longest", 1)} ms")
@@ -69,6 +70,7 @@ priv fn pace_explain(result: std.json.Value) -> str {
         lines.push("  Metal allowed three surfaces on ${explain_text(result, "allowedThree")} of ${explain_text(result, "pictures")} submissions, $n ${if n == 1 { "change" } else { "changes" }}")
     }
     if explain_known(result, "card") { lines.push("  graphics card ${pace_ms(result, "card")}") }
+    if result.get_view("streamed") is .Some(streamed) { pace_stream_text(streamed, result, mut lines) }
     if explain_known(result, "waiting") {
         lines.push("  waiting per submission ${pace_ms(result, "waiting")}, memory ${pace_mib(result, "footprint")} MiB, most ${pace_mib(result, "peak")}")
     }

@@ -2,7 +2,7 @@
 // reports what it saw, never the load or identity of the computer serving that page.
 namespace projects
 
-priv const PACE_USAGE: str = "Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--json]
+priv const PACE_USAGE: str = "Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--touch] [--files FOLDER] [--json]
        ./rend pace GAME --from FILE --hardware physical|simulator [--device MODEL] [--os VERSION] [--power MODE] [--json]
 
 Let a device play GAME by itself at the full resolution of its screen and say how many pictures came late.
@@ -16,6 +16,10 @@ Let a device play GAME by itself at the full resolution of its screen and say ho
   --window        with chrome or edge, a window over the whole screen, which follows the display
   --host ADDRESS  with page, an address of this computer that the device can reach
   --port N        with page, a port that stays the same
+  --touch         with page, ask the player to keep a finger moving. The game does not feel it, but many phones show more
+                  pictures while they are touched
+  --files FOLDER  in a browser, also serve these files beside the page, such as the tiles that painted pieces need, and
+                  count them
   --device MODEL, --os VERSION, --power MODE, --hardware physical|simulator
                   with page, what the answers come from. A page cannot know, and ./rend proof counts none without it
   --from FILE     check pace.json of a package that ./rend export GAME --pace made, instead of measuring. --hardware is
@@ -26,13 +30,13 @@ A browser without a window has no display to keep up with, so its lateness says 
 "
 
 priv const PACE_TARGETS: [str; 7] = ["chromium", "firefox", "webkit", "chrome", "edge", "mac", "page"]
-priv const PACE_RAW: [str; 4] = ["rows", "card", "receipts", "samples"]
+priv const PACE_RAW: [str; 5] = ["rows", "card", "receipts", "samples", "stock"]
 priv const PACE_BOT: str = "its bot from seed 1"
 
 priv struct PaceOptions {
     game: str = "", replay: str = "", from: str = "", on: Vec<str> = ["chrome"], seconds: u64 = 20,
-    host: str = "127.0.0.1", port: u64 = 0, device: str = "", os: str = "", power: str = "", hardware: str = "",
-    json: bool = false, window: bool = false, help: bool = false,
+    host: str = "127.0.0.1", port: u64 = 0, device: str = "", os: str = "", power: str = "", hardware: str = "", files: str = "",
+    json: bool = false, window: bool = false, touch: bool = false, help: bool = false,
 }
 
 priv struct PaceJob {
@@ -52,9 +56,10 @@ priv fn pace_options(args: [str]) -> PaceOptions fails { Invalid } {
         if arg == "-h" || arg == "--help" { ask.help = true; return ask }
         if arg == "--json" { ask.json = true; continue }
         if arg == "--window" { ask.window = true; continue }
+        if arg == "--touch" { ask.touch = true; continue }
         let at = arg.find("=") ?? arg.len()
         let name = arg[..at].clone()
-        if !core_among(["--on", "--seconds", "--port", "--host", "--replay", "--from", "--os", "--power", "--device", "--hardware"], name) {
+        if !core_among(["--on", "--seconds", "--port", "--host", "--replay", "--from", "--os", "--power", "--device", "--hardware", "--files"], name) {
             fail Invalid { message: "pace has no $name option. See ./rend pace --help" }
         }
         let value = ""
@@ -75,6 +80,7 @@ priv fn pace_options(args: [str]) -> PaceOptions fails { Invalid } {
             "--os" => ask.os = value,
             "--power" => ask.power = value,
             "--device" => ask.device = value,
+            "--files" => ask.files = value,
             _ => ask.hardware = value,
         }
     }
@@ -85,6 +91,7 @@ priv fn pace_options(args: [str]) -> PaceOptions fails { Invalid } {
     }
     if !core_among(["", "physical", "simulator"], ask.hardware) { fail Invalid { message: "--hardware takes physical or simulator" } }
     if ask.window && !core_among(ask.on, "chrome") && !core_among(ask.on, "edge") { fail Invalid { message: "--window goes with chrome or edge" } }
+    if ask.touch && !core_among(ask.on, "page") { fail Invalid { message: "--touch goes with page" } }
     ask
 }
 
@@ -113,6 +120,10 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
     let game = find_game(root, cwd, ask.game)?
     let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project
     let _ = pace_address(ask.host, ask.port)?
+    if ask.files != "" {
+        ask.files = path_resolve(cwd, ask.files)
+        if !path_is_dir(ask.files) { fail Invalid { message: "There is no folder ${ask.files}" } }
+    }
     let tape: Vec<u8> = []
     if ask.replay != "" {
         tape = player_bytes(path_resolve(cwd, ask.replay))?

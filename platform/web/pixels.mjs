@@ -664,7 +664,12 @@ const frame = guard((now) => {
     const begun = performance.now();
     if (@PIECES@) pieces.upload(now);
     library.upload(now, begun);
-  } else if (@PIECES@) pieces.upload(now);
+    if (@PACE@) stopwatch.uploaded(begun);
+  } else if (@PIECES@) {
+    const begun = @PACE@ && performance.now();
+    pieces.upload(now);
+    if (@PACE@) stopwatch.uploaded(begun);
+  }
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
     if (!@VARIANTS@) resizeSurface();
@@ -1267,7 +1272,8 @@ async function start() {
     createPads(project, screenPad);
   }
   if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
-    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined);
+    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined,
+    @PIECES@ || @LIBRARY@ ? () => ({ pieces: @PIECES@ ? pieces.stats() : undefined, library: @LIBRARY@ ? library.stats() : undefined }) : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);

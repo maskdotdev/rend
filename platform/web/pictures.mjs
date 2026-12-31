@@ -1468,6 +1468,7 @@ export function createPieces(config, ask, redraw, card) {
     },
     lost,
     stats: () => ({ empty: ask("rend_desk_empty", desk, 1), unfinished: ask("rend_desk_unfinished", desk, 1), used: ask("rend_desk_used", desk, 1), cells, sent, painting: jobs.size,
+      card: cells * side * side * (ways[0][2] + (beside ? ways[1][2] : 0)),
       ...(TILES ? { coming: ask("rend_desk_loading", desk, 1), held: ask("rend_desk_held", desk, 1) } : undefined) }),
   }
 }
@@ -1712,6 +1713,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     },
     lost,
     stats: () => ({ missing: ask("rend_library_missing", at, 1), unsharp: ask("rend_library_unsharp", at, 1), used: ask("rend_library_used", at, 1),
-      layers, wide, high, sent, coming: jobs.size, decoding: !!decoding }),
+      layers, wide, high, sent, coming: jobs.size, decoding: !!decoding,
+      card: layers * wide * high * (format ? 1 : 4) * 85 / 64 }),
   }
 }
