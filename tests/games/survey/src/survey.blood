@@ -137,8 +137,9 @@ impl rend.play.Game for World {
         let v = at.view()
         let level = v.level()
         let wide = map.WORLD >> level.to_i64()
-        let pieces = Vec.with_capacity<map.Wanted>(16)
-        v.pieces(level, mut pieces)
+        // Drawing has nowhere to keep a list between two pictures, so the pieces go on the stack.
+        let room = [map.Wanted { x: 0, y: 0, column: 0, soon: 0 }; 16] // this screen wants 12 at most
+        let pieces = room[..v.plan(level, mut room)]
         // Round the view once. Rounding each piece towards zero could overlap a
         // neighbour by one pixel when the camera lies between two positions.
         let left = (v.x + v.step / 2) / v.step

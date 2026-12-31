@@ -95,7 +95,6 @@ test "core refuses text" {
 test "core refuses keys and controls" {
     core_says(core_typed(r#","keys":2147483648"#), "needs a keys mask from 1 to 2147483647")
     core_says(core_typed(r#","bindings":[]"#), "needs an object for bindings")
-    core_expect(core_typed(r#","bindings":{"KeyV":1}"#), "KeyV is reserved for saving a replay")
     core_expect(core_typed(r#","bindings":{"KeyÄ":1}"#), "KeyÄ is not a key every player can bind")
     core_says(core_typed(r#","bindings":{"Space":0}"#), "needs a mask for Space from 1 to 7")
     core_says(core_worded(r#","keys":5,"bindings":{"Space":2}"#), "has a mask for Space outside the keys mask")

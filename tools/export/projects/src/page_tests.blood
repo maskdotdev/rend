@@ -24,8 +24,12 @@ fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool =
     tab
 }
 
-fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } {
-    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"rawKeyDown\",\"code\":\"$code\",\"key\":\"$code\"}")?
+fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
+fn Chrome.release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } { c.key(tab, code, "keyUp")? }
+
+priv fn Chrome.key(mut c: Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { Invalid } {
+    let more = if c.kit { ",\"modifiers\":0,\"windowsVirtualKeyCode\":0" } else { "" }
+    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"$code\",\"key\":\"$code\"$more}")?
 }
 
 /// The picture that the page shows, in RGBA.
@@ -66,7 +70,7 @@ priv fn Chrome.settings(mut c: Chrome, tab: str, wanted: [str], what: str) needs
 }
 
 /// Loses the graphics card and gives it back.
-priv fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let _ = c.ask(tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
     c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
     std.sys.Clock.sleep(std.time.millis(100))
@@ -142,13 +146,73 @@ test "page: detail and calm change the picture at once, survive a refresh and ne
     }
 }
 
+/// Shows this many new pictures, each so long after the one before. A run that has ended draws nothing new by itself, so
+/// the other setting turns to and fro.
+priv fn Chrome.pictures(mut c: Chrome, tab: str, count: u64, gap: str) needs { std.sys.Process } fails { Invalid } {
+    let motion = "[...settings.querySelectorAll(\"input\")].at(-1)"
+    let _ = c.ask(tab, "(input => { for (let i = 0; i < $count; i++) { input.click(); advance(1, $gap) } })($motion)")?
+}
+
+/// Keeps the device late until the page draws less, then lets the player decide.
+priv fn page_eases(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let p = pond_build(root)?
+    let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let tab = c.visit(url, PAGE_WIDE, true)?
+    let _ = c.ask(tab, "advance(1)")?
+    c.hold(tab, "Space")?
+    c.pictures(tab, 200, "1000 / 60")?
+    c.settings(tab, ["Detail=100"], "a device that keeps up lost detail")?
+    c.pictures(tab, 70, "40")?
+    c.settings(tab, ["Detail=50"], "a late device kept all detail")?
+    c.pictures(tab, 115, "40")?
+    c.settings(tab, ["Detail=0"], "a device that stayed late kept some detail")?
+    c.pictures(tab, 300, "1000 / 60")?
+    c.settings(tab, ["Detail=0"], "detail came back by itself")?
+    let ticks = c.ask(tab, "rendTest.stats().recorded")?.as_u64() ?? 0
+    let ended = c.words(tab, "rendTest.snapshot()")?
+    if ticks < 250 || module_fold_words(2166136261, ended, 0, ended.len() / 4) != page_world(p, ticks)? { fail Invalid { message: "Less detail changed the run after $ticks ticks" } }
+
+    // Nothing was stored, so the next visit judges anew. From then on the player's word counts.
+    let _ = c.ask(tab, "window.old = true")?
+    let _ = c.order(tab, "Page.reload")?
+    c.until(tab, PAGE_READY, "ready")?
+    c.settings(tab, ["Detail=100"], "a late visit was remembered")?
+    c.choose(tab, "Detail", "100")?
+    c.hold(tab, "Space")?
+    c.pictures(tab, 300, "40")?
+    c.settings(tab, ["Detail=100"], "the page overruled its player")?
+
+    let phone = c.open(PAGE_WIDE, PAGE_CLOCK, false)?
+    let _ = c.order(phone, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true}")?
+    c.go(phone, url)?
+    c.until(phone, PAGE_READY, "ready")?
+    c.settings(phone, ["Detail=50"], "a phone starts with")?
+    c.choose(phone, "Detail", "100")?
+    let _ = c.ask(phone, "window.old = true")?
+    let _ = c.order(phone, "Page.reload")?
+    c.until(phone, PAGE_READY, "ready")?
+    c.settings(phone, ["Detail=100"], "a phone forgot what was chosen")?
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "page: a late device gets less detail, a player who chose does not and a phone starts in the middle" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = chrome_open()?
+        let done = try { page_eases(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
+
 test "page: only a game with detail ships its settings" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         for (name, wanted) in [("bell", false), ("pier", true)] {
             let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
             let host = export_host(path_read(html_build(root, project, std.json.object().finish())?)?)?
-            for text in ["Less motion", "prefers-reduced-motion"] { assert host.contains(text) == wanted }
+            for text in ["Less motion", "prefers-reduced-motion", "rend_ease"] { assert host.contains(text) == wanted }
         }
     }
 }
@@ -222,7 +286,7 @@ test "page: water keeps its reflections through new sizes, a broken shader and a
         let name = "pier${std.sys.Process.pid()}"
         let home = ".rend/qa/$name"
         build_make("$root/$home/src")?
-        for file in ["atlas.png", "export.json", "own.frag", "package.blood", "planks.frag", "src/pier.blood"] {
+        for file in ["atlas.png", "export.json", "package.blood", "planks.frag", "src/pier.blood"] {
             packet_publish("$root/$home/$file", player_bytes("$root/tests/games/pier/$file")?)?
         }
         build_write("$root/$home/package.blood", path_read("$root/$home/package.blood")?.replace("\"pier\"", "\"$name\""))?
@@ -278,6 +342,10 @@ priv fn page_driven(mut c: Chrome, url: str) needs { std.sys.Fs, std.sys.Process
     page_want("the other page", c.say(other, "seen")?, ",100,100,true")?
     let _ = c.ask(other, "new Promise(done => setTimeout(done, 50))")?
     page_want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
+    // Nobody waits for an answer of a page that is gone. Only Chromium can be told to do that.
+    if c.kit { return }
+    let gone = match try { c.order(other, "Page.crash")? } { .Ok(_) => "nothing", .Err(Invalid { message }) => message.clone() }
+    page_want("a crash", gone, "The browser's page crashed")?
 }
 
 @tag("browser") @timeout(ms: 60000)

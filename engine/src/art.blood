@@ -1,0 +1,5 @@
+namespace rend.art
+
+// The build writes the pictures of the project's own library here, from the folder that its export.json names. This one serves
+// the engine's tests.
+pub const LEAF: rend.Picture = rend.Picture { id: 0xa1b2c3d4, width: 60, height: 41 }

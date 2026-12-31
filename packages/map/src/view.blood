@@ -63,11 +63,35 @@ pub fn View.copies(v: View, level: u32, x: u32, y: u32) -> Option<(i64, u32)> {
 /// Pieces in view come first, from the middle outwards, then those ahead in order of arrival and finally
 /// the margin to either side. An invalid view or a grid larger than MOST_PIECES leaves the list empty.
 pub fn View.pieces(v: View, level: u32, mut out: Vec<Wanted>) {
-    out.clear()
-    let bounds = v.bounds(level) ?? return
-    let (left, top, right, bottom) = bounds
+    let g = v.grid(level) ?? {
+        out.clear()
+        return
+    }
+    // What the list already holds is written over, so a list that is used again costs no more than a slice.
+    out.truncate(g.count)
+    for _ in out.len()..g.count { out.push(Wanted { x: 0, y: 0, column: 0, soon: 0 }) }
+    g.fill(v, mut out[..])
+}
+
+/// The same pieces in the same order for a caller that cannot keep a list, such as a game while it draws. Returns
+/// how many it wrote to the front of `out`. It never allocates, and MOST_PIECES are always enough room. With too
+/// little room it returns 0, as for an invalid view, and leaves `out` as it was.
+pub fn View.plan(v: View, level: u32, mut out: [Wanted]) -> u64 {
+    let g = v.grid(level) ?? return 0
+    if g.count > out.len() { return 0 }
+    g.fill(v, mut out[..g.count])
+    g.count
+}
+
+/// The columns and rows that a view wants, always at least one of each, and what it takes to say how soon.
+struct Grid {
+    left: i64, top: i64, right: i64, bottom: i64, step: i64, east: i64, south: i64,
+    x0: i64, x1: i64, y0: i64, y1: i64, wide: i64, last: i64, count: u64
+}
+
+fn View.grid(v: View, level: u32) -> Option<Grid> {
+    let (left, top, right, bottom) = v.bounds(level) ?? return .None
     let shift = 40 - level.to_i64()
-    let wide = 1i64 << shift
     let step = std.num.max(v.step, 1)
     let east = std.num.clamp(v.east, -FASTEST, FASTEST)
     let south = std.num.clamp(v.south, -FASTEST, FASTEST)
@@ -76,22 +100,34 @@ pub fn View.pieces(v: View, level: u32, mut out: Vec<Wanted>) {
     let x1 = (right + reach(east) * step - 1) >> shift
     let y0 = std.num.max((top - reach(-south) * step) >> shift, 0)
     let y1 = std.num.min((bottom + reach(south) * step - 1) >> shift, last)
-    if y0 > y1 || x1 - x0 >= MOST_PIECES || (x1 - x0 + 1) * (y1 - y0 + 1) > MOST_PIECES { return }
+    if y0 > y1 || x1 - x0 >= MOST_PIECES || (x1 - x0 + 1) * (y1 - y0 + 1) > MOST_PIECES { return .None }
+    let count = ((x1 - x0 + 1) * (y1 - y0 + 1)).to_u64()
+    .Some(Grid { left, top, right, bottom, step, east, south, x0, x1, y0, y1, wide: 1i64 << shift, last, count })
+}
 
-    let moving = east != 0 || south != 0
-    for y in y0..y1 + 1 {
-        let down = arrival(y * wide, wide, top, bottom, step, south, moving)
-        for x in x0..x1 + 1 {
-            let across = arrival(x * wide, wide, left, right, step, east, moving)
-            out.push(Wanted { x: (x & last).to_u32(), y: y.to_u32(), column: x, soon: std.num.max(across, down).to_u32() })
+/// `out` has room for exactly `count` pieces.
+fn Grid.fill(g: Grid, v: View, mut out: [Wanted]) {
+    let moving = g.east != 0 || g.south != 0
+    let i = 0u64
+    for y in g.y0..g.y1 + 1 {
+        let down = arrival(y * g.wide, g.wide, g.top, g.bottom, g.step, g.south, moving)
+        for x in g.x0..g.x1 + 1 {
+            let across = arrival(x * g.wide, g.wide, g.left, g.right, g.step, g.east, moving)
+            out[i] = Wanted { x: (x & g.last).to_u32(), y: y.to_u32(), column: x, soon: std.num.max(across, down).to_u32() }
+            i += 1
         }
     }
-    out.sort_by(|a, b| {
-        if a.soon != b.soon { a.soon.cmp(b.soon) } else {
-            let d = apart(a.column, b.column, v.x, wide) + apart(a.y.to_i64(), b.y.to_i64(), v.y, wide)
-            if d != 0 { d.cmp(0) } else if a.y != b.y { a.y.cmp(b.y) } else { a.column.cmp(b.column) }
-        }
-    })
+    // No two pieces compare equal, so both sorts give the same order. The stable one is faster on a screen's worth of
+    // pieces but allocates above 256.
+    if out.len() <= 256 { out.sort_by(|a, b| before(a, b, v, g.wide)) } else { out.sort_unstable_by(|a, b| before(a, b, v, g.wide)) }
+}
+
+@inline
+fn before(a: Wanted, b: Wanted, v: View, wide: i64) -> Ordering {
+    if a.soon != b.soon { a.soon.cmp(b.soon) } else {
+        let d = apart(a.column, b.column, v.x, wide) + apart(a.y.to_i64(), b.y.to_i64(), v.y, wide)
+        if d != 0 { d.cmp(0) } else if a.y != b.y { a.y.cmp(b.y) } else { a.column.cmp(b.column) }
+    }
 }
 
 fn reach(speed: i64) -> i64 { AROUND + std.num.max(speed, 0) * AHEAD / 1000 }

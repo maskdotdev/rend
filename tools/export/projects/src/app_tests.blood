@@ -29,8 +29,6 @@ test "the C code gets the names, sizes and keys of a project" {
     let kept = try { app_header(app_changed(r#"{"typed":true,"frameWords":9,"bindings":{},"save":{"words":4,"schema":2},"audio":{"count":3,"table":5,"rate":8000}}"#))? } catch { Invalid { message } => message.clone() }
     for line in ["REND_FRAME_WORDS 9\n#define REND_FRAME_SPAN 9\n", "REND_WORLD_SPAN 1\n", "REND_KEYS {0}\n", "REND_SAVE \"\"\n",
         "REND_GAME_ID \"dev.rend.moth\"\n", "REND_SAVE_SCHEMA 2u\n", "REND_CUES 3\n", "REND_CUE_RATE 8000\n"] { assert kept.contains(line) }
-    let reserved = try { app_header(app_changed(r#"{"bindings":{"KeyV":1}}"#))? } catch { Invalid { message } => message.clone() }
-    assert reserved == "KeyV is reserved for saving a replay"
 }
 
 test "the C code gets the recording format" {
@@ -93,6 +91,14 @@ test "a Mac app that cannot exist is refused" {
         (r#"{"typing":{"kind":3,"fields":1,"bytes":9}}"#, "{}", "version 1"),
         (r#"{"pictures":{}}"#, "{}", "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web."),
         (r#"{"messages":{"queue":2}}"#, "{}", "version 1"),
+        (r#"{"pieces":{"tiles":[{"address":"tiles/{z}"}]}}"#, "{}", "The Mac player needs an address in pieces.tiles that begins with https:// and has only ASCII letters, and not 'tiles/{z}'. Give the whole address, or use --target web."),
+        (r#"{"pieces":{"tiles":[{"address":"http://example.org/{z}"}]}}"#, "{}", "The Mac player needs an address in pieces.tiles that begins with https:// and has only ASCII letters, and not 'http://example.org/{z}'. Give the whole address, or use --target web."),
+        (r#"{"pieces":{"tiles":[{"address":"https://example.org/{z}"},{"address":"http://127.0.0.1:81/{z}"}]}}"#, "{}", "version 1"),
+        (r#"{"pieces":{}}"#, r#"{"preview":true}"#, "version 1"),
+        (r#"{"pieces":{}}"#, r#"{"updates":true}"#, "version 1"),
+        (r#"{"pieces":{}}"#, "{}", "version 1"),
+        (r#"{"library":{}}"#, r#"{"updates":true}"#, "version 1"),
+        (r#"{"library":{}}"#, "{}", "version 1"),
     ]
     for one in cases { assert app_told(one.0, one.1) == one.2 }
     let elsewhere = try { "version ${app_asked(app_changed("{}"), html_json("{}"), false)?.version}" } catch { Invalid { message } => message.clone() }
@@ -103,7 +109,7 @@ test "each kind of app gets its own flags and name" {
     let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
     let project = app_changed("{}")
     let library: Vec<str> = ["-sectcreate", "__TEXT", "__rend_quads", "/i/quads, one.metallib"]
-    let given = app_flags("/r", project, plain, "/i", "/g", "/x", library)
+    let given = app_flags("/r", project, plain, "/i", "/g", "", "", "/x", library)
     // A path of its own, so that a comma in it changes nothing.
     assert given.contains("/i/quads, one.metallib")
     let flags = std.text.join(given, " ")
@@ -112,15 +118,25 @@ test "each kind of app gets its own flags and name" {
     assert app_name(project, plain) == "Moth & \"Lamp\" \\.app"
     let tested = AppAsk { qa: true, practice: true, ..plain.clone() }
     assert app_name(project, tested) == "Moth Test.app"
-    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "/x", library), " ")
+    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "", "", "/x", library), " ")
     for part in [" -O3 ", " -DREND_QA ", " -DREND_TYPED_PRACTICE ", " -DREND_SPRITES -DREND_LARGE_ATLAS ", "/draw.c ", " -framework OpenGL ", "IOKit", "AudioToolbox"] { assert sprites.contains(part) }
     assert !sprites.contains("sectcreate")
-    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "/x", library), " ")
+    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "", "", "/x", library), " ")
     assert !flags.contains("REND_DETAIL")
-    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "/x", library)
+    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "", "", "/x", library)
     assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
     // A game with a choice of detail gets its compiled shaders as well.
     assert core_among(choice, "__rend_quads")
+    // Only a game with painted pieces has a second library with the painter of them.
+    assert !flags.contains("REND_PIECES") && !flags.contains("painter")
+    let drawn = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"blocks":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), " ")
+    for part in [" -DREND_PIECES -I /p ", "/pixel_pieces.m ", "/native/painters.c /p/painter.a ", " -DREND_PIECES_BLOCKS "] { assert drawn.contains(part) }
+    assert !drawn.contains("REND_PIECES_COVERS")
+    assert core_among(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"pieces":{"covers":true}}"#), plain, "/i", "/g", "/p", "", "/x", library), "-DREND_PIECES_COVERS")
+    // And only one with a library has the opener of its pictures.
+    assert !drawn.contains("REND_LIBRARY") && !drawn.contains("opener")
+    let named = std.text.join(app_flags("/r", app_changed(r#"{"presentation":{"quads":64},"library":{"blocks":true}}"#), plain, "/i", "/g", "", "/o", "/x", library), " ")
+    for part in [" -DREND_LIBRARY -I /o ", "/pixel_named.m ", "/native/library.c /o/opener.a ", " -DREND_LIBRARY_BLOCKS "] { assert named.contains(part) }
     assert !sprites.contains("-objc_stubs_small") && !bare.contains("-objc_stubs_small")
     assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
 }
@@ -131,8 +147,8 @@ test "only the app of a game in a room has a way to it, and the sentence for the
         let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
         let template = path_read("$root/$APP_MAC/pixels.plist")?
         let meets = app_changed(r#"{"room":{"home":"games/moth/room","name":"moths"}}"#)
-        let flags = app_flags("/r", meets, plain, "/i", "/g", "/x", [])
-        for part in ["-DREND_ROOM", "Network", "Security"] { assert core_among(flags, part) && !core_among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "/x", []), part) }
+        let flags = app_flags("/r", meets, plain, "/i", "/g", "", "", "/x", [])
+        for part in ["-DREND_ROOM", "Network", "Security"] { assert core_among(flags, part) && !core_among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "", "", "/x", []), part) }
         let with = app_plist(template, meets, plain, false)?
         let none = app_plist(template, app_changed("{}"), plain, false)?
         let sentence = "\n    <key>NSLocalNetworkUsageDescription</key><string>Moth &#38; &#34;Lamp&#34; \\ plays with others in a room, and that can be on a computer in this network.</string>"

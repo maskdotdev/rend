@@ -1,7 +1,8 @@
 #!/bin/sh
-# Try signed updates of real games through ./rend ota game. Foxfire and Riftfall each go through six releases, two of them
-# broken on purpose. Web releases run in an installed Chromium, and WebKit is tried with small pages. On Apple silicon the
-# games also run as Mac apps, which opens small windows and needs an unlocked screen. Leave that out with --web.
+# Try signed updates of real games through ./rend ota game. Foxfire, Riftfall and a test game with painted pieces each go
+# through six releases, two of them broken on purpose. Web releases run in an installed Chromium, and WebKit is tried with
+# small pages. On Apple silicon the games also run as Mac apps, which opens small windows and needs an unlocked screen. Leave
+# that out with --web.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 case "$#:${1:-}" in 0:|1:--web) ;; *) printf '%s\n' 'Usage: ./tools/check-updates [--web]' >&2; exit 2 ;; esac

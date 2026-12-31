@@ -126,9 +126,16 @@ cmake --build "$REND_BUILD" --parallel "$REND_JOBS" >&2
 
 mkdir -p "$stage/apk/lib/$abi" "$stage/assets" "$stage/classes"
 library=$(sed -n 's/^set(REND_COMPILED "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
-for lib in main ${library:+game}; do
-    built=$REND_BUILD/libraries/lib$lib.so
-    [ "$lib" != game ] || built=$library/libgame.so
+painter=$(sed -n 's/^set(REND_PAINTER "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+tiles=$(sed -n 's/^set(REND_PIECES_TILES ON)$/ON/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+opener=$(sed -n 's/^set(REND_OPENER "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+for lib in main ${library:+game} ${painter:+painter} ${opener:+opener}; do
+    case $lib in
+        main) built=$REND_BUILD/libraries/libmain.so ;;
+        game) built=$library/libgame.so ;;
+        painter) built=$painter/libpainter.so ;;
+        opener) built=$opener/libopener.so ;;
+    esac
     [ -f "$built" ] || die "the native build did not produce lib$lib.so"
     "$llvm/llvm-readelf" -lW "$built" |
         awk '$1 == "LOAD" { n++; if ($NF !~ /^0x(4|10)000$/) bad = 1 } END { exit (bad || !n) }' ||
@@ -139,7 +146,7 @@ done
 # Launcher
 
 javac --release 11 -encoding UTF-8 -classpath "$android_jar" -d "$stage/classes" \
-    "$sdl_java"/*.java "$app/MainActivity.java" >&2
+    "$sdl_java"/*.java "$app/MainActivity.java" ${tiles:+"$app/Tiles.java"} >&2
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" --release --min-api "$min_api" --lib "$android_jar" --output "$stage/apk" "$stage/classes.jar" >&2
 
@@ -157,7 +164,18 @@ if [ "${REND_PORTRAIT:-OFF}" = ON ]; then
     sed 's/sensorLandscape/sensorPortrait/' "$manifest" > "$stage/AndroidManifest.xml"
     manifest=$stage/AndroidManifest.xml
 fi
-"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$manifest" \
+# Only a game with tiles from a server may use the network. Plain HTTP goes no further than this device.
+if [ -n "$tiles" ]; then
+    plain=
+    if grep -q 'SESSION_PIECES_SOURCES.*"http:' "$REND_BUNDLE/cartridge.h"; then plain='android:usesCleartextTraffic="true" '; fi
+    sed -e 's|<uses-feature|<uses-permission android:name="android.permission.INTERNET" />&|' \
+        -e "s|android:allowBackup|$plain&|" "$manifest" > "$stage/tiles.xml"
+    manifest=$stage/tiles.xml
+fi
+# A player reads one picture of its library at a time. Android would unpack all of them for that.
+named=
+if [ -f "$stage/assets/game/library.bin" ]; then named=library.bin; fi
+"$tools/aapt2" link ${named:+-0 "$named"} -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$manifest" \
     -A "$stage/assets" --rename-manifest-package "$REND_ID" \
     --version-code "$REND_VERSION" --version-name "1.0.$REND_VERSION" \
     --min-sdk-version "$min_api" --target-sdk-version "$target_api" "$stage/res.zip" >&2

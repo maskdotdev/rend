@@ -465,3 +465,31 @@ test "stock shader folds only missing pictures and keeps the authored and prepar
         }
     }
 }
+
+test "pieces: the shared shaders read painted pieces only for a game that asks" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let frag = "engine/shaders/quads.frag"
+        let vert = "engine/shaders/quads.vert"
+        for pages in [1u64, 2, 12] {
+            let without = std.text.from_utf8_lossy(packet_code(root, frag, pages, true)?)
+            assert !without.contains("uPieces") && !without.contains("uBeside") && !without.contains("painted") && !without.contains("14u")
+            let color = std.text.from_utf8_lossy(packet_code(root, frag, pages, true, true)?)
+            assert color.contains("sampler2DArray uPieces") && !color.contains("eside") && color.contains("flat in uint vPage;")
+            let both = std.text.from_utf8_lossy(packet_code(root, frag, pages, true, true, true)?)
+            assert both.contains("#define REND_BESIDE 1\n") && both.contains("float beside(vec2 place)")
+            if pages <= 10 {
+                let combined = std.text.from_utf8_lossy(packet_fragment(root, [frag.clone()], pages, true, true, 0, 0, false,
+                    PacketVariants { enabled: false, black_atlas: false, black_back: false }, .Null, true, true, true)?)
+                for name in ["uPieces", "uBeside", "uRepeats"] { assert combined.contains("sampler2DArray $name") }
+                assert !combined.contains("@") && combined.contains("flat in uint vPage;")
+            }
+            let corners = std.text.from_utf8_lossy(packet_code(root, vert, pages, true, true)?)
+            assert corners.contains("flat out uint vPage;") && corners.contains("if (vPage == 14u) vAt.zw")
+            let named = std.text.from_utf8_lossy(packet_code(root, frag, pages, true, false, false, false, true)?)
+            assert named.contains("sampler2D uLibrary") && named.contains("if ((vPage & 15u) == 15u)") && !named.contains("uPieces")
+            assert !without.contains("uLibrary") && !without.contains("15u") && !both.contains("uLibrary")
+            for text in [color, both, corners, named] { assert !text.contains("@") && !text.contains("//") }
+        }
+    }
+}

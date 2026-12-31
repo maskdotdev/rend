@@ -19,10 +19,7 @@ pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } 
     }
     let home = path_relative(root, real)
     let fields = path_record(root, path_join(home, "package.blood"), "Package")?
-    let name = match path_field(fields, "name") {
-        .Some(.Word { text }) => text.clone(),
-        _ => "",
-    }
+    let name = path_own_name(fields)
     if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
     // Builds, recordings and previews are kept by name.
     let known = path_named(root, name)?
@@ -213,10 +210,8 @@ priv fn path_tokens(text: str) -> Vec<str> {
             continue
         }
         let end = at + 1
-        if bytes[at] == '"' {
-            while end < bytes.len() && bytes[end] != '"' && bytes[end] != '\\' && bytes[end] != 10 { end = end + 1 }
-            end = if end < bytes.len() && bytes[end] == '"' { end + 1 } else { at + 1 }
-        } else if path_word(bytes[at]) || (bytes[at] == '.' && end < bytes.len() && path_word(bytes[end])) {
+        if path_string_end(bytes, at) is .Some(after) { end = after }
+        else if path_word(bytes[at]) || (bytes[at] == '.' && end < bytes.len() && path_word(bytes[end])) {
             while end < bytes.len() && path_word(bytes[end]) { end = end + 1 }
         } else {
             while end < bytes.len() && bytes[end] >= 128 && bytes[end] < 192 { end = end + 1 }
@@ -225,6 +220,33 @@ priv fn path_tokens(text: str) -> Vec<str> {
         at = end
     }
     out
+}
+
+/// Where a string that starts here ends: "..", r"..", r#".."# or a block between three quotes.
+priv fn path_string_end(bytes: [u8], at: u64) -> Option<u64> {
+    let raw = bytes[at] == 'r'
+    let open = if raw { at + 1 } else { at }
+    while raw && open < bytes.len() && bytes[open] == '#' { open += 1 }
+    if open >= bytes.len() || bytes[open] != '"' { return .None }
+    let hashes = if raw { open - at - 1 } else { 0 }
+    let block = hashes == 0 && open + 2 < bytes.len() && bytes[open + 1] == '"' && bytes[open + 2] == '"'
+    let quotes = if block { 3u64 } else { 1 }
+    let end = open + quotes
+    while end + quotes + hashes <= bytes.len() {
+        if bytes[end] == '\\' && (!raw || block) { end += 2; continue }
+        let same = 0u64
+        while same < quotes + hashes && bytes[end + same] == (if same < quotes { '"' } else { '#' }) { same += 1 }
+        if same == quotes + hashes { return .Some(end + same) }
+        end += 1
+    }
+    .None
+}
+
+/// What a string says, if that is what stands there. One with escapes or lines is nothing that a game needs.
+priv fn path_text(token: str) -> Option<str> {
+    let open = token.find("\"") ?? return .None
+    if token.len() < 2 || token.contains("\n") || open == 0 && token.contains("\\") { return .None }
+    .Some(token[open + 1..token.len() - std.num.max(open, 1)].clone())
 }
 
 /// Reads the one record in a Blood manifest, such as Package { name: "game" }.
@@ -263,9 +285,7 @@ priv fn PathReader.next(mut r: PathReader) -> str fails { Invalid } {
 priv fn PathReader.value(mut r: PathReader) -> PathValue fails { Invalid } {
     let token = r.next()?
     let bytes: [u8] = token
-    if bytes.len() > 1 && bytes[0] == '"' {
-        return .Word { text: std.text.from_utf8_lossy(bytes[1..bytes.len() - 1]) }
-    }
+    if path_text(token) is .Some(text) { return .Word { text } }
     if token == "[" {
         let items: Vec<PathValue> = []
         while !r.take("]") {
@@ -283,7 +303,10 @@ priv fn PathReader.value(mut r: PathReader) -> PathValue fails { Invalid } {
         if !path_word(first[0]) || key == "type" || path_field(fields, key) is .Some(_) || !r.take(":") {
             fail r.refusal()
         }
-        fields.push(PathField { key, value: r.value()? })
+        let value = r.value()?
+        // The compiler wants a name in quotes.
+        if key == "name" && value is .Word { .. } && path_text(r.tokens[r.at - 1]) is .None { fail r.refusal() }
+        fields.push(PathField { key, value })
         r.take(",")
     }
     .Record { kind: token, fields }
@@ -292,6 +315,11 @@ priv fn PathReader.value(mut r: PathReader) -> PathValue fails { Invalid } {
 priv fn path_field(fields: [PathField], key: str) -> Option<PathValue> {
     for field in fields { if field.key == key { return .Some(field.value.clone()) } }
     .None
+}
+
+/// The name that a package gives itself, or nothing.
+priv fn path_own_name(fields: [PathField]) -> str {
+    match path_field(fields, "name") { .Some(.Word { text }) => text.clone(), _ => "" }
 }
 
 /// A value inside a message.
@@ -350,6 +378,17 @@ priv fn path_open(root: str, package: Found, own: str) -> PathManifest needs { s
     let file = path_join(home, "package.blood")
     path_inside(root, file, own)?
     path_package(file, name, home == own, path_record(root, file, "Package")?, home != own && !path_outside(home))?
+}
+
+/// The package in this folder under the name in its manifest, which is read once and follows the same rules.
+priv fn path_main(root: str, home: str, own: str) -> PathPackage needs { std.sys.Fs } fails { Invalid } {
+    let file = path_join(home, "package.blood")
+    path_inside(root, file, own)?
+    let fields = path_record(root, file, "Package")?
+    let name = path_own_name(fields)
+    let manifest = path_package(file, name, home == own, fields)?
+    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    PathPackage { name, home: home.clone(), manifest }
 }
 
 /// `ours` is a package of this repository that is no game. It may use what comes with the locked compiler.
@@ -445,20 +484,22 @@ priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { 
 /// The folder of the workspace member that has this name.
 priv fn path_member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } { s.member(name, from)? }
 
-/// The first name: "..." in a manifest, wherever it is.
+/// The name of the package in a manifest that may have settings no game can use. Comments and dependencies do not count,
+/// and nothing does behind the end of the package or in another record.
 priv fn path_first_name(text: str) -> Option<str> {
-    let bytes: [u8] = text
-    let from = 0u64
-    while from < bytes.len() {
-        let at = text.find_from("name:", from) ?? bytes.len()
-        if at == bytes.len() { return .None }
-        from = at + 1
-        if at > 0 && path_word(bytes[at - 1]) { continue }
-        let start = path_skip_blank(bytes, at + 5)
-        if start >= bytes.len() || bytes[start] != '"' { continue }
-        let end = start + 1
-        while end < bytes.len() && bytes[end] != '"' { end = end + 1 }
-        if end < bytes.len() { return .Some(std.text.from_utf8_lossy(bytes[start + 1..end])) }
+    let tokens: Vec<str> = [token.clone() for token in path_tokens(text) if token != "(" && token != ")"]
+    let depth = 0u64
+    for i in 0..tokens.len() {
+        let token = tokens[i].clone()
+        if token == "{" || token == "[" {
+            if depth == 0 && (i == 0 || tokens[i - 1] != "Package") { return .None }
+            depth += 1
+        } else if token == "}" || token == "]" {
+            if depth <= 1 { return .None }
+            depth -= 1
+        } else if depth <= 1 && token == "name" && i + 2 < tokens.len() && tokens[i + 1] == ":" {
+            if path_text(tokens[i + 2]) is .Some(name) { return .Some(name) }
+        }
     }
     .None
 }
@@ -471,10 +512,13 @@ priv fn path_skip_blank(bytes: [u8], from: u64) -> u64 {
 
 // Traverse once in dependency order. Catalog checks share library entries across games.
 // Builds get a fresh graph and a checked list of source paths, never cached game data.
-priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
-    let packages: Vec<PathPackage> = [PathPackage {
-        name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, game.home)?
-    }]
+priv fn path_graph(mut s: PathSpace, game: Found, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
+    let main = PathPackage { name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, own)? }
+    path_walk(mut s, main, own)?
+}
+
+priv fn path_walk(mut s: PathSpace, main: PathPackage, own: str) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
+    let packages: Vec<PathPackage> = [main.clone()]
     let next = 0u64
     while next < packages.len() {
         let from = packages[next].home.clone()
@@ -494,7 +538,7 @@ priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { st
                 }
                 continue
             }
-            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), manifest: s.open(dep.name, folder, game.home)? })
+            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), manifest: s.open(dep.name, folder, own)? })
         }
     }
     packages
@@ -502,7 +546,7 @@ priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { st
 
 /// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
 priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
-    let packages = path_graph(mut s, game)?
+    let packages = path_graph(mut s, game, game.home)?
     let homes: Vec<str> = []
     for i in 0..packages.len() {
         let home = packages[i].home.clone()

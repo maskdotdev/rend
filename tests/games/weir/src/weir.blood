@@ -1,0 +1,30 @@
+namespace weir
+
+// Old gauges speak lines of text. wire.blood reads and writes them, and the world only sees rows of numbers.
+// tools/checks/src/codec.blood brings the settings for messages and plays the server.
+
+const GAUGES: u32 = rend.facts.GAUGES
+
+@repr(C)
+pub struct World { tick: u32 = 0, opened: u32 = 0, highest: i32 = 0, server: rend.Server = rend.Server.new() }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+    fn receive(mut w: Self, kind: u32, words: [u32]) { if kind == 16 && words.len() == 2 { w.opened += words[1] } }
+    fn told(mut w: Self, fact: u32) {
+        w.highest = -1000000
+        for i in 0..w.server.count(GAUGES) { w.highest = std.num.max(w.highest, w.server.row(GAUGES, i)[1].to_i32()) }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        // The gate at the first gauge goes up to half of the highest level.
+        if input.keys != 0 && w.server.count(GAUGES) > 0 {
+            let _ = w.server.ask([w.server.row(GAUGES, 0)[0], (w.highest / 2).to_u32()])
+        }
+    }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for pixel in mut pixels { pixel = 0xff806040 }
+    }
+}

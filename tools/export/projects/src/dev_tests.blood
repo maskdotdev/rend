@@ -190,6 +190,7 @@ test "dev: some settings need a restart" {
     assert dev_changed("\"keys\":3", "\"keys\":7,\"typing\":{}") == "export.json changed keys, typing. Restart to use it"
     assert dev_changed("false", "true") == "export.json changed largeAtlas. Restart to use it"
     assert dev_changed("\"glow\":1", "\"detail\":true") == "export.json changed detail. Restart to use it"
+    assert dev_changed("\"keys\":3", "\"keys\":3,\"library\":{\"revision\":\"b\"},\"pieces\":{\"code\":\"c\"}") == "export.json changed pieces, library. Restart to use it"
 }
 
 priv fn dev_shared(text: str) -> str { std.text.join(dev_picture_folders(std.json.Value.parse(text) ?? .Null), " ") }
@@ -232,4 +233,19 @@ test "dev: options have one meaning each" {
     let given = dev_given("dev", ["--seed", "4294967296"], ["--seed"], [])?
     assert (dev_number(given, "--seed", 0xffffffff) catch { Invalid { message } => { assert message == "--seed needs a whole number up to 4294967295."; .Some(1) } }) == (.Some(1))
     assert dev_number(given, "--port", 65535)?.is_none()
+}
+
+test "dev: a painter and a library are part of a player, and both are watched" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (name, part, mark) in [("museum", "pieces", "code"), ("album", "library", "revision")] {
+            let game = Found { name: name.clone(), home: "tests/games/$name" }
+            assert !dev_page_only(root, game)?
+            let project = dev_project(root, resolve_game(root, game, .None, false, true)?.project.clone())?
+            assert explain_text(field(project, part), mark).len() == 12 && explain_text(field(project, part), "revision").len() == 12
+            let wanted = if name == "museum" { "/tests/games/museum/painter/src/painter.blood" } else { "/tests/games/album/pictures/flag wave_0.png" }
+            assert [file.path.clone() for file in dev_watch(root, game)? if file.path.ends_with(wanted)].len() == 1
+        }
+        assert dev_page_only(root, Found { name: "mosaic", home: "tests/games/mosaic" })?
+    }
 }

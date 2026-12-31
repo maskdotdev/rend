@@ -1,0 +1,44 @@
+namespace mosaic_painter
+
+// Lays stones. A tile has 8 by 8 of them with three bytes each, and a piece shows them with a dark joint around each. A place where
+// the server has nothing is bare plaster.
+
+const STONES: u64 = 8
+
+pub struct Painter {}
+
+fn stone(tile: rend.Tile, column: u64, row: u64) -> u32 {
+    let at = 3 * (row * STONES + column)
+    if tile.bytes.len() != 3 * STONES * STONES { return 0xffc8d2d8 }
+    0xff000000 | tile.bytes[at].to_u32() | tile.bytes[at + 1].to_u32() << 8 | tile.bytes[at + 2].to_u32() << 16
+}
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter {} }
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        if given.data.len() != 2 || given.tiles.len() == 0 { return .Failed }
+        let size = job.width.to_u64() / STONES
+        // The tile on the right is always there, and the one below only sometimes.
+        let own = given.tiles[0]
+        let right = own
+        let below = own
+        for t in given.tiles { if t.key.x == own.key.x + 1 { right = t } else if t.key.y == own.key.y + 1 { below = t } }
+        let at = 0u64
+        for y in job.from.to_u64()..job.to.to_u64() {
+            for x in 0..job.width.to_u64() {
+                out[at] = if job.shrink != 0 {
+                    // Two by two stones of the coarse tile, without joints.
+                    let half = job.width.to_u64() / 2
+                    stone(given.tiles[0], (given.data[0] % 4 * 2).to_u64() + x / half, (given.data[1] % 4 * 2).to_u64() + y / half)
+                } else if x % size == 0 || y % size == 0 { 0xff181410 }
+                else if x / size + 1 == STONES && right.key != own.key && x % size * 2 >= size { stone(right, 0, y / size) }
+                else if y / size + 1 == STONES && below.key != own.key && own.bytes.len() != 0 && y % size * 2 >= size { stone(below, x / size, 0) }
+                else { stone(own, x / size, y / size) }
+                at += 1
+            }
+        }
+        .Color
+    }
+    // Plaster has no stones that could go on below.
+    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { given.tiles.len() != 0 && given.tiles[0].bytes.len() != 0 }
+}

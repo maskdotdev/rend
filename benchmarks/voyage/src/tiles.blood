@@ -1,0 +1,297 @@
+namespace voyage
+
+// Vector tiles of a sea with islands that does not exist. It repeats after 16 tiles of zoom 15, so a journey never ends. Each tile
+// is filled with houses and currents until it has about as many bytes as one of a city.
+
+const CELL: i64 = 4096 // units of the finest zoom. Each cell has one island, which stays inside
+const CELLS: i64 = 16
+const REACH: f64 = 512.0 // units that a tile goes on past its edges, more than the water needs to know its shore
+const TURN: f64 = 6.283185307179586
+
+pub struct Chance { priv at: u64 }
+pub fn chance(a: i64, b: i64, c: i64) -> Chance {
+    let r = Chance { at: (a * 73_856_093 + b * 19_349_663 + c * 83_492_791 + 1_000_003).to_u64() }
+    for _ in 0..4i32 { let _ = r.next() }
+    r
+}
+@overflow(wrap)
+pub fn Chance.next(mut r: Chance) -> u64 {
+    r.at = r.at.wrapping_add(0x9e3779b97f4a7c15)
+    let z = r.at
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+pub fn Chance.part(mut r: Chance) -> f64 { (r.next() >> 11).to_f64() / 9_007_199_254_740_992.0 }
+pub fn Chance.within(mut r: Chance, from: f64, to: f64) -> f64 { from + (to - from) * r.part() }
+
+@derive(Copy)
+struct Spot { x: f64, y: f64 }
+
+@derive(Copy)
+struct Island { x: f64, y: f64, r: f64, waves: [f64; 8] }
+
+fn around(n: i64, by: i64) -> i64 { ((n % by) + by) % by }
+
+fn island(column: i64, row: i64) -> Island {
+    let r = chance(around(column, CELLS), around(row, CELLS), 1)
+    let waves: [f64; 8] = [0.0; 8]
+    for i in 0..4u64 {
+        waves[2 * i] = r.within(0.02, 0.07)
+        waves[2 * i + 1] = r.within(0.0, TURN)
+    }
+    let half = CELL.to_f64() / 2.0
+    Island { x: (column * CELL).to_f64() + half + r.within(-200.0, 200.0), y: (row * CELL).to_f64() + half + r.within(-200.0, 200.0), r: r.within(850.0, 1350.0), waves }
+}
+
+fn Island.radius(i: Island, turn: f64) -> f64 {
+    let sum = 1.0
+    for k in 0..4u64 { sum += i.waves[2 * k] * std.f64.sin(turn * (k.to_f64() * 2.0 + 2.0) + i.waves[2 * k + 1]) }
+    i.r * sum
+}
+fn Island.shore(i: Island, count: u64, part: f64) -> Vec<Spot> {
+    let out = Vec.with_capacity(count)
+    for k in 0..count {
+        let turn = k.to_f64() * TURN / count.to_f64()
+        let r = i.radius(turn) * part
+        out.push(Spot { x: i.x + r * std.f64.cos(turn), y: i.y + r * std.f64.sin(turn) })
+    }
+    out
+}
+/// How far out a spot lies, where 1 is the shore.
+fn Island.out(i: Island, s: Spot) -> f64 {
+    let dx = s.x - i.x
+    let dy = s.y - i.y
+    std.f64.sqrt(dx * dx + dy * dy) / i.radius(std.f64.atan2(dy, dx))
+}
+fn island_at(s: Spot) -> Island { island((s.x / CELL.to_f64()).floor().to_i64(), (s.y / CELL.to_f64()).floor().to_i64()) }
+
+/// Cuts an area with one side of a box after another.
+fn cut(ring: Vec<Spot>, low: f64, high: f64) -> Vec<Spot> {
+    let now = ring.clone()
+    for side in 0..4u32 {
+        let next: Vec<Spot> = []
+        for i in 0..now.len() {
+            let a = now[i]
+            let b = now[(i + 1) % now.len()]
+            let p = inside(a, side, low, high)
+            let q = inside(b, side, low, high)
+            if p >= 0.0 { next.push(a) }
+            if p >= 0.0 != (q >= 0.0) { next.push(Spot { x: a.x + (b.x - a.x) * p / (p - q), y: a.y + (b.y - a.y) * p / (p - q) }) }
+        }
+        now = next
+        if now.len() == 0 { break }
+    }
+    now
+}
+fn inside(s: Spot, side: u32, low: f64, high: f64) -> f64 {
+    if side == 0 { s.x - low } else if side == 1 { high - s.x } else if side == 2 { s.y - low } else { high - s.y }
+}
+
+/// Whole numbers without two equal ones after each other.
+fn whole(line: [Spot], back: bool = false) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in 0..line.len() {
+        let s = line[if back { line.len() - 1 - k } else { k }]
+        let x = s.x.round().to_i64()
+        let y = s.y.round().to_i64()
+        if out.len() >= 2 && out[out.len() - 2] == x && out[out.len() - 1] == y { continue }
+        out.push(x)
+        out.push(y)
+    }
+    out
+}
+
+// The format of a vector tile, as far as it is needed here.
+
+fn number(mut b: std.bytes.Bytes, n: u64) {
+    let left = n
+    while left > 127 {
+        b.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    b.push_byte(left.to_u8())
+}
+fn part(mut b: std.bytes.Bytes, field: u64, inner: std.bytes.Bytes) {
+    number(mut b, field << 3 | 2)
+    number(mut b, inner.len())
+    b.push_bytes(inner.view_of())
+}
+fn zigzag(n: i64) -> u64 { ((n << 1) ^ (n >> 63)).to_u64() }
+
+const LINE: u64 = 2
+const AREA: u64 = 3
+
+/// Adds one feature with these lines or rings to a layer.
+fn feature(mut layer: std.bytes.Bytes, shape: u64, lines: [Vec<i64>]) {
+    let pen = std.bytes.Bytes.new()
+    let x = 0i64
+    let y = 0i64
+    for line in lines {
+        let count = line.len() / 2
+        if count < shape { continue } // two spots for a line, three for an area
+        for i in 0..count {
+            if i == 0 { number(mut pen, 9) }
+            if i == 1 { number(mut pen, (count - 1) << 3 | 2) }
+            number(mut pen, zigzag(line[2 * i] - x))
+            number(mut pen, zigzag(line[2 * i + 1] - y))
+            x = line[2 * i]
+            y = line[2 * i + 1]
+        }
+        if shape == AREA { number(mut pen, 15) }
+    }
+    if pen.len() == 0 { return }
+    let f = std.bytes.Bytes.new()
+    number(mut f, 3 << 3)
+    number(mut f, shape)
+    part(mut f, 4, pen)
+    part(mut layer, 2, f)
+}
+
+fn layer(mut out: std.bytes.Bytes, name: str, features: std.bytes.Bytes) {
+    let b = std.bytes.Bytes.new()
+    number(mut b, 15 << 3)
+    number(mut b, 2)
+    let called = std.bytes.Bytes.new()
+    called.push_str(name)
+    part(mut b, 1, called)
+    b.push_bytes(features.view_of())
+    number(mut b, 5 << 3)
+    number(mut b, 4096)
+    part(mut out, 3, b)
+}
+
+@derive(Copy)
+struct Tree { x: i64, y: i64, r: i64 }
+
+/// The trees of a tile of zoom 15. Each stands on its own tile and may reach over the edge.
+fn grown(x: i64, y: i64) -> Vec<Tree> {
+    let r = chance(around(x, CELLS), around(y, CELLS), 2)
+    let out: Vec<Tree> = []
+    for _ in 0..700i32 {
+        let u = r.within(0.0, 4095.0)
+        let v = r.within(0.0, 4095.0)
+        let size = r.within(20.0, 64.0).to_i64()
+        let at = Spot { x: (x * CELL).to_f64() + u, y: (y * CELL).to_f64() + v }
+        if island_at(at).out(at) < 0.86 { out.push(Tree { x: u.to_i64(), y: v.to_i64(), r: size }) }
+    }
+    out
+}
+
+/// How many bytes a tile should have: half of them more than `middle`, one in twenty more than 2.7 times that.
+fn weight(mut r: Chance, middle: f64) -> u64 {
+    let sum = -6.0
+    for _ in 0..12i32 { sum += r.part() }
+    std.f64.min(std.f64.exp(std.f64.ln(middle) + 0.61 * sum), 468.0 * 1024.0).to_u64()
+}
+
+pub fn tile(z: u32, x: i64, y: i64) -> std.bytes.Bytes {
+    let coarser = 1i64 << (15 - z).to_i64()
+    let k = coarser.to_f64()
+    let left = (x * CELL * coarser).to_f64()
+    let top = (y * CELL * coarser).to_f64()
+    let r = chance(x, y, z.to_i64())
+    let most = weight(mut r, if z == 15 { 88_579.0 } else { 62_383.0 })
+    let low = 0.0 - REACH
+    let high = 4096.0 + REACH
+
+    let land = std.bytes.Bytes.new()
+    let roads = std.bytes.Bytes.new()
+    let shores: Vec<Vec<i64>> = [whole([Spot { x: low, y: low }, Spot { x: high, y: low }, Spot { x: high, y: high }, Spot { x: low, y: high }])]
+    for row in y * coarser - 1..(y + 1) * coarser + 1 {
+        for column in x * coarser - 1..(x + 1) * coarser + 1 {
+            let i = island(column, row)
+            let shore: Vec<Spot> = []
+            for s in i.shore(std.num.max(400u64 >> (15 - z).to_u64(), 100), 1.0) { shore.push(Spot { x: (s.x - left) / k, y: (s.y - top) / k }) }
+            let seen = cut(shore, low, high)
+            if seen.len() < 3 { continue }
+            feature(mut land, AREA, [whole(seen[..])])
+            shores.push(whole(seen[..], true))
+            // One road along the shore and one across, each in the pieces that lie on this tile.
+            let ways: Vec<Vec<Spot>> = [i.shore(120, 0.8), [Spot { x: i.x - i.r * 0.7, y: i.y }, Spot { x: i.x, y: i.y + i.r * 0.1 }, Spot { x: i.x + i.r * 0.7, y: i.y }]]
+            ways[0].push(ways[0][0])
+            for way in ways {
+                for n in 1..way.len() {
+                    let a = Spot { x: (way[n - 1].x - left) / k, y: (way[n - 1].y - top) / k }
+                    let b = Spot { x: (way[n].x - left) / k, y: (way[n].y - top) / k }
+                    let far = std.f64.max(std.f64.min(a.x, b.x) - high, std.f64.min(a.y, b.y) - high)
+                    let near = std.f64.min(std.f64.max(a.x, b.x) - low, std.f64.max(a.y, b.y) - low)
+                    if far < 0.0 && near > 0.0 { feature(mut roads, LINE, [whole([a, b])]) }
+                }
+            }
+        }
+    }
+    let water = std.bytes.Bytes.new()
+    feature(mut water, AREA, shores[..])
+
+    let houses = std.bytes.Bytes.new()
+    let streams = std.bytes.Bytes.new()
+    let fixed = land.len() + roads.len() + water.len()
+    while fixed + houses.len() + streams.len() < most {
+        let w = r.within(12.0, 40.0)
+        let h = r.within(12.0, 40.0)
+        let u = r.within(0.0, 4096.0 - w)
+        let v = r.within(0.0, 4096.0 - h)
+        let at = Spot { x: left + (u + w / 2.0) * k, y: top + (v + h / 2.0) * k }
+        let away = island_at(at).out(at)
+        if away < 0.88 {
+            feature(mut houses, AREA, [whole([Spot { x: u, y: v }, Spot { x: u + w, y: v }, Spot { x: u + w, y: v + h }, Spot { x: u, y: v + h }])])
+        } else if away > 1.15 {
+            let line: Vec<Spot> = []
+            let phase = r.within(0.0, TURN)
+            for n in 0..16u64 {
+                let s = Spot { x: u + n.to_f64() * 14.0, y: v + 6.0 * std.f64.sin(phase + n.to_f64() * 0.8) }
+                if s.x > 4090.0 { break }
+                line.push(s)
+            }
+            feature(mut streams, LINE, [whole(line[..])])
+        }
+    }
+
+    let out = std.bytes.Bytes.new()
+    layer(mut out, "land", land)
+    layer(mut out, "water", water)
+    layer(mut out, "streams", streams)
+    layer(mut out, "roads", roads)
+    layer(mut out, "houses", houses)
+    if z == 15 {
+        let marks = 0u64
+        for down in -1..2i64 { for across in -1..2i64 {
+            if across == 0 && down == 0 { continue }
+            for t in grown(x + across, y + down) {
+                let px = t.x + across * CELL
+                let py = t.y + down * CELL
+                if px + t.r > -8 && py + t.r > -8 && px - t.r < CELL + 8 && py - t.r < CELL + 8 { marks |= 1u64 << ((down + 1) * 3 + across + 1).to_u64() }
+            }
+        } }
+        let own = grown(x, y)
+        let inner = std.bytes.Bytes.new()
+        number(mut inner, marks)
+        number(mut inner, own.len())
+        for t in own {
+            number(mut inner, t.x.to_u64())
+            number(mut inner, t.y.to_u64())
+            number(mut inner, t.r.to_u64())
+        }
+        part(mut out, 15, inner)
+    }
+    out
+}
+
+test "islands never leave their cell, so that none can overlap" {
+    for row in 0..CELLS { for column in 0..CELLS {
+        for s in island(column, row).shore(200, 1.0) {
+            assert s.x > (column * CELL).to_f64() && s.x < ((column + 1) * CELL).to_f64()
+            assert s.y > (row * CELL).to_f64() && s.y < ((row + 1) * CELL).to_f64()
+        }
+    } }
+}
+
+test "tiles have the sizes of a city and none is too large" {
+    let sizes: Vec<u64> = []
+    for y in 0..8i64 { for x in 0..8i64 { sizes.push(tile(15, x, y).len()) } }
+    sizes.sort()
+    assert sizes[32] > 70_000 && sizes[32] < 110_000
+    assert sizes[60] > 160_000
+    assert sizes[63] <= 472 * 1024
+}

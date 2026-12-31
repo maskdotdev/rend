@@ -1,0 +1,126 @@
+// ./tools/checks/run ticker [--browser]
+// A game keeps its text as UTF-8 in a fixed buffer, and measures, draws and names it from there. Its pictures and its list for a
+// screen reader have to be the ones that the same game makes from `str`, without memory for either and without a broken letter.
+namespace checks
+
+priv const TICKER_NEXT: u32 = 1
+priv const TICKER_COPY: u32 = 2
+priv const TICKER_DAMAGED: str = "This line is damaged"
+/// The list of the reader: 3 words, 7 for each of 4 entries and 192 bytes.
+priv const TICKER_LIST: u64 = 3 + 7 * 4 + 48
+
+priv fn ticker(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "ticker", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("ticker")?
+    let game = b.with(place, [])?
+    let _ = all { ticker_compared(b, game)?, ticker_planted(b, place, game)?, ticker_replayed(b, place)? }
+    say("Eight lines gave the same pictures and the same list from bytes as from text, and a planted allocation was noticed.")
+    if !browser { return }
+    ticker_page(b, game)?
+    say("Chromium has the same names and announcements from bytes as from text.")
+}
+
+/// What the game tells a screen reader now: the status, then the names one after the other.
+priv fn ticker_read(mut world: Machine, page: Room) -> (u32, Vec<str>) fails { Wrong } {
+    let status = world.call("rend_read", [world.world.at, 1, page.at, 1])?
+    let list = world.see(page)
+    let letters = std.bytes.Bytes.new()
+    for word in list[31..] { for i in 0..4u32 { letters.push_byte((word >> 8 * i & 255).to_u8()) } }
+    let names: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..list[0].to_u64() {
+        let end = list[3 + 7 * i + 6].to_u64()
+        names.push(std.text.from_utf8_slice(letters.view_of()[from..end]) ?? fail Wrong { message: "The list has a broken letter" })
+        from = end
+    }
+    (status, names)
+}
+
+priv fn ticker_compared(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let bytes = b.machine(game)?
+    let text = b.machine(game)?
+    let one = bytes.room(TICKER_LIST, true)?
+    let two = text.room(TICKER_LIST, true)?
+    bytes.reset(0, [])?
+    text.reset(0, [])?
+    bytes.tick(0, 0, 0, [])?
+    text.tick(TICKER_COPY, 0, 0, [])?
+    for i in 0..8u32 {
+        let next = if i == 0 { 0 } else { TICKER_NEXT }
+        bytes.tick(next, 0, 0, [])?
+        text.tick(next, 0, 0, [])?
+        let (status, names) = ticker_read(mut bytes, one)?
+        let (status_two, names_two) = ticker_read(mut text, two)?
+        same(names_two, names, "The names of line $i")?
+        same(status_two, status, "The status of line $i")?
+        same(text.see(two), bytes.see(one), "The words of the list of line $i")?
+        same(text.draw()?, bytes.draw()?, "The picture of line $i")?
+        let damaged = i % 4 == 3
+        need((names[1] == TICKER_DAMAGED) == damaged, "Line $i reads ${names[1]}")?
+        same(names.len(), if i == 0 || damaged { 2 } else { 3 }, "The entries of line $i")?
+        if names.len() == 3 { same(names[2], names[1], "The announcement of line $i")? }
+        bytes.tick(0, 0, 0, [])?
+        text.tick(0, 0, 0, [])?
+    }
+    need(bytes.word(3) == 0 && text.word(3) == 1, "The two games did not go different ways")?
+}
+
+/// The same game with a copy in the path that must not allocate. The module has to stop there.
+priv fn ticker_planted(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let rules = read("$place/src/ticker.blood")?
+    let from = "    let at = row(FACE.measure(line, SIZE))\n    page"
+    need(rules.contains(from), "The ticker measures its line elsewhere")?
+    let edits = std.json.object()
+    edits.push("games/${text(game, "name")?}/src/ticker.blood",
+        .Str { value: rules.replace(from, "    let at = row(FACE.width(std.text.from_utf8_slice(line)?, SIZE))\n    page") })
+    let more = std.json.object()
+    more.push("edits", edits.finish())
+    let world = b.machine(with_fields(game, more.finish()))?
+    let page = world.room(TICKER_LIST, true)?
+    world.reset(0, [])?
+    match try { ticker_read(mut world, page)? } {
+        .Ok(_) => fail Wrong { message: "Nothing noticed the planted allocation" },
+        .Err(Wrong { message }) => need(message.contains("stopped in rend_read") && message.contains("unreachable"), message)?,
+    }
+}
+
+priv fn ticker_replayed(b: Bench, place: str) needs { std.sys.Process } fails { Wrong } {
+    let run = b.report(["playtest", place.clone(), "--save", "run"])?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of the replay")?
+}
+
+/// The name of the line and what was announced last, politely and at once.
+priv fn ticker_heard(mut c: Browser) -> str needs { std.sys.Clock } fails { Wrong } {
+    c.look("JSON.stringify([document.querySelector('#control-2').textContent,...['polite','assertive'].map(p=>document.querySelector('[aria-live='+p+']').textContent)])")?.as_str() ?? ""
+}
+
+priv fn ticker_page(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let page = b.page(game, "")?
+    let world = b.machine(game)?
+    let c = stage_open(b, "chromium", 480, 200)?
+    defer browser_close(move c)
+    let ways: Vec<Vec<str>> = []
+    for copies in [false, true] {
+        c.play(page, "test&seed=0")?
+        c.press("Space")?
+        let _ = c.advance(2)?
+        if copies { c.press("KeyC")? }
+        let heard: Vec<str> = []
+        for i in 0..5 {
+            c.press("Space")?
+            // The page gathers changes for a quarter of a second.
+            let state = c.advance(20)?
+            same(state[3], if copies { 1 } else { 0 }, "The way of the page")?
+            heard.push(ticker_heard(mut c)?)
+        }
+        world.replay(tape_read(b.sized(game)?, c.saved()?)?)?
+        ways.push(heard)
+    }
+    same(ways[1], ways[0], "What the page tells from text and from bytes")?
+    let all = std.text.join(ways[0], " ")
+    for word in ["Été à Zürich", "火と水, 🙂", TICKER_DAMAGED, "5 €"] { need(all.contains(word), "The page never said $word: $all")? }
+    need(!all.contains("\u{fffd}"), "The page has a broken letter: $all")?
+}

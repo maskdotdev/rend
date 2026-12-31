@@ -101,7 +101,11 @@ priv fn module_arrivals(mut memory: [u8], past: ModulePart, game: ModuleGame) {
 priv fn module_used(memory: [u8], frame: ModulePart) -> u64 {
     let many = module_word(memory, frame.at, 32)
     if module_word(memory, frame.at, 0) != 5 { return 40 + 12 * many }
-    40 + 8 * (many + module_word(memory, frame.at, 33)) + 4 * module_word(memory, frame.at, 38)
+    let quads = many + module_word(memory, frame.at, 33)
+    let boxes = module_word(memory, frame.at, 38)
+    let rows = module_word(memory, frame.at, 39)
+    // The painted pieces begin on a whole place behind the clip boxes.
+    if rows == 0 { 40 + 8 * quads + 4 * boxes } else { 40 + 8 * (quads + (boxes + 1) / 2) + 4 * rows }
 }
 
 /// One run. Its lines join `lines`.

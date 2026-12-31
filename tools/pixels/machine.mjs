@@ -9,6 +9,7 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
 import { artwork, headless } from "./build.mjs"
+import { createCodec } from "../../platform/web/messages.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
@@ -72,15 +73,27 @@ export function measures(world) {
   try { return !!world.observe() } catch { return false }
 }
 
+function opened(module) {
+  const { exports } = new WebAssembly.Instance(module, {})
+  exports.__wasm_call_ctors()
+  return exports
+}
+
 /** A machine for the bytes of any module of this game, such as an earlier build. */
 export async function fromModule(project, bytes, options) {
-  const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
+  const { module, instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const sized = project.typed ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
   // connect allocates too and may grow the memory, so the view waits for it. This stays out of connect, which the site serves.
   const at = game.rend_press && game.blood_alloc(12, 16) >>> 0
   if (at === 0) throw Error("Wasm allocation failed.")
   const world = connect(sized, tapeCodec(sized), game, options)
+  if (project.messages?.codec) {
+    // `codec` is the one for recordings. This one may need more memory, and the views of a machine do not survive that.
+    // It keeps nothing, so it can run beside the world.
+    let own
+    world.wire = createCodec(project.messages.codec, () => own ??= opened(module), undefined, () => { own = undefined })
+  }
   if (!at) return world
   const { keys, width, height } = project, pressed = new Uint32Array(game.memory.buffer, at, 3)
   return Object.assign(world, {

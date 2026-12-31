@@ -1,0 +1,703 @@
+namespace pieces
+
+priv fn library_of(sizes: [(u32, u32)], memory_kib: u32, blocks: bool = false) -> Vec<Library> {
+    let out: Vec<Library> = [Library { act: [0; 8], pictures: 0, wide: 0, high: 0, layers: 0, columns: 0, limit: 0, unit: 0, frame: 0, now: 0, tickets: 0, shown: 0, count: 0, tight: 0, near: 0, full: 0, soon: [0; 64],
+        pace: Pace {}, loads: [Load {}; 8], left: [Left {}; 8], leaving: 0, view: [0; 1024], kept: [0; 1024], map: [0; 65536], ages: [0; 1024], ids: [0; 4096], held: [Held {}; 4096] }]
+    let table: Vec<u32> = []
+    for i in 0..sizes.len() {
+        // Every third picture has holes.
+        table.push(10 * (i.to_u32() + 1))
+        table.push(sizes[i].0 | sizes[i].1 << 16)
+        table.push(if i % 3 == 2 { 0 } else { 0x80604000 + i.to_u32() * 256 | 255 })
+    }
+    assert out[0].open(table, memory_kib, blocks, SHEET) != 0
+    out
+}
+
+/// A list for a stage of 1,000 by 1,000 with smooth quads: the picture, and how often it is halved on a screen of that size.
+priv fn frames(l: Library, all: [(u64, u32)]) -> Vec<u32> {
+    let out = Vec.filled(HEAD + 8 * all.len(), 0u32)
+    out[32] = all.len().to_u32()
+    out[36] = 1000
+    out[37] = 1000
+    for i in 0..all.len() {
+        let (n, halved) = all[i]
+        let size = l.held[n].size
+        let at = HEAD + 8 * i
+        let w = (size & 0xffff) << 7 >> halved
+        let h = (size >> 16) << 7 >> halved
+        out[at] = w >> 16 << 24
+        out[at + 1] = h >> 16 << 24
+        out[at + 2] = w & 0xffff | h << 16
+        out[at + 3] = l.ids[n]
+        out[at + 4] = size
+        out[at + 5] = 0xffffffff
+        out[at + 6] = LIBRARY_PAGE << 20 | 7 << 24
+        out[at + 7] = 1 | 0x200
+    }
+    out
+}
+
+/// A card that knows what every square of it holds: the picture and 1, how often it is halved and which rows of it. `coming` has the
+/// ticket, the picture and the rows of what was asked for. One decoder works on `decoding` and is never two strips ahead of the card.
+priv struct Sheet { decoding: u32, coming: Vec<(u32, u32, u32)>, squares: Vec<(u32, u32, u32)>, wide: u32, high: u32, sent: u64, loads: u64, most: u64, broken: bool }
+
+priv fn sheet(l: Library) -> Sheet {
+    Sheet { decoding: 0, coming: [], squares: Vec.filled((l.layers * l.wide * l.high).to_u64(), (0u32, 0u32, 0u32)), wide: l.side(false) / 8, high: l.side(true) / 8, sent: 0, loads: 0, most: 0, broken: false }
+}
+
+/// Left and top in squares, and how often it is halved, of what `on_sheet` gave.
+priv fn on(place: u32) -> (u32, u32, u32) { (place & 2047, place >> 11 & 2047, place >> 22 & 3) }
+
+priv fn Sheet.write(mut c: Sheet, l: Library, picture: u32, place: u32, y: u32, rows: u32) {
+    let (left, top, h) = on(place)
+    let one = l.held[picture.to_u64()]
+    // Rows of the picture that is halved, in squares. Several uploads can fill one of them.
+    for v in (y >> h) / 8..((y + rows + (1 << h) - 1 >> h) + 7) / 8 {
+        if v >= l.down(one, h) { continue }
+        for u in 0..l.across(one, h) { c.squares[((top + v) * c.wide + left + u).to_u64()] = (picture + 1, h, v) }
+    }
+}
+
+/// Everything that a list shows lies whole where it says.
+priv fn Sheet.agrees(c: Sheet, l: Library, before: [u32], list: [u32]) -> bool {
+    for i in 0..list[32].to_u64() {
+        let at = HEAD + 8 * i
+        let place = list[at + 3]
+        if place == 0 { continue }
+        let n = l.find(before[at + 3])
+        let one = l.held[n]
+        let (left, top, h) = on(place)
+        if left + l.across(one, h) > c.wide || top + l.down(one, h) > c.high { return false }
+        for v in 0..l.down(one, h) { for u in 0..l.across(one, h) {
+            if c.squares[((top + v) * c.wide + left + u).to_u64()] != (n.to_u32() + 1, h, v) { return false }
+        } }
+    }
+    true
+}
+
+/// Does what the library asks for until it rests or `frames` are over. A picture arrives in the frame after it was asked for.
+priv fn play(mut l: Library, mut c: Sheet, all: [(u64, u32)], frames_left: u64, mut now: u32, fail: u64 = 0, soon: [u64] = []) -> Vec<u32> {
+    let shown: Vec<u32> = []
+    for _ in 0..frames_left {
+        now += 16
+        let before = frames(l, all)
+        shown = before.clone()
+        assert l.settle(mut shown, 1000, 1000, now)
+        for i in 0..soon.len() { l.expect(l.ids[soon[i]], 100 * i.to_u32()) }
+        l.budget(100, 16667, 16)
+        for k in 0..c.coming.len() {
+            if c.coming[k].2 != 0 { continue }
+            c.coming[k].2 = 1
+            if fail != 0 && c.loads % fail == 0 { l.failed(c.coming[k].0, now) } else { let _ = l.arrived(c.coming[k].0, 0) }
+        }
+        loop {
+            if c.decoding == 0 || l.ticket(c.decoding) == COMING { c.decoding = l.decode() }
+            if c.decoding == 0 { break }
+            let o = l.loads[l.ticket(c.decoding)]
+            let e = l.held[o.picture.to_u64()]
+            let rows = l.strip(l.across(e, 0) * 8)
+            if o.got >= o.sent + 2 * rows { break }
+            assert l.arrived(c.decoding, std.num.min(rows, l.down(e, 0) * 8 - o.got))
+            if o.got + rows >= l.down(e, 0) * 8 { c.decoding = 0 }
+        }
+        let bytes = 0u64
+        loop {
+            let what = l.next(now, 0)
+            if what == NOTHING { break }
+            let a = l.act
+            if what == LIBRARY_LOAD { c.coming.push((a[0], a[1], 0)); c.loads += 1; continue }
+            if what != UPLOAD { continue }
+            let (left, top, halved) = on(a[3])
+            if l.unit != 1 {
+                for copy in halved..COPIES {
+                    let level = copy - halved
+                    if ((left * 8 >> level) | (top * 8 >> level) | a[1] >> copy | a[2] >> copy | a[4] >> copy) % 4 != 0 { c.broken = true }
+                }
+            }
+            for k in 0..c.coming.len() { if c.coming[k].0 == a[0] { let picture = c.coming[k].1; c.write(l, picture, a[3], a[1], a[2]) } }
+            for copy in halved..COPIES { bytes += ((if l.unit == 1 { 4u32 } else { 1 }) * (a[4] >> copy) * (a[2] >> copy)).to_u64() }
+        }
+        if l.pace.spent.to_u64() != bytes { c.broken = true } // what an upload counts is what it sends
+        c.sent += bytes
+        c.most = std.num.max(c.most, bytes)
+        if !c.agrees(l, before, shown) { c.broken = true }
+    }
+    let before = frames(l, all)
+    shown = before.clone()
+    assert l.settle(mut shown, 1000, 1000, now)
+    if !c.agrees(l, before, shown) { c.broken = true }
+    shown
+}
+
+test "library: a picture shows its average color until all of it is there, and one with holes shows nothing" {
+    let all = library_of([(60, 41), (300, 200), (90, 90)], 16384)
+    assert (all[0].wide, all[0].high, all[0].layers) == (128, 128, 2) // so few need no more
+    let list = frames(all[0], [(0, 0), (2, 0)])
+    list[HEAD + 5] = 0xff80ff80
+    assert all[0].settle(mut list, 1000, 1000, 5)
+    // 0x80 times 1, 0x60 times 0x80 over 255 and 0x40 times 1. It keeps its place, its clip box and that it is smooth.
+    assert list[HEAD + 5] == 0x80304080
+    assert list[HEAD + 2..HEAD + 5] == [60 << 7 | 41 << 23, 0, 0] && list[HEAD + 6..HEAD + 8] == [7 << 24, 0x200]
+    assert list[HEAD + 10] == 0
+    assert all[0].missing() == 2
+    let c = sheet(all[0])
+    let now = 0u32
+    let shown = play(mut all[0], mut c, [(0, 0), (2, 0)], 5, mut now)
+    assert !c.broken && all[0].missing() == 0 && all[0].unsharp() == 0
+    assert shown[HEAD + 3] >> 24 == 1 && shown[HEAD + 4] == (60 | 41 << 16) && shown[HEAD + 6] >> 20 & 15 == LIBRARY_PAGE
+    assert all[0].used() == 8 * 6 + 12 * 12
+    // Nothing is brought twice.
+    let _ = play(mut all[0], mut c, [(0, 0), (2, 0)], 100, mut now)
+    assert c.loads == 2
+}
+
+test "library: a damaged table or memory for less than two layers is refused" {
+    let all = library_of([(60, 41)], 16384)
+    assert all[0].open([5, 8 | 8 << 16, 0, 5, 8 | 8 << 16, 0], 16384, false, SHEET) == 0
+    assert all[0].open([5, 8, 0], 16384, false, SHEET) == 0
+    assert all[0].open([5, 2049 | 8 << 16, 0], 65536, false, SHEET) == 0
+    assert all[0].open([5, 8 | 8 << 16], 65536, false, SHEET) == 0
+    assert all[0].open([5, 2048 | 2048 << 16, 0], 43519, false, SHEET) == 0
+    assert all[0].open([5, 2048 | 2048 << 16, 0], 43520, false, SHEET) == 2
+    assert all[0].open([5, 1025 | 700 << 16, 0], 21760, false, SHEET) == 2 && (all[0].wide, all[0].high) == (256, 128)
+    assert all[0].open([10, 60 | 41 << 16, 0], 16384, false, SHEET) == 2
+}
+
+test "library: packed layers fit the map and can give way to ordinary pictures" {
+    let all = library_of([(60, 41)], 16384)
+    // In blocks they need a quarter of the memory. No layer lies behind the end of the map.
+    let large: Vec<u32> = []
+    for i in 0..60u32 { large.append_move([i + 1, 2048 | 2048 << 16, 0]) }
+    assert all[0].open(large, 10879, true, SHEET) == 0 && all[0].open(large, 10880, true, SHEET) == 2
+    assert all[0].open(large, 524288, true, SHEET) == LAYERS && all[0].map.len() == (LAYERS * all[0].high * (all[0].wide / 32)).to_u64()
+    assert all[0].open([10, 60 | 41 << 16, 0], 16384, false, SHEET) == 2
+}
+
+test "library: a damaged list is refused and an unknown number shows nothing" {
+    let all = library_of([(60, 41)], 16384)
+    let list = frames(all[0], [(0, 0)])
+    list[HEAD + 3] = 11
+    assert all[0].settle(mut list, 1000, 1000, 0)
+    assert list[HEAD + 2] == 0 && all[0].missing() == 0
+    list[32] = 2
+    assert !all[0].settle(mut list, 1000, 1000, 0)
+}
+
+test "library: what is drawn small takes little of the card and gets sharper when it grows" {
+    let all = library_of([(1024, 1024)], 65536)
+    let c = sheet(all[0])
+    let now = 0u32
+    let shown = play(mut all[0], mut c, [(0, 3)], 10, mut now)
+    assert on(shown[HEAD + 3]).2 == 3 && all[0].used() == 256
+    let shown = play(mut all[0], mut c, [(0, 1)], 60, mut now)
+    assert on(shown[HEAD + 3]).2 == 1 && all[0].used() == 4096 && c.loads == 2
+    // It stays as sharp as it is, because the room suffices.
+    let shown = play(mut all[0], mut c, [(0, 3)], 60, mut now)
+    assert on(shown[HEAD + 3]).2 == 1 && c.loads == 2 && !c.broken
+    // Pixel art reads the largest copy at any size.
+    let list = frames(all[0], [(0, 3)])
+    list[HEAD + 7] = 1
+    assert all[0].settle(mut list, 1000, 1000, now)
+    assert all[0].held[0].wants == 0
+    // On a screen with twice as many pixels the same quad needs the next larger copy.
+    let list = frames(all[0], [(0, 3)])
+    assert all[0].settle(mut list, 2000, 2000, now)
+    assert all[0].held[0].wants == 2
+}
+
+test "library: the pictures out of view for longest make room, and those in view never do" {
+    // Two layers of 1,024. Each picture takes a quarter of one.
+    let all = library_of([(512, 512); 12], 11000)
+    assert all[0].layers == 2
+    let c = sheet(all[0])
+    let now = 0u32
+    for i in 0..8u64 { let _ = play(mut all[0], mut c, [(i, 0)], 40, mut now) }
+    assert c.loads == 8 && all[0].used() == 32768
+    let _ = play(mut all[0], mut c, [(0, 0)], 2, mut now)
+    let _ = play(mut all[0], mut c, [(8, 0)], 40, mut now)
+    assert all[0].held[1].place == 0 && all[0].held[0].place != 0 && all[0].held[8].place != 0
+    // One that is as large as all four takes the layer whose newest is the oldest.
+    assert !c.broken && c.loads == 9
+}
+
+test "library: when not everything in view fits, the largest are halved first and get sharp again later" {
+    let sizes = [(1024u32, 1024u32), (1024, 1024), (1024, 1024), (64, 64)]
+    let all = library_of(sizes, 11000)
+    assert all[0].layers == 2
+    let c = sheet(all[0])
+    let now = 0u32
+    let crowd = [(0u64, 0u32), (1, 0), (2, 0), (3, 0)]
+    let shown = play(mut all[0], mut c, crowd, 200, mut now)
+    assert !c.broken && all[0].missing() == 0 && all[0].unsharp() == 3
+    for i in 0..3u64 { assert on(shown[HEAD + 8 * i + 3]).2 == 1 }
+    assert on(shown[HEAD + 27]).2 == 0 && c.loads == 4
+    // Alone, it is sharp again after a while, but not at once.
+    let few = [(0u64, 0u32), (3, 0)]
+    let shown = play(mut all[0], mut c, few, 60, mut now)
+    assert on(shown[HEAD + 3]).2 == 1
+    let shown = play(mut all[0], mut c, few, 200, mut now)
+    assert on(shown[HEAD + 3]).2 == 0 && c.loads == 5
+    // And gives it up again for the others, without ever showing a hole.
+    let shown = play(mut all[0], mut c, crowd, 200, mut now)
+    assert on(shown[HEAD + 3]).2 == 1 && all[0].missing() == 0 && !c.broken
+}
+
+test "library: a picture that does not come is tried again after longer and longer, and one that left is given up" {
+    let all = library_of([(512, 512), (64, 64)], 16384)
+    let now = 0u32
+    let list = frames(all[0], [(0, 0)])
+    let tries: Vec<u32> = []
+    for _ in 0..600 {
+        now += 16
+        let again = list.clone()
+        assert all[0].settle(mut again, 1000, 1000, now)
+        if all[0].next(now, NO_UPLOADS) == LIBRARY_LOAD { tries.push(now); let ticket = all[0].act[0]; all[0].failed(ticket, now) }
+    }
+    assert tries.len() == 6
+    for i in 2..6u64 { assert tries[i] - tries[i - 1] > 3 * (tries[i - 1] - tries[i - 2]) / 2 }
+    now += 60000
+    let again = list.clone()
+    assert all[0].settle(mut again, 1000, 1000, now)
+    assert all[0].next(now, NO_UPLOADS) == LIBRARY_LOAD
+    let ticket = all[0].act[0]
+    assert all[0].arrived(ticket, 512) && !all[0].arrived(ticket, 8) && !all[0].arrived(ticket + 1, 8)
+    // It goes out of view for a moment, and then for good.
+    for i in 0..80u32 {
+        now += 16
+        let other = frames(all[0], [(1, 0)])
+        assert all[0].settle(mut other, 1000, 1000, now)
+        let what = all[0].next(now, NO_UPLOADS)
+        if what == DROP { assert i > 60 && all[0].act[0] == ticket; break }
+        assert i < 79
+    }
+    assert all[0].held[0].load == 0 && !all[0].arrived(ticket, 8)
+}
+
+test "library: a card that lost everything gets it back, also with less room" {
+    let all = library_of([(512, 512); 20], 65536)
+    let c = sheet(all[0])
+    let now = 0u32
+    let view = [(0u64, 0u32), (1, 0), (2, 0)]
+    let _ = play(mut all[0], mut c, view, 60, mut now)
+    assert all[0].missing() == 0
+    all[0].lost(2)
+    let c = sheet(all[0])
+    assert all[0].used() == 0 && all[0].layers == 2
+    let _ = play(mut all[0], mut c, view, 60, mut now)
+    assert all[0].missing() == 0 && !c.broken && c.loads == 3
+}
+
+@overflow(wrap)
+priv fn chance(mut seed: u32, below: u32) -> u32 {
+    seed ^= seed << 13
+    seed ^= seed >> 17
+    seed ^= seed << 5
+    seed % below
+}
+
+test "library: in a long walk through hundreds of pictures nothing ever shows a wrong or half a picture" {
+    for round in 1..8u32 {
+        let blocks = round > 4
+        let seed = round * 7919
+        let sizes: Vec<(u32, u32)> = []
+        for _ in 0..240 {
+            let side = [24u32, 60, 100, 250, 500, 900][chance(mut seed, 6).to_u64()]
+            sizes.push((side + chance(mut seed, 40), side + chance(mut seed, 90)))
+        }
+        let all = library_of(sizes, if blocks { 5440 } else { 16384 }, blocks)
+        let c = sheet(all[0])
+        let now = 0u32
+        for step in 0..60u64 {
+            let view: Vec<(u64, u32)> = []
+            for k in 0..14u64 { view.push(((3 * step + 7 * k + chance(mut seed, 3).to_u64()) % 240, chance(mut seed, 4))) }
+            let _ = play(mut all[0], mut c, view, 3 + chance(mut seed, 30).to_u64(), mut now, if round == 4 { 5 } else { 0 })
+            assert !c.broken
+        }
+        // The squares that are taken are those of the pictures on the card and of what is on its way.
+        let taken = 0u32
+        for i in 0..all[0].count.to_u64() {
+            let e = all[0].held[all[0].kept[i].to_u64()]
+            assert e.at.to_u64() == i
+            taken += all[0].across(e, halved_of(e.place)) * all[0].down(e, halved_of(e.place))
+        }
+        for i in 0..all[0].leaving.to_u64() { let o = all[0].left[i]; let e = all[0].held[o.picture.to_u64()]; taken += all[0].across(e, halved_of(o.place)) * all[0].down(e, halved_of(o.place)) }
+        for o in all[0].loads { if o.place != 0 { let e = all[0].held[o.picture.to_u64()]; taken += all[0].across(e, halved_of(o.place)) * all[0].down(e, halved_of(o.place)) } }
+        assert all[0].used() == taken
+        // A frame gets a MiB at most, and the last eight rows that no longer fit.
+        assert c.most <= 1 << 20
+        let end = [(3u64, 0u32), (17, 1), (40, 0), (77, 2), (102, 0)]
+        let _ = play(mut all[0], mut c, end, 2500, mut now)
+        assert all[0].missing() == 0 && !c.broken
+    }
+}
+
+test "library: thousands of small pictures never take more than their share of the list" {
+    let all = library_of([(24, 24); 1500], 16384)
+    let c = sheet(all[0])
+    let now = 0u32
+    for first in 0..15u64 { let _ = play(mut all[0], mut c, [(100 * first + i, 0u32) for i in 0..100u64], 40, mut now) }
+    assert all[0].missing() == 0 && !c.broken && c.loads == 1500
+    assert all[0].count.to_u64() <= KEPT && all[0].count > 1000
+    // The last ones stayed, and so did what is near them.
+    for i in 600..1500u64 { assert all[0].held[i].place != 0 }
+    assert all[0].held[0].place == 0
+}
+
+test "library: what shows soon is brought after what is in view, the first of it first" {
+    let all = library_of([(256, 256); 12], 16384)
+    let c = sheet(all[0])
+    let now = 0u32
+    let soon = [5u64, 0, 3, 9, 4, 7]
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 1, mut now, 0, soon)
+    let asked: Vec<u32> = [one.1 for one in c.coming]
+    // Not all at once, so that something else in view does not have to wait.
+    assert asked == [0, 1, 5, 3, 9, 4]
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 60, mut now, 0, soon)
+    assert c.loads == 7 && all[0].missing() == 0 && !c.broken
+    // It is there from the first picture on.
+    let shown = play(mut all[0], mut c, [(9, 0), (7, 0)], 0, mut now)
+    assert shown[HEAD + 3] >> 24 == 1 && shown[HEAD + 11] >> 24 == 1
+    // A number that nobody knows is nothing.
+    all[0].expect(1, 0)
+}
+
+test "library: what shows soon takes room only from what nobody has seen for a while" {
+    // Two layers, each with room for four.
+    let all = library_of([(512, 512); 20], 11000)
+    let c = sheet(all[0])
+    let now = 0u32
+    for i in 0..6u64 { let _ = play(mut all[0], mut c, [(i, 0)], 40, mut now) }
+    let view = [(0u64, 0u32), (1, 0), (2, 0)]
+    let _ = play(mut all[0], mut c, view, 200, mut now, 0, [10, 11, 12, 13, 14, 15, 16])
+    // Three in view and the first five of the others.
+    for i in 10..15u64 { assert all[0].held[i].place != 0 }
+    assert c.loads == 11 && all[0].held[15].place == 0 && all[0].held[4].place == 0 && !c.broken
+    // Nothing goes back and forth while they are waited for.
+    let _ = play(mut all[0], mut c, view, 300, mut now, 0, [10, 11, 12, 13, 14, 15, 16])
+    assert c.loads == 11
+    // What comes into view does get room from them, from the last one first seen.
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0), (2, 0), (18, 0)], 40, mut now, 0, [10, 11, 12, 13, 14])
+    assert all[0].missing() == 0 && !c.broken
+}
+
+test "library: while a picture has too little room nothing is brought ahead" {
+    let sizes = [(1024u32, 1024u32), (1024, 1024), (1024, 1024), (64, 64)]
+    let all = library_of(sizes, 11000)
+    let c = sheet(all[0])
+    let now = 0u32
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0), (2, 0)], 200, mut now, 0, [3])
+    assert c.loads == 3 && all[0].held[3].place == 0
+}
+
+test "library: a picture that failed ahead of time does not wait for long once it shows" {
+    let all = library_of([(64, 64), (64, 64)], 16384)
+    let c = sheet(all[0])
+    let now = 0u32
+    let _ = play(mut all[0], mut c, [(0, 0)], 20, mut now)
+    for _ in 0..600 {
+        now += 16
+        let list = frames(all[0], [(0, 0)])
+        assert all[0].settle(mut list, 1000, 1000, now)
+        all[0].expect(all[0].ids[1], 50)
+        if all[0].next(now, NO_UPLOADS) == LIBRARY_LOAD { let ticket = all[0].act[0]; all[0].failed(ticket, now) }
+    }
+    let _ = play(mut all[0], mut c, [(1, 0)], 40, mut now)
+    assert all[0].missing() == 0
+}
+
+@derive(Copy, Eq) @repr(C)
+priv struct Reader { page: u32 = 0 }
+
+impl rend.play.Game for Reader {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Reader { page: seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn step(mut w: Self, input: rend.play.Input) {}
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { 0 }
+    fn outcome(w: Self) -> u32 { 0 }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { 0 }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {}
+    fn soon_art(w: Self, mut coming: rend.Coming) { for i in 0..70u32 { coming.add(rend.Picture { id: 10 * (w.page + 1), width: 60, height: 41 }, 70 - i) } }
+}
+
+test "library: the game itself says what shows soon" {
+    let all = library_of([(60, 41), (60, 41), (60, 41)], 16384)
+    let list = frames(all[0], [(0, 0)])
+    assert show<Reader>([Reader { page: 2 }], mut all[0], mut list, 1000, 1000, 5)
+    assert all[0].next(5, NO_UPLOADS) == LIBRARY_LOAD && all[0].act[1] == 0
+    assert all[0].next(5, NO_UPLOADS) == LIBRARY_LOAD && all[0].act[1] == 2
+    assert all[0].next(5, NO_UPLOADS) == NOTHING
+}
+
+test "library: one that keeps the decoder busy never holds up what is empty" {
+    let all = library_of([(2048, 2048), (400, 400), (400, 400), (64, 64)], 131072)
+    let c = sheet(all[0])
+    let now = 0u32
+    // The large one is there, but small, and gets sharper.
+    let _ = play(mut all[0], mut c, [(0, 3)], 30, mut now)
+    let _ = play(mut all[0], mut c, [(0, 0)], 4, mut now)
+    assert c.decoding != 0 && all[0].loads[all[0].ticket(c.decoding)].picture == 0
+    // In view it hurries. A slow card takes 8 rows of it in a calm frame, and three times as many now.
+    all[0].pace.units = 1
+    all[0].pace.patience = 64
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 100, mut now)
+    assert all[0].missing() == 0 && c.most <= 1 << 20
+    // Out of view it goes at once.
+    let all = library_of([(2048, 2048), (400, 400), (400, 400), (64, 64)], 131072)
+    let c = sheet(all[0])
+    let _ = play(mut all[0], mut c, [(0, 0)], 4, mut now)
+    assert c.decoding != 0
+    let _ = play(mut all[0], mut c, [(1, 0), (2, 0)], 6, mut now)
+    assert all[0].missing() == 0 && all[0].held[0].load == 0 && !c.broken
+}
+
+priv fn lay(mut l: Library, n: u64, s: Spot, seen: u32) {
+    l.held[n].place = s.place(0)
+    l.held[n].seen = seen
+    l.held[n].at = l.count
+    l.kept[l.count.to_u64()] = n.to_u16()
+    l.count += 1
+    let e = l.held[n]
+    let (w, h) = (l.across(e, 0), l.down(e, 0))
+    l.mark(s, w, h, true)
+}
+
+test "library: pictures in view that stand among old small ones never keep a large one from a layer without any" {
+    // Four layers of 1,024. The first two get small pictures and one that stays in view, the others large ones.
+    let sizes: Vec<(u32, u32)> = [(1000, 500), (1000, 500)]
+    for _ in 0..300 { sizes.push((40, 40)) }
+    for _ in 0..4 { sizes.push((1000, 500)) }
+    sizes.push((1000, 600))
+    let all = library_of(sizes, 22000)
+    assert all[0].layers == 4
+    // The places are set by hand.
+    all[0].frame = 100
+    lay(mut all[0], 0, Spot { x: 0, y: 0, layer: 0 }, 100)
+    lay(mut all[0], 1, Spot { x: 0, y: 0, layer: 1 }, 100)
+    for i in 0..300u32 { lay(mut all[0], 2 + i.to_u64(), Spot { x: i % 20 * 6, y: 64 + i / 20 % 10 * 6, layer: i / 200 }, 10) }
+    for i in 0..4u32 { lay(mut all[0], 302 + i.to_u64(), Spot { x: 0, y: (i & 1) * 64, layer: 2 + i / 2 }, 50 + i) }
+    let c = sheet(all[0])
+    c.broken = false
+    let now = 0u32
+    for i in 0..60u32 {
+        now += 16
+        let list = frames(all[0], [(0, 0), (1, 0), (306, 0)])
+        assert all[0].settle(mut list, 1000, 1000, now)
+        all[0].budget(100, 16667, 16)
+        loop {
+            let what = all[0].next(now, 0)
+            if what == NOTHING { break }
+            if what == LIBRARY_LOAD { let ticket = all[0].act[0]; assert all[0].arrived(ticket, 0) && all[0].decode() == ticket && all[0].arrived(ticket, 256) && all[0].arrived(ticket, 256) && all[0].arrived(ticket, 88) }
+        }
+    }
+    let e = all[0].held[306]
+    // It took the older of the two large layers, whole.
+    assert halved_of(e.place) == 0 && spot_of(e.place).layer == 2
+}
+
+test "library: what had no room gets sharp soon after there is some, however long it had to wait" {
+    // All three would fit, but the small ones stand in the middle of both layers.
+    let all = library_of([(1024, 1024), (64, 64), (64, 64)], 11000)
+    assert all[0].layers == 2
+    let c = sheet(all[0])
+    let now = 0u32
+    let _ = play(mut all[0], mut c, [(0, 1)], 30, mut now)
+    lay(mut all[0], 1, Spot { x: 64, y: 64, layer: 0 }, 1)
+    lay(mut all[0], 2, Spot { x: 64, y: 64, layer: 1 }, 1)
+    for n in 1..3u32 { c.write(all[0], n, all[0].on_sheet(all[0].held[n.to_u64()].place), 0, 64) }
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0), (2, 0)], 4000, mut now)
+    assert all[0].missing() == 0 && all[0].unsharp() == 1 && c.loads == 1
+    // Two seconds until the next look.
+    let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 200, mut now)
+    assert all[0].unsharp() == 0 && !c.broken
+}
+
+test "library: in blocks nothing takes the place of an old picture that begins between them" {
+    let all = library_of([(32, 32), (64, 64), (1024, 1024)], 16384, true)
+    // All was just in view but the second. It is halved once, so it can begin at every second square.
+    let places = [(6u32, 0u32, 90u32), (2, 1, 5), (0, 0, 90)]
+    for i in 0..3u64 {
+        let (x, halved, seen) = places[i]
+        all[0].held[i].place = Spot { x, y: 0, layer: 0 }.place(halved)
+        all[0].held[i].seen = seen
+        all[0].kept[i] = i.to_u16()
+    }
+    all[0].count = 3
+    all[0].layers = 1
+    assert all[0].worn(4, 4, 4, 50) is .None
+    assert all[0].worn(4, 4, 2, 50) == .Some(Gap { at: Spot { x: 2, y: 0, layer: 0 }, w: 4, h: 4 })
+}
+
+test "library: in blocks one that is halved does not lie where whole ones begin, and an old large one gives up its middle" {
+    let all = library_of([(32, 32), (64, 64), (1024, 1024)], 16384, true)
+    assert all[0].layers >= 2
+    assert all[0].free(4, 4, 4) == .Some(Spot { x: 0, y: 0, layer: 0 })
+    for grid in [1u32, 2] { assert all[0].free(2, 2, grid) == .Some(Spot { x: 0, y: 0, layer: all[0].layers - 1 }) }
+    // A picture of 8 squares each way begins at the second square of a layer. The first place inside of it for a whole one is the fourth.
+    for i in 0..3u64 {
+        all[0].held[i].place = Spot { x: if i == 1 { 2 } else { 0 }, y: if i == 1 { 2 } else { 0 }, layer: 0 }.place(0)
+        all[0].held[i].seen = if i == 1 { 5 } else { 90 }
+        all[0].kept[i] = i.to_u16()
+    }
+    all[0].count = 3
+    all[0].layers = 1
+    assert all[0].worn(4, 4, 4, 50) == .Some(Gap { at: Spot { x: 4, y: 4, layer: 0 }, w: 4, h: 4 })
+    assert all[0].worn(8, 8, 4, 50) is .None
+    // Decoded rows end with a block of every copy.
+    all[0].loads[0] = Load { ticket: 7, picture: 2, state: 2 }
+    assert !all[0].arrived(7, 8) && all[0].arrived(7, 32)
+}
+
+test "library: its layers fill one sheet that the card can have, as close to a square as they allow" {
+    let all = library_of([(1024, 1024)], 65536)
+    // How many layers there may be, the longest side of a texture, and what comes of it.
+    for (layers, most, count, wide, high) in [(12u32, 16384u32, 12u32, 4096u32, 3072u32), (32, 16384, 32, 8192, 4096), (32, 8192, 32, 8192, 4096), (32, 4096, 16, 4096, 4096),
+        (11, 16384, 11, 11264, 1024), (11, 8192, 10, 5120, 2048), (5, 4096, 4, 2048, 2048), (3, 8192, 3, 3072, 1024), (2, 2048, 2, 2048, 1024), (2, 1024, 1, 1024, 1024), (2, 512, 0, 0, 0)] {
+        all[0].limit = most / 8
+        all[0].lost(layers)
+        assert (all[0].layers, all[0].side(false), all[0].side(true)) == (count, if count == 0 { 1024 } else { wide }, high)
+        // No two layers share a square, and all of them lie on it.
+        let seen = Set.new<u32>()
+        for layer in 0..count {
+            let (x, y, halved) = on(all[0].on_sheet(Spot { x: 127, y: 127, layer }.place(3)))
+            assert x < wide / 8 && y < high / 8 && halved == 3 && x % 128 == 127 && y % 128 == 127 && seen.insert(y << 16 | x)
+        }
+    }
+    // Tall layers have the same limit.
+    assert all[0].open([5, 1000 | 2048 << 16, 0, 6, 2048 | 1000 << 16, 0], 524288, true, 2048) == 0
+    assert all[0].open([5, 2048 | 2048 << 16, 0], 524288, true, 4096) != 0 && all[0].side(false) <= 4096 && all[0].side(true) <= 4096
+}
+
+priv fn picture_table(kinds: [(u32, (u32, u32))]) -> Vec<u32> {
+    let table: Vec<u32> = []
+    for (count, (w, h)) in kinds { for _ in 0..count {
+        table.push(table.len().to_u32() + 1)
+        table.push(w | h << 16)
+        table.push(0)
+    } }
+    table
+}
+
+/// Opens a library with so many pictures of each size, and says how many layers it has.
+priv fn opened(mut l: Library, kinds: [(u32, (u32, u32))], memory_kib: u32, blocks: bool, most: u32) -> u32 {
+    l.open(picture_table(kinds), memory_kib, blocks, most)
+}
+
+/// What the whole library takes of the layers it has now, and what they have, in squares.
+priv fn holds(l: Library) -> (u64, u64) {
+    let all = 0u64
+    for i in 0..l.pictures.to_u64() { all += l.share_of(l.held[i]).to_u64() }
+    (all, (l.layers * l.wide * l.high).to_u64())
+}
+
+test "library: more memory never keeps one from opening on a card with short sides" {
+    let all = library_of([(60, 41)], 16384)
+    for blocks in [true, false] { for memory in [64u32, 128, 256, 512] {
+        // Four layers of 1,024 fill the longest sheet of this card.
+        assert opened(mut all[0], [(240, (512, 512))], memory << 10, blocks, 2048) == 4
+        assert (all[0].side(false), all[0].side(true)) == (2048, 2048)
+    } }
+    // One that is long needs long layers, and two of them fit just as well.
+    for memory in [64u32, 128, 512] {
+        assert opened(mut all[0], [(200, (2048, 512))], memory << 10, true, 2048) == 2 && (all[0].wide, all[0].high) == (256, 128)
+        assert opened(mut all[0], [(200, (512, 2048))], memory << 10, true, 2048) == 2 && (all[0].wide, all[0].high) == (128, 256)
+        // No memory makes up for a card that is too small for two.
+        assert opened(mut all[0], [(1, (2048, 512)), (1, (512, 2048))], memory << 10, true, 2048) == 0
+        assert opened(mut all[0], [(1, (1025, 8))], memory << 10, true, 2047) == 0
+        assert opened(mut all[0], [(9, (512, 512))], memory << 10, true, 1024) == 0
+    }
+}
+
+test "library: its layers grow only where that keeps more of its pictures" {
+    let all = library_of([(60, 41)], 16384)
+    let mixed = [(6u32, (1280u32, 720u32)), (42, (256, 256))]
+    for memory in [64u32, 128, 256, 512] {
+        assert opened(mut all[0], mixed, memory << 10, true, 8192) == 10 && (all[0].wide, all[0].high) == (256, 128)
+    }
+    // A few pictures never need more than two of the smallest layers.
+    for blocks in [true, false] {
+        assert opened(mut all[0], [(3, (60, 41))], 524288, blocks, SHEET) == 2 && (all[0].wide, all[0].high) == (128, 128)
+        assert opened(mut all[0], [(1, (60, 2048))], 524288, blocks, SHEET) == 2 && (all[0].wide, all[0].high) == (128, 256)
+    }
+    // Each takes a layer of 1,024, and 32 of those are the most. Sixteen lie beside each other, so 31 do not fill a sheet and neither do
+    // 17 that are twice as wide. Eighteen do.
+    for (blocks, layer) in [(true, 1360u32), (false, 5440)] {
+        for (memory, layers, wide, high) in [(31 * layer, 30u32, 128u32, 128u32), (32 * layer, 32, 128, 128), (33 * layer - 1, 32, 128, 128), (33 * layer, 32, 128, 128),
+            (34 * layer, 32, 128, 128), (36 * layer - 1, 32, 128, 128), (36 * layer, 18, 256, 128), (64 * layer, 32, 256, 128), (68 * layer, 32, 256, 128), (72 * layer, 18, 256, 256)] {
+            if memory > 524288 { continue }
+            assert opened(mut all[0], [(300, (1000, 1000))], memory, blocks, SHEET) == layers
+            assert (all[0].wide, all[0].high) == (wide, high)
+        }
+    }
+    // Eleven layers do not fill a sheet of 8,192, but six that are twice as wide do.
+    let eleven = [(33u32, (500u32, 500u32))]
+    assert opened(mut all[0], eleven, 32 * 1360, true, 8192) == 10 && opened(mut all[0], eleven, 32 * 1360, true, SHEET) == 11
+    assert opened(mut all[0], eleven, 34 * 1360, true, 8192) == 6 && all[0].wide == 256
+    assert opened(mut all[0], eleven, 34 * 1360, true, SHEET) == 11 && all[0].wide == 128
+    // One layer of 1,024 has room for one of these. More than 32 of them need longer layers.
+    let forty = [(40u32, (600u32, 600u32))]
+    assert opened(mut all[0], forty, 32 * 1360, true, SHEET) == 32 && all[0].wide == 128
+    assert opened(mut all[0], forty, 128 << 10, true, SHEET) == 26 && (all[0].wide, all[0].high) == (256, 128)
+}
+
+test "library: with more memory a library never opens with room for fewer of its pictures" {
+    let all = library_of([(60, 41)], 16384)
+    let kinds: Vec<Vec<(u32, (u32, u32))>> = [[(240, (512, 512))], [(6, (1280, 720)), (42, (256, 256))], [(40, (600, 600))], [(300, (1000, 1000))], [(33, (500, 500))], [(37, (700, 1500))], [(61, (2048, 90)), (13, (90, 90))],
+        [(29, (2048, 2048))], [(3000, (24, 24))], [(53, (340, 680)), (47, (1025, 300))], [(2, (30, 30))]]
+    for k in 0..kinds.len() {
+        let table = picture_table(kinds[k])
+        for blocks in [true, false] { for most in [1024u32, 2048, 3072, 4096, 8192, 16384] {
+            let (needed, had) = (1u64, 0u64)
+            let layer = if blocks { 1360u32 } else { 5440 }
+            for n in 1..400u32 { for memory in [n * layer - 1, n * layer] {
+                if memory > 524288 { continue }
+                let layers = all[0].open(table, memory, blocks, most)
+                if layers == 0 { assert had == 0; continue }
+                let l = all[0]
+                assert layers >= 2 && layers <= LAYERS && l.side(false) <= most && l.side(true) <= most
+                assert (layers * l.wide * l.high / 1024 * if blocks { 85 } else { 340 }) <= memory
+                assert (layers * l.high * (l.wide / 32)).to_u64() <= l.map.len()
+                // A host gives the number back, and gets the same sheet.
+                let sides = (all[0].side(false), all[0].side(true))
+                all[0].lost(layers)
+                assert all[0].layers == layers && (all[0].side(false), all[0].side(true)) == sides
+                // All of it with a quarter to spare is enough.
+                let (needs, has) = holds(all[0])
+                assert has * needed >= had * needs || has * 4 >= needs * 5
+                needed = needs
+                had = has
+            } }
+        } }
+    }
+}
+
+test "library: as many whole pictures find a place as the choice of the layers counts on" {
+    let all = library_of([(60, 41)], 16384)
+    for (w, h) in [(24u32, 24u32), (90, 60), (256, 256), (300, 300), (340, 680), (500, 90), (600, 600), (1000, 330), (1025, 300), (700, 1500), (2048, 700)] {
+        for blocks in [true, false] { for memory in [22u32, 43, 45, 64, 128, 512] {
+            assert opened(mut all[0], [(4096, (w, h))], memory << 10, blocks, SHEET) != 0
+            let (wide, high) = (all[0].wide, all[0].high)
+            let (a, b) = (all[0].across(all[0].held[0], 0), all[0].down(all[0].held[0], 0))
+            let found = 0u32
+            while found < 4096 {
+                let s = all[0].free(a, b, all[0].grid(0)) ?? break
+                all[0].mark(s, a, b, true)
+                found += 1
+            }
+            assert found == std.num.min(4096, all[0].layers * beside(a, wide, all[0].unit) * beside(b, high, all[0].unit))
+        } }
+    }
+}
+
+test "library: on a card with short sides and much memory every picture in view is sharp" {
+    let all = library_of([(512, 512); 240], 131072, true)
+    let c = sheet(all[0])
+    // The card of this test has long sides, so it opens again on a shorter one.
+    assert opened(mut all[0], [(240, (512, 512))], 131072, true, 2048) == 4
+    c = sheet(all[0])
+    let now = 0u32
+    for first in [0u64, 40, 81, 226, 7] {
+        let _ = play(mut all[0], mut c, [(first + i, 0u32) for i in 0..14u64], 300, mut now)
+        assert all[0].missing() == 0 && all[0].unsharp() == 0 && !c.broken
+    }
+}

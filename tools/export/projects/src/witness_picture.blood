@@ -81,7 +81,8 @@ priv fn witness_commands(mut frame: Vec<u8>, packets: [u8], label: str) fails { 
     if used > frame.len() || frame[..used] != packets {
         fail Invalid { message: "$label produced different drawing commands" }
     }
-    frame.truncate(used)
+    // What a painter needs for the pieces of a list comes behind it.
+    if module_word(frame, 0, 39) == 0 { frame.truncate(used) }
 }
 
 @inline(always) priv fn witness_delta(a: u8, b: u8) -> u64 { if a >= b { (a - b).to_u64() } else { (b - a).to_u64() } }

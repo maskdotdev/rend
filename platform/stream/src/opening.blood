@@ -1,5 +1,19 @@
 namespace image_stream
 
+// On a surface that presents the previous buffer, let the first clears
+// reach the compositor before submitting them once more. Linking a shader
+// alone does not replace the picture. Only the actual buffer size matters.
+// 0 stops, 1 asks for a refresh, 2 repeats the plan and stops, 3 waits
+// for the page to become visible before counting refreshes.
+pub fn opening_refresh(frame: u32, preserved: u32, antialias: u32, current: u32, lost: u32, hidden: u32,
+    w: u32, h: u32, across: u32, down: u32) -> u32 {
+    if preserved != 0 || antialias != 0 || current == 0 || lost != 0 { return 0 }
+    if w != across || h != down || w == 0 || h == 0 || frame > 2 { return 0 }
+    if hidden != 0 { return 3 }
+    if frame < 2 { return 1 }
+    2
+}
+
 // Yield one task before checking the shader or the opening's queue fence.
 // Back off to one poll per 16 ms. If neither query is available, allow
 // the first picture a refresh before the one unavoidable link check.

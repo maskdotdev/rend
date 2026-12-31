@@ -1,0 +1,76 @@
+namespace lagoon
+
+// A boat sails past islands. A program beside the game paints them with the package `map`, see painter/, and the package
+// `coast` moves the water on what it painted. This is the smallest game with all three.
+
+const WIDE: i32 = 1024 // pixels of the world, which one tile shows
+const PIECE: i32 = 128 // texels and world pixels of a piece
+const LARGE: i32 = 2 // pixels of the stage for one of the world
+const VIEW: i32 = 240 // world pixels
+const TOP: i32 = 48
+const LONG: u32 = 3600
+const ISLANDS: u32 = 1 // the file
+
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, x: i32 = 0 }
+
+fn far() -> i32 { WIDE - VIEW }
+fn World.over(w: World) -> bool { w.x >= far() || w.tick >= LONG }
+fn ground(column: i32, row: i32) -> rend.Piece { rend.Piece { place: (row * 8 + column).to_u32(), width: 128, height: 128 } }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if input.keys & 1 != 0 { w.x = std.num.min(w.x + 2, far()) }
+        else if input.keys & 2 != 0 { w.x = std.num.max(w.x - 2, 0) }
+        else if w.tick % 4 == 0 { w.x = std.num.max(w.x - 1, 0) }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { if policy == 0 || w.tick % 90 < 60 { 1 } else { 0 } }
+    fn outcome(w: Self) -> u32 { if w.x >= far() { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.x.to_u32()
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn piece(w: Self, p: rend.Piece, mut o: rend.Order) {
+        // Only the game knows the reach that its export.json sets, so it tells the painter how far to count.
+        o.data([coast.depth(p.width, PIECE.to_u32())])
+        o.file(ISLANDS)
+        o.draft([], 2)
+        o.final([])
+    }
+
+    fn soon(w: Self, mut ahead: rend.Ahead) {
+        let next = (w.x + VIEW - 1) / PIECE + 1
+        if next * PIECE >= WIDE { return }
+        for row in 0..2i32 { ahead.add(ground(next, row), ((next * PIECE - w.x - VIEW) * 1000 / 120).to_u32()) }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let sea = coast.Coast { time: rend.moment(before.tick, w.tick, blend) }
+        c.solid(rend.area(0, 0, 480, 320), 0x24607aff)
+        for column in w.x / PIECE..(w.x + VIEW - 1) / PIECE + 1 {
+            for row in 0..2i32 {
+                let to = rend.area((column * PIECE - w.x) * LARGE, (row * PIECE - TOP) * LARGE, PIECE * LARGE, PIECE * LARGE)
+                match sea.over(c, (column * PIECE).to_i64(), (row * PIECE).to_i64(), PIECE.to_u32()) {
+                    .Some(p) => c.piece_material(p.which, ground(column, row), to, p.data, p.effect, p.extra),
+                    .None => c.piece(ground(column, row), to),
+                }
+            }
+        }
+        // The boat, from above.
+        c.ellipse(rend.area(216, 176, 48, 18), 0x6b3f28ff)
+        c.solid(rend.area(228, 181, 18, 8), 0xf0e6d0ff)
+    }
+}

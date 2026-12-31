@@ -285,7 +285,6 @@ tools/pixels/catalog.mjs
 tools/pixels/evidence.mjs
 tools/pixels/facts.mjs
 tools/pixels/fingers.mjs
-tools/pixels/host.mjs
 tools/pixels/input.mjs
 tools/pixels/lossless.mjs
 tools/pixels/machine.mjs

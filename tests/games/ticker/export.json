@@ -1,0 +1,9 @@
+{
+  "id": "games.test.ticker", "title": "Ticker", "display": "Ticker", "description": "Press to read the next line of news.",
+  "renderer": "quads", "width": 480, "height": 200,
+  "presentation": { "atlas": "atlas.png" },
+  "keys": 3, "bindings": { "Space": 1, "KeyC": 2 }, "controls": { "primary": 1 }, "buttons": { "primary": "Next" },
+  "reader": { "entries": 4, "bytes": 192 },
+  "policies": ["reader"], "metrics": { "lines": "sum", "damaged": "sum", "wide": "max" },
+  "tape": { "magic": ["TCK1"], "extension": "tck" }
+}

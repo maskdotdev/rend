@@ -1,0 +1,54 @@
+namespace lagoon_painter
+
+// Paints the islands from one vector tile, with the distance to the shore beside the color.
+
+pub struct Painter { tile: map.Tile, read: bool, brush: map.Painter, side: u32, held: Option<rend.Job>, pixels: Vec<u32> }
+
+/// Lengths are in 256ths of a pixel, which a draft has fewer of.
+priv fn rules(depth: u32, shrink: u32) -> Vec<map.Rule> {
+    let one = 256u32 >> shrink
+    [
+        map.Rule { layer: "land", color: 0x7f9a55ff },
+        map.Rule { layer: "land", color: 0xdcc890ff, width: 24 * one, rim: true },
+        map.Rule { layer: "water", color: 0x24607aff },
+        map.Rule { layer: "water", color: 0x5fb0ac40, width: 72 * one, rim: true },
+        map.Rule { layer: "water", color: 0x5fb0ac40, width: 48 * one, rim: true },
+        map.Rule { layer: "water", color: 0x8fd0b860, width: 20 * one, rim: true },
+        map.Rule { layer: "water", depth: depth >> shrink },
+        map.Rule { layer: "roads", color: 0x6d5a44ff, width: 9 * one },
+        map.Rule { layer: "roads", color: 0xb59b76ff, width: 6 * one }
+    ]
+}
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter { tile: map.tile(), read: false, brush: map.painter(8), side: 8, held: .None, pixels: [] } }
+    fn more(mut p: Painter, job: rend.Job, given: rend.Given, mut more: rend.More) {}
+
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        if given.data.len() != 1 || given.files.len() != 1 || beside.len() == 0 { return .Failed }
+        if !p.read {
+            if (try p.tile.read(given.files[0].bytes)) is .Err(_) { return .Failed }
+            p.read = true
+        }
+        // `map` paints a whole piece, so it stays for the rows that come later.
+        let whole = rend.Job { from: 0, to: 0, ..job }
+        if p.held != .Some(whole) {
+            p.held = .None
+            if p.side != job.width {
+                p.brush = map.painter(job.width)
+                p.side = job.width
+            }
+            p.pixels = Vec.filled(job.width.to_u64() * job.height.to_u64(), 0u32)
+            let piece = map.Piece { deeper: 3, x: job.piece.place & 7, y: job.piece.place >> 3 }
+            p.brush.paint(p.tile, given.files[0].bytes, piece, 0x24607aff, rules(given.data[0], job.shrink), [], mut p.pixels[..])
+            p.held = .Some(whole)
+        }
+        let first = job.from.to_u64() * job.width.to_u64()
+        for i in 0..out.len() {
+            let pixel = p.pixels[first + i]
+            out[i] = pixel | 0xff000000
+            beside[i] = (pixel >> 24).to_u8()
+        }
+        .Both
+    }
+}

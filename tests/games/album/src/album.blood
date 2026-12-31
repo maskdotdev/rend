@@ -1,0 +1,87 @@
+namespace album
+
+// A long album of stamps, each a file of its own that the game shows by name. This is the smallest game with a library: many small
+// pictures of odd sizes, a few large ones that do not fit into memory together, and the frames of a flag.
+
+const STAMPS: i32 = rend.art.STAMPS_PLAIN.len().to_i32()
+const COVERS: u32 = rend.art.COVERS_BOOK.len().to_u32()
+const ROWS: i32 = 2
+const STEP: i32 = 168 // from one stamp to the next
+const WIDTH: i32 = 640
+const PACE: i32 = 6 // in a tick
+const LONG: u32 = 1800
+
+/// `kept` is the stamp that somebody marked last. A world can hold a picture, because its number follows from its name.
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, x: i32 = 0, held: u32 = 0, cover: u32 = 0, kept: rend.Picture = rend.art.STAMPS_PLAIN_00 }
+
+fn far() -> i32 { (STAMPS + ROWS - 1) / ROWS * STEP - WIDTH }
+fn World.over(w: World) -> bool { w.x >= far() || w.tick >= LONG }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if input.keys & 1 != 0 { w.x = std.num.min(w.x + PACE, far()) }
+        if input.keys & 2 != 0 { w.x = std.num.max(w.x - PACE, 0) }
+        if input.keys & ~w.held & 4 != 0 {
+            w.cover = (w.cover + 1) % COVERS
+            w.kept = rend.art.STAMPS_PLAIN[(w.x / STEP * ROWS).to_u64()]
+        }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 0 || w.tick % 90 < 60 { 1 } else if w.tick % 90 < 75 { 4 } else { 2 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.x >= far() { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.x.to_u32()
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    /// The other frames of the flag and the next two columns on both sides. A column goes by in 28 ticks.
+    fn soon_art(w: Self, mut coming: rend.Coming) {
+        for frame in rend.art.FLAG_WAVE { coming.add(frame, 130) }
+        let first = w.x / STEP
+        let last = (w.x + WIDTH - 1) / STEP
+        for i in 1..3i32 { for row in 0..ROWS {
+            let right = (last + i) * ROWS + row
+            let left = (first - i) * ROWS + row
+            if right < STAMPS { coming.add(rend.art.STAMPS_PLAIN[right.to_u64()], (i * 460).to_u32()) }
+            if left >= 0 { coming.add(rend.art.STAMPS_PLAIN[left.to_u64()], (i * 460 + 100).to_u32()) }
+        } }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, WIDTH, 360), 0x3a4c44ff)
+        if w.held & 4 != 0 {
+            c.art_over(rend.art.COVERS_BOOK[w.cover.to_u64()], rend.area(0, 0, WIDTH, 360))
+            c.art(w.kept, rend.Put { x: 320, y: 180, scale: 512 })
+            return
+        }
+        if w.held & 8 != 0 {
+            // The covers do not fit into memory together as large as their files are.
+            for i in 0..COVERS.to_i32() { c.art(rend.art.COVERS_BOOK[i.to_u64()], rend.Put { x: 110 + i % 3 * 210, y: 66 + i / 3 * 126, scale: 40 }) }
+            for i in 0..12i32 { c.art(rend.art.STAMPS_PLAIN[i.to_u64()], rend.Put { x: 45 + i * 50, y: 310, scale: 90 }) }
+            return
+        }
+        for i in w.x / STEP * ROWS..std.num.min(((w.x + WIDTH - 1) / STEP + 1) * ROWS, STAMPS) {
+            let x = i / ROWS * STEP - w.x + STEP / 2
+            let y = 92 + i % ROWS * STEP
+            // Every third stamp lies askew.
+            c.art(rend.art.STAMPS_PLAIN[i.to_u64()], rend.Put { x, y, turn: if i % 3 == 0 { 3000 } else { 0 } })
+        }
+        c.art(rend.art.FLAG_WAVE[(w.tick / 8 % 4).to_u64()], rend.Put { x: 600, y: 330, mirror: true })
+    }
+}

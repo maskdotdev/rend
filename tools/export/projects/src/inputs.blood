@@ -4,6 +4,8 @@ namespace projects
 priv const PIECE_LEAST: u64 = 10
 priv const PIECE_MOST: u64 = 600
 priv const PIECE_USUAL: u64 = 60
+/// The most bytes that a codec takes or gives in one call.
+priv const CODEC_MOST: u64 = 1 << 20
 
 // The lengths here are the engine messages in a recording, including kind and count.
 priv fn screen_size(screen: std.json.Value, config: str, width: u64, height: u64) -> std.json.Value fails { Invalid } {
@@ -45,7 +47,7 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     let out = std.json.object()
     if raw.get_view("messages") is .Some(m) {
         require_typed(typed, "messages", config)?
-        core_record(m, "messages setting", ["words", "queue", "continuous", "adapter", "connection", "requests", "facts"], config)?
+        core_record(m, "messages setting", ["words", "queue", "continuous", "adapter", "connection", "codec", "requests", "facts"], config)?
         words = core_whole(field(m, "words"), "messages.words", 1, 1024, config)?
         queue = core_whole(field(m, "queue"), "messages.queue", 1, 64, config)?
         let continuous = m.get("continuous") ?? .Bool { value: false }
@@ -66,6 +68,15 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
                 if m.get_view("adapter").is_none() { fail Invalid { message: "${config} needs messages.adapter for messages.connection" } }
                 inbox.push("connection", v.clone())
             }
+        }
+        if m.get_view("codec") is .Some(v) {
+            core_record(v, "messages.codec setting", ["input", "output"], config)?
+            if m.get_view("adapter").is_none() { fail Invalid { message: "${config} needs messages.adapter for messages.codec" } }
+            let codec = std.json.object()
+            for side in ["input", "output"] {
+                codec.push(side, std.json.Value.from_u64(core_whole(field(v, side), "messages.codec.$side", 1, CODEC_MOST, config)?))
+            }
+            inbox.push("codec", codec.finish())
         }
         if facts_settings(m, words, config)? is .Some(server) {
             // The facts arrive like any other message of the engine. The rest of their words end the history.
@@ -189,6 +200,8 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         engine += 2 + 2 * places
         history += places
     }
+    if has(raw, "pieces") { out.push("pieces", pieces_settings(raw, typed, config, root, home)?) }
+    if has(raw, "library") { out.push("library", library_settings(raw, typed, config, root, home)?) }
     // An opening save occupies the first engine batch. The reply slot holds a
     // canonical snapshot, but there is no user message queue or per-tick request.
     if field(base, "save").get_view("words") is .Some(bound) {

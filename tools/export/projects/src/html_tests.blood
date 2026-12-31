@@ -181,7 +181,7 @@ test "only what a game asks for enters its page" {
         // A preview can gain any of these while it runs.
         let live = html_planned(r#"{"typed":true,"presentation":{"quads":64,"blocks":true}}"#, r#"{"preview":true}"#)?
         assert html_imports(live)[0].names == "{ pagedPresenter as quadPresenter, quadContext, materials }"
-        assert [flag.0.clone() for flag in html_flags(live) if flag.1] == ["rendBackgrounds", "rendClips", "rendMaterials"]
+        assert [flag.0.clone() for flag in html_flags(live) if flag.1] == ["rendBackgrounds", "rendClips", "rendMaterials", "rendRepeats"]
         let packets = html_planned(r#"{"presentation":{},"sounds":{"table":"examples/a/sound.json"},"messages":{"adapter":"examples/a/net.mjs","connection":true}}"#,
             r#"{"playtest":true,"online":true}"#)?
         assert html_needed(packets) == "packet-presenter.mjs playtest.mjs event-sound.mjs sound.json files.mjs messages.mjs net.mjs connection.mjs"
@@ -190,6 +190,12 @@ test "only what a game asks for enters its page" {
         assert html_needed(joins).ends_with("messages.mjs transport.mjs")
         for (plan, wanted) in [(joins, "joinRoom(() => game, () => look())"), (live, "null")] {
             assert html_values(plan, HtmlParts { code: [], images: [], sounds: [], shown: true, heard: false }, "{}", 0).lookup("ADAPTER") == .Some(wanted.clone())
+        }
+        let coded = html_planned(r#"{"messages":{"adapter":"examples/a/net.mjs","connection":true,"codec":{"input":8,"output":9}}}"#, "{}")?
+        for (plan, adapter, on) in [(packets, "withConnection(connectMessages)", false), (coded, "(link => withConnection(connectMessages)({ ...link, codec }))", true)] {
+            let values = html_values(plan, HtmlParts { code: [], images: [], sounds: [], shown: true, heard: false }, "{}", 0)
+            assert values.lookup("ADAPTER") == .Some(adapter.clone()) && values.lookup("CODEC") == .Some("$on")
+            assert [one.names.clone() for one in html_imports(plan)].any({ name => name == "{ createCodec }" }) == on
         }
         for (settings, wanted) in [("\"files\":[]", "{ createPictures }"), ("\"files\":[],\"bake\":\"smaller\"", "{ createBaked as createPictures }"),
             ("\"files\":[],\"bake\":true,\"mipFirst\":true", "{ createProgressive as createPictures }"),
@@ -250,6 +256,16 @@ test "an ordered shader needs less to sort its materials" {
         provide { std.sys.MemFs } {
             media_put("/work/examples/a", "{\"one.frag\":\"float a;\\n\",\"two.frag\":${string_value("$lines// end\n").encode()}}")?
             let plan = html_planned(r#"{"home":"examples/a","presentation":{"quads":64,"fragment":["one.frag","two.frag"]}}"#, "{}")?
+            assert plan.arrange == wanted
+        }
+    }
+}
+
+test "a file of a game for the look of a package is no shader beside it" {
+    for (extra, wanted) in [("", "orderedMaterials"), (",\"own.frag\"", "materials")] {
+        provide { std.sys.MemFs } {
+            media_put("/work/examples/a", "{\"wave.frag\":\"#define REND_ORDERED 1\\n\",\"look.frag\":\"float a;\\n\",\"own.frag\":\"float b;\\n\"}")?
+            let plan = html_planned("{\"home\":\"examples/a\",\"presentation\":{\"quads\":64,\"fragment\":[\"wave.frag\",\"look.frag\"$extra],\"packages\":[{\"name\":\"wave\",\"shader\":\"wave.frag\",\"files\":[\"look.frag\"]}]}}", "{}")?
             assert plan.arrange == wanted
         }
     }

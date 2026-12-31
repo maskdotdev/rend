@@ -689,6 +689,22 @@ test "colors mix as they should" {
     } } }
 }
 
+test "a tile accepts unknown fields but never field zero or an oversized key" {
+    let t = tile()
+    t.read([])?
+    t.read([32, 1, 42, 0, 0xf8, 0xff, 0xff, 0xff, 0x0f, 1])?
+    assert t.features() == 0
+    let refused: u32 = 0
+    t.read([0u8; 64]) catch { Damaged { .. } => refused += 1 }
+    t.read([2, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([26, 2, 0, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([26, 4, 18, 2, 0, 0]) catch { Damaged { .. } => refused += 1 }
+    t.read([0x80, 0x80, 0x80, 0x80, 0x10, 0]) catch { Damaged { .. } => refused += 1 }
+    assert refused == 5
+    t.read(town().view_of())?
+    assert t.features() > 0
+}
+
 test "a damaged tile is refused or painted, but never stops the painter" (seed: u64) {
     let bytes = town().into_vec()
     let t = tile()
@@ -1029,4 +1045,641 @@ test "a cached picture is found without listing a whole finer grid" {
     let one = at(0.75, 0.25, 1, 512, 512)
     assert one.copies(1, 1, 0) == .Some((1, 1))
     assert one.copies(1, 1, 1).is_none() && one.copies(1, 0, 0).is_none()
+}
+
+// A second world for shores beyond the end of a tile: three by three tiles of 4,096 units in the open sea, with islands
+// anywhere, also across the ends and corners. It is cut up as a tile service does it, with a border around each tile.
+
+const CELL: i64 = 4096
+
+/// Cuts a ring off at one end after the other. This shares nothing with the painter.
+priv fn cut(ring: Vec<i64>, low: i64, high: i64) -> Vec<i64> {
+    let from = ring.clone()
+    for end in 0..4u64 {
+        let out: Vec<i64> = []
+        let axis = end % 2
+        let border = if end < 2 { low } else { high }
+        let n = from.len() / 2
+        for i in 0..n {
+            let a = [from[2 * i], from[2 * i + 1]]
+            let j = (i + 1) % n
+            let b = [from[2 * j], from[2 * j + 1]]
+            let a_in = if end < 2 { a[axis] >= border } else { a[axis] <= border }
+            let b_in = if end < 2 { b[axis] >= border } else { b[axis] <= border }
+            if a_in {
+                out.push(a[0])
+                out.push(a[1])
+            }
+            if a_in != b_in {
+                let part = (border - a[axis]).to_f64() / (b[axis] - a[axis]).to_f64()
+                for k in 0..2u64 { out.push(if k == axis { border } else { near(a[k].to_f64() + (b[k] - a[k]).to_f64() * part) }) }
+            }
+        }
+        from = move out
+    }
+    move from
+}
+
+/// The first ring is the sea and the others are islands.
+priv fn isles(seed: u64) -> Vec<Vec<i64>> {
+    let dice = seed * 7919 + 77
+    let out: Vec<Vec<i64>> = [[0 - 20000, 0 - 20000, 32000, 0 - 20000, 32000, 32000, 0 - 20000, 32000]]
+    let ways: [i64; 16] = [100, 0, 70, 70, 0, 100, 0 - 70, 70, 0 - 100, 0, 0 - 70, 0 - 70, 0, 0 - 100, 70, 0 - 70]
+    for spot in 0..25i64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        if dice >> 40 & 3 == 0 { continue }
+        let x = spot % 5 * 3000 + (dice >> 33 & 511).to_i64()
+        let y = spot / 5 * 3000 + (dice >> 45 & 511).to_i64()
+        let ring: Vec<i64> = []
+        for i in 0..8u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let far = ((dice >> 33) % 1000 + 200).to_i64()
+            // Against the sea, as a hole runs.
+            ring.push(x + ways[14 - 2 * i] * far / 100)
+            ring.push(y + ways[15 - 2 * i] * far / 100)
+        }
+        out.push(ring)
+    }
+    out
+}
+
+/// One tile of that world. An older one runs the other way, and `fine` gives it as many times the units.
+priv fn piece_of(world: Vec<Vec<i64>>, column: i64, row: i64, turned: bool = false, fine: i64 = 1, border: i64 = 64) -> std.bytes.Bytes {
+    let rings: Vec<Vec<i64>> = []
+    for ring in world {
+        let moved: Vec<i64> = []
+        let n = ring.len() / 2
+        for i in 0..n {
+            let k = if turned { n - 1 - i } else { i }
+            moved.push((ring[2 * k] - column * CELL) * fine)
+            moved.push((ring[2 * k + 1] - row * CELL) * fine)
+        }
+        let c = cut(moved, 0 - border * fine, (CELL + border) * fine)
+        if c.len() >= 6 { rings.push(c) }
+    }
+    let s = sketch("water")
+    s.extent = (CELL * fine).to_u64()
+    draw(mut s, 3, rings, "kind=ocean")
+    one(s)
+}
+
+struct Around { bytes: Vec<std.bytes.Bytes>, places: Vec<(i32, i32)> }
+/// The tiles around one, those without a place in the world left out.
+priv fn around(world: Vec<Vec<i64>>, column: i64, row: i64) -> Around {
+    let out = Around { bytes: [], places: [] }
+    for south in 0 - 1..2i64 { for east in 0 - 1..2i64 {
+        if east == 0 && south == 0 { continue }
+        // Some of them run the other way or have finer units.
+        out.bytes.push(piece_of(world, column + east, row + south, east == 1, if south == 1 { 2 } else { 1 }))
+        out.places.push((east.to_i32(), south.to_i32()))
+    } }
+    out
+}
+/// `which` of them, and those in `bad` without their last bytes.
+priv fn some_of(a: Around, which: Vec<u64>, bad: Vec<u64>) -> Vec<Beside> {
+    let out: Vec<Beside> = []
+    for i in which {
+        let end = a.bytes[i].len() - (if bad.contains(i) { 3u64 } else { 0 })
+        out.push(Beside { bytes: a.bytes[i].view_of()[..end], east: a.places[i].0, south: a.places[i].1 })
+    }
+    out
+}
+priv fn list(a: Around) -> Vec<Beside> { some_of(a, [0, 1, 2, 3, 4, 5, 6, 7], []) }
+priv fn show_beside(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], beside: [Beside]) -> (Vec<u32>, u32) fails { Damaged } {
+    let t = tile()
+    t.read(bytes.view_of())?
+    let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+    let p = painter(side)
+    let damaged = p.paint_beside(t, bytes.view_of(), piece, 0x000000ff, rules, [], [], beside, mut out)
+    (out, damaged)
+}
+priv fn deep(far: u32) -> Vec<Rule> { [Rule { layer: "water", color: RED }, Rule { layer: "water", depth: far * 256 }] }
+
+/// How far the nearest shore of the whole world is, in its units.
+priv fn shore_from(world: Vec<Vec<i64>>, x: i64, y: i64) -> f64 {
+    let best = 1000000000000.0f64
+    for ring in world {
+        let closed = ring.clone()
+        closed.push(ring[0])
+        closed.push(ring[1])
+        best = std.num.min(best, away(closed, x, y))
+    }
+    best.sqrt()
+}
+
+/// The pixels of open water that miss the true distance by more than a tenth of one.
+priv fn wrong(world: Vec<Vec<i64>>, column: i64, row: i64, out: Vec<u32>, far: f64) -> u64 {
+    let count = 0u64
+    for y in 0..64i64 { for x in 0..64i64 {
+        let pixel = out[(y * 64 + x).to_u64()]
+        if red(pixel) != 255 { continue }
+        let want = std.num.min(shore_from(world, column * CELL + x * 64 + 32, row * CELL + y * 64 + 32) / 64.0, far)
+        if (told((pixel >> 24).to_f64(), far) - want).abs() > 0.1 + far / 254.0 { count += 1 }
+    } }
+    count
+}
+
+test "with the tiles beside it the depth is true up to the end of a tile" (seed: u64) {
+    let world = isles(seed)
+    let alone = 0u64
+    for (column, row) in [(1i64, 1i64), (0, 1), (2, 0)] {
+        let bytes = piece_of(world, column, row)
+        let sides = around(world, column, row)
+        let (out, damaged) = show_beside(bytes, 64, Piece {}, deep(40), list(sides))?
+        assert damaged == 0 && wrong(world, column, row, out, 40.0) == 0
+        let (bare, _) = show_beside(bytes, 64, Piece {}, deep(40), [])?
+        assert bare == show(bytes, 64, Piece {}, deep(40), [])?
+        alone += wrong(world, column, row, bare, 40.0)
+    }
+    assert alone > 100 // so the tiles do not know it by themselves
+}
+
+test "pieces with tiles beside them fit to the last bit, whatever order these come in" (seed: u64) {
+    let world = isles(seed)
+    let bytes = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let rules = deep(100)
+    rules.push(Rule { layer: "water", color: 0xffffff80, width: 90 * 256, rim: true })
+    // Two bands of rows.
+    let whole = show_beside(bytes, 512, Piece {}, rules, list(sides))?.0
+    // A second copy changes nothing.
+    assert show_beside(bytes, 512, Piece {}, rules, some_of(sides, [7, 6, 5, 4, 3, 2, 1, 0, 0, 4], []))?.0 == whole
+    let t = tile()
+    t.read(bytes.view_of())?
+    let wanted: Vec<Neighbor> = []
+    for py in 0..4u32 { for px in 0..4u32 {
+        let piece = Piece { deeper: 2, x: px, y: py, tile_x: 5, tile_y: 5 }
+        // Only those that it asks for.
+        t.neighbors(bytes.view_of(), piece, 4, 128, rules, mut wanted)
+        let some: Vec<u64> = []
+        for i in 0..8u64 { for n in wanted { if n.east == sides.places[i].0 && n.south == sides.places[i].1 { some.push(i) } } }
+        assert some.len() == wanted.len() && some.len() < 8
+        let out = show_beside(bytes, 128, piece, rules, some_of(sides, some, []))?.0
+        for y in 0..128u32 { for x in 0..128u32 { assert out[(y * 128 + x).to_u64()] == whole[((py * 128 + y) * 512 + px * 128 + x).to_u64()] } }
+    } }
+}
+
+/// The largest step of the alpha from one tile to the next.
+priv fn jump(a: Vec<u32>, b: Vec<u32>) -> i64 {
+    let most = 0i64
+    for y in 0..64u64 { most = std.num.max(most, ((a[y * 64 + 63] >> 24).to_i64() - (b[y * 64] >> 24).to_i64()).abs()) }
+    most
+}
+
+test "two tiles agree along the end between them, where they did not" {
+    // Open water with one island beyond the end, close enough to be felt on both sides.
+    let world: Vec<Vec<i64>> = [[0 - 20000, 0 - 20000, 32000, 0 - 20000, 32000, 32000, 0 - 20000, 32000], [8500, 6000, 8500, 6400, 8900, 6400, 8900, 6000]]
+    let west = piece_of(world, 1, 1)
+    let east = piece_of(world, 2, 1)
+    let a = show_beside(west, 64, Piece {}, deep(40), [Beside { bytes: east.view_of(), east: 1, south: 0 }])?.0
+    let b = show_beside(east, 64, Piece {}, deep(40), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 }])?.0
+    assert jump(a, b) <= 14
+    assert jump(show(west, 64, Piece {}, deep(40), [])?, show(east, 64, Piece {}, deep(40), [])?) > 60
+}
+
+test "a missing or damaged tile leaves its side as it was" {
+    let world = isles(3)
+    let bytes = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let bare = show(bytes, 64, Piece {}, deep(40), [])?
+    let every = [i for i in 0..8u64]
+    let (none, damaged) = show_beside(bytes, 64, Piece {}, deep(40), some_of(sides, every, every))?
+    assert none == bare && damaged > 0 && damaged <= 8
+    // One damaged tile is the same as none there, and the rest still counts.
+    for i in 0..8u64 {
+        let less = [k for k in 0..8u64 if k != i]
+        assert show_beside(bytes, 64, Piece {}, deep(40), some_of(sides, every, [i]))?.0 == show_beside(bytes, 64, Piece {}, deep(40), some_of(sides, less, []))?.0
+    }
+    // An empty tile says that there is no shore.
+    assert show_beside(bytes, 64, Piece {}, deep(40), [Beside { bytes: [], east: 1, south: 0 }])?.1 == 0
+}
+
+/// How far the shore is at a pixel, up to 10 pixels.
+priv fn out_at(out: Vec<u32>, x: u64, y: u64) -> f64 { told((out[y * 128 + x] >> 24).to_f64(), 10.0) }
+
+test "a tile speaks for its own ground and not its neighbors' borders" {
+    // The border of the first knows an island that the tile there does not have.
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 64, 0 - 64, 4224), [4112, 2050, 4130, 2150, 4150, 2050, 4130, 1950]], "")
+    let bytes = one(s)
+    let open = [Beside { bytes: [], east: 1, south: 0 }]
+    assert out_at(show(bytes, 128, Piece {}, deep(10), [])?, 127, 64) < 1.5 && out_at(show_beside(bytes, 128, Piece {}, deep(10), open)?.0, 127, 64) == 10.0
+    // Another tile that is missing does not take it away.
+    assert out_at(show_beside(bytes, 128, Piece {}, deep(10), [Beside { bytes: [], east: 0, south: 1 }])?.0, 127, 64) < 1.5
+    // A coast that leaves the tile counts up to its end, whichever way it runs.
+    for turned in [false, true] {
+        let ring: Vec<i64> = [0 - 64, 0 - 64, 4160, 0 - 64, 4160, 1000, 4000, 2400, 4000, 4160, 0 - 64, 4160]
+        if turned { ring = [0 - 64, 4160, 4000, 4160, 4000, 2400, 4160, 1000, 4160, 0 - 64, 0 - 64, 0 - 64] }
+        let coast = sketch("water")
+        draw(mut coast, 3, [ring], "")
+        let b = one(coast)
+        assert out_at(show(b, 128, Piece {}, deep(10), [])?, 127, 40) < 1.6
+        let ends = out_at(show_beside(b, 128, Piece {}, deep(10), open)?.0, 127, 40)
+        assert ends > 5.8 && ends < 6.4 // it leaves at 4104, 1490
+    }
+}
+
+test "bytes that were changed never stop the painter, also beside a tile" (seed: u64) {
+    let world = isles(seed)
+    let bytes = piece_of(world, 1, 1)
+    let other = piece_of(world, 2, 1).into_vec()
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(16)
+    let out = Vec.filled(256, 0u32)
+    let dice = seed + 1
+    for _ in 0..400u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let at = (dice >> 32) % other.len()
+        let was = other[at]
+        other.items.set(at, (dice >> 20 & 255).to_u8())
+        let _ = p.paint_beside(t, bytes.view_of(), Piece {}, 255, deep(12), [], [], [Beside { bytes: other.view_of(), east: 1, south: 0 }], mut out)
+        other.items.set(at, was)
+    }
+    // Nothing of it stays behind.
+    p.paint(t, bytes.view_of(), Piece {}, 255, deep(12), [], mut out)
+    assert out == show(bytes, 16, Piece {}, deep(12), [])?
+}
+
+test "a river that ends in the sea of the next tile has no shore there" {
+    let river = sketch("water")
+    // It reaches the sea right at the end of the tile, and both have a border of 64 units.
+    draw(mut river, 3, [[0 - 64, 1500, 4096, 1500, 4096, 2500, 0 - 64, 2500]], "kind=river")
+    draw(mut river, 3, [[4096, 0 - 64, 4160, 0 - 64, 4160, 4160, 4096, 4160]], "kind=ocean")
+    let sea = sketch("water")
+    draw(mut sea, 3, [[0, 0 - 64, 4160, 0 - 64, 4160, 4160, 0, 4160]], "kind=ocean")
+    draw(mut sea, 3, [[0 - 64, 1500, 0, 1500, 0, 2500, 0 - 64, 2500]], "kind=river")
+    let a = one(river)
+    let b = one(sea)
+    let out = show_beside(a, 128, Piece {}, deep(10), [Beside { bytes: b.view_of(), east: 1, south: 0 }])?.0
+    let next = show_beside(b, 128, Piece {}, deep(10), [Beside { bytes: a.view_of(), east: 0 - 1, south: 0 }])?.0
+    for x in 100..128u64 { assert out[62 * 128 + x] >> 24 == 0 }
+    for x in 0..20u64 { assert next[62 * 128 + x] >> 24 == 0 }
+    assert next[20 * 128] >> 24 > 190 // and the coast beside it stays
+}
+
+priv fn find(bytes: std.bytes.Bytes, piece: Piece, level: u32, far: u32) -> Vec<Neighbor> fails { Damaged } {
+    let t = tile()
+    t.read(bytes.view_of())?
+    let out: Vec<Neighbor> = []
+    t.neighbors(bytes.view_of(), piece, level, 64, deep(far), mut out)
+    out
+}
+
+test "only tiles that can matter are asked for, also around the world" {
+    let sea = sketch("water")
+    draw(mut sea, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    let open = one(sea)
+    // At level 0 the only tile lies on both sides of itself, and nothing is north or south of the world.
+    assert find(open, Piece {}, 0, 40)? == [Neighbor { x: 0, y: 0, east: 0 - 1, south: 0 }, Neighbor { x: 0, y: 0, east: 1, south: 0 }]
+    let corner = find(open, Piece { tile_x: 7, tile_y: 0 }, 3, 40)?
+    assert corner.len() == 5 && corner.any({ n => n.x == 0 && n.y == 1 && n.east == 1 && n.south == 1 }) && corner.any({ n => n.x == 6 && n.y == 0 })
+    // The middle of a tile, and a piece in the corner that feels three.
+    assert find(open, Piece { deeper: 2, x: 1, y: 1, tile_x: 2, tile_y: 2 }, 3, 40)?.len() == 0
+    assert find(open, Piece { deeper: 2, x: 3, y: 3, tile_x: 2, tile_y: 2 }, 3, 40)?.len() == 3
+    // From a middle piece the corner is 90 pixels away and the sides 64.
+    assert find(open, Piece { deeper: 2, x: 1, y: 1, tile_x: 2, tile_y: 2 }, 3, 80)?.len() == 2
+    // Land asks for nothing, and a lake only where it is near.
+    let lake = sketch("water")
+    draw(mut lake, 3, [square(3000, 1800, 400)], "")
+    let small = one(lake)
+    assert find(small, Piece { tile_x: 2, tile_y: 2 }, 3, 40)?.len() == 5 // both sides of its middle row, and the two corners in the east
+    assert find(small, Piece { tile_x: 2, tile_y: 2 }, 3, 5)?.len() == 0
+    assert find(small, Piece { deeper: 1, tile_x: 2, tile_y: 2 }, 3, 60)?.len() == 0 // no water in this quarter
+    assert find(town(), Piece { tile_x: 2, tile_y: 2 }, 3, 40)?.len() == 0
+}
+
+test "a tile around the whole world has its own shores beside it" {
+    // An island right at the seam of level 0.
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 64, 0 - 64, 4224), [0 - 64, 1900, 0 - 64, 2100, 300, 2100, 300, 1900], [3900, 1900, 3900, 2100, 4160, 2100, 4160, 1900]], "")
+    let bytes = one(s)
+    let both = [Beside { bytes: bytes.view_of(), east: 0 - 1, south: 0 }, Beside { bytes: bytes.view_of(), east: 1, south: 0 }]
+    let out = show_beside(bytes, 64, Piece {}, deep(30), both)?.0
+    for y in 0..64u64 { if red(out[y * 64]) == 255 && red(out[y * 64 + 63]) == 255 { assert ((out[y * 64] >> 24).to_i64() - (out[y * 64 + 63] >> 24).to_i64()).abs() <= 14 } }
+}
+
+test "a second picture with tiles beside it allocates nothing, and one without them keeps none" {
+    let world = isles(2)
+    let bytes = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let all = list(sides)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(64)
+    let rules = deep(40)
+    let out = Vec.filled(64 * 64, 0u32)
+    p.paint(t, bytes.view_of(), Piece {}, 255, rules, [], mut out)
+    assert p.coast.banks.cap() == 0 && p.coast.tile.points.cap() == 0
+    for _ in 0..2u64 { let _ = p.paint_beside(t, bytes.view_of(), Piece {}, 255, rules, [], [], all, mut out) }
+    let before = std.perf.heap_allocs()
+    let _ = p.paint_beside(t, bytes.view_of(), Piece {}, 255, rules, [], [], all, mut out)
+    assert std.perf.heap_allocs() == before
+}
+
+test "waters that touch give the same shores to a piece as to the whole, also far from where they touch" {
+    // A river splits a slanted coast in the west, and the piece in the east still has to see the same coast.
+    let s = sketch("water")
+    draw(mut s, 3, [[100, 200, 4000, 1800, 4000, 4160, 0 - 64, 4160, 0 - 64, 200]], "")
+    draw(mut s, 3, [[200, 240, 500, 363, 600, 160, 300, 40]], "")
+    let bytes = one(s)
+    let open = Around { bytes: [], places: [] }
+    for i in 0..9i32 { if i != 4 {
+        open.bytes.push(std.bytes.Bytes.new())
+        open.places.push((i % 3 - 1, i / 3 - 1))
+    } }
+    let whole = show_beside(bytes, 1024, Piece {}, deep(20), list(open))?.0
+    for px in 0..2u32 {
+        let some = show_beside(bytes, 512, Piece { deeper: 1, x: px }, deep(20), list(open))?.0
+        for y in 0..512u32 { for x in 0..512u32 { assert some[(y * 512 + x).to_u64()] == whole[(y * 1024 + px * 512 + x).to_u64()] } }
+    }
+    // An empty tile in the east changes nothing within this one, close up and along an edge of many tiles.
+    let near = sketch("water")
+    draw(mut near, 3, [[0, 0, 4096, 2049, 4096, 4160, 0 - 64, 4160, 0 - 64, 0]], "")
+    draw(mut near, 3, [[200, 100, 501, 251, 550, 100, 250, 0]], "")
+    let long = sketch("water")
+    draw(mut long, 3, [[0 - 20020, 2000, 19980, 2000, 19980, 4160, 0 - 20020, 4160]], "")
+    draw(mut long, 3, [[2900, 1900, 3028, 1900, 3028, 2000, 2900, 2000]], "")
+    draw(mut long, 3, [[3100, 1900, 4160, 1900, 4160, 2000, 3100, 2000]], "")
+    let empty = [Beside { bytes: [], east: 1, south: 0 }]
+    let a = one(near)
+    let b = one(long)
+    assert show_beside(a, 1024, Piece { deeper: 6, x: 63, y: 31 }, deep(20), empty)?.0 == show(a, 1024, Piece { deeper: 6, x: 63, y: 31 }, deep(20), [])?
+    assert show_beside(b, 512, Piece { deeper: 2, x: 3, y: 1 }, deep(4), empty)?.0 == show(b, 512, Piece { deeper: 2, x: 3, y: 1 }, deep(4), [])?
+}
+
+test "a narrow border is enough where two waters touch at the end of a tile" {
+    for turned in [false, true] {
+        for border in [32i64, 64] {
+            let far = 4096 + border
+            let tiles: Vec<std.bytes.Bytes> = []
+            for down in [0i64, 4096] {
+                let river: Vec<i64> = [200, 0 - border, 3800, 0 - border, 3800, 4103 - down, 200, 4104 - down]
+                let sea: Vec<i64> = [0 - border, 4104 - down, 200, 4104 - down, 3800, 4103 - down, far, 4103 - down, far, far, 0 - border, far]
+                let s = sketch("water")
+                for ring in [river, sea] {
+                    let n = ring.len() / 2
+                    let r: Vec<i64> = []
+                    for i in 0..n {
+                        let k = if turned { n - 1 - i } else { i }
+                        r.push(ring[2 * k])
+                        r.push(ring[2 * k + 1])
+                    }
+                    draw(mut s, 3, [r], "")
+                }
+                tiles.push(one(s))
+            }
+            let north = show_beside(tiles[0], 128, Piece {}, deep(10), [Beside { bytes: tiles[1].view_of(), east: 0, south: 1 }])?.0
+            let south = show_beside(tiles[1], 128, Piece {}, deep(10), [Beside { bytes: tiles[0].view_of(), east: 0, south: 0 - 1 }])?.0
+            for x in 30..98u64 { assert north[127 * 128 + x] >> 24 == 0 && south[x] >> 24 == 0 }
+        }
+    }
+}
+
+test "what a tile knows of one two tiles on does not count against that one" {
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    let open = one(s)
+    // The tile in the northwest has an old island in the one in the northeast.
+    let old = sketch("water")
+    draw(mut old, 3, [[8200, 3900, 8400, 3900, 8400, 4080, 8200, 4080]], "")
+    let west = one(old)
+    let out = show_beside(open, 64, Piece {}, deep(10), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 - 1 }, Beside { bytes: [], east: 1, south: 0 - 1 }])?.0
+    assert out[63] >> 24 == 0
+    assert show_beside(open, 64, Piece {}, deep(10), [Beside { bytes: west.view_of(), east: 0 - 1, south: 0 - 1 }])?.0[63] >> 24 > 150
+}
+
+test "waters of a tile beside this one that are out of sight are not sorted, and those in sight only there" {
+    let sea = sketch("water")
+    draw(mut sea, 3, [square(0 - 64, 0 - 64, 4224)], "")
+    let open = one(sea)
+    let t = tile()
+    t.read(open.view_of())?
+    let out = Vec.filled(64 * 64, 0u32)
+    for (x, some) in [(1000i64, false), (20, true)] {
+        // Basins of 100 units, two and two beside each other, from the top of the tile to its end.
+        let s = sketch("water")
+        for y in 0..40i64 { for side in 0..2i64 { draw(mut s, 3, [square(x + 100 * side, 100 * y, 100)], "") } }
+        let bytes = one(s)
+        let p = painter(64)
+        let piece = Piece { deeper: 3, x: 7, y: 2 }
+        let _ = p.paint_beside(t, open.view_of(), piece, 255, deep(20), [], [], [Beside { bytes: bytes.view_of(), east: 1, south: 0 }], mut out)
+        // The whole tile has 160 edges that go down, over 25 strips each.
+        assert (p.seams.listed.len() > 0) == some && p.seams.listed.len() < 2500
+        // The same shores as a painter finds that looks at all of it.
+        let all = tile()
+        all.read(bytes.view_of())?
+        let sight = Sight { piece, side: 64 * 256, east: 1, south: 0, reach: 20 * 256 }
+        let rules = deep(20)
+        let a = Seams {}
+        let b = Seams {}
+        a.find(all, bytes.view_of(), rules, .Some(sight))
+        b.find(all, bytes.view_of(), rules)
+        let frame = sight.frame(all.layers[0])
+        let seen = 0u64
+        let known = 0u64
+        for s in [a, b] { for n in 0..s.ends.len() {
+            let line = s.line(n)
+            for k in 1..line.len() { if !frame.pen.misses(frame.to.spot(line[k - 1]), frame.to.spot(line[k])) { seen += 1 } }
+            if known == 0 && n + 1 == s.ends.len() { known = seen }
+        } }
+        assert !some && seen == 0 || some && known > 0 && seen == 2 * known
+    }
+}
+
+/// A view of any kind: at rest or fast, beside the date line or worlds away from it, past the poles, tiny, huge or invalid.
+priv fn any_view(mut dice: u64) -> (View, u32) {
+    let r = [0i64; 8]
+    for i in 0..8u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        r[i] = (dice >> 33).to_i64()
+    }
+    let level = r[0] % 23
+    let step = (WORLD >> level) / SHOWN * (70 + r[1] % 75) / 100
+    let x = match r[2] % 5 { 0 => 0, 1 => WORLD, 2 => -(1i64 << 61), 3 => 1i64 << 61, _ => (r[2] << 10) - WORLD }
+    let y = match r[3] % 5 { 0 => 0, 1 => WORLD, 2 => 2 * WORLD, 3 => -WORLD, _ => r[3] << 9 }
+    let most = match r[4] % 4 { 0 => 40i64, 1 => 2000, 2 => 9000, _ => 20000 }
+    let v = View { x: x + (r[5] % 9 - 4) * 100 * step, y, step, width: r[6] % most, height: r[7] % most }
+    if r[1] % 3 != 0 {
+        v.east = r[6] % 9000 - 4500
+        v.south = r[7] % 9000 - 4500
+    }
+    (v, std.num.max(v.level().to_i64() + (if r[0] % 7 == 0 { 1 } else { 0 }), 0).to_u32())
+}
+
+priv const NOTHING: Wanted = Wanted { x: 7, y: 7, column: -7, soon: 7 }
+
+test "a list has the same pieces in the same order as before there were slices" {
+    let list: Vec<Wanted> = []
+    let dice = 26u64
+    let sum = 14695981039346656037u64
+    let (empty, many) = (0u32, 0u32)
+    for _ in 0..4000 {
+        let (v, level) = any_view(mut dice)
+        v.pieces(level, mut list)
+        if list.is_empty() { empty += 1 }
+        if list.len() > 256 { many += 1 }
+        sum = (sum ^ list.len()).wrapping_mul(1099511628211)
+        for n in list {
+            for word in [n.x.to_u64(), n.y.to_u64(), (n.column + (1i64 << 62)).to_u64(), n.soon.to_u64()] { sum = (sum ^ word).wrapping_mul(1099511628211) }
+        }
+    }
+    assert empty > 100 && many > 100
+    // From the version that sorted a list only.
+    assert sum == 16688719834307874793
+}
+
+test "a slice gets what a list gets, or stays as it was" {
+    let list: Vec<Wanted> = []
+    let room = [NOTHING; 1024]
+    let dice = 77u64
+    for _ in 0..1000 {
+        let (v, level) = any_view(mut dice)
+        v.pieces(level, mut list)
+        room.fill(NOTHING)
+        let n = v.plan(level, mut room)
+        assert n == list.len()
+        assert room[..n] == list[..]
+        for i in n..1024 { assert room[i] == NOTHING }
+        if n == 0 { continue }
+        // Exactly enough room, and one too little.
+        room.fill(NOTHING)
+        assert v.plan(level, mut room[..n - 1]) == 0
+        for p in room { assert p == NOTHING }
+        assert v.plan(level, mut room[..n]) == n
+        assert room[..n] == list[..]
+    }
+}
+
+test "a plan has room for the most pieces and refuses one row more" {
+    let room = [NOTHING; 1024]
+    // At rest beside the north pole, 32 columns with their margins.
+    let step = (WORLD >> 12) / SHOWN
+    let v = View { x: WORLD / 2, y: 0, step, width: 32 * SHOWN - 2 * AROUND, height: 2 * (32 * SHOWN - AROUND) }
+    assert v.plan(12, mut room) == MOST_PIECES.to_u64()
+    room.fill(NOTHING)
+    assert View { height: v.height + 2, ..v }.plan(12, mut room) == 0
+    assert View { width: 0, ..v }.plan(12, mut room) == 0
+    assert v.plan(23, mut room) == 0
+    assert v.plan(12, mut room[..0]) == 0
+    for p in room { assert p == NOTHING }
+}
+
+test "a plan never allocates and neither does a kept list, however many pieces" {
+    let list: Vec<Wanted> = []
+    let room = [NOTHING; 1024]
+    let step = (WORLD >> 12) / SHOWN
+    for side in [1i64, 6, 16, 17, 32] {
+        let v = View { x: WORLD / 2, y: WORLD / 2, step, width: 2 * SHOWN * (side / 2) - 2 * AROUND + side % 2 * 2, height: 2 * SHOWN * (side / 2) - 2 * AROUND + side % 2 * 2 }
+        if side == 1 { v = View { width: 1, height: 1, ..v } }
+        v.pieces(12, mut list)
+        let before = std.perf.heap_allocs()
+        let n = v.plan(12, mut room)
+        v.pieces(12, mut list)
+        assert std.perf.heap_allocs() == before
+        assert n == list.len() && n >= (side * side).to_u64()
+    }
+}
+
+// Up and down, with whole words of 64 pixels, one more and one less, with one band and with several.
+priv const SIZES: [u32; 17] = [512, 1024, 512, 1, 65, 64, 63, 1023, 3, 600, 257, 1025, 129, 16, 1000, 2, 511]
+
+test "a painter that gets another size paints as a new one does" {
+    let bytes = town()
+    let t = tile()
+    t.read(bytes.view_of())?
+    let art = leaves()
+    let rules = look()
+    rules.push(Rule { layer: "land", color: RED, field: 1 })
+    rules.push(Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000, dash: 2000, gap: 900, field: 1 })
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
+    let p = painter(7)
+    for i in 0..SIZES.len() {
+        let side = SIZES[i]
+        // The right half has roads and woods that run out of the picture, which is what reaches beyond the last pixel.
+        let piece = Piece { deeper: 1, x: 1, y: i.to_u32() & 1, tile_x: 9651, tile_y: 12311 }
+        p.resize(side)
+        let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+        p.paint_fields(t, bytes.view_of(), piece, 255, rules, both(art), fields, mut out)
+        assert out == show_fields(bytes, side, piece, rules, both(art), fields)?
+    }
+}
+
+test "a painter that gets another size sees the same shores beside a tile, also after a damaged one" {
+    let world = isles(5)
+    let bytes = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(1)
+    for i in 0..SIZES.len() {
+        let side = SIZES[i]
+        let piece = Piece { deeper: 1, x: i.to_u32() & 1, y: 1 }
+        let rules = deep(side / 8 + 1)
+        rules.push(Rule { layer: "water", color: 0xdef3fa80, width: 700, rim: true })
+        let bad: Vec<u64> = if i % 3 == 1 { [4, 6] } else { [] }
+        let beside = some_of(sides, [0, 1, 2, 3, 4, 5, 6, 7], bad)
+        p.resize(side)
+        let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+        let damaged = p.paint_beside(t, bytes.view_of(), piece, 255, rules, [], [], beside, mut out)
+        let (fresh, count) = show_beside(bytes, side, piece, rules, beside)?
+        assert out == fresh && damaged == count
+    }
+}
+
+test "a new width finds nothing of the last one" {
+    let c = cover(512)
+    let left = 0u64
+    for side in [512u64, 1024, 100, 1024, 64, 4096, 1, 65, 511, 2, 1000] {
+        c.resize(side)
+        assert c.sums.len() >= c.across * c.high && c.marks.len() >= c.words * c.high && c.rows.len() >= c.high
+        for sum in c.sums { assert sum == 0 }
+        for word in c.marks { assert word == 0 }
+        for word in c.rows { assert word == 0 }
+        // Two edges that leave the picture on its right, one steep and one flat.
+        let wide = side.to_i64() * 256
+        let high = c.high.to_i64() * 256
+        c.edge(wide - 300, 0, wide + 200, high)
+        c.edge(0 - 500, high, wide + 900, 0)
+        let out = Vec.filled(side * c.high, 0xff000000u32)
+        c.paint(Ink { color: 0xffffffff, strength: 256, share: 0 }, mut out)
+        for sum in c.sums { if sum != 0 { left += 1 } }
+    }
+    assert left > 100 // so there was something to find
+}
+
+test "once a painter had its largest size, going back and forth allocates nothing" {
+    let bytes = town()
+    let world = isles(2)
+    let sea = piece_of(world, 1, 1)
+    let sides = around(world, 1, 1)
+    let all = list(sides)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let water = tile()
+    water.read(sea.view_of())?
+    let art = leaves()
+    let pictures = both(art)
+    let rules = look()
+    rules.push(Rule { layer: "land", color: RED, picture: 1, field: 1 })
+    let shores = deep(40)
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
+    let out = Vec.filled(1024 * 1024, 0u32)
+    let p = painter(256)
+    let settled = 0u64
+    for round in 0..3u64 {
+        if round == 1 { settled = std.perf.heap_allocs() }
+        for side in [1024u32, 256, 512, 1, 1023, 65] {
+            let size = side.to_u64() * side.to_u64()
+            p.resize(side)
+            p.paint_fields(t, bytes.view_of(), Piece {}, 255, rules, pictures, fields, mut out.slice_mut(0, size))
+            let _ = p.paint_beside(water, sea.view_of(), Piece {}, 255, shores, [], [], all, mut out.slice_mut(0, size))
+        }
+    }
+    assert std.perf.heap_allocs() == settled
+    // It keeps what the largest needs and not the sum of all.
+    let one = cover(1024)
+    assert p.cover.sums.len() == one.sums.len() && p.cover.marks.len() == one.marks.len() && p.cover.rows.len() == one.rows.len()
 }

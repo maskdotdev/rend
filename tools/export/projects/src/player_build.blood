@@ -55,6 +55,10 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
     if !player_module(job.target) && job.target != "native" && player_device(job.target) is .None {
         fail Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
+    if has(job.project, "pieces") && job.target != "web" {
+        let why = pieces_abroad(job.project, "A player for ${job.target}")
+        if why != "" { fail Invalid { message: why } }
+    }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()
     let members = stage_game(job.root, job.project, plan, false, mut files)?
@@ -71,6 +75,12 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         player_stream_files(job, mut files)?
         deps.push("image_stream")
         members.push(STREAM_HOME.clone())
+    }
+    if player_pieces(job.project) || library_of(job.project) {
+        if core_among(names, "pieces") { fail Invalid { message: "The package name pieces belongs to the engine" } }
+        player_pieces_files(job.root, job.project, mut files)?
+        deps.push("pieces")
+        members.push(PIECES_HOME.clone())
     }
     if player_joins(job) {
         for package in room_page_files(job.root, names, mut files)? { members.push(package.clone()) }
@@ -245,7 +255,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
-    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${if player_types(job) { TYPING_BRIDGE } else { "" }}${if player_hands(job) { HANDS_BRIDGE } else { "" }}")?
+    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${player_desks(job.project)}${if player_types(job) { TYPING_BRIDGE } else { "" }}${if player_hands(job) { HANDS_BRIDGE } else { "" }}")?
     build_make(dir)?
     let header = "$dir/game.h"
     let module = player_module(job.target)

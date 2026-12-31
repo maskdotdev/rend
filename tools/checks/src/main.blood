@@ -9,6 +9,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   prepared               a game's art recipe, shared builds and damaged inputs
   fingers [--browser] [--portable]
                          touches from a browser or SDL to the rules
+  keys [--browser] [--portable]
+                         both Shift keys and V as keys of a game, in a page or in the SDL player
   bounded [--browser] [--mac]
                          larger saves in the slots of a page and of a Mac window, with killed writers
   portable [GAME...] [--packages TARGETS]
@@ -26,12 +28,14 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   facts [--browser] [--portable] [--mac] [--cost]
                          what a game asks of a server and what it knows from it. --mac plays in the Mac player, as it is and
                          without each safeguard. --cost only measures
+  codec [--browser]      a game's own reader and writer of what an old server speaks, in a page and in a client without one
   online [--browser] [--cost]
                          a page with its files beside it, its updates and broken downloads. --cost only measures
   loading [--browser] [--cost]
                          pictures that arrive while a game runs, also late, damaged or on a lost graphics card. --cost only measures
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
+  ticker [--browser]     text in a fixed buffer, measured, drawn and read aloud without memory
   typing [--browser] [--mac]
                          text fields, keyboards, focus and what a shared page keeps to itself
   hands [--mac]          check that a test notices each missing rule for fingers, the wheel and the size of a window. --mac plays
@@ -84,6 +88,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "switch" if alone => renderers(root, live)?,
         "prepared" if options.is_empty() => prepared(root)?,
         "fingers" if players => fingers(root, browser, portable)?,
+        "keys" if players => keys(root, browser, portable)?,
         "bounded" if slots => bounded(root, browser, mac)?,
         "portable" => return portables(root, options)?,
         "live" => return live_all(root, options)?,
@@ -94,12 +99,14 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "messages" if anywhere => messages(root, browser, portable, mac)?,
         "facts" if anywhere => facts(root, browser, portable, mac, false)?,
         "facts" if costs => facts(root, true, false, false, true)?,
+        "codec" if known => codec(root, browser)?,
         "online" if known => online(root, browser, false)?,
         "online" if costs => online(root, false, true)?,
         "bell" if options.is_empty() || options.len() == 1 && has(options, "--write") => bell(root, !options.is_empty())?,
         "loading" if costs => loading_cost(root)?,
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
+        "ticker" if known => ticker(root, browser)?,
         "typing" if anywhere => typing(root, browser, mac)?,
         "hands" if options.is_empty() => hands(root)?,
         "hands" if options.len() == 1 && has(options, "--mac") => hands_mac(root)?,

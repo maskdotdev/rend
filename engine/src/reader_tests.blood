@@ -34,3 +34,72 @@ test "the reader notices names, state, repeated announcements and the last contr
     assert r.entries[2].end == 13 && r.entries[2].state == 7
     assert reading(Menu { version: 4 }, mut r) == 1 && r.count == 0
 }
+
+priv const NAMES: [str; 7] = ["", "Play", "Zoé, Noël, €", "火と水", "🙂", "a\u{0}b", "A name that is longer than any text without memory of its own, 火"]
+
+@budget(max_heap_allocs: 0)
+priv fn borrowed(mut r: Reader, name: [u8]) fails { std.Malformed } {
+    r.add_utf8(Control { id: 3, role: .Tab, area: area(1, 2, 3, 4), selected: true, disabled: true, focus: true }, name)?
+    r.say_utf8(name)?
+    r.urgent_utf8(name)?
+}
+
+priv fn owned(mut r: Reader, name: str) {
+    r.add(Control { id: 3, role: .Tab, area: area(1, 2, 3, 4), selected: true, disabled: true, focus: true }, name)
+    r.say(name)
+    r.urgent(name)
+}
+
+priv fn listed_alike(a: Reader, b: Reader) -> bool {
+    a.count == b.count && a.used == b.used && a.status == b.status && a.entries == b.entries && a.text == b.text
+}
+
+test "names from a buffer make the same list as names that are text" {
+    let a = empty_reader()
+    let b = empty_reader()
+    for name in NAMES {
+        borrowed(mut a, name)?
+        owned(mut b, name)
+        assert listed_alike(a, b)
+    }
+    assert a.count == 21 && a.status == 3
+}
+
+test "bytes that are not text leave the list as it was" {
+    let bad: Vec<Vec<u8>> = [[0x80], [0xff], [0xc3], [65, 0xe7, 0x81], [0xc0, 0xaf], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [65, 0xc3, 65]]
+    let control = Control { id: 1, role: .Text, area: area(0, 0, 1, 1) }
+    let a = empty_reader()
+    let b = empty_reader()
+    a.add_utf8(control, "Zoé")?
+    b.add(control, "Zoé")
+    for name in bad {
+        assert (try { a.add_utf8(control, name)? }) is .Err(_)
+        assert (try { a.say_utf8(name)? }) is .Err(_)
+        assert (try { a.urgent_utf8(name)? }) is .Err(_)
+        assert listed_alike(a, b)
+    }
+    a.add_utf8(control, [65, 0xc3]) ?? a.add(control, "Unreadable line")
+    b.add(control, "Unreadable line")
+    assert listed_alike(a, b)
+}
+
+test "a full list says so for bytes and for text, and takes no part of a name" {
+    let a = empty_reader()
+    let b = empty_reader()
+    let long = "é".repeat(8191)
+    let control = Control { id: 1, role: .Text, area: area(0, 0, 1, 1) }
+    a.add_utf8(control, long)?
+    b.add(control, long)
+    // Two bytes are left. The first name needs three of them, the second fits.
+    a.add_utf8(control, "火")?
+    b.add(control, "火")
+    assert a.status == 9 && a.count == 1 && a.used == 16382 && listed_alike(a, b)
+    a.add_utf8(control, "é")?
+    b.add(control, "é")
+    assert a.used == 16384 && a.count == 2 && listed_alike(a, b)
+    while a.count < 1024 { a.say_utf8("")?; b.say("") }
+    assert a.status & 4 == 0
+    a.say_utf8("")?
+    b.say("")
+    assert a.status == 15 && a.count == 1024 && listed_alike(a, b)
+}

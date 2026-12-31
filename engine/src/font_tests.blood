@@ -222,3 +222,29 @@ test "a window hides a letter and cuts the next without moving the pen" {
     assert c.text(sample_font(), "a b", 50, 60, 80, 0xff8800ff) == 150
     assert c.finish() && c.drawn() == 1 && c.quads[0].effect == 1 << 24 | 500
 }
+
+@budget(max_heap_allocs: 0)
+priv fn measure_bytes(face: Font, value: [u8], size: i32) -> i32 { face.measure(value, size) }
+
+test "borrowed bytes measure as the same text and as what is drawn" {
+    let face = sample_font()
+    for text in ["", "AV", "VAVA AV", "Zoé 5 €, AV", "火と水 AV", "🙂é", "line\nbreak\u{a0}"] {
+        let bytes: [u8] = text
+        for size in [0i32, 1, 13, 40, 200] {
+            let c = stage_of(960, 540)
+            assert measure_bytes(face, bytes, size) == face.width(text, size)
+            assert c.words(face, bytes, Words { x: 0, y: 0, size }) == face.width(text, size)
+        }
+    }
+}
+
+test "each byte that is not text measures as the box that is drawn for it" {
+    let face = sample_font()
+    // Alone, cut short, too long a form, half of a pair and beyond the last character. The box moves the pen by 60.
+    let bad: Vec<(Vec<u8>, i32)> = [([0x80], 1), ([0xff], 1), ([0xc3], 1), ([0xe7, 0x81], 2), ([0xc0, 0xaf], 2), ([0xed, 0xa0, 0x80], 3), ([0xf4, 0x90, 0x80, 0x80], 4)]
+    for one in bad {
+        let c = stage_of(960, 540)
+        assert measure_bytes(face, one.0, 100) == one.1 * 60
+        assert c.words(face, one.0, Words { x: 0, y: 0, size: 100 }) == one.1 * 60 && c.drawn() == one.1.to_u32()
+    }
+}

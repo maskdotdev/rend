@@ -1,0 +1,229 @@
+namespace pieces
+
+priv const WIDE: u32 = 256 | 256 << 16
+
+priv const SLAB: u32 = 0x2201 // a fine sprite that hides what is under it, and its page
+priv const COVER_SHEET: u32 = 0xe00000
+
+/// One quad. Its sides are edges in 128ths of the stage, as the engine keeps them.
+@derive(Copy)
+priv struct Tile { kind: u32 = SLAB, left: i32, top: i32, right: i32, bottom: i32, row: u32 = 0, color: u32 = 0xffffffff, more: u32 = COVER_SHEET }
+
+/// These quads and a row for each of `rows` pieces.
+priv fn floor(tiles: [Tile], rows: u32, width: u32, height: u32) -> Vec<u32> {
+    let table = HEAD + 8 * tiles.len()
+    let out = Vec.filled(table + 4 * rows.to_u64(), 0u32)
+    out[32] = tiles.len().to_u32()
+    out[36] = width
+    out[37] = height
+    out[39] = rows
+    for i in 0..tiles.len() {
+        let t = tiles[i]
+        let at = HEAD + 8 * i
+        let w = (t.right - t.left).to_u32()
+        let h = (t.bottom - t.top).to_u32()
+        out[at] = ((t.left + t.right) & 0xffffff).to_u32() | w >> 16 << 24
+        out[at + 1] = ((t.top + t.bottom) & 0xffffff).to_u32() | h >> 16 << 24
+        out[at + 2] = w & 0xffff | h << 16
+        out[at + 3] = t.row
+        out[at + 4] = WIDE
+        out[at + 5] = t.color
+        out[at + 6] = t.more
+        out[at + 7] = t.kind
+    }
+    for i in 0..rows.to_u64() { out[table + 4 * i] = 1; out[table + 4 * i + 1] = i.to_u32(); out[table + 4 * i + 3] = WIDE }
+    out
+}
+
+/// Something of the game that stands in, over all of a stage of 200 by 100 unless it says more.
+priv fn under(kind: u32) -> Tile { Tile { kind: kind | STANDS_IN, left: 0, top: 0, right: 200 * 128, bottom: 100 * 128, more: 0 } }
+
+/// Two halves that meet at 100.
+priv fn halves() -> [Tile; 3] {
+    [under(MATERIAL), Tile { left: 0, top: 0, right: 100 * 128, bottom: 100 * 128 }, Tile { left: 100 * 128, top: 0, right: 200 * 128, bottom: 100 * 128, row: 1 }]
+}
+
+/// A card on which the first `rows` places are finished.
+priv fn finished(rows: u32) -> Vec<State> {
+    let all = states(200, 4)
+    let list = floor([], rows, 200, 100)
+    assert all[0].settle(mut list, 0)
+    paint_all(mut all[0], 0)
+    all
+}
+
+priv fn paint_all(mut s: State, shrink: u32) {
+    while s.next() is .Some(n) {
+        let ticket = s.start(n, shrink)
+        assert s.painted(ticket, 256 >> shrink, false)
+        s.free(n.worker)
+        s.budget(0, 0, 1000)
+        while s.upload() is .Some(u) { }
+    }
+}
+
+test "covers: sides of 512 pixels, whose lower halves are zero, are no empty ones" {
+    let all = finished(1)
+    let list = floor([Tile { right: 65536, bottom: 65536, ..under(0) }, Tile { left: 0, top: 0, right: 65536, bottom: 65536 }], 1, 640, 600)
+    assert list[HEAD + 2] == 0 && list[HEAD + 10] == 0
+    assert all[0].settle(mut list, 0) && all[0].cover(mut list, 640, 600) == 1 && list[HEAD] >> 24 == 0 && list[HEAD + 8] >> 24 == 1
+}
+
+/// How many quads go, once it is settled. No mark may stay behind.
+priv fn gone(mut s: State, tiles: [Tile], rows: u32 = 2, across: u32 = 200, down: u32 = 100) -> u32 {
+    let list = floor(tiles, rows, 200, 100)
+    assert s.settle(mut list, 0)
+    let before = list.clone()
+    let n = s.cover(mut list, across, down)
+    let found = 0u32
+    for i in 0..tiles.len() {
+        let at = HEAD + 8 * i
+        assert list[at + 7] == before[at + 7] & ~(STANDS_IN | HIDES)
+        if list[at + 2] == 0 && before[at + 2] != 0 { found += 1; assert list[at] >> 24 == 0 && list[at + 1] >> 24 == 0 && before[at + 7] & STANDS_IN != 0 }
+        else { assert list[at..at + 7] == before[at..at + 7] }
+    }
+    assert n == found
+    n
+}
+
+test "covers: what finished pieces hide together goes, on every shape of the screen" {
+    let all = finished(2)
+    assert gone(mut all[0], halves()) == 1
+    for (across, down) in [(400u32, 200u32), (1000, 200), (200, 1000), (1, 1), (4096, 2160)] { assert gone(mut all[0], halves(), 2, across, down) == 1 }
+    let several = [under(0), under(2), under(4), Tile { kind: 1 | STANDS_IN, row: 1, ..under(1) }, halves()[1], halves()[2]]
+    assert gone(mut all[0], several) == 4
+    // Without a size of the screen nothing is known.
+    assert gone(mut all[0], halves(), 2, 0, 0) == 0 && gone(mut all[0], halves(), 2, 40000, 100) == 0
+}
+
+test "covers: whatever is not certain is drawn as before" {
+    let all = finished(2)
+    let all_three = halves()
+    let dust = all_three[0]
+    let left = all_three[1]
+    let right = all_three[2]
+    for bad in [Tile { right: right.right - 128, ..right }, Tile { left: right.left + 128, ..right }, Tile { top: 128, ..right }, Tile { bottom: right.bottom - 128, ..right },
+        Tile { kind: 1 | FINE, ..right }, Tile { kind: right.kind | 1 << 16, ..right }, Tile { kind: right.kind | 0x4000 << 16, ..right }, Tile { kind: right.kind | ADD, ..right },
+        Tile { color: 0xfffffffe, ..right }, Tile { more: right.more | 1 << 24, ..right }, Tile { more: 0, ..right }] {
+        assert gone(mut all[0], [dust, left, bad]) == 0
+    }
+    // The first one ends earlier than the one beside it.
+    assert gone(mut all[0], [dust, Tile { bottom: left.bottom - 1280, ..left }, right]) == 0
+    // The last word of a material is its own, and a mirror changes nothing.
+    assert gone(mut all[0], [dust, left, Tile { kind: MATERIAL | HIDES | FINE, color: 0, ..right }]) == 1
+    assert gone(mut all[0], [dust, left, Tile { kind: right.kind | 0x400, ..right }]) == 1
+    // What comes first hides nothing.
+    assert gone(mut all[0], [left, right, dust]) == 0 && gone(mut all[0], [dust, left, dust, right]) == 0
+    // A piece that is not marked to stand in stays.
+    assert gone(mut all[0], [Tile { kind: MATERIAL, ..dust }, left, right]) == 0
+}
+
+test "covers: drafts, older versions and lost cards bring back what stands in" {
+    let all = finished(1)
+    let all_three = halves()
+    let dust = all_three[0]
+    let left = all_three[1]
+    let right = all_three[2]
+    // The second place is missing, then a draft, then whole.
+    assert gone(mut all[0], [dust, left, right]) == 0
+    let .Some(n) = all[0].next() else { assert false; return }
+    let ticket = all[0].start(n, 2)
+    assert all[0].painted(ticket, 64, false)
+    all[0].free(n.worker)
+    all[0].budget(0, 0, 1000)
+    while all[0].upload() is .Some(u) { }
+    assert gone(mut all[0], [dust, left, right]) == 0 && all[0].empty() == 0
+    paint_all(mut all[0], 0)
+    assert gone(mut all[0], [dust, left, right]) == 1
+
+    // A newer version of the first one. The old one shows and does not count.
+    let list = floor([dust, left, right], 2, 200, 100)
+    list[HEAD + 24 + 2] = 1
+    let new = list.clone()
+    let last = list.clone()
+    assert all[0].settle(mut list, 0) && list[HEAD + 8 + 2] != 0 && all[0].cover(mut list, 200, 100) == 0
+    // The same while the old one also shows for itself, at another place.
+    let both = floor([dust, left, right, Tile { row: 2, ..left }], 3, 200, 100)
+    both[HEAD + 32 + 2] = 1
+    both[HEAD + 32 + 8 + 1] = 0
+    assert all[0].settle(mut both, 0) && both[HEAD + 8 + 3] == both[HEAD + 24 + 3] && both[HEAD + 8 + 2] != 0
+    both[HEAD + 24 + 2] = 0
+    assert all[0].cover(mut both, 200, 100) == 0
+    paint_all(mut all[0], 0)
+    assert all[0].settle(mut new, 0) && all[0].cover(mut new, 200, 100) == 1
+
+    all[0].lost(200)
+    assert all[0].settle(mut last, 0) && all[0].cover(mut last, 200, 100) == 0
+}
+
+test "covers: each one that stands in goes by itself unless it can reach beyond its sides" {
+    let all = finished(2)
+    let left = Tile { left: 1280, top: 1280, right: 5120, bottom: 5120 }
+    let right = Tile { left: 6400, top: 1280, right: 10240, bottom: 5120, row: 1 }
+    let a = Tile { more: 0, kind: 2 | STANDS_IN, ..left }
+    let b = Tile { more: 0, kind: 2 | STANDS_IN, ..right }
+    assert gone(mut all[0], [a, b, left, right]) == 2
+    assert gone(mut all[0], [a, Tile { right: b.right + 1280, ..b }, left, right]) == 1
+    // Both sides of a gap do not hide what lies across it.
+    assert gone(mut all[0], [Tile { right: b.right, ..a }, left, right]) == 0
+    for kind in [FINE, RING, ELLIPSE, 1 | 0x2000 << 16, 1 | 0x4000 << 16] { assert gone(mut all[0], [Tile { kind: kind | STANDS_IN, ..a }, b, left, right]) == 1 }
+    // Off the stage there is nothing to hide.
+    assert gone(mut all[0], [Tile { left: -5120, right: -1280, ..a }, left]) == 1
+}
+
+test "covers: a damaged list and a picture with too much to look through stay as they are" {
+    let all = finished(2)
+    let list = floor(halves(), 2, 200, 100)
+    assert all[0].settle(mut list, 0)
+    list[32] = 5000
+    let before = list.clone()
+    assert all[0].cover(mut list, 200, 100) == 0 && all[0].cover(mut list[..10], 200, 100) == 0 && list == before
+    // 1,000 slivers, of which only the first 128 from the front count.
+    let many: Vec<Tile> = [under(0)]
+    for i in 0..1000i32 { many.push(Tile { left: i * 25, right: i * 25 + 640, top: 0, bottom: 12800 }) }
+    many.push(Tile { left: 0, right: 25600, top: 0, bottom: 12800 })
+    assert gone(mut all[0], many) == 1
+    many[many.len() - 1].right = 12800
+    assert gone(mut all[0], many) == 0
+}
+
+@overflow(wrap)
+priv fn covers_dice(seed: u32) -> u32 { seed * 1664525 + 1013904223 }
+
+/// The first pixel of an edge as the vertex shader computes it, with 32 bit numbers.
+priv fn drawn(at: i32, half: i32, way: f32, screen: u32, stage: u32) -> i64 {
+    let scale = screen.to_f32() / stage.to_f32()
+    let middle = at.to_f32() / 256.0f32 * scale
+    let extent = half.to_f32() / 256.0f32 * scale
+    let edge = (middle + way * extent - 0.501953125f32).to_f64()
+    let whole = edge.to_i64()
+    if whole.to_f64() < edge { whole + 1 } else { whole }
+}
+
+test "covers: a shader's own rounding never opens a gap in what counted as hidden" {
+    let seed = 7u32
+    let sure = 0u64
+    let gaps = 0u64
+    for round in 0..20000u32 {
+        seed = covers_dice(seed)
+        let stage = 300 + (seed >> 8) % 1700
+        let screen = 200 + (seed >> 12) % 3900
+        seed = covers_dice(seed)
+        // Two neighbors that share an edge somewhere, both with other middles.
+        let edge = (seed % (stage * 128)).to_i32()
+        let w = 1 + (seed >> 7) % 70000
+        seed = covers_dice(seed)
+        let v = 1 + (seed >> 5) % 70000
+        let a: [u32; 8] = [((2 * edge - w.to_i32()) & 0xffffff).to_u32() | w >> 16 << 24, 0, w & 0xffff | 256 << 16, 0, 0, 0, 0, 0]
+        let b: [u32; 8] = [((2 * edge + v.to_i32()) & 0xffffff).to_u32() | v >> 16 << 24, 0, v & 0xffff | 256 << 16, 0, 0, 0, 0, 0]
+        let first = pane(a, -1, [stage.to_i64(), 100], [screen.to_i64(), 100])
+        let second = pane(b, -1, [stage.to_i64(), 100], [screen.to_i64(), 100])
+        let right = std.num.clamp(drawn(2 * edge - w.to_i32(), w.to_i32(), 1.0f32, screen, stage), 0, screen.to_i64())
+        let left = std.num.clamp(drawn(2 * edge + v.to_i32(), v.to_i32(), -1.0f32, screen, stage), 0, screen.to_i64())
+        assert first.right <= right && second.left >= left
+        assert pane(a, 1, [stage.to_i64(), 100], [screen.to_i64(), 100]).right >= right && pane(b, 1, [stage.to_i64(), 100], [screen.to_i64(), 100]).left <= left
+        if first.right >= second.left { sure += 1; assert right >= left } else { gaps += 1 }
+    }
+    // Hardly an edge is so close to the middle of a pixel that it stays open.
+    assert gaps < 400 && sure > 19000
+}

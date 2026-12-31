@@ -270,11 +270,11 @@ class Measure(unittest.TestCase):
         library = "lib/arm64-v8a/"
         self.export("android", extra=[
             stored(library + "libmain.so", 5000), stored(library + "libSDL3.so", 9000, struct.pack("<HH40x", 0xD935, 40)),
-            stored(library + "libgame.so", 700), stored("resources.arsc", 60), stored("res/a.png", 50),
+            stored(library + "libgame.so", 400), stored(library + "libpainter.so", 300), stored(library + "libopener.so", 200), stored("resources.arsc", 60), stored("res/a.png", 50),
             stored("assets/Notices.txt", 40), stored("META-INF/CERT.RSA", 30)])
         parts = self.parts("android")
         self.assertEqual({name: parts[name] for name in ("SDL", "player", "game machine code", "alignment", "icon", "notices", "signatures")},
-                         {"SDL": 9000, "player": 5000, "game machine code": 700, "alignment": 44, "icon": 50, "notices": 40, "signatures": 30})
+                         {"SDL": 9000, "player": 5000, "game machine code": 900, "alignment": 44, "icon": 50, "notices": 40, "signatures": 30})
         self.assertEqual(parts["game rules"], deflated(SUNSKIP["game.wasm"]))
         self.assertEqual(parts["Java"], deflated(b"dex" * 90))
         for target in SHELLS:

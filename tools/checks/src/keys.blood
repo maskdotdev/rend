@@ -1,0 +1,325 @@
+// ./tools/checks/run keys [--browser] [--portable]
+// Binds both Shift keys and V in a guestbook. Rules see them as ordinary bits of the recorded mask, so a chord needs nothing of a
+// host. A Shift must never stay down after its release was lost, belong to a text field or cut a replay short. With V taken, a
+// recording can still be saved, and a game that binds neither keeps its page as it was.
+namespace checks
+
+priv const KEYS_BOUND: str = r#"{ "ShiftLeft": 1, "ShiftRight": 2, "KeyV": 4, "Space": 8 }"#
+priv const KEYS_SHIFT: str = r#"{ "ShiftLeft": 1, "ShiftRight": 1, "Space": 8 }"#
+priv const KEYS_LEFT: str = "Shift+ShiftLeft"
+priv const KEYS_RIGHT: str = "Shift+ShiftRight"
+
+priv fn keys(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "keys", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("guestbook")?
+    for wrong in ["Shift", "ControlLeft", "MetaLeft", "AltLeft", "CapsLock"] { b.never(place, [("bindings", "{ \"$wrong\": 1 }")], "not a key every player can bind")? }
+    let controls = r#"{ "primary": 8 }"#
+    let plain = b.with(place, [])?
+    let shift = b.with(place, [("keys", "15"), ("bindings", KEYS_SHIFT.clone()), ("controls", controls.clone())])?
+    let led = b.with(place, [("keys", "15"), ("bindings", r#"{ "ShiftLeft": 8, "Space": 8 }"#), ("controls", controls.clone())])?
+    let bound = b.with(place, [("keys", "15"), ("bindings", KEYS_BOUND.clone()), ("controls", controls.clone())])?
+    keys_script(b, place)?
+    say("Settings and a script with a chord passed.")
+    if browser {
+        let pier = b.fixture("pier")?
+        let (lost, loss) = keys_loss(b, pier)?
+        let _ = all {
+            keys_page(b, plain, shift, led, bound, "chromium")?,
+            keys_page(b, plain, shift, led, bound, "webkit")?,
+            keys_rematch(b, lost, loss)?
+        }
+        say("Both sides, chords, repeats, lost releases, focus, text, paste, saving and replay passed in Chromium and WebKit, a rematch in Chromium.")
+    }
+    if portable {
+        let relay = b.fixture("relay")?
+        // The masks end with a press of Space, which the save dialog lets go of.
+        keys_portable(b, b.with(relay, [])?, [8, 0, 8])?
+        let variants: Vec<(str, Vec<u32>)> = [(KEYS_BOUND.clone(), [8, 0, 1, 3, 2, 10, 0, 1, 0, 1, 0, 3, 0, 1, 4, 0, 8]),
+            (KEYS_SHIFT.clone(), [8, 0, 1, 1, 1, 9, 0, 1, 0, 1, 0, 1, 0, 1, 8]),
+            (r#"{ "KeyV": 4, "Space": 8 }"#, [8, 0, 0, 4, 0, 8])]
+        for (bindings, masks) in variants {
+            keys_portable(b, b.with(relay, [("keys", "15"), ("bindings", bindings.clone()), ("controls", controls.clone())])?, masks)?
+        }
+        say("The same keys passed in the SDL player: none bound, all, both Shifts on one bit without V, and V alone.")
+    }
+}
+
+/// A script names the keys like any other, and its recording replays.
+priv fn keys_script(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    write(b.kept("steps"), r#"[{"keys":"Space"},{"keys":"ShiftLeft+KeyV","ticks":3},{"keys":"ShiftRight","ticks":2}]"#)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--save", "run"])?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of the replay")?
+    let masks: Vec<u32> = [one.keys for one in tape_read(b.project(place)?, bytes_of(b.kept("run"))?)?.ticks]
+    same(masks[..6].to_vec(), [8u32, 5, 5, 5, 2, 2], "The recorded masks of the script")?
+}
+
+/// Fails when the page saves something within half a second.
+priv fn Browser.unsaved(mut c: Browser, what: str) needs { std.sys.Clock } fails { Wrong } {
+    need(c.download(BROWSER_SECOND / 2)?.is_none(), "$what saved a recording")?
+}
+
+/// The recording that the page's own button saves.
+priv fn Browser.kept(mut c: Browser, by: str) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    if by == "mouse" {
+        let box = c.box("#save")?
+        c.click((box[0] + box[2] / 2.0).to_u64(), (box[1] + box[3] / 2.0).to_u64())?
+    } else {
+        let _ = c.look("(document.getElementById('save').focus(),0)")?
+        c.press(by)?
+    }
+    let got = c.download(10 * BROWSER_SECOND)? ?? fail Wrong { message: "The button saved nothing with the $by" }
+    need(c.holds("document.activeElement===document.body")?, "The button keeps the keyboard after the $by")?
+    bytes_of("${c.into}/${got.1}")?
+}
+
+priv fn Browser.acts_as(mut c: Browser, platform: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(Object.defineProperty(navigator,'platform',{configurable:true,value:'$platform'}),0)")?
+}
+
+/// Moves a finger, a pen or a mouse over the edge of the page while the event says that no Shift is down.
+priv fn Browser.points(mut c: Browser, kind: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(document.body.dispatchEvent(new PointerEvent('pointermove',{pointerType:'$kind',bubbles:true})),0)")?
+}
+
+/// Sends the same event as a keyboard that repeats a held key.
+priv fn Browser.repeats(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(document.body.dispatchEvent(new KeyboardEvent('keydown',{code:'$code',shiftKey:true,repeat:true,bubbles:true})),0)")?
+}
+
+priv fn keys_page(b: Bench, plain: std.json.Value, shift: std.json.Value, led: std.json.Value, bound: std.json.Value, browser: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, browser, 720, 450)?
+    defer browser_close(move c)
+
+    // Without the bindings Shift is nobody's and V saves.
+    c.guest(b.page(plain, "")?)?
+    need(c.holds("!document.getElementById('save')")?, "A page without V has a button to save")?
+    c.press("Space")?
+    let _ = c.advance(2)?
+    c.down(KEYS_LEFT)?
+    same(c.advance(1)?[1], 0, "An unbound Shift")?
+    c.up("ShiftLeft")?
+    same(tape_read(plain, c.saved()?)?.ticks.len(), 3, "The recording that V saved")?
+
+    // Both sides share a bit, and V still saves.
+    c.guest(b.page(shift, "")?)?
+    need(c.holds("!document.getElementById('save')")?, "A page with Shift alone has a button to save")?
+    keys_sides(mut c, 1)?
+    let _ = tape_read(shift, c.saved()?)?
+
+    // Shift takes over nothing, so the words over a replay name another key even if it comes first.
+    c.guest(b.page(led, "")?)?
+    c.press("Space")?
+    let _ = c.advance(3)?
+    c.guest(b.page(led, with_tape(c.saved()?))?)?
+    let _ = c.advance(1)?
+    c.reads("#note", "Replay. Press Space to take over")?
+
+    c.touch = true // for the text fields
+    c.guest(b.page(bound, "")?)?
+    keys_sides(mut c, 2)?
+    keys_focus(mut c)?
+    keys_text(mut c)?
+    keys_saves(mut c, b, bound)?
+}
+
+/// Holds, lets go of and loses either Shift. `right` is the mask of the right one.
+priv fn keys_sides(mut c: Browser, right: u32) needs { std.sys.Clock } fails { Wrong } {
+    c.acts_as("Linux x86_64")?
+    c.down(KEYS_LEFT)?
+    same(c.advance(2)?[1], 1, "The left Shift")?
+    c.repeats("ShiftLeft")?
+    same(c.advance(1)?[1], 1, "Its repeat")?
+    c.down(KEYS_RIGHT)?
+    same(c.advance(1)?[1], 1 | right, "Both sides")?
+    c.up("ShiftLeft")? // Linux calls Shift released although the other side is still down.
+    same(c.advance(1)?[1], right, "The right Shift alone")?
+    c.down("Shift+Space")?
+    same(c.advance(1)?[1], right | 8, "A chord")?
+    c.up("Shift+Space")?
+    c.up("ShiftRight")?
+    same(c.advance(1)?[1], 0, "No Shift")?
+    // A tap between two ticks counts for one.
+    c.down(KEYS_LEFT)?
+    c.up("ShiftLeft")?
+    same(c.advance(1)?[1], 1, "A quick tap")?
+    same(c.advance(1)?[1], 0, "The tick behind it")?
+    // The release got lost. Another key or the mouse shows that nobody holds it.
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.down("Space")?
+    same(c.advance(1)?[1], 8, "A key after a lost release")?
+    c.up("Space")?
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.mouse("move", 300, 400, false)?
+    same(c.advance(1)?[1], 0, "The mouse after a lost release")?
+    // A finger never knows of the keyboard, so it says nothing about Shift. A pen and a mouse do.
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.points("touch")?
+    same(c.advance(1)?[1], 1, "Shift under a finger")?
+    c.points("pen")?
+    same(c.advance(1)?[1], 0, "A pen after a lost release")?
+    // On Linux the release of the right side cannot tell whether the left one is still down. The next key can.
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    c.down(KEYS_RIGHT)?
+    let _ = c.advance(1)?
+    c.up("ShiftRight")?
+    same(c.advance(1)?[1], 1, "The left Shift, held or lost")?
+    c.down("Space")?
+    same(c.advance(1)?[1], 8, "The key that tells it was lost")?
+    c.up("Space")?
+    let _ = c.advance(1)?
+    // Windows says nothing when the first of two goes up, and WebKit on a Mac calls it another press.
+    for platform in ["Win32", "MacIntel"] {
+        c.acts_as(platform)?
+        c.down(KEYS_LEFT)?
+        c.down(KEYS_RIGHT)?
+        same(c.advance(1)?[1], 1 | right, "Both sides on $platform")?
+        if platform == "MacIntel" { c.down(KEYS_LEFT)?; same(c.advance(1)?[1], 1 | right, "The first of two released on $platform")? }
+        c.up("ShiftRight")?
+        same(c.advance(1)?[1], 0, "The last of two released on $platform")?
+        // Firefox tells of each side there, and still calls Shift held after the first.
+        c.down(KEYS_LEFT)?
+        c.down(KEYS_RIGHT)?
+        let _ = c.advance(1)?
+        c.up("Shift+ShiftLeft")?
+        same(c.advance(1)?[1], right, "The side that is still held on $platform")?
+        c.up("ShiftRight")?
+        same(c.advance(1)?[1], 0, "Neither side on $platform")?
+    }
+    c.acts_as("Linux x86_64")?
+}
+
+/// Another window takes the release with it.
+priv fn keys_focus(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.down(KEYS_LEFT)?
+    let _ = c.advance(1)?
+    let _ = c.look("window.dispatchEvent(new Event('blur')),0")?
+    let _ = c.advance(2)?
+    need(c.holds("rendTest.waiting()")?, "The game did not pause without the focus")?
+    let _ = c.look("window.dispatchEvent(new Event('focus')),0")?
+    c.repeats("ShiftLeft")?
+    let _ = c.advance(1)?
+    need(c.holds("rendTest.waiting()")?, "The repeat of a Shift held since before resumed play")?
+    c.press("Space")?
+    same(c.advance(1)?[1], 8, "The press that resumed play")?
+    same(c.advance(1)?[1], 0, "The Shift from before the pause")?
+    // A shortcut of the system or the browser is no press of its last key.
+    for chord in ["Control+KeyV", "Meta+KeyV", "Alt+KeyV", "Control+ShiftLeft"] {
+        c.press(chord)?
+        same(c.advance(1)?[1], 0, chord)?
+    }
+}
+
+/// Text belongs to its field, with capitals and a paste.
+priv fn keys_text(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.down(KEYS_LEFT)?
+    same(c.advance(1)?[1], 1, "Shift before the field")?
+    c.tap(120, 244)?
+    need(c.focused(CHAT_FIELD)?, "A tap on the chat does not begin to edit it")?
+    same(c.advance(1)?[1], 0, "Shift after the field took the keyboard")?
+    c.press("Shift+KeyV")?
+    c.press("KeyV")?
+    same(c.advance(2)?[1], 0, "Keys while somebody types")?
+    same(c.value(CHAT_FIELD)?.lower(), "vv", "The letters")?
+    c.edit("KeyA")?
+    c.edit("KeyC")?
+    c.edit("KeyV")?
+    c.edit("KeyV")?
+    c.until("document.activeElement.value.length===4")?
+    c.up("ShiftLeft")?
+    c.press("Escape")?
+    same(c.advance(2)?[1], 0, "Keys after the field")?
+    c.unsaved("V in a field")?
+}
+
+/// With V taken, the button saves the run up to here and leaves the keyboard to the game. A replay offers the same.
+priv fn keys_saves(mut c: Browser, b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    c.down(KEYS_LEFT)?
+    c.down("Shift+KeyV")?
+    same(c.advance(3)?[1], 5, "Shift and V")?
+    c.up("Shift+KeyV")?
+    c.up("ShiftLeft")?
+    c.unsaved("The bound V")?
+    let state = c.advance(2)?
+    let world = b.machine(game)?
+    let bytes = c.kept("mouse")?
+    let tape = tape_read(game, bytes)?
+    world.replay(tape)?
+    same(world.state(), state, "The recording from the button")?
+    for (mask, what) in [(1u32, "left"), (2, "right"), (3, "both"), (5, "a chord")] {
+        need(tape.ticks.any({ one => one.keys == mask }), "The recording has no tick with $what")?
+    }
+    // Without a mouse the button takes Space and Enter for itself.
+    for key in ["Space", "Enter"] {
+        same(tape_read(game, c.kept(key)?)?.hash, tape.hash, "The recording by $key")?
+        state = c.advance(1)?
+        same(state[1], 0, "The $key that pressed the button")?
+        let next = tape_read(game, c.kept("mouse")?)?
+        tape = next
+    }
+    // Shift may begin a shortcut of the system, so it leaves a replay alone. V takes over like every other key.
+    c.guest(b.page(game, with_tape(bytes))?)?
+    let _ = c.advance(5)?
+    c.down(KEYS_LEFT)?
+    c.up("ShiftLeft")?
+    let _ = c.advance(1)?
+    need(c.holds("rendTest.stats().watching")?, "Shift ended the replay")?
+    same(tape_read(game, c.kept("mouse")?)?.ticks.len(), 6, "What a replay saves in its middle")?
+    need(c.holds("rendTest.stats().watching")?, "The button ended the replay")?
+    c.press("KeyV")?
+    same(c.advance(1)?[1], 4, "The V that took over")?
+    need(!c.holds("rendTest.stats().watching")?, "V did not take over")?
+    // The bar of a practice and the button need a place each, also on a phone.
+    c.size(390, 600)?
+    let box = c.box("#save")?
+    need(box[0] >= 0.0 && box[1] >= 0.0 && box[0] + box[2] <= 390.0 && box[3] >= 32.0, "The button does not fit on a phone")?
+}
+
+/// The pier with V, and a run of it in which nobody pulls again.
+priv fn keys_loss(b: Bench, place: str) -> (std.json.Value, Vec<u8>) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let game = b.with(place, [("keys", "7"), ("bindings", r#"{ "Space": 1, "KeyV": 2, "ShiftLeft": 4 }"#)])?
+    write(b.kept("idle"), r#"[{"keys":"Space"},{"keys":"none","ticks":6000}]"#)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "idle", "--save", "loss"])?
+    same(text(run, "outcome")?, "loss", "The end of a run without a catch")?
+    (game, bytes_of(b.kept("loss"))?)
+}
+
+/// In a rematch the button saves the original loss, also in the middle of a try, and stands clear of the bar.
+priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    c.play(b.page(game, "{\"rematch\":true,${with_tape(loss)[1..]}")?, "test")?
+    c.down(KEYS_LEFT)?
+    c.down("Shift+KeyV")?
+    let _ = c.advance(3)?
+    need(c.holds("rendTest.stats().practicing&&!rendTest.waiting()")?, "Shift and V did not begin a try")?
+    c.up("Shift+KeyV")?
+    c.up("ShiftLeft")?
+    c.unsaved("V in a rematch")?
+    same(c.kept("mouse")?, loss.to_vec(), "What a rematch saves")?
+    for width in [640u64, 390] {
+        c.size(width, 600)?
+        need(c.box("#save")?[1] >= c.box("#practice")?[1] + c.box("#practice")?[3], "The button covers the bar at $width")?
+    }
+}
+
+/// tests/games/keys.c presses the keys in the real SDL player and writes the recording that it saved.
+priv fn keys_portable(b: Bench, game: std.json.Value, want: [u32]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    b.hosted(dir, library, "native", "tests/games/keys.c", [])?
+    let played = ran("/bin/sh", ["-c", "cd \"$1\" && exec ./native >saved", "sh", dir.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
+    need(played.code == 0, "The portable player ended with ${played.code}: ${played.err}")?
+    let tape = tape_read(game, bytes_of("$dir/saved")?)?
+    let world = b.machine(game)?
+    world.replay(tape)?
+    let masks: Vec<u32> = [one.keys for one in tape.ticks]
+    let first = masks[0]
+    same([if one == first { 8 } else { one } for one in masks], want.to_vec(), "The masks that the SDL player recorded")?
+}

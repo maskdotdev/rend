@@ -12,7 +12,7 @@ const DIAGNOSE_COMMANDS: [str; 17] = ["new", "room", "games", "run", "playtest",
 /// Of these, the ones that print one JSON report anyway. With --json their failures are JSON too.
 const DIAGNOSE_REPORTS: [str; 4] = ["run", "playtest", "fork", "replay"]
 /// Options that may stand before the game, without a value and with one.
-const DIAGNOSE_FLAGS: [str; 3] = ["--json", "--demo", "--recorded"]
+const DIAGNOSE_FLAGS: [str; 5] = ["--json", "--demo", "--recorded", "--layout", "--compact"]
 const DIAGNOSE_VALUES: [str; 10] = ["--target", "--seed", "--patch", "--at", "--keys", "--point", "--policy", "--ticks", "--save", "--report"]
 
 /// These commands otherwise take no --json. Watching has its own reports.

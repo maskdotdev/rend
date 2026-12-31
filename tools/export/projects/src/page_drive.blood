@@ -4,19 +4,23 @@
 namespace projects
 
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers in the fourth. It ends when
-/// the third closes, however this program ends.
-priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log"; cat > /dev/null; rm -rf "$dir""#
+/// the third closes, however this program ends. A browser that ends sooner leaves its status and the end of its log on the error
+/// pipe, from a shell of its own that may fail when nobody listens any more. Then this one lets go of the answers, since nobody
+/// could see their end while it holds them. The folder stays until the orders close.
+priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log"
+(echo "status $?."; tail -c 2000 "$dir/log") >&2; exec >/dev/null; cat; rm -rf "$dir""#
 /// WebKit confirms that it got an order for a page with a number of its own, this much above that of the order.
 priv const PAGE_CONFIRMS: u64 = 1_000_000_000
 
-/// A page of WebKit. `starts` runs in it before anything of its own.
-struct PageTab { proxy: str, target: str, starts: str }
+/// One browser context per page. WebKit gives the page successive targets and
+/// runs `starts` in each one before anything of its own.
+struct PageTab { proxy: str, target: str, starts: str, context: str = "" }
 
 /// `waits` holds answers that came while another one was needed, `fresh` targets of WebKit that wait for their script, and `saved`
-/// the files that pages have downloaded.
+/// the files that pages have downloaded. `over` says why the browser ended by itself.
 struct Chrome {
     host: PictureHost, dir: str, kit: bool, orders: u64 = 0, wrong: Vec<str> = [], waits: Vec<std.json.Value> = [], starts: str = "",
-    tabs: Vec<PageTab> = [], fresh: Vec<PageTab> = [], saved: Vec<str> = [],
+    tabs: Vec<PageTab> = [], fresh: Vec<PageTab> = [], saved: Vec<str> = [], over: str = "",
 }
 
 /// The newest WebKit that Playwright installed.
@@ -32,11 +36,16 @@ priv fn page_webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid }
 
 /// Starts "chromium", "webkit" or "swiftshader", which is Chromium without the graphics card.
 priv fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    chrome_start(kind, if kind == "webkit" { page_webkit()? } else { browser_find()? })?
+}
+
+/// Starts this program as a browser of that kind.
+priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let kit = kind == "webkit"
-    let file = if kit { page_webkit()? } else { browser_find()? }
     let dir = std.path.join(std.sys.temp_dir(), "rend-page-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    errdefer { let _ = try build_clear(dir) }
     build_make("$dir/saved")?
-    let args: Vec<str> = ["-c", PAGE_SHELL.clone(), "sh", dir.clone(), file]
+    let args: Vec<str> = ["-c", PAGE_SHELL.clone(), "sh", dir.clone(), file.clone()]
     if kit { for one in ["--inspector-pipe", "--headless", "--no-startup-window"] { args.push(one.clone()) } } else {
         let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
         for one in ["--headless", "--remote-debugging-pipe", "--user-data-dir=$dir/data", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
@@ -47,12 +56,21 @@ priv fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sy
         if kind == "swiftshader" || !mac { args.push("--enable-unsafe-swiftshader") }
         args.push("about:blank")
     }
-    let c = Chrome { host: picture_host("/", "/bin/sh", args, "The browser")?, dir, kit }
+    let c = Chrome { host: picture_host("/", "/bin/sh", args, "The browser")?, dir: dir.clone(), kit }
     if kit { match try { c.order("", "Playwright.enable")? } {
         .Ok(_) => {},
         .Err(Invalid { message }) => { let _ = chrome_close(move c); fail Invalid { message } },
     } }
     move c
+}
+
+/// The browser has ended by itself. This closes the orders and waits until its folder is gone. Later orders get the same reason.
+priv fn Chrome.ended(mut c: Chrome) -> Invalid needs { std.sys.Process } {
+    if c.over == "" {
+        let why = picture_reason(mut c.host)
+        c.over = "The browser ended by itself with ${why.replace("\n", " ")}"
+    }
+    Invalid { message: c.over.clone() }
 }
 
 /// The next message of the browser. They end with a zero.
@@ -67,7 +85,7 @@ priv fn Chrome.hear(mut c: Chrome) -> std.json.Value needs { std.sys.Process } f
         seen -= c.host.cursor
         c.host.got = rest
         c.host.cursor = 0
-        if (c.host.child.read_stdout_some(mut c.host.got) ?? 0) == 0 { fail Invalid { message: "The browser ended by itself" } }
+        if (c.host.child.read_stdout_some(mut c.host.got) ?? 0) == 0 { fail c.ended() }
     }
     let text = std.text.from_utf8_lossy(c.host.got.view_of()[c.host.cursor..seen])
     c.host.cursor = seen + 1
@@ -108,6 +126,8 @@ priv fn Chrome.take(mut c: Chrome, heard: std.json.Value) fails { Invalid } {
             if !known { c.tabs.push(tab.clone()) }
             c.fresh.push(tab)
         },
+        "Inspector.targetCrashed" => fail Invalid { message: "The browser's page crashed" },
+        "Target.targetDestroyed" => if field(what, "crashed").as_bool() == .Some(true) { fail Invalid { message: "The browser's page crashed" } },
         "Target.didCommitProvisionalTarget" => {
             let proxy = explain_text(heard, "pageProxyId")
             for i in 0..c.tabs.len() { if c.tabs[i].proxy == proxy { c.tabs[i].target = explain_text(what, "newTargetId") } }
@@ -117,7 +137,7 @@ priv fn Chrome.take(mut c: Chrome, heard: std.json.Value) fails { Invalid } {
 }
 
 priv fn Chrome.send(mut c: Chrome, text: str) needs { std.sys.Process } fails { Invalid } {
-    if try { c.host.child.write_all(std.bytes.of_str("$text\u{0}"))? } is .Err(_) { fail Invalid { message: "The browser takes no orders" } }
+    if c.over != "" || (try { c.host.child.write_all(std.bytes.of_str("$text\u{0}"))? }) is .Err(_) { fail c.ended() }
 }
 
 /// Waits for the answer with this number. `target` is the page of WebKit that has to give it, which ends when another page
@@ -222,6 +242,7 @@ fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false
         let tab = explain_text(c.order("", "Playwright.createPage", "{\"browserContextId\":\"$person\"}")?, "pageProxyId")
         c.size(tab, size)?
         let _ = c.order(tab, "Emulation.setActiveAndFocused", "{\"active\":true}")?
+        for i in 0..c.tabs.len() { if c.tabs[i].proxy == tab { c.tabs[i].context = person.clone() } }
         return tab
     }
     let person = explain_text(c.order("", "Target.createBrowserContext")?, "browserContextId")
@@ -233,7 +254,21 @@ fn Chrome.open(mut c: Chrome, size: [u64], starts: str = "", still: bool = false
     c.size(tab, size)?
     let _ = c.order(tab, "Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"$motion\"}]}")?
     if starts != "" { let _ = c.order(tab, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${page_quoted(starts)}}")? }
+    c.tabs.push(PageTab { proxy: tab.clone(), target, starts: "", context: person })
     tab
+}
+
+/// Each page has its own browser context. Closing only the page keeps a network process
+/// alive in WebKit for every measurement until the browser itself closes.
+fn Chrome.close_tab(mut c: Chrome, tab: str) needs { std.sys.Process } fails { Invalid } {
+    for i in 0..c.tabs.len() {
+        if c.tabs[i].proxy != tab { continue }
+        let page = c.tabs.remove(i) ?? break
+        let method = if c.kit { "Playwright.deleteContext" } else { "Target.disposeBrowserContext" }
+        let _ = c.order("", method, "{\"browserContextId\":\"${page.context}\"}")?
+        return
+    }
+    fail Invalid { message: "The browser has no page $tab to close" }
 }
 
 /// Goes to an address, or loads the page again without one. The new page is there afterwards and may still be loading.
@@ -249,6 +284,7 @@ fn Chrome.go(mut c: Chrome, tab: str, url: str = "") needs { std.sys.Process, st
     loop {
         // While the pages change places neither may answer.
         if (try { c.ask(tab, "!window.pageBefore")? }) is .Ok(there) { if there.as_bool() == .Some(true) { return } }
+        if c.over != "" { fail c.ended() }
         if std.sys.Clock.now() > end { fail Invalid { message: "$url did not load" } }
         std.sys.Clock.sleep(std.time.millis(2))
     }

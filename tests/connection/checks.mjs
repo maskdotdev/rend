@@ -758,6 +758,113 @@ async function patient(open) {
   assert.equal(page.sockets, 1)
 }
 
+/** A server of nothing but the frames in docs/connection.md, without a game or the example's rules. It says something every
+ *  50 ms and remembers what it answered. `pong(k, line, ms)` says after how many ms it answers a ping, or nothing for never. */
+function chatty(open, { pong, answers = () => true, says = () => true, spread }) {
+  const time = createTime(), random = chance(81), it = { time, lines: [], told: [], done: [], asked: [] }, known = new Map()
+  let rest
+  it.link = open({ who: {}, spread, onState: state => it.told.push([Math.round(time.now), state]), url() {
+    const mine = { from: time.now, asks: [], shut: false }, socket = { close() { mine.shut = true } }, number = it.lines.push(mine) - 1
+    const say = (frame, ms = 20) => time.after(ms, () => { if (!mine.shut) socket.onmessage({ data: JSON.stringify(frame) }) })
+    it.hear = frame => say(frame)
+    socket.send = text => time.after(20, () => {
+      const [kind, first, n, , what] = JSON.parse(text)
+      if (mine.shut) return
+      if (kind === "hello") {
+        say(["welcome", { session: `s${number}`, memory: "m", time: EPOCH + time.now }])
+        const news = () => { if (mine.shut) return; if (says()) say(["say", 1]); time.after(50, news) }
+        news()
+      } else if (kind === "ping") {
+        const ms = pong(first, number, time.now - mine.from)
+        if (ms !== undefined) say(["pong", first, EPOCH + time.now], ms)
+      } else if (kind === "ask") {
+        mine.asks.push(n)
+        if (!known.has(n)) { known.set(n, ["did", what]); it.done.push(what) }
+        if (answers(number)) say(["answer", first, n, known.get(n)])
+      }
+    })
+    time.after(40, () => { if (!mine.shut) socket.onopen() })
+    return socket
+  } }, { now: () => time.now, wall: () => EPOCH + time.now, random: random.next, name: () => "p", after: time.after, follow(see) { rest = see; see(false) } })
+  it.see = seen => rest(!seen)
+  it.ask = what => it.link.ask(what).then(answer => it.asked.push([what, answer]))
+  return it
+}
+
+async function talksButNeverAnswers(open) {
+  // It answers one ping and then none, and goes on talking. That is as dead for the player as silence, and takes a little longer.
+  const took = []
+  for (const talks of [true, false]) {
+    let stopped = false
+    const it = chatty(open, { pong: (k, line) => line || k === 1 ? 20 : undefined, answers: line => line > 0, says: () => talks || !stopped })
+    await it.time.pass(3000)
+    stopped = true
+    for (const what of ["a", "b", "c"]) it.ask(what)
+    await it.time.pass(2 * MINUTE)
+    assert.deepEqual([it.lines.length, it.told.map(([, state]) => state)], [2, ["connected", "returning", "connected"]], "it comes back once and stays")
+    const ms = it.told[1][0] - 3000
+    assert(talks ? ms > 25_000 && ms < 36_000 : ms < 14_000, `it took ${ms} ms`)
+    took.push(ms)
+    assert.deepEqual([it.done, it.asked, it.lines[1].asks], [["a", "b", "c"], ["a", "b", "c"].map(what => [what, ["did", what]]), [1, 2, 3]], "each once, in its order")
+    assert.equal(await it.link.ask([2], true), true, "and steering goes out again")
+    it.link.close()
+  }
+  return `${took[0]} ms with news every 50 ms, ${took[1]} ms in silence`
+}
+
+async function wrongPong(open) {
+  // An answer to another ping is only news, so it neither saves the line nor hides that the right one is missing.
+  let last
+  const it = chatty(open, { pong: (k, line) => { last = k; return line || k === 1 ? 20 : undefined } }), { link } = it
+  await it.time.pass(3000)
+  const other = () => { if (it.lines.length > 1) return; it.hear(["pong", last - 1, EPOCH]); it.hear(["pong", last + 1, EPOCH]); it.time.after(500, other) }
+  other()
+  await it.time.pass(MINUTE)
+  assert.deepEqual([it.lines.length, link.state], [2, "connected"])
+  assert(Math.abs(link.time() - EPOCH - it.time.now) < 40, "and it does not set the clock")
+}
+
+async function latePong(open) {
+  // News comes first and the pong stands behind it for 25 seconds, again and again. This line is slow and not dead.
+  const it = chatty(open, { pong: () => 25_000 })
+  for (let i = 0; i < 20; i++) { it.ask(i); await it.time.pass(30_000) }
+  assert.deepEqual([it.lines.length, it.link.state, it.asked.length, it.done.length], [1, "connected", 20, 20])
+}
+
+async function longGreeting(open) {
+  // So much comes behind the welcome that the first pong takes 50 seconds. Each attempt gets more time, until one gets through.
+  const it = chatty(open, { pong: (k, line, ms) => Math.max(20, 50_000 - ms) })
+  it.ask("a")
+  await it.time.pass(20 * MINUTE)
+  assert.deepEqual([it.lines.length, it.link.state, it.done], [3, "connected", ["a"]])
+}
+
+async function neverAnswers(open) {
+  // A server that has no pong at all, and talks. The page comes back more and more seldom, and nothing happens twice.
+  const it = chatty(open, { pong: () => undefined, spread: 0 })
+  it.ask("a")
+  await it.time.pass(HOUR)
+  assert(it.lines.length > 20 && it.lines.length < 40, `${it.lines.length} connections in an hour`)
+  assert.deepEqual([it.done, it.asked.length], [["a"], 1])
+  return `${it.lines.length} connections in an hour`
+}
+
+async function resumes(open) {
+  // The page goes out of sight while a ping is open, and its pong never comes. The time away does not count, also
+  // when the server needs a while for the next one.
+  let ms = 20
+  const it = chatty(open, { pong: () => ms })
+  await it.time.pass(3000)
+  ms = undefined
+  await it.time.pass(6000)
+  it.see(false)
+  await it.time.pass(5 * MINUTE)
+  ms = 6000
+  it.see(true)
+  await it.time.pass(5 * MINUTE)
+  assert.deepEqual([it.lines.length, it.told.length], [1, 1])
+}
+
 async function refused(open) {
   const w = world(open, 53), page = w.page(undefined)
   await w.pass(HOUR)
@@ -872,4 +979,4 @@ export async function hour(open, seed, length = HOUR) {
 }
 
 export const checks = { twoPages, tookWhileAsleep, otherPageIsGone, askedWhileItBreaks, lateFromTheOldLine, reloaded, doubled, forgetful, silence, sleepIsNoSilence, diedInItsSleep,
-  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, brokenSpeech, brokenWhileItFlushes, saidTooEarly, onlyTells, againFromInside, remembersLess, soonAgain, leftOut, patient, refused, player }
+  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, brokenSpeech, brokenWhileItFlushes, saidTooEarly, onlyTells, againFromInside, remembersLess, soonAgain, leftOut, patient, talksButNeverAnswers, wrongPong, latePong, longGreeting, neverAnswers, resumes, refused, player }

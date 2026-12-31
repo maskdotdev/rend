@@ -170,6 +170,124 @@ test "trial page: the words over a game are back after its screenshot" {
     }
 }
 
+priv const PROBE_TILES: str = "tiles:[{address:\"https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1\",mostKiB:64},{address:\"near/{y}-{x}-{z}\",mostKiB:8},{address:\"../a b/{z}/{x}/{y}\",mostKiB:8}],name:{address:\"elsewhere\"}"
+
+priv fn probe_player_tiles(settings: str) -> str {
+    let start = r#"const p={name:"lamp",title:"Lamp",width:64,height:32,pieces:{"#
+    "$start$settings}}"
+}
+
+test "trial page: an address in the adapter or a different setting is no tile" {
+    let other = r#"const adapter={address:"elsewhere/{x}/{y}/{z}",mostKiB:8};"#
+    let player = probe_player_tiles(r#"files:[[20]],extra:{address:"also/{x}/{y}/{z}",mostKiB:8}"#)
+    assert page_tiles("$other$player", release_lamp()).is_empty()
+    let proper = probe_player_tiles(r#"tiles:[{address:"right/{x}/{y}/{z}",mostKiB:1e3}]"#)
+    assert std.text.join(page_tiles("$other$proper", release_lamp()), " ") == "right/{x}/{y}/{z}"
+    assert page_tiles("$proper$proper", release_lamp()).is_empty()
+    assert page_tiles(proper.replace("Lamp", "Other"), release_lamp()).is_empty()
+    assert page_tiles(proper.replace("width:64", "width:32"), release_lamp()).is_empty()
+    assert page_tiles(proper.replace("pieces:", "other:"), release_lamp()).is_empty()
+    assert page_tiles(proper.replace("mostKiB:1e3", "mostKiB:0"), release_lamp()).is_empty()
+}
+
+test "trial page: the addresses of tiles are known by their numbers" {
+    let tiles = page_tiles(probe_player_tiles(PROBE_TILES), release_lamp())
+    assert std.text.join(tiles, " ") == "https://Tiles.invalid/day/{z}/{x}/{y}.bin?key=1 near/{y}-{x}-{z} ../a b/{z}/{x}/{y}"
+    let paths = [page_fixed(page_sample(tile, "1"), page_sample(tile, "2")) for tile in tiles]
+    assert page_tile(paths, "https://Tiles.invalid/day/3/40/5.bin?key=1") && page_tile(paths, "near/1-2-3")
+    for url in ["https://Tiles.invalid/day/3/40/5.bin", "https://Tiles.invalid/day/3/40/.bin?key=1", "https://Tiles.invalid/day/3/40/5.bin?key=12", "https://Tiles.invalid/Day/3/40/5.bin?key=1", "https://Tiles.invalid/night/3/40/5.bin?key=1", ""] {
+        assert !page_tile(paths, url)
+    }
+}
+
+test "trial page: read escaped tile names exactly as the page reads them" {
+    let host = r#"tiles:[{address:"q\"s/{x}/{y}/{z}",mostKiB:8},{address:"a\\b/{z}/{x}/{y}",mostKiB:8},{address:"caf\u00e9/{z}/{x}/{y}",mostKiB:8}]"#
+    let names = page_tiles(probe_player_tiles(host), release_lamp())
+    assert names.len() == 3 && names[0] == "q\"s/{x}/{y}/{z}" && names[1] == "a\\b/{z}/{x}/{y}" && names[2] == "café/{z}/{x}/{y}"
+    assert page_tiles(probe_player_tiles("tiles:[{address:\"broken\\"), release_lamp()).is_empty()
+    assert page_tiles(probe_player_tiles(r#"tiles:[{address:"\q",mostKiB:8},{noaddress:"elsewhere",mostKiB:8}]"#), release_lamp()).is_empty()
+}
+
+test "trial page: a coordinate ends before the first digit of a suffix" {
+    let tiles = [page_fixed("tiles/10/11.bin", "tiles/20/22.bin")]
+    assert page_tile(tiles, "tiles/30/415.bin")
+    assert !page_tile(tiles, "tiles/3/415.bin") && !page_tile(tiles, "tiles/30/4.bin")
+}
+
+test "trial page: only the coordinate positions may vary" {
+    let addresses = [page_fixed("https://rend-x.invalid/rend-z/1/1?tag=rend-y#one", "https://rend-x.invalid/rend-z/2/2?tag=rend-y#one")]
+    assert page_tile(addresses, "https://rend-x.invalid/rend-z/40/5?tag=rend-y")
+    assert !page_tile(addresses, "https://rend-x.invalid/999/40/5?tag=rend-y")
+    assert !page_tile(addresses, "https://rend-x.invalid/rend-z/40/4294967296?tag=rend-y")
+    assert page_sample("p/{x}/{z}/{x}/{y}", "1") == "p/1/1/{x}/1"
+    assert page_fixed("a/1", "a/3").is_empty()
+    assert page_fixed("a/1", "a/22").is_empty()
+}
+
+/// Asks for something from the page or from a worker and complains about any answer but an empty tile.
+priv const PROBE_ASKS: str = r#"
+async function ask(url) {
+    const said = await fetch(url).then(r => r.arrayBuffer().then(b => r.status + "/" + b.byteLength), String)
+    if (said !== "204/0") throw Error("a tile came as " + said)
+}
+const url = new URL("PLACE", document.baseURI).href
+if (WORKER) new Worker(URL.createObjectURL(new Blob([ask + ";ask('" + url + "').catch(e => postMessage(e.message))"]))).onmessage = e => console.error(e.data)
+else ask(url)"#
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: each tile counts as one that the server does not have, and all else is still refused" {
+    provide { std.sys.Host } {
+        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(html_deflate(std.bytes.of_str(probe_player_tiles(PROBE_TILES))))}</script>"
+        for kind in ["chromium", "webkit"] { for worker in ["true", "false"] {
+            for (place, said) in [
+                ("https://tiles.invalid/day/3/40/5.bin?key=1", ""), ("https://tiles.invalid/night/3/40/5.bin?key=1", "asked for https://tiles.invalid/night/3/40/5.bin?key=1"),
+                // Beside the page, where a file of the same name is not read. Nor is it when a page names it in full.
+                ("near/5-40-3", ""), ("../a b/3/40/5", ""), ("near/5-40-x", "asked for https://page.invalid/near/5-40-x"), ("SECRET", "refused"),
+            ] {
+                probe_place(host, kind, worker, place, said)?
+            }
+        } }
+    }
+}
+
+priv fn probe_place(host: str, kind: str, worker: str, place: str, said: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    try { std.sys.Fs.create_dir_mode("${made.dir}/near", STORE_FOLDER)? } catch { std.sys.IoError { .. } => fail Invalid { message: "no folder" } }
+    for name in ["5-40-3", "5-40-x"] { build_write("${made.dir}/near/$name", "private")? }
+    let code = PROBE_ASKS.replace("WORKER", worker).replace("PLACE", if place == "SECRET" { "file://${made.dir}/near/5-40-3" } else { place })
+    let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
+    let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
+        .Ran { .. } => ""
+        .Broke { message } => message
+        .Unseen { message } => "unseen: $message"
+    }
+    // Each browser has its own words for a file that it does not read.
+    if place == "SECRET" && done != "" && !done.starts_with("unseen") && !done.contains("a tile came as 2") { done = "refused" }
+    if done != said && (said == "" || !done.contains(said)) {
+        fail Invalid { message: "$kind worker=$worker at $place expected '$said', got '$done'" }
+    }
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: each tile keeps the literals the browser sees" {
+    provide { std.sys.Host } {
+        let tiles = r#"tiles:[{address:"tiles/rend-x/{z}/{x}/{y}",mostKiB:8},{address:"https://REND-X.invalid/{z}/{x}/{y}",mostKiB:8},{address:"tiles/{z}/{x}/{y}?tag=rend-z",mostKiB:8},{address:"rend-x/{z}/../{x}/{y}",mostKiB:8},{address:"q\"s/{z}/{x}/{y}",mostKiB:8},{address:"a\\b/{z}/{x}/{y}",mostKiB:8},{address:"map/{z}0/{x}{y}#here",mostKiB:8},{address:"https://tile.invalid:{z}/{x}/{y}",mostKiB:8}]"#
+        assert page_tiles(probe_player_tiles(tiles), release_lamp()).len() == 8
+        let host = "<script type=\"text/plain\" id=\"host\">${html_embed(html_deflate(std.bytes.of_str(probe_player_tiles(tiles))))}</script>"
+        for kind in ["chromium", "webkit"] {
+            for place in ["tiles/rend-x/3/40/5", "https://rend-x.invalid/3/40/5", "tiles/3/40/5?tag=rend-z", "rend-x/40/5", "q%22s/3/40/5", "a/b/3/40/5", "map/30/405#here", "https://tile.invalid:3434/40/5"] {
+                probe_place(host, kind, "false", place, "")?
+            }
+            for place in ["999/40/5", "tiles/3/40/5?tag=3", "map/3/405"] {
+                probe_place(host, kind, "true", place, "asked for https://page.invalid/$place")?
+            }
+        }
+    }
+}
+
 /// Closes the window as a player does.
 priv fn probe_shut(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
     let page = p.page.clone()
@@ -206,6 +324,39 @@ test "trial page: it opens offline with its save, keeps progress and then forget
             let empty = page_trial(kind, program, TrialAsk { save: .None, ..ask })?
             assert empty.save.is_none()
         }
+    }
+}
+
+/// Opens a page that reads its save first of all, has it do something, closes the window and returns what it read and what is left.
+priv fn probe_leave(kind: str, does: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid, Unshown } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    let early = "<!doctype html><script>const first = localStorage.getItem('rend.lamp')</script>"
+    let path = lab_page(made.dir, probe_page(release_lamp(), 5, "").replace("<!doctype html>", early))?
+    let ask = TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .Some(3) }
+    let (p, _) = page_open(kind, page_browser(kind, false)?, false, ask)?
+    defer page_close(move p)
+    let first = page_look(mut p, "function () { $does; return first }", PAGE_ANSWER)?.as_str() ?? "nothing"
+    probe_shut(mut p)?
+    let left = page_save(mut p)?
+    "$kind read $first and left ${if left is .Some(word) { "$word" } else { "nothing" }}"
+}
+
+// Chromium used to lose the save about once in four times, so one good run says little.
+@tag("browser")
+@timeout(ms: 240000)
+test "trial page: every page shares its storage with the one that looks for the last save" {
+    provide { std.sys.Host } {
+        for _ in 0..16 { assert probe_leave("chromium", "localStorage.setItem('rend.lamp', '5')")? == "chromium read 3 and left 5" }
+        assert probe_leave("webkit", "localStorage.setItem('rend.lamp', '5')")? == "webkit read 3 and left 5"
+    }
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: a save that the game removed does not come back" {
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] { assert probe_leave(kind, "localStorage.removeItem('rend.lamp')")? == "$kind read 3 and left nothing" }
     }
 }
 

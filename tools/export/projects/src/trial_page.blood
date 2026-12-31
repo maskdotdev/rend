@@ -8,11 +8,19 @@ namespace projects
 priv const PAGE_PATIENCE: u64 = 15 * SERVE_SECOND // until the game has drawn
 priv const PAGE_ANSWER: u64 = 30 * SERVE_SECOND // for the page to load, and for any one answer
 priv const PAGE_FRAMES: u64 = 30 // how long a game draws before its receipt
+priv const PAGE_PAINTED: u64 = 120 // and how long one whose painters begin meanwhile
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers on the fourth, and it ends when
 /// the third closes, which happens with this program, however that ends. The folder goes last. Only an unusual end says something.
 priv const TRIAL_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log" || tail -n 1 "$dir/log" >&2; rm -rf "$dir""#
 /// All but files. An offline WebKit would not open files either, so there each request is refused by itself.
 priv const PAGE_FAR: str = "^(?!file:|data:|blob:|about:)"
+/// Where a page with tiles seems to lie. No browser fetches from beside a file, not even to be told that nothing is there. The name
+/// can never belong to a server, and every request to it is answered or refused here.
+priv const PAGE_HOME: str = "https://page.invalid/"
+/// Let the browser resolve ordinary URLs, including dot segments, escaped paths and port numbers.
+priv const PAGE_PLACES: str = r#"function () {
+    return { places: TILES.map(tile => new URL(tile, HOME).href) }
+}"#
 /// Copies the canvas after some frames. Only the game can choose its context, and the buffer of a WebGL one may be gone as soon as
 /// the picture is on the screen. Then a screenshot counts, but only of a canvas that fills the page.
 priv const PAGE_CANVAS: str = r#"async function () {
@@ -56,12 +64,15 @@ priv struct TrialPage {
     webkit: bool, windowed: bool, width: u64, height: u64, path: str, address: str,
     /// Where the page keeps its save, and what it held when it was last read.
     slot: str, save: Option<u64>,
-    /// What the page does before its own program.
-    begins: str,
+    /// What the page does before its own program, and the save that only the first visit gives it there.
+    begins: str, gives: str,
     /// Hears the orders: a session of Chromium, or a page of WebKit in `context` whose target is in `targets`.
     page: str = "", context: str = "", targets: Vec<(str, str)> = [],
-    patience: u64 = PAGE_PATIENCE,
-    loaded: bool = false,
+    patience: u64 = PAGE_PATIENCE, frames: u64 = PAGE_FRAMES,
+    /// The addresses from the page and the fixed parts of each one after the browser has resolved it.
+    tiles: Vec<str> = [], places: Vec<Vec<str>> = [],
+    /// The page waits before its first script, or has loaded.
+    held: bool = false, loaded: bool = false,
     /// The window was closed, or the whole browser ended.
     gone: bool = false, ended: bool = false,
     /// The save was read after the player had left, so nothing can change it any more.
@@ -137,13 +148,19 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, options) ?? fail Unshown { message: "Cannot start $file" }
     let slot = explain_text(field(ask.contract, "save"), "web")
-    let begins = ""
+    let gives = ""
     if slot != "" { if ask.save is .Some(word) {
         let name = string_value(slot).encode()
-        begins = "if (location.protocol === 'file:' && localStorage.getItem($name) === null) localStorage.setItem($name, '$word')"
+        gives = "if (location.protocol === 'file:' && localStorage.getItem($name) === null) localStorage.setItem($name, '$word')"
     } }
+    // A page that cannot be read says so when it opens.
+    let page = path_read(ask.path) ?? ""
+    let tiles = page_tiles(export_host(page) ?? "", ask.contract)
+    let begins = if tiles.is_empty() { "" } else { "Object.defineProperty(document, 'baseURI', { value: ${string_value(PAGE_HOME).encode()} })" }
+    let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
     TrialPage { child: move child, webkit: kind == "webkit", windowed, width: release_number(field(ask.contract, "width").encode()) ?? 0, height: release_number(field(ask.contract, "height").encode()) ?? 0,
-        path: ask.path.clone(), address: launch_address(ask.path), slot, save: ask.save, begins }
+        path: ask.path.clone(), address: launch_address(ask.path), slot, save: ask.save, begins, gives,
+        frames, tiles }
 }
 
 /// Closes the browser with everything that its pages stored.
@@ -195,7 +212,10 @@ priv fn page_watch(mut p: TrialPage, session: str) fails { Invalid } {
         ("Runtime.enable", "{}"), ("Log.enable", "{}"), ("Network.enable", "{}"),
         ("Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}"),
         ("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}"), ("Runtime.runIfWaitingForDebugger", "{}"),
-    ] { let _ = page_send(mut p, one.0, one.1)? }
+    ] {
+        if one.0 == "Runtime.runIfWaitingForDebugger" && !p.tiles.is_empty() { let _ = page_send(mut p, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"http*\"}]}")? }
+        let _ = page_send(mut p, one.0, one.1)?
+    }
     p.page = before
 }
 
@@ -207,7 +227,8 @@ priv fn page_dress(mut p: TrialPage, page: str, target: str) fails { Invalid } {
     for method in ["Page.enable", "Runtime.enable", "Console.enable", "Network.enable"] { let _ = page_send(mut p, method, "{}")? }
     let _ = page_send(mut p, "Network.setInterceptionEnabled", "{\"enabled\":true}")?
     let _ = page_send(mut p, "Network.addInterception", "{\"url\":${string_value(PAGE_FAR).encode()},\"stage\":\"request\",\"isRegex\":true}")?
-    if p.begins != "" { let _ = page_send(mut p, "Page.setBootstrapScript", "{\"source\":${string_value(p.begins).encode()}}")? }
+    let begins = "${p.begins}\n${p.gives}".trim().clone()
+    if begins != "" { let _ = page_send(mut p, "Page.setBootstrapScript", "{\"source\":${string_value(begins).encode()}}")? }
     let _ = page_send(mut p, "Target.resume", "{\"targetId\":\"$target\"}")?
     p.page = before.0
     if before.1 != "" { page_moved(mut p, page, before.1) }
@@ -227,6 +248,7 @@ priv fn page_moved(mut p: TrialPage, page: str, target: str) {
 
 /// Opens the page and returns the SHA-256 of what it has drawn after a while.
 priv fn page_present(mut p: TrialPage) -> str needs { std.sys.Clock } fails { Invalid } {
+    page_places(mut p)?
     page_visit(mut p)?
     let until = std.sys.Clock.now() + p.patience
     loop {
@@ -235,23 +257,39 @@ priv fn page_present(mut p: TrialPage) -> str needs { std.sys.Clock } fails { In
         if std.sys.Clock.now() > until { fail Invalid { message: "the game drew nothing within ${p.patience / SERVE_SECOND} seconds" } }
         std.sys.Clock.sleep(std.time.millis(50))
     }
-    let shown = page_shown(mut p, PAGE_FRAMES)?
+    let shown = page_shown(mut p, p.frames)?
     page_checked(p)?
     let picture = shown ?? fail Invalid { message: "the game stopped drawing" }
     if picture.0 != p.width || picture.1 != p.height { fail Invalid { message: "the game draws ${picture.0}x${picture.1}, expected ${p.width}x${p.height}" } }
     export_sha(picture.2)
 }
 
+/// Opens the page and waits until it has loaded. A script that asks Chromium for the storage as soon as a page begins can get one
+/// that no other page shares. Nothing reports that, and what the game saves there ends with its window. So the page stops before its
+/// first script until Chromium has also answered that it went there.
 priv fn page_visit(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
+    p.held = false
     p.loaded = false
+    let stop = ""
+    if !p.webkit && p.slot != "" {
+        let _ = page_order(mut p, "Debugger.enable", "{}", PAGE_ANSWER)?
+        let source = string_value("debugger\n${p.gives}").encode()
+        stop = field(page_order(mut p, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":$source}", PAGE_ANSWER)?, "identifier").encode()
+    }
     let url = string_value(p.address).encode()
     let went = if p.webkit { page_order(mut p, "Playwright.navigate", "{\"url\":$url,\"pageProxyId\":\"${p.page}\"}", PAGE_ANSWER)? } else { page_order(mut p, "Page.navigate", "{\"url\":$url}", PAGE_ANSWER)? }
     let until = std.sys.Clock.now() + PAGE_ANSWER
     if explain_text(went, "errorText") != "" { fail Invalid { message: "the page does not open: ${explain_text(went, "errorText")}" } }
     while !p.loaded {
         page_checked(p)?
+        // Without its debugger the page goes on, and the game never runs under it.
+        if p.held { p.held = false; let _ = page_send(mut p, "Debugger.disable", "{}")? }
         if !page_heard(mut p, until)? { fail Invalid { message: "the page did not load within ${PAGE_ANSWER / SERVE_SECOND} seconds" } }
     }
+    // From here on the storage belongs to the game. An old save must not come back when the page opens again.
+    if stop != "" { let _ = page_order(mut p, "Page.removeScriptToEvaluateOnNewDocument", "{\"identifier\":$stop}", PAGE_ANSWER)? }
+    else if p.gives != "" { let _ = page_order(mut p, "Page.setBootstrapScript", "{\"source\":${string_value(p.begins).encode()}}", PAGE_ANSWER)? }
+    p.gives = ""
 }
 
 priv fn page_checked(p: TrialPage) fails { Invalid } { if !p.problems.is_empty() { fail Invalid { message: std.text.join(p.problems, "; ") } } }
@@ -434,6 +472,7 @@ priv fn page_over(mut p: TrialPage) -> Invalid {
 priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Invalid } {
     let params = field(said, "params")
     match explain_text(said, "method") {
+        "Debugger.paused" => if of == p.page { p.held = true }
         "Page.loadEventFired" => if of == p.page { p.loaded = true }
         "Runtime.exceptionThrown" => {
             let details = field(params, "exceptionDetails")
@@ -448,7 +487,19 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
         "Console.messageAdded" => if explain_text(field(params, "message"), "level") == "error" { p.problems.push(trial_line(explain_text(field(params, "message"), "text"))) }
         "Network.requestWillBeSent" => if !p.webkit { page_asked(mut p, explain_text(field(params, "request"), "url")) }
         "Network.webSocketCreated" => page_asked(mut p, explain_text(params, "url"))
-        "Network.requestIntercepted" => {
+        // Only a page with tiles pauses its requests here.
+        "Fetch.requestPaused" => {
+            let before = p.page.clone()
+            let request = field(params, "requestId").encode()
+            p.page = of.clone()
+            let _ = if page_tile(p.places, explain_text(field(params, "request"), "url")) {
+                page_send(mut p, "Fetch.fulfillRequest", "{\"requestId\":$request,\"responseCode\":204,\"responseHeaders\":[{\"name\":\"access-control-allow-origin\",\"value\":\"*\"}]}")?
+            } else { page_send(mut p, "Fetch.continueRequest", "{\"requestId\":$request}")? }
+            p.page = before
+        }
+        "Network.requestIntercepted" => if page_tile(p.places, explain_text(field(params, "request"), "url")) {
+            let _ = page_send(mut p, "Network.interceptRequestWithResponse", "{\"requestId\":${field(params, "requestId").encode()},\"content\":\"\",\"base64Encoded\":false,\"mimeType\":\"text/plain\",\"status\":204,\"statusText\":\"No Content\",\"headers\":{\"access-control-allow-origin\":\"*\"}}")?
+        } else {
             page_asked(mut p, explain_text(field(params, "request"), "url"))
             let _ = page_send(mut p, "Network.interceptRequestWithError", "{\"requestId\":${field(params, "requestId").encode()},\"errorType\":\"General\"}")?
         }
@@ -466,7 +517,94 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
 
 priv fn page_asked(mut p: TrialPage, url: str) {
     for near in ["file:", "data:", "blob:", "about:"] { if url.starts_with(near) { return } }
+    if page_tile(p.places, url) { return }
     p.problems.push("the game asked for $url")
+}
+
+/// The addresses in the settings of a page's painted pieces, such as `https://host/{z}/{x}/{y}`.
+priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
+    // The adapter may have addresses of its own. Only the player's pieces.tiles can supply these.
+    if !host.contains("tiles:[") { return [] }
+    let key = "={name:"
+    let title = ",title:${field(contract, "title").encode()},width:"
+    let start = 0u64
+    let at = export_find(host, key, 0)
+    while at < host.len() {
+        let (_, after) = export_quoted(host, at + key.len()) ?? ("", at + key.len())
+        if host[after..].starts_with(title) {
+            if start != 0 { return [] }
+            start = at + 1
+        }
+        at = export_find(host, key, after)
+    }
+    if start == 0 { return [] }
+    let settings = (export_settings_at(host, start) ?? return []).all
+    for name in ["width", "height"] {
+        if core_integer(field(settings, name)) != core_integer(field(contract, name)) { return [] }
+    }
+    let tiles = pieces_tiles(field(settings, "pieces"), "page") ?? return []
+    [explain_text(tile, "address") for tile in tiles.view_of()]
+}
+
+/// Like the player, replace the first occurrence of each coordinate.
+priv fn page_sample(tile: str, digit: str) -> str {
+    let out = tile.clone()
+    for name in ["{z}", "{x}", "{y}"] {
+        let at = export_find(out, name, 0)
+        if at < out.len() { out = "${out[..at]}$digit${out[at + name.len()..]}" }
+    }
+    out
+}
+
+/// Only the digits that change between two requests stand for numbers. A literal in the path, host or query cannot
+/// turn into a coordinate, even if another component went away with a "..". Fragments never reach the server.
+priv fn page_fixed(a: str, b: str) -> Vec<str> {
+    let end = export_find(a, "#", 0)
+    if end != export_find(b, "#", 0) || end == 0 { return [] }
+    let parts: Vec<str> = []
+    let at: u64 = 0
+    for i in 0..end {
+        if a.byte(i) == b.byte(i) { continue }
+        if a.byte(i) != '1' || b.byte(i) != '2' || parts.len() >= 3 { return [] }
+        parts.push(a[at..i].clone())
+        at = i + 1
+    }
+    parts.push(a[at..end].clone())
+    parts
+}
+
+priv fn page_places(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
+    if p.tiles.is_empty() { return }
+    let samples: Vec<str> = []
+    for tile in p.tiles { for digit in ["1", "2"] { samples.push(string_value(page_sample(tile, digit)).encode()) } }
+    let tiles = "[${std.text.join(samples, ",")}]"
+    let said = page_look(mut p, PAGE_PLACES.replace("HOME", string_value(PAGE_HOME).encode()).replace("TILES", tiles), PAGE_ANSWER)?
+    let places = player_items(said, "places")
+    if places.len() != samples.len() { fail Invalid { message: "the browser did not resolve the tile addresses" } }
+    p.places = [page_fixed(places[2 * i].as_str() ?? "", places[2 * i + 1].as_str() ?? "") for i in 0..p.tiles.len()]
+}
+
+/// At most three u32 numbers. A literal may start with digits and two numbers may be side by side.
+priv fn page_matches(parts: [str], url: str) -> bool {
+    if parts.len() == 0 || !url.starts_with(parts[0]) { return false }
+    let at = parts[0].len()
+    if parts.len() == 1 { return url.len() == at }
+    let number: u64 = 0
+    for i in at..std.num.min(at + 10, url.len()) {
+        let d = url.byte(i)
+        if d < '0' || d > '9' { break }
+        number = number * 10 + (d - '0').to_u64()
+        if number > 0xffffffff { break }
+        if page_matches(parts[1..], url[i + 1..]) { return true }
+        if number == 0 { break }
+    }
+    false
+}
+
+priv fn page_tile(places: [Vec<str>], url: str) -> bool {
+    let end = export_find(url, "#", 0)
+    for parts in places { if page_matches(parts, url[..end]) { return true } }
+    false
 }
 
 /// The first line, without the place in the program.

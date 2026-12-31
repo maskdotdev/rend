@@ -2,6 +2,10 @@
 // page. Blood chooses every stop, checks the state and the picture and keeps what the player's save key actually downloaded.
 namespace projects
 
+/// The middle of the button that saves in a game with V, or null.
+priv const EVIDENCE_BUTTON: str = r#"function () { const at = document.getElementById("save")?.getBoundingClientRect()
+return at ? [Math.round(at.x + at.width / 2), Math.round(at.y + at.height / 2)] : null }"#
+
 /// As in the page tests, a turn of the clock need not wait for a screen. Skip GPU work between the pictures we read back.
 /// Repaint with no time elapsed, even if the game has been still for a while.
 priv const EVIDENCE_CLOCK: str = r#"{ let next, now = 100, looking = false
@@ -95,7 +99,8 @@ priv fn evidence_data(shown: std.json.Value, key: str) -> Vec<u8> fails { Invali
     std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? fail Invalid { message: "The page gave invalid $key" }
 }
 
-/// Send V through the browser's keyboard and follow its download to completion. The download can finish before key-up.
+/// Save as a player would, with V or the page's own button, and follow the download to completion. It can finish before the
+/// key or the mouse is let go.
 priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs { std.sys.Clock, std.sys.Fs } fails { Invalid } {
     let dir = "$folder/download"
     build_make(dir)?
@@ -106,10 +111,15 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
     } else {
         let _ = page_order(mut p, "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":$path,\"eventsEnabled\":true}", PAGE_ANSWER)?
     }
-    let key = r#""code":"KeyV","key":"v","modifiers":0,"windowsVirtualKeyCode":86"#
-    let kind = if p.webkit { "keyDown" } else { "rawKeyDown" }
-    let down = page_send(mut p, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",$key}")?
-    let up = page_send(mut p, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",$key}")?
+    let place = page_look(mut p, EVIDENCE_BUTTON, PAGE_ANSWER)?
+    let button = place.is_array()
+    let event = if button { "Input.dispatchMouseEvent" } else { "Input.dispatchKeyEvent" }
+    let what = if button { "\"x\":${typed_at(place, 0)},\"y\":${typed_at(place, 1)},\"button\":\"left\",\"clickCount\":1" }
+        else { r#""code":"KeyV","key":"v","modifiers":0,"windowsVirtualKeyCode":86"# }
+    let kinds = if button { if p.webkit { ["down", "up"] } else { ["mousePressed", "mouseReleased"] } }
+        else { [if p.webkit { "keyDown" } else { "rawKeyDown" }, "keyUp"] }
+    let down = page_send(mut p, event, "{\"type\":\"${kinds[0]}\",$what}")?
+    let up = page_send(mut p, event, "{\"type\":\"${kinds[1]}\",$what}")?
     let until = std.sys.Clock.now() + 10 * SERVE_SECOND
     let id = ""
     loop {
@@ -117,7 +127,7 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
         page_note(mut p, of, said)?
         page_checked(p)?
         let order = field(said, "id").as_u64() ?? 0
-        if (order == down || order == up) && has(said, "error") { fail Invalid { message: "Cannot send V: ${field(said, "error").encode()}" } }
+        if (order == down || order == up) && has(said, "error") { fail Invalid { message: "Cannot save: ${field(said, "error").encode()}" } }
         let params = field(said, "params")
         let name = explain_text(params, if p.webkit { "uuid" } else { "guid" })
         match explain_text(said, "method") {

@@ -1,0 +1,53 @@
+namespace rend
+
+// Pictures that a game shows by name, each from a file of its own in the folder that `library` in its export.json names. The build
+// writes a constant for each into `rend.art`. The player loads what is in view and keeps what fits on the graphics card, and no
+// world ever learns which one is there.
+//
+// Only a game with a library is built with this file.
+
+const LIBRARY_PAGE: u32 = 15
+
+/// One picture and its size in texels. `id` comes from the name of its file, so a world that keeps one still means the same
+/// picture after others were added.
+@derive(Copy, Eq) @repr(C)
+pub struct Picture { id: u32, width: u32, height: u32 }
+
+/// The pictures that a game will show soon. The player brings these once everything in view is there.
+pub struct Coming { priv count: u32, priv ids: [u32; 64], priv due: [u32; 64] }
+
+pub fn Coming.new() -> Coming { Coming { count: 0, ids: [0; 64], due: [0; 64] } }
+/// `in_ms` says when it will show, as far as anybody can tell. More than 64 are ignored.
+pub fn Coming.add(mut a: Coming, p: Picture, in_ms: u32) {
+    let at = a.count.to_u64()
+    if at == a.ids.len() { return }
+    a.ids[at] = p.id
+    a.due[at] = in_ms
+    a.count += 1
+}
+pub fn Coming.len(a: Coming) -> u64 { a.count.to_u64() }
+/// The number of a picture and when it will show.
+pub fn Coming.at(a: Coming, i: u64) -> (u32, u32) { (a.ids[i], a.due[i]) }
+
+/// Shows a picture around a point, as `put` does with a piece of the atlas.
+pub fn Canvas.art(mut c: Canvas, p: Picture, at: Put) {
+    let from = c.count
+    c.put(Rect { x: 0, y: 0, w: p.width, h: p.height }, at)
+    c.named(p, from)
+}
+
+/// Shows a picture over an area, as `sprite` does.
+pub fn Canvas.art_over(mut c: Canvas, p: Picture, to: Area, color: u32 = 0xffffffff, flash: u32 = 0, outline: u32 = 0, mirror: bool = false) {
+    let from = c.count
+    c.sprite(to, Rect { x: 0, y: 0, w: p.width, h: p.height }, color, flash, outline, mirror)
+    c.named(p, from)
+}
+
+/// Nothing was added for a picture that is off the stage.
+@inline
+priv fn Canvas.named(mut c: Canvas, p: Picture, from: u32) {
+    if c.count == from { return }
+    let at = from.to_u64()
+    c.quads[at].from = p.id
+    c.quads[at].effect = c.quads[at].effect & ~0xf00000 | LIBRARY_PAGE << 20
+}

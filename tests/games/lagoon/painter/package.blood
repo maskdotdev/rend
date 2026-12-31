@@ -1,0 +1,1 @@
+Package { name: "lagoon_painter", caps: [], deps: [Dep { name: "rend" }, Dep { name: "map", source: .Path { path: "../../../../packages/map" } }] }

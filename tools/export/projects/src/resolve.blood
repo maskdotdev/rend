@@ -73,7 +73,7 @@ priv fn normalized(raw: std.json.Value, config: str, location: Location, rendere
         add(mut out, if has(input, key) { input } else { base }, key)
     }
     for key in ["music", "settings", "reader"] { add(mut out, extra, key) }
-    for key in ["screen", "fingers", "wheel", "typing", "pictures", "messages", "recorder", "room"] { add(mut out, input, key) }
+    for key in ["screen", "fingers", "wheel", "typing", "pictures", "pieces", "library", "messages", "recorder", "room"] { add(mut out, input, key) }
     for key in ["frameWords", "frameSpan", "presentation"] { add(mut out, views.selected, key) }
     Resolved { project: out.finish(), renderers: views.renderers }
 }

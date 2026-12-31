@@ -9,10 +9,28 @@ priv const PACKET_NEXT: str = "#line 4\n"
 /// literal sampler at each read. CLIPS and PAGES are lines for all of them, PAGE is one for each page and
 /// PICK chooses the one to run.
 priv fn packet_quads(text: str, pages: u64, clips: bool) -> str {
-    packet_pages(text, pages, clips, true, 0)
+    packet_pages(text, pages, clips, true, 0, false)
 }
 
-priv fn packet_pages(text: str, pages: u64, clips: bool, outlines: bool, font_first: u64) -> str {
+/// Opens the lines for painted pieces and for a library, before the other marks are read. Pages 14 and 15 have to be told from the
+/// atlas even when that is a single page.
+priv fn packet_pieces(text: str, pages: u64, pieces: bool, beside: bool, library: bool) -> str {
+    if !pieces && !library { return text.clone() }
+    let out = if pieces { text.replace("// @PIECES@ ", "") } else { text.clone() }
+    if library { out = out.replace("// @LIBRARY@ ", "") }
+    if beside { out = out.replace("// @BESIDE@ ", "") }
+    if pages < 2 { out = out.replace("// @PAGES@ ", "") }
+    out
+}
+
+/// Opens the lines for the numbers of a picture. They lie in the table of clip boxes, so that is there also without clips.
+priv fn packet_values(text: str, values: bool, clips: bool) -> str {
+    if !values { return text.clone() }
+    let out = text.replace("// @VALUES@ ", "")
+    if clips { out } else { out.replace("// @CLIPS@ layout(", "layout(") }
+}
+
+priv fn packet_pages(text: str, pages: u64, clips: bool, outlines: bool, font_first: u64, repeats: bool) -> str {
     let bytes: [u8] = text
     let out = std.bytes.Bytes.with_capacity(bytes.len())
     let at = 0u64
@@ -20,7 +38,7 @@ priv fn packet_pages(text: str, pages: u64, clips: bool, outlines: bool, font_fi
         let end = packet_line(bytes, at)
         let next = end + packet_break(bytes, end)
         // Only a plain line feed ends a marked line.
-        let marked = end < bytes.len() && bytes[end] == 10 && packet_marked(text[at..end], pages, clips, outlines, font_first, mut out)
+        let marked = end < bytes.len() && bytes[end] == 10 && packet_marked(text[at..end], pages, clips, outlines, font_first, repeats, mut out)
         if !marked { out.push_bytes(bytes[at..next]) }
         at = next
     }
@@ -28,19 +46,21 @@ priv fn packet_pages(text: str, pages: u64, clips: bool, outlines: bool, font_fi
 }
 
 /// Writes what stands in place of a marked line. Any other line is left to the caller.
-priv fn packet_marked(line: str, pages: u64, clips: bool, outlines: bool, font_first: u64, mut out: std.bytes.Bytes) -> bool {
+priv fn packet_marked(line: str, pages: u64, clips: bool, outlines: bool, font_first: u64, repeats: bool, mut out: std.bytes.Bytes) -> bool {
     let spaces = 0u64
     while spaces < line.len() && line.byte(spaces) == 32 { spaces += 1 }
     let indent = line[0..spaces]
     let rest = line[spaces..line.len()]
-    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS"] {
+    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "OUTLINES", "FONTS", "REPEATS", "PIECES", "BESIDE", "LIBRARY", "VALUES"] {
         let mark = "// @${name}@ "
         if !rest.starts_with(mark) { continue }
+        // packet_pieces and packet_values have opened these where a game asks for them.
+        if name == "PIECES" || name == "BESIDE" || name == "LIBRARY" || name == "VALUES" { return true }
         let code = rest[mark.len()..rest.len()]
         if name == "FONTS" {
             if font_first > 0 { packet_own(indent,code,font_first,mut out) }
-        } else if name == "CLIPS" || name == "OUTLINES" {
-            if (name == "CLIPS" && clips) || (name == "OUTLINES" && outlines) { out.push_str("${indent}${code}\n") }
+        } else if name == "CLIPS" || name == "OUTLINES" || name == "REPEATS" {
+            if (name == "CLIPS" && clips) || (name == "OUTLINES" && outlines) || (name == "REPEATS" && repeats) { out.push_str("${indent}${code}\n") }
         } else if pages > 1 {
             if name == "PAGES" { out.push_str("${indent}${code}\n") }
             else if name == "PAGE" { for page in 1..pages { packet_own(indent, code, page, mut out) } }
@@ -103,9 +123,9 @@ priv fn packet_break(bytes: [u8], at: u64) -> u64 {
 }
 
 /// Reads a shader. Damaged UTF-8 becomes U+FFFD, as it does in Node. `pages` is 0 for a shader without marks.
-priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_code(root: str, file: str, pages: u64, clips: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let text = std.text.from_utf8_lossy(packet_read(root, file)?)
-    if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(text, pages, clips)) }
+    if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(packet_values(packet_pieces(text, pages, pieces, beside, library), values, clips), pages, clips)) }
 }
 
 @derive(Copy)
@@ -139,14 +159,18 @@ priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
 
 /// The web renderer adds three lines of its own and counts errors from the line after them. With `numbered` a compiler
 /// also says which file of the game it means, counted from one.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlines: bool, font_first: u64, adaptive_first: u64, numbered: bool, stock: PacketVariants, packages: std.json.Value, repeats: bool, pieces: bool = false, beside: bool = false, values: bool = false, library: bool = false) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
+    let parted = false
+    if packages.len() > 0 { for file in files[1..] { parted = parted || std.text.from_utf8_lossy(packet_read(root, file)?).contains("#define REND_SPLIT ") } }
+    let glue = material_glue(packages, files.len(), parted)
     for i in 0..files.len() {
+        if i > 0 { out.push_str(glue[i - 1]) }
         if i > 0 { out.push_str(if numbered { "\n#line 4 $i\n" } else { "\n${PACKET_NEXT}" }) }
         // Only the first file is shared and has marks.
         if i == 0 && pages > 0 {
             let text = std.text.from_utf8_lossy(packet_read(root,files[i])?)
-            let shader = packet_pages(text, pages, clips, outlines, font_first)
+            let shader = packet_pages(packet_values(packet_pieces(text, pages, pieces, beside, library), values, clips), pages, clips, outlines, font_first, repeats)
             // Defaults (0,0) keep a full texture and the ordinary preview.
             // Only streamed samplers pay for the rebased physical texture.
             if adaptive_first > 0 {
@@ -164,5 +188,6 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, outlin
             out.push_bytes(packet_lean(shader))
         } else { out.push_bytes(packet_code(root, files[i], 0, false)?) }
     }
+    out.push_str(glue[files.len() - 1])
     std.bytes.Bytes.into_vec(move out)
 }

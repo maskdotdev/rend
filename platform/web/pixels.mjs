@@ -54,10 +54,11 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 // Memory
 
 let context, game, presenter, hints, screenPad, ear, music, vibration, settings, witness, stopwatch;
-let reader, readerAt, deferred, pictures;
+let reader, readerAt, deferred, pictures, pieces, deskAt, library, libraryAt;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
+const codec = @CODEC@ ? createCodec(project.messages.codec, () => failure.hidden ? game : null, look, fail) : null;
 const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend_facts", runAt, SPAN, historyAt, HISTORY)) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
@@ -80,6 +81,8 @@ function look() {
   if (@SCREEN@) stage.bind(buffer, historyAt);
   if (@FINGERS@) fingers.bind(buffer, historyAt);
   if (@PICTURES@) pictures.bind(buffer, historyAt);
+  if (@PIECES@) pieces.bind(buffer, deskAt);
+  if (@LIBRARY@) library.bind(buffer, libraryAt);
   if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
@@ -201,6 +204,7 @@ function play(cues, delay) {
 // Input
 
 const down = new Set(); // held key codes
+const otherShift = @SHIFT@ && { ShiftLeft: "ShiftRight", ShiftRight: "ShiftLeft" };
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
 let iconPressed = 0, focused = true;
@@ -587,10 +591,30 @@ function step(delay, input, restoring) {
 
 // How much to draw and whether to keep still, as docs/drawing.md packs them. Only the picture hears of it.
 let detail = 0, calm = 0;
+// Until the player chooses, late pictures may lower the detail. Blood judges them and keeps its counts in `eased`.
+let eased = 0, chosen = true, dial, seen = 0, drawn = 0;
+
+function ease(tier) {
+  detail = tier << 16;
+  dial.value = 100 - 50 * tier;
+  dirty = true;
+}
+
+function judge(gap) {
+  // The card may answer for a picture one refresh later. A picture that stays the same says nothing about it.
+  if (frames !== seen) drawn = 2;
+  seen = frames;
+  if (drawn-- <= 0) return;
+  const next = game.rend_ease(eased, gap * 1000) >>> 0;
+  if ((next ^ eased) & 3 << 16) ease(next >> 16 & 3);
+  eased = next;
+}
 
 function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+  if (@PIECES@) pieces.settle(pixelsAt, @FRAME@);
+  if (@LIBRARY@) library.settle(pixelsAt, @FRAME@, surface.width, surface.height);
   if (@PACE@) stopwatch.mark("draw");
 }
 
@@ -661,6 +685,17 @@ const frame = guard((now) => {
     return;
   }
   if (@PICTURES@) pictures.upload();
+  if (@LIBRARY@) {
+    // Both share the time of one frame.
+    const begun = performance.now();
+    if (@PIECES@) pieces.upload(now);
+    library.upload(now, begun);
+    if (@PACE@) stopwatch.uploaded(begun);
+  } else if (@PIECES@) {
+    const begun = @PACE@ && performance.now();
+    pieces.upload(now);
+    if (@PACE@) stopwatch.uploaded(begun);
+  }
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
     if (!@VARIANTS@) resizeSurface();
@@ -690,6 +725,7 @@ const frame = guard((now) => {
   }
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
+  if (@DETAIL@ && !@PACE@ && !chosen) judge(loadedWall ? 0 : elapsed);
   // A one-off decode counts towards simulation time. Leave it out of the
   // display cadence estimate so interpolation survives a room change. A display is as fast as its quick pictures, so a few
   // late ones hardly count.
@@ -1004,12 +1040,22 @@ function install({ game: next, at, size }, paths) {
     formAt = next.blood_alloc(form.size * 4, 16) >>> 0;
     if (!formAt) throw Error("Could not allocate the text fields.");
   }
+  if (@PIECES@) {
+    deskAt = next.blood_alloc(next.rend_desk_size(), 16) >>> 0;
+    if (!deskAt) throw Error("Could not allocate the painted pieces.");
+  }
+  if (@LIBRARY@) {
+    libraryAt = next.blood_alloc(library.size(next), 16) >>> 0;
+    if (!libraryAt) throw Error("Could not allocate the library.");
+  }
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
   look();
+  if (@PIECES@) pieces.open(runAt, deskAt);
+  if (@LIBRARY@) library.open(runAt);
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
     reader.reset(readerAt, buffer);
@@ -1098,6 +1144,19 @@ function attach() {
   if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
   listen(canvas, "contextrestored", @MESSAGES@ ? restoredPicture : () => { dirty = true; });
 
+  // Windows and most browsers on a Mac report one release for two held Shift keys, so there it lets go of both. Linux
+  // reports each side, but Chrome there calls Shift released with the first. Any other event tells whether a release got
+  // lost, except for a finger, which never knows of the keyboard.
+  if (@SHIFT@) listen(window, "keydown keyup pointerdown pointermove", ({ type, code, shiftKey, pointerType }) => {
+    if (shiftKey || pointerType === "touch" || type === "keyup" && otherShift[code] && navigator.platform.startsWith("Linux")) return;
+    for (const side in otherShift) down.delete(side);
+  });
+  if (@SAVER@) {
+    const save = document.getElementById("save");
+    listen(save, "mousedown", event => event.preventDefault()); // the keyboard stays with the game
+    listen(save, "keydown", event => { if (/Enter|Space/.test(event.code)) event.stopPropagation(); });
+    listen(save, "click", () => { save.blur(); download(); });
+  }
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
     const { code, repeat } = event, key = bindings[code], idle = demo || watch;
@@ -1109,7 +1168,8 @@ function attach() {
     if (repeat || down.has(code)) return;
     if (@PRACTICE@ && !key && practiceKeys[code]) return practiceKey(code);
     if (code === "KeyF" && !key) return toggleFullscreen();
-    if (code === "KeyV") return download();
+    if (!@SAVER@ && code === "KeyV") return download();
+    if (@SHIFT@ && idle && otherShift[code]) return; // it may begin a shortcut of the system
     if (@VIBRATION@ && code === "KeyH" && !key) return vibration.toggle();
     if (@VIBRATION@ && key) vibration.device(null);
     if (@MUSIC@ && code === "KeyM" && !key) { music.mute(); if (!@SOUNDS@) return; }
@@ -1121,7 +1181,8 @@ function attach() {
       return;
     }
     down.add(code);
-    pace[TAPS] |= key;
+    // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
+    pace[TAPS] |= @SHIFT@ && down.has(otherShift[code]) ? key & ~bindings[otherShift[code]] : key;
   });
   if (@MUSIC@) listen(window, "pointerup keydown", () => {
     if (!watch && !demo) music.unlock();
@@ -1206,10 +1267,22 @@ async function start() {
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
     @VARIANTS@ && { game, at:allocate(160), worker:decoder.worker, mips });
+  if (@PIECES@) {
+    pieces = createPieces(project.pieces, ask, () => { dirty = true; }, graphics);
+    showPieces(pieces);
+    deskAt = allocate(game.rend_desk_size() / 4);
+  }
+  if (@LIBRARY@) {
+    library = createLibrary(project, ask, () => { dirty = true; }, graphics);
+    showLibrary(library);
+    libraryAt = allocate(library.size(game) / 4);
+  }
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
   look();
+  if (@PIECES@) pieces.open(runAt, deskAt);
+  if (@LIBRARY@) library.open(runAt);
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
@@ -1229,15 +1302,22 @@ async function start() {
   if (@DETAIL@) {
     // Thirds of the slider, so that its ends are the ends.
     settings.slider("Detail", value => { detail = (value > 2 / 3 ? 0 : value > 1 / 3 ? 1 : 2) << 16; dirty = true; });
+    dial = document.querySelector("#settings label:last-child input");
+    dial.addEventListener("input", () => { chosen = true; });
+    try { chosen = localStorage.getItem(`rend:${project.name}:Detail`) !== null; } catch { chosen = false; }
+    // Nobody knows a phone's card before it has drawn, so it starts in the middle.
+    if (!chosen && matchMedia("(pointer: coarse)").matches) ease(1), eased = 1 << 16;
     settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
   }
-  if (@TYPED@) hints = createHints(project);
+  if (@TYPED@) hints = createHints(@SHIFT@ ? { ...project, // Shift takes over no replay, so the words never name it
+    bindings: Object.fromEntries(Object.entries(bindings).filter(([code]) => !otherShift[code])) } : project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
   }
   if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
-    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined);
+    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined,
+    @PIECES@ || @LIBRARY@ ? () => ({ pieces: @PIECES@ ? pieces.stats() : undefined, library: @LIBRARY@ ? library.stats() : undefined }) : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -1265,7 +1345,7 @@ async function start() {
     // The first list chooses the program and, for a small opaque picture,
     // can go straight to the surface while that program links.
     packFrame(256);
-    const first = firstFrame(game, picture, scratch, () => { dirty = true; });
+    const first = firstFrame(game, picture, scratch, () => { dirty = true; }, listeners.signal);
     const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, first);
     await page.commit();
     showFrame(256);
@@ -1287,6 +1367,8 @@ async function start() {
         recorded: capture.length, watching: !!watch, played, ...(@PRACTICE@ ? { practiceAt: practice.start.at } : {}) }),
     });
   }
+  if (@PIECES@ && testing) window.rendPieces = pieces.stats;
+  if (@LIBRARY@ && testing) window.rendLibrary = library.stats;
   wait();
   if (@SOUNDS@) ear.fetch(); // the first picture did not wait for them
   if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter, control }));

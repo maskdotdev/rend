@@ -1,0 +1,251 @@
+// Packages that bring a shader. A game names one in its package.blood and the rest follows from the package's rend.json:
+// its file, its material numbers, its settings and what it needs. docs/drawing.md has the rules under "A package with a shader".
+namespace projects
+
+priv const MATERIAL_NUMBERS: u64 = 128
+priv const MATERIAL_MOST: u64 = 32 // of one package
+
+/// What the rend.json of a package says. `file` is its shader as a manifest of the game would name it, or empty.
+priv struct MaterialPackage { name: str, config: str, file: str, count: u64, needs: Vec<str>, settings: std.json.Value }
+
+/// The packages of the game in `home` that have a rend.json, by name. Those without one are plain Blood.
+priv fn material_packages(root: str, home: str) -> Vec<MaterialPackage> needs { std.sys.Fs } fails { Invalid } {
+    let out: Vec<MaterialPackage> = []
+    let manifest = path_resolve(root, path_join(home, "package.blood"))
+    let _ = std.sys.Fs.lstat(manifest) ?? return out
+    let space = PathSpace { root: root.clone() }
+    let graph = path_walk(mut space, path_main(root, home, home)?, home)?
+    let names: Vec<str> = [package.name.clone() for package in graph[1..]]
+    names.sort()
+    for name in names { for package in graph[1..] {
+        if package.name != name || !path_exists(path_resolve(root, path_join(package.home, "rend.json"))) { continue }
+        out.push(material_read(root, home, package.name, package.home)?)
+    } }
+    out
+}
+
+priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPackage needs { std.sys.Fs } fails { Invalid } {
+    let config = path_join(home, "rend.json")
+    path_inside(root, config, own)?
+    let raw = read_settings(root, config)?
+    if !raw.is_object() { fail draw_bad(config, "needs an object") }
+    for key in core_keys(raw) {
+        if !core_among(["shader", "materials", "needs", "settings"], key) { fail draw_bad(config, "has an unsupported setting '$key'") }
+    }
+    let needs = stage_strings(field(raw, "needs"))
+    if has(raw, "needs") && !core_different(field(raw, "needs"), 8, CORE_LOWER, CORE_LETTER, 1) { fail draw_bad(config, "needs a list of names for needs") }
+    for need in needs { if need != "detail" { fail draw_bad(config, "asks for '$need'. A package can need detail") } }
+    let settings = if has(raw, "settings") { field(raw, "settings").clone() } else { std.json.object().finish() }
+    if !settings.is_object() { fail draw_bad(config, "needs an object for settings") }
+    for key in core_keys(settings) {
+        let usual = field(settings, key)
+        if !core_word(key, CORE_LOWER, CORE_LOWER | CORE_DIGIT, 24) || key == "material" || !material_value(usual) && usual.as_str() != .Some("") {
+            fail draw_bad(config, "needs a lowercase name and true, false, a whole number up to 65535 or \"\" for each setting, unlike '$key'")
+        }
+    }
+    let file = ""
+    let count = 0u64
+    if has(raw, "shader") {
+        let shader = explain_text(raw, "shader")
+        if shader.starts_with("@") || !is_file(shader, ["frag"]) { fail draw_bad(config, "needs the name of a .frag file in its folder for shader") }
+        if shade_reserved(name) { fail draw_bad(config, "cannot have a shader, as its function would be called $name and GLSL keeps that word for itself. Choose another name for the package") }
+        let path = path_join(home, shader)
+        path_inside(root, path, own)?
+        count = media_integer(field(raw, "materials"), 1, MATERIAL_MOST) ?? fail draw_bad(config, "needs materials, how many its shader has, from 1 to $MATERIAL_MOST")
+        if !material_names(name, path, std.text.from_utf8_lossy(packet_read(root, path)?))? {
+            fail Invalid { message: "$path needs the function vec4 $name(int which, vec2 uv, uint data, vec2 effects)" }
+        }
+        let inner = path_relative(path_resolve(root, own), path_resolve(root, path))
+        file = if path_outside(inner) { "@$path" } else { inner }
+    } else if has(raw, "materials") { fail draw_bad(config, "has materials but no shader") }
+    MaterialPackage { name: name.clone(), config, file, count, needs, settings }
+}
+
+priv fn material_value(value: std.json.Value) -> bool { value is .Bool { .. } || media_integer(value, 0, 65535) is .Some(_) }
+
+/// Shaders are one text in the end, so every name at the top of a package's file begins with that of the package. Says
+/// whether the function with just that name is there.
+priv fn material_names(name: str, path: str, text: str) -> bool fails { Invalid } {
+    let kept: Vec<str> = []
+    let line = 0u64
+    for raw in shade_uncommented(text).split("\n") {
+        line += 1
+        let bare = raw.trim()
+        if !bare.starts_with("#") { kept.push(raw.clone()); continue }
+        kept.push("")
+        let words = bare[1..].trim().split(" ")
+        if words[0] == "define" && words.len() > 1 { material_own(name, words[1].split("(")[0], "$path:$line")? }
+    }
+    let tokens = shade_scan([(path.clone(), std.text.join(kept, "\n"))])?.tokens
+    let depth = 0i64
+    let value = false // behind an equals sign
+    let found = false
+    for i in 0..tokens.len() {
+        let t = tokens[i].text.clone()
+        if tokens[i].mark == .Sign {
+            if t == "(" || t == "{" || t == "[" { depth += 1 } else if t == ")" || t == "}" || t == "]" { depth -= 1 }
+            else if depth == 0 && t == "=" { value = true } else if depth == 0 && (t == ";" || t == ",") { value = false }
+            continue
+        }
+        if depth != 0 || value || tokens[i].mark != .Name || i + 1 >= tokens.len() || tokens[i + 1].mark != .Sign { continue }
+        let after = tokens[i + 1].text.clone()
+        // In `const float[2] names` the name comes later.
+        let kind = after == "[" && core_among(["float", "int", "uint", "bool", "vec2", "vec3", "vec4"], t)
+        if kind || !core_among(["(", "=", ";", ",", "[", "{"], after) { continue }
+        material_own(name, t, "$path:${tokens[i].at.line}")?
+        found = found || t == name && after == "("
+    }
+    found
+}
+
+priv fn material_large(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() { let c = text.byte(i); out.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    out.into_str_lossy()
+}
+
+priv fn material_own(package: str, name: str, place: str) fails { Invalid } {
+    if name == package { return }
+    let large = material_large(package)
+    if name.starts_with(package) && core_kind(name.byte(package.len())) & CORE_LOWER == 0 || name.starts_with("${large}_") { return }
+    fail Invalid { message: "$place: '$name' needs a name that begins with ${package} and a capital, or with ${large}_, since all shaders of a game share their names" }
+}
+
+/// What the packages add to the presentation of a game with quads, whose own settings are `given`: the switches that they need
+/// and a row for each with the first of its numbers. They count down from the last one, and those of the game up from 0.
+/// `folder` is that of the game, whose own files can finish the shader of a package.
+priv fn material_rows(packages: [MaterialPackage], given: std.json.Value, config: str, folder: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let asked = field(given, "packages")
+    if has(given, "packages") && !asked.is_object() { fail draw_bad(config, "needs an object for presentation.packages") }
+    for name in core_keys(asked) {
+        let known = false
+        for package in packages { known = known || package.name == name }
+        if !known { fail draw_bad(config, "has settings for the package '$name', which this game does not name in package.blood or which has no rend.json") }
+    }
+    let rows = std.buf.new<std.json.Value>()
+    let next = MATERIAL_NUMBERS
+    for package in packages {
+        for need in package.needs {
+            if field(given, need).as_bool() == .Some(false) { fail draw_bad(config, "turns presentation.$need off, which the package '${package.name}' needs") }
+        }
+        if package.count > next { fail draw_bad(config, "has more than $MATERIAL_NUMBERS materials with the package '${package.name}'") }
+        next -= package.count
+        let own = field(asked, package.name)
+        if has(asked, package.name) && !own.is_object() { fail draw_bad(config, "needs an object for presentation.packages.${package.name}") }
+        for key in core_keys(own) {
+            if !has(package.settings, key) { fail draw_bad(config, "has a setting '$key' that ${package.config} does not know") }
+        }
+        let settings = std.json.object()
+        let files = std.buf.new<std.json.Value>()
+        for key in core_keys(package.settings) {
+            let usual = field(package.settings, key).clone()
+            let value = if has(own, key) { field(own, key).clone() } else { usual.clone() }
+            if usual is .Str { .. } {
+                let file = value.as_str() ?? "@"
+                if file != "" {
+                    if package.file == "" || file.starts_with("@") || !is_file(file, ["frag"]) { fail draw_bad(config, "needs the name of a .frag file of this game for $key of the package '${package.name}'") }
+                    let _ = material_names(package.name, file, std.text.from_utf8_lossy(packet_read(folder, file)?))?
+                    files.push(value.clone())
+                }
+                settings.push(key, value)
+                continue
+            }
+            if !material_value(value) || (value is .Bool { .. }) != (usual is .Bool { .. }) {
+                fail draw_bad(config, "needs ${if usual is .Bool { .. } { "true or false" } else { "a whole number up to 65535" }} for $key of the package '${package.name}'")
+            }
+            settings.push(key, value)
+        }
+        let row = std.json.object()
+        row.push("name", string_value(package.name))
+        row.push("shader", string_value(package.file))
+        row.push("first", std.json.Value.from_u64(next))
+        row.push("count", std.json.Value.from_u64(package.count))
+        row.push("settings", settings.finish())
+        row.push("usual", package.settings.clone())
+        if files.len() > 0 { row.push("files", .List { items: move files }) }
+        rows.push(row.finish())
+    }
+    .List { items: move rows }
+}
+
+/// The settings of a game with what its packages switch on.
+priv fn material_needs(packages: [MaterialPackage], given: std.json.Value) -> std.json.Value {
+    let out = given.clone()
+    for package in packages { for need in package.needs { out = assess_with(out, need, .Bool { value: true }) } }
+    out
+}
+
+priv fn material_list(rows: std.json.Value) -> Vec<std.json.Value> { [rows.at(i) ?? .Null for i in 0..rows.len()] }
+
+/// The files that the packages add to the shader of a game, each with those of the game that finish it right behind.
+priv fn material_files(rows: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for row in material_list(rows) {
+        if explain_text(row, "shader") == "" { continue }
+        out.push(field(row, "shader").clone())
+        for file in material_list(field(row, "files")) { out.push(file.clone()) }
+    }
+    out
+}
+
+/// Writes the numbers and settings of the packages into their Blood files. Each has a constant for them with its usual value.
+/// A file is only for the shader.
+priv fn material_constants(mut files: Map<str, str>, path: str, row: std.json.Value) fails { Invalid } {
+    if field(row, "count").as_u64() != .Some(0) { material_constant(mut files, path, "MATERIAL: u32", "0", field(row, "first").encode())? }
+    let settings = field(row, "settings")
+    for key in core_keys(settings) {
+        let usual = field(field(row, "usual"), key)
+        if usual is .Str { .. } { continue }
+        let kind = if usual is .Bool { .. } { "bool" } else { "u32" }
+        material_constant(mut files, path, "${material_large(key)}: $kind", usual.encode(), field(settings, key).encode())?
+    }
+}
+
+priv fn material_constant(mut files: Map<str, str>, path: str, name: str, usual: str, value: str) fails { Invalid } {
+    let text = stage_text(files, path)?
+    let line = "const $name = $usual"
+    let at = text.find(line) ?? text.len()
+    let end = at + line.len()
+    if at == text.len() || end < text.len() && shade_word(text.byte(end)) { fail Invalid { message: "$path needs the line '$line', where a build writes what its rend.json says" } }
+    files.insert(path.clone(), "${text[..at]}const $name = $value${text[end..]}")
+}
+
+/// What stands behind each file of a shader for quads, whose first one is shared. Without packages that is nothing. The game's
+/// `material` gets another name, and one that asks the packages for their numbers takes its place. Their numbers are the
+/// highest, so in a browser they go into a program of their own, away from the game's materials.
+priv fn material_glue(packages: std.json.Value, files: u64, parted: bool) -> Vec<str> {
+    let glue: Vec<str> = ["" for _ in 0..files]
+    let rows: Vec<std.json.Value> = [row.clone() for row in material_list(packages) if explain_text(row, "shader") != ""]
+    if rows.is_empty() { return glue }
+    let own = files - 1 - material_files(packages).len()
+    let split = own > 0 && !parted
+    if own > 0 {
+        let first = field(rows[rows.len() - 1], "first").encode()
+        glue[0] = "\n#define material rendOwnMaterial\n${if split { "#define REND_SPLIT $first\n#ifndef REND_ABOVE\n" } else { "" }}"
+        glue[own] = "\n${if split { "#endif\n" } else { "" }}#undef material\n#ifndef REND_BELOW\n"
+    }
+    let calls = ""
+    let at = own // the file before that of the next package
+    for i in 0..rows.len() {
+        let row = rows[i].clone()
+        let name = explain_text(row, "name")
+        let settings = field(row, "settings")
+        let lines = ""
+        for key in core_keys(settings) {
+            let value = field(settings, key)
+            if value.as_bool() != .Some(false) && value.as_str() != .Some("") { lines = "$lines#define ${material_large(name)}_${material_large(key)} ${if value is .Number { .. } { value.encode() } else { "1" }}\n" }
+        }
+        if lines != "" { glue[at] = "${glue[at]}\n$lines" }
+        at += 1 + field(row, "files").len()
+        let first = field(row, "first").encode()
+        let when = if own == 0 && i + 1 == rows.len() { "" } else { "if (which >= $first) " }
+        calls = "$calls    ${when}return $name(which - $first, uv, data, effects);\n"
+    }
+    let ours = "    return rendOwnMaterial(which, uv, data, effects);\n"
+    let tail = if own == 0 { calls } else {
+        "#ifndef REND_BELOW\n$calls#endif\n${if split { "#ifdef REND_ABOVE\n    return vec4(0.0);\n#else\n$ours#endif\n" } else { ours }}"
+    }
+    let last = files - 1
+    glue[last] = "${glue[last]}\n${if own > 0 { "#endif\n" } else { "" }}vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n$tail}\n"
+    glue
+}

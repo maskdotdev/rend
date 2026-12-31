@@ -115,6 +115,33 @@ async function twoPages() {
   return ["two pages of one player", "one connection each, and one more for the page that they chose again"]
 }
 
+/** A server that answers the first ping of its first line and no other, and says something every 50 ms. */
+async function mute() {
+  const lines = [], did = [], server = createServer().listen(0, "127.0.0.1")
+  server.on("upgrade", (request, socket, head) => accept(request, socket, head, ({ send, close }) => {
+    const number = lines.push(close), say = frame => send(JSON.stringify(frame)), stop = every(50, () => say(["say", 1]))
+    let pongs = 0
+    return { lost: stop, hear(data) {
+      const [kind, first, n, , what] = JSON.parse(data)
+      if (kind === "hello") say(["welcome", { session: `s${number}`, memory: "m", time: Date.now() }])
+      if (kind === "ping" && (number > 1 || !pongs++)) say(["pong", first, Date.now()])
+      if (kind === "ask") { if (!did.includes(what)) did.push(what); if (number > 1) say(["answer", first, n, what]) }
+    } }
+  }))
+  await once(server, "listening")
+  const from = Date.now(), link = open({ url: `http://127.0.0.1:${server.address().port}`, who: {}, spread: 250 }), sums = [[0, 0], [0, 0]]
+  await until(() => link.state === "connected", () => "nobody got through")
+  const answer = link.ask("buy"), stop = every(16, () => { const sum = sums[lines.length - 1]; sum[1]++; link.ask([2], true).then(yes => { if (yes) sum[0]++ }) })
+  await until(() => lines.length === 2 && link.state === "connected", () => "it still trusts the line", 40_000)
+  const took = Date.now() - from
+  await sleep(5000)
+  stop()
+  assert.deepEqual([await answer, did, lines.length, link.state], ["buy", ["buy"], 2, "connected"])
+  assert(sums[1][0] > 0.9 * sums[1][1], `${sums[1]} went out on the new line`)
+  link.close(); server.close(); server.closeAllConnections(); for (const close of lines) close()
+  return ["a server that talks and has no pong", `another line after ${took} ms, ${sums.map(([went, all]) => `${went} of ${all}`).join(" steerings went out before and ")} after it`]
+}
+
 /** The two pieces of code in docs/connection.md, exactly as they stand there. */
 async function documented() {
   const text = readFileSync(join(root, "docs/connection.md"), "utf8"), block = begins => text.split("```js\n").find(part => part.startsWith(begins)).split("```")[0]
@@ -150,7 +177,7 @@ async function documented() {
   return ["the code in docs/connection.md", "a game's server and the translation for another one work as written"]
 }
 
-const cases = { killed, twoPages, documented }
+const cases = { killed, twoPages, documented, mute }
 for (const delay of [0, 80, 200]) for (const [name, more] of [["steady", {}], ["uneven", { uneven: 150 }], ["cut", { uneven: 50, cut: 3 }]]) cases[name + delay] = () => over({ delay, ...more })
 cases.still = () => over({ delay: 80, still: 4 })
 

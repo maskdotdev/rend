@@ -8,6 +8,7 @@ priv const STAGE_OUTGROWN: u64 = 3
 // The kind of a wheel message, as in tools/pixels/wheel.mjs, and how many boxes engine/src/clips.blood can hold.
 priv const STAGE_WHEEL: u64 = 5
 priv const STAGE_CLIPS: u64 = 255
+priv const STAGE_PIECES: u64 = 65 // PIECE_SLOTS of the engine
 
 /// `room` is how many words a typed world may have before its worker asks for a larger build.
 priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool = false) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
@@ -67,15 +68,29 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
             for dep in player_items(package, "deps") { if field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", path_read("$root/package.lock")?) } }
         }
     }
+    stage_materials(root, project, plan, mut files)?
     // An edit replaces the text on disk, so the sizes below also reach an edited file.
     if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
     stage_sizes(mut files, project)?
     room_staged(root, project, mut files)?
+    library_stage(root, project, mut files)?
     if field(plan, "adapter").as_bool() ?? false {
         let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
     members
+}
+
+/// Gives the packages of a game the numbers and settings that its presentation has for them.
+priv fn stage_materials(root: str, project: std.json.Value, plan: std.json.Value, mut files: Map<str, str>) fails { Invalid } {
+    let home = explain_text(project, "home")
+    for row in player_items(field(project, "presentation"), "packages") {
+        for package in player_items(plan, "packages") {
+            let name = explain_text(package, "name")
+            if name != explain_text(row, "name") { continue }
+            material_constants(mut files, stage_path(root, explain_text(project, "name"), home, path_join(explain_text(package, "home"), "src/$name.blood")), row)?
+        }
+    }
 }
 
 /// What a JS host builds a game from: its packages with their folders in the workspace as `at`, every file with its text
@@ -183,26 +198,25 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail neither its file nor its lines are there, so such a game compiles byte for byte as if nobody had written them.
-    let detail = "engine/src/detail.blood"
-    if files.contains(detail) && core_empty(field(presentation, "detail")) {
-        let _ = files.shift_remove(detail)
-        if files.contains(play) {
-            let kept: Vec<str> = []
-            for line in stage_text(files, play)?.split("\n") { if !line.ends_with(" // with detail") { kept.push(line.clone()) } }
-            files.insert(play, std.text.join(kept, "\n"))
-        }
-    }
+    // Without detail, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
+    // had written them.
+    if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
+    let painted = !core_empty(field(project, "pieces"))
+    if !painted { stage_without(mut files, "pieces") }
+    if !pieces_cover(project) { stage_without(mut files, "covers") }
+    if !library_of(project) { stage_without(mut files, "library"); stage_without(mut files, "art") }
+    let values = !core_empty(field(presentation, "values"))
+    if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {
         let atlas = field(presentation, "atlas")
         let pages: u64 = if !core_empty(pictures) { first + places } else if atlas.is_array() { atlas.len() } else { 1 }
-        let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
+        let slots: u64 = if !core_empty(field(presentation, "clips")) { STAGE_CLIPS } else if values { DRAW_VALUE_SLOTS } else { 0 }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
-        let parts = stage_text(files, list)?.split("1_279")
-        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_279" } }
-        let quads = stage_number(presentation, "quads", 1024) + slots
+        let parts = stage_text(files, list)?.split("1_344")
+        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_344" } }
+        let quads = stage_number(presentation, "quads", 1024) + slots + if painted { STAGE_PIECES } else { 0 }
         let source = std.text.join(parts, "${quads}")
         if !core_empty(field(presentation, "sharp")) {
             let flag = "const SHARP_ATLAS: bool = false"
@@ -222,6 +236,19 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let bytes = stage_number(reader, "bytes", 0)
         source = stage_first(source, "1_024", "${entries}")
         files.insert(page, stage_first(source, "16_384", "${bytes}"))
+    }
+}
+
+/// Leaves a part of the engine out that few games use: its file, and the lines of others that end in its name.
+priv fn stage_without(mut files: Map<str, str>, name: str) {
+    if files.shift_remove("engine/src/$name.blood") is .None { return }
+    for file in ["play", "canvas", "clips"] {
+        let path = "engine/src/$file.blood"
+        let .Some(text) = files.lookup(path) else { continue }
+        if !text.contains(" // with $name") { continue }
+        let kept: Vec<str> = []
+        for line in text.split("\n") { if !line.ends_with(" // with $name") { kept.push(line.clone()) } }
+        files.insert(path, std.text.join(kept, "\n"))
     }
 }
 

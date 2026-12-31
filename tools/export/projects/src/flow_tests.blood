@@ -48,6 +48,14 @@ fn FlowMeter.wants(m: FlowMeter) -> Vec<u64> {
     [if m.plan[8 + 4 * i] == 6 || m.plan[8 + 4 * i] == 0 { FLOW_NONE } else { m.plan[10 + 4 * i].to_u64() } for i in 0..2u64]
 }
 
+/// Both places show what the last plan asked for.
+fn FlowPage.shows(p: FlowPage) -> bool {
+    let m = p.meter
+    if m.plan.is_empty() || m.world.len() != 5 || m.wants() != m.levels { return false }
+    for i in 0..2u64 { if m.world[3 + i] != m.plan[8 + 4 * i].to_u64() { return false } }
+    true
+}
+
 /// Rest means that Blood has no more wishes, both places show what it asked for and nothing moved for a while.
 fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let end = std.sys.Clock.now() + FLOW_REST
@@ -56,8 +64,7 @@ fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Proc
     while still < 7 {
         std.sys.Clock.sleep(std.time.millis(50))
         c.meter(p.tab, mut p.meter)?
-        let calm = !p.meter.plan.is_empty() && p.meter.plan[129] == 0 && p.meter.world.len() == 5 && p.meter.wants() == p.meter.levels && moved == p.meter.moved
-        for i in 0..2u64 { if calm && p.meter.world[3 + i] != p.meter.plan[8 + 4 * i].to_u64() { calm = false } }
+        let calm = p.shows() && p.meter.plan[129] == 0 && moved == p.meter.moved
         still = if calm { still + 1 } else { 0 }
         moved = p.meter.moved
         if std.sys.Clock.now() > end {
@@ -229,26 +236,68 @@ priv fn flow_processes(mut c: Chrome) -> Vec<str> needs { std.sys.Process } fail
     out
 }
 
-/// Three laps of 28 rooms. The same room has to hold the same textures after each.
+/// Walks on for this many rooms and leaves each only when it shows its pictures. The plan sees 60 ms between two rooms, so which
+/// textures stay follows from the way alone and not from how busy the computer is.
+fn FlowPage.steady(mut p: FlowPage, mut c: Chrome, rooms: u64) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let _ = c.ask(p.tab, "flow.fault.pace = 60")?
+    for _ in 0..rooms {
+        let stop = p.meter.world[1] + 1
+        let end = std.sys.Clock.now() + FLOW_REST
+        p.press(mut c, "Space")?
+        c.meter(p.tab, mut p.meter)?
+        while p.meter.world[1] != stop || !p.shows() {
+            p.expect("stop $stop", std.sys.Clock.now() < end, "shows no picture after 12 s")?
+            flow_sleep(10)
+            c.meter(p.tab, mut p.meter)?
+        }
+    }
+    let _ = c.ask(p.tab, "flow.fault.pace = 0")?
+}
+
+/// The file and first level of every texture that the plan holds, in a place or as a spare.
+priv fn flow_held(m: FlowMeter) -> Vec<(u32, u32)> {
+    let places = [(m.plan[8 + 4 * i], m.plan[10 + 4 * i]) for i in 0..2u64 if m.plan[8 + 4 * i] != 0]
+    let spares = [(m.plan[140 + 4 * i], m.plan[142 + 4 * i]) for i in 0..m.plan[134].to_u64() if m.plan[143 + 4 * i] == 1]
+    places.append_copy(spares)
+    places
+}
+
+/// Four laps of 28 rooms at a run, each followed by a steady one. A run leaves rooms before their pictures arrive, and only a
+/// picture that arrived can stay as a spare. So a run may end with fewer textures, but never with one that the plan forgot.
+/// After a steady lap the same room has to hold the same textures.
 priv fn flow_leaks(mut c: Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let p = flow_visit(mut c, file, name, budget)?
-    let rows: Vec<Vec<str>> = [["stop", "textures", "bytes", "made", "peak", "queued", "wasm", "GPU MiB", "page MiB"].to_vec()]
+    let rows: Vec<Vec<str>> = [["walk", "stop", "textures", "bytes", "made", "peak", "queued", "wasm", "GPU MiB", "page MiB", "file@level"].to_vec()]
     let first: Vec<u64> = []
     let wrong: Vec<str> = []
-    p.press(mut c, "Space", 12, 60)?
-    for lap in 0..4u64 {
-        if lap > 0 { p.press(mut c, "Space", 28, 60)? }
-        p.rest(mut c, "lap $lap")?
-        p.stands("lap $lap")?
-        let m = p.meter.clone()
-        let wasm = explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
-        let used = flow_processes(mut c)?
-        rows.push(["${m.world[1]}", "${m.textures.len()}", "${m.bytes}", "${m.made}", "${m.peak}", "${m.most}", "$wasm", used[0].clone(), used[1].clone()])
-        let now = [m.textures.len(), m.bytes, wasm].to_vec()
-        // The first lap fills the room that is left for textures without a place.
-        if lap == 1 { first = now } else if lap > 1 && first != now { wrong.push("$name, lap $lap: holds ${m.textures.len()} textures in ${m.bytes} bytes and a world in $wasm") }
-        p.expect("lap $lap", m.queued() == 0 && m.blanks == 0 && m.peak <= flow_most(budget), "${m.queued()} bytes left behind, ${m.blanks} blank frames, ${m.peak} bytes at most")?
+    for lap in 0..5u64 {
+        // In the last one every preview comes too late for a run, as on a busy computer.
+        if lap == 4 { let _ = c.ask(p.tab, "flow.fault.late = [250, 0], 0")? }
+        p.press(mut c, "Space", if lap == 0 { 12 } else { 28 }, 60)?
+        let _ = c.ask(p.tab, "flow.fault.late = null")?
+        for steady in [false, true] {
+            if steady && lap == 0 { continue }
+            let what = "${if steady { "steady lap" } else { "run" }} $lap"
+            if steady { p.steady(mut c, 28)? }
+            p.rest(mut c, what)?
+            p.stands(what)?
+            let m = p.meter.clone()
+            let wasm = explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
+            let used = flow_processes(mut c)?
+            let held = flow_held(m)
+            let said = std.text.join(["${one.0}@${one.1}" for one in held], " ")
+            rows.push([what.clone(), "${m.world[1]}", "${m.textures.len()}", "${m.bytes}", "${m.made}", "${m.peak}", "${m.most}", "$wasm", used[0].clone(), used[1].clone(), said.clone()])
+            // The meter leaves out the tiny file 6.
+            let pages = [one for one in held if one.0 != 6].len()
+            p.expect(what, m.textures.len() == pages, "the card holds ${m.textures.len()} pages and the plan knows $pages")?
+            p.expect(what, m.queued() == 0 && m.blanks == 0 && m.peak <= flow_most(budget), "${m.queued()} bytes left behind, ${m.blanks} blank frames, ${m.peak} bytes at most")?
+            if !steady { continue }
+            let now = [m.textures.len(), m.bytes, wasm].to_vec()
+            for one in held { now.push(one.0.to_u64()); now.push(one.1.to_u64()) }
+            if lap == 1 { first = now } else if first != now { wrong.push("$name, $what: holds ${m.textures.len()} textures in ${m.bytes} bytes, $said, and a world in $wasm") }
+        }
     }
+    p.expect("run 4", p.meter.met("late") > 0, "nothing was late")?
     flow_say("$name, the same room after each lap of 28 rooms", rows)
     if !wrong.is_empty() { fail flow_wrong(std.text.join(wrong, "\n")) }
 }

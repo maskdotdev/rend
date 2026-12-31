@@ -190,9 +190,9 @@ priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs {
     "std.text.from_utf8_lossy([${std.text.join(bytes, ",")}])"
 }
 
-/// Native quad metering supports one PNG page and one PNG or WebP background.
+/// Native quad metering supports one PNG page and one PNG or WebP background. Painted pieces need the painter of the game and a library its files.
 priv fn single_draws(project: std.json.Value) -> bool {
-    for key in ["art", "backdrop", "pictures", "screen"] { if !core_empty(field(project, key)) { return false } }
+    for key in ["art", "backdrop", "pictures", "pieces", "library", "screen"] { if !core_empty(field(project, key)) { return false } }
     let shown = field(project, "presentation")
     if core_empty(shown) { return true }
     if single_quads(project) {

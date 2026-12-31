@@ -246,9 +246,50 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 
 Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes all players understand. **V** saves a recording unless the game [binds it](#use-shift-and-v).
 
 `KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
+
+### Use Shift and V
+
+Bind `ShiftLeft`, `ShiftRight` or `KeyV` like any other key. The binding is the whole opt-in, and a game without it keeps the same players to the last byte.
+
+```json
+"keys": 31,
+"bindings": { "Space": 1, "ShiftLeft": 2, "ShiftRight": 2, "KeyV": 4, "KeyQ": 8, "KeyE": 16 }
+```
+
+Give both sides one bit for "either Shift", or a bit each to tell them apart. There are no chords to declare. `tick` and `step` get every held key in one mask, so `keys & 2 != 0 && keys & 4 != 0` is Shift and V. The recording has the same mask, and scripts name the keys as in `--keys ShiftLeft+KeyV`.
+
+- **A held Shift stays held.** On a shared bit, pressing or releasing one side while the other is down changes nothing. Key repeats are ignored.
+- **It never sticks.** Losing the focus, entering a [text field](worlds.md#let-someone-type) or taking over a replay lets go of it. It counts again after a new press. If a release gets lost, the next key or mouse movement lets go of it. A finger on the screen leaves it alone.
+- **It leaves a replay running**, since it may begin a shortcut of the system. Any other bound key still takes over. The words over a page never name Shift, so give `primary` another key too.
+- **It stays out of shortcuts.** While Ctrl, Alt or the system key is down, no new key reaches a game that binds Shift or V, in any player. A key that was down before stays down, except behind Command on the Mac.
+- **On the Mac a click with Shift plays.** Without the binding it moves the window. The bars and the [window buttons](#window-buttons) still do.
+
+A game that binds V gets another way to save. V itself then only plays, and the paste shortcut of the platform is never a press.
+
+| Player | How to save a recording |
+| --- | --- |
+| Web, also in a replay or a rematch | The button **Save replay** in the upper left corner. It works with the mouse, a finger, or **Tab** and **Enter**. Keep that corner free of anything a player has to press. |
+| Mac app | **File → Save Replay…** or **Command-S** |
+| SDL on Windows and Linux | **Ctrl+S**, which the window title names. The message about the saved file lets go of every key. |
+| SDL on the Mac | **Command-S**, also in the title |
+
+What the platforms do not allow:
+
+- On Windows, and in Safari and Chrome on the Mac, a page hears only the last of two Shift keys go up. With a bit for each side, the first one stays down until then.
+- In Chrome on Linux the release of one Shift does not say whether the other is still down. If the release of the other got lost, it stays down until the next key or mouse movement.
+- On Windows with Num Lock on, Shift with a key of the number pad releases Shift for that key. Do not build chords from these.
+- Five quick presses of Shift offer Sticky Keys on Windows. Prefer holding to tapping.
+- Firefox opens its own menu on a right-click with Shift, and browsers may turn the wheel sideways while Shift is down.
+- Ctrl, Alt and Command cannot be bound.
+- A game that binds **Tab** takes it from the button. The button then needs a mouse or a finger.
+- Android and iOS show no way to save in the SDL player. V needed a keyboard there too.
+
+`./tools/checks/run keys --browser --portable` presses these keys in Chromium, WebKit and SDL, and imitates what other systems report. On a Mac, `./rend blood test tools/export/projects -k "keys: "` presses the keys in its view.
+
+### Write the rules
 
 In `src/game.blood`, supply three functions. They return 1 on success and 0 on refusal. Rend generates the player bindings under `.rend/`.
 
@@ -373,7 +414,7 @@ Each successful run writes a new folder with the original recording, the players
 
 Use `--target web` for just the browser or `--target macos` for just the Mac. The command stays open until you press Ctrl-C. Each player starts with the same seed and its own disposable session. For example, change `GRAVITY` from 7 to 5 in [Foxfire’s rules](../examples/foxfire/src/trail.blood) and try the next jump.
 
-Rend watches the game and the packages it depends on, including the engine. Each client tries the new rules and art on a copy of its own world, previous tick and history, checks the profile, draws and runs up to 60 quiet ticks. The terminal prints the revision each player accepted or the reason it kept playing the old one. A compiler error leaves both players alone. A successful swap ends the current recording because one tape cannot describe two sets of rules.
+Rend watches the game and the packages it depends on, including the engine. Each client tries the new rules and art on a copy of its own world, previous tick and history, checks the profile, draws and runs up to 60 quiet ticks. The Mac player also asks them for every [painted piece](drawing.md#paint-parts-of-the-picture) in view or soon to come, without painting it. The terminal prints the revision each player accepted or the reason it kept playing the old one. A compiler error leaves both players alone. A successful swap ends the current recording because one tape cannot describe two sets of rules.
 
 Restart after changing the controls, storage keys, buffer sizes or meaning of any world fields. A successful trial cannot detect every change to a word's meaning. A [typed world](worlds.md) refuses any change to its fields. The Mac keeps loaded libraries mapped until exit. Restart to release them. Exported players omit the reload hooks.
 
@@ -421,7 +462,13 @@ To sign a page that you already exported and tested, use `./rend ota game sign f
 
 With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
 
-Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
+Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available.
+
+A release can change a [painter](drawing.md#paint-parts-of-the-picture), the pictures in a [library](drawing.md#show-pictures-by-name) or their settings. A trial fails if a painter fails or a rule stops while listing what a piece needs. A Mac trial also fails if a library picture it requested is damaged. Running out of memory on the Mac does not by itself count against the release.
+
+A painter must be able to draw without tiles. During the trial, every configured tile request gets an empty response. This includes relative addresses. The trial never reads tiles from the page's folder. Other network requests still fail the trial.
+
+After two or more releases, offer the first again under a new sequence with the following commands.
 
 ```sh
 ./rend ota game rollback foxfire 1
@@ -430,11 +477,11 @@ Each trial runs the exact installed files with a copy of the current save. It mu
 
 An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
 
-An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial whose window was hidden, for example behind another app in full screen, does not count as a failure. Try it again when the screen is free.
+An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB, so a page or a Mac app with a larger library cannot be signed. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial whose window was hidden, for example behind another app in full screen, does not count as a failure. Try it again when the screen is free.
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
-`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Foxfire and Riftfall each go through six releases, two broken on purpose. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The WebKit tests need the browser that `npx playwright install webkit` downloads.
+`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Foxfire and Riftfall each go through six releases, two broken on purpose. A test game with painted pieces does the same, and one with a library is updated and rolled back. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The WebKit tests need the browser that `npx playwright install webkit` downloads.
 
 ### Try an update in Foxfire
 

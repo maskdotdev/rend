@@ -321,7 +321,9 @@ priv fn export_page(root: str, project: std.json.Value, target: str, version: u6
         let small = draw_truthy(field(field(project, "presentation"), "quads"))
         files.push(export_file("game.rpk", if small { pages_lighter(pages_open(root)?, bytes, true)? } else { bytes }))
     }
-    let sizes = export_open(project, target, version, temp, "")?.sizes
+    let opened = export_open(project, target, version, temp, "")?
+    let sizes = opened.sizes
+    if online && library_of(project) { export_library_source(root, project, opened.library)? }
     export_need(export_same(field(sizes, "files"), export_files(files)), "$target changed the game files during packaging")?
     if !online || !draw_truthy(field(project, "pictures")) { return sizes }
     let more = std.json.object()

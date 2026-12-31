@@ -158,18 +158,10 @@ priv fn player_first(mut world: PlayerWorld, side: PlayerSide) fails { Invalid }
 /// never move into a world with another layout, even one of the same size. `facts` are the names and sizes that a
 /// rend.Server was built with.
 priv fn player_describe(job: PlayerJob, header: str) -> str {
-    let from = header.find("extern \"C\"") ?? 0
-    let to: u64 = 0
-    for line in header.split("\n") {
-        if player_exported(line) { break }
-        to += line.len() + 1
-    }
-    let kinds = header[from..std.num.min(to, header.len())].clone().replace("${job.name}_", "")
-    let layout = build_hex(std.crypto.sha256(kinds))
     let types = typed_layouts(header)
     let out = std.json.object()
     out.push("words", std.json.Value.from_u64((typed_number(header, "sizeof", "${job.name}_World") ?? 0) / 4))
-    out.push("layout", .Str { value: layout[..16].clone() })
+    out.push("layout", .Str { value: player_layout(job.name, types) })
     let fields = std.json.object()
     if types.get_view("${job.name}_World") is .Some(world) {
         for one in world.fields {
@@ -191,6 +183,30 @@ priv fn player_describe(job: PlayerJob, header: str) -> str {
     }
     out.finish().encode()
 }
+
+/// The name of a layout. It changes with the name, type or place of any field and not with the name of the game. Only what
+/// World holds counts, so every build of the same rules has the same one, whatever else its header declares.
+priv fn player_layout(name: str, types: Map<str, TypedLayout>) -> str {
+    let lines: Vec<str> = []
+    let kinds: Vec<str> = ["${name}_World"]
+    let next = 0u64
+    while next < kinds.len() {
+        let kind = kinds[next].clone()
+        next += 1
+        let .Some(layout) = types.get_view(kind) else { continue }
+        lines.push("${player_kind(name, kind)} ${layout.size} ${layout.align} ${layout.choice}")
+        for one in layout.fields {
+            let counts = ""
+            for count in one.counts { counts.push("[$count]") }
+            lines.push("  ${one.at} ${player_kind(name, one.kind)} ${one.name}$counts")
+            if !core_among(kinds, one.kind) { kinds.push(one.kind.clone()) }
+        }
+    }
+    build_hex(std.crypto.sha256(std.text.join(lines, "\n")))[..16].clone()
+}
+
+/// A type without the name of its game.
+priv fn player_kind(name: str, kind: str) -> str { if kind.starts_with("${name}_") { kind[name.len() + 1..].clone() } else { kind.clone() } }
 
 /// Whether a line of a header declares one of the functions that a player calls.
 priv fn player_exported(line: str) -> bool {

@@ -8,7 +8,7 @@ priv const HTML_OPEN: str = "platform/web/open.mjs"
 priv const HTML_OPENING: str = "platform/web/opening.mjs"
 priv const HTML_BUNDLER: str = "tools/bundle"
 /// The code here, besides that for artwork, that decides what a page contains.
-priv const HTML_CODE: [str; 4] = ["html_", "kept.", "stage.", "typed."]
+priv const HTML_CODE: [str; 5] = ["html_", "kept.", "library.", "stage.", "typed."]
 
 /// The path of the finished page. `options` are those of `web` in tools/pixels/build.mjs, with a recording as base64.
 priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) -> str
@@ -22,15 +22,19 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let pages = pages_open(root)?
     let project = plan.project.clone()
     let pictures = field(project, "pictures")
-    let strips = if !plan.pictures || plan.fonts { "" } else {
-        kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive)?)?
+    let strips = if (!plan.pictures || plan.fonts) && !plan.library { "" } else {
+        let library = draw_truthy(field(field(project, "library"), "blocks"))
+        kernel_built(root, kernel_strips(root, draw_truthy(field(pictures, "blocks")), draw_truthy(field(pictures, "bake")), plan.adaptive, library)?)?
     }
+    let painter = if plan.pieces { kernel_built(root, kernel_pieces(root, given)?)? } else { "" }
     let imports = html_imports(plan)
     let files: Vec<str> = [HTML_HOST.clone(), HTML_PAGE.clone(), HTML_TAPE.clone(), HTML_UNPACK.clone(), HTML_OPEN.clone(), html_boot(plan.adaptive), "rend"]
     for one in imports { for file in art_modules(root, one.file)? { if !core_among(files, file) { files.push(file.clone()) } } }
     files.append_move(html_styles(plan))
     files.append_move(html_recordings(project))
     if plan.pictures { files.append_move(stage_strings(field(pictures, "files"))) }
+    files.append_move(stage_strings(field(field(project, "pieces"), "files")))
+    for one in library_pictures(root, project)? { files.push(one.file.clone()) }
     for track in player_items(field(project, "music"), "tracks") {
         let file = explain_text(track, "file")
         music_file(root, file)?
@@ -38,13 +42,13 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     }
     for file in path_sources(root, HTML_BUNDLER, "bundle", false)? { files.push(file.clone()) }
     let inputs = ["$root/$file" for file in files]
-    for file in [module.clone(), art.clone(), strips.clone()] { if file != "" { inputs.push(file.clone()) } }
+    for file in [module.clone(), art.clone(), strips.clone(), painter.clone()] { if file != "" { inputs.push(file.clone()) } }
 
     let settings = kept_hash([project.encode(), html_question(plan.ask), kept_hash(kept_code(root, HTML_CODE)?), pages.code.clone()])
     let title = explain_text(project, "title")
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/page", title,
         || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
-        { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips)?)? })?
+        { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips, painter)?)? })?
     "$dir/$title.html"
 }
 

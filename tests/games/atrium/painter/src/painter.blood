@@ -1,0 +1,43 @@
+namespace atrium_painter
+
+// Slabs of stone with a dark joint around each, and one small overview of them all. Every pixel is opaque.
+
+const OVERVIEW: u32 = 1000
+const ACROSS: u32 = 24
+
+pub struct Painter {}
+
+@overflow(wrap)
+fn mix(a: u32) -> u32 {
+    let n = (a ^ a >> 15) * 0x2c1b3c6d
+    (n ^ n >> 12) * 0x297a2d39
+}
+
+@overflow(wrap)
+fn stone(place: u32, seed: u32, light: u32) -> u32 {
+    let n = mix(place * 977 + seed)
+    let base = if light == 0 { 90u32 } else { 150 }
+    0xff000000 | base + (n >> 24) % 60 | (base + (n >> 16) % 50) << 8 | (base + (n >> 8) % 40) << 16
+}
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter {} }
+    @overflow(wrap)
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        if given.data.len() != 1 { return .Failed }
+        let seed = given.data[0]
+        let own = stone(job.piece.place, seed, job.piece.version)
+        let at = 0u64
+        for y in job.from..job.to {
+            for x in 0..job.width {
+                out[at] = if job.piece.place == OVERVIEW { stone(y / 8 * ACROSS + x / 8, seed, 0) } else {
+                    let (u, v) = (x << job.shrink, y << job.shrink)
+                    if u < 4 || v < 4 || u >= 252 || v >= 252 { 0xff282c30 }
+                    else { own + (mix(u / 6 * 512 + v / 3 + job.piece.place) & 0x0f0f0f) }
+                }
+                at += 1
+            }
+        }
+        .Color
+    }
+}

@@ -1,0 +1,215 @@
+namespace projects
+
+// Pictures by name in the native players: their threads and renderers play the album without a window, and what they show is compared
+// with what the processor paints for the same world. pieces_metal_tests.blood has the programs and how their steps are told.
+
+priv const ALBUM_HOLE: str = "3a4c44"
+
+priv fn album_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, str)]) -> Vec<PieceTold> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    let told = pieces_mac_play(root, dir, kind, steps, ALBUM_HOLE)?
+    for i in 0..told.len() { std.sys.Stdio.eprintln("$kind step $i: ${told[i].empty} missing, ${told[i].unfinished} unsharp, ${told[i].used} on the card, ${told[i].worst} missing at worst") }
+    told
+}
+
+priv fn album_agrees(root: str, g: PieceGame, told: PieceTold, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    pond_agrees(what, g.paint(root, told.world)?, told.picture, PIECES_WIDE[0])?
+}
+
+/// The start, a walk, every cover twice, and all of it again on a new card.
+priv fn album_native_walk(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    pieces_made(root, dir, kind, g.project)?
+    let steps: Vec<(u32, u64, u64, str)> = [(0, 1, 0, "now"), (0, 0, 0, "rest"), (1, 200, 8, "rest")]
+    // The covers are larger than the memory, so each makes room for the next.
+    for _ in 0..12u64 { steps.push((4, 1, 0, "now")); steps.push((4, 0, 0, "rest")); steps.push((0, 1, 0, "rest")) }
+    if kind != "metal" { steps.push((0, 0, 0, "lost")) }
+    let told = album_play(root, dir, kind, steps)?
+    // A stamp has holes, so while it is missing its place shows what is behind it.
+    for i in 0..told[0].picture.len() { if told[0].picture[i] != ALBUM_GROUND[i % 4] && told[0].picture[i] != told[1].picture[i] { fail Invalid { message: "Something wrong shows at first at pixel ${i / 4}" } } }
+    // The game says which stamps come next, so none is missing on the way.
+    if told[2].worst != 0 { fail Invalid { message: "A walk lacked ${told[2].worst} pictures" } }
+    let waited = 0u64
+    for i in 0..12u64 {
+        let n = (i + 1) % 6
+        let first = told[3 + 3 * i]
+        let cover = album_color(AlbumPicture { name: "", width: 1280, height: 720, kind: 0, number: n }, 20, 20)
+        let own = [(cover & 255).to_u64(), (cover >> 8 & 255).to_u64(), (cover >> 16 & 255).to_u64()]
+        if album_near(first.picture, 10, 10, own) { continue }
+        let mean = album_mean(n)
+        if !album_near(first.picture, 10, 10, mean) || !album_near(first.picture, 630, 350, mean) { fail Invalid { message: "Cover $n shows another color at first" } }
+        waited += 1
+    }
+    if waited == 0 { fail Invalid { message: "Every cover was there at once" } }
+    for i in 1..told.len() { if i < 3 || i % 3 != 0 || i + 1 == told.len() { album_agrees(root, g, told[i], "The $kind player at step $i")? } }
+}
+
+/// Together the covers fit only without their largest copies, and nobody sees that these are missing.
+priv fn album_native_all(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    pieces_made(root, dir, kind, g.project)?
+    let told = album_play(root, dir, kind, [(8, 1, 0, "rest"), (4, 1, 0, "rest"), (0, 1, 0, "rest")])?
+    for i in 0..told.len() { album_agrees(root, g, told[i], "The $kind player with every cover at step $i")? }
+}
+
+/// The folder of an opener with another line in its place. No file that is known stops the real one.
+priv fn album_opener(root: str, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let kernel = kernel_opener(root, "native", false)?
+    let source = kernel.files.lookup("src/opener.blood") ?? ""
+    if source.split(from).len() != 2 { fail Invalid { message: "opener.blood no longer has one $from" } }
+    kernel.files.insert("src/opener.blood", source.replace(from, to))
+    path_folder(kernel_built(root, kernel)?)
+}
+
+/// One that stops in the middle of a file that does not begin as it should, where the real one refuses it.
+priv fn album_stopping(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    album_opener(root, "!= 0x32495052 { fail vp_bad() }", "!= 0x32495052 { return data[data.len()].to_u32() }")?
+}
+
+/// Damages two of the stamps that a walk of 60 ticks shows, the first one at its beginning.
+priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let file = player_bytes(path)?
+    let all = library_pictures(root, project)?
+    let count = module_word(file, 0, 0)
+    let head = (4 + 20 * count + 15) & ~15
+    for (name, off) in [("stamps/plain_08", 1u64), ("stamps/plain_11", 40)] {
+        let one = all[album_place(all, name)].id.to_u64()
+        for i in 0..count { if module_word(file, 4, 3 * i) == one { file[head + module_word(file, 4 + 12 * count, 2 * i) + off] ^= 255 } }
+    }
+    packet_publish(path, file)?
+}
+
+/// A picture that is damaged in the file, or at which the opener stops, leaves only its own place empty.
+priv fn album_native_fail(root: str, dir: str, kind: str, opener: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    pieces_made(root, dir, kind, g.project, opener)?
+    album_hurt(root, if kind == "metal" { "$dir/library.bin" } else { "$dir/bundle/game/library.bin" }, g.project)?
+    let told = album_play(root, dir, kind, [(1, 60, 4, "now"), (0, 200, 4, "now")])?
+    if told[1].empty != 2 { fail Invalid { message: "Two damaged pictures left ${told[1].empty} missing" } }
+    let wanted = g.paint(root, told[1].world)?
+    let (hidden, wrong) = (0u64, 0u64)
+    for i in 0..wanted.len() / 4 {
+        let (most, ground) = (0u8, true)
+        for k in 0..3u64 {
+            let (a, b) = (wanted[4 * i + k], told[1].picture[4 * i + k])
+            most = std.num.max(most, std.num.max(a, b) - std.num.min(a, b))
+            ground = ground && b == ALBUM_GROUND[k]
+        }
+        if most > 2 { if ground { hidden += 1 } else { wrong += 1 } }
+    }
+    std.sys.Stdio.eprintln("$kind: $hidden pixels are hidden and $wrong wrong")
+    if hidden < 2000 || hidden > 45_000 || wrong > 100 { fail Invalid { message: "Damaged pictures hide $hidden pixels and $wrong are wrong" } }
+}
+
+/// The trial of an update ends at a damaged picture. One that the player keeps open and one on a computer without memory go on.
+priv fn album_mac_trial(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root)?
+    let trial: Vec<str> = ["REND_TRIAL_FILE=$dir/receipt"]
+    pieces_mac_made(root, dir, g.project, "{\"updates\":true}")?
+    album_hurt(root, "$dir/library.bin", g.project)?
+    album_mac_tried(root, dir, [], "2 ")?
+    album_mac_tried(root, dir, ["REND_TRIAL_FILE=$dir/receipt", "REND_TRIAL_KEEP=1"], "2 ")?
+    album_mac_tried(root, dir, trial, "")?
+    build_clear(dir)?
+    pieces_mac_made(root, dir, g.project, "{\"updates\":true}", album_opener(root, "pub fn rend_opener_new() -> u64 {", "pub fn rend_opener_new() -> u64 {\n    if OPENED != 0 { return 0 }")?)?
+    album_mac_tried(root, dir, trial, "9 ")?
+}
+
+/// Walks over the damaged stamps and expects a line that begins with `told`, how many are missing, or with "" the end of the trial.
+priv fn album_mac_tried(root: str, dir: str, env: Vec<str>, told: str) needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    let args: Vec<str> = ["MTL_DEBUG_LAYER=1"]
+    for word in env { args.push(word.clone()) }
+    for word in ["$dir/pieces", "$dir/art", ALBUM_HOLE.clone(), "1", "60", "4", "now", "$dir/0", "0", "200", "4", "now", "$dir/1"] { args.push(word.clone()) }
+    let done = build_run("/usr/bin/env", args, root)?
+    std.sys.Stdio.eprintln("${std.text.join(env, " ")}: ${done.status} ${done.out}${done.err}")
+    let good = if told == "" { done.status == 1 && done.err.contains("pieces: A picture of the library is damaged") } else { done.status == 0 && done.out.contains("\n$told") }
+    if !good { fail Invalid { message: "A trial with '${std.text.join(env, " ")}' ended with ${done.status}: ${done.out}${done.err}" } }
+}
+
+/// Blocks look like the files, and more pictures fit.
+priv fn album_native_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_game(root, "{}", 0, true)?
+    pieces_made(root, dir, kind, g.project)?
+    let told = album_play(root, dir, kind, [(0, 1, 0, "rest"), (8, 1, 0, "rest"), (4, 1, 0, "rest"), (0, 1, 0, if kind == "metal" { "rest" } else { "lost" })])?
+    for i in 0..told.len() {
+        if !told[i].packs { album_agrees(root, g, told[i], "The $kind player without blocks at step $i")?; continue }
+        let wanted = g.paint(root, told[i].world)?
+        let by = pond_apart(wanted, told[i].picture, PIECES_WIDE[0])
+        std.sys.Stdio.eprintln("$kind blocks of kind ${told[i].named} at step $i: ${by.mean} apart, ${by.off} pixels, ${by.square} in a square")
+        // In thousandths of a level. BC7 has finer colors than BC3 and ETC2.
+        if by.mean == 0 || by.mean > (if told[i].named == 4 { 300u64 } else if told[i].named == 3 { 1500 } else { 4000 }) { fail Invalid { message: "Blocks look different at step $i: ${by.mean} apart" } }
+    }
+}
+
+/// Painted pieces and pictures by name in one game, which share the time of a picture.
+priv fn album_native_both(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let g = album_museum(root)?
+    pieces_made(root, dir, kind, g.project)?
+    let steps: Vec<(u32, u64, u64, str)> = [(0, 1, 0, "rest"), (1, 100, 16, "rest"), (4, 1, 0, "rest"), (0, 1, 0, "rest")]
+    if kind != "metal" { steps.push((0, 0, 0, "lost")) }
+    let told = album_play(root, dir, kind, steps)?
+    for i in 0..told.len() { album_agrees(root, g, told[i], "The $kind player with both at step $i")? }
+}
+
+priv fn album_native_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail Invalid { message: "No folder" } }
+    let dir = "$root/.rend/qa/album-$kind-$what-${std.sys.Process.pid()}"
+    let done = try { match what {
+        "walk" => album_native_walk(root, dir, kind)?,
+        "all" => album_native_all(root, dir, kind)?,
+        "fail" => album_native_fail(root, dir, kind, "")?,
+        "stop" => album_native_fail(root, dir, kind, album_stopping(root)?)?,
+        "trial" => album_mac_trial(root, dir)?,
+        "blocks" => album_native_blocks(root, dir, kind)?,
+        _ => album_native_both(root, dir, kind)?,
+    } }
+    build_clear(dir)?
+    done?
+}
+
+priv fn album_native_said(kind: str, what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try { album_native_in(kind, what)?; "" } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: the portable player brings pictures while they show, makes room for others and has them all again on a new card" {
+    provide { std.sys.Host } { assert album_native_said("compiled", "walk") == "" }
+}
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: the portable player does the same with an interpreted game" { provide { std.sys.Host } { assert album_native_said("interpreted", "walk") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: the portable player leaves out the largest copies of what does not fit together" { provide { std.sys.Host } { assert album_native_said("compiled", "all") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: a damaged picture leaves only its own place empty in the portable player" { provide { std.sys.Host } { assert album_native_said("compiled", "fail") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: an opener that stops at a picture opens all others in the portable player" { provide { std.sys.Host } { assert album_native_said("compiled", "stop") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: the portable player takes blocks for its library where its card has them" { provide { std.sys.Host } { assert album_native_said("compiled", "blocks") == "" } }
+
+@tag("opengl") @timeout(ms: 600000)
+test "named: painted pieces and pictures by name share the portable player" { provide { std.sys.Host } { assert album_native_said("compiled", "both") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: the Mac player brings pictures while they show and makes room for others" { provide { std.sys.Host } { assert album_native_said("metal", "walk") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: the Mac player leaves out the largest copies of what does not fit together" { provide { std.sys.Host } { assert album_native_said("metal", "all") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: a damaged picture leaves only its own place empty in the Mac player" { provide { std.sys.Host } { assert album_native_said("metal", "fail") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: an opener that stops at a picture opens all others in the Mac player" { provide { std.sys.Host } { assert album_native_said("metal", "stop") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: the trial of an update on a Mac ends at a damaged picture and not without memory" { provide { std.sys.Host } { assert album_native_said("metal", "trial") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: the Mac player takes blocks for its library" { provide { std.sys.Host } { assert album_native_said("metal", "blocks") == "" } }
+
+@tag("metal") @timeout(ms: 600000)
+test "named: painted pieces and pictures by name share the Mac player" { provide { std.sys.Host } { assert album_native_said("metal", "both") == "" } }

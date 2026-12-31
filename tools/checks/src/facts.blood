@@ -52,16 +52,20 @@ priv fn facts(root: str, browser: bool, portable: bool, mac: bool, cost: bool)
     edited("$long/src/harbor.blood", "[MANY, i]", "[MANY, i, 3, 4, 5, 6, 7, 8, 9]")?
     let busy = b.fixture("harbor")?
     edited("$busy/src/harbor.blood", "    fn observe", "    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { $STEERS }\n    fn observe")?
-    b.set(busy, [few, ("policies", r#"["steers"]"#)])?
+    b.set(busy, [few.clone(), ("policies", r#"["steers"]"#)])?
+    let careful = b.fixture("harbor")?
+    edited("$careful/src/harbor.blood", "for i in 0..input.x {", "for i in 0..w.server.room() {")?
+    edited("$careful/src/harbor.blood", "    fn observe", "    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { STEERS | BURST }\n    fn observe")?
+    b.set(careful, [few, ("policies", r#"["fills"]"#)])?
     let quads = b.fixture("harbor")?
     let plain = b.with(quads, [("renderer", "\"pixels\""), ("typing", "")])?
 
     let (_, _, _, _, words, _) = all {
-        facts_refused(b, wrong)?, facts_halves(b, only, bare)?, facts_requests(b, short, long, busy)?, facts_damaged(b, short)?,
+        facts_refused(b, wrong)?, facts_halves(b, only, bare)?, facts_requests(b, short, long, busy, careful)?, facts_damaged(b, short)?,
         facts_list(b, place, game)?, facts_named(b, small, short)?
     }
     say("Settings, ${refused.len()} mistakes that the build names and either half alone passed.")
-    say("Six requests in one tick, their numbers, too many, too long and a campaign passed. Every fact and row is found by its name.")
+    say("Six requests in one tick, their numbers, the room for them, too many, too long and a campaign passed. Every fact and row is found by its name.")
     say("10,000 rows were sorted, searched, changed, cut off, thrown away and replayed. Words that travelled: $words.")
     if portable {
         facts_portable(b, plain)?
@@ -237,7 +241,8 @@ priv fn facts_only_asks(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn facts_only_told(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
     let source = harbor_rules(root)?.replace("w.server.ask(", "nothing(").replace("w.server.latest(", "nothing(")
-    "$source\nfn nothing(words: [u32]) -> u32 { 0 }\n"
+    need(source.contains("fields[2] = w.waiting"), "Harbor has other lines")?
+    "${source.replace("fields[2] = w.waiting", "fields[2] = w.server.room() + 5")}\nfn nothing(words: [u32]) -> u32 { 0 }\n"
 }
 
 priv fn facts_halves(b: Bench, only: str, bare: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
@@ -257,12 +262,13 @@ priv fn facts_hearing(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process,
     let mail = world.tells([tide(3, 4), ships(fleet(2, 0))], [])?
     world.tick(0, 0, 0, mail)?
     same_rows(world.rows("ships")?, fleet(2, 0), "a game that asks for nothing")?
+    need(world.observe()?.contains("waiting 5"), "There is room for requests without messages.requests: ${world.observe()?}")?
 }
 
 // ---- Requests ----
 
-priv fn facts_requests(b: Bench, game: std.json.Value, long: str, busy: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
-    let _ = all { facts_asked(b, game)?, facts_too_long(b, long)?, facts_campaign(b, busy)? }
+priv fn facts_requests(b: Bench, game: std.json.Value, long: str, busy: str, careful: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let _ = all { facts_asked(b, game)?, facts_too_long(b, long)?, facts_campaign(b, busy, "steers", STEERS)?, facts_careful(b, careful)? }
 }
 
 priv fn facts_asked(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
@@ -311,12 +317,26 @@ priv fn facts_too_long(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process
 }
 
 /// A campaign has no adapter, yet it ends in the same world.
-priv fn facts_campaign(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let run = b.report(["playtest", place.clone(), "--policy", "steers", "--seed", "3", "--ticks", "50"])?
+priv fn facts_campaign(b: Bench, place: str, policy: str, keys: u32) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let run = b.report(["playtest", place.clone(), "--policy", policy.clone(), "--seed", "3", "--ticks", "50"])?
     let world = b.machine(b.project(place)?)?
     world.reset(3, [])?
-    for _ in 0..50 { world.tick(STEERS, 0, 0, [])? }
+    for _ in 0..50 { world.tick(keys, 0, 0, [])? }
     same(count(run, "hash")?, world.hash().to_u64(), "The end of a campaign")?
+}
+
+/// A game that looks at the room first fills every tick to the last place, whatever else asked in it, and never fails.
+priv fn facts_careful(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(b.project(place)?)?
+    world.reset(7, [])?
+    world.tick(BURST, 0, 0, [])?
+    same(world.asked()?, ["1: 6 0", "2: 6 1", "3: 6 2", "4: 6 3", "5: 6 4", "6: 6 5"], "The requests of a game that fills its tick")?
+    // Two messages and the steering ask before it does.
+    world.tick(STEERS | BURST, 2, 9, [30, 0, 31, 0])?
+    same(world.asked()?, ["7: 4 30", "8: 4 31", "9 latest: 5 2 9", "10: 6 0", "11: 6 1", "12: 6 2"], "The requests that still fitted")?
+    world.tick(0, 0, 0, [])?
+    same(world.asked()?, [], "The requests after a full tick")?
+    facts_campaign(b, place, "fills", STEERS | BURST)?
 }
 
 // ---- A list ----
@@ -451,6 +471,7 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
     let list = fleet(5, 0)
     let three = backwards(list)[..3].to_vec()
     // What a game was told in each tick.
+    let sorted: Vec<u32> = []
     let runs: Vec<(str, Vec<Vec<Told>>)> = [
         ("told", [[ships(list), tide(3, 4)], [ships(three)]]),
         ("late", [[], [some_ships(list, [0])], []]),
@@ -465,6 +486,7 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
             world.tick(0, 0, 0, mail)?
             tape.add(0, 0, 0, mail)?
         }
+        if run.0 == "told" { sorted = world.state() }
         try { std.sys.Fs.write(b.kept(run.0), tape.encode(world.state()))? } catch { e => fail file_trouble(e) }
     }
     let asks = "server.tide,server.ships.count,server.ships.total,server.ships[0],server.ships[1],server.ships[3]"
@@ -474,12 +496,36 @@ priv fn facts_named(b: Bench, place: str, game: std.json.Value) needs { std.sys.
     let here = at(first, "at")?
     same(at(here, "world")?.encode(), "{\"server.ships.count\":3,\"server.ships.total\":3,${told_row(0, list[4])},${told_row(1, list[3])},\"server.tide.count\":1,\"server.tide[0]\":3,\"server.tide[1]\":4}",
         "The fields after two ticks")?
+    facts_placed(b, place, game, sorted, three)?
     let changed = at(here, "changed")?
     same(named(changed, "server.ships.count")?, "[5,3]", "What the second tick changed")?
     same(named(changed, "server.ships[3][0]")?, "[${list[3][0]},null]", "What the second tick took away")?
     let _ = all {
         facts_inspected(b, place)?, facts_apart(b, place)?, facts_older(b, with_more(look, ["--rules", text(first, "rules")?]), here)?
     }
+}
+
+/// A program that reads the memory of a page finds each row where --layout says, also after the list was sorted.
+priv fn facts_placed(b: Bench, place: str, game: std.json.Value, world: [u32], rows: [Vec<u32>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let layout = b.report(["inspect", place.clone(), "--layout", "--fields", "server.ships[0],server.ships[1],server.ships[2],server.ships[3]"])?
+    let made = std.json.Value.parse(std.text.from_utf8_lossy(bytes_of("${b.module(game, true)?}/world.json")?)) ?? fail Wrong { message: "world.json of the page is no JSON" }
+    same(at(layout, "layout")?.encode(), at(made, "layout")?.encode(), "The layout of the page's module")?
+    same(count(layout, "words")?, world.len(), "The words of a world")?
+    let fields = at(layout, "fields")?
+    same(fields.len(), 4 * 8, "The words of four rows")?
+    let there = 0u64
+    for i in 0..fields.len() {
+        let one = fields.at(i) ?? .Null
+        let index = count(one, "row.index")?
+        let here = index < world[count(one, "row.count")? / 4].to_u64()
+        need(here == (index < rows.len()), "Row $index is ${if here { "there" } else { "missing" }}")?
+        if !here { continue }
+        let order = count(one, "row.order")?
+        let slot = (world[order / 4] >> (order % 4 * 8).to_u32() & 65535).to_u64()
+        same(world[(count(one, "at")? + slot * count(one, "row.wide")?) / 4], rows[index][i % 8], "Word ${i % 8} of row $index")?
+        there += 1
+    }
+    same(there, rows.len() * 8, "The words that are there")?
 }
 
 priv fn facts_inspected(b: Bench, place: str) needs { std.sys.Process } fails { Wrong } {

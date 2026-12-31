@@ -419,6 +419,53 @@ priv fn export_dressed(code: str, size: u64, program: str) -> str {
     "${export_head("Moth &#38; Co", "3")}<link rel=\"preload\" href=\"$code\"><script id=\"bundle\">[[\"$code\",$size]]</script><script id=\"host\">$host</script>"
 }
 
+/// A tiny module with one empty function and three names, enough to check the worker's entry points.
+priv fn export_test_painter() -> Vec<u8> {
+    let bytes: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 0, 3]
+    for name in ["rend_painter_new", "rend_more", "rend_paint"] {
+        bytes.push(name.len().to_u8())
+        bytes.push_bytes(std.bytes.of_str(name))
+        bytes.push(0)
+        bytes.push(0)
+    }
+    bytes[19] = (bytes.len() - 20).to_u8()
+    bytes.push_bytes([10, 4, 1, 2, 0, 11])
+    bytes
+}
+
+test "export: the painter and its inputs belong to the page, online and embedded" {
+    provide { std.sys.MemFs } {
+        let game = html_deflate(html_noise(130))
+        let code = export_beside_page(game, "bin")?
+        let module = export_test_painter()
+        let worker = html_deflate(module)
+        let paint = export_beside_page(worker, "bin")?
+        let file = html_deflate(html_noise(3000))
+        let input = export_beside_page(file, "bin")?
+        let project = export_moth(r#","pieces":{"painter":"painter","files":["book","copy"]}"#)
+        let rows = "pieces:{files:[[${module.len()},\"$paint\"],[3e3,\"$input\"],[3e3,\"$input\"]]}"
+        let online = export_dressed(code, game.len(), rows)
+        let all = online.len() + game.len() + file.len() + worker.len()
+        assert export_seen(project, "online", online, "") == "130 0 1 $all"
+        assert export_seen(project, "online", export_dressed(code, game.len(), rows.replace("3e3", "3001")), "") == "wrong length of painter file 1"
+        assert export_seen(project, "online", export_dressed(code, game.len(), rows.replace("3e3", "0.5")), "") == "invalid painter file size"
+        assert export_seen(project, "online", export_dressed(code, game.len(), rows.replace(input, "../other.bin")), "") == "invalid path of painter file 1"
+        assert export_seen(project, "online", export_dressed(code, game.len(), "pieces:{files:[]}"), "") == "the page is missing files for the painter"
+        std.sys.Fs.remove("/out/site/$input")?
+        assert export_seen(project, "online", online, "") == "the page and the files beside it disagree"
+        let table = "pieces:{files:[[${module.len()}],[3e3],[3000]]}"
+        let host = "<script id=\"host\">${html_embed(html_deflate(std.bytes.of_str(table)))}</script>"
+        let data = std.bytes.Bytes.new()
+        html_element(mut data, "application/octet-stream", "piece0", "", worker)
+        html_element(mut data, "application/octet-stream", "piece1", "", file)
+        html_element(mut data, "application/octet-stream", "piece2", "", file)
+        let page = export_wrap(game, "$host${std.text.from_utf8_lossy(data.view_of())}")
+        assert export_seen(project, "web", page, "") == "130 0 1 ${page.len()}"
+        assert export_seen(project, "web", page.replace("piece2\"", "piece1\""), "") == "the page has a missing or invalid painter file"
+        assert export_seen(project, "web", page.replace(html_base64(file), "AA=="), "") == "a part of the download does not unpack"
+    }
+}
+
 test "a site and its page name the same files" {
     provide { std.sys.MemFs } {
         let png = export_noise(256, 256, 9)

@@ -30,6 +30,7 @@ test "what cannot be drawn faithfully is refused with its line" {
         ("float a=1;", "a is float and cannot hold int"),
         ("float a=1.*2;", "'*' does not take float and int. Convert one of them"),
         ("float a=b;", "nothing here is called b"),
+        ("float sample=1.;", "GLSL keeps 'sample' for itself. Choose another name"),
         ("float a=1.,b=(a=2.);", "an assignment inside an expression"),
         ("vColor.x=1.;", "vColor cannot be changed"),
         ("float a=vLocal.z;", "vec2 has no .z"),
@@ -51,6 +52,7 @@ test "what stands outside a function is refused with its line" {
         ("layout(std140) uniform Clips { uvec4 uBoxes[255]; };", "test.frag:4: Rend cannot draw layout"),
         ("uniform float uSpeed;\nvoid main(){ oColor=vec4(uSpeed); }", "test.frag:4: the host has no"),
         ("bool f(out float a){ a=1.; return true; }\nvoid main(){ float a; if(f(a)||f(a)) oColor=vec4(a); }", "test.frag:5: f changes something"),
+        ("vec4 patch(float x){ return vec4(x); }\nvoid main(){ oColor=patch(1.); }", "test.frag:4: GLSL keeps 'patch' for itself"),
         ("float f(float x){ return f(x); }\nvoid main(){ oColor=vec4(f(1.)); }", "test.frag:4: "),
     ]
     for one in cases {

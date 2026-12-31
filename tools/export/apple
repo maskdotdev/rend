@@ -19,8 +19,8 @@ case $REND_TARGET in
     ios-simulator) sdk=iphonesimulator platform=IOSSIMULATOR minimum=17.0 bundle_platform=iPhoneSimulator ;;
 esac
 # Machine code from Blood waits with os_sync_wait_on_address, which came with macOS 14.4 and iOS 17.4. Blood itself
-# builds a game for macOS 15. Only the interpreter plays on anything older.
-if [ -f "$REND_BUNDLE/stream.dylib" ] || grep -qs '^set(REND_COMPILED "' "$REND_BUNDLE/session.cmake"; then
+# builds a game for macOS 15. Even an interpreted game can have a native painter or picture decoder.
+if [ -f "$REND_BUNDLE/stream.dylib" ] || grep -Eqs '^set\(REND_(COMPILED|PAINTER|OPENER) "' "$REND_BUNDLE/session.cmake"; then
     if [ "$REND_TARGET" = macos ]; then minimum=15.0; else minimum=17.4; fi
 fi
 case $REND_PLAYER_KIND in blood|light) minimum=14.4 ;; esac

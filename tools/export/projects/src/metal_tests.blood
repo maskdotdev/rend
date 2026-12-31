@@ -65,13 +65,13 @@ test "what Metal does otherwise is spelled out" {
 }
 
 test "a name in Metal never means another variable" {
-    let text = metal_inside("float half = p.x; { float half = half + 1.0; c.x = half; }")
-    assert !text.contains("float half = ")
-    let from = text.find("half_") ?? 0
+    let text = metal_inside("float thread = p.x; { float thread = thread + 1.0; c.x = thread; }")
+    assert !text.contains("float thread = ")
+    let from = text.find("thread_") ?? 0
     let rest = text[from..text.len()].clone()
     let name = rest[0..rest.find(" ") ?? 0].clone()
     // The inner one reads the outer one.
-    assert text.contains("float half_") && text.contains("= ($name + 1.0f);")
+    assert text.contains("float thread_") && text.contains("= ($name + 1.0f);")
 }
 
 test "a function that changes its arguments gets copies" {

@@ -37,6 +37,18 @@ test "the inbox accounts for every engine and game message and picture place" {
         assert field(field(served, "messages"), "connection").as_bool() == .Some(true)
         assert field(server, "part").as_u64() == .Some(56)
         assert field(served, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6 + 25 + 56)
+        // A codec has nothing to do with the world, so it takes no room beside it.
+        let coded = std.json.Value.parse(configured(r#"{"messages":{"words":4,"queue":2,"adapter":"page.mjs","codec":{"output":1048576,"input":9}}}"#)?)?
+        assert field(field(coded, "messages"), "codec").encode() == r#"{"input":9,"output":1048576}"#
+        assert field(coded, "history").as_u64() == .Some(32 + 2 + 4 + 2 * 6)
+        for (codec, wanted) in [(r#"{"input":0,"output":9}"#, "game needs messages.codec.input from 1 to 1048576"),
+            (r#"{"input":9,"output":1048577}"#, "game needs messages.codec.output from 1 to 1048576"),
+            (r#"{"input":9}"#, "game needs messages.codec.output from 1 to 1048576")] {
+            assert configured("{\"messages\":{\"words\":4,\"queue\":2,\"adapter\":\"page.mjs\",\"codec\":$codec}}")? == wanted
+        }
+        for codec in ["true", r#"{"input":9,"output":9,"size":9}"#] {
+            assert configured("{\"messages\":{\"words\":4,\"queue\":2,\"adapter\":\"page.mjs\",\"codec\":$codec}}")?.contains("messages.codec setting")
+        }
     }
 }
 
@@ -46,6 +58,7 @@ test "refuse overfull inputs and settings the selected renderer cannot use" {
         assert configured(r#"{"fingers":11}"#)? == "game needs fingers from 1 to 10"
         assert configured(r#"{"messages":{"queue":65,"words":4}}"#)? == "game needs messages.queue from 1 to 64"
         assert configured(r#"{"messages":{"queue":2,"words":4,"connection":true}}"#)?.starts_with("game needs ")
+        assert configured(r#"{"messages":{"queue":2,"words":4,"codec":{"input":9,"output":9}}}"#)? == "game needs messages.adapter for messages.codec"
         assert configured(r#"{"typing":{"bytes":1.1,"fields":2}}"#)? == "game needs typing.bytes from 1 to 4096"
         assert configured(r#"{"renderer":"quads","presentation":{"atlas":["a.png","b.png"]},"pictures":{"places":13}}"#)? == "game needs at most 14 atlas pages and picture places together"
     }

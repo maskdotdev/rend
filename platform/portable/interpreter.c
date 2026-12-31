@@ -159,7 +159,43 @@ static const Signature methods[VM_METHODS] = {
 #ifdef REND_OPENING
     [VM_OPENING] = {"rend_opening", 6, 1, false},
 #endif
+#ifdef REND_PIECES
+    [VM_DESK_SIZE] = {"rend_desk_size", 0, 1, false}, [VM_DESK_OPEN] = {"rend_desk_open", 5, 1, false},
+    [VM_DESK_SETTLE] = {"rend_desk_settle", 7, 1, false}, [VM_DESK_BUDGET] = {"rend_desk_budget", 5, 0, false},
+    [VM_DESK_NEXT] = {"rend_desk_next", 6, 1, false}, [VM_DESK_PAINTED] = {"rend_desk_painted", 5, 1, false},
+    [VM_DESK_ENDED] = {"rend_desk_ended", 6, 0, false}, [VM_DESK_LOST] = {"rend_desk_lost", 4, 0, false},
+    [VM_DESK_EMPTY] = {"rend_desk_empty", 2, 1, false}, [VM_DESK_UNFINISHED] = {"rend_desk_unfinished", 2, 1, false},
+    [VM_DESK_USED] = {"rend_desk_used", 2, 1, false},
+#ifdef REND_PIECES_COVERS
+    [VM_DESK_COVER] = {"rend_desk_cover", 6, 1, false},
+#endif
+#ifdef REND_PIECES_TILES
+    [VM_DESK_LIST] = {"rend_desk_list", 0, 1, false}, [VM_DESK_ARRIVED] = {"rend_desk_arrived", 6, 0, false},
+    [VM_DESK_MISSES] = {"rend_desk_misses", 4, 0, false},
+#endif
+#endif
+#ifdef REND_LIBRARY
+    [VM_LIBRARY_SIZE] = {"rend_library_size", 0, 1, false}, [VM_LIBRARY_OPEN] = {"rend_library_open", 7, 1, false},
+    [VM_LIBRARY_SIDE] = {"rend_library_side", 3, 1, false}, [VM_LIBRARY_SETTLE] = {"rend_library_settle", 9, 1, false},
+    [VM_LIBRARY_BUDGET] = {"rend_library_budget", 5, 0, false}, [VM_LIBRARY_NEXT] = {"rend_library_next", 4, 1, false},
+    [VM_LIBRARY_ARRIVED] = {"rend_library_arrived", 4, 1, false}, [VM_LIBRARY_DECODE] = {"rend_library_decode", 2, 1, false},
+    [VM_LIBRARY_FAILED] = {"rend_library_failed", 4, 0, false}, [VM_LIBRARY_LOST] = {"rend_library_lost", 3, 0, false},
+    [VM_LIBRARY_MISSING] = {"rend_library_missing", 2, 1, false}, [VM_LIBRARY_UNSHARP] = {"rend_library_unsharp", 2, 1, false},
+    [VM_LIBRARY_USED] = {"rend_library_used", 2, 1, false},
+#endif
 };
+
+// Older cartridges have neither of these, and a player shows the same without them.
+static bool optional(size_t method) {
+#ifdef REND_OPENING
+    if (method == VM_OPENING) return true;
+#endif
+#ifdef REND_PIECES_COVERS
+    if (method == VM_DESK_COVER) return true;
+#endif
+    (void)method;
+    return false;
+}
 #endif
 
 static bool check_function(wasm_module_t module, const char *name, uint32_t params,
@@ -190,12 +226,9 @@ static bool check_interface(wasm_module_t module, char *err) {
 #ifdef REND_SESSION
     for (size_t i = 0; i < VM_METHODS; ++i) {
         Signature s = methods[i];
-#ifdef REND_OPENING
-        // Older cartridges have no fast path. A present export still
-        // has to pass the same signature check as every other method.
-        wasm_export_t optional;
-        if (i == VM_OPENING && !find_export(module, s.name, WASM_IMPORT_EXPORT_KIND_FUNC, &optional)) continue;
-#endif
+        // A present export still has to pass the same signature check as every other method.
+        wasm_export_t found;
+        if (optional(i) && !find_export(module, s.name, WASM_IMPORT_EXPORT_KIND_FUNC, &found)) continue;
         if (!check_function(module, s.name, s.params, s.results, s.elapsed, err)) return false;
     }
 #else
@@ -238,10 +271,7 @@ static bool prepare(Game *game, char *err) {
 #ifdef REND_SESSION
     for (size_t i = 0; i < VM_METHODS; ++i) {
         game->methods[i] = wasm_runtime_lookup_function(game->instance, methods[i].name);
-#ifdef REND_OPENING
-        if (i == VM_OPENING) continue;
-#endif
-        if (!game->methods[i]) return fail(err, "cannot link %s", methods[i].name);
+        if (!optional(i) && !game->methods[i]) return fail(err, "cannot link %s", methods[i].name);
     }
 #else
     game->frame = wasm_runtime_lookup_function(game->instance, "rend_frame");
@@ -316,9 +346,7 @@ bool vm_call(Game *game, Method method, uint32_t *cells, size_t count, char *err
     if (!game->instance || (unsigned)method >= VM_METHODS ||
         count != methods[method].params + (uint32_t)methods[method].elapsed)
         return fail(error, "invalid session call");
-#ifdef REND_OPENING
-    if (method == VM_OPENING && !game->methods[method]) { cells[0] = 0; return true; }
-#endif
+    if (optional(method) && !game->methods[method]) { cells[0] = 0; return true; }
     if (!wasm_runtime_call_wasm(game->env, game->methods[method], (uint32_t)count, cells))
         return trapped(game, trap_reason(game), error);
     return true;

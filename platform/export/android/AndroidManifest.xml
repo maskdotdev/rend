@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Standalone game with no permissions. tools/export/android sets the application ID, title and versions. -->
+<!-- Standalone game with no permissions. tools/export/android sets the application ID, title and versions,
+     and lets a game with tiles from a server use the network. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.rend.game">
 

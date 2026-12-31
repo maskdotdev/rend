@@ -13,10 +13,9 @@ import { tmpdir } from "node:os"
 import { delimiter, join } from "node:path"
 import { crc32 } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
-import { building } from "../../tools/export/resolver.mjs"
+import { appHeader, building } from "../../tools/export/resolver.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork, native, root, sized } from "../../tools/pixels/build.mjs"
-import { header } from "../../tools/pixels/host.mjs"
 import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
@@ -50,7 +49,7 @@ async function program(name, code, edit, { prebuilt = true, harm, frameWords = p
   mkdirSync(folder)
   const found = await metal(code, { vertex: "engine/shaders/quads.vert", fragment: ["engine/shaders/quads.frag", "water.frag"] }), text = edit ? edit(found) : found
   if (edit) assert.notEqual(text, found, "the fault changes nothing")
-  writeFileSync(join(folder, "project.h"), header({ ...project, frameWords }))
+  writeFileSync(join(folder, "project.h"), await appHeader({ ...project, frameWords }))
   // app_metal.blood writes quads_metal.h and the library here as it does for an app. The sum tells whether a block of
   // artwork still has these shaders.
   const library = JSON.parse(await building("metal-library", [folder], { metal: text, sum: crc32(code.fragment, crc32(code.vertex)), prebuilt }))

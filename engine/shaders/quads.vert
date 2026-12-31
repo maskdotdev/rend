@@ -7,8 +7,13 @@ uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
 uniform sampler2D uAtlas;
 // @PAGE@ uniform sampler2D uPage@N@;
+// @PIECES@ uniform highp sampler2DArray uPieces;
+// @LIBRARY@ uniform highp sampler2D uLibrary;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
+// @VALUES@ flat out uvec4 vValues; // the numbers of this picture, which take the first two boxes
+// @VALUES@ flat out uvec4 vMore;
+// @VALUES@ out vec2 vSpot; // the place on the stage
 // @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
 
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
@@ -49,7 +54,19 @@ void main() {
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
     // @PAGES@ vPage = aStyle.z >> 20u & 15u;
     vSheet = sheet();
+    // @PIECES@ // The host has put above the layer how often the sides of what is there are halved.
+    // @PIECES@ if (vPage == 14u) vSheet = vec2(textureSize(uPieces, 0).xy) * exp2(float(aPlace.w >> 16u & 15u));
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
+    // @LIBRARY@ // The host has put into `from` where a picture lies in squares of 8 texels, and above how often the sides of what is
+    // @LIBRARY@ // there are halved. The pixels get a source on a sheet as large as if nothing were, counted from the last multiple of 256
+    // @LIBRARY@ // squares, or `from` could not hold it. Those multiples and the halves go above the page.
+    // @LIBRARY@ uint halved = 0u;
+    // @LIBRARY@ if (vPage == 15u) {
+    // @LIBRARY@     halved = aPlace.w >> 22u & 3u;
+    // @LIBRARY@     vSheet = vec2(textureSize(uLibrary, 0)) * float(1u << halved);
+    // @LIBRARY@     vQuad.x = (aPlace.w & 255u | (aPlace.w >> 11u & 255u) << 16u) << (3u + halved);
+    // @LIBRARY@     vPage |= (aPlace.w >> 8u & 7u) << 4u | (aPlace.w >> 19u & 7u) << 7u | halved << 10u;
+    // @LIBRARY@ }
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.
     float angle = float(turn) * 9.587379924285257e-5; // 2 pi / 65536
@@ -114,10 +131,16 @@ void main() {
     // Glows have no texture. Interpolate their normalized position in its place,
     // keeping local pixels for the coverage test on coarse rasterizers.
     vAt = vec4(at, kind == 3u ? way : halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
+    // @PIECES@ if (vPage == 14u) vAt.zw = part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way));
+    // @LIBRARY@ if ((vPage & 15u) == 15u) vAt.zw = halves(vQuad.x) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way));
 
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
+    // @LIBRARY@ vSize.z = max(vSize.z, float(halved));
 
     vec2 place = (middle + shown) / uScreen;
+    // @VALUES@ vValues = uBoxes[0];
+    // @VALUES@ vMore = uBoxes[1];
+    // @VALUES@ vSpot = place * uStage;
     gl_Position = empty ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }

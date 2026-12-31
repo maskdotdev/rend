@@ -6,8 +6,7 @@ priv fn html_pick(mut out: std.json.ObjectBuilder, from: std.json.Value, names: 
     for name in names { if has(from, name) { out.push(name, field(from, name)) } }
 }
 
-/// Only what an offline player needs. Developer settings stay out of the page. client in tools/pixels/host.mjs lists the
-/// same for the packages of other platforms.
+/// Only what an offline player needs. Developer settings stay out of the page.
 priv fn html_client(mut out: std.json.ObjectBuilder, project: std.json.Value) {
     html_pick(mut out, project, ["name", "title", "width", "height", "words"])
     // The length of a world as an array. A struct counts as one element, a world of words as all of them.
@@ -27,7 +26,7 @@ priv fn html_client(mut out: std.json.ObjectBuilder, project: std.json.Value) {
     let messages = field(project, "messages")
     if draw_truthy(messages) {
         let inbox = std.json.object()
-        html_pick(mut inbox, messages, ["words", "queue"])
+        html_pick(mut inbox, messages, ["words", "queue", "codec"])
         if draw_truthy(field(messages, "server")) {
             let server = std.json.object()
             html_pick(mut server, field(messages, "server"), ["asks", "facts", "part"])

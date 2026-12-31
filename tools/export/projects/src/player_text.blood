@@ -30,6 +30,9 @@ priv fn player_meets(job: PlayerJob) -> bool { job.target == "native" && player_
 
 priv fn player_quads(project: std.json.Value) -> bool { player_asks(field(project, "presentation"), "quads") }
 
+/// Whether the game has a codec for its adapter.
+priv fn player_codec(project: std.json.Value) -> bool { player_asks(field(project, "messages"), "codec") }
+
 /// A whole number from the settings. Without a value it is 0, unless the game cannot do without.
 priv fn player_count(project: std.json.Value, holder: std.json.Value, key: str, most: u64, needed: bool = false) -> u64 fails { Invalid } {
     let value = field(holder, key)
@@ -41,7 +44,7 @@ priv fn player_count(project: std.json.Value, holder: std.json.Value, key: str, 
 
 /// What the project asks for, as the functions it must define.
 priv fn player_required(job: PlayerJob) -> Vec<str> {
-    if job.typed { return ["World"] }
+    if job.typed { return if player_codec(job.project) { ["World", "codec"] } else { ["World"] } }
     let project = job.project
     let policies = field(project, "policies").len() > 0
     let out: Vec<str> = ["reset", "tick", if player_quads(project) { "draw" } else { "paint" }]
@@ -167,6 +170,9 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if player_asks(project, "music") {
         out.push(player_export("rend_music", "(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }"))
     }
+    if web && player_asks(field(project, "presentation"), "detail") {
+        out.push(player_export("rend_ease", "(state: u32, gap: u32) -> u32 { rend.ease(state, gap) }"))
+    }
     if web && player_asks(project, "reader") {
         out.push(player_export("rend_read", "(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }"))
     }
@@ -175,6 +181,10 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     }
     if field(field(field(project, "messages"), "server"), "facts").len() > 0 {
         out.push(player_export("rend_facts", "(mut r: [World], mut h: [u32]) -> u32 { rend.play.facts<World>(mut r, mut h) }"))
+    }
+    if web && player_codec(project) {
+        // It gets no world. What an earlier call left in the output must not reach this one, and a length that is too long no host.
+        out.push(player_export("rend_codec", "(operation: u32, input: [u8], mut output: [u8]) -> u32 {\n    for byte in mut output { byte = 0 }\n    let .Some(used) = codec(operation, input, mut output) else { return 0xffffffff }\n    if used > output.len() { 0xfffffffe } else { used.to_u32() }\n}"))
     }
     if player_joins(job) {
         out.push(player_export("rend_room", "() -> u64 { room_page.open(${explain_text(field(project, "room"), "name")}.plan(), \"$ROOM_DOOR\") }"))
@@ -191,6 +201,11 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
     if player_reels(job) { out.push(reels_text(project)) }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
     if job.developer != "" { out.push(player_answers(job, defines)) }
+    if job.developer == "press" && player_pieces(project) {
+        // The tools paint a piece without a desk, a card or a clock. An order that was refused has no words.
+        out.push(player_export("rend_order_size", "() -> u32 { std.mem.size_of<rend.Order>().to_u32() }"))
+        out.push(player_export("rend_order", "(r: [World], painter: u32, place: u32, version: u32, size: u32, mut o: [rend.Order]) -> u32 {\n    let p = rend.Piece { painter, place, version, width: size & 0xffff, height: size >> 16 }\n    if std.num.max(p.width, p.height) > ${field(field(project, "pieces"), "side").as_u64() ?? 0} { return 0xffffffff }\n    o[0].begin(p)\n    World.piece(r[0], p, mut o[0])\n    if o[0].whole() { o[0].length() } else { 0 }\n}"))
+    }
     if job.developer == "press" {
         // Writes the keys and the place to press, or returns 0 when the game's own policy decides.
         out.push(player_export("rend_press", "(policy: u32, seed: u32, tick: u32, keys: u32, width: u32, height: u32, mut o: [u32]) -> u32 {\n    let .Some(p) = trials.press(policy, seed, tick, keys, width, height) else { return 0 }\n    o[0] = p.keys\n    o[1] = p.x\n    o[2] = p.y\n    1\n}"))

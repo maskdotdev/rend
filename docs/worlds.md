@@ -228,6 +228,30 @@ The fork is repeatable. The latest recovery the search finds depends on the poli
 
 `--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` answers only `--against` for them and names a field by its number, such as `words[2]`. Use `./rend replay GAME FILE --at N` for their metrics.
 
+### Read the world of a running game
+
+A test client that copies the memory of a world needs to know where each number is. This needs no recording and prints only JSON.
+
+```sh
+./rend inspect moth --layout --fields 'x,lights[3].y'
+```
+
+```json
+{"game":"moth","words":37,"layout":"a774f572c88d7d10","fields":[{"path":"x","at":16,"kind":"int32_t"},{"path":"lights[3].y","at":72,"kind":"int32_t"}]}
+```
+
+`words` is the size of the world and `at` the byte where a number starts, in little-endian order. `kind` is its C type. Without `--fields` every number is listed. `layout` changes with the name, type or place of any field and is the one in `world.json` beside a built module. Compare the two before you read, since a world of another layout has other numbers there. `--rules NAME` describes a kept build.
+
+A row of a [list from a server](#know-what-the-server-knows) stands in a slot, and only the order of the slots follows the list. Its fields have a `row` for that, also in bytes:
+
+```json
+{"path":"server.goods[3][1]","at":2100,"kind":"uint32_t","row":{"index":3,"count":2040,"order":8098,"wide":12,"room":500}}
+```
+
+The row is there while `index` is less than the `uint32_t` at `count`. Then read the `uint16_t` at `order` and look at `at + slot * wide`. The list has room for `room` rows.
+
+`--compact` names a long array once. `lights[*].y` with `"counts":[8]` and `"steps":[16]` has its entry `i` at `at + i * 16`, and each further index adds its own step. In a row the first index has the step 0. It chooses the slot, whose number is at `order + 2 * index`. A world with 10,000 rows of 8 words takes 10 MB in full and about 1 KB like this.
+
 ### Find where a replay went wrong
 
 A recording keeps its inputs and one hash of the last world. When a replay ends in another world, `replay`, `fork`, `--practice` and `inspect` stop with exit code 1, print both hashes and save nothing. If a kept build still reproduces the recording, they also name the first moment and field where the rules here differ.
@@ -287,7 +311,7 @@ Choose `--target both` on an Apple silicon Mac to open both players. Each player
 | `[` or `]` | Move the checkpoint earlier or later by 60 inputs, stopping at the first or last playable input. |
 | **R** | Return to the checkpoint and wait for a new press. A restart after a win or loss also returns here. |
 | **Escape** | Show the verified original loss. **R** reopens the same checkpoint. |
-| **V** | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
+| **V**, or the [other way to save](pixels.md#use-shift-and-v) if the game binds it | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
 
 If a game uses one of the practice keys, use the page’s touch buttons or hold **Option** with the key on Mac. A rematch never opens the live save or connects to a live message service. Messages recorded at the chosen input arrive on the first changed tick. Later play uses the player's own inputs. The same game can still play normally without any practice setting in its manifest.
 
@@ -414,6 +438,7 @@ Say in `export.json` how much there can be of each. Nothing is left out without 
 - **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
 - **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
 - **`connection`** gives the adapter [a connection that looks after itself](#keep-the-connection).
+- **`codec`** lets the adapter [read and write a foreign protocol in Blood](#read-a-foreign-protocol-in-blood).
 - **`requests`** is the most that the game may [ask for](#ask-for-something) in one tick, from 1 to 64.
 - **`facts`** names what the adapter [keeps true](#know-what-the-server-knows) in the world, up to 32 of them. `words` is their length, up to 1,024. With `rows`, up to 65,535, it is a list.
 
@@ -459,6 +484,17 @@ fn receive(mut w: Self, kind: u32, words: [u32]) {
     if kind == 20 && words.len() == 2 && words[0] == w.waiting { w.waiting = 0; w.bought = words[1] }
 }
 ```
+
+**When a tick may want more than fits, look at `w.server.room()` first.** It says how many more requests this tick has room for. Asking first and looking at the number that comes back is too late, since one too many has already stopped the run.
+
+```blood
+while w.sent < w.orders && w.server.room() != 0 { let _ = w.server.ask([ORDER, w.sent]); w.sent += 1 }
+```
+
+- **What did not fit is yours to keep.** Nothing waits in the engine and nothing is asked again by itself. Here `sent` stays behind `orders`, and the next tick goes on from there.
+- **The whole tick shares the room.** `ask` and `latest` take one place each, and `step` finds only what `receive`, `typed` or `fingers` left. To keep a place for something important, ask for it first or leave the rest at `room() > 1`.
+- **It counts requests and not words.** One that is longer than `messages.words` still stops the run.
+- **It speaks of this tick alone.** The room is whole again in the next one, whether or not the line is slow. The `room` that an [adapter gets](#tell-what-happened) is about messages on their way into the game.
 
 ### Know what the server knows
 
@@ -596,7 +632,61 @@ After a break the first attempt comes within two seconds and later ones within u
 
 What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
 
-A page with it is 4,268 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+A page with it is 3,543 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+
+### Read a foreign protocol in Blood
+
+A server that exists already speaks its own language. The game can bring the code that reads and writes it, so that the adapter only passes bytes on. Say how many bytes go in and come out at most, each from 1 to 1,048,576.
+
+```json
+"messages": { "words": 3, "queue": 4, "adapter": "server.mjs", "connection": true,
+  "codec": { "input": 65536, "output": 65536 }, "facts": { "gauges": { "rows": 40, "words": 3 } } }
+```
+
+Write one function in the namespace of the game. The operations and what they mean are yours.
+
+```blood
+pub fn codec(operation: u32, input: [u8], mut output: [u8]) -> Option<u64> {
+    match operation {
+        READ => read_lines(input, mut output), // a message of the server to rows of three words
+        OPEN => open_gate(input, mut output),  // the words of a request to a line for the server
+        _ => .None,
+    }
+}
+```
+
+It returns how many bytes of `output` count, or `.None` to refuse. It gets no world and has no clock, network or files. The same input has to give the same output, so keep nothing between two calls. `output` begins with zeros. **Whatever comes from outside can be wrong**, so check it and return `.None`. An index outside a slice stops the game, as it does everywhere else.
+
+`connect` gets `codec`. Here it stands behind [`speak`](connection.md#a-server-that-speaks-something-else).
+
+```js
+export function connect({ codec, open, facts }) {
+  open({
+    url: "wss://old.example",
+    speak: (send, hear) => ({
+      tell([kind, page, n, upto, words]) {
+        if (kind === "ask") send(codec(2, new Uint8Array(Uint32Array.from(words).buffer)))
+        // hello and ping belong here too
+      },
+      got(data) {
+        const rows = codec(1, new Uint8Array(data)) // text needs new TextEncoder().encode(data)
+        if (rows) hear(["say", new Uint32Array(rows.buffer)])
+      },
+    }),
+    onSaid: rows => facts.gauges.set(rows),
+  })
+}
+```
+
+- **`codec(operation, bytes)`** takes a `Uint8Array` and returns a new one that is yours, or `null` if Blood refused. Words lie in it with their lowest byte first, so `new Uint32Array(bytes.buffer)` has them.
+- **It throws** for more bytes than `input`, for another kind of argument, for bytes that were transferred away and when the function returns more than `output` has room for. The game goes on. A limit that is too small is named. Once a game has stopped, every call throws and none reaches it.
+- **It cannot reach the world.** What it read enters like everything else, through a fact, a message or an answer. A recording has only those, so a replay needs neither the server nor the codec. A token can go through a codec without entering a recording, as long as the adapter does not put it into a fact or a message. The bytes of a call stay in the memory of the page until a later call overwrites them.
+
+**Do not ask for more room than you need.** Each call clears all of `output`, so a room of 1 MiB makes even an answer of ten bytes take about 20 µs on a PC, where 64 KiB take 1 to 2. Up to 64 KiB is right for what comes many times in a picture. The two rooms stay in memory from the first call on. A large list that the function makes on its way also makes the memory larger for as long as the page is open, so write straight into `output`.
+
+Test it like any other function, without a world or a socket: `codec(READ, b"7 -120 35\n", mut output)`. `./rend test GAME` runs such tests. A client in Node gets the same function from `machine(project)` and `fromModule(project, bytes)` in `tools/pixels/machine.mjs` as `client.wire(operation, bytes)`, since `client.codec` reads and writes recordings. There it runs beside the world in an instance of its own.
+
+[Weir](../tests/games/weir) has a whole codec with its tests, and `./tools/checks/run codec --browser` plays it against an old server. The portable and the native players have no codec, since they run no adapter.
 
 ### Try a bad connection
 
@@ -692,6 +782,12 @@ fn read(w: Self, mut page: rend.Reader) {
 Write the whole list each tick. The engine compares it with the last one. A new screen or a control with keyboard focus gets the latest list every picture. Otherwise the page gathers changes for up to a quarter of a second to keep a moving camera cheap. A press checks the current list first, so it follows a moving control and ignores one that has gone away.
 
 Use `say` for a short message and `urgent` only when it needs to interrupt. Report an event only on the tick it happens. The page reads each tick once even when several run between pictures. Replays, demos and scripts make no game announcements. The page still announces how to take over a replay and when it pauses.
+
+A name in a buffer of bytes needs no `str` of its own. `add_utf8`, `say_utf8` and `urgent_utf8` take a slice and allocate nothing. They fail with `std.Malformed` when it is not whole UTF-8, for example when a buffer ends inside a letter. Then the list stays as it was, and you choose what to say instead.
+
+```blood
+page.add_utf8(control, w.line[..w.used.to_u64()]) ?? page.add(control, "Unreadable line")
+```
 
 Each control and each announcement uses one entry. Allow 1 to 4,096 entries and 1 to 1,048,576 bytes for all their names and messages together. The list takes 12 bytes plus 28 per entry and the text, rounded up to whole words. Running out stops the page and names the limit to raise. Leave out `reader` to ship without the list or the web code. The default `read` says nothing.
 

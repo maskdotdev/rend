@@ -1,0 +1,52 @@
+namespace pieces
+
+test "a shelf keeps files within its room and moves them without a change" {
+    let s = Shelf { count: 0, clock: 0, files: [Kept {}; 1024] }
+    let room = [0u8; 100]
+    let sizes = [40u32, 30, 20, 50, 101]
+    let table = [0u32; 48]
+    assert s.place([1, 2], sizes, mut room, mut table) == 3
+    assert table[0] == 1 && table[1] == 0 && table[2] == 40 && table[3] == 2 && table[4] == 40 && table[5] == 30
+    for i in 0..40 { room[i] = 1 }
+    for i in 40..70 { room[i] = 2 }
+    // Both are still there, and a file that is named twice is one.
+    assert s.place([2, 2], sizes, mut room, mut table) == 0
+    assert s.place([3], sizes, mut room, mut table) == 1 && table[1] == 70
+    for i in 70..90 { room[i] = 3 }
+    // The first one was not needed for the longest time. The others move down.
+    assert s.place([4, 3], sizes, mut room, mut table) == 1
+    assert table[4] == 30 && table[1] == 50 && table[2] == 50
+    for i in 0..30 { assert room[i] == 2 }
+    for i in 30..50 { assert room[i] == 3 }
+    s.forget(4, mut room)
+    assert s.place([4], sizes, mut room, mut table) == 1 && table[1] == 50
+    // What can never fit changes nothing.
+    assert s.place([5], sizes, mut room, mut table) == TOO_LARGE
+    assert s.place([1, 4, 3], sizes, mut room, mut table) == TOO_LARGE
+    assert s.place([6], sizes, mut room, mut table) == TOO_LARGE && s.place([0], sizes, mut room, mut table) == TOO_LARGE
+    assert s.place([2, 3], sizes, mut room, mut table) == 0
+}
+
+test "a shelf of random jobs always has the right bytes" {
+    let s = Shelf { count: 0, clock: 0, files: [Kept {}; 1024] }
+    let room = [0u8; 100]
+    let sizes = [13u32, 7, 29, 31, 5, 17, 40, 2]
+    let table = [0u32; 48]
+    let dice = 7u32
+    for _ in 0..2000 {
+        dice = dice.wrapping_mul(1103515245).wrapping_add(12345)
+        let wanted = [1 + (dice >> 8) % 8, 1 + (dice >> 13) % 8]
+        let missing = s.place(wanted, sizes, mut room, mut table)
+        assert missing != TOO_LARGE
+        for i in 0..2u64 {
+            let from = table[3 * i + 1].to_u64()
+            let to = from + table[3 * i + 2].to_u64()
+            assert table[3 * i] == wanted[i] && to <= 100
+            if missing >> i.to_u32() & 1 != 0 { for at in from..to { room[at] = wanted[i].to_u8() } }
+        }
+        for i in 0..2u64 {
+            let from = table[3 * i + 1].to_u64()
+            for at in from..from + table[3 * i + 2].to_u64() { assert room[at] == wanted[i].to_u8() }
+        }
+    }
+}

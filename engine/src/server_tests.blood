@@ -59,6 +59,48 @@ test "one request too many or too long is an error and stays one" {
     assert t.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_LONG
 }
 
+test "the room for requests counts down to none and is whole again in the next tick" {
+    let s = Server {}
+    let part: [u32; 30] = [0; 30]
+    for tick in 0..3u32 {
+        let before = s
+        assert s.room() == 3 && s == before
+        assert s.ask([1, 2, 3, 4]) == tick * 3 + 1 && s.room() == 2 // the longest takes no more room than an empty one
+        assert s.latest([]) == tick * 3 + 2 && s.room() == 1
+        assert s.ask([7]) == tick * 3 + 3 && s.room() == 0
+        assert s.pass(PART_LEAVE, mut part) == 1 && part[1] == 11
+    }
+    // Whoever looks first fills a tick to the last place and never fails.
+    for i in 0..10u32 { if s.room() != 0 { assert s.ask([i]) == 10 + i } }
+    assert s.pass(PART_LEAVE, mut part) == 1 && part[1] == 9 && part[10] == 2
+    s.learn(G, A[..])
+    assert s.room() == 3 // facts take none of it
+}
+
+test "a request that was heard makes room for one more" {
+    let s = Server {}
+    let words: [u32; 4] = [0; 4]
+    for i in 0..3u32 { assert s.latest([i]) == i + 1 }
+    assert s.room() == 0
+    for i in 0..3u32 { assert s.hear(mut words) == .Some(1) && words[0] == i && s.room() == i + 1 }
+    assert s.hear(mut words) == .None && s.room() == 3
+    assert s.ask([9]) == 4 && s.room() == 2
+}
+
+test "after an error there is no room, whatever leaves" {
+    let part: [u32; 30] = [0; 30]
+    let words: [u32; 4] = [0; 4]
+    let s = Server {}
+    while s.room() != 0 { assert s.ask([5]) != 0 }
+    assert s.latest([5]) == 0 && s.room() == 0
+    assert s.hear(mut words) == .Some(1) && s.room() == 0
+    assert s.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_MANY && s.room() == 0
+    // Room for a request says nothing about its length.
+    let t = Server {}
+    assert t.room() == 3 && t.ask([1, 2, 3, 4, 5]) == 0 && t.room() == 0
+    assert t.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_LONG && t.room() == 0
+}
+
 test "a list becomes what the host wants, and a second look finds nothing to do" {
     let s = Server {}
     let n = Wire {}

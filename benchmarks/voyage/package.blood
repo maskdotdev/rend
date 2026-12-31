@@ -1,0 +1,1 @@
+Package { name: "voyage", caps: [.Fs, .Stdio, .Env], entry: "voyage.main", deps: [] }

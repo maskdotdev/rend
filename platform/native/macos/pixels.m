@@ -17,7 +17,13 @@
 #include "game.h"    // Generated from its Blood exports.
 #ifdef REND_QUADS
 #include "pixel_quads.h"
-static uint32_t *packets; // The list on screen, in memory that the graphics card reads.
+static uint32_t *packets; // The list on screen, in memory that the graphics card reads, or a copy of all that the game drew.
+#ifdef REND_PIECES
+#include "pixel_pieces.h"
+#endif
+#ifdef REND_LIBRARY
+#include "pixel_named.h"
+#endif
 #elif defined REND_PACKED
 #include "pixel_packets.h"
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
@@ -291,8 +297,28 @@ static bool present(uint32_t alpha, CFTimeInterval until) {
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha | choice, list, REND_FRAME_SPAN, out, OUTPUTS));
     char error[512];
+#ifdef REND_PIECES
+    if (!pieces_settle(list, REND_FRAME_WORDS, error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+    const CGSize across = picture.drawableSize;
+    if (!named_settle(list, REND_FRAME_WORDS, (uint32_t)MAX(across.width, 1), (uint32_t)MAX(across.height, 1), error)) die(@(error));
+#endif
+#ifdef REND_PIECES_COVERS
+#if defined(REND_QA) || defined(REND_PREVIEW)
+    // read_front draws it again in another size, where what is left out here may show.
+    static uint32_t whole[REND_FRAME_WORDS];
+    memcpy(whole, list, MIN((uint64_t)REND_FRAME_WORDS, 40 + ((uint64_t)list[32] + list[33]) * 8 + 4ull * list[38]) * sizeof *list);
+#endif
+    const CGSize pixels = shown ? picture.drawableSize : CGSizeZero;
+    if (!pieces_cover(list, REND_FRAME_WORDS, (uint32_t)pixels.width, (uint32_t)pixels.height, error)) die(@(error));
+#endif
     if (shown && !quads_show(error)) die(@(error));
+#if defined(REND_PIECES_COVERS) && (defined(REND_QA) || defined(REND_PREVIEW))
+    packets = whole;
+#else
     packets = list;
+#endif
 #ifdef TAPE_SCREEN
     if (list[36] != stage_width || list[37] != stage_height) {
         stage_width = list[36];
@@ -616,7 +642,14 @@ static void save_replay(void) {
     if (![snapshot writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) [NSApp presentError:error];
 }
 
+#ifdef REND_SHIFT
+static bool shift_down[2]; // The keys themselves, also while a shortcut keeps them from the game.
+#endif
+
 static void lose_focus(void) {
+#ifdef REND_SHIFT
+    memset(shift_down, 0, sizeof shift_down); // Another window hears them go up.
+#endif
     release_inputs(!demo && !watching && (flags & CANCEL));
 #ifdef REND_HANDS
     hands_interrupt();
@@ -1115,6 +1148,19 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     const CFTimeInterval until = target;
 #endif
     show_buttons();
+#ifdef REND_LIBRARY
+    const CFTimeInterval uploads = CACurrentMediaTime(); // Pieces and pictures share the time.
+#endif
+#ifdef REND_PIECES
+    char problem[512];
+    if (pieces_fill(now, problem)) dirty = true;
+    if (*problem) die(@(problem));
+#endif
+#ifdef REND_LIBRARY
+    char trouble[512];
+    if (named_fill(uploads, trouble)) dirty = true;
+    if (*trouble) die(@(trouble));
+#endif
 #ifdef REND_TYPED_PRACTICE
     const float hinting = practice && (at_loss || (flags & WAITING));
     if (hint.opacity != hinting) hint.opacity = hinting;
@@ -1205,6 +1251,11 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 // Runs after a refresh, so no tick or draw is halfway through.
 static void reload(void) {
     if (closed) return;
+#ifdef REND_QUADS
+    const bool drawn = packets; // Since the last game took over.
+#else
+    const bool drawn = true;
+#endif
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
     const PreviewSession session = {
         .run = run, .history = history, .previous = previous, .output = out, .wall = wall,
@@ -1213,7 +1264,19 @@ static void reload(void) {
         .seed = seed, .profile = recording.profile, .version = recording.version, .access = access,
     };
     if (preview_refresh(&session)) {
+#if defined(REND_PIECES) || defined(REND_LIBRARY)
+        char error[512];
+#endif
+#ifdef REND_PIECES
+        if (!pieces_exchange(error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+        if (!named_exchange(error)) die(@(error));
+#endif
         pixel_audio_start(art, art_words);
+#ifdef REND_QUADS
+        packets = NULL; // The list on screen names places that the new game has not filled.
+#endif
         recording.failed = true; // It would mix two sets of rules.
 #ifdef REND_TYPING
         typing_open(); // The new rules make their own.
@@ -1222,7 +1285,7 @@ static void reload(void) {
         dirty = true;
         buttons_shown = 0;
         last = 0; // Loading does not count as play.
-    } else if (preview_asked()) {
+    } else if (drawn && preview_asked()) {
         static uint32_t pixels[PIXELS];
         if (read_front(pixels)) preview_answer(&session, pixels);
     }
@@ -1292,6 +1355,36 @@ static void restored(void) {
 }
 
 // Input
+
+#if defined REND_SHIFT || defined REND_SAVER
+#define SHORTCUT_KEYS (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)
+#endif
+#ifdef REND_SHIFT
+enum { SHIFT_PLAYS = 1 };
+// AppKit has no key events for Shift, only flags with a bit for each side, from IOLLEvent.h. A keyboard without those
+// bits still says which key changed, so that one went the other way. A press needs its own event, so a key held since
+// before a shortcut stays released. As in a page, a Shift in a shortcut is no press.
+static void shift_keys(unsigned short changed, NSEventModifierFlags all) {
+    static const struct { unsigned short code; NSEventModifierFlags bit; } sides[] = {{kVK_Shift, 2}, {kVK_RightShift, 4}};
+    for (unsigned i = 0; i < 2; i++) {
+        const unsigned short code = sides[i].code;
+        if (!(all & NSEventModifierFlagShift)) shift_down[i] = false;
+        else if (all & 6) shift_down[i] = (all & sides[i].bit) != 0;
+        else if (code == changed) shift_down[i] = !shift_down[i];
+        if (!shift_down[i]) key_held[code] = 0;
+        else if (code == changed && !key_held[code] && !(all & SHORTCUT_KEYS) && !demo && !watching) {
+#ifdef REND_TYPED_PRACTICE
+            if (at_loss) continue;
+#endif
+            key_held[code] = key_masks[code];
+            // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
+            pace[TAPS] |= key_masks[code] & ~key_held[sides[1 - i].code];
+        }
+    }
+}
+#else
+enum { SHIFT_PLAYS = 0 };
+#endif
 
 @implementation Stage
 - (BOOL)isOpaque { return YES; }
@@ -1378,8 +1471,8 @@ static void restored(void) {
     if (armed) return; // It acts on release, if the pointer is still there.
     if (spectating && hit != MOVE_WINDOW) {
         take_over(false);
-    } else if (!inside || hit == MOVE_WINDOW || (event.modifierFlags & NSEventModifierFlagShift)) {
-        // The bars, a strip the game leaves free and Shift move the window.
+    } else if (!inside || hit == MOVE_WINDOW || (!SHIFT_PLAYS && (event.modifierFlags & NSEventModifierFlagShift))) {
+        // The bars, a strip the game leaves free and Shift, unless the game has it, move the window.
         if (!fullscreen) [window performWindowDragWithEvent:event];
     } else {
 #ifdef REND_TYPED_PRACTICE
@@ -1434,7 +1527,9 @@ static void restored(void) {
     const unsigned short code = event.keyCode;
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
     const uint32_t mask = key_masks[code];
+#ifndef REND_SAVER
     if (code == kVK_ANSI_V) { save_replay(); return; }
+#endif
     if (demo || watching) {
         if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
         return;
@@ -1458,6 +1553,9 @@ static void restored(void) {
 #ifdef REND_TYPED_PRACTICE
     if (at_loss) return;
 #endif
+#ifdef SHORTCUT_KEYS
+    if (event.modifierFlags & SHORTCUT_KEYS) return;
+#endif
 #ifdef REND_TYPING
     if (code == kVK_Tab && !mask) {
         line_next(nil, event.modifierFlags & NSEventModifierFlagShift);
@@ -1472,6 +1570,9 @@ static void restored(void) {
 }
 - (void)flagsChanged:(NSEvent *)event { // AppKit drops key-ups while Command is down.
     if (event.modifierFlags & NSEventModifierFlagCommand) release_inputs(false);
+#ifdef REND_SHIFT
+    shift_keys(event.keyCode, event.modifierFlags);
+#endif
 }
 @end
 
@@ -1483,6 +1584,9 @@ static void restored(void) {
 - (BOOL)canBecomeMainWindow { return YES; }
 - (void)performClose:(id)sender { (void)sender; [self close]; }
 - (void)toggleFullScreen:(id)sender { (void)sender; toggle_fullscreen(); }
+#ifdef REND_SAVER
+- (void)saveReplay:(id)sender { (void)sender; save_replay(); }
+#endif
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     if (item.action == @selector(performClose:)) return YES;
 #ifdef REND_TYPING
@@ -1495,6 +1599,11 @@ static void restored(void) {
 static void open_menus(void) {
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
     [bar addItemWithTitle:@REND_TITLE action:nil keyEquivalent:@""].submenu = app;
+#ifdef REND_SAVER
+    NSMenu *file = [[NSMenu alloc] initWithTitle:@"File"]; // V belongs to the game.
+    [bar addItemWithTitle:@"File" action:nil keyEquivalent:@""].submenu = file;
+    [file addItemWithTitle:@"Save Replay…" action:@selector(saveReplay:) keyEquivalent:@"s"].target = window;
+#endif
 #ifdef REND_TYPING
     typing_menu(bar);
 #endif
@@ -1615,6 +1724,12 @@ static void load_art(void) {
 #ifdef REND_PACKED
     char error[512];
     if (!packet_prepare(art, art_words, REND_WIDTH, REND_HEIGHT, error)) die(@(error));
+#endif
+#ifdef REND_PIECES
+    if (!pieces_open(run, error)) die(@(error));
+#endif
+#ifdef REND_LIBRARY
+    if (!named_open(run, error)) die(@(error));
 #endif
 }
 
@@ -1764,6 +1879,12 @@ static bool place_window(void) {
     pixel_audio_stop();
 #ifdef TAPE_BAG
     bag_leave();
+#endif
+#ifdef REND_PIECES
+    pieces_close();
+#endif
+#ifdef REND_LIBRARY
+    named_close();
 #endif
 #ifdef REND_PACKED
     packet_close();

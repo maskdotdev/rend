@@ -84,6 +84,286 @@ can opt into build-time compression for permanent atlas pages with
 `presentation.blocks`. Backdrops and single-channel font masks keep their
 existing formats.
 
+## Show pictures by name
+
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` and `./rend check` show a library. `./rend dev` exchanges the rules while the game runs, after which its pictures come again. It asks for a restart when a picture changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring other pictures. The portable player has a library where it has [painted pieces](#paint-parts-of-the-picture). The packages for Windows and Android were built and opened so far, but not played.*
+
+Creatures, items and portraits often come in hundreds, and a picture needs only a few of them. Put each into a file of its own, in one folder of the game, and name the folder in `export.json`.
+
+```json
+"library": { "folder": "art/library", "memoryMiB": 64 }
+```
+
+Every PNG or WebP in it and in the folders below it becomes a constant in `rend.art`, written by the build with its size. `creatures/wolf.png` is `CREATURES_WOLF`.
+
+```blood
+c.art(rend.art.CREATURES_WOLF, rend.Put { x: w.x, y: w.y })
+c.art(rend.art.CREATURES_WOLF_WALK[step], rend.Put { x: w.x, y: w.y, mirror: w.left })
+c.art_over(rend.art.UI_FRAME, rend.area(8, 8, 120, 40))
+```
+
+- `art` places a picture like `put` does with a piece of the atlas, and `art_over` stretches it over an area like `sprite`. Both take turns, tints, flashes, outlines and mirrors.
+- Files that end in `_0`, `_1` and so on, or `_00`, `_01`, are frames. The build also writes them as an array under the name without the number, here `creatures/wolf_walk_0.png` and those after it. A gap between them stops the build.
+- A name starts with a letter and has letters, digits, `_`, `-` and spaces. A folder takes up to 4,096 still pictures, each with sides up to 2,048. They need no special size, and a player opens those whose sides are multiples of 8 with a little less work and memory. Other kinds of files in it do nothing.
+- A misspelled name stops the build at its line, and two files that would get the same constant stop it with both names.
+- Atlas pages stay for letters, for what a material reads and for the pictures that are always in view. A game with a library has room for 10 of them, with those of `pictures`.
+- It needs the quads renderer.
+
+A picture is a number to the game, 32 bits made from its name. A world can keep one, like `portrait: rend.Picture`, as long as the file keeps its name. **No game learns which pictures are there.** A recording, a replay and a rollback therefore never wait for one.
+
+`./rend replay`, `./rend check` and tests always see every picture whole and sharp.
+
+A player opens a picture when the game first shows it, and keeps it until another one needs the room.
+
+- **While a picture is on its way** its place shows its average color, or nothing if it has holes. That takes a few frames from an offline page or an app and as long as the download from a site. Pictures that are always in view belong in the atlas.
+- **`soon_art`** names pictures that will show soon, so that they are there in time. They come once everything in view is there, the first of them first, and take only room that is free or that nothing has shown lately. A game names up to 64. Like `draw` it reads the world and cannot change it.
+
+  ```blood
+  fn soon_art(w: World, mut coming: rend.Coming) { coming.add(rend.art.ROOMS_HALL, 400) } // likely to show in 400 ms
+  ```
+- **`memoryMiB`** limits what lies on the graphics card, from 11 to 512 with 64 as the usual value. It has to hold two layers of 1,024 x 1,024 texels, which take 11 MiB. A picture with a longer side doubles that side of all layers, and the build says when that needs more. A small library takes less than the limit. There are 32 layers at most. With memory for more of them their sides also double if that keeps more of the pictures, so a higher limit never leaves less room. All layers lie beside and below each other in one texture, so a card that has none with sides of 8,192 texels also gets fewer of them.
+- **`"blocks": true`** keeps the pictures on the card in blocks of 4 by 4 pixels, a quarter of the bytes, if the card knows any: BC7, else ASTC, BC3 or ETC2. More of them then fit into `memoryMiB`. The player makes the blocks itself, so files and downloads stay as they are. Colors differ a little from the file, most where many that do not lie on a line meet within a block, as in small pixel art. In the test game that is less than a third of a level of 255 on average with BC7 and ASTC, up to 1.4 with BC3 and 3.5 with ETC2. Each side of a picture then takes a multiple of 32 texels on the card, so a library of tiny pictures gains nothing. A kind that the card names but refuses gives way to the next, in the end to pixels. Without the setting, and on a card without blocks, every pixel is as in the file. `./rend replay` always shows it that way.
+- **When more is in view than fits**, pictures first leave out copies that are larger than they show. After that the largest become less sharp.
+- **A file that fails** leaves only its own place empty, and the player asks for it again after a while.
+- An offline page carries all files, and an app has them in one, `library.bin`, from which it reads one picture at a time. A served page fetches those that it shows, and each keeps its address until its content changes.
+
+## Paint parts of the picture
+
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces, also those from
+[tiles](#pieces-from-the-tiles-of-a-server). `./rend dev` exchanges the rules while the game runs, after which its pieces are painted
+again. It asks for a restart when the painter or its files changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring another
+painter. The portable player has pieces on macOS, Linux, iOS, Android and
+Windows with an x64 processor, where the computer that exports can compile for the target. An Android package with tiles was played in an emulator with Android 9 so far.
+The packages for Windows were built and opened, but not played.*
+
+A map, a long scroll or a page of a book has more pixels than anybody wants to download or keep. A typed game can have such
+parts painted while it runs, by a program of its own that works beside it. The game only says which piece it wants where.
+
+```blood
+let ground = rend.Piece { place: 4 * row + column, version: w.season, width: 512, height: 512 }
+c.piece(ground, rend.area(x, y, 256, 256))
+```
+
+The same numbers always mean the same pixels, so a change of what a piece shows needs another `version`. A picture can name
+128 different ones. Until something of a piece is there it draws nothing, and an older version stays until the new one is
+finished. No world learns which of them is there, and no recording holds them.
+
+A place that needs more than 32 bits can go on in the highest bits of `version`. Then say how many with `placeBits`, or the player
+takes two places for two versions of one and shows the wrong one for a while. With `"placeBits": 17` an older version stands in only if its
+17 highest bits are the same. With 32 nothing ever stands in, and each new version begins with its draft.
+
+Two more functions of the game answer the player. Neither can change the world.
+
+```blood
+fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
+    o.data([w.seed, p.place])      // up to 16,384 numbers
+    o.file(2)                      // up to 16 of the project's files, as bytes
+    o.draft([], 2)                 // first at a quarter of the width and height
+    o.final([])                    // then whole. The list names tiles from a server
+}
+fn soon(w: World, mut ahead: rend.Ahead) { ahead.add(next_page(w), 400) } // likely to show in 400 ms
+```
+
+The painter is a package of its own in the game's folder. Its struct is always called `Painter`.
+
+```blood
+pub struct Painter { woods: Map<u32, Vec<u32>> }
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter { Painter { woods: Map.new<u32, Vec<u32>>() } }
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        // Rows job.from up to job.to, premultiplied RGBA with red in the lowest byte.
+        .Color
+    }
+}
+```
+
+The struct stays between jobs, so decoded files and working space belong there. Several painters run side by side, each with its
+own struct, and any of them can begin anew at any time. What it keeps may save time but never change a
+pixel. The same goes for how many rows a job has. A painter returns `Both` when it also filled `beside`, a second value for
+each pixel that only a material sees.
+
+Sometimes only a file says which others a piece needs. Then the painter asks for them itself, with one more function.
+
+```blood
+    fn more(mut p: Painter, job: rend.Job, given: rend.Given, mut more: rend.More) {
+        if p.index.len() == 0 && given.files.len() == 0 { more.file(1); return }
+        if p.index.len() == 0 { p.read(given.files[0]) }
+        let wood = p.index[given.data[0].to_u64()]
+        if !p.woods.contains(wood) { more.file(wood) }
+    }
+```
+
+It is called before each stage and again with what it asked for, until it asks for nothing new or for the fourth time.
+`given.files` has the files of the order first and then these, up to 16 in all. A file that the painter still has decoded need
+not come again.
+
+```json
+"pieces": { "painter": "painter", "side": 512, "painters": 2, "memoryMiB": 64, "files": ["art/wood.bin"], "beside": true }
+```
+
+`painter` is the folder of that package. No piece may be wider or higher than `side`, a multiple of 8 from 64 to 2048 and 512 by
+itself. A larger one ends the picture with an error. `memoryMiB` is what the pieces may take on the graphics card, 64 by itself, and has to hold two of them. `painters` says
+how many work at once, 1 to 4 and usually 2. A native player takes fewer if the pieces that wait for the card could fill more than
+half of `memoryMiB`. `filesMiB` is the room of each for files as they came, usually 16, and
+all that one job asks for has to fit. `stateMiB` limits what else the painter keeps, usually to 16. One that grew beyond it
+begins anew for its next job, and its memory is free until then. What counts is looked at after each job, so a single one can take more meanwhile. `files` can list 1,024. A game with pieces has room for 12 atlas pages and picture places, or for 11 with `beside`.
+
+A native player keeps to both numbers in its own way.
+
+- **`filesMiB`**: all files lie in one, `pieces.bin`, and a painter reads them where they are. On macOS, iOS and Linux that file is
+  mapped, so its length is no memory that the player holds. The system reads the pages that a painter touches and can drop them again. On Windows
+  and Android the whole file is loaded once for all painters, whatever `filesMiB` says. A job that asks for more fails as in a page.
+- **`stateMiB`**: Blood counts what a painter asked for and not what it gave back, so a native painter begins anew after the job with which
+  it *asked* for more than this. It can never keep more than it asked for. As in a page, what `begin` itself keeps comes on top, because a new
+  painter would have it too. So do the rounding of the system's allocator and the player's copy of a job's tiles.
+- **Working space counts too**, also when it goes after each job, which a page does not mind. A painter that keeps 1 MiB and asks for another
+  1 MiB with each job begins anew after every third one with a `stateMiB` of 4, and works out again what it had. In a test with small pieces that took
+  7.5 times as long, and it can be far more if what it keeps is slower to work out. Keep such space in the struct and use it again. Else give a `stateMiB` that is many times what one job asks for.
+- **A painter that traps**, such as by an index that is too large, cannot be cleaned up beside the player. Blood does not free what the call
+  had, and a page throws its whole memory away instead. So this stage of this piece, with its place, version and size, is never painted again
+  until the game starts anew, by no painter. What was shown of it stays, and all other pieces go on with a new painter. The log has the trap with
+  its file and line. Once the painters that trapped had asked for more than four times `stateMiB` together, or more than 60 pieces did it,
+  nothing is painted any more, and the log says that as well. Each painter that is busy at that moment can still lose what it has. Return
+  `.Failed` for data that may be wrong. That gives everything back, and the piece is tried again after a while.
+
+`"blocks": true` keeps the pieces on the card in blocks of 4 by 4 pixels, if the card knows any. More pieces then fit into `memoryMiB`,
+and each is there sooner. A painter does nothing for it. The colors differ a little from what it painted: in our test game by less than
+one step of 255 on average in finished pieces and by two or three in drafts of an eighth. Each half of an opaque block has colors on a
+line of their own, so a road with a dark rim keeps the water beside it. A block suffers most when it has more colors than that, or
+several with different alphas. Without the setting every pixel stays as it was painted.
+
+| On the card | With | Else with | Else |
+| --- | --- | --- | --- |
+| The colors, 4 bytes a pixel | BC7, 1 byte | ASTC, 1 byte | as they are |
+| What lies `beside`, 1 byte a pixel | BC4, half a byte | EAC, half a byte | as it is |
+
+A page asks for EAC before BC4, because some phones name BC4 and then lose the card over it. If a driver refuses blocks that it
+named, a page never asks for them again and takes the next kind.
+
+A piece of blocks goes to the card whole, bytes go in bands. Chrome on an Adreno 830 loses every block of a cell that does not
+begin at its top row, and reports no error. So on a slow device one piece may take more than its share of a frame. One of 512 by 512
+is 256 KiB, one of 2,048 by 2,048 is 4 MiB. With blocks keep pieces at 512 or measure them on a phone.
+
+A shader reads a value of 255 beside the colors as at least 254.4. One of 254 can become 255
+where its block also has much smaller ones, so leave a wider gap if a shader tells the two apart.
+
+### Pieces from the tiles of a server
+
+A piece can be made of data that lies on a server, cut into tiles. The game names tiles by numbers, and the settings say where they are.
+
+```json
+"pieces": { "painter": "painter", "tiles": [{ "address": "https://example.com/{z}/{x}/{y}.mvt", "mostKiB": 512 }], "tilesMiB": 32 }
+```
+
+```blood
+fn piece(w: World, p: rend.Piece, mut o: rend.Order) {
+    let (x, y) = (p.place % 64, p.place / 64)
+    o.draft([rend.TileKey { source: 1, z: 4, x: x / 4, y: y / 4 }], 3)
+    o.final([rend.TileKey { source: 1, z: 6, x, y }])
+}
+```
+
+`source` counts the rows of `tiles` from 1. An address without a host begins at the page. All stages of a piece can name 64 tiles
+together. A painter gets a job once every tile of that stage is there, and finds them in `given.tiles`, in the order in which the game
+named them. Each one has its `key` and its `bytes`.
+
+Players other than a page have no place where an address could begin, so for them each one starts with `https://`. Only this
+computer itself, as `http://127.0.0.1` or `http://localhost`, may do without. They fetch with what their system has for it, which is
+libcurl on Linux. An Android package asks for the permission to use the network only if its game has tiles.
+
+| What the server says | What happens |
+| --- | --- |
+| 200 | The painter gets the bytes. Packed ones are unpacked first, also when the server did not say that they are. |
+| 204 or 404 | Nothing is there, which is an answer too. The painter gets the tile with no bytes and paints what belongs there. |
+| Anything else, or no answer in 30 seconds | The tile is asked for again after 250 ms, then after twice as long each time up to 8 seconds. What was shown stays. |
+| More than `mostKiB` once unpacked, 1024 by itself | The tile is refused and asked for again after ten minutes. The console or the log says so. |
+
+Up to 16 are on their way at once. Tiles for a draft in view come first, then the rest in view and then what `soon` named. One that
+nobody needs any more is given up at once when another waits for its place, and otherwise after a second, so a camera that turns
+back finds it still on its way. Each time that this was too soon, the same tile gets twice as long, so a slow server gets there too. `tilesMiB` is the room for unpacked tiles, 32 by itself, and those that
+were not needed for longest leave first. It counts a tile on its way as large as the ones before it were, so for a moment there can be
+more. A single piece whose tiles need more gets them all the same. A browser also keeps tiles between two visits as the server
+allows, and other players fetch them anew after each start. A server on another host has to allow requests from a page. Tiles
+never reach the world or a recording.
+
+Some tiles only make a piece better, such as those beside it when a line should go on across the edge. Name them after `final`.
+
+```blood
+    o.final([own])
+    o.optional([left, right, above, below]) // up to 32, which count among the 64
+```
+
+No draft and no piece waits for them, and nobody fetches them for this piece. The painter gets those that are there at that moment, after the
+tiles of `final`, and finds out by their `key` which ones they are. All rows of a job get the same. When more have come because other
+pieces needed them, the finished piece is painted once more with all that it had and the new ones. It shows as it was until the new one is
+whole. That happens only after everything else was painted, waits while more of them are on their way for something in view, and at
+most once for each optional tile. It never fetches one again, so a piece whose own tiles have left stays as it is. Since the same
+numbers can then mean two pictures, these should differ in no more than what a player may miss.
+
+Often a painter sees in its own tile that one beside it makes no difference, for example when no line reaches that edge. A `misses` beside
+`paint` says so. It is called for each optional tile that was not there, right after the finished piece. A piece that misses none of them
+is never painted again for one, and nothing waits for the others.
+
+```blood
+    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { p.reaches(given.tiles[0], key) }
+```
+
+`rend.Order.new(piece)` makes an order in a test. `order.tiles(stage)` reads the tiles of a stage, from 0 to 2 for the drafts and 3 for
+the finished piece. `order.options()` reads the optional ones.
+
+[Mosaic](../tests/games/mosaic) is a small game with such pieces.
+
+### What only stands in
+
+A game draws something under its pieces for the time until they are there, such as an overview or a starting picture. Later the pieces
+hide all of it, and the graphics card still paints every pixel of it in every picture. With `"covers": true` in `pieces` a game can say what
+that is, and the player leaves it out while nobody could see it.
+
+```blood
+let under = c.drawn()
+c.material(DUST, rend.area(0, 0, 640, 360), w.seed)
+c.piece(overview, all)
+c.stand_in(under)      // everything drawn since `under` only stands in
+let slabs = c.drawn()
+for one in near { c.piece(one.piece, one.area) }
+c.opaque(slabs)        // the pieces drawn since `slabs` hide what is under them
+```
+
+`opaque` is a promise that nobody checks: once such a piece is finished, every texel of a `piece` has an alpha of 255, and the shader of a
+`piece_material` returns an alpha of 1 everywhere in its area. A broken promise shows black instead of what stood in. Drafts need not be opaque.
+
+A quad that stands in is left out only if marked pieces hide each pixel of the screen that it could touch. Several may do so together. The player
+counts in whole pixels of this screen and keeps a margin for the rounding of a shader, so a border that might leave a gap counts as one.
+In all of these cases it draws the quad as before:
+
+- One of the pieces is missing, a draft or an older version, was put off the card or went with a lost one.
+- A piece is turned, cut by a clip box, tinted with an alpha below 255 or not marked.
+- A quad that stands in was drawn after the piece. Draw all of them first, also those for several places.
+- The quad that stands in is turned or has soft edges, and the pieces do not hide the whole stage.
+- Borders of neighbors lie too close to the middle of a pixel. With places between the pixels that happens now and then.
+- The pieces take more than 128 quads or lie so scattered that looking through them would take long.
+
+A piece that stands in counts as shown all the same. It keeps its place on the card and is there at once when a hole opens. No world
+learns what was left out, and the picture is the same to the last bit. The rest of the picture stays in its order, so `dusk` and lights work as before. `./rend replay`,
+`./rend check` and `--paint` always have everything, so `--paint` counts more than a page paints. A host leaves things out by calling
+`rend_desk_cover` after `rend_desk_settle`, with the size of its framebuffer. Pages, the Mac player and the portable player do. One that does
+not draws everything, and so does a player with a module that has no such call.
+
+[Atrium](../tests/games/atrium) has a floor that fills the stage and samples that each have a place of their own. At rest a page or a native player
+paints the stage once instead of three times. The look at the list goes through the marked pieces at most 512 times, needs no memory between
+pictures and adds
+2 KB to the packed page. A game without the setting stays the same to the last byte.
+
+### Pieces in the pictures of a recording
+
+`./rend replay --frame` and `--sheet` always show every piece whole, however long a player waited for it. They run the same painter,
+one job for each piece. These pictures never ask a server for anything. A piece made of tiles is painted as if the
+server had said that nothing is there, and the command says so. `./rend check` looks for flashes in the same pictures.
+
+A player shows a piece once it is ready, so two players can show different pictures at the same input. `./rend pace` therefore
+does not compare its last picture for such a game, and `--evidence` refuses it.
+
 ## Draw from the world
 
 For a world of words, define `draw` with the arguments of `paint` and replace its final argument by `mut frames: [rend.Canvas]`. Draw into `frames[0]` and return 1 for a complete picture. The session begins and finishes this one borrowed list. It selects the visible practice world, history and backdrop just as for pixels. A refusal or overflow keeps the picture due.
@@ -155,7 +435,7 @@ Give the box in stage pixels or in the units of the current camera. Use a positi
 
 The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
 
-A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
+A picture can have 255 different boxes and as many open at once. With [numbers of its own](#numbers-for-one-picture) it can have 253 different ones. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
 
 `light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
 
@@ -213,6 +493,16 @@ let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.",
 
 `y` is the top of the line, and its small letters stand on `y + size * 78 / 100` or so. `words` draws one line from its left end, around its middle or up to its right end, with `turn`, `weight`, `soft` and `apart`, the space after each letter in thousandths of the size. It returns the width. `paragraph` breaks text at spaces and newlines, takes the same settings and returns its height. `FACE.width` and `FACE.height` measure without drawing. A character that the font lacks shows as an empty box. Nothing here allocates. Text takes one quad for each letter that shows, and an outline or a shadow as many again.
 
+Text that the world keeps in a buffer of fixed size needs no `str`. Give the slice to `words`, `paragraph`, `height` and `fit`, and measure it with `measure`. A byte that is not UTF-8 shows and measures as one box. `std.text.from_utf8_slice` copies the text and allocates once it is longer than a few bytes.
+
+```blood
+let line = w.line[..w.used.to_u64()]
+let wide = FACE.measure(line, 24)
+let _ = c.words(FACE, line, rend.Words { x: 240 - wide / 2, y: 60, size: 24 })
+```
+
+A [screen reader](worlds.md#let-someone-read-the-screen) takes the same slice. [Ticker](../tests/games/ticker/src/ticker.blood) does all of it.
+
 `"$value"` writes a number, also as part of a line, and needs no memory of its own up to 23 bytes.
 
 The font needs `"renderer": "quads"`. Older renderers refuse the picture. They have the painted capitals of [letters.blood](../engine/src/letters.blood), which `text`, `centered` and `number` draw as well.
@@ -263,7 +553,7 @@ For several languages, use the same choice in both calls. The same character can
 let face = rend.Font { squares: match w.language { 2 => KR, 4 => SC, 8 => TC, _ => JP }, ..FACE }
 ```
 
-Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes.
+Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes, and `measure` is `width` for one.
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
@@ -301,23 +591,27 @@ let sway = if c.calm() { 0 } else { time }   // movement that carries no news
 
 | Host | Detail | Calm |
 | --- | --- | --- |
-| Web page | A slider in the settings, kept in the browser | A box in the settings. It starts as the system's reduced motion says |
+| Web page | A slider in the settings, kept in the browser. Until someone moves it, the page [chooses](#less-detail-by-itself) | A box in the settings. It starts as the system's reduced motion says |
 | Mac player | `.High` | As the system's reduced motion says |
 | `./rend replay --frame` and `--sheet` | `--detail high`, `balanced` or `low` | `--calm` |
 | Other players | `.High` | false |
 
 A host passes the choice to `rend_draw` in the upper half of `alpha`. Bits 0 to 15 are the way between two ticks, 0 to 256 as before. Bits 16 and 17 are 0 for high, 1 for balanced and 2 for low. Bit 18 is calm. Any other bit or the value 3 refuses the picture, and so does every bit above 15 in a game without `detail`. The rest of the call and the list stay as they are. No renderer needs to know.
 
+### Less detail by itself
+
+A page starts with high detail on a computer and balanced on a device whose main pointer is a finger. When too many pictures come late it goes one step down, and later perhaps another. It never goes up again during a visit, and the next visit starts anew. The slider shows where it stands. Whoever moves the slider has decided: from then on, and on every later visit, the page changes nothing.
+
+`rend.ease` in `engine/src/detail.blood` decides, from the time between pictures alone. A picture is late after more than 23 ms, so 48, 60 or 120 pictures a second are all quick enough. A stretch of 120 pictures is bad with 30 late ones, and two bad stretches in a row cost one step. A game that stays at 20 pictures a second has less detail after three seconds. The first 45 pictures after a pause or a change do not count, and neither does the time in which the picture stays the same. A browser that saves power may give no more than 30 even pictures a second. Such a visit loses one step and keeps the other.
+
+A late picture has other causes too, such as a slow tick or another program. Less detail then helps less or not at all. `./rend pace` stays at the detail it began with, so that one measurement describes one picture. On a phone that is balanced.
+
 ## Water that mirrors
 
-The package `water` draws the pond below a shore: what stands on the bank upside down, broken light under a lamp and a moving surface. Name it in `package.blood` and list its shader. It asks for the detail of the last section, so `export.json` needs that too. A game that does not name it gets none of it.
+The package `water` draws the pond below a shore: what stands on the bank upside down, broken light under a lamp and a moving surface. Name it in `package.blood`. Its shader and the detail of the last section come [with it](#a-package-with-a-shader). A game that does not name it gets none of it.
 
 ```blood
 Package { name: "moth", caps: [], deps: [Dep { name: "rend" }, Dep { name: "water" }] }
-```
-
-```json
-"presentation": { "detail": true, "fragment": ["@engine/shaders/water.frag"] }
 ```
 
 ```blood
@@ -340,8 +634,6 @@ A piece with a `turn` keeps it in the mirror. It is drawn as one sprite at every
 
 Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface. The retired Duskmere example mirrored each tree next to the tree at first and needed 53 draw calls for a picture. One pass for all reflections made it 9.
 
-`water.frag` defines `material` with the numbers 0 and 1. To add shaders of your own, list your file after it, put `#define REND_OWN_MATERIAL` in a file before it, and call `water(which, uv, data, effects)` from your `material`. `first` moves the two numbers.
-
 ## A shader of your own
 
 Water, a waving flag or a road to the horizon need their own formula for every pixel. Name a file in `presentation`, such as `"fragment": ["water.frag"]`, and define one function in it.
@@ -354,6 +646,8 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 ```
 
 `c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture. The language is GLSL ES 3.00, and `./rend` translates it for Metal.
+
+Give your materials the numbers from 0 up. Packages take theirs from 127 down.
 
 **Take noise from whole numbers.** The usual `fract(sin(dot(p, k)) * 43758.5)` keeps only the last digits of a sine, and every graphics card rounds those in its own way. So grain, stars or cracks look different from one device to the next. Whole numbers are the same everywhere.
 
@@ -396,6 +690,122 @@ A phone's graphics card reserves room for the longest way through a program, for
 ```
 
 `material` needs the same around its own branches. **Area decides where a material belongs, not what it is about.** A game with 50 materials had the red edge of the screen at low health and the cracks over it among its plates. Moving those two short ones to the map's program took a quarter off the drawing time of a software card without changing the picture. [`./rend pace`](games.md#measure-how-smoothly-it-runs) names the materials that cover the most. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
+
+## Pictures that repeat
+
+Water, sand and cloth need noise that goes on in every direction. Name up to 8 pictures for it in `export.json`, and a material of the game or of a package reads them with `repeated`.
+
+```json
+"presentation": { "fragment": ["sand.frag"], "repeats": ["art/grain.png", "art/ripple.png"] }
+```
+
+```glsl
+vec4 grain = repeated(0, uv * 4.0, 0.0); // the first picture, four times across the area
+```
+
+`vec4 repeated(int which, vec2 at, float level)` counts the pictures from 0. `at` goes from 0 to 1 once across a picture and may be any number. The four channels are plain numbers from 0 to 1, whatever alpha says, so each can hold something else. Between four texels it mixes smoothly.
+
+`level` chooses a smaller copy, as `textureLod` does: 0 is the picture itself, 1 is half as large, and so on down to one texel. Pass the logarithm of how many texels fall on one pixel of the screen, or 0 where the picture is never shrunk. With a level that is too low distant noise flickers and a phone reads more memory.
+
+Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A page keeps only their files beside that. It first asks the browser whether an `ImageBitmap` keeps two known pixels. That of WebKit on Linux loses colors under a small alpha, so there the page opens them as image elements, and a site with a `Content-Security-Policy` has to allow `img-src blob:` for them. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
+
+## Numbers for one picture
+
+A lamp that follows the player, weather that comes and goes, a wash over the whole land: a material often needs a few numbers that change with every picture and belong to no single quad. Set `values` in `export.json`, beside the shader that reads them.
+
+```json
+"presentation": { "fragment": ["paper.frag"], "values": true }
+```
+
+The game gives up to eight whole numbers while it draws. Each has 32 bits, and what they mean is up to you.
+
+```blood
+c.value(0, x | y << 16)      // the middle of the circle, in stage pixels
+c.value(1, radius)
+```
+
+`Canvas.value` works anywhere between the start and the end of a picture. The last call for a number counts for the whole picture, also for quads drawn before it. A number that nobody gave is 0, and none stays for the next picture. A number above 7 refuses the picture. Without `values` the function is not there and the build stops.
+
+A shader of the game, a material of a package and [the look of a package](#finish-the-shader-of-a-package) all read the same eight.
+
+```glsl
+vec2 middle = halves(value(0));              // two numbers of 16 bits, the low one first
+float far = length(spot() - middle);
+float lit = 1.0 - smoothstep(0.8, 1.0, far / float(value(1)));
+
+vec2 halves(uint n) { return vec2(n & 65535u, n >> 16u); }
+vec2 signedHalves(uint n) { return vec2(ivec2(uvec2(n << 16u, n)) >> 16); }
+```
+
+`uint value(int which)` is the number. `vec2 spot()` is the middle of the pixel in stage pixels from the top left corner of the stage, with y down. It says the same in WebGL, Metal, OpenGL and the CPU picture, whatever the size of the window, the camera or the turn of the quad. Do not use `gl_FragCoord` for this, which counts other pixels and starts at another corner. A camera moves the world and not the stage, so give the place after the camera, or the camera as one of the numbers.
+
+A material changes only what it draws itself. To take the color out of land and water, let the materials of both read the same numbers. The result of a material has its alpha already multiplied into red, green and blue.
+
+The numbers belong to the picture. They are in no world, recording or message, so derive them from the world when you draw. A picture whose numbers all stay the same can [rest](#let-a-still-picture-rest), and a changed one draws it again. They travel in front of the [clip boxes](#the-list), so they add no buffer, texture or draw call. With `clips` a picture has 253 boxes left. A game without `values` does not change.
+
+[Loupe](../tests/games/loupe) is a small example: a magnifier over an old sheet, with a soft edge, a ring, a wash and drifting dust.
+
+## A package with a shader
+
+A package can bring materials that any game may use. A game names it in `package.blood` and calls its functions, and the build does the rest: it adds the shader, hands out the numbers and switches on what the package needs. Put a `rend.json` beside the `package.blood` of the package.
+
+```json
+{ "shader": "rug.frag", "materials": 2, "needs": ["detail"], "settings": { "fringe": false, "threads": 4 } }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `shader` | A `.frag` file in the folder of the package |
+| `materials` | How many it draws, 1 to 32 |
+| `needs` | What it switches on in `presentation`. So far that is `detail` |
+| `settings` | What a game may choose, with the usual values: true, false, a whole number up to 65535, or `""` for a [file of the game](#finish-the-shader-of-a-package) |
+
+The shader defines one function with the name of the package, so that cannot be a word that GLSL keeps for itself, such as `filter` or `patch`. `which` counts its own materials from 0.
+
+```glsl
+vec4 rug(int which, vec2 uv, uint data, vec2 effects) {
+    float thread = fract(uv.x * float(RUG_THREADS));
+    return vec4(vec3(which == 0 ? thread : 1.0 - thread), 1.0);
+}
+```
+
+All shaders of a game are one text in the end. So every name at the top of the file begins with `rug` and a capital letter, or with `RUG_`. The build refuses another one with its line.
+
+`src/rug.blood` holds a line for the first number and one for each setting, with exactly the usual value. The build writes the real ones there.
+
+```blood
+const MATERIAL: u32 = 0
+const FRINGE: bool = false
+const THREADS: u32 = 4
+
+pub fn draw(mut c: rend.Canvas, to: rend.Area) { c.material(MATERIAL + 1, to, 7) }
+```
+
+A game changes a setting in its `export.json`. The shader sees `RUG_THREADS` as a number and `RUG_FRINGE` as 1. A setting that is false is not defined, so `#ifdef RUG_FRINGE` leaves its code out.
+
+```json
+"presentation": { "packages": { "rug": { "fringe": true, "threads": 9 } } }
+```
+
+Numbers go from 127 down in the order of the names, so two packages never meet, and the game's own `material` needs no change. In a browser packages get a program of their own beside the game's, so a long shader of one does not slow the pixels of the other. A game that already divides its shader with `REND_SPLIT` keeps its division, and the packages are in the upper part.
+
+### Finish the shader of a package
+
+A setting whose usual value is `""` lets a game bring a part of the shader itself, such as the colors. The game names one of its own `.frag` files, and the build puts it right behind the shader of the package, in the same program. Its names follow the same rule. The shader sees that `RUG_LOOK` is defined, declares the function that it expects and leaves its own out.
+
+```glsl
+#ifdef RUG_LOOK
+vec4 rugLook(vec2 at); // in a file of the game
+#else
+vec4 rugLook(vec2 at) { return vec4(at, 0.0, 1.0); }
+#endif
+```
+
+```json
+"presentation": { "packages": { "rug": { "look": "carpet.frag" } } }
+```
+
+The Blood file of the package needs no line for such a setting.
 
 ## Let a still picture rest
 
@@ -596,7 +1006,7 @@ Everything here uses whole numbers, so all devices draw the same list. Adding a 
 
 ## The list
 
-A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
+A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, then the rows of [painted pieces](#paint-parts-of-the-picture) of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
 
 | Word | Header |
 | ---: | --- |
@@ -609,11 +1019,14 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 34 | How many quads lie in the dark |
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
-| 38 | How many clip boxes follow the lights, 0 to 255 |
+| 38 | How many clip boxes follow the lights, 0 to 255. For a game with `values` the first two are its numbers |
+| 39 | For a game with `pieces`, how many rows follow the boxes, 0 to 128. Ignore it for any other game |
 
 For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
 
 In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
+
+[Pictures that repeat](#pictures-that-repeat) stand at the start of the background part: `RPR1`, then their number and the byte length of each as little-endian 32-bit words, followed by the PNG files in order with no gaps. Right behind them follows the background part of a game without any. A player must not multiply their colors by alpha, also not on the way to the graphics card.
 
 A list of backgrounds occupies the background part of the same RPA1 artwork. It starts with `RBG1`, then the number of pictures and the byte length of each as little-endian 32-bit words, followed by the pictures in order with no gaps. One background file still travels as its original bytes. The page applies to `backdrop` and materials sampling `uBack`. Older packets cannot select a nonzero page.
 
@@ -628,10 +1041,11 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 0 for everything else |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 14 for a painted piece, 15 for a picture of the library. 0 for everything else |
 | | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
-| | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
+| | 8, 9, 10 | The flags add, fine and mirror |
+| | 12, 13 | For a game with `covers`: the quad [only stands in](#what-only-stands-in), and the piece hides what is under it. A renderer ignores both. 11, 14 and 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
@@ -640,9 +1054,15 @@ For a straight, unclipped glow, the low and high halves of word 3 are signed fra
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
 
+**Numbers of a picture.** A game with [`values`](#numbers-for-one-picture) always has at least two boxes, and the first two hold its eight numbers in order. No quad names them, so its windows start at number 3. A renderer hands them to the materials as they are.
+
+**Painted pieces.** The rows begin at the next whole quad behind the boxes, at word `40 + 8 * (word 32 + word 33 + (word 38 + 1) / 2)` with whole division. A row holds the painter, the place, the version, and the width with the height in its upper 16 bits. A sprite or material on page 14 has the number of its row, counted from 0, in word 3 and the size of that piece in word 4, so its source is always the whole piece. A list names what it wants and never where that lies on the card or whether it is there.
+
+**Pictures of the library.** A sprite on page 15 has the number of its picture in word 3 and the whole size of that picture in word 4. The number is the FNV-1a hash of the file's path in the folder, with `/` between its parts and without the ending, in 32 bits. A list does not say where a picture lies on the card, how sharp it is there or whether it is there at all.
+
 WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
 
-A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. It must start at a multiple of 16 bytes.
+A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. With `values` and without `clips` there are 2 more slots. It must start at a multiple of 16 bytes.
 
 ## What every pixel looks like
 
@@ -667,6 +1087,10 @@ Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, alo
 
 **Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. The engine and the CPU reference refuse a list that names a missing page.
 
+**Painted pieces.** A quad on page 14 reads the piece of its row, at level 0 whatever its size, held half a texel inside the whole piece. Everything else follows its kind. A quad draws nothing while no version of its piece is there. A player may show an earlier version or a smaller draft for a while, and may round the colors into blocks. The reference has every piece as it was painted.
+
+**Pictures of the library.** A quad on page 15 reads its own picture as if that were a page. Its sides first grow to multiples of 8 by repeating the last column and row, and its three smaller copies are made from that. The source is the picture without what was added. A player may draw it from a smaller copy than the rules below name while it loads or when memory is short, and nothing while it has no copy. The reference has every picture whole.
+
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 
 - *Fine* reads the smaller copies of the atlas. Level `L` is `log2` of the larger of source width / width and source height / height, held between 0 and 3, and a value between two levels mixes both. Each copy has half the width and height of the one before, and each of its texels is the mean of four premultiplied ones. A host may let its graphics card make them. Premultiplying the 8 bits of a PNG rounds to the nearest value.
@@ -682,7 +1106,7 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 
 **Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
 
-**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
+**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`, taken as premultiplied. There `spot()` is the middle of the pixel in stage pixels from the top left, with y down, and `value(n)` word `n` of the first two boxes. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 

@@ -1,0 +1,61 @@
+namespace rend
+
+// Plays many pictures with the same gap between them.
+priv fn eased_for(state: u32, gap: u32, pictures: u64) -> u32 {
+    let now = state
+    for _ in 0..pictures { now = ease(now, gap) }
+    now
+}
+
+priv fn tier_of(state: u32) -> u32 { (state >> 16) & 3 }
+
+test "a device that keeps up keeps its detail, however fast its display is" {
+    for gap in [6060u32, 6944, 8333, 11111, 16667, 20000, 20833] {
+        assert tier_of(eased_for(0, gap, 20000)) == 0
+        assert tier_of(eased_for(1 << 16, gap, 20000)) == 1
+    }
+}
+
+test "late pictures take away one step after another and end at the least" {
+    let now = eased_for(0, 16667, 200)
+    assert tier_of(eased_for(now, 33333, 30)) == 0 // one bad stretch proves nothing
+    now = eased_for(now, 33333, 60)
+    assert tier_of(now) == 1
+    now = eased_for(now, 33333, 45 + 59)
+    assert tier_of(now) == 1
+    now = ease(now, 33333)
+    assert tier_of(now) == 2
+    assert eased_for(now, 16667, 5000) == now // and it does not come back
+}
+
+test "a load, a break and a late picture now and then change nothing" {
+    let now = 0u32
+    for i in 0..6000u32 {
+        now = ease(now, if i % 5 == 0 { 50000 } else { 16667 }) // 24 of 120
+        assert tier_of(now) == 0
+    }
+    for _ in 0..50u32 {
+        now = eased_for(ease(eased_for(now, 50000, 29), 0), 50000, 45) // a break forgets what came before it
+        now = ease(now, 3000000)
+        assert tier_of(now) == 0
+    }
+    // A bad stretch, a good one, a bad one.
+    for _ in 0..20u32 { now = eased_for(eased_for(now, 16667, 300), 50000, 30) }
+    assert tier_of(now) == 0
+}
+
+test "a browser that gives thirty pictures a second loses one step and not both" {
+    assert tier_of(eased_for(0, 33333, 20000)) == 1
+    assert tier_of(eased_for(0, 50000, 20000)) == 2 // too slow even for that
+}
+
+test "no number that a host passes gives a detail that does not exist" {
+    let random = 1u64
+    for _ in 0..20000u32 {
+        random = (random * 1664525 + 1013904223) & 0xffff_ffff
+        let now = random.to_u32()
+        let next = ease(now, (now >> 7) % 70000)
+        assert tier_of(now) == 3 || tier_of(next) < 3
+        assert tier_of(next) >= tier_of(now)
+    }
+}

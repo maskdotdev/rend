@@ -1,0 +1,11 @@
+{
+  "id": "games.test.mosaic", "title": "Mosaic", "display": "Mosaic", "description": "Look over a wall of small stones that comes from a server. Space changes its colors.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "keys": 63, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "ArrowDown": 4, "ArrowUp": 8, "Space": 16, "KeyR": 32 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Go" },
+  "policies": ["steady", "curious"], "metrics": { "seen": "max", "ticks": "max" },
+  "tape": { "magic": ["MOS1"], "extension": "mosaic" },
+  "presentation": { "atlas": "atlas.png" },
+  "pieces": { "painter": "painter", "side": 256, "memoryMiB": 16, "tilesMiB": 4, "placeBits": 31,
+    "tiles": [{ "address": "stones/day/{z}/{x}/{y}", "mostKiB": 64 }, { "address": "stones/night/{z}/{x}/{y}", "mostKiB": 64 }] }
+}

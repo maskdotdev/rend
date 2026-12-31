@@ -313,7 +313,7 @@ test "the quick way of small sprites is the plain way" {
             (roll >> 8 & 255) * alpha / 255 << 8 | (roll >> 4 & 255) * alpha / 255
     }
     let atlas = atlas_of(texels)
-    let art = Art { atlas, width: 8, height: 8, levels: levels(8, 8), back: [], back_width: 0, back_height: 0 }
+    let art = Art { atlas, width: 8, height: 8, levels: levels(8, 8), back: [], back_width: 0, back_height: 0, beside: atlas[..0] }
     let view = View { width: 40, height: 40, stage_width: 16, stage_height: 16, first: 0, rows: 40, light: false }
     let quick: u32 = 0
     for i in 0..400u32 {
@@ -612,12 +612,15 @@ test "a malformed list leaves the picture alone" {
     }
     assert refused(good[..good.len() - 1], back) && refused(good[..39], back) && refused([], back)
     // The same faults in a quad and in a light.
-    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 },
+    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 }, Shape { kind: 0x4000 }, Shape { kind: 0x2000 },
         Shape { effect: 1001 }, Shape { extra: 1001 }, Shape { extra: 1024 }, Shape { extra: 0x4000 },
         Shape { across: 8, ..sprite }, Shape { down: 7, ..sprite },
         Shape { across: 0, ..sprite }, Shape { down: 0, ..sprite }, Shape { kind: GLYPH, across: 8, ..sprite }] {
         assert refused(listed([bad, Shape {}], 1, 1, 0x000000ff), back) && refused(listed([Shape {}, bad], 1, 1, 0x000000ff), back)
     }
+    // What only stands in is drawn all the same.
+    let marked = listed([Shape { kind: STANDS_IN }], 0, 0, 0)
+    assert !refused(marked, back)
     let behind = listed([Shape { kind: BACKDROP }], 0, 0, 0)
     assert refused(behind, []) && !refused(behind, back)
 }
@@ -679,5 +682,133 @@ test "a clip keeps its half-open edges even when one worker draws only two rows"
     for bad in [0u32, 4 * 256 + 128, 16 * 256 + 1] {
         list[50] = bad
         assert !render(list, atlas, 8, back, 1, 16, 16, 5, mut light, mut out)
+    }
+}
+
+/// A sprite that shows a whole painted piece.
+priv fn piece_shape(row: u32, width: u32, height: u32) -> Shape {
+    Shape { kind: SPRITE | FINE, left: row, across: width, down: height, extra: PAINTED.to_u32() << 10 }
+}
+
+/// A list with a box, so that the rows of the pieces do not begin right behind it.
+priv fn piece_list(shapes: [Shape], sizes: [(u32, u32)]) -> Vec<u32> {
+    let list = listed(shapes, 0, 0, 0)
+    list[BOXES] = 1
+    list[PIECES] = sizes.len().to_u32()
+    for word in [0u32, 0, 16 * 256, 16 * 256, 9, 9, 9, 9] { list.push(word) }
+    for (width, height) in sizes { for word in [1u32, 7, 3, width | height << 16] { list.push(word) } }
+    list
+}
+
+priv fn piece_drawn(list: [u32], pieces: [Piece]) -> Vec<u32> {
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, 0)
+    assert render(list, steps(), 8, [], 0, 16, 16, 0, mut light, mut out, pieces)
+    out
+}
+
+test "a painted piece is a sprite of its own with one level" {
+    let atlas = steps()
+    let own = Piece { width: 8, height: 8, color: atlas[..64] }
+    let gone = Piece { width: 8, height: 8, color: [] }
+    // At its own size and larger, turned and mirrored, it looks like the same texels in an atlas.
+    for shape in [Shape { w: 64, h: 64 }, Shape { w: 80, h: 70, turn: 5000 }, Shape { w: 64, h: 96, effect: 300 }, Shape { kind: SPRITE | FINE | MIRROR, w: 90, h: 64, color: 0xff8040c0 }] {
+        let kind = shape.kind | SPRITE | FINE
+        let plain = Shape { kind, across: 8, down: 8, ..shape }
+        let piece = Shape { kind, left: 1, across: 8, down: 8, extra: PAINTED.to_u32() << 10, ..shape }
+        let shown = piece_drawn(piece_list([piece], [(8, 8), (8, 8)]), [gone, own])
+        assert shown == drawn([plain]) && touched(shown) > 40
+    }
+    // Four times smaller, a pixel still lies between four texels of the piece itself. The third copy of an atlas would mix all sixteen.
+    let texels = filled(64, 0xff000000)
+    for i in [9u64, 10, 17, 18] { texels[i] = WHITE }
+    let small = piece_drawn(piece_list([Shape { w: 16, h: 16, ..piece_shape(0, 8, 8) }], [(8, 8)]), [Piece { width: 8, height: 8, color: texels }])
+    assert at(small, 7, 7) == WHITE && at(small, 8, 7) == BLACK && at(small, 7, 8) == BLACK && touched(small) == 1
+    // What is not there yet draws nothing, and all else stays.
+    let list = piece_list([Shape { color: RED }, piece_shape(0, 8, 8), Shape { x: 20, y: 20, w: 8, h: 8, ..piece_shape(1, 8, 8) }], [(8, 8), (8, 8)])
+    let without = piece_drawn(list, [gone, gone])
+    assert without == drawn([Shape { color: RED }])
+    assert at(piece_drawn(list, [gone, own]), 8, 8) == RED && at(piece_drawn(list, [own, gone]), 8, 8) != RED
+}
+
+/// Whether a list is drawn. One that is refused leaves the picture as it was.
+priv fn piece_took(list: [u32], pieces: [Piece]) -> bool {
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, 0)
+    let done = render(list, steps(), 8, [], 0, 16, 16, 0, mut light, mut out, pieces)
+    for p in out { assert (p == UNTOUCHED) != done }
+    done
+}
+
+test "a list and its painted pieces have to agree" {
+    let atlas = steps()
+    let own = Piece { width: 8, height: 8, color: atlas[..64] }
+    let wide = Piece { width: 16, height: 4, color: atlas[..64] }
+    let good = piece_list([piece_shape(1, 16, 4)], [(8, 8), (16, 4)])
+    assert !piece_took(good, []) && !piece_took(good, [own]) && !piece_took(good, [wide, own]) && !piece_took(good, [own, wide, wide])
+    assert !piece_took(good[..good.len() - 1], [own, wide])
+    assert !piece_took(good, [own, Piece { width: 16, height: 4, color: atlas[..63] }])
+    assert !piece_took(good, [own, Piece { width: 16, height: 4, color: atlas[..64], beside: atlas[..63] }])
+    assert !piece_took(good, [own, Piece { width: 16, height: 4, color: [], beside: atlas[..64] }])
+    // Another row, another size, a sharp sprite, a letter and a glow.
+    for bad in [piece_shape(2, 16, 4), piece_shape(0, 16, 4), Shape { top: 1, ..piece_shape(1, 16, 4) }, piece_shape(1, 8, 4), piece_shape(1, 16, 3),
+        Shape { kind: SPRITE, ..piece_shape(1, 16, 4) }, Shape { kind: GLYPH | FINE, ..piece_shape(1, 16, 4) }, Shape { kind: GLOW | FINE, ..piece_shape(1, 16, 4) }] {
+        assert !piece_took(piece_list([bad], [(8, 8), (16, 4)]), [own, wide])
+    }
+    assert piece_took(good, [own, wide])
+}
+
+/// A picture of 5 by 3 texels as a player keeps it: with its last column and row repeated, and its copies.
+priv fn named_texels() -> Vec<u32> {
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 { texels[i] = BLACK | (50 * std.num.min(i % 8, 4)).to_u32() | (120 * std.num.min(i / 8, 2)).to_u32() << 8 }
+    // One is not opaque.
+    texels[1] = 0x40302010
+    atlas_of(texels)
+}
+
+priv fn named_shape(id: u32, width: u32, height: u32) -> Shape {
+    Shape { kind: SPRITE, left: id & 0xffff, top: id >> 16, across: width, down: height, extra: NAMED.to_u32() << 10 }
+}
+
+priv fn named_drawn(shapes: [Shape], named: [Named]) -> Vec<u32> {
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, 0)
+    if !render(listed(shapes, 0, 0, 0), steps(), 8, [], 0, 16, 16, 0, mut light, mut out, [], named) {
+        for p in out { assert p == UNTOUCHED }
+        return []
+    }
+    out
+}
+
+test "a picture of the library looks as if it had a page of its own" {
+    let texels = named_texels()
+    let other = steps()
+    let all = [Named { id: 7, width: 8, height: 8, texels: other }, Named { id: 0x80010002, width: 5, height: 3, texels }]
+    for shape in [Shape { w: 40, h: 24 }, Shape { w: 100, h: 90 }, Shape { kind: FINE, w: 40, h: 24, x: 61 }, Shape { kind: FINE, w: 110, h: 70, turn: 5000 },
+        Shape { kind: FINE, w: 17, h: 11 }, Shape { kind: FINE | MIRROR, w: 12, h: 10, color: 0xff8040c0 }, Shape { kind: FINE | ADD, w: 90, h: 64, effect: 300, extra: 500 }] {
+        let kind = shape.kind | SPRITE
+        let plain = drawn_at(listed([Shape { kind, across: 5, down: 3, ..shape }], 0, 0, 0), texels, 16, 16)
+        let shown = named_drawn([Shape { kind, left: 2, top: 0x8001, across: 5, down: 3, extra: shape.extra | NAMED.to_u32() << 10, ..shape }], all)
+        assert shown == plain && touched(shown) > 0
+    }
+    // The whole picture and nothing of what was added to it.
+    let shown = named_drawn([Shape { w: 128, h: 128, ..named_shape(0x80010002, 5, 3) }], all)
+    assert at(shown, 15, 15) == BLACK | 200 | 240 << 8 && at(shown, 15, 0) == BLACK | 200 && at(shown, 0, 15) == BLACK | 240 << 8
+    assert at(shown, 8, 8) == BLACK | 100 | 120 << 8
+}
+
+test "a list and its library have to agree" {
+    let texels = named_texels()
+    let own = Named { id: 9, width: 5, height: 3, texels }
+    let good = named_shape(9, 5, 3)
+    assert !named_drawn([good], [own]).is_empty()
+    assert named_drawn([good], []).is_empty() && named_drawn([good], [Named { id: 8, ..own }]).is_empty()
+    assert named_drawn([good], [Named { width: 9, ..own }]).is_empty() && named_drawn([good], [Named { texels: texels[..84], ..own }]).is_empty()
+    // Two with one number, and two in the wrong order.
+    assert named_drawn([good], [own, own]).is_empty() && named_drawn([good], [own, Named { id: 3, ..own }]).is_empty()
+    // Another size, a letter, a glow and a material.
+    for bad in [named_shape(9, 4, 3), named_shape(9, 5, 4), Shape { kind: GLYPH, ..good }, Shape { kind: GLOW, ..good }, Shape { kind: MATERIAL, ..good }] {
+        assert named_drawn([bad], [own]).is_empty()
     }
 }

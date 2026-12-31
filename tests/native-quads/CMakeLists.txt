@@ -1,8 +1,9 @@
-# Builds draw.c for tests/pixels/quads-native.mjs, with the SDL sources that ./rend export uses. With REND_MOBILE it
-# takes the code for phones, which runs where Mesa offers OpenGL ES.
+# Builds draw.c for tests/pixels/quads-native.mjs and repeats_tests.blood, with the SDL sources that ./rend export uses.
+# With REND_MOBILE it takes the code for phones, which runs where Mesa offers OpenGL ES.
 cmake_minimum_required(VERSION 3.21)
 project(NativeQuads LANGUAGES C)
 option(REND_MOBILE "Use OpenGL ES 3" OFF)
+option(REND_REPEATS "Take artwork with pictures that repeat" OFF)
 foreach(part SHARED TEST_LIBRARY TESTS EXAMPLES INSTALL GPU VULKAN RENDER AUDIO CAMERA DIALOG HAPTIC POWER SENSOR TRAY)
     set(SDL_${part} OFF)
 endforeach()
@@ -26,7 +27,63 @@ if(APPLE AND NOT REND_MOBILE)
 else()
     target_link_libraries(quads PRIVATE $<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>)
 endif()
-target_compile_definitions(quads PRIVATE $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1> $<$<BOOL:${REND_MOBILE}>:REND_QUAD_STENCIL=1>)
+target_compile_definitions(quads PRIVATE $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1> $<$<BOOL:${REND_MOBILE}>:REND_QUAD_STENCIL=1>
+    $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>)
 if(WIN32)
     target_link_options(quads PRIVATE -static)
+endif()
+if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its player, but in no visible window.
+    include("${REND_BUNDLE}/session.cmake")
+    enable_language(CXX ASM) # The interpreter has some of each.
+    set(platform "${CMAKE_CURRENT_LIST_DIR}/../../platform")
+    add_subdirectory("${platform}/portable/wamr" wamr)
+    add_executable(pieces pieces.c "${desktop}/quads.c" "${platform}/portable/interpreter.c")
+    if(REND_PIECES)
+        target_sources(pieces PRIVATE "${platform}/export/pieces.c" "${platform}/pieces/native/painters.c")
+        target_include_directories(pieces PRIVATE "${REND_PAINTER}")
+        target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}")
+        if(REND_PIECES_TILES)
+            if(APPLE)
+                enable_language(OBJC)
+            endif()
+            include("${platform}/pieces/native/fetch.cmake")
+            target_sources(pieces PRIVATE ${REND_FETCH_SOURCES})
+            target_link_libraries(pieces PRIVATE ${REND_FETCH_LIBRARIES})
+        endif()
+    endif()
+    if(REND_LIBRARY)
+        target_sources(pieces PRIVATE "${platform}/export/named.c" "${platform}/pieces/native/library.c")
+        target_include_directories(pieces PRIVATE "${REND_OPENER}")
+        target_link_libraries(pieces PRIVATE "${REND_OPENER}/${REND_OPENER_FILE}")
+    endif()
+    if(REND_COMPILED)
+        target_sources(pieces PRIVATE "${platform}/portable/native.c" "${platform}/portable/either.c")
+        foreach(half native=compiled interpreter=module)
+            string(REPLACE "=" ";" half ${half})
+            list(GET half 0 file)
+            list(GET half 1 name)
+            set_source_files_properties("${platform}/portable/${file}.c" PROPERTIES COMPILE_DEFINITIONS
+                "game_load=${name}_load;game_destroy=${name}_destroy;vm_slice=${name}_slice;vm_view=${name}_view;vm_call=${name}_call")
+        endforeach()
+        target_compile_definitions(pieces PRIVATE REND_COMPILED=1)
+        target_include_directories(pieces PRIVATE "${REND_COMPILED}")
+        target_link_libraries(pieces PRIVATE "${REND_COMPILED}/${REND_COMPILED_FILE}")
+    endif()
+    configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
+    target_include_directories(pieces PRIVATE "${desktop}" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_features(pieces PRIVATE c_std_11)
+    target_compile_options(pieces PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
+        $<$<BOOL:${REND_PIECES}>:REND_PIECES=1> $<$<BOOL:${REND_PIECES}>:REND_PIECES_WATCHED=1>
+        $<$<BOOL:${REND_LIBRARY}>:REND_LIBRARY=1> $<$<BOOL:${REND_LIBRARY_BLOCKS}>:REND_LIBRARY_BLOCKS=1>
+        $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_PIECES_TILES}>:REND_PIECES_TILES=1>
+        $<$<BOOL:${REND_PIECES_COVERS}>:REND_PIECES_COVERS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
+        $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
+    target_link_libraries(pieces PRIVATE rend_wamr SDL3::SDL3-static
+        $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${WIN32}>,opengl32,$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>>)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(pieces PRIVATE pthread dl m)
+    elseif(WIN32)
+        target_link_options(pieces PRIVATE -static)
+    endif()
 endif()

@@ -25,9 +25,36 @@ struct Cover {
 fn cover(side: u64) -> Cover {
     let across = side + 2 // the change after the last pixel has a place too, but no mark, since nobody asks for it
     let words = (side + 63) / 64
-    let high = std.num.min(side, std.num.clamp(BAND / side, 64, 256))
+    let high = full_band(side)
     Cover { side, across, words, high, deep: high, sums: Vec.filled(across * high, 0), marks: Vec.filled(words * high, 0),
         rows: Vec.filled(high, 0), top: high, bottom: 0 }
+}
+
+fn full_band(side: u64) -> u64 { std.num.min(side, std.num.clamp(BAND / side, 64, 256)) }
+
+/// Is as good as a new one for another width, and keeps the memory that is large enough. All marks are gone once a shape is
+/// painted, and so is what they stood for. Only what lies after the last pixel of a row stays behind. In rows of another
+/// width it would lie in the middle of the picture.
+fn Cover.resize(mut c: Cover, side: u64) {
+    if side == c.side { return }
+    let across = side + 2
+    let words = (side + 63) / 64
+    let high = full_band(side)
+    if c.sums.len() < across * high {
+        c.sums = [] // so that the old and the new are never there at once
+        c.sums = Vec.filled(across * high, 0)
+    } else {
+        for row in 0..c.high { for i in row * c.across + c.side..(row + 1) * c.across { c.sums[i] = 0 } }
+    }
+    if c.marks.len() < words * high { c.marks = Vec.filled(words * high, 0) }
+    if c.rows.len() < high { c.rows = Vec.filled(high, 0) }
+    c.side = side
+    c.across = across
+    c.words = words
+    c.high = high
+    c.deep = high
+    c.top = high
+    c.bottom = 0
 }
 
 /// Adds an edge from a to b. A shape has to come back to where it began, or its cover runs on to the right.

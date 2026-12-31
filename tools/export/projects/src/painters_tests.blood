@@ -1,0 +1,200 @@
+namespace projects
+
+// What a painter of a native player keeps and which files it may take. tests/native-quads/painters.c has platform/pieces/native/painters.c
+// paint with the compiled painter of a game, without a card, and counts the memory that is really held.
+
+/// What it printed for a job, or for all of them: the milliseconds and the most bytes held.
+priv struct PainterRow { first: u64, held: u64, hash: u64, misses: u64, failed: str }
+
+priv fn painters_play(root: str, dir: str, project: std.json.Value, jobs: u64, places: u64, orders: [(str, str)], painters: u64 = 1) -> (Vec<PainterRow>, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let painter = path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?)
+    build_make(dir)?
+    packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)?
+    let args: Vec<str> = ["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", painter.clone(), "$root/tests/native-quads/painters.c",
+        "$root/$PIECES_HOME/native/painters.c", "$painter/painter.a", "-o", "$dir/painters", "-lpthread", "-lm"]
+    if pieces_tiled(project) { args.push("-DREND_PIECES_TILES") }
+    if draw_truthy(field(field(project, "pieces"), "blocks")) { args.push("-DREND_PIECES_BLOCKS"); args.push("-Drend_pack=faulty_pack") }
+    if !player_mac() { for name in ["malloc", "calloc", "realloc", "posix_memalign", "free"] { args.push("-Wl,--wrap=$name") } }
+    let _ = app_run("/usr/bin/env", args, root)?
+    let side = "${typed_whole(field(project, "pieces"), "side")}"
+    let words: Vec<str> = ["$dir/pieces.bin", side, "$painters", "$jobs", "$places"]
+    for (files, data) in orders { words.push(files.clone()); words.push(data.clone()) }
+    let said = app_run("$dir/painters", words, root)?.split("\n")
+    if said.len() != jobs + 1 { fail Invalid { message: "The painters told of ${said.len()} jobs" } }
+    let out: Vec<PainterRow> = []
+    for line in said[..jobs] {
+        let words = line.split(" ")
+        out.push(PainterRow { first: words[0].parse_u64() ?? 0, held: words[1].parse_u64() ?? 0, hash: words[2].parse_u64() ?? 0,
+            misses: words[3].parse_u64() ?? 0, failed: std.text.join(words[4..].to_vec(), " ").trim().clone() })
+    }
+    (move out, said[jobs].clone())
+}
+
+/// The museum with a painter that does more before each piece, or marks its first pixel.
+priv fn painters_museum(root: str, before: str, mark: str = "", edits: [(str, str)] = []) -> std.json.Value
+    needs { std.sys.Fs } fails { Invalid } {
+    let project = resolve_game(root, Found { name: "museum", home: "tests/games/museum" }, .None, false, true)?.project.clone()
+    let pieces = pond_with(field(project, "pieces"), "stateMiB", std.json.Value.from_u64(4))
+    project = pond_with(project, "pieces", pieces)
+    let path = "tests/games/museum/painter/src/painter.blood"
+    let text = path_read("$root/$path")?
+    let end = "        if beside.len() != 0 { .Both } else { .Color }"
+    for (from, to) in [("let seed = mix(", "$before\n        let seed = mix("), (end, "$mark\n$end")] {
+        if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
+        text = text.replace(from, to)
+    }
+    for (from, to) in edits {
+        if !text.contains(from) { fail Invalid { message: "$path has no '$from' any more" } }
+        text = text.replace(from, to)
+    }
+    let changed = std.json.object()
+    changed.push(path, string_value(text))
+    pond_with(project, "edits", changed.finish())
+}
+
+/// Room 0 with its paper, as the game orders it.
+priv const PAINTERS_ORDER: (str, str) = ("1,2", "0,77,2109504")
+/// One more paper of 1 MiB that nobody looks for.
+priv const PAINTERS_GROW: str = "p.papers.push(Paper { number: 1000, grain: Vec.filled(1048576, 1u8) })"
+/// How many papers it has.
+priv const PAINTERS_COUNT: str = "out[0] = p.papers.len().to_u32()"
+
+priv fn painters_grow(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let (plain, whole) = painters_play(root, "$dir/plain", painters_museum(root, "")?, 60, 12, [PAINTERS_ORDER])?
+    let (grown, all) = painters_play(root, "$dir/grown", painters_museum(root, PAINTERS_GROW)?, 60, 12, [PAINTERS_ORDER])?
+    std.sys.Stdio.eprintln("ms and most bytes held: plain $whole, growing $all")
+    let most = 0u64
+    let least = 1u64 << 40
+    for i in 0..60u64 {
+        assert plain[i].failed == "" && grown[i].failed == "" && plain[i].hash == grown[i].hash
+        most = std.num.max(most, grown[i].held)
+        least = std.num.min(least, grown[i].held)
+    }
+    // It keeps three and gives all back after the fourth. Without the limit it had 60.
+    assert most > 3 << 20 && most < 4 << 20 && least < 1 << 20
+    assert plain[59].held == plain[1].held && plain[59].held < 1 << 16
+}
+
+priv fn painters_scratch(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    // The mark says how many pieces it has painted since it began.
+    let used = "let space = Vec.filled(1048576, 1u8)\n        p.papers.push(Paper { number: 1000, grain: [space[job.piece.place.to_u64()]] })"
+    let (rows, _) = painters_play(root, dir, painters_museum(root, used, PAINTERS_COUNT)?, 12, 12, [PAINTERS_ORDER])?
+    for i in 0..12u64 { assert rows[i].failed == "" && rows[i].first == i % 4 + 2 && rows[i].held < 1 << 16 }
+}
+
+priv fn painters_fail(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let bad = "$PAINTERS_GROW\n        if job.piece.place == 1 { return .Failed }\n        if job.piece.place == 3 && p.papers[99].number == 7 { return .Failed }"
+    let (rows, _) = painters_play(root, dir, painters_museum(root, bad, PAINTERS_COUNT)?, 40, 4, [PAINTERS_ORDER])?
+    for i in 0..40u64 {
+        assert (rows[i].failed != "") == (i % 2 == 1)
+        // A piece that is only not tried again leaves the painter as it was.
+        if i % 2 == 0 { assert rows[i].first == (if i > 4 && i % 4 == 0 { 3 } else { 2 }) }
+        // After a trap Blood cannot free the 2 MiB that the call had. That happens once, and a painter beside it may keep another.
+        else { assert rows[i].held < (if i < 3 { 1 << 16 } else { 7 << 19 }) }
+    }
+}
+
+/// A painter that first keeps 2 MiB.
+priv const PAINTERS_WARM: str = "if p.papers.len() == 0 { p.papers.push(Paper { number: 1000, grain: Vec.filled(2097152, 1u8) }) }"
+priv const PAINTERS_MORE: str = "let paper = p.paper(given)\n        if paper == 0 { more.file"
+
+priv fn painters_held(all: str) -> i64 { all.split(" ")[2].parse_i64() ?? 1 << 60 }
+
+priv fn painters_traps(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = painters_museum(root, "if job.piece.place == 4 { return .Failed }\n        if job.piece.place == 6 { p.papers.push(Paper { number: 1001, grain: Vec.filled(1 << 62, 1u8) }) }\n        if job.piece.place == 2 && p.papers[99].number == 7 { return .Failed }", "", [
+        (PAINTERS_MORE, "$PAINTERS_WARM\n        if job.piece.place == 1 && p.papers[99].number == 7 { return }\n        $PAINTERS_MORE"),
+        ("    fn paint(", "    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { job.piece.place != 3 || p.papers[99].number == 7 }\n    fn paint(")])?
+    let pieces = pond_with(pond_with(field(project, "pieces"), "blocks", .Bool { value: true }), "tiles", std.json.Value.parse(r#"[{"address":"https://example.com/{z}/{x}/{y}","mostKiB":1}]"#) ?? .Null)
+    // Nine places and two painters, so each piece comes to both.
+    let (rows, all) = painters_play(root, dir, pond_with(project, "pieces", pieces), 90, 9, [PAINTERS_ORDER], 2)?
+    std.sys.Stdio.eprintln("traps: $all")
+    for i in 0..90u64 {
+        let place = i % 9
+        let said = rows[i].failed
+        if i < 9 { std.sys.Stdio.eprintln("$place holds ${rows[i].held}: $said") }
+        if place == 4 { assert said == "The painter refused a piece" }
+        else if place == 0 || place > 6 { assert said == "" && rows[i].misses == 0xffffffff && rows[i].hash == rows[place].hash }
+        else if i < 9 { assert said.contains("which is not painted again. trap: ") }
+        else { assert said == "The painter does not try a piece again that stopped it" }
+        if place == 3 && i < 9 { assert said.contains("index 99") }
+    }
+    // Five of them were lost, and the four after the first round were not.
+    assert painters_held(all) < 11 << 20
+}
+
+priv fn painters_many(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = painters_museum(root, "if job.piece.place != 0 && p.papers[99].number == 7 { return .Failed }", "", [(PAINTERS_MORE, "$PAINTERS_WARM\n        $PAINTERS_MORE")])?
+    let (rows, all) = painters_play(root, dir, project, 120, 60, [PAINTERS_ORDER], 2)?
+    std.sys.Stdio.eprintln("many: $all")
+    let stops = 0u64
+    for row in rows { if row.failed.contains("is not painted again") { stops += 1 } }
+    // The eighth has lost more than four times stateMiB. Then not even the good piece comes again.
+    assert rows[0].failed == "" && stops == 8 && rows[60].failed.contains("paints nothing more") && rows[119].failed == rows[60].failed
+    assert painters_held(all) < 17 << 20
+}
+
+priv const PAINTERS_BEGIN: str = "fn begin() -> Painter { Painter { rooms: [], papers: [] } }"
+
+priv fn painters_begin(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let bad = "fn begin() -> Painter {\n        let papers: Vec<Paper> = [Paper { number: 1000, grain: Vec.filled(1048576, 1u8) }]\n        let at = papers.len() + 98\n        if papers[at].number == 7 { return Painter { rooms: [], papers: [] } }\n        Painter { rooms: [], papers }\n    }"
+    let (rows, all) = painters_play(root, dir, painters_museum(root, "", "", [(PAINTERS_BEGIN, bad)])?, 40, 40, [PAINTERS_ORDER])?
+    std.sys.Stdio.eprintln("begin: $all")
+    assert rows[0].failed.contains("trap: ") && rows[39].failed.contains("paints nothing more") && painters_held(all) < 17 << 20
+}
+
+priv fn painters_large(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    // It begins with more than stateMiB, which a new one would have as well.
+    let large = "fn begin() -> Painter { Painter { rooms: [], papers: [Paper { number: 1000, grain: Vec.filled(6291456, 1u8) }] } }"
+    let small = "p.papers.push(Paper { number: 1001, grain: [1u8] })"
+    let (rows, _) = painters_play(root, dir, painters_museum(root, small, PAINTERS_COUNT, [(PAINTERS_BEGIN, large)])?, 12, 12, [PAINTERS_ORDER])?
+    for i in 0..12u64 { assert rows[i].failed == "" && rows[i].first == i + 3 }
+}
+
+priv fn painters_files(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = painters_museum(root, "", PAINTERS_COUNT)?
+    build_make(dir)?
+    packet_publish("$dir/large.bin", Vec.filled(700_000, 7u8))?
+    let large = string_value(path_relative(root, "$dir/large.bin"))
+    let files = field(project, "pieces").encode().replace("\"tests/games/museum/art/woven.bin\"", "\"tests/games/museum/art/woven.bin\",${large.encode()},${large.encode()}")
+    project = pond_with(project, "pieces", std.json.Value.parse(files) ?? .Null)
+    let data = PAINTERS_ORDER.1
+    let (rows, _) = painters_play(root, dir, project, 8, 8, [("1,2,4", data.clone()), ("1,2,4,5", data.clone()), ("1,2,4,4", data.clone()), ("1,2,6", data.clone())])?
+    for i in 0..8u64 {
+        if i % 2 == 0 { assert rows[i].failed == "" && rows[i].first == 1 }
+        else { assert rows[i].failed.contains("more than pieces.filesMiB") && rows[i].first == 0 }
+    }
+}
+
+priv fn painters_said(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let root = std.sys.Fs.resolve(".") ?? return "No folder"
+    let dir = "$root/.rend/qa/painters-$what-${std.sys.Process.pid()}"
+    let done = try { if what == "grow" { painters_grow(root, dir)? } else if what == "scratch" { painters_scratch(root, dir)? } else if what == "fail" { painters_fail(root, dir)? }
+        else if what == "traps" { painters_traps(root, dir)? } else if what == "many" { painters_many(root, dir)? } else if what == "begin" { painters_begin(root, dir)? }
+        else if what == "large" { painters_large(root, dir)? } else { painters_files(root, dir)? } }
+    try { build_clear(dir)?; done?; "" } catch { Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+}
+
+@tag("native") @timeout(ms: 300000)
+test "painters: one that keeps more with every piece begins anew before it has stateMiB, and its pieces stay the same" { provide { std.sys.Host } { assert painters_said("grow") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: working space that goes after each piece counts, and what is kept meanwhile stays" { provide { std.sys.Host } { assert painters_said("scratch") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: one that fails gives back what it kept, and one that stops begins anew too" { provide { std.sys.Host } { assert painters_said("fail") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: a piece whose files are larger than filesMiB fails like in a page, and the next one is painted" { provide { std.sys.Host } { assert painters_said("files") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: one that stops at a piece never tries it again on any thread, and all others are painted" { provide { std.sys.Host } { assert painters_said("traps") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: one that stops at many pieces ends before it lost much more than four times stateMiB" { provide { std.sys.Host } { assert painters_said("many") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: one that stops before it has begun ends as well" { provide { std.sys.Host } { assert painters_said("begin") == "" } }
+
+@tag("native") @timeout(ms: 300000)
+test "painters: what one begins with does not count, as in a page" { provide { std.sys.Host } { assert painters_said("large") == "" } }

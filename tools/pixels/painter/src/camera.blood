@@ -4,10 +4,18 @@ namespace painter
 /// A page with its smaller copies behind it, or none.
 struct Page { width: u64 = 0, texels: Vec<u32> = [] }
 
+/// A painted piece under the four numbers that a list calls it by. What lies beside the colors comes behind them.
+struct Painted { key: [u32; 4], words: Vec<u32> }
+
+/// A picture of the library with its smaller copies, by its number.
+struct Known { id: u32, width: u64, height: u64, texels: Vec<u32> }
+
 struct Camera {
-    pages: Vec<Page>, backs: Vec<Page>,
+    pages: Vec<Page>, backs: Vec<Page>, pieces: Vec<Painted> = [], library: Vec<Known> = [],
     /// What the renderer reads: one page, or several behind a table with the width and the words of each.
     atlas: Vec<u32>, changed: bool,
+    /// Pictures that repeat, all with sides of `side`, each with every smaller copy behind it.
+    repeats: Vec<Vec<u32>> = [], side: u64 = 0,
     /// The columns and rows of a picture that the host wants, or none for all of it.
     xs: Vec<u64>, ys: Vec<u64>,
 }
@@ -49,18 +57,108 @@ fn Camera.back(mut c: Camera, index: u64, width: u64, height: u64, move pixels: 
     c.backs[index] = Page { width, texels: move pixels }
 }
 
+/// Keeps a picture that repeats. A shader takes its numbers as they are, so nothing is multiplied by its alpha.
+fn Camera.repeat(mut c: Camera, index: u64, side: u64, move pixels: Vec<u32>) fails { Refused } {
+    if index != c.repeats.len() || side == 0 || side > 1024 || side.popcount() != 1 || c.side != 0 && side != c.side || pixels.len() != side * side {
+        fail Refused { message: "Pictures that repeat must be squares of one size" }
+    }
+    c.changed = true
+    c.side = side
+    let from = 0u64
+    let wide = side
+    while wide > 1 {
+        let next = from + wide * wide
+        for y in 0..wide / 2 {
+            for x in 0..wide / 2 {
+                let at = from + 2 * y * wide + 2 * x
+                let out = 0u32
+                for shift in [0u32, 8, 16, 24] {
+                    let sum = (pixels[at] >> shift & 255) + (pixels[at + 1] >> shift & 255) + (pixels[at + wide] >> shift & 255) + (pixels[at + wide + 1] >> shift & 255)
+                    out |= (sum + 2) / 4 << shift
+                }
+                pixels.push(out)
+            }
+        }
+        from = next
+        wide /= 2
+    }
+    c.repeats.push(move pixels)
+}
+
+/// Keeps a painted piece or drops it.
+fn Camera.piece(mut c: Camera, key: [u32; 4], beside: bool, move words: Vec<u32>) fails { Refused } {
+    for i in 0..c.pieces.len() { if c.pieces[i].key == key { let _ = c.pieces.remove(i) ?? break; break } }
+    if words.is_empty() { return }
+    let texels = (key[3] & 0xffff).to_u64() * (key[3] >> 16).to_u64()
+    if words.len() != if beside { 2 * texels } else { texels } { fail Refused { message: "A painted piece has another size than its colors" } }
+    c.pieces.push(Painted { key, words })
+}
+
+/// Keeps a picture of the library or drops it. They stay in the order of their numbers.
+fn Camera.known(mut c: Camera, id: u32, width: u64, height: u64, move pixels: Vec<u32>) fails { Refused } {
+    let at = 0u64
+    while at < c.library.len() && c.library[at].id < id { at += 1 }
+    if at < c.library.len() && c.library[at].id == id { let _ = c.library.remove(at) ?? return }
+    if pixels.is_empty() { return }
+    if width == 0 || height == 0 || width > 2048 || height > 2048 || pixels.len() != width * height { fail Refused { message: "A picture of the library has another size than its colors" } }
+    multiplied(mut pixels)
+    let across = (width + 7) / 8 * 8
+    let down = (height + 7) / 8 * 8
+    let texels = Vec.filled(across * down / 64 * 85, 0u32)
+    for y in 0..down {
+        let row = std.num.min(y, height - 1) * width
+        for x in 0..across { texels[y * across + x] = pixels[row + std.num.min(x, width - 1)] }
+    }
+    if !quads.shrink(mut texels, across) { fail Refused { message: "Cannot make the smaller copies of a picture" } }
+    c.library.insert(at, Known { id, width, height, texels }) ?? fail Refused { message: "Cannot keep a picture of the library" }
+}
+
+fn Camera.named(c: Camera) -> Vec<quads.Named> {
+    let out: Vec<quads.Named> = []
+    for one in c.library { out.push(quads.Named { id: one.id, width: one.width, height: one.height, texels: one.texels.view_of() }) }
+    out
+}
+
+/// The pieces that a list names, in its order.
+fn Camera.shown(c: Camera, list: [u32]) -> Vec<quads.Piece> fails { Refused } {
+    let out: Vec<quads.Piece> = []
+    // Without rows a list ends with its boxes, also in the middle of a place.
+    if list[39] == 0 { return out }
+    let from = 40 + 8 * (list[32].to_u64() + list[33].to_u64() + (list[38].to_u64() + 1) / 2)
+    if from + 4 * list[39].to_u64() > list.len() { fail Refused { message: "Incomplete quad list" } }
+    for row in 0..list[39].to_u64() {
+        let at = from + 4 * row
+        let key = [list[at], list[at + 1], list[at + 2], list[at + 3]]
+        let found = false
+        for one in c.pieces {
+            if one.key != key { continue }
+            let texels = (key[3] & 0xffff).to_u64() * (key[3] >> 16).to_u64()
+            out.push(quads.Piece { width: (key[3] & 0xffff).to_u64(), height: (key[3] >> 16).to_u64(), color: one.words[..texels], beside: one.words[texels..] })
+            found = true
+            break
+        }
+        if !found { fail Refused { message: "Painter ${key[0]} has not painted place ${key[1]}, version ${key[2]}" } }
+    }
+    out
+}
+
+/// Whether the renderer reads a single page without a table.
+fn Camera.single(c: Camera) -> bool { c.pages.len() == 1 && c.repeats.is_empty() }
+
 fn Camera.ready(mut c: Camera) fails { Refused } {
     if !c.changed { return }
     c.changed = false
     let count = c.pages.len()
     if count == 0 { fail Refused { message: "The renderer needs an atlas" } }
-    if count == 1 { return }
+    if c.single() { return }
     let size = 1 + 2 * count
     for page in c.pages { size += page.texels.len() }
+    for one in c.repeats { size += one.len() }
     c.atlas = Vec.with_capacity(size)
-    c.atlas.push(count.to_u32())
+    c.atlas.push((count | c.side << 16).to_u32())
     for page in c.pages { c.atlas.push(page.width.to_u32()); c.atlas.push(page.texels.len().to_u32()) }
     for page in c.pages { c.atlas.append_cloned(page.texels) }
+    for one in c.repeats { c.atlas.append_cloned(one) }
 }
 
 fn Camera.stage(c: Camera, shot: Shot) -> Stage fails { Refused } {
@@ -77,10 +175,10 @@ fn Camera.stage(c: Camera, shot: Shot) -> Stage fails { Refused } {
     Stage { page, w, h, left: (shot.width - w) / 2, top: (shot.height - h) / 2 }
 }
 
-fn Camera.texels(c: Camera) -> [u32] { if c.pages.len() == 1 { c.pages[0].texels.view_of() } else { c.atlas.view_of() } }
+fn Camera.texels(c: Camera) -> [u32] { if c.single() { c.pages[0].texels.view_of() } else { c.atlas.view_of() } }
 
 /// The width of a single page. Several have theirs in the table before them.
-fn Camera.across(c: Camera) -> u32 { if c.pages.len() == 1 { c.pages[0].width.to_u32() } else { 0 } }
+fn Camera.across(c: Camera) -> u32 { if c.single() { c.pages[0].width.to_u32() } else { 0 } }
 
 const BAD_LIST: str = "The renderer refused the list. Check the quad kinds, pages and source rectangles."
 
@@ -95,7 +193,7 @@ fn Camera.spots(c: Camera, shot: Shot) -> Vec<u8> fails { Refused } {
     let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
     let drawn = Vec.filled(w * h, 0u32)
     if !quads.spots(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(), w.to_u32(), h.to_u32(),
-        mask, mut light, mut drawn) { fail Refused { message: BAD_LIST } }
+        mask, mut light, mut drawn, c.shown(shot.list)?, c.named()) { fail Refused { message: BAD_LIST } }
     let out = Vec.filled(4 * c.xs.len() * c.ys.len(), 0u8)
     let at = 0u64
     for y in c.ys {
@@ -119,7 +217,7 @@ fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { 
     if to > from {
         let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
         if !quads.render(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(),
-            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn) {
+            w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn, c.shown(shot.list)?, c.named()) {
             fail Refused { message: BAD_LIST }
         }
     }

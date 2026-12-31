@@ -6,13 +6,14 @@ namespace projects
 priv const PORTABLE_LIMIT: u64 = 16777216
 priv const PORTABLE_NATIVE: str = "./tools/export/native"
 /// SDL's names for the keys whose own name does not say it.
-priv const PORTABLE_KEYS: [(str, str); 16] = [("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
+priv const PORTABLE_KEYS: [(str, str); 18] = [("ShiftLeft", "LSHIFT"), ("ShiftRight", "RSHIFT"),
+    ("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
     ("Quote", "APOSTROPHE"), ("Enter", "RETURN"), ("IntlBackslash", "NONUSBACKSLASH"), ("IntlYen", "INTERNATIONAL3"), ("IntlRo", "INTERNATIONAL1"),
     ("NumpadMultiply", "KP_MULTIPLY"), ("NumpadDivide", "KP_DIVIDE"), ("NumpadEnter", "KP_ENTER"), ("NumpadAdd", "KP_PLUS"),
     ("NumpadSubtract", "KP_MINUS"), ("NumpadDecimal", "KP_PERIOD"), ("NumpadEqual", "KP_EQUALS"), ("NumLock", "NUMLOCKCLEAR")]
 
 /// The files that a package gets, as they are on this computer. `code` names the target of its machine code or is empty.
-priv struct Portable { module: Vec<u8>, art: Vec<u8>, pages: Vec<ExportFile>, atlases: Vec<ExportFile>, code: str, stream: bool }
+priv struct Portable { module: Vec<u8>, art: Vec<u8>, pieces: Vec<u8>, library: Vec<u8>, pages: Vec<ExportFile>, atlases: Vec<ExportFile>, code: str, stream: bool }
 
 /// Writes a package to `temp`, opens it again and returns its measurements. `stage` is a private folder. Only a package
 /// that times itself has `pace`, from export_stopwatch.
@@ -24,6 +25,8 @@ priv fn export_portable(job: ExportJob, target: ExportTarget, pace: Option<std.j
     let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream, true)?
     let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
     if !made.art.is_empty() { files.push(export_file("game.bin", made.art)) }
+    if !made.pieces.is_empty() { files.push(export_file("pieces.bin", made.pieces)) }
+    if !made.library.is_empty() { files.push(export_file("library.bin", made.library)) }
     for page in made.pages { files.push(page.clone()) }
     for page in made.atlases { files.push(page.clone()) }
     let found: Vec<std.json.Value> = []
@@ -102,6 +105,12 @@ priv fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.j
         let decoder = kernel_built(root, kernel_stream(root, "scalar", blocks, baked, adaptive)?)?
         build_write("$bundle/stream_code.h", portable_bytes(player_bytes(decoder)?))?
     }
+    let pieces: Vec<u8> = if player_pieces(project) { pieces_packed(root, project)? } else { [] }
+    if !pieces.is_empty() { live_write("$bundle/game/pieces.bin", pieces)? }
+    let painted = if pieces.is_empty() { "" } else { portable_pieces(root, project, target)? }
+    let pictured: Vec<u8> = if library_of(project) { library_packed(root, project)? } else { [] }
+    if !pictured.is_empty() { live_write("$bundle/game/library.bin", pictured)? }
+    let named = if pictured.is_empty() { "" } else { portable_library(root, project, target)? }
     // An edit between the two builds would pair a module with other rules.
     if player_checked(root, job.project, "portable", "")? != folder {
         fail Invalid { message: "${explain_text(project, "title")} changed during the export. Run it again." }
@@ -114,9 +123,29 @@ priv fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.j
         let stencil = portable_stencil(project, std.os.env("REND_ANDROID_STENCIL") ?? "OFF")?
         config = "${config}set(REND_QUAD_STENCIL $stencil)\n"
     }
-    build_write("$bundle/session.cmake", "${config}${timed.1}")?
+    build_write("$bundle/session.cmake", "$config$painted$named${timed.1}")?
     if !core_among(["windows", "linux"], target.name) { portable_icon(root, project, "$bundle/icon.png")? }
-    Portable { module, art, pages, atlases, code, stream }
+    Portable { module, art, pieces, library: pictured, pages, atlases, code, stream }
+}
+
+/// What a player of painted pieces is compiled with. Their painter is always machine code, also beside a game that is interpreted.
+priv fn portable_pieces(root: str, project: std.json.Value, target: ExportTarget) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let code = portable_code(target, false)
+    if code == "" { fail Invalid { message: "This computer cannot compile the painter of a game for ${target.name} ${target.arch}. Use --target web." } }
+    let painter = kernel_built(root, kernel_pieces(root, project, code)?)?
+    let blocks = portable_on(draw_truthy(field(field(project, "pieces"), "blocks")))
+    "set(REND_PIECES ON)\nset(REND_PIECES_BLOCKS $blocks)\n${if pieces_tiled(project) { "set(REND_PIECES_TILES ON)\n" } else { "" }}${if pieces_cover(project) { "set(REND_PIECES_COVERS ON)\n" } else { "" }}set(REND_PAINTER \"${path_folder(painter)}\")\nset(REND_PAINTER_FILE ${player_base(painter)})\n"
+}
+
+/// And what one with a library is.
+priv fn portable_library(root: str, project: std.json.Value, target: ExportTarget) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let code = portable_code(target, false)
+    if code == "" { fail Invalid { message: "This computer cannot compile what opens the pictures of a library for ${target.name} ${target.arch}. Use --target web." } }
+    let blocks = draw_truthy(field(field(project, "library"), "blocks"))
+    let opener = kernel_built(root, kernel_opener(root, code, blocks)?)?
+    "set(REND_LIBRARY ON)\nset(REND_LIBRARY_BLOCKS ${portable_on(blocks)})\nset(REND_OPENER \"${path_folder(opener)}\")\nset(REND_OPENER_FILE ${player_base(opener)})\n"
 }
 
 /// What a stopwatch adds to cartridge.h and to session.cmake. An ordinary package gets nothing, so its player stays the same.
@@ -184,6 +213,7 @@ priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, fil
     let text = ""
     for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
     if field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
+    if field(presentation, "repeats").len() > 0 { text = "${text}set(REND_REPEATS ON)\n" }
     if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
     text
 }
@@ -217,7 +247,7 @@ priv fn portable_header(project: std.json.Value, areas: [u64]) -> str fails { In
     out.push(("TOUCH", app_flag(draw_truthy(field(project, "touch")))))
     out.push(("ID", app_quoted(explain_text(project, "id"))))
     for one in out { text = "$text#define SESSION_${one.0} ${one.1}\n" }
-    text
+    "$text${app_pieces(project, "SESSION")}${app_library(project, "SESSION")}"
 }
 
 /// The same for a project, with the sizes from its picture files.
@@ -288,6 +318,8 @@ priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fa
     for word in [4u64, 12, 16, 20] { at += packet_u32(block, tail + word) }
     let end = at + packet_u32(block, tail + 24)
     if end > tail || tail - end > 3 { fail packet_invalid("Truncated packet artwork") }
+    let start = at
+    at += packet_repeats(block[at..end])?.end
     if at == end || block[at] != 82 { return block }
     let pages: Vec<Vec<u8>> = []
     let size = at + 44
@@ -304,7 +336,7 @@ priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fa
     out.push_bytes(back)
     while out.len() % 4 != 0 { out.push_byte(0) }
     out.push_bytes(block[tail..tail + 24])
-    out.push_u32_le(back.len().to_u32())
+    out.push_u32_le((at - start + back.len()).to_u32())
     out.push_bytes(block[tail + 28..])
     if out.len() > PORTABLE_LIMIT { fail packet_invalid("Portable artwork exceeds 16 MiB") }
     (move out).into_vec()

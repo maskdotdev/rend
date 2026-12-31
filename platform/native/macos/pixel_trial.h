@@ -10,7 +10,7 @@
 // the file, never to preferences. A failed trial prints one "trial: " line and exits.
 #include <CommonCrypto/CommonDigest.h>
 
-enum { TRIAL_REFRESHES = 60, TRIAL_SECONDS = 15, TRIAL_UNSEEN = 75 }; // UNSEEN is an exit status.
+enum { TRIAL_REFRESHES = 60, TRIAL_PAINTED = 240, TRIAL_SECONDS = 15, TRIAL_UNSEEN = 75 }; // UNSEEN is an exit status.
 
 static NSString *trial_file, *trial_presented;
 static NSNumber *trial_saved;
@@ -19,7 +19,8 @@ static id preferences;
 
 static _Noreturn void die(NSString *why);
 
-static bool trial_pending(void) { return getenv("REND_TRIAL_FILE") && !trial_presented; }
+// Whether a failure is the trial's to report. Without KEEP it still is after the receipt, until the app has quit.
+static bool trial_pending(void) { return getenv("REND_TRIAL_FILE") && (!trial_presented || !getenv("REND_TRIAL_KEEP")); }
 
 static _Noreturn void trial_fail(NSString *why, int status) {
     fprintf(stderr, "trial: %s\n", why.UTF8String);
@@ -107,6 +108,15 @@ static void trial_refresh(void) {
     if (!trial_file || trial_presented || !(window.occlusionState & NSWindowOcclusionStateVisible)) return;
 #ifdef REND_QUADS
     if (trial_copying || ++trial_refreshes < TRIAL_REFRESHES) return;
+#ifdef REND_PIECES
+    // A painter that fails does so while it paints. One that needs longer than this is not broken.
+    uint32_t counts[3];
+    pieces_told(counts);
+    if (counts[1] && trial_refreshes < TRIAL_PAINTED) return;
+#endif
+#ifdef REND_LIBRARY
+    if (!named_resting() && trial_refreshes < TRIAL_PAINTED) return; // Any of them may still turn out to be damaged.
+#endif
     picture.framebufferOnly = NO;
     trial_copying = true;
     quads_receipt = trial_received;

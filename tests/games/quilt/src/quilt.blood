@@ -1,0 +1,64 @@
+namespace quilt
+
+// A button wanders over a quilt. Sew a piece while it is over an empty place. It is the smallest game with a package of its
+// own that has a shader, next to one from the engine, and with pictures that repeat.
+
+const PLACES: u32 = 8
+const PACE: u32 = 24 // ticks that the button stays over a place
+const LONG: u32 = 3600
+const COLORS: [u32; 4] = [0xc85a48ff, 0xe0b050ff, 0x5a90a8ff, 0x8a6a9cff]
+
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, held: u32 = 0, sewn: u32 = 0, missed: u32 = 0 }
+
+/// Where the button is. It jumps in an order that the seed gives.
+fn World.over(w: World) -> u32 { rend.below(w.seed, w.tick / PACE, PLACES) }
+fn World.count(w: World) -> u32 { w.sewn.popcount() }
+fn World.done(w: World) -> bool { w.count() == PLACES || w.missed >= 5 || w.tick >= LONG }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.done() { return }
+        if input.keys & ~w.held != 0 {
+            let place = 1u32 << w.over()
+            if w.sewn & place == 0 { w.sewn |= place } else { w.missed += 1 }
+        }
+        w.held = input.keys
+        w.tick += 1
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.held != 0 || w.tick % PACE < 8 { return 0 }
+        if policy == 1 && w.tick % 90 > 80 || w.sewn & 1 << w.over() == 0 { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.count() == PLACES { 1 } else if w.done() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.count()
+        fields[1] = w.missed
+        fields[2] = w.tick
+        3
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.done() { 1 } else { 0 }, clock: w.tick, action: !w.done(), home: w.done() })
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let slid = (w.tick % 1000).to_i32()
+        c.material(1, rend.area(0, 0, 480, 200), w.tick * 5 % 1536, slid.to_u32(), 250)
+        c.material(0, rend.area(0, 200, 480, 120), 0, 0, 0)
+        for i in 0..PLACES {
+            let to = rend.area(40 + (i % 4).to_i32() * 104, 24 + (i / 4).to_i32() * 104, 88, 88)
+            if w.sewn & 1 << i != 0 { sewing.cloth(mut c, to, COLORS[(i * 3 % 4).to_u64()], 0xf4ecd8ff) } else { c.solid(to, 0x00000050) }
+            if w.over() == i { sewing.button(mut c, rend.area(to.x + 28, to.y + 28, 32, 32), 0xf0e0c0ff) }
+        }
+        water.Water { level: 250, time: rend.moment(before.tick, w.tick, blend) }.surface(mut c, rend.area(0, 250, 480, 70), 0xf0d8e080)
+        for i in 0..w.missed { c.disc(20 + i.to_i32() * 18, 304, 6, 0xe0604cff) }
+        c.solid(rend.area(464, 8, 8, sewing.threads().to_i32()), 0xffffffff)
+    }
+}

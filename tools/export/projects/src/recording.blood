@@ -36,6 +36,7 @@ priv fn recording_help() -> str {
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
   ./rend inspect GAME FILE --when 'CONDITION' | --track NAMES | --against FILE_OR_RULES [--json]
   ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
+  ./rend inspect GAME --layout [--fields NAMES] [--compact] [--rules NAME]
 
 Every command verifies the whole recording from its first input before it shows or forks anything. Replay and fork
 print one JSON report of the outcome, the game's named metrics and a world hash. Inspect prints text unless you add --json.
@@ -106,14 +107,18 @@ Inspect answers one question about a recording of a typed world, by the names of
   --against OTHER where another recording parts from this one, and in which fields. Name an earlier build in
                   place of a file to see what an edit to the rules changed first
   --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
-                  from which it wins without one. It stops after --seconds, 5 if you leave it out"#
+                  from which it wins without one. It stops after --seconds, 5 if you leave it out
+
+  --layout        without a recording, print as JSON where every number of the world is in its memory, for a program
+                  that reads the world of a running game. --fields chooses some of them
+  --compact       with --layout, name each array once, with its counts and steps, in place of every entry"#
 }
 
 priv fn recording_option(op: str, key: str) -> bool {
     if core_among(["at", "patch", "policy", "piece"], key) { return true }
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
-    if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
+    if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json", "layout", "compact"], key) }
     core_among(["target", "practice", "save", "frame", "sheet", "paint"], key) || core_among(SHEET_OPTIONS, key) || core_among(LOOK_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
 }
 
@@ -132,7 +137,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         let name = word[2..at].clone()
         if !recording_option(op, name) { fail Invalid { message: "$op has no --$name option" } }
         let value = ""
-        if core_among(["why", "json", "recorded", "rematch", "calm", "paint"], name) {
+        if core_among(["why", "json", "recorded", "rematch", "calm", "paint", "layout", "compact"], name) {
             if at != word.len() { fail Invalid { message: "--$name takes no value" } }
         } else if at != word.len() { value = word[at + 1..].clone() }
         else {
@@ -144,7 +149,10 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         given.insert(name, value)
     }
     let many = replays_asked(op, cwd, files)
-    if files.len() != 2 && !many { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
+    let layout = given.contains("layout")
+    if layout { layout_options(given, files)? }
+    else if given.contains("compact") { fail Invalid { message: "--compact goes with --layout" } }
+    else if files.len() != 2 && !many { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
     // Paths belong to the caller. Projects and builds belong to the checkout.
     if given.lookup("evidence") is .Some(folder) {
         if folder == "" { fail Invalid { message: "--evidence needs a folder" } }
@@ -161,6 +169,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
     if many { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: op.clone(), save, many: files[1..].to_vec() } }
+    if layout { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: "layout", save } }
     let mode = if scripts.is_empty() { op.clone() } else { "practice" }
     let players = false
     if mode == "replay" {
@@ -311,6 +320,7 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
     if !q.many.is_empty() { return replays_command(root, cwd, q, q.many, compiler)? }
+    if q.mode == "layout" { return (layout_report(root, q, compiler)?, 0) }
     if bug_file(q.file)? is .Some(made) {
         bug_options(op, q)?
         return (bug_replay(root, q, compiler, made)?.encode(), 0)

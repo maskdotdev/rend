@@ -6,12 +6,12 @@ priv fn portable_said(changes: str, areas: [u64]) -> str {
 
 test "portable: SDL has its own names for the keys" {
     let cases: Vec<(str, str)> = [("KeyA", "A"), ("Digit7", "7"), ("ArrowLeft", "LEFT"), ("Space", "SPACE"), ("Backquote", "GRAVE"), ("Enter", "RETURN"),
-        ("Numpad5", "KP_5"), ("NumpadAdd", "KP_PLUS"), ("F5", "F5"), ("Quote", "APOSTROPHE")]
+        ("Numpad5", "KP_5"), ("NumpadAdd", "KP_PLUS"), ("F5", "F5"), ("Quote", "APOSTROPHE"), ("ShiftLeft", "LSHIFT"), ("ShiftRight", "RSHIFT"), ("KeyV", "V")]
     for one in cases {
         let name = portable_key(one.0) ?? "refused"
         assert name == "SDL_SCANCODE_${one.1}"
     }
-    for code in ["KeyÄ", "Mouse", "", "KeyV"] { assert (portable_key(code) ?? "refused") == "refused" }
+    for code in ["KeyÄ", "Mouse", "", "Shift"] { assert (portable_key(code) ?? "refused") == "refused" }
 }
 
 test "portable: the C code gets the names, sizes, pictures and server of a game" {
@@ -26,7 +26,6 @@ test "portable: the C code gets the names, sizes, pictures and server of a game"
         "SESSION_RESIDENCY 8u\n", "SESSION_AREAS {0,4096,64}\n", "SESSION_FORECAST {1,0,2}\n", "SESSION_CONTINUOUS 1\n", "SESSION_SERVER 4\n", "SESSION_ASKS 2\n",
         "SESSION_FACTS 2\n", "SESSION_FACT_WORDS 90\n", "SESSION_ROWS {3, 1}\n", "SESSION_WIDE {5, 9}\n", "SESSION_TOUCH 1\n"] { assert shown.contains(line) }
     assert portable_said(r#"{"pictures":{"files":["a.png"],"fonts":true}}"#, []).contains("SESSION_CHANNELS 1u\n")
-    assert portable_said(r#"{"bindings":{"KeyV":1}}"#, []) == "KeyV is reserved for saving a replay"
 }
 
 test "portable: a module is known by its length and its bytes" {

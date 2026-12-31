@@ -209,6 +209,65 @@ test "inspect: 64 KiB of every type for two minutes neither flood the output nor
     }
 }
 
+fn asked_layout(m: Moth, more: [str]) -> std.json.Value needs { std.sys.Process } fails { Broken } { report(m.root, joined(["inspect", m.home.clone(), "--layout"], more))? }
+
+/// Whether each named number, read at the place that a layout gives it, is what inspect says about the same moment.
+fn placed(world: [u32], layout: std.json.Value, said: std.json.Value) -> bool {
+    let all = at(layout, "fields")
+    for i in 0..all.len() {
+        let one = all.at(i) ?? .Null
+        let (from, kind, name) = (whole(text(one, "at")) ?? return false, text(one, "kind"), text(one, "path"))
+        let word = world[from / 4]
+        let own = match kind {
+            "float" => "${std.f32.from_bits(word)}",
+            "int32_t" => "${signed(word)}",
+            "bool" => "${(word >> (from % 4 * 8).to_u32() & 255) != 0}",
+            _ => "$word",
+        }
+        if own != plain(named(said, name)) { return false }
+    }
+    true
+}
+
+@timeout(ms: 600000)
+test "inspect: a layout leads to the numbers in the memory of another player" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [
+            ("    x: i32 = 160,", "    x: i32 = 160, heat: f32 = 0.5, on: [bool; 4] = [true; 4], trail: [[i32; 7]; 2048] = [[0; 7]; 2048],"),
+            ("        w.tick += 1\n", "        w.tick += 1\n        w.on[1] = !w.on[1]\n        w.heat = w.heat + 0.25\n        w.trail[2047 - (w.tick % 2048).to_u64()][(w.tick % 7).to_u64()] = 0 - w.tick.to_i32()\n")])?
+        defer { m.gone() }
+        let w = projects.witness(root, m.home)?
+        let (run, file) = (played(mut w, "MOT1", 1, [], 0, true)?, "${m.home}/one")
+        write(file, run.bytes)?
+        let all = asked_layout(m, [])?
+        assert names(all) == ["game", "words", "layout", "fields"]
+        assert text(all, "game") == m.name && text(all, "words") == "${run.worlds[0].len()}"
+        assert count(all, "fields") > 14336 && !all.encode().contains(root)
+        let some = "tick,seed,x,heat,on,lights,trail[2040],trail[2041],trail[2042],trail[2043],trail[2044],trail[2045],trail[2046]"
+        let few = asked_layout(m, ["--fields", some.clone()])?
+        assert text(few, "layout") == text(all, "layout")
+        for tick in [0u64, 7, 60] { assert placed(run.worlds[tick], few, at(ask(m, file, ["--at", "$tick", "--fields", some.clone()])?, "at.world")) }
+        let brief = asked_layout(m, ["--compact", "--fields", "trail"])?
+        let start = whole(text(brief, "fields.0.at"))?
+        assert text(brief, "fields.0.path") == "trail[*][*]" && text(brief, "fields.0.counts") == "[2048,7]" && text(brief, "fields.0.steps") == "[28,4]"
+        assert signed(run.worlds[60][(start + 1987 * 28 + 4 * 4) / 4]) == -60
+
+        let wrong: Vec<(Vec<str>, str)> = [(["--layout", "--at", "3"], "--at needs a recording"), (["--layout", "--fields", "moths"], "World has no field 'moths'"),
+            (["--layout", file.clone()], "Leave out $file"), (["--compact", file.clone()], "--compact goes with --layout")]
+        for (args, why) in wrong { assert refused(root, joined(["inspect", m.home.clone()], args))?.contains(why) }
+        assert refused(root, ["inspect", COUNTER.clone(), "--layout"])?.contains("numbered words without names")
+
+        // A build that was kept has the places of its own time.
+        let old = text(ask(m, file, ["--at", "0"])?, "rules")
+        write("${m.home}/src/moth.blood", std.bytes.of_str(changed(m.rules, "    tick: u32 = 0, seed", "    fresh: u32 = 7, tick: u32 = 0, seed")?))?
+        let moved = asked_layout(m, ["--fields", "tick"])?
+        assert text(moved, "fields.0.at") == "4" && text(moved, "layout") != text(all, "layout")
+        let before = asked_layout(m, ["--fields", "tick", "--rules", old])?
+        assert text(before, "fields.0.at") == "0" && text(before, "layout") == text(all, "layout")
+    }
+}
+
 @timeout(ms: 600000)
 test "inspect: an edit shows where it first changes an earlier recording" {
     provide { std.sys.Host } {

@@ -1,0 +1,88 @@
+namespace pieces
+
+// What painted pieces and the pictures of a library share. A game with only one of them is built without the files of the other.
+
+pub const NOTHING: u32 = 0
+pub const DROP: u32 = 1 // act: ticket
+pub const UPLOAD: u32 = 2
+/// In place of the time: nothing goes to the card now. A host asks so between two frames, when a painter is done.
+pub const NO_UPLOADS: u32 = 0xffffffff
+
+const HEAD: u64 = 40 // words before the first quad
+const NONE: u64 = 0xffffffffffffffff
+const PAUSE: u32 = 250 // milliseconds after the first failure, twice as many after each further one
+
+@overflow(wrap)
+fn early(now: u32, then: u32) -> bool { (now - then) & 0x80000000 != 0 }
+
+// How much goes to the graphics card in one frame. A device finds its own number: one that is late gets less, down to one unit,
+// and more again after some quiet frames.
+
+const UNIT: u32 = 65536 // bytes
+const BEGIN: u32 = 4 // units of a frame at first
+const CALM: u32 = 1500 // microseconds of a frame for uploads, and as long as something in view is empty
+const URGENT: u32 = 4000
+const SLOWER: u32 = 3 // late frames
+
+@derive(Copy, Eq) @repr(C)
+struct Pace {
+    units: u32 = 0, clean: u32 = 0, cadence: u32 = 0, left: u32 = 0, spent: u32 = 0, most: u32 = 0,
+    earlier: u32 = 0, patience: u32 = 4, // spent in the frame before, and quiet frames until there is more
+    same: u32 = 0 // late frames in a row that uploads cannot explain
+}
+
+/// Begins the uploads of one frame. `busy` is how long those of the last one took and `gap` the time between two frames,
+/// both in microseconds. After each time that it was too much, a device needs twice as many quiet frames to get more. No frame
+/// gets more than `most` units. Frames that stay late with nothing or the least that can go are not late because of it: the display
+/// itself became slower, as from 120 to 60 pictures a second. Then a device with the least gets another chance. `hole` says that
+/// something in view shows nothing, which is worse than a late frame.
+fn Pace.begin(mut p: Pace, busy: u32, gap: u32, most: u32, hole: bool) {
+    if p.units == 0 { p.units = std.num.min(BEGIN, most) }
+    let late = false
+    // A gap outside of these is a paused page or no display at all.
+    if gap >= 4000 && gap <= 100000 {
+        if p.cadence == 0 { p.cadence = gap }
+        late = gap > p.cadence + p.cadence / 2 + 1500
+        // A display is as fast as its quick frames, so late ones hardly count.
+        if gap > p.cadence { p.cadence += (gap - p.cadence) / 60 } else { p.cadence -= (p.cadence - gap) / 10 }
+    }
+    let least = late && (p.spent == 0 && p.earlier == 0 || p.units == 1 && p.spent <= UNIT && p.earlier <= UNIT && busy <= p.most)
+    p.same = if least { p.same + 1 } else { 0 }
+    if p.same == SLOWER {
+        p.cadence = gap
+        p.same = 0
+        if p.units == 1 { p.units = std.num.min(BEGIN, most); p.patience = 4; p.clean = 0 }
+        late = false
+    }
+    // A card works behind, so an upload can delay the frame after the next one.
+    if p.spent > 0 && busy > p.most || late && (p.spent > 0 || p.earlier > 0) {
+        p.units = std.num.max(1u32, p.units / 2)
+        p.patience = std.num.min(p.patience * 2, 64)
+        p.clean = 0
+        p.spent = 0 // the next late frame is not to blame on this again
+    } else if p.spent > 0 {
+        if busy <= CALM / 2 {
+            p.clean += 1
+            if p.clean >= p.patience { p.units = std.num.min(most, p.units + std.num.max(1u32, p.units / 4)); p.clean = 0 }
+        }
+    }
+    p.earlier = p.spent
+    p.spent = 0
+    p.left = (if hole { std.num.min(p.units * 4, most) } else { p.units }) * UNIT
+    p.most = if hole { URGENT } else { CALM }
+}
+
+/// How many bytes may still go in this frame, whose uploads took `busy` microseconds so far. What a hole gets besides is not
+/// for the others.
+fn Pace.room(p: Pace, busy: u32, hole: bool) -> u32 {
+    if p.spent != 0 && busy >= (if hole { p.most } else { CALM }) { return 0 }
+    if hole { p.left } else { std.num.min(p.left, p.units * UNIT - std.num.min(p.units * UNIT, p.spent)) }
+}
+
+/// Nothing went in this frame yet. There is always room for the first, so a slow device gets there too.
+fn Pace.fresh(p: Pace) -> bool { p.spent == 0 }
+
+fn Pace.spend(mut p: Pace, bytes: u32) {
+    p.spent += bytes
+    p.left -= std.num.min(p.left, bytes)
+}

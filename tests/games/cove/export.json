@@ -1,0 +1,9 @@
+{
+  "id": "games.test.cove", "title": "Cove", "display": "Cove", "description": "Press Space while a buoy without a flag blinks. Eight flags win.",
+  "renderer": "quads", "width": 480, "height": 320,
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Flag" },
+  "policies": ["patient", "hasty"], "metrics": { "flags": "sum", "missed": "sum", "ticks": "max" },
+  "tape": { "magic": ["COV1"], "extension": "cove" },
+  "presentation": { "atlas": "atlas.png", "packages": { "coast": { "reach": 48 } } }
+}

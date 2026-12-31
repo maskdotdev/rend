@@ -1,0 +1,10 @@
+{
+  "id": "games.test.quilt", "title": "Quilt", "display": "Quilt", "description": "Press Space while the button is over an empty place. Eight pieces win.",
+  "renderer": "quads", "width": 480, "height": 320,
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Sew" },
+  "policies": ["patient", "hasty"], "metrics": { "sewn": "sum", "missed": "sum", "ticks": "max" },
+  "tape": { "magic": ["QLT1"], "extension": "quilt" },
+  "presentation": { "atlas": "atlas.png", "fragment": ["felt.frag"], "repeats": ["grain.png", "weave.png"],
+    "packages": { "sewing": { "seam": true, "threads": 6 } } }
+}
