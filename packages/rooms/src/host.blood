@@ -425,6 +425,9 @@ pub fn Host.seat<R: Room>(h: Host<R>, id: u64) -> Option<u64> { h.peers[h.peer(i
 /// How many ticks the player of this seat was late for, since they sat down.
 pub fn Host.late<R: Room>(h: Host<R>, seat: u64) -> u32 { h.places[seat].steers.late }
 
+/// Whether this seat hears less often what is far away, because the room or its line is behind.
+pub fn Host.distant<R: Room>(h: Host<R>, seat: u64) -> bool { std.num.max(h.level, h.places[seat].level) >= 2 }
+
 // ---- what a seat is told
 
 fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {

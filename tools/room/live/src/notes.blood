@@ -88,15 +88,15 @@ fn sheet_of(bytes: [u8]) -> Option<Sheet> {
 
 /// One tick on the server: when it began, how long it took and how late it was, both in microseconds.
 @derive(Copy)
-struct Turn { at: u64, took: u32, late: u32 }
+struct Turn { at: u64, took: u32, late: u32, distant: u32 } // which seats heard less of what is far away, one bit each
 
-fn Turn.write(t: Turn, mut out: std.bytes.Bytes) { out.push_u64_le(t.at); out.push_u32_le(t.took); out.push_u32_le(t.late) }
+fn Turn.write(t: Turn, mut out: std.bytes.Bytes) { out.push_u64_le(t.at); out.push_u32_le(t.took); out.push_u32_le(t.late); out.push_u32_le(t.distant) }
 
 /// Reads what is complete. A server that died has left half a line at the end.
 fn turns_of(bytes: [u8]) -> Vec<Turn> {
     let all: Vec<Turn> = []
     let r = std.bytes.Reader.new(bytes)
-    while r.remaining() >= 16 { all.push(Turn { at: r.u64_le() ?? break, took: r.u32_le() ?? break, late: r.u32_le() ?? break }) }
+    while r.remaining() >= 20 { all.push(Turn { at: r.u64_le() ?? break, took: r.u32_le() ?? break, late: r.u32_le() ?? break, distant: r.u32_le() ?? break }) }
     all
 }
 

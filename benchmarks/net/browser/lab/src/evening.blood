@@ -104,7 +104,7 @@ fn road() needs { std.sys.Process } fails { Broken } {
 /// What stands in front of the game's own script. It measures from outside, through what every page with ?test shows, and
 /// changes nothing in the page. After each picture it notes when that was, how many steps are recorded, how long the network's
 /// part of the module took since the picture before, how long all steps took, and what the staged game put at the end of its world.
-const FRONT: [str; 49] = [
+const FRONT: [str; 50] = [
     "<script>(() => {",
     "const zero = performance.now(), now = () => performance.now() - zero, post = (path, body) => fetch(path, { method: 'POST', body });",
     "history.replaceState(null, '', '?test');",
@@ -112,7 +112,7 @@ const FRONT: [str; 49] = [
     "const seen = [], note = what => seen.push(what + ' ' + Math.round(now() * 1000));",
     "document.addEventListener('visibilitychange', () => note(document.visibilityState));",
     "for (const name of ['WebTransport', 'WebSocket']) if (window[name]) window[name] = new Proxy(window[name], { construct(real, args) { note(name); return new real(...args); } });",
-    "let network = 0, rows = [], frames = 0;",
+    "let network = 0, rows = [], frames = 0, clocks = [];",
     "const make = WebAssembly.instantiate;",
     "WebAssembly.instantiate = async (...args) => {",
     "  const made = await make.apply(WebAssembly, args);",
@@ -140,6 +140,7 @@ const FRONT: [str; 49] = [
     "    const before = now(), there = Number(await (await fetch('/now')).text()), after = now();",
     "    if (after - before < best) { best = after - before; offset = there - (before + after) / 2 * 1e6; }",
     "  }",
+    "  clocks = [...clocks.slice(-9), [best, offset]]; offset = clocks.reduce((good, next) => next[0] < good[0] + 0.1 ? next : good)[1];",
     "  const words = new Uint32Array(2 + some.length);",
     "  words[0] = offset % 2 ** 32; words[1] = offset / 2 ** 32; words.set(some, 2);",
     "  const order = await (await post('/chunk', words)).text();",

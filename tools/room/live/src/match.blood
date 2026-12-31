@@ -142,7 +142,7 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
             // Nobody plays while they are still joining.
             let from = turns[0].at + SECOND * 3
             for s in sheets { for p in s.parts { if p.life == life { mine.compare(p.notes, played, from) } } }
-            if j.pages > 0 { save("${dir}/truth-${life}", truth(mine, played, j.players).view_of())? }
+            if j.pages > 0 { save("${dir}/truth-${life}", truth(mine, turns, j.players).view_of())? }
             one.push("compared", whole(mine.compared))
             one.push("different", whole(mine.different.len()))
             if judge is .None { judge = .Some(move mine) } else { let so = std.Option.take(mut judge) ?? fail Stuck { why: "Nothing was judged" }; add(mut so, mine); judge = .Some(move so) }
@@ -197,14 +197,16 @@ fn judged<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Sh
 
 /// What the rules say about every seat in every tick, for somebody who judges players that this match did not start. It begins
 /// with the number of seats and of ticks. Then there is when each tick was played, and then for each tick all of its seats.
-fn truth(j: rooms.Judge, played: [u64], seats: u64) -> std.bytes.Bytes {
+fn truth(j: rooms.Judge, turns: [Turn], seats: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_u32_le(seats.to_u32())
     out.push_u32_le(j.ticks)
-    for tick in 0..j.ticks.to_u64() { out.push_u64_le(if tick < played.len() { played[tick] } else { 0 }) }
+    for tick in 0..j.ticks.to_u64() { out.push_u64_le(if tick < turns.len() { turns[tick].at } else { 0 }) }
     for tick in 1..j.ticks + 1 {
         for seat in 0..seats {
-            let row = if j.at(tick, seat.to_u8()) is .Some(t) { [if t.stands { 1u32 } else { 0 }, signed(t.x), signed(t.y), t.moves, t.bare, t.kept] } else { [0u32; 6] }
+            // The first word says whether somebody stands there, and whether they heard less of what is far away.
+            let less = if tick.to_u64() <= turns.len() { (turns[(tick - 1).to_u64()].distant >> seat.to_u32() & 1) << 1 } else { 0 }
+            let row = if j.at(tick, seat.to_u8()) is .Some(t) { [if t.stands { 1u32 } else { 0 } | less, signed(t.x), signed(t.y), t.moves, t.bare, t.kept] } else { [0u32; 6] }
             for n in row { out.push_u32_le(n) }
         }
     }

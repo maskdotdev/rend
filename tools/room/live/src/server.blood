@@ -142,7 +142,9 @@ fn Server.turn<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s
     if moment == .Some(3) { die() }
     if !s.judged { return }
     let done = std.sys.Clock.now()
-    Turn { at: now, took: us(done - now - apart), late: us(now.saturating_sub(due)) }.write(mut s.turns)
+    let distant = 0u32
+    for seat in 0..s.host.plan.seats { if s.host.distant(seat) { distant |= 1 << seat.to_u32() } }
+    Turn { at: now, took: us(done - now - apart), late: us(now.saturating_sub(due)), distant }.write(mut s.turns)
     if done > s.flushed + SECOND { s.flushed = done; s.notes() }
 }
 
