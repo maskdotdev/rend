@@ -1,0 +1,102 @@
+namespace commands
+
+// Keep a copy of two views in the room itself, before any packing or window code runs.
+// That lets inspect compare every field of the two recordings, including places that became empty.
+fn watch_copy(root: str, dir: str, orchard_game: bool) needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let folders: Vec<str> = if orchard_game { ["orchard"] } else { ["arena", "ring"] }
+    for folder in folders {
+        if run("/bin/cp", ["-R", "$root/tests/games/$folder", "$dir/$folder"])?.code != 0 { fail broken("cannot copy $folder") }
+    }
+    let file = if orchard_game { "$dir/orchard/room/src/orchard.blood" } else { "$dir/arena/room/src/ring.blood" }
+    let kinds: Vec<(str, u64, str)> = if orchard_game {
+        [("Walker", 16, "seat"), ("Leaf", 6, "number"), ("Tree", 24, "number"), ("Basket", 16, "seat"),
+         ("Hat", 16, "seat"), ("Purse", 1, ""), ("Splash", 8, "")]
+    } else { [("Body", 16, "seat"), ("Look", 16, "seat"), ("Blow", 2, "")] }
+    let types = ""
+    let fields: Vec<str> = []
+    let check = "let e = Expected {}\n"
+    for (kind, n, key) in kinds {
+        let name = std.text.ascii_lower_str(kind)
+        types.push("@derive(Copy) @repr(C) pub struct Expected$kind { pub there: u32 = 0, pub is: $kind = $kind {} }\n")
+        fields.push("pub $name: [Expected$kind; $n] = [Expected$kind {}; $n]")
+        let slot = if key == "" { "i" } else { "r.$key.to_u64()" }
+        check.push("let $name = v.all<$kind>()\nfor i in 0..$name.len() { let r = $name[i]; e.$name[$slot] = Expected$kind { there: 1, is: r } }\n")
+    }
+    let source = read(file)?
+    let state = if orchard_game { "Orchard" } else { "Ring" }
+    source = changed(source, "pub struct $state {", "pub struct $state {\n    pub proof: [Expected; 2] = [Expected {}; 2],")?
+    let before = "    }\n\n    fn view(z: Self, seat: u64, mut out: rooms.View) {"
+    let event = if orchard_game { "\n        if z.tick == 81 { out.show(Splash { seat: seat.to_u32(), by: 3 }) }" } else { "" }
+    source = changed(source, before, "        for i in 0..2u64 { z.proof[i] = expected(rooms.look(z, i)) }\n$before$event")?
+    source.push("\n$types\n@derive(Copy) @repr(C) pub struct Expected { ${std.text.join(fields, ", ")} }\nfn expected(v: rooms.View) -> Expected { $check e }\n")
+    write(file, source)?
+}
+
+fn watch_world(root: str, game: str, tape: str, tick: u64, fields: str) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    let said = report(root, ["inspect", game.clone(), tape.clone(), "--at", "$tick", "--fields", fields.clone(), "--json"])?
+    at(said, "at.world")
+}
+
+fn watch_equal(room: std.json.Value, window: std.json.Value, seat: u64) -> bool {
+    let prefix = "proof[$seat]."
+    let checked = 0u64
+    for path in names(room) {
+        if !path.starts_with(prefix) { continue }
+        if named(room, path).encode() != named(window, "room.drawn.${path[prefix.len()..]}").encode() { return false }
+        checked += 1
+    }
+    checked > 0 && checked + 3 == window.len()
+}
+
+fn watch_both(root: str, dir: str, orchard_game: bool) needs { std.sys.Process, std.sys.Fs } fails { Broken } {
+    watch_copy(root, dir, orchard_game)?
+    let room = if orchard_game { "$dir/orchard" } else { "$dir/arena" }
+    let game = if orchard_game { "$dir/orchard" } else { "$dir/ring" }
+    let source = "$room/match.rpc"
+    let rate = if orchard_game { 60u64 } else { 20u64 }
+    let _ = report(root, ["room", room.clone(), "--players", "4", "--seconds", "8", "--piece", "4", "--save", source.clone(), "--json"])?
+    let fields = "room.tick,room.seat,room.state,room.drawn"
+    for seat in 0..2u64 {
+        let tape = "$room/seat-$seat.tape"
+        let args: Vec<str> = ["room", game.clone(), "--watch", source.clone(), "--save", tape.clone()]
+        if seat != 0 { args.append_cloned(["--seat", "$seat"]) }
+        let made = report(root, args)?
+        assert text(made, "seat") == "$seat" && text(made, "joined") == "1"
+        let again = report(root, ["replay", game.clone(), tape.clone()])?
+        assert text(again, "verified") == "true" && text(again, "inputs") == "541"
+        for tick in [1u64, 81, 82, 110, 8 * rate] {
+            let want = watch_world(root, room, source, tick, "proof[$seat]")?
+            let input = 2 + (tick - 1) * 60 / rate
+            let got = watch_world(root, game, tape, input, fields)?
+            assert plain(named(got, "room.tick")) == "$tick" && plain(named(got, "room.seat")) == "$seat"
+            assert plain(named(got, "room.state")) == "2" && watch_equal(want, got, seat)
+            if tick == 81 {
+                // A window one room tick late must fail the same comparison even without the tick field.
+                let shifted = watch_world(root, game, tape, input - 60 / rate, fields)?
+                assert !watch_equal(want, shifted, seat)
+                if orchard_game { assert plain(named(got, "room.drawn.splash[0].there")) == "1" }
+            }
+        }
+        let end = watch_world(root, game, tape, 541, "room.state,room.tick")?
+        assert plain(named(end, "room.state")) == "5" && plain(named(end, "room.tick")) == "${8 * rate}"
+        let start = report(root, ["inspect", game.clone(), tape.clone(), "--at", "0", "--json"])?
+        assert text(start, "at.input.keys") == (if orchard_game { "256" } else { "64" })
+    }
+    let empty = report(root, ["room", game.clone(), "--watch", source.clone(), "--seat", "15"])?
+    assert text(empty, "seat") == "15"
+    assert refused(root, ["room", game.clone(), "--watch", source.clone(), "--seat", "16"])?.contains("--seat")
+    let damaged = bytes(source)?
+    write("$room/cut.rpc", damaged.view_of()[..damaged.len() - 1])?
+    assert refused(root, ["room", game, "--watch", "$room/cut.rpc"])?.contains("not complete")
+}
+
+@timeout(ms: 600000)
+test "room: two windows see just what the rules showed their seats in Orchard and Arena" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "watch")?
+        defer remove([dir.clone()])
+        watch_both(root, dir, true)?
+        watch_both(root, dir, false)?
+    }
+}
