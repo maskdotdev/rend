@@ -91,8 +91,15 @@ fn Piece.open(p: Piece) -> Option<Reel> {
     let r = std.bytes.Reader.new(p.main.view_of())
     let count = count_of(mut r) ?? return .None
     if count * 4 > r.remaining() { return .None }
-    let words: Vec<u32> = Vec.filled(count, 0u32)
-    for shift in [0u32, 8, 16, 24] { for i in 0..count { words[i] |= (r.u8() ?? return .None).to_u32() << shift } }
+    let raw = r.take(count * 4) ?? return .None
+    let b0 = raw[0..count]
+    let b1 = raw[count..count * 2]
+    let b2 = raw[count * 2..count * 3]
+    let b3 = raw[count * 3..count * 4]
+    let words: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count {
+        words.push(b0[i].to_u32() | (b1[i].to_u32() << 8) | (b2[i].to_u32() << 16) | (b3[i].to_u32() << 24))
+    }
     let reel = Reel { words, next: small_of(mut r) ?? return .None, seats: [], holds: [], events: [], hashes: [] }
     let seats = p.seats
     for _ in 0..seats {
@@ -129,8 +136,7 @@ fn Piece.open(p: Piece) -> Option<Reel> {
     reel.holds = Vec.filled(p.ticks.to_u64() * seats, Hold {})
     let c = Coder.new(true, p.held)
     for i in 0..seats {
-        let track = c.track(reel.seats[i].hold, p.ticks.to_u64(), []) ?? return .None
-        for tick in 0..track.len() { reel.holds[tick * seats + i] = track[tick] }
+        if !c.run(reel.seats[i].hold, p.ticks.to_u64(), [], mut reel.holds.view_of_mut(), i, seats) { return .None }
     }
     if c.over > 0 || c.at != c.bytes.len() { return .None }
     .Some(reel)
@@ -221,13 +227,16 @@ pub fn Replay.next<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) -> bool fa
 pub fn Replay.play<R: Room>(mut r: Replay<R>, words: (R) -> Vec<u32>) fails { Parted } {
     r.tick += 1
     R.step(mut r.room, r.seats, r.mail, mut r.store)
-    let orders = std.mem.replace(mut r.store.orders, [])
-    for i in 0..std.num.max(orders.len(), r.orders.len()) {
-        let now = if i < orders.len() { orders[i].said(r.plan.shapes) } else { "nothing more" }
-        let then = if i < r.orders.len() { r.orders[i].said(r.plan.shapes) } else { "nothing more" }
-        if i >= orders.len() || i >= r.orders.len() || orders[i] != r.orders[i] {
-            fail Parted { tick: r.tick, why: "The room asks the store for ${now}. In the recording it asked for ${then}." }
+    let orders = r.store.orders.view_of()
+    if !orders.is_empty() || !r.orders.is_empty() {
+        for i in 0..std.num.max(orders.len(), r.orders.len()) {
+            if i >= orders.len() || i >= r.orders.len() || orders[i] != r.orders[i] {
+                let now = if i < orders.len() { orders[i].said(r.plan.shapes) } else { "nothing more" }
+                let then = if i < r.orders.len() { r.orders[i].said(r.plan.shapes) } else { "nothing more" }
+                fail Parted { tick: r.tick, why: "The room asks the store for ${now}. In the recording it asked for ${then}." }
+            }
         }
+        r.store.orders.clear()
     }
     let p = r.pieces[r.at]
     let done = r.tick + 1 - p.first

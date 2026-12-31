@@ -120,9 +120,9 @@ fn foretold(before: Hold, lead: i32, crosswise: bool) -> Option<i32> {
     .Some(if (if crosswise { x } else { y }) < 0 { -side } else { side })
 }
 
-/// Goes through what one seat held in a piece. `.None` if no player can hold what the bytes say.
-fn Coder.track(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> Option<Vec<Hold>> {
-    let out: Vec<Hold> = Vec.with_capacity(ticks)
+/// Goes through what one seat held in a piece. When `stride > 0`, decoded holds are written straight into `dst` at
+/// `tick * stride + offset`; when `stride == 0`, nothing is written (for encoding). Returns false if invalid.
+fn Coder.run(mut c: Coder, start: Hold, ticks: u64, held: [Hold], mut dst: [Hold], offset: u64, stride: u64) -> bool {
     let last = start
     let (ax, ay, bx, by) = (0i32, 0i32, 0i32, 0i32) // how it moved in the last tick and in the one before
     let still = 0u32
@@ -139,18 +139,25 @@ fn Coder.track(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> Option<Ve
         let (from, a, b, other) = if cross { (y, ay, by, ax) } else { (x, ax, bx, ay) }
         let moved = c.step(LEAD_AT + (roughly(a) * 49 + roughly(other) * 7 + roughly(b)) * SPREAD, (if cross { now.y } else { now.x }).to_i32() - from)
         let lead = from + moved
-        if lead < -128 || lead > 127 { return .None }
+        if lead < -128 || lead > 127 { return false }
         let rest = (if cross { now.x } else { now.y }).to_i32()
         let side = if foretold(last, lead, cross) is .Some(guess) { guess + c.step(ROUND_AT + roughly(moved) * SPREAD, rest - guess) }
             else { let was = if cross { x } else { y }; was + c.step(REST_AT + (roughly(moved) * 49 + roughly(other) * 7 + roughly(if cross { bx } else { by })) * SPREAD, rest - was) }
-        if side < -128 || side > 127 { return .None }
+        if side < -128 || side > 127 { return false }
         let hold = if cross { Hold { keys, x: side.to_i8(), y: lead.to_i8() } } else { Hold { keys, x: lead.to_i8(), y: side.to_i8() } }
         bx = ax
         by = ay
         ax = hold.x.to_i32() - x
         ay = hold.y.to_i32() - y
-        out.push(hold)
+        if stride > 0 { dst[tick * stride + offset] = hold }
         last = hold
     }
+    true
+}
+
+/// Goes through what one seat held in a piece. `.None` if no player can hold what the bytes say.
+fn Coder.track(mut c: Coder, start: Hold, ticks: u64, held: [Hold]) -> Option<Vec<Hold>> {
+    let out: Vec<Hold> = Vec.filled(ticks, Hold {})
+    if !c.run(start, ticks, held, mut out.view_of_mut(), 0, 1) { return .None }
     .Some(out)
 }
