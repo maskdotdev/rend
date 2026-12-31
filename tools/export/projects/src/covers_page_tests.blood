@@ -110,8 +110,8 @@ priv fn covers_rest(mut c: Chrome, tab: str, what: str, open: u64, whole: [u8] =
         }
         if whole.is_empty() && gone.len() != 0 { fail Invalid { message: "$what: the page that draws everything left out ${gone.len()} times dust" } }
         for i in gone {
-            let open = covers_unready(now.list, whole, i, first + under, size)?
-            if open != 0 { fail Invalid { message: "$what: quad $i was left out while $open pieces over it were not there" } }
+            let missing = covers_unready(now.list, whole, i, first + under, size)?
+            if missing != 0 { fail Invalid { message: "$what: quad $i was left out while $missing pieces over it were not there" } }
         }
         if gone.is_empty() { way.kept += 1 }
         let done = now.unfinished == open

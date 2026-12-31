@@ -33,7 +33,7 @@ priv fn painters_play(root: str, dir: str, project: std.json.Value, jobs: u64, p
 
 /// The museum with a painter that does more before each piece, or marks its first pixel.
 priv fn painters_museum(root: str, before: str, mark: str = "", edits: [(str, str)] = []) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs } fails { Invalid } {
     let project = resolve_game(root, Found { name: "museum", home: "tests/games/museum" }, .None, false, true)?.project.clone()
     let pieces = pond_with(field(project, "pieces"), "stateMiB", std.json.Value.from_u64(4))
     project = pond_with(project, "pieces", pieces)
@@ -109,7 +109,6 @@ priv fn painters_traps(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std
     // Nine places and two painters, so each piece comes to both.
     let (rows, all) = painters_play(root, dir, pond_with(project, "pieces", pieces), 90, 9, [PAINTERS_ORDER], 2)?
     std.sys.Stdio.eprintln("traps: $all")
-    let last = 0i64
     for i in 0..90u64 {
         let place = i % 9
         let said = rows[i].failed
