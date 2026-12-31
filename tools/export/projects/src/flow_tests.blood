@@ -11,8 +11,9 @@ priv const FLOW_REST: u64 = 12 * SERVE_SECOND
 priv fn flow_most(budget: u64) -> u64 { if budget == 4 { 4 << 20 } else { 8650752 } }
 priv fn flow_view(budget: u64) -> Vec<u64> { if budget == 4 { [640, 360] } else { [960, 540] } }
 
-/// A page that plays. `name` says in every message where it went wrong, and `scene` is what it shows at rest.
-struct FlowPage { tab: str, name: str, budget: u64, meter: FlowMeter = FlowMeter {}, scene: Vec<u8> = [], rows: Vec<Vec<str>> = [], began: u64 = 0 }
+/// A page that plays. `name` says in every message where it went wrong, `scene` is what it shows at rest and `stop` how often it
+/// was told to walk on.
+struct FlowPage { tab: str, name: str, budget: u64, meter: FlowMeter = FlowMeter {}, scene: Vec<u8> = [], stop: u64 = 0, rows: Vec<Vec<str>> = [], began: u64 = 0 }
 
 priv fn flow_visit(mut c: Chrome, file: str, name: str, budget: u64, more: str = "") -> FlowPage needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     let tab = c.open(flow_view(budget), FLOW_PAGE)?
@@ -21,9 +22,26 @@ priv fn flow_visit(mut c: Chrome, file: str, name: str, budget: u64, more: str =
     FlowPage { tab, name: name.clone(), budget }
 }
 
-fn FlowPage.press(p: FlowPage, mut c: Chrome, code: str, times: u64 = 1, ms: u64 = 0) needs { std.sys.Process } fails { Invalid } {
-    let _ = c.ask(p.tab, "flow.press(\"$code\", $times, $ms)")?
+/// Presses a key, at least `ms` apart. Two presses between two pictures are one for a game, and a busy computer can take longer than
+/// `ms` for a picture. So the next press waits until this one was heard, or the walk would end at another stop. That takes up to two
+/// ticks, because a key that the game still sees as down comes up in the first.
+fn FlowPage.press(mut p: FlowPage, mut c: Chrome, code: str, times: u64 = 1, ms: u64 = 0) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    for _ in 0..times {
+        let next = std.sys.Clock.now() + ms * 1000000
+        let _ = c.ask(p.tab, "flow.press(\"$code\", 1, 0)")?
+        if code == "Space" { p.stop += 1 }
+        let tick = p.tick(mut c)?
+        let end = std.sys.Clock.now() + FLOW_REST
+        while p.tick(mut c)? < tick + 2 {
+            if std.sys.Clock.now() > end { fail flow_wrong("${p.name}: no press was heard for 12 s") }
+            flow_sleep(2)
+        }
+        let now = std.sys.Clock.now()
+        if now < next { std.sys.Clock.sleep(std.time.nanos(next - now)) }
+    }
 }
+
+priv fn FlowPage.tick(p: FlowPage, mut c: Chrome) -> u64 needs { std.sys.Process } fails { Invalid } { explain_number(c.ask(p.tab, "rendTest.snapshot()[0]")?) }
 
 /// The base of each place that the plan asked for.
 fn FlowMeter.wants(m: FlowMeter) -> Vec<u64> {
@@ -50,6 +68,9 @@ fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Proc
 }
 
 fn FlowPage.expect(p: FlowPage, what: str, right: bool, wrong: str) fails { Invalid } { if !right { fail flow_wrong("${p.name}, $what: $wrong") } }
+
+/// Whether the game heard every press. Another picture at another stop says nothing about streaming.
+fn FlowPage.stands(p: FlowPage, what: str) fails { Invalid } { p.expect(what, p.meter.world[1] == p.stop, "stands at stop ${p.meter.world[1]} instead of ${p.stop}")? }
 
 fn FlowPage.begin(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
     c.meter(p.tab, mut p.meter)?
@@ -79,6 +100,7 @@ fn FlowPage.end(mut p: FlowPage, mut c: Chrome, may: FlowEnd) needs { std.sys.Pr
     p.expect(what, right, "the card holds ${p.meter.bytes} bytes and the plan knows ${resident + spares}")?
     p.expect(what, p.meter.queued() == 0, "a transfer was left behind")?
     p.expect(what, may != .Still || phase.moved == 0, "moved a texture again")?
+    p.stands(what)?
     if same {
         let now = html_unbase64(c.say(p.tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? []
         p.expect(what, !now.is_empty(), "shows nothing")?
@@ -217,6 +239,7 @@ priv fn flow_leaks(mut c: Chrome, file: str, name: str, budget: u64) needs { std
     for lap in 0..4u64 {
         if lap > 0 { p.press(mut c, "Space", 28, 60)? }
         p.rest(mut c, "lap $lap")?
+        p.stands("lap $lap")?
         let m = p.meter.clone()
         let wasm = explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
         let used = flow_processes(mut c)?
@@ -356,6 +379,30 @@ priv fn flow_replayed(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Proces
         }
         flow_say("$engine, one recording under different budgets and schedules", rows)
     } })?
+}
+
+/// Two presses at once are what a slow picture makes of two quick ones. `FlowPage.press` has to be heard each time, however soon.
+priv fn flow_presses(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let file = "$root/.rend/qa/flowpress.html"
+    flow_built(root, flow_route(root, "flowpress", 4)?, file)?
+    flow_browsers({ engine, c => try {
+        let p = flow_visit(mut c, file, engine, 4)?
+        let _ = c.ask(p.tab, "Promise.all([flow.press(\"Space\", 1, 0), flow.press(\"Space\", 1, 0)])")?
+        p.stop = 1
+        p.rest(mut c, "two presses at once")?
+        p.stands("two presses at once")?
+        p.press(mut c, "Space", 12)?
+        p.rest(mut c, "twelve quick presses")?
+        p.stands("twelve quick presses")?
+    } })?
+}
+
+@tag("browser") @timeout(ms: 300000)
+test "streaming: the game hears every press of a walk, also when a picture takes long" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert pond_said(try { flow_presses(root)? }) == ""
+    }
 }
 
 @tag("browser") @timeout(ms: 300000)
