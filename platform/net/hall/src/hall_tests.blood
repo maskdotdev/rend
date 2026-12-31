@@ -12,8 +12,10 @@ fn command(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails 
 }
 
 /// A certificate as browsers take it, and what `openssl` says about it.
-fn trust(asks: bool) -> (sockets.Papers, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { sockets.Trouble } {
-    let at = "/tmp/rend-hall-${std.sys.Clock.now()}"
+fn trust(asks: bool) -> (sockets.Papers, str) needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { sockets.Trouble } {
+    // Tests run side by side, and two of them can begin in the same moment.
+    let own = std.sys.Random.bytes(8) catch { e => fail sockets.Trouble { why: "${e}" } }
+    let at = "/tmp/rend-hall-${std.enc.hex_str(own)}"
     let _ = command("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${at}.key", "-out", "${at}.pem", "-days", "2", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test"])?
     let p = sockets.Papers {
         certificate: std.bytes.Bytes.from_vec(std.sys.Fs.read("${at}.pem") catch { e => fail sockets.Trouble { why: "${e}" } }),
@@ -210,7 +212,7 @@ fn play(mut h: Hall, mut p: Page, ms: u64, mut news: Vec<News>) needs { quic.Nat
 
 /// How a page behaves, and what is wrong with the answer.
 @derive(Copy, Eq)
-enum Case { Talks, SaysGoodbye, JustEnds, Elsewhere, Twice, AsksOn, Silent, TooLarge, Streams, Breaks }
+enum Case { Limits, Talks, SaysGoodbye, JustEnds, Elsewhere, Twice, AsksOn, Silent, TooLarge, Streams, Breaks }
 
 fn case(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } fails { sockets.Trouble } {
     let (papers, _) = trust(false)?
@@ -222,6 +224,11 @@ fn case(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sy
     let news: Vec<News> = []
     play(mut h, mut p, 60, mut news)?
     if !p.opened { return "no connection" }
+    if which == .Limits {
+        let told = p.conn.remote_params() ?? return "nobody told it"
+        let least = std.num.min(told.initial_max_stream_data_uni, std.num.min(told.initial_max_stream_data_bidi_local, told.initial_max_stream_data_bidi_remote))
+        return if least >= told.initial_max_data && told.initial_max_data <= 1 << 20 { "" } else { "one stream may bring ${least} of ${told.initial_max_data} bytes" }
+    }
     p.begin()?
     if which == .Silent {
         play(mut h, mut p, 150, mut news)?
@@ -320,6 +327,7 @@ fn case(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sy
 
 fn tried(which: Case, draft: u64) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.Process, std.sys.Fs } { (try { case(which, draft)? } catch { sockets.Trouble { why } => why }) }
 
+test "one stream may fill the allowance of its connection, which is small" { provide { quic.Native, std.sys.Host } { assert tried(.Limits, 0xc671706a) == "" } }
 test "a page of draft 02 talks both ways" { provide { quic.Native, std.sys.Host } { assert tried(.Talks, 0x2b603742) == "" } }
 test "a page of draft 07 talks both ways" { provide { quic.Native, std.sys.Host } { assert tried(.Talks, 0xc671706a) == "" } }
 test "a goodbye is understood and answered" { provide { quic.Native, std.sys.Host } { assert tried(.SaysGoodbye, 0x2b603742) == "" } }

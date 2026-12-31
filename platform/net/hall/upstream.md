@@ -33,4 +33,8 @@ All of them use the same bytes on a stream, whatever the draft. They differ in t
 | Firefox 162 | the same | draft 02 |
 | WebKit 26.5 of Playwright | settings `0xc671706a` and `0x14e9cd29`, flow control of draft 13 (`0x2b61` 8 MiB, `0x2b64` and `0x2b65` 100), no header | draft 07. It also offers draft 14, which nothing here can answer |
 
-Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three. What else is worth knowing about them is in [the lab's page](../../../benchmarks/net/browser/README.md).
+Taking one setting out of the server at a time proves it. Without `0x2b603742` Chromium and Firefox refuse the session and WebKit opens it. Without `0xc671706a` it is the other way round. A server therefore needs both to reach all three.
+
+WebKit also ends the connection when it hears of a new limit for a stream that it has already finished. `bq_stream_read` in `quic` sends such news for every stream whose end it has not seen, so a server for WebKit needs a window per stream that is larger than any short stream. `transport()` in `src/hall.blood` has it.
+
+What else is worth knowing about them is in [the lab's page](../../../benchmarks/net/browser/README.md).

@@ -66,12 +66,19 @@ const ASKS: u32 = 8
 const NO_ERROR: u64 = 0x100
 const TOO_MUCH: u64 = 0x107
 
+/// Bytes that a browser may send before anyone has read them, on one stream and on all of a connection.
+///
+/// One stream may fill the whole allowance, and none gets less. ngtcp2 raises the limit of a stream once half of it was
+/// read. WebKit may have finished that stream by then, and takes the late news for an error that ends the connection. A
+/// stream that ends within half a megabyte never gets such news. Those of a room stay open.
+const WINDOW: u64 = 1_048_576
+
 /// A session needs one stream for itself, three for HTTP/3 and few of its own.
 fn transport() -> quic.TransportConfig {
     quic.TransportConfig {
         enable_datagrams: true, max_datagram_frame_size: 2048, max_idle_timeout_ms: 10_000, handshake_timeout_ms: 5_000, congestion_control: .Cubic,
-        initial_max_streams_uni: 16, initial_max_streams_bidi: 16, initial_max_data: 262_144,
-        initial_max_stream_data_uni: 65_536, initial_max_stream_data_bidi_local: 65_536, initial_max_stream_data_bidi_remote: 65_536
+        initial_max_streams_uni: 16, initial_max_streams_bidi: 16, initial_max_data: WINDOW,
+        initial_max_stream_data_uni: WINDOW, initial_max_stream_data_bidi_local: WINDOW, initial_max_stream_data_bidi_remote: WINDOW
     }
 }
 

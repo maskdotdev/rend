@@ -136,7 +136,8 @@ priv const ROOM_GUARDS: [Guard; 107] = [
 ]
 
 /// The same for the server of browsers, platform/net/hall. It cannot do without QUIC, so its tests play in the container.
-priv const HALL_GUARDS: [Guard; 14] = [
+priv const HALL_GUARDS: [Guard; 15] = [
+    Guard { name: "a short stream never hears of a new limit", file: "hall/hall", from: "initial_max_stream_data_uni: WINDOW", to: "initial_max_stream_data_uni: 65_536", finds: "one stream may fill the allowance" },
     Guard { name: "nobody gets in at another path", file: "hall/hall", from: " && h.rules.paths.contains(path)", to: "", finds: "nobody gets in at another path" },
     Guard { name: "a connection has one session at a time", file: "hall/hall", from: "if !known || h.calls[at].since is .None {", to: "if !known {", finds: "a connection has one session at a time" },
     Guard { name: "a connection asks only so often", file: "hall/hall", from: "h.calls[at].asks > ASKS", to: "h.calls[at].asks > ASKS * 100", finds: "whoever asks again and again" },

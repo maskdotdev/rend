@@ -72,6 +72,7 @@ Five plays of 60 seconds for each line, two players, 150 ms there and back. The 
 - It says nothing about a session that the server refused or a certificate that it did not take, and reports both only after 34 seconds. A page must not wait for that. The player here gives up after 4 seconds.
 - It does not say with which code the server broke a stream off.
 - At the start it also knocks over TCP, with one TLS hello of 1.5 KB, and hangs up as soon as QUIC has answered.
+- It ends the whole connection with a STREAM_STATE_ERROR when a server raises the limit of a stream that it has just finished, although the standard allows for such a message on its way. ngtcp2 raises a limit once half of it was read. With 64 KB for each stream every play without loss broke off. A server therefore gives one stream as much as the whole connection, and limits that.
 - When a page closes a WebSocket, WebKit closes its half of the TCP connection at once. A server that takes this for a broken line must still answer, or the page hears code 1006.
 
 A browser that has no WebTransport, or a network that lets no UDP through, ends the same way: after 4 seconds of tries the page moves to the WebSocket and stays there for the rest of the session.
