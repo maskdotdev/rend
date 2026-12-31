@@ -400,8 +400,21 @@ priv fn check_shared(bots: [CheckRun]) -> u64 {
     all
 }
 
+/// Why nothing ended in a game that plays with others. Its room decides when a match is over, and no player here has
+/// one. As soon as a single run ended by itself, the game is judged like every other.
+priv fn check_apart(s: CheckState) -> Option<str> {
+    let home = explain_text(field(s.project, "room"), "home")
+    if home == "" || s.total.runs != s.total.unfinished { return .None }
+    let game = std.path.parent(home) ?? home
+    .Some("Its room ends a match, and nobody here has one. Play whole matches with ./rend room $game --matches 100")
+}
+
 priv fn check_ends(mut s: CheckState, bots: [CheckRun], nothing: Option<CheckRun>)
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    if check_apart(s) is .Some(why) {
+        s.parts[CHECK_END].unchecked.push(why)
+        return
+    }
     let long = "${check_minutes(CHECK_LONG)} of play"
     if !bots.is_empty() {
         let all = check_shared(bots)
@@ -500,6 +513,12 @@ priv fn check_thoughtless(mut s: CheckState, nothing: Option<CheckRun>, random: 
             s.parts[CHECK_IDLE].tried.push("${one.what} won ${count.wins} of ${count.runs}$never. The real rate is probably below ${check_percent(high)}.")
         }
     }
+    if check_apart(s) is .Some(why) {
+        // Nobody can win a match that never ends, so these runs say nothing.
+        s.parts[CHECK_IDLE].tried = []
+        s.parts[CHECK_IDLE].unchecked.push(why)
+        return
+    }
     if quiet.is_empty() { return }
     let runs = if least == most { "$most" } else { "$least to $most" }
     let going = if late > 0 { " $late runs were still going after ${check_minutes(CHECK_HOLDING)}." } else { "" }
@@ -510,7 +529,7 @@ priv fn check_winnable(mut s: CheckState, bots: [CheckRun])
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let total = s.total
     if total.runs == total.unfinished {
-        s.parts[CHECK_WIN].unchecked.push("No run ended at all.")
+        s.parts[CHECK_WIN].unchecked.push(check_apart(s) ?? "No run ended at all.")
         return
     }
     let best: Option<(str, u64, u64)> = if bots.is_empty() { s.first.clone() } else { .Some((bots[0].policy.clone(), bots[0].ticks, s.seed)) }

@@ -171,6 +171,8 @@ Flashing is judged on real pictures of every renderer. The shaders of [sprites a
 
 A material that the painter refuses leaves flashing **not checked**, with the file and line that it refused.
 
+**A game with a [room](rooms.md) is over when its room says so**, and the players of this check have none. If no run ended, the first three checks are **not checked** and name the command that plays whole matches. Everything else is checked as usual.
+
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 
 ```json

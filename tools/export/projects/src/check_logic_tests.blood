@@ -246,3 +246,32 @@ test "native findings identify the recorder even if a portable comparison was re
     check_differs(mut s, "glide", 4, 7200, row, parse_settings(r#"{"outcome":"win","inputs":90,"metrics":{},"hash":2}"#)?)
     assert s.parts[CHECK_SAME].findings[0].problem.contains("and the native recorder (win after 90)")
 }
+
+test "a game that its room ends is not judged without one" {
+    provide { std.sys.Host } {
+        let s = check_sample_state(true)?
+        let alone = check_batch("glide", "uuu", 1.0)
+        s.total = check_count(alone.rows)
+        // Without a room the same runs are a fault.
+        assert check_apart(s).is_none()
+        check_ends(mut s, [alone.clone()], .None)?
+        assert s.parts[CHECK_END].findings[0].problem == "No policy finishes any of 3 seeds."
+
+        let meets = check_sample_state(true)?
+        meets.project = assess_with(meets.project, "room", parse_settings(r#"{"home":"examples/moth/room","name":"moths"}"#)?)
+        meets.total = check_count(alone.rows)
+        let why = "Its room ends a match, and nobody here has one. Play whole matches with ./rend room examples/moth --matches 100"
+        check_ends(mut meets, [alone.clone()], .None)?
+        check_winnable(mut meets, [alone])?
+        for i in [CHECK_END, CHECK_WIN] {
+            assert meets.parts[i].unchecked == [why.clone()]
+            assert meets.parts[i].findings.is_empty() && meets.parts[i].tried.is_empty()
+        }
+
+        // One run that ended shows that the game can end by itself, so a seed that never does is a fault again.
+        let some = check_batch("glide", "uwl", 1.0)
+        meets.total = check_count(some.rows)
+        check_ends(mut meets, [some], .None)?
+        assert meets.parts[CHECK_END].findings[0].problem == "No policy finishes seed 1, though others end."
+    }
+}
