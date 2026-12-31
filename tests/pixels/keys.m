@@ -59,9 +59,17 @@ static void mouse(NSEventType type, int x, int y) {
     else [stage mouseMoved:event];
 }
 
+#if TAPE_QUEUE
+// A game that asks for something stops when nobody listens.
+static void nobody(void *state, const uint32_t *words, uint32_t count) { (void)state, (void)words, (void)count; }
+#endif
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         replace_dialogs();
+#if TAPE_QUEUE
+        rend_on_send(NULL, nobody);
+#endif
         window = (PixelWindow *)(id)[FakeWindow new];
         host = [Host new];
         picture = [CALayer layer];
