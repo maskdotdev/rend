@@ -24,11 +24,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The checks build a page with music, which ffmpeg encodes.
-      - name: Install Clang and ffmpeg
+      # The portable player tests link desktop GL and draw with SDL's offscreen driver.
+      - name: Install Clang, ffmpeg and Mesa
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 lld-19 ffmpeg
+          sudo apt-get install -y clang-19 lld-19 ffmpeg libgl-dev libegl-dev libegl-mesa0 libgl1-mesa-dri
       # Both scripts run game checks, which need Node and the fonts of tools/art.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -40,6 +40,10 @@ jobs:
           path: .rend/toolchain
           key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/bootstrap') }}
       - if: matrix.script == 'check'
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: ./tools/check --ci
       - if: matrix.script == 'check-pixels'
         run: ./tools/check-pixels

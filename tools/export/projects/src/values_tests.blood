@@ -184,8 +184,8 @@ priv fn loupe_middle(list: [u8], i: u64) -> (f64, f64) {
 }
 
 /// The most that a picture differs from that, in levels. Only the strip is left out, where the sheet has
-/// another scale.
-priv fn loupe_apart(picture: [u8], list: [u8], zoom: u64, values: [u32]) -> f64 {
+/// another scale. A deliberately wrong value only needs one pixel beyond the limit.
+priv fn loupe_apart(picture: [u8], list: [u8], zoom: u64, values: [u32], stop_above: f64 = 255.0) -> f64 {
     // The first quad is the sheet. What lies outside the stage is not in the list.
     let left = loupe_middle(list, 0).0 - 480.0
     let kinds = pond_kinds(list)
@@ -205,6 +205,7 @@ priv fn loupe_apart(picture: [u8], list: [u8], zoom: u64, values: [u32]) -> f64 
             for c in 0..3u64 { want[c] = std.num.clamp(want[c] * (1.0 - inside) + std.num.clamp(red[c] * inside, 0.0, 1.0), 0.0, 1.0) }
         }
         for c in 0..3u64 { most = std.num.max(most, (want[c] * 255.0 - picture[4 * (480 * zoom * row + column) + c].to_f64()).abs()) }
+        if most > stop_above { return most }
     } }
     most
 }
@@ -229,7 +230,7 @@ test "values: the painter draws what the shader says of every pixel, wherever th
                     for which in [0u64, 1, 2, 3, 4, 7] {
                         let other = values.clone()
                         other[which] ^= 0x00400040
-                        assert loupe_apart(pictures[i], lists[i], zoom, other) > 3.0
+                        assert loupe_apart(pictures[i], lists[i], zoom, other, 3.0) > 3.0
                     }
                 }
             }

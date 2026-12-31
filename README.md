@@ -131,6 +131,8 @@ For an adaptive web startup edit, run `node tests/pixels/opening.mjs` first for 
 
 Before integration, use the broader suites that cover your change. Run quick checks first. Blood serializes builds in one checkout, so a quick check started during a full run can wait behind a long simulation. Use a separate worktree for background checks.
 
+On Ubuntu 24.04, the portable renderer tests in `./tools/check --ci` and `./tools/check --full` need `libgl-dev libegl-dev libegl-mesa0 libgl1-mesa-dri`. For a machine without a display, use `SDL_VIDEO_DRIVER=offscreen EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1` as in [the Linux check](.github/workflows/check.yml).
+
 Set `REND_TIMINGS=1` on `./tools/check` or `./tools/check-pixels` to see elapsed seconds for each phase on stderr, including time spent waiting for the build lock. For example, `REND_TIMINGS=1 ./tools/check-pixels --opening` separates engine, policy, replay and drawing time.
 
 ```sh
