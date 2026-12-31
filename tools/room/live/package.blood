@@ -1,7 +1,7 @@
 Package {
     name: "room_live"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["getrusage"] }
     deps: [
         Dep { name: "hall", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "net" }

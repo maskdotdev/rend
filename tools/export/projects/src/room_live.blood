@@ -41,8 +41,8 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
         }
     }
     let all = "[.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]"
-    files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_live\", caps: $all }, ${match way { .Ngtcp2 => ROOM_QUIC, .Apple => ROOM_APPLE, _ => "Dep { name: \"quic\" }" }}, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
-    files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc"))
+    files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_live\", caps: $all, allow_ffi: true }, ${match way { .Ngtcp2 => ROOM_QUIC, .Apple => ROOM_APPLE, _ => "Dep { name: \"quic\" }" }}, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
+    files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc, room_live.Usage"))
     members.push("entry")
     files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()}, grants: $ROOM_GRANTS }\n")
     files.insert("package.lock", path_read("$root/$ROOM_LIVE/${if quic { "quic" } else { "plain" }}.lock")?)

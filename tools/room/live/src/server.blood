@@ -164,13 +164,23 @@ fn Server.notes<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut 
     s.tapped.clear()
 }
 
-/// Seconds that this process has kept a processor busy.
-fn busy_ms() -> u64 needs { std.sys.Fs } {
-    let all = text("/proc/self/stat")
-    let w = std.text.split_whitespace(all[(all.rfind(")") ?? return 0) + 1..])
-    if w.len() < 13 { return 0 }
-    // Linux counts these in hundredths of a second.
-    ((std.num.parse_u64(w[11]) ?? 0) + (std.num.parse_u64(w[12]) ?? 0)) * 10
+/// What the system counted for this server process: CPU time, peak memory and voluntary context switches.
+struct Cost { user_ms: u64 = 0, system_ms: u64 = 0, busy_ms: u64 = 0, peak_memory_bytes: u64 = 0, wakeups: u64 = 0 }
+
+pub extern service Usage {
+    fn getrusage(who: i32, @ptr mut buf: [u64]) -> i32 = "getrusage";
+}
+
+/// Reads `struct rusage` (18 64-bit words on both Linux and Darwin) for this process.
+fn process_cost() -> Cost needs { Usage } {
+    let words = [0u64; 18]
+    if Usage.getrusage(0, mut words) != 0 { return Cost {} }
+    let user_us = words[0] * 1_000_000 + (words[1] & 0xffff_ffff)
+    let sys_us = words[2] * 1_000_000 + (words[3] & 0xffff_ffff)
+    let peak = if std.os.linux() { words[4] * 1024 } else { words[4] }
+    // Linux counts blocking waits in ru_nvcsw; Darwin folds Mach/kevent switches into ru_nivcsw.
+    let wakeups = if std.os.linux() { words[16] } else { words[16] + words[17] }
+    Cost { user_ms: user_us / 1000, system_ms: sys_us / 1000, busy_ms: (user_us + sys_us) / 1000, peak_memory_bytes: peak, wakeups }
 }
 
 fn here(job: Job, port: u16) -> std.sys.SocketAddr { if job.lab { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) } }
@@ -182,7 +192,7 @@ fn Server.close<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move
 }
 
 fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(move plan: rooms.Plan, rules: u64, job: Job, words: (R) -> Vec<u32>, load: ([u32]) -> R)
-    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } fails { Stuck, rooms.Parted } {
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc, Usage } fails { Stuck, rooms.Parted } {
     let dir = job.dir.clone()
     let key = std.text.from_utf8_lossy(read("${dir}/key")?)
     let papers = sockets.Papers {}
@@ -282,11 +292,12 @@ fn play_server<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
     }
     s.notes()
     let c = s.host.count
+    let cost = process_cost()
     let o = std.json.object()
     for (name, n) in [
         ("ticks", s.host.tick.to_u64()), ("joined", c.joined), ("cameBack", c.back), ("cutOff", c.cut), ("refused", c.refused), ("outsideLimits", c.wrong), ("ignored", c.ignored),
         ("squeezed", c.squeezed), ("withoutDecoration", c.plain), ("withoutDistance", c.thin), ("slowLines", c.jams), ("leftOut", c.slips), ("tickets", s.desk.served), ("alarms", s.lines.alarms() + s.browsers.alarms()), ("busiest", std.num.max(s.lines.busiest(), s.browsers.busiest())),
-        ("busyMs", busy_ms()), ("notWrittenDown", s.books.refused), ("playedMs", (closed - began) / 1_000_000)
+        ("busyMs", cost.busy_ms), ("userMs", cost.user_ms), ("systemMs", cost.system_ms), ("peakMemoryBytes", cost.peak_memory_bytes), ("wakeups", cost.wakeups), ("notWrittenDown", s.books.refused), ("playedMs", (closed - began) / 1_000_000)
     ] { o.push(name, std.json.Value.from_u64(n)) }
     if s.shelf.why is .Some(why) { o.push("recordingEnded", .Str { value: why.clone() }) }
     let sent = std.buf.new<std.json.Value>()
