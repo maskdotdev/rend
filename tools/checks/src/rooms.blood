@@ -218,6 +218,7 @@ priv const HALL_GUARDS: [Guard; 15] = [
 
 /// What the packages below `http` may do.
 priv const ROOM_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+priv const ROOM_QUIC_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// The folders of both workspaces, by the first word of a guard's file.
 priv const ROOM_PLACES: [(str, str); 7] = [("room_app", "packages/app"), ("rooms", "packages/rooms"), ("net", "packages/net"), ("room_page", "packages/page"), ("web_line", "packages/line"), ("orchard", "room"), ("sockets", "sockets")]
@@ -414,9 +415,11 @@ priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     copied("$root/platform/net/package.blood", "$place/sockets/package.blood")?
     copied("$root/platform/net/hall/src", "$place/hall/src")?
     copied("$root/platform/net/hall/package.blood", "$place/hall/package.blood")?
-    copied(ran(ran("$root/rend", ["projects-path"], root, [])?.out.trim(), [root.clone(), root.clone(), "h3"], root, [])?.out.trim(), "$place/h3")?
+    let projects = ran("$root/rend", ["projects-path"], root, [])?.out.trim()
+    copied(ran(projects.clone(), [root.clone(), root.clone(), "quic"], root, [])?.out.trim(), "$place/quic")?
+    copied(ran(projects, [root.clone(), root.clone(), "h3"], root, [])?.out.trim(), "$place/h3")?
     copied("$root/tools/room/live/quic.lock", "$place/package.lock")?
-    write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"hall\", \"h3\"], $ROOM_GRANTS }\n")?
+    write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"hall\", \"quic\", \"h3\"], $ROOM_QUIC_GRANTS }\n")?
     let lab = QuicLab { packages: "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs", image: room_image(root)? }
     for name in ["sockets", "hall"] {
         let sound = room_quic(lab, place, name, "")?
@@ -540,8 +543,9 @@ priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     write("$sound/workspace.blood", "Workspace { members: [\"net\", \"quic\", \"sockets\"], $ROOM_GRANTS }\n")?
     copied("$root/platform/net/package.blood", "$served/sockets/package.blood")?
     copied("$apple/tests/echo", "$served/echo")?
+    copied(ran(ran("$root/rend", ["projects-path"], root, [])?.out.trim(), [root.clone(), root.clone(), "quic"], root, [])?.out.trim(), "$served/quic")?
     copied("$root/tools/room/live/quic.lock", "$served/package.lock")?
-    write("$served/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"echo\"], $ROOM_GRANTS }\n")?
+    write("$served/workspace.blood", "Workspace { members: [\"net\", \"sockets\", \"quic\", \"echo\"], $ROOM_QUIC_GRANTS }\n")?
     let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
     let name = "rend-net-rooms-mac-${std.sys.Process.pid()}"
     let image = room_image(root)?

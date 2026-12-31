@@ -10,7 +10,10 @@ linear struct Air { most_events: u64 = EVENTS, alarms: u64 = 0, peak: u64 = 0 }
 
 fn air_open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Air fails { Trouble } { Air {} }
 fn Air.close(move a: Air) { let Air { .. } = move a }
-fn Air.drive(mut a: Air, ms: u64) needs { std.sys.Clock } fails { Trouble } { if ms > 0 { std.sys.Clock.sleep(std.time.Duration { ns: (ms * 1_000_000).to_i64() }) } }
+fn Air.fd(a: Air) -> Option<std.os.BorrowedFd> { .None }
+fn Air.next_expiry(a: Air) -> Option<u64> { .None }
+fn Air.has_events(a: Air) -> bool { false }
+fn Air.step(mut a: Air, readable: bool, now: u64) fails { Trouble } {}
 fn Air.end(mut a: Air, id: u64) {}
 fn Air.hear(mut a: Air, mut opened: Vec<(u64, u64)>, mut heard: Vec<Message>, mut over: Vec<u64>) {}
 fn Air.say(mut a: Air, id: u64, channel: u8, move bytes: std.bytes.Bytes) -> bool { true }

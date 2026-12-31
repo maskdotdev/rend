@@ -16,6 +16,11 @@ pub struct News { pub opened: Vec<Caller> = [], pub heard: Vec<Message> = [], pu
 /// Whether this build can speak QUIC.
 pub fn has_quic() -> bool { HERE }
 
+const DOOR_TOKEN: u64 = 0
+const AIR_TOKEN: u64 = 2
+/// Callers that share this poller via `watch` choose tokens from here on.
+pub const EXTRA_TOKEN_BASE: u64 = 1 << 32
+
 /// All lines of a server: QUIC over UDP and WebSockets over TCP, on the same port. The numbers of QUIC lines are even.
 pub linear struct Lines {
     priv poller: std.sys.Poller,
@@ -24,29 +29,47 @@ pub linear struct Lines {
     priv air: Air,
     priv wires: Vec<Wire>,
     priv next: u64 = 1,
-    priv most: u64
+    priv most: u64,
+    priv polled: bool = false,
+    priv door_ready: bool = false,
+    priv ready_wires: Vec<u64> = []
 }
 
 /// `most` lines may be open at once. More than that are not even listened to. From here on a write to somebody who has
 /// gone is an answer like any other. Otherwise the system would end the server because one player left.
-pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Process } fails { Trouble } {
+pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Trouble } {
     std.sys.Process.ignore_sigpipe()
     let door = wire_listen(here)?
     errdefer std.sys.Net.close_quiet(move door)
     let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
     let poller = std.sys.Poll.open() catch { e => fail Trouble { why: "${e}" } }
     errdefer { std.sys.Poll.close(mut poller) ?? () }
-    std.sys.Poll.register_fd(mut poller, door.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) catch { e => fail Trouble { why: "${e}" } }
+    std.sys.Poll.register_fd(mut poller, door.borrow(), std.sys.Token { raw: DOOR_TOKEN }, std.sys.Interest.of(.Readable)) catch { e => fail Trouble { why: "${e}" } }
     let air = air_open(here.with_port(port), papers, most)?
+    errdefer air.close()
+    if air.fd() is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: AIR_TOKEN }, std.sys.Interest.of(.Readable)) catch { e => fail Trouble { why: "${e}" } }
+    }
     Lines { poller, door: move door, air: move air, wires: Vec.new_linear<Wire>(), most }
 }
 
 pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let Lines { poller, door, air, wires, .. } = move l
+    if air.fd() is .Some(fd) { std.sys.Poll.deregister_fd(mut poller, fd) ?? () }
     air.close()
     wires.drain_with { move w => w.close() }
     std.sys.Net.close_quiet(move door)
     std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// Registers an extra readable descriptor on this server's poller. `token` must be at least `EXTRA_TOKEN_BASE`.
+pub fn Lines.watch(mut l: Lines, fd: std.os.BorrowedFd, token: u64) needs { std.sys.Poll } fails { Trouble } {
+    std.sys.Poll.register_fd(mut l.poller, fd, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable)) catch { e => fail Trouble { why: "${e}" } }
+}
+
+/// Removes an extra descriptor previously added with `watch`.
+pub fn Lines.unwatch(mut l: Lines, fd: std.os.BorrowedFd) needs { std.sys.Poll } {
+    std.sys.Poll.deregister_fd(mut l.poller, fd) ?? ()
 }
 
 /// The port at which it listens, for whoever asked for any.
@@ -58,35 +81,81 @@ pub fn Lines.alarms(l: Lines) -> u64 { l.air.alarms }
 /// The most that ever came in at once, of the 65,536 that would be an alarm.
 pub fn Lines.busiest(l: Lines) -> u64 { l.air.peak }
 
-/// Rests until something comes, at most this long. With QUIC both kinds are looked at every millisecond.
+/// Whether any WebSocket wire still has bytes waiting to be sent.
+pub fn Lines.has_pending(l: Lines) -> bool {
+    for w in l.wires { if w.tx.len() > w.sent || w.loose is .Some(_) { return true } }
+    false
+}
+
+/// Rests until something comes on any descriptor (including extra watched ones), or until `until` or a QUIC timer is due.
+pub fn Lines.rest_until(mut l: Lines, until: u64, now: u64, mut extra: Vec<u64>) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let at = until
+    let air_exp = l.air.next_expiry()
+    if air_exp is .Some(exp) { at = std.num.min(at, exp) }
+    for w in l.wires { if w.loose is .Some(_) || w.tx.len() > w.sent { at = std.num.min(at, now + 1_000_000) } }
+    let waits = at.saturating_sub(now)
+    l.door_ready = false
+    l.ready_wires.clear()
+    l.polled = true
+    let air_ready = false
+    let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(waits)) catch { e => fail Trouble { why: "${e}" } }
+    for e in l.events {
+        let raw = e.token.raw
+        if raw == DOOR_TOKEN { l.door_ready = true }
+        else if raw == AIR_TOKEN { air_ready = true }
+        else if raw >= EXTRA_TOKEN_BASE { extra.push(raw) }
+        else { l.ready_wires.push(raw) }
+    }
+    let after = if air_ready || air_exp is .Some(_) { std.sys.Clock.now() } else { now }
+    if air_ready || (air_exp is .Some(exp) && after >= exp) {
+        l.air.step(air_ready, after)?
+    }
+}
+
+/// Rests until something comes, at most this long.
 pub fn Lines.rest(mut l: Lines, ns: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
-    if HERE { l.air.drive(if ns > 1_200_000 { 1 } else { 0 })?; return }
-    let waits = ns
-    for w in l.wires { if w.loose is .Some(_) { waits = std.num.min(waits, 1_000_000) } }
-    if waits > 0 { let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(waits)) catch { e => fail Trouble { why: "${e}" } } }
+    let now = std.sys.Clock.now()
+    let extra: Vec<u64> = []
+    l.rest_until(now + ns, now, mut extra)?
 }
 
 /// Takes in what has come.
 pub fn Lines.hear(mut l: Lines) -> News needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
     let news = News {}
-    while l.wires.len() < l.most {
-        let .Some(w) = wire_accept(l.door, l.next * 2 + 1) else { break }
-        l.next += 1
-        std.sys.Poll.register_fd(mut l.poller, w.fd.borrow(), std.sys.Token { raw: w.id }, std.sys.Interest.of(.Readable)) ?? ()
-        news.opened.push(Caller { id: w.id, network: w.network(), whole: true })
-        l.wires.push_linear(move w)
+    let polled = l.polled
+    let door_ready = l.door_ready
+    l.polled = false
+    l.door_ready = false
+    if !polled || door_ready {
+        while l.wires.len() < l.most {
+            let .Some(w) = wire_accept(l.door, l.next * 2 + 1) else { break }
+            l.next += 1
+            std.sys.Poll.register_fd(mut l.poller, w.fd.borrow(), std.sys.Token { raw: w.id }, std.sys.Interest.of(.Readable)) ?? ()
+            news.opened.push(Caller { id: w.id, network: w.network(), whole: true })
+            l.wires.push_linear(move w)
+        }
     }
-    for i in 0..l.wires.len() {
-        l.wires[i].hear(mut news.heard)
-        if l.wires[i].dead { news.over.push(l.wires[i].id) }
+    if !polled {
+        for i in 0..l.wires.len() {
+            l.wires[i].hear(mut news.heard)
+            if l.wires[i].dead { news.over.push(l.wires[i].id) }
+        }
+    } else {
+        for i in 0..l.wires.len() {
+            if l.ready_wires.contains(l.wires[i].id) { l.wires[i].hear(mut news.heard) }
+            if l.wires[i].dead { news.over.push(l.wires[i].id) }
+        }
     }
-    let opened: Vec<(u64, u64)> = []
-    let heard: Vec<Message> = []
-    let over: Vec<u64> = []
-    l.air.hear(mut opened, mut heard, mut over)
-    for (id, network) in opened { news.opened.push(Caller { id: id * 2, network, whole: false }) }
-    for m in move heard { news.heard.push(Message { id: m.id * 2, channel: m.channel, bytes: move m.bytes }) }
-    for id in over { news.over.push(id * 2) }
+    l.ready_wires.clear()
+    if l.air.has_events() {
+        let opened: Vec<(u64, u64)> = []
+        let heard: Vec<Message> = []
+        let over: Vec<u64> = []
+        l.air.hear(mut opened, mut heard, mut over)
+        for (id, network) in opened { news.opened.push(Caller { id: id * 2, network, whole: false }) }
+        for m in move heard { news.heard.push(Message { id: m.id * 2, channel: m.channel, bytes: move m.bytes }) }
+        for id in over { news.over.push(id * 2) }
+    }
     news
 }
 

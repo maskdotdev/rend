@@ -9,7 +9,17 @@
  }
  
  /// Binds a live UDP HTTP/3 server on `local` (port `0` selects an ephemeral port).
-@@ -1028,6 +1030,15 @@ priv fn Server.drain_conn_state(
+@@ -962,6 +964,9 @@ pub fn Server.bind(
+ }
+ 
+ pub fn Server.local_addr(s: Server) -> std.sys.SocketAddr { s.qsrv.local_addr() }
++pub fn Server.fd(s: Server) -> std.os.BorrowedFd { s.qsrv.fd() }
++pub fn Server.peer_count(s: Server) -> u64 { s.qsrv.peer_count() }
++pub fn Server.next_expiry_ns(s: Server) -> Option<u64> needs { quic.Native } { s.qsrv.next_expiry_ns() }
+ 
+ /// Returns a consumed `ServerEvent.Data` buffer to `conn_id`'s bounded recycle pool.
+ pub fn Server.recycle_buf(mut s: Server, conn_id: u64, move buf: std.bytes.Bytes) {
+@@ -1028,6 +1033,15 @@ priv fn Server.drain_conn_state(
              .StreamReset { stream_id, error_code } => s.events.push(.StreamReset { conn_id, stream_id, error_code })
              .GoAway { id } => s.events.push(.GoAway { conn_id, id })
              .Datagram { stream_id, data } => s.events.push(.Datagram { conn_id, stream_id, data: move data })
@@ -25,7 +35,31 @@
              .Closed { is_application, code } => s.events.push(.PeerClosed { conn_id, is_application, code })
              .InformationalHeaders { .. } => ()
          }
-@@ -1195,6 +1206,7 @@ pub fn Server.drive_once(
+@@ -1186,6 +1200,23 @@ pub fn Server.drive_once(
+     let had_closed: bool = s.flush_pending_conns(true)
+     let wait_ms: u64 = if had_closed { 0u64 } else { timeout_ms }
+     s.qsrv.drive_once(wait_ms) catch { e => fail map_quic_err(e) }
++    s.pump_quic()?
++}
++
++/// Steps QUIC without polling when the UDP socket is readable or a timer is due, then translates events.
++pub fn Server.step(
++    mut s: Server,
++    readable: bool,
++    now: u64,
++) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Error } {
++    let _ = s.flush_pending_conns(true)
++    s.qsrv.step(readable, now) catch { e => fail map_quic_err(e) }
++    s.pump_quic()?
++}
++
++priv fn Server.pump_quic(
++    mut s: Server,
++) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Random } fails { Error } {
+     let batch = std.mem.take(mut s.qevents)
+     batch.clear()
+     let has_any_reset = false
+@@ -1195,6 +1226,7 @@ pub fn Server.drive_once(
          }
          batch.push(ev)
      }
@@ -33,7 +67,7 @@
      let closed_conns: Vec<u64> = []
      for ev in batch {
          match ev {
-@@ -1497,6 +1509,147 @@ pub fn Server.send_datagram(
+@@ -1497,6 +1529,147 @@ pub fn Server.send_datagram(
      if res is .Err(e) { fail e }
  }
  

@@ -2,7 +2,7 @@ namespace room_live
 
 /// Runs one request. The program that ./rend room --sockets and --lab start is this one, and so are all that it starts.
 pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R) -> u8
-    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.os.Libc, Usage } {
     try {
         if args.len() != 2 { fail Stuck { why: "This program is started by ./rend room." } }
         let job = job_of(args[1])?

@@ -23,12 +23,23 @@ pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll
 }
 
 pub fn Lines.port(l: Lines) -> u16 { l.hall.port() }
+pub fn Lines.fd(l: Lines) -> Option<std.os.BorrowedFd> { .Some(l.hall.fd()) }
+pub fn Lines.next_due(l: Lines) -> Option<u64> needs { quic.Native } { l.hall.next_due() }
 pub fn Lines.alarms(l: Lines) -> u64 { l.hall.alarms }
 pub fn Lines.busiest(l: Lines) -> u64 { l.hall.peak }
 
 /// Adds what has come. It waits for nothing.
 pub fn Lines.hear(mut l: Lines, mut news: sockets.News) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sockets.Trouble } {
-    for n in move l.hall.hear(0)? {
+    l.take(move l.hall.hear(0)?, mut news)
+}
+
+/// Processes incoming packets (when `readable`) and due timers without polling.
+pub fn Lines.step(mut l: Lines, readable: bool, now: u64, mut news: sockets.News) needs { quic.Native, std.sys.Net, std.sys.Clock, std.sys.Random } fails { sockets.Trouble } {
+    l.take(move l.hall.step(readable, now)?, mut news)
+}
+
+fn Lines.take(mut l: Lines, move all: Vec<News>, mut news: sockets.News) {
+    for n in move all {
         match n.what {
             .Opened => {
                 l.guests.push(Guest { visit: n.visit })
@@ -58,6 +69,7 @@ pub fn Lines.say(mut l: Lines, id: u64, channel: u8, move bytes: std.bytes.Bytes
 }
 
 pub fn Lines.flush(mut l: Lines) needs { quic.Native, std.sys.Net, std.sys.Clock } fails { sockets.Trouble } {
+    if l.hall.is_idle() { return }
     for i in 0..l.guests.len() {
         let id = l.guests[i].visit
         for k in 0..l.guests[i].threads.outs.len() {
