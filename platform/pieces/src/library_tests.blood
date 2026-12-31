@@ -567,3 +567,126 @@ test "library: its layers fill one sheet that the card can have, as close to a s
     assert all[0].open([5, 1000 | 2048 << 16, 0, 6, 2048 | 1000 << 16, 0], 524288, true, 2048) == 0
     assert all[0].open([5, 2048 | 2048 << 16, 0], 524288, true, 4096) != 0 && all[0].side(false) <= 4096 && all[0].side(true) <= 4096
 }
+
+/// Opens a library with so many pictures of each size, and says how many layers it has.
+priv fn opened(mut l: Library, kinds: [(u32, (u32, u32))], memory_kib: u32, blocks: bool, most: u32) -> u32 {
+    let table: Vec<u32> = []
+    for (count, (w, h)) in kinds { for _ in 0..count { table.append_move([table.len().to_u32() + 1, w | h << 16, 0]) } }
+    l.open(table, memory_kib, blocks, most)
+}
+
+/// What the whole library takes of the layers it has now, and what they have, in squares.
+priv fn holds(l: Library) -> (u64, u64) {
+    let all = 0u64
+    for i in 0..l.pictures.to_u64() { all += l.share_of(l.held[i]).to_u64() }
+    (all, (l.layers * l.wide * l.high).to_u64())
+}
+
+test "library: more memory never keeps one from opening on a card with short sides" {
+    let all = library_of([(60, 41)], 16384)
+    for blocks in [true, false] { for memory in [64u32, 128, 256, 512] {
+        // Four layers of 1,024 fill the longest sheet of this card.
+        assert opened(mut all[0], [(240, (512, 512))], memory << 10, blocks, 2048) == 4
+        assert (all[0].side(false), all[0].side(true)) == (2048, 2048)
+    } }
+    // One that is long needs long layers, and two of them fit just as well.
+    for memory in [64u32, 128, 512] {
+        assert opened(mut all[0], [(200, (2048, 512))], memory << 10, true, 2048) == 2 && (all[0].wide, all[0].high) == (256, 128)
+        assert opened(mut all[0], [(200, (512, 2048))], memory << 10, true, 2048) == 2 && (all[0].wide, all[0].high) == (128, 256)
+        // No memory makes up for a card that is too small for two.
+        assert opened(mut all[0], [(1, (2048, 512)), (1, (512, 2048))], memory << 10, true, 2048) == 0
+        assert opened(mut all[0], [(1, (1025, 8))], memory << 10, true, 2047) == 0
+        assert opened(mut all[0], [(9, (512, 512))], memory << 10, true, 1024) == 0
+    }
+}
+
+test "library: its layers grow only where that keeps more of its pictures" {
+    let all = library_of([(60, 41)], 16384)
+    let mixed = [(6u32, (1280u32, 720u32)), (42, (256, 256))]
+    for memory in [64u32, 128, 256, 512] {
+        assert opened(mut all[0], mixed, memory << 10, true, 8192) == 10 && (all[0].wide, all[0].high) == (256, 128)
+    }
+    // A few pictures never need more than two of the smallest layers.
+    for blocks in [true, false] {
+        assert opened(mut all[0], [(3, (60, 41))], 524288, blocks, SHEET) == 2 && (all[0].wide, all[0].high) == (128, 128)
+        assert opened(mut all[0], [(1, (60, 2048))], 524288, blocks, SHEET) == 2 && (all[0].wide, all[0].high) == (128, 256)
+    }
+    // Each takes a layer of 1,024, and 32 of those are the most. Sixteen lie beside each other, so 31 do not fill a sheet and neither do
+    // 17 that are twice as wide. Eighteen do.
+    for (blocks, layer) in [(true, 1360u32), (false, 5440)] {
+        for (memory, layers, wide, high) in [(31 * layer, 30u32, 128u32, 128u32), (32 * layer, 32, 128, 128), (33 * layer - 1, 32, 128, 128), (33 * layer, 32, 128, 128),
+            (34 * layer, 32, 128, 128), (36 * layer - 1, 32, 128, 128), (36 * layer, 18, 256, 128), (64 * layer, 32, 256, 128), (68 * layer, 32, 256, 128), (72 * layer, 18, 256, 256)] {
+            if memory > 524288 { continue }
+            assert opened(mut all[0], [(300, (1000, 1000))], memory, blocks, SHEET) == layers
+            assert (all[0].wide, all[0].high) == (wide, high)
+        }
+    }
+    // Eleven layers do not fill a sheet of 8,192, but six that are twice as wide do.
+    let eleven = [(33u32, (500u32, 500u32))]
+    assert opened(mut all[0], eleven, 32 * 1360, true, 8192) == 10 && opened(mut all[0], eleven, 32 * 1360, true, SHEET) == 11
+    assert opened(mut all[0], eleven, 34 * 1360, true, 8192) == 6 && all[0].wide == 256
+    assert opened(mut all[0], eleven, 34 * 1360, true, SHEET) == 11 && all[0].wide == 128
+    // One layer of 1,024 has room for one of these. More than 32 of them need longer layers.
+    let forty = [(40u32, (600u32, 600u32))]
+    assert opened(mut all[0], forty, 32 * 1360, true, SHEET) == 32 && all[0].wide == 128
+    assert opened(mut all[0], forty, 128 << 10, true, SHEET) == 26 && (all[0].wide, all[0].high) == (256, 128)
+}
+
+test "library: with more memory a library never opens with room for fewer of its pictures" {
+    let all = library_of([(60, 41)], 16384)
+    let kinds: Vec<Vec<(u32, (u32, u32))>> = [[(240, (512, 512))], [(6, (1280, 720)), (42, (256, 256))], [(40, (600, 600))], [(300, (1000, 1000))], [(33, (500, 500))], [(37, (700, 1500))], [(61, (2048, 90)), (13, (90, 90))],
+        [(29, (2048, 2048))], [(3000, (24, 24))], [(53, (340, 680)), (47, (1025, 300))], [(2, (30, 30))]]
+    for k in 0..kinds.len() { for blocks in [true, false] { for most in [1024u32, 2048, 3072, 4096, 8192, 16384] {
+        let (needed, had) = (1u64, 0u64)
+        let layer = if blocks { 1360u32 } else { 5440 }
+        for n in 1..400u32 { for memory in [n * layer - 1, n * layer] {
+            if memory > 524288 { continue }
+            let layers = opened(mut all[0], kinds[k], memory, blocks, most)
+            if layers == 0 { assert had == 0; continue }
+            let l = all[0]
+            assert layers >= 2 && layers <= LAYERS && l.side(false) <= most && l.side(true) <= most
+            assert (layers * l.wide * l.high / 1024 * if blocks { 85 } else { 340 }) <= memory
+            assert (layers * l.high * (l.wide / 32)).to_u64() <= l.map.len()
+            // A host gives the number back, and gets the same sheet.
+            let sides = (all[0].side(false), all[0].side(true))
+            all[0].lost(layers)
+            assert all[0].layers == layers && (all[0].side(false), all[0].side(true)) == sides
+            // All of it with a quarter to spare is enough.
+            let (needs, has) = holds(all[0])
+            assert has * needed >= had * needs || has * 4 >= needs * 5
+            needed = needs
+            had = has
+        } }
+    } } }
+}
+
+test "library: as many whole pictures find a place as the choice of the layers counts on" {
+    let all = library_of([(60, 41)], 16384)
+    for (w, h) in [(24u32, 24u32), (90, 60), (256, 256), (300, 300), (340, 680), (500, 90), (600, 600), (1000, 330), (1025, 300), (700, 1500), (2048, 700)] {
+        for blocks in [true, false] { for memory in [22u32, 43, 45, 64, 128, 512] {
+            assert opened(mut all[0], [(4096, (w, h))], memory << 10, blocks, SHEET) != 0
+            let (wide, high) = (all[0].wide, all[0].high)
+            let (a, b) = (all[0].across(all[0].held[0], 0), all[0].down(all[0].held[0], 0))
+            let found = 0u32
+            while found < 4096 {
+                let s = all[0].free(a, b, all[0].grid(0)) ?? break
+                all[0].mark(s, a, b, true)
+                found += 1
+            }
+            assert found == std.num.min(4096, all[0].layers * beside(a, wide, all[0].unit) * beside(b, high, all[0].unit))
+        } }
+    }
+}
+
+test "library: on a card with short sides and much memory every picture in view is sharp" {
+    let all = library_of([(512, 512); 240], 131072, true)
+    let c = sheet(all[0])
+    // The card of this test has long sides, so it opens again on a shorter one.
+    assert opened(mut all[0], [(240, (512, 512))], 131072, true, 2048) == 4
+    c = sheet(all[0])
+    let now = 0u32
+    for first in [0u64, 40, 81, 226, 7] {
+        let _ = play(mut all[0], mut c, [(first + i, 0u32) for i in 0..14u64], 300, mut now)
+        assert all[0].missing() == 0 && all[0].unsharp() == 0 && !c.broken
+    }
+}

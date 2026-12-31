@@ -122,19 +122,31 @@ pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32, blocks: bool,
         if w > l.wide || h > l.high { return 0 }
     }
     // A square and its smaller copies take 340 bytes, or 85 in blocks.
-    let layers = memory_kib.to_u64() * 1024 / (l.wide * l.high * if blocks { 85 } else { 340 }).to_u64()
-    while layers > LAYERS.to_u64() && l.wide * l.high < 4 * SQUARES * SQUARES {
-        if l.high < l.wide { l.high *= 2 } else { l.wide *= 2 }
-        layers /= 2
+    let memory = memory_kib.to_u64() * 1024 / if blocks { 85 } else { 340 }
+    let (wide, high) = (l.wide, l.high)
+    let (count, has, needs) = (0u32, 0u64, 1u64)
+    let (best_wide, best_high) = (wide, high)
+    // Where there is memory for more layers than can be counted, longer sides may keep more of the pictures.
+    for longer in 0..if memory / (wide * high).to_u64() > LAYERS.to_u64() { 4u32 } else { 1 } {
+        l.wide = if longer & 1 != 0 { 2 * SQUARES } else { wide }
+        l.high = if longer & 2 != 0 { 2 * SQUARES } else { high }
+        let one = (l.wide * l.high).to_u64()
+        let all = 0u64
+        for i in 0..n { all += l.share_of(l.held[i]).to_u64() }
+        // A small library needs less.
+        let layers = std.num.min(std.num.min(memory / one, LAYERS.to_u64()), std.num.max(all * 5 / 4 / one + 1, 2))
+        let (layers, _) = l.sheet(layers.to_u32())
+        let squares = layers.to_u64() * one
+        if layers < 2 { continue }
+        // All of it with a quarter to spare is enough. Of what keeps as much the smallest is best, and then the shortest sides.
+        let (new, old) = (std.num.min(4 * squares, 5 * all) * needs, std.num.min(4 * has, 5 * needs) * all)
+        if new > old || new == old && squares < has { count = layers; has = squares; needs = all; best_wide = l.wide; best_high = l.high }
     }
-    // A small library needs less.
-    let all = 0u64
-    for i in 0..n { all += l.room_of(l.held[i], 0).to_u64() }
-    let needs = all * 5 / 4 / (l.wide * l.high).to_u64() + 1
-    layers = std.num.min(std.num.min(layers, LAYERS.to_u64()), std.num.max(needs, 2))
+    if count == 0 { return 0 }
+    l.wide = best_wide
+    l.high = best_high
     l.pictures = n.to_u32()
-    l.lost(layers.to_u32())
-    if l.layers < 2 { return 0 }
+    l.lost(count)
     l.frame = 1
     l.pace = Pace {}
     l.layers
@@ -143,15 +155,22 @@ pub fn Library.open(mut l: Library, table: [u32], memory_kib: u32, blocks: bool,
 /// The width or height of the sheet in texels.
 pub fn Library.side(l: Library, down: bool) -> u32 { 8 * if down { l.layers / l.columns * l.high } else { l.columns * l.wide } }
 
-/// The card lost what it had, or has room for fewer layers. As many of them as fill a sheet are used, as close to a square as that allows.
-pub fn Library.lost(mut l: Library, layers: u32) {
-    let count = std.num.min(layers, LAYERS)
-    l.layers = 0
-    l.columns = 1
+/// How many of so many layers fill a sheet, as close to a square as that allows, and how many of them lie beside each other.
+fn Library.sheet(l: Library, count: u32) -> (u32, u32) {
+    let layers = 0u32
+    let beside = 1u32
     for rows in 1..std.num.min(count, l.limit / l.high) + 1 {
         let columns = std.num.min(count / rows, l.limit / l.wide)
-        if columns * rows > l.layers || columns * rows == l.layers && rows <= columns { l.layers = columns * rows; l.columns = columns }
+        if columns * rows > layers || columns * rows == layers && rows <= columns { layers = columns * rows; beside = columns }
     }
+    (layers, beside)
+}
+
+/// The card lost what it had, or has room for fewer layers. As many of them as fill a sheet are used.
+pub fn Library.lost(mut l: Library, layers: u32) {
+    let (count, columns) = l.sheet(std.num.min(layers, LAYERS))
+    l.layers = count
+    l.columns = columns
     for i in 0..l.pictures.to_u64() { l.held[i].place = 0; l.held[i].load = 0 }
     for i in 0..COMING { l.loads[i] = Load {} }
     l.leaving = 0
@@ -164,6 +183,16 @@ fn Library.room_of(l: Library, h: Held, halved: u32) -> u32 {
     let w = l.wide / l.across(h, halved)
     let v = l.high / l.down(h, halved)
     (l.wide / w) * (l.high / v)
+}
+
+/// What a whole picture takes of a layer that is full of them, in squares. Unlike `room_of` it knows where `free` lets one begin.
+fn Library.share_of(l: Library, h: Held) -> u32 {
+    (l.wide / beside(l.across(h, 0), l.wide, l.unit)) * (l.high / beside(l.down(h, 0), l.high, l.unit))
+}
+
+fn beside(side: u32, layer: u32, grid: u32) -> u32 {
+    let s = std.num.max(step(side), grid)
+    (layer - side) / (side + s - 1 & ~(s - 1)) + 1
 }
 
 // ---- One picture ----
