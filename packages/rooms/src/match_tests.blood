@@ -353,3 +353,19 @@ test "what was left out of a picture counts as old as it is" {
     let j = pond_after(mut m, 1_000_000_000)
     assert share_of(j.ages, 1000).to_u64() == oldest / 1000
 }
+
+test "many changes at once go in several messages, each short enough for a datagram, and nothing is missing" {
+    let shapes = [Shape { name: "Stone", way: .Kept, keys: 1, fields: [Field { name: "number", least: 0, most: 999 }, Field { name: "x", least: 0, most: 2_000_000_000 }] }]
+    let here = Sight {}
+    for n in 0..700u32 { here.kept.push(1, false, [n, n * 1000]) }
+    let before = Table {}
+    for n in 0..1000u32 { before.push(1, false, [n, n * 1000 + n % 2]) }
+    // 300 stones are gone, and of the others every second one lies somewhere else.
+    let all = changes(before, here, shapes, 7)
+    let seen = Seen { shapes: shapes.to_vec(), kept: before }
+    for body in all {
+        assert body.len() <= SPAN && std.bytes.load_u32_le(body.view_of(), 0) == 7
+        assert seen.changed(body.view_of())
+    }
+    assert all.len() > 2 && seen.kept.words == here.kept.words
+}

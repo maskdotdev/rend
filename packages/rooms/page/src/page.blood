@@ -75,21 +75,36 @@ fn Page.speaks(mut p: Page, now: u64) {
     p.line.flush(mut p.port)
 }
 
+/// Worked out by the compiler. Otherwise every call would do it, and every page would carry BLAKE3 for that.
+const KEY: std.hot.BoxKey<Page> = std.hot.box_key<Page>()
+
 /// The three calls of a page. A handle that does not exist stops the module, so that no event is lost in silence.
 pub fn open(move plan: rooms.Plan, door: str) -> u64 {
-    match move std.hot.try_box_new(Page.new(move plan, door)) {
+    match move std.hot.try_box_new_shared_with_key(Page.new(move plan, door), KEY) {
         .Ok(state) => state
         .Err(_) => 0
     }
 }
 
 pub fn event(state: u64, kind: u32, line: u32, stream: u32, code: u32, ms: f64, bytes: [u8]) {
-    std.hot.with_box_mut(state, { mut p: Page => p.event(kind.to_u8(), line, stream, code, (ms * 1_000_000.0).to_u64(), bytes) })
+    match move std.hot.try_box_lease<Page>(state, KEY) {
+        .Claimed((lease, page)) => {
+            page.event(kind.to_u8(), line, stream, code, (ms * 1_000_000.0).to_u64(), bytes)
+            std.hot.box_restore(move lease, move page)
+        }
+        .Busy | .Invalid => { assert false }
+    }
 }
 
 pub fn order(state: u64, mut into: [u8]) -> u32 {
-    let from = std.hot.with_box_mut(state, { mut p: Page => p.order() })
-    let size = std.num.min(from.len(), into.len())
-    for i in 0..size { into[i] = from.view_of()[i] }
-    size.to_u32()
+    match move std.hot.try_box_lease<Page>(state, KEY) {
+        .Claimed((lease, page)) => {
+            let from = page.order()
+            std.hot.box_restore(move lease, move page)
+            let size = std.num.min(from.len(), into.len())
+            for i in 0..size { into[i] = from.view_of()[i] }
+            size.to_u32()
+        }
+        .Busy | .Invalid => { assert false; 0 }
+    }
 }

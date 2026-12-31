@@ -149,7 +149,20 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 
 **What `view` hides needs two more lines in the rules**, or a player sees hits that never come true. A shot passes over whoever was hidden from the shooter in that picture, because the shooter's own picture could not know that somebody was in the way. And whoever shot hears of the hit, even if the other one is hidden by then. Orchard's `hidden` does both for the high grass. Without it 38 of 4,470 hits were never confirmed.
 
-**What it adds to a page** is about 30 KB with Brotli: 28 for the player's side in the module and 1.5 for the script that opens the line. The plan allowed 10 and that is missed. A game without a room does not change by a byte.
+**What it adds to a page** is about 28 KB with Brotli: 27 for the player's side in the module and 1.5 for the script that opens the line. The plan allowed 10 and that is missed. A game without a room does not change by a byte. The 27 are:
+
+| KB | Part |
+| ---: | --- |
+| 8.8 | coming in and back, giving up UDP, steering ahead of the room, reading what it says |
+| 5.6 | packing, unpacking and checking pictures and changes, and merging a picture of which some was left out |
+| 3.6 | choosing the moment to draw, telling the world everything anew, staying a minute while nobody looks |
+| 2.7 | the door, and the calls between the page and the module |
+| 2.5 | the line: messages on streams, in datagrams and over a WebSocket |
+| 1.3 | numbered lanes, repeating what may have got lost, the clock |
+| 1.3 | keeping all of this between two calls, which Blood does |
+| 1.2 | the records of the game, with their limits |
+
+Nothing in there belongs only to a server, a bot or a test. The game's own half, which moves everybody between two pictures, is another 5.4 KB in its world.
 
 **A window that nobody sees**, such as a page in the background or a hidden app, draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
