@@ -25,7 +25,7 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
         for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
     }
     if single && has(project, "recorder") { members.push(SINGLE_RECORDER.clone()) }
-    if single && pieces_seconds(project) > 0 { members.push(PIECES_HOME.clone()) }
+    if single && reels_seconds(project) > 0 { members.push(REELS_HOME.clone()) }
     members.push("worker_entry")
     files.insert("workspace.blood", stage_workspace(members))
     if single {

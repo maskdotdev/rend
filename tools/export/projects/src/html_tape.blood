@@ -3,7 +3,7 @@ namespace projects
 
 priv const HTML_TAPE: str = "platform/web/pixel-tape.mjs"
 priv const HTML_TICKS: u64 = 216000 // one hour at 60 ticks per second
-priv const HTML_PIECES: u64 = 128 << 20 // bytes of a recording in pieces
+priv const HTML_REELS: u64 = 128 << 20 // bytes of a recording in pieces
 priv const HTML_MESSAGES: u64 = 2 << 20 // words of messages in one run
 /// Kinds of messages that the engine sends itself, as in engine/src/play.blood.
 priv const HTML_FINGERS: u64 = 2
@@ -132,7 +132,7 @@ priv fn tape_format(project: std.json.Value) -> TapeFormat {
 /// The greatest size of a recording, in whole MiB: six words, two for each tick, and the messages with their length. An
 /// hour in pieces also has a copy of the world for each of them.
 priv fn tape_room(project: std.json.Value, pieces: bool = true) -> u64 {
-    if pieces && pieces_seconds(project) > 0 { return HTML_PIECES }
+    if pieces && reels_seconds(project) > 0 { return HTML_REELS }
     let heard = if draw_truthy(field(project, "messages")) { HTML_MESSAGES + 1 } else { 0u64 }
     ((6 + HTML_TICKS * 2 + heard) * 4 + (1 << 20) - 1) >> 20 << 20
 }

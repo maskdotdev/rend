@@ -188,7 +188,7 @@ priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world
         ] { out.push(player_export("rend_room_$name", "($given) -> $back { provide { quic.Native } { mac_room.$call } }")) }
         out.push(player_export("rend_room_asks", "(address: [u8]) -> u32 { mac_room.asks(address) }"))
     }
-    if player_reels(job) { out.push(pieces_text(project)) }
+    if player_reels(job) { out.push(reels_text(project)) }
     if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
     if job.developer != "" { out.push(player_answers(job, defines)) }
     if job.developer == "press" {

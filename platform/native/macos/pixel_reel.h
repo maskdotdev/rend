@@ -1,5 +1,5 @@
 // The recording of a run in pieces, for a game with tape.pieces. docs/pixel-tape.md has the format. The game's library writes a
-// piece with engine/pieces into memory of this file, which keeps the finished ones of the last hour, as platform/web/pixels.mjs
+// piece with engine/reels into memory of this file, which keeps the finished ones of the last hour, as platform/web/pixels.mjs
 // does in a page. pixels.m includes this file once, after the state of the run. Main thread only.
 #pragma once
 
@@ -30,7 +30,7 @@ static void reel_note(uint32_t keys, uint32_t x, uint32_t y, const uint32_t *bat
     recording.length++;
     if (!rend_reel_note(keys, x, y, batch, count, reel, reel_words)) return;
     [reel_kept addObject:reel_cut()];
-    if (reel_kept.count > 3600 / REND_PIECES - 1) [reel_kept removeObjectAtIndex:0];
+    if (reel_kept.count > 3600 / REND_REELS - 1) [reel_kept removeObjectAtIndex:0];
     reel_begin(1);
 }
 

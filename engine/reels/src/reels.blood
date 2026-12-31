@@ -1,4 +1,4 @@
-namespace pieces
+namespace reels
 
 // Records a run in pieces, each of which plays alone. docs/pixel-tape.md has the format.
 //

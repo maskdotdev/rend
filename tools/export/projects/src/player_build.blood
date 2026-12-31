@@ -81,9 +81,9 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         for dep in PLAYER_FOREIGN { deps.push(dep.clone()) }
     }
     if player_reels(job) {
-        pieces_files(job.root, names, mut files)?
-        deps.push("pieces")
-        members.push(PIECES_HOME.clone())
+        reels_files(job.root, names, mut files)?
+        deps.push("reels")
+        members.push(REELS_HOME.clone())
     }
     if player_types(job) {
         if core_among(names, "editing") || core_among(members, TYPING_HOME) { fail Invalid { message: "editing belongs to the Mac player's text fields" } }

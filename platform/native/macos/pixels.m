@@ -510,7 +510,7 @@ static uint32_t deliver_opening(void) {
 #include "pixel_hands.h"
 #endif
 
-#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define REND_REEL
 #include "pixel_reel.h"
 #endif

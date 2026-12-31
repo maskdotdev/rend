@@ -100,7 +100,7 @@ priv const REEL_CASES: [str; 5] = ["run", "long", "follow", "reload", "wait"]
 priv const REEL_GUARDS: [Watch; 9] = [
     Watch { name: "a finished piece is kept", file: "pixel_reel.h", from: "    [reel_kept addObject:reel_cut()];\n", to: "", finds: "run", steady: true },
     Watch { name: "a piece goes on after the one before", file: "pixel_reel.h", from: "    reel_begin(1);", to: "    reel_begin(0);", finds: "run", steady: true },
-    Watch { name: "only the last hour is kept", file: "pixel_reel.h", from: "    if (reel_kept.count > 3600 / REND_PIECES - 1) [reel_kept removeObjectAtIndex:0];\n", to: "", finds: "long", steady: true },
+    Watch { name: "only the last hour is kept", file: "pixel_reel.h", from: "    if (reel_kept.count > 3600 / REND_REELS - 1) [reel_kept removeObjectAtIndex:0];\n", to: "", finds: "long", steady: true },
     Watch { name: "a run has no piece of the one before", file: "pixel_reel.h", from: "    reel_kept = [NSMutableArray new];", to: "    reel_kept = reel_kept ?: [NSMutableArray new];", finds: "run", steady: true },
     Watch { name: "who follows a recording writes an ordinary one", file: "pixel_reel.h", from: "    reeling = !watching;", to: "    reeling = true;", finds: "follow", steady: true },
     Watch { name: "no recording without a tick", file: "pixel_reel.h", from: "recording.failed || !recording.length", to: "recording.failed", finds: "run", steady: true },
@@ -197,7 +197,7 @@ priv fn reel_plays(b: Bench, place: str, file: str, hashes: [u32]) needs { std.s
 
 /// Every third safeguard, in a private copy of what the player is made from.
 priv fn reel_without(whole: Bench, home: str, want: ReelWant, lane: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let b = whole.checkout("guards$lane", MAC_PARTS, "\"engine\", \"engine/pieces\"")?
+    let b = whole.checkout("guards$lane", MAC_PARTS, "\"engine\", \"engine/reels\"")?
     let mac = "${b.root}/platform/native/macos"
     let (_, steady, waits) = reel_games(mut b)?
     for i in 0..REEL_GUARDS.len() {

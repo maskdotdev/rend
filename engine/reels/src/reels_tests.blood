@@ -1,4 +1,4 @@
-namespace pieces
+namespace reels
 
 const SMALL: Shape = Shape { magic: 0x31545354, down: 10, run: 20, ticks: 6, most: 4 }
 

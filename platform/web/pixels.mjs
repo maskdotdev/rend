@@ -430,7 +430,7 @@ function restart(profile, first, resizing = false) {
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
-  capture = @PRACTICE@ ? watch : @PIECES@ && !watch ? createReel() : new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  capture = @PRACTICE@ ? watch : @REELS@ && !watch ? createReel() : new Tape(seed, ask("rend_profile", runAt, SPAN), version);
   if (@MESSAGES@) reportRest();
   if (@PLAYTEST@) witness.begin();
   dirty = true;
@@ -1008,7 +1008,7 @@ function install({ game: next, at, size }, paths) {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
-  if (@PIECES@) reelAt = allocate(reelWords = game.rend_reel_size());
+  if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
   look();
   if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
@@ -1189,7 +1189,7 @@ async function start() {
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
-  if (@PIECES@) reelAt = allocate(reelWords = game.rend_reel_size());
+  if (@REELS@) reelAt = allocate(reelWords = game.rend_reel_size());
   const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {

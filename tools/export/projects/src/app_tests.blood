@@ -55,7 +55,7 @@ test "only a game with messages has their part of the player" {
 test "only the Mac app and a page write recordings in pieces" {
     let plain = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
     let reels = try { app_header(app_changed(r#"{"tape":{"pieces":60}}"#))? } catch { Invalid { message } => message.clone() }
-    assert !plain.contains("PIECES") && reels.contains("#define REND_PIECES 60\n")
+    assert !plain.contains("REELS") && reels.contains("#define REND_REELS 60\n")
     let (without, with) = (std.json.Value.parse("{\"tape\":{}}")?, std.json.Value.parse("{\"tape\":{\"pieces\":60}}")?)
     assert app_reels(without) == without
     // The app's own build asks for them. A recorder, a phone and a page with practice get none.

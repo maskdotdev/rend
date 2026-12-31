@@ -6,16 +6,16 @@ namespace checks
 
 /// The writer and the reader, which are small packages here.
 priv const PIECE_GUARDS: [Guard; 26] = [
-    Guard { name: "memory that is too small is refused", file: "pieces/pieces", from: "    if m.len < s.least(size - HEAD) { return false }\n", to: "", finds: "a piece ends before the longest tick" },
-    Guard { name: "a piece ends before the longest tick has no room", file: "pieces/pieces", from: " || size + ENTRY + s.most.to_u64() > end", to: "", finds: "a piece ends before the longest tick" },
-    Guard { name: "a piece ends after its ticks", file: "pieces/pieces", from: "    m[TICKS] >= s.ticks || size", to: "    size", finds: "a piece ends after its ticks" },
-    Guard { name: "only a tick without messages lengthens an entry", file: "pieces/pieces", from: "    if batch.len == 0 && last != 0", to: "    if last != 0", finds: "a piece ends before the longest tick" },
-    Guard { name: "an entry counts only as far as its bits", file: "pieces/pieces", from: " && m[last + 1] >> s.run != 0xffffffff >> s.run", to: "", finds: "an entry is as long as its bits allow" },
-    Guard { name: "a new piece has an entry of its own", file: "pieces/pieces", from: "    m[m.len - 1] = 0\n", to: "", finds: "a piece ends after its ticks" },
-    Guard { name: "a piece names the world at its end", file: "pieces/pieces", from: "    m[FINAL] = hash(world)\n", to: "", finds: "the words of a piece" },
-    Guard { name: "a piece has a checksum", file: "pieces/pieces", from: "    m[SUM] = hash(m[..size])\n", to: "", finds: "the words of a piece" },
-    Guard { name: "a piece without a tick is none", file: "pieces/pieces", from: "    if m[TICKS] == 0 { return 0 }\n", to: "", finds: "saving does not end a piece" },
-    Guard { name: "a later piece says how much came before", file: "pieces/pieces", from: "m[BEFORE] + m[TICKS], world", to: "m[BEFORE], world", finds: "a piece ends after its ticks" },
+    Guard { name: "memory that is too small is refused", file: "reels/reels", from: "    if m.len < s.least(size - HEAD) { return false }\n", to: "", finds: "a piece ends before the longest tick" },
+    Guard { name: "a piece ends before the longest tick has no room", file: "reels/reels", from: " || size + ENTRY + s.most.to_u64() > end", to: "", finds: "a piece ends before the longest tick" },
+    Guard { name: "a piece ends after its ticks", file: "reels/reels", from: "    m[TICKS] >= s.ticks || size", to: "    size", finds: "a piece ends after its ticks" },
+    Guard { name: "only a tick without messages lengthens an entry", file: "reels/reels", from: "    if batch.len == 0 && last != 0", to: "    if last != 0", finds: "a piece ends before the longest tick" },
+    Guard { name: "an entry counts only as far as its bits", file: "reels/reels", from: " && m[last + 1] >> s.run != 0xffffffff >> s.run", to: "", finds: "an entry is as long as its bits allow" },
+    Guard { name: "a new piece has an entry of its own", file: "reels/reels", from: "    m[m.len - 1] = 0\n", to: "", finds: "a piece ends after its ticks" },
+    Guard { name: "a piece names the world at its end", file: "reels/reels", from: "    m[FINAL] = hash(world)\n", to: "", finds: "the words of a piece" },
+    Guard { name: "a piece has a checksum", file: "reels/reels", from: "    m[SUM] = hash(m[..size])\n", to: "", finds: "the words of a piece" },
+    Guard { name: "a piece without a tick is none", file: "reels/reels", from: "    if m[TICKS] == 0 { return 0 }\n", to: "", finds: "saving does not end a piece" },
+    Guard { name: "a later piece says how much came before", file: "reels/reels", from: "m[BEFORE] + m[TICKS], world", to: "m[BEFORE], world", finds: "a piece ends after its ticks" },
 
     Guard { name: "a damaged piece is none", file: "reader/tape_pieces", from: "    if sum != head[12] { return .None }\n", to: "", finds: "damage is named" },
     Guard { name: "a piece is no longer than the file", file: "reader/tape_pieces", from: "    if words > left || ", to: "    if ", finds: "damage is named" },
@@ -53,7 +53,7 @@ priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
     let sound = whole.kept("sound")
     pieces_staged(root, sound)?
-    for name in ["pieces", "reader"] {
+    for name in ["reels", "reader"] {
         let done = ran(blood, ["test", name.clone(), "--format=compact"], sound, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])?
         need(done.code == 0, "The tests of the $name fail before anything is taken out:\n${done.out}${done.err}")?
     }
@@ -70,7 +70,7 @@ priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 
     // The commands share the builds of a checkout, so these go one after the other.
     let b = whole.checkout("checkout", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "platform/web", "platform/quads", "tests/commands", "tests/games/market", "docs/worlds.md", "examples/foxfire"],
-        "\"engine\", \"engine/pieces\", \"platform/quads\", \"tools/export/projects\", \"tests/commands\"")?
+        "\"engine\", \"engine/reels\", \"platform/quads\", \"tools/export/projects\", \"tests/commands\"")?
     let all = piece_asked(b, blood, "pieces:")?
     need(all.code == 0, "The commands fail before anything is taken out:\n${all.out}${all.err}")?
     for g in PLAYED_GUARDS {
@@ -85,11 +85,11 @@ priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 /// The writer as it is, and the reader as a package with nothing else of the project tools.
 priv fn pieces_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     try { std.sys.Fs.make_dir_all("$place/reader/src")? } catch { e => fail file_trouble(e) }
-    copied("$root/engine/pieces", "$place/pieces")?
+    copied("$root/engine/reels", "$place/reels")?
     for name in ["tape", "tape_pieces", "tape_tests", "tape_pieces_tests"] { copied_over("$root/tools/export/projects/src/$name.blood", "$place/reader/src/$name.blood")? }
     write("$place/reader/src/invalid.blood", "namespace projects\n\npub struct Invalid { message: str }\n")?
     write("$place/reader/package.blood", "Package { name: \"projects\", caps: [] }\n")?
-    write("$place/workspace.blood", "Workspace { members: [\"pieces\", \"reader\"] }\n")?
+    write("$place/workspace.blood", "Workspace { members: [\"reels\", \"reader\"] }\n")?
 }
 
 priv fn piece_without(b: Bench, blood: str, sound: str, job: u64) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {

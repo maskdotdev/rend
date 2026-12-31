@@ -35,8 +35,8 @@ static void swallow(void *state, const uint32_t *words, uint32_t count) { (void)
 
 // What a server says: something before, at and after every joint, and twice in the first tick of a piece.
 static void feed(void *state) {
-    const uint32_t t = recording.length, at = t % (60 * REND_PIECES), word = t / 7 + 3;
-    if (at < 2 || at == 77 || at == 60 * REND_PIECES - 1) assert(rend_deliver(state, 16, &word, 1));
+    const uint32_t t = recording.length, at = t % (60 * REND_REELS), word = t / 7 + 3;
+    if (at < 2 || at == 77 || at == 60 * REND_REELS - 1) assert(rend_deliver(state, 16, &word, 1));
     if (!at) assert(rend_deliver(state, 17, NULL, 0));
 }
 

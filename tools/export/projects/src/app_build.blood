@@ -34,7 +34,7 @@ priv fn app_meets(project: std.json.Value) -> bool { draw_truthy(field(project, 
 
 /// The project for a library that writes recordings in pieces, if the game has any.
 priv fn app_reels(project: std.json.Value) -> std.json.Value {
-    if pieces_seconds(project) > 0 { assess_with(project, "reels", .Bool { value: true }) } else { project.clone() }
+    if reels_seconds(project) > 0 { assess_with(project, "reels", .Bool { value: true }) } else { project.clone() }
 }
 
 /// Whether this is a Mac with Apple silicon.

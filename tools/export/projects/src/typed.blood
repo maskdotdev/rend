@@ -67,7 +67,7 @@ priv fn typed_manifest(name: str, linked: bool, beside: [str]) -> str {
 priv fn typed_beside(project: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
     if has(project, "recorder") { out.push("recorder") }
-    if pieces_seconds(project) > 0 { out.push("pieces") }
+    if reels_seconds(project) > 0 { out.push("reels") }
     out
 }
 

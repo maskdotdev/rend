@@ -1,5 +1,5 @@
 // Reads a recording that came in pieces, which a game with the setting tape.pieces writes. docs/pixel-tape.md has the
-// format and engine/pieces the writer, which shares no code with this. Pieces that follow each other are put together
+// format and engine/reels the writer, which shares no code with this. Pieces that follow each other are put together
 // as one ordinary recording, which tape.blood then checks like any other. The native recorder takes a copy of this
 // file beside that one.
 namespace projects

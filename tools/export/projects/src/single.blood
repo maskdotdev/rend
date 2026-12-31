@@ -49,9 +49,9 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
         let text = path_read("${root}/tools/export/projects/src/${reader}.blood")?
         files.insert("worker_entry/src/${reader}.blood", single_change(text, "namespace projects\n", "namespace worker_entry\n")?)
     }
-    let reels = typed && pieces_seconds(project) > 0
+    let reels = typed && reels_seconds(project) > 0
     if reels {
-        pieces_files(root, [], mut files)?
+        reels_files(root, [], mut files)?
         files.insert("worker_entry/src/reel.blood", stage_fill(single_template(root, "reel")?, values)?)
     } else { files.insert("worker_entry/src/reel.blood", SINGLE_NO_REEL.clone()) }
     if typed {
@@ -404,9 +404,9 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("REST", "${places + part}")
     // A world of words hears nothing, so its recordings never come in pieces and its recorder does not link rend.
     out.insert("OPENED", if typed { "i == rend.pixels.ACCESS || i == rend.pixels.OPENED || i == rend.pixels.FORM" } else { "false" })
-    if typed && pieces_seconds(project) > 0 {
-        out.insert("SHAPE", pieces_shape(project))
-        out.insert("REELWORDS", "${pieces_room(project)}")
+    if typed && reels_seconds(project) > 0 {
+        out.insert("SHAPE", reels_shape(project))
+        out.insert("REELWORDS", "${reels_room(project)}")
     }
     out.insert("REASON", if part != 0 { single_reason(part) } else { "\"\"" })
     out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")

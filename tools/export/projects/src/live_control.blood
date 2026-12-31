@@ -305,7 +305,7 @@ priv fn live_saved(project: std.json.Value, saved: std.json.Value) -> std.json.V
     let out = std.json.object()
     let tape = explain_text(saved, "tape")
     // A player reads only ordinary recordings, also when it writes them in pieces.
-    if tape != "" && pieces_seconds(project) > 0 {
+    if tape != "" && reels_seconds(project) > 0 {
         tape = html_base64(tape_whole(tape_format(project), html_unbase64(tape) ?? fail Invalid { message: "The saved run cannot be read" })?)
     }
     out.push("tape", string_value(tape))

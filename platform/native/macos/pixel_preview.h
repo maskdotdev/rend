@@ -39,7 +39,7 @@ enum {
 #else
 #define PREVIEW_HANDS(X)
 #endif
-#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define PREVIEW_REEL(X) X(reel_size) X(reel) X(reel_note) X(reel_cut)
 #else
 #define PREVIEW_REEL(X)
@@ -97,7 +97,7 @@ static PreviewGame preview_game = {
 #define rend_hands_take preview_game.hands_take
 #define rend_hands_heard preview_game.hands_heard
 #endif
-#if defined REND_PIECES && !defined REND_TYPED_PRACTICE
+#if defined REND_REELS && !defined REND_TYPED_PRACTICE
 #define rend_reel_size preview_game.reel_size
 #define rend_reel preview_game.reel
 #define rend_reel_note preview_game.reel_note
