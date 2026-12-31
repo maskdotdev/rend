@@ -149,7 +149,7 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 
 **A page in the background** draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
-**The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes in pieces of a minute, so its length has no limit but the memory of the page. What players write to each other does not reach a window yet, because it would end up in there.
+**The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes [in pieces](pixel-tape.md#recordings-in-pieces) of a minute, and the page keeps those of the last hour. `"tape": { "pieces": 30 }` changes how long one is. What players write to each other does not reach a window yet, because it would end up in there.
 
 ### Play with friends on this computer
 

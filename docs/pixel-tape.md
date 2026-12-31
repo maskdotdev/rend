@@ -19,12 +19,46 @@ Every pixel game records and replays input with the same two players. The game s
 | `keys` | Mask of every input bit the game accepts. A game using only bit 3 sets this to 8. |
 | `tape.magic` | One four-character file identity for each version of the rules, oldest first. New recordings use the last. Append a version when old inputs would play differently and never reorder them. |
 | `tape.profile` | Mask of the starting save bits. Use 0 for a game without saves. |
+| `tape.pieces` | Seconds in one piece, from 10 to 600, for a typed game with `messages` whose recordings come [in pieces](#recordings-in-pieces). A game in a room has pieces of 60 seconds without asking. |
 
 ## Who owns what
 
 - [tools/pixels/tape.mjs](../tools/pixels/tape.mjs) owns the header order, bit packing and one-hour limit, and validates the settings.
 - [platform/web/pixel-tape.mjs](../platform/web/pixel-tape.mjs) and [platform/native/macos/pixel_tape.h](../platform/native/macos/pixel_tape.h) record, check and play. Neither contains a title, size or magic.
 - The game owns `export.json`, the meaning of each input and which rules run for each version.
+
+## Recordings in pieces
+
+An ordinary recording goes from the first input to the last. It holds an hour of keys and 8 MiB of messages. Somebody in a full room hears about 10 KiB a second and fills it in ten minutes or so. With `tape.pieces` the page cuts its recording every so often, keeps the pieces of the last hour and saves them one after the other in one file. So a file may begin in the middle of a run.
+
+```sh
+./rend replay GAME FILE              # all pieces as one recording, compared wherever one begins
+./rend replay GAME FILE --piece 3    # one of them, 3-5 for several or 3- for all from there on
+./rend inspect GAME FILE --piece 3 --at 40
+./rend fork GAME FILE --piece 3- --at 40 --keys left --recorded --save other.tape
+```
+
+**Inputs count from the beginning of the first piece that is played.** The report says in `pieces` which ones these were and how many inputs of the run came `before`. A fork is saved in pieces again and keeps their numbers. When one piece is damaged, the command names it and says how to play the others.
+
+Every player starts at the beginning of a run. `--target`, `--evidence`, `--practice` in a player, `./rend pace` and `./rend devices` take a recording in pieces if it has its first one and at most 8 MiB of messages, and say so otherwise. The report, `--frame`, `--sheet`, `fork` and `inspect` need no beginning. The Mac and SDL players and `./rend playtest --save` write ordinary recordings, and so does the page of a [playtest](games.md#let-people-play).
+
+[engine/pieces](../engine/pieces/src/pieces.blood) writes a piece inside the module of the game, in memory that the host owns. [tape_pieces.blood](../tools/export/projects/src/tape_pieces.blood) reads it and shares no code with the writer. A piece is a row of little-endian words of 32 bits:
+
+| Words | What they are |
+| --- | --- |
+| 0, 1 | `pcs1` and the length of the piece in words |
+| 2, 3, 4 | The rules in `tape.magic`, the seed and the profile, as in an ordinary recording |
+| 5, 6, 7 | Its number from 1, the inputs of the run before it and the inputs in it |
+| 8, 9, 10 | Words of the world, of the end of the history and of the output that follow |
+| 11, 12 | The hash of the world after its last input, and the checksum of the piece with this word at 0 |
+| from 13 | The world, the end of the history and the output with which its first input begins |
+| then | Entries of keys, point and length as in an ordinary recording, a count, and so many words of messages for the first input of the entry |
+
+The next piece begins with the world whose hash this one names. A piece ends when its time is over, or earlier when the longest possible tick might not fit into its memory any more. That memory has room for 11 KiB of messages a second.
+
+This is not the [bug recorder](recorder.md). That one keeps the last minutes through a crash and lost writes, and only the headless recorder has it. Pieces keep a whole run in order until the player saves it.
+
+After a change run `./rend blood test engine/pieces`, `./rend blood test tests/commands -k "pieces:" --engine native` and `./tools/checks/run pieces`, which takes every safeguard out and has a test notice.
 
 ## Connect a builder
 
