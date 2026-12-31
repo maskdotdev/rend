@@ -280,8 +280,9 @@ test "dev room: an edit makes another app, unless nobody has one any more" {
 }
 
 /// Stands in for an app. It writes down when it began, what it was told and when it ended, and it takes a while to go.
-/// Whoever was told to end does not answer `ask` any more.
-priv const DEV_STAND_IN: str = "#!/bin/sh\ntrap 'sleep 0.3; echo end NAME >>\"DIR/log\"; exit 0' TERM\necho \"begin NAME $$REND_PLACE $$*\" >>\"DIR/log\"\nwhile :; do if [ -e \"DIR/ask\" ]; then rm \"DIR/ask\"; echo \"here NAME\" >>\"DIR/log\"; fi; sleep 0.02; done\n"
+/// Whoever was told to end does not answer `ask` any more. The preview repeats itself, and the shell of Ubuntu would
+/// begin the goodbye again each time.
+priv const DEV_STAND_IN: str = "#!/bin/sh\ntrap 'trap \"\" TERM; sleep 0.3; echo end NAME >>\"DIR/log\"; exit 0' TERM\necho \"begin NAME $$REND_PLACE $$*\" >>\"DIR/log\"\nwhile :; do if [ -e \"DIR/ask\" ]; then rm \"DIR/ask\"; echo \"here NAME\" >>\"DIR/log\"; fi; sleep 0.02; done\n"
 
 /// Takes turns until somebody wrote these words into a log, or fails after ten seconds.
 priv fn dev_until(mut s: Dev, mut run: DevRun, log: str, words: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
