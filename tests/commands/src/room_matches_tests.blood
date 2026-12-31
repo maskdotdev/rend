@@ -1,0 +1,80 @@
+namespace commands
+
+@timeout(ms: 600000)
+test "room: matches give the same rows with one worker and many, for each player count" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let args: Vec<str> = ["room", ORCHARD, "--matches", "7", "--seed", "73", "--seconds", "30", "--delay", "150", "--players", "1,4,16"]
+        let one = report(root, joined(args, ["--jobs", "1", "--json"]))?
+        let many = report(root, joined(args, ["--jobs", "4", "--json"]))?
+        assert count(one, "rows") == 21 && text(one, "rows") == text(many, "rows")
+        for i in 0..3u64 {
+            let group = at(many, "groups.$i")
+            assert text(group, "seconds.median") == "30" && text(group, "ticks") == "12600"
+            assert (at(group, "ticksPerSecond").as_f64() ?? 0.0) > 0.0
+            assert text(group, "tells") == text(one, "groups.$i.tells")
+            let sum = 0u64
+            for k in 0..7u64 {
+                let row = at(one, "rows.${7 * i + k}")
+                assert text(row, "seed") == "${73 + k}" && text(row, "players") == ["1", "4", "16"][i]
+                sum += whole(text(row, "tells.basket"))?
+            }
+            assert at(group, "tells.basket.mean").as_f64() == .Some(sum.to_f64() / 7.0)
+            for end in ["least", "most"] {
+                let index = whole(text(group, "tells.basket.${end}Seed"))? - 73
+                assert text(one, "rows.${7 * i + index}.tells.basket") == text(group, "tells.basket.$end")
+            }
+        }
+        let said = told(root, args)?
+        assert said.contains("Players             1               4               16") && said.contains("90th percentile")
+        let arena = report(root, ["room", "tests/games/arena", "--matches", "2", "--seconds", "1", "--players", "4", "--json"])?
+        assert text(arena, "groups.0.tells.hits.percent") == "0" && text(arena, "rows.1.tells.came") == "4"
+    }
+}
+
+@timeout(ms: 600000)
+test "room: save one seed from a batch, replay it, inspect it and take a fork" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "matches")?
+        defer remove([dir.clone()])
+        let file = "$dir/one.rpc"
+        let args: Vec<str> = ["room", ORCHARD, "--players", "4", "--delay", "150", "--seconds", "30", "--json"]
+        let several = report(root, joined(args, ["--matches", "3", "--seed", "76"]))?
+        let saved = report(root, joined(args, ["--matches", "1", "--seed", "77", "--piece", "7", "--save", file.clone()]))?
+        assert text(several, "rows.1") == text(saved, "rows.0")
+        let replay = report(root, ["replay", ORCHARD, file.clone()])?
+        assert text(replay, "verified") == "true" && text(replay, "to") == "1800" && text(replay, "pieces") == "5"
+        let seen = report(root, ["inspect", ORCHARD, file.clone(), "--at", "1800", "--fields", "people[0].basket,refused", "--json"])?
+        assert plain(named(at(seen, "at.world"), "people[0].basket")) == text(saved, "rows.0.tells.basket")
+        assert text(seen, "at.world.refused") == text(saved, "rows.0.tells.refused")
+        let fork = report(root, ["fork", ORCHARD, file, "--at", "60", "--seat", "0", "--stick", "127,0", "--ticks", "45", "--save", "$dir/fork.rpc"])?
+        assert text(fork, "hash") != text(replay, "hash")
+        assert text(report(root, ["replay", ORCHARD, "$dir/fork.rpc"])?, "hash") == text(fork, "hash")
+    }
+}
+
+@timeout(ms: 600000)
+test "room: matches stop when the rules say and refuse a field that inspect would not find" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "tells")?
+        defer remove([dir.clone()])
+        let mine = "$dir/orchard"
+        if run("/bin/cp", ["-R", "$root/$ORCHARD", mine.clone()])?.code != 0 { fail broken("cannot copy the game") }
+        let file = "$mine/room/room.json"
+        edit(file, "\"tells\": {", "\"glances\": 4, \"tells\": { \"start\": \"seed\",")?
+        edit("$mine/room/src/orchard.blood", "z.tick >= LONG", "z.tick >= std.num.min(LONG, z.seed.to_u32())")?
+        let v = report(root, ["room", mine.clone(), "--matches", "2", "--seed", "60", "--json"])?
+        assert text(v, "limitSeconds") == "1800" && text(v, "rows.1.over") == "true" && text(v, "rows.1.ticks") == "61"
+        assert text(v, "rows.0.tells.start") == "60" && text(v, "rows.1.tells.start") == "61"
+        assert text(v, "groups.0.seconds.leastSeed") == "60" && text(v, "groups.0.seconds.mostSeed") == "61"
+        edit(file, "people[0].basket", "people[16].basket")?
+        let why = refused(root, ["room", mine, "--matches", "1"])?
+        assert why.contains("tells.basket") && why.contains("people[16].basket")
+        assert refused(root, ["room", ORCHARD, "--matches", "2", "--save", "$dir/x.rpc"])?.contains("--matches 1")
+        assert refused(root, ["room", ORCHARD, "--matches", "1", "--players", "1,2", "--save", "$dir/x.rpc"])?.contains("one player count")
+        assert refused(root, ["room", ORCHARD, "--matches", "5", "--seed", "4294967295"])?.contains("smaller --seed")
+        assert refused(root, ["room", ORCHARD, "--matches", "1", "--loss", "2"])?.contains("network")
+    }
+}

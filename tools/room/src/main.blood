@@ -7,7 +7,7 @@ pub struct Refused { pub message: str }
 
 /// Runs one request. The answer is one JSON value, except for the frames that inspect reads.
 pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R) -> u8
-    needs { std.sys.Stdio, std.sys.Fs } {
+    needs { std.sys.Stdio, std.sys.Fs, Lanes } {
     try { asked<R, B, S>(plan, rules, args, words, load)?; 0 } catch {
         Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
         rooms.Parted { tick, why } => { std.sys.Stdio.eprintln("Tick ${tick}: ${why}"); 1 },
@@ -18,9 +18,10 @@ pub fn command<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: roo
 fn answer(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str("${text}\n"))? }
 
 fn asked<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, args: [str], words: (R) -> Vec<u32>, load: ([u32]) -> R)
-    needs { std.sys.Stdio, std.sys.Fs } fails { Refused, rooms.Parted, std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Fs, Lanes } fails { Refused, rooms.Parted, std.sys.IoError } {
     let bad = Refused { message: "This program is started by ./rend room." }
     if args.len() < 2 { fail bad }
+    if args[0] == "matches" { answer(matches(args[1])?)?; return }
     if args[0] == "play" { answer(plays<R, B, S>(plan, rules, wish(args[1])?, words, load)?)?; return }
     if args[0] != "recording" || args.len() < 3 { fail bad }
     let (all, broken) = rooms.pieces(std.sys.Fs.read(args[1])?)

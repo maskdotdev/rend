@@ -1,6 +1,6 @@
 # Rooms for 2 to 16 players
 
-A room is the part of an online game that runs on a server. You write its rules once, in Blood, as a `rooms.Room`. One command starts it with players that have no window, on a line as bad as you want, and says whether everybody saw what they were allowed to see. Every match leaves a recording that `./rend replay`, `inspect` and `fork` understand.
+A room is the part of an online game that runs on a server. You write its rules once, in Blood, as a `rooms.Room`. One command starts it with players that have no window, on a line as bad as you want, and says whether everybody saw what they were allowed to see. Its recording works with `./rend replay`, `inspect` and `fork`. To [try a change of rules](#try-a-change-of-rules) you can play many matches with the bots alone.
 
 ```sh
 ./rend room tests/games/orchard --delay 150 --loss 5
@@ -226,6 +226,7 @@ hash 07…07
 | Command | What it does |
 | --- | --- |
 | `./rend room GAME` | The whole match in one program, faster than a clock, with a network made of numbers. The same seed is the same match again |
+| `./rend room GAME --matches 1000` | The rules and bots alone on all cores, with a summary of what happened |
 | `./rend room GAME --sockets` | A server and players as processes of their own on this computer, over a WebSocket |
 | `./rend room GAME --lab` | The same in a container that reaches no network, over QUIC. Linux itself delays and loses the packets there. Needs Docker |
 | `./rend room GAME --lab --mac N` | The same, but N of the players run on this Mac and call over the QUIC of its own system |
@@ -236,6 +237,33 @@ hash 07…07
 After a match the command plays the recording again, asks `view` what each seat was allowed to see in every tick and compares that with what every player held then. It also opens every byte that was sent and looks for records that this seat must not have.
 
 **What "in time" means.** The delay is there and back. The age of a position is the time since the tick that it is from was played, counted for everybody in every picture. What the room had left out of a picture is older than the picture and counts as that old. All numbers are the worst 1% of all players together. "Everybody keeps moving" means that every body moved and nobody waited longer than a second for a newer picture.
+
+## Try a change of rules
+
+```sh
+./rend room tests/games/orchard --matches 100 --players 1,4,16 --seconds 60 --seed 77
+./rend room tests/games/orchard --matches 1 --players 4 --seconds 60 --seed 77 --save one.rpc
+./rend inspect tests/games/orchard one.rpc --when 'people[0].basket changed'
+```
+
+The first command plays seeds 77 through 176 with one player, the same seeds with four and again with sixteen. Each match ends when the rules say so or after 60 seconds, whichever comes first. Without `--seconds` the limit is half an hour. Without `--players` every seat plays. Use `--jobs 1` for one worker. Each worker starts with fresh bots, room and shop for every seed.
+
+Give the numbers you care about names in `room/room.json`. Each entry of `tells` is one field as `inspect` knows it, read after the last tick. Both settings are optional.
+
+```json
+{
+  "glances": 6,
+  "tells": { "basket": "people[0].basket", "hat": "people[0].hat", "refused": "refused" }
+}
+```
+
+With `glances` of six a bot decides every sixth tick, ten times a second at 60 ticks per second. Between decisions it keeps holding what it held. Seat zero decides for turns divisible by six, seat one a tick later, and so on. This applies to bots with a network too. The default is every tick.
+
+**What the bots see.** Each seat gets only its own `view`. The bots start seated and the line is steady. A decision steers the first tick after a round trip plus two ticks to spare. At 60 ticks per second, `--delay 150` puts the picture twelve ticks behind the turn. The bot knows what it held in between, and wishes look back at most as far as `back` allows. The shop answers after 40 ms. There is no time spent joining or measuring the way, no chat, packet loss, bandwidth limit or judgement of pictures. Use the ordinary single match to test the network.
+
+**How to read it.** Each column gives duration in seconds and each number's mean, least, 10th percentile, median, 90th percentile and most. Percentiles interpolate between neighbours. If all values are zero or one, the share is the percentage of ones. The first seed at each extreme lets you play that match again. Use the same player count, delay and time limit with `--matches 1 --seed N --save FILE`. Only that command records a batch match.
+
+`--json` gives one summary per player count in `groups` and one entry per match in `rows`, in player-count order then seed order. Each row has `players`, `seed`, `ticks`, `seconds`, `over` (whether the rules ended it) and `tells`. Rates count the time spent playing on all workers together, excluding the build and the report. `timesRealTime` divides the seconds played by the seconds taken.
 
 ## What it costs
 

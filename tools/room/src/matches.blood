@@ -1,0 +1,65 @@
+namespace room_play
+
+// One runner per worker. A faster core takes more seeds. Put the answers back in seed order before writing anything.
+struct Finish { seed: u64, ticks: u32, over: bool, values: Vec<u32> = [] }
+pub struct Lane { rows: Vec<Finish> = [], tape: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub struct Batch { priv w: Wish, priv size: u64, priv pick: Vec<u64>, priv next: std.sync.Atomic<u32> }
+pub service Lanes { fn play(batch: Batch, most: u64) -> (Vec<Lane>, u64, u64); }
+
+pub fn work<R: rooms.Room + std.Storable, B: rooms.Bot + std.Storable, S: rooms.Shop + std.Storable>(plan: rooms.Plan, rules: u64, batch: Batch, words_of: (R) -> Vec<u32>) -> Lane {
+    let w = batch.w
+    let size = batch.size
+    let lane = Lane {}
+    let index = batch.next.fetch_add(1, std.sync.Ordering.Relaxed).to_u64()
+    if index < size {
+        let m: rooms.Sprint<R, B, S> = rooms.Sprint.new(plan, w.players, w.delay, w.seed + index)
+        while index < size {
+            let seed = w.seed + index
+            if !lane.rows.is_empty() { m.again(seed) }
+            if w.save != "" { m.tape = rooms.Tape.new(plan, seed, rules, w.piece) }
+            m.run((plan.ticks * w.seconds).to_u32(), words_of)
+            let end = Finish { seed, ticks: m.tick, over: rooms.Room.over<R>(m.room) }
+            if !batch.pick.is_empty() {
+                let state = words_of(m.room)
+                for at in batch.pick { end.values.push(state[at]) }
+            }
+            lane.rows.push(move end)
+            for piece in m.tape.done { lane.tape.push_bytes(piece.view_of()) }
+            index = batch.next.fetch_add(1, std.sync.Ordering.Relaxed).to_u64()
+        }
+    }
+    lane
+}
+
+fn matches(text: str) -> str needs { std.sys.Fs, Lanes } fails { Refused, std.sys.IoError } {
+    let w = wish(text)?
+    let v = std.json.Value.parse(text) ?? fail Refused { message: "Cannot read the match count." }
+    let size = number(v, "matches", 1)
+    let offsets = v.get("offsets") ?? .Null
+    let pick: Vec<u64> = [(offsets.at(i) ?? .Null).as_u64() ?? 0 for i in 0..offsets.len()]
+    let batch = Batch { w: w.clone(), size, pick, next: std.sync.Atomic.new(0u32) }
+    let (lanes, jobs, ns) = Lanes.play(batch, std.num.min(size, number(v, "jobs", 256)))
+    let rows: Vec<Finish> = []
+    for lane in move lanes {
+        if !lane.tape.is_empty() { std.sys.Fs.write(w.save, lane.tape.view_of().to_vec())? }
+        for row in move lane.rows { rows.push(move row) }
+    }
+    rows.sort_by_key { row => row.seed }
+    let out = std.json.object()
+    out.push("ns", count(ns))
+    out.push("jobs", count(jobs))
+    let all = std.buf.new<std.json.Value>()
+    for row in rows {
+        let one = std.json.object()
+        one.push("seed", count(row.seed))
+        one.push("ticks", count(row.ticks.to_u64()))
+        one.push("over", .Bool { value: row.over })
+        let values = std.buf.new<std.json.Value>()
+        for n in row.values { values.push(count(n.to_u64())) }
+        one.push("values", .List { items: move values })
+        all.push(one.finish())
+    }
+    out.push("rows", .List { items: move all })
+    out.finish().encode()
+}

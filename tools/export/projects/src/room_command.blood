@@ -14,6 +14,8 @@ priv fn room_help() -> str {
     r#"Usage
   ./rend room GAME [--players N] [--delay MS] [--uneven MS] [--loss PERCENT] [--cuts SECONDS]
                    [--seconds N] [--piece SECONDS] [--seed N] [--save FILE] [--json]
+  ./rend room GAME --matches N [--players 1,4,16] [--seed N] [--delay MS] [--seconds N] [--jobs N] [--json]
+  ./rend room GAME --matches 1 --seed 77 --players 4 --save match.rpc
   ./rend room GAME --sockets [--kill SECOND] [...]
   ./rend room GAME --lab [--mac N] [--kill SECOND] [--no-udp N] [--deaf N] [--since SECOND] [--moves SECONDS]
                    [--nap SECOND] [--disk KIB] [...]
@@ -26,15 +28,18 @@ Starts a room of a game that has one in its folder `room`, and players without a
 room.json does. Afterwards it replays the recording, asks the rules again what each player was allowed to see in every
 tick, and compares that with what they held and with every byte that was sent.
 
-  --players N     how many play (default: all seats)
+  --matches N     rules and bots alone, seeds S through S+N-1 for each player count. Report the final fields
+                  named by tells in room.json. No network, picture checks or recording unless saved
+  --jobs N        use at most this many workers for --matches (default all cores)
+  --players N     how many play (default: all seats). With --matches, compare several counts separated by commas
   --delay MS      how long a way there and back takes (default 0)
   --uneven MS     up to this much more for each message, different each time
   --loss PERCENT  how much gets lost on the way, such as 5 or 0.5
   --cuts SECONDS  so often one of the players hears nothing for one to four seconds
-  --seconds N     how long they play (default 30)
+  --seconds N     how long they play (default 30, or until the match ends up to 1800 with --matches)
   --piece SECONDS how much time a piece of the recording holds (default 60, and half the time to a --kill)
   --seed N        another match. The same number is the same match again
-  --save FILE     keep the recording
+  --save FILE     keep the recording (for a batch, choose --matches 1 and one player count)
   --test          run the tests in the folder `room` instead
 
 The match runs in one program, faster than a clock and with a network made of numbers. What it says about the rules, the
@@ -119,10 +124,21 @@ priv fn room_rules(files: Map<str, str>) -> str {
 }
 
 /// The program around a room. `by` is the package that answers, and `needs` what it wants from the system.
-priv fn room_entry(g: RoomGame, rules: str, by: str = "room_play", needs: str = "std.sys.Host") -> str {
+priv fn room_entry(g: RoomGame, rules: str, by: str = "room_play", needs: str = "std.sys.Host, std.tasks.PoolTasks, std.os.Libc, Entry.Lanes") -> str {
     let state = "${g.name}.${g.settings.room}"
     let bot = "${g.name}.${g.settings.bot}"
     let shop = if g.settings.shop.contains(".") { g.settings.shop.clone() } else { "${g.name}.${g.settings.shop}" }
+    let lanes = if by == "room_play" { "layer Entry.Lanes: room_play.Lanes needs { Memory, std.tasks.Tasks, std.sys.Clock, std.os.Libc } {
+    fn play(batch: room_play.Batch, most: u64) -> (Vec<room_play.Lane>, u64, u64) {
+        let jobs = std.num.max(1u64, std.num.min(std.os.cpu_count(), most))
+        let ids = [i for i in 0..jobs]
+        let start = std.sys.Clock.now()
+        let done = std.tasks.par_map_dynamic(ids, 1, { _ =>
+            room_play.work<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, batch, { (z: $state) -> Vec<u32> => words(z) })
+        })
+        (move done, jobs, std.num.max(1u64, std.sys.Clock.now() - start))
+    }
+}" } else { "" }
     "namespace room_entry
 // A room is one flat struct, so copying its bytes is saving it.
 shareable extern service Memory {
@@ -140,6 +156,7 @@ fn load(from: [u32]) -> $state needs { Memory } {
     if from.len() * 4 == SIZE { let _ = Memory.back(mut z, from, std.ffi.CSize.from_u64(SIZE)) }
     z
 }
+$lanes
 pub fn main() -> u8 {
     provide { $needs, Memory } {
         $by.command<$state, $bot, $shop>(${g.name}.plan(), 0x$rules, std.os.args(), { (z: $state) -> Vec<u32> => words(z) }, { (w: [u32]) -> $state => load(w) })
@@ -151,9 +168,14 @@ pub fn main() -> u8 {
 /// Compiles the room of a game and says where its program is.
 priv fn room_built(root: str, g: RoomGame) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    room_layout(root, g)?
+    room_program(root, g)?
+}
+
+priv fn room_program(root: str, g: RoomGame) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let (files, members) = room_files(root, g, false)?
     let rules = room_rules(files)
-    room_layout(root, g)?
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_play\", caps: [.Fs, .Stdio] }, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
     files.insert("entry/src/main.blood", room_entry(g, rules))
     members.push("entry")
@@ -184,7 +206,7 @@ priv fn room_layout(root: str, g: RoomGame) -> Map<str, TypedLayout>
 
 priv fn room_world(g: RoomGame) -> str { "${g.name}_${g.settings.room}" }
 
-priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, sockets: bool = false, lab: bool = false, save: str = "", numbers: Map<str, u64> = Map.new<str, u64>() }
+priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, sockets: bool = false, lab: bool = false, save: str = "", counts: Vec<u64> = [], numbers: Map<str, u64> = Map.new<str, u64>() }
 
 /// Hundredths of a percent.
 priv fn room_share(value: str) -> u64 fails { Invalid } {
@@ -194,6 +216,8 @@ priv fn room_share(value: str) -> u64 fails { Invalid } {
 }
 
 priv fn room_number_given(value: str, name: str) -> u64 fails { Invalid } {
+    if name == "matches" { return play_whole(value, name, 1, 100000)? }
+    if name == "jobs" { return play_whole(value, name, 1, 256)? }
     let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "deaf" => (0u64, 16u64), "mac" => (0u64, 16u64), "since" => (1u64, 3600u64), "moves" => (3u64, 3600u64), "nap" => (5u64, 3600u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
     play_whole(value, name, least, most)?
 }
@@ -215,7 +239,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         if name == "test" { o.tests = true; continue }
         if name == "sockets" { o.sockets = true; continue }
         if name == "lab" { o.lab = true; continue }
-        if !core_among(["players", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk", "mac", "deaf", "since", "moves", "nap"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
+        if !core_among(["players", "matches", "jobs", "delay", "uneven", "loss", "cuts", "seconds", "piece", "seed", "save", "kill", "no-udp", "disk", "mac", "deaf", "since", "moves", "nap"], name) { fail Invalid { message: "room has no --$name option. See ./rend room --help" } }
         let value = ""
         if end != word.len() { value = word[end + 1..].clone() }
         else {
@@ -228,12 +252,28 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
             if value == "" || play_taken(o.save) { fail Invalid { message: "Choose a new file for --save" } }
             continue
         }
+        if name == "players" {
+            o.counts.clear()
+            for part in value.split(",") {
+                let n = room_number_given(part.trim(), name)?
+                if o.counts.contains(n) { fail Invalid { message: "There are two lots of $n players. Give each count once" } }
+                o.counts.push(n)
+            }
+            o.numbers.insert(name, o.counts[0])
+            continue
+        }
         let n = if name == "loss" { room_share(value)? } else { room_number_given(value, name)? }
         o.numbers.insert(name, n)
     }
     if o.game == "" { fail Invalid { message: "Which game? See ./rend room --help" } }
     if o.sockets && o.lab { fail Invalid { message: "Choose --sockets or --lab" } }
     let given = o.numbers
+    if given.lookup("matches") is .Some(n) {
+        if o.tests || o.sockets || o.lab { fail Invalid { message: "--matches plays the rules and bots alone. Leave out --test, --sockets and --lab" } }
+        if o.save != "" && (n != 1 || o.counts.len() > 1) { fail Invalid { message: "To save one match, use --matches 1 --seed N and one player count" } }
+        if (given.lookup("seed") ?? 1) + n - 1 > 4294967295 { fail Invalid { message: "Choose a smaller --seed so the last match is at most 4294967295" } }
+        for key in ["uneven", "loss", "cuts"] { if given.contains(key) { fail Invalid { message: "--$key needs a network. Leave out --matches" } } }
+    } else if o.counts.len() > 1 || given.contains("jobs") { fail Invalid { message: "Several player counts or --jobs need --matches N" } }
     if given.contains("kill") && !o.sockets && !o.lab { fail Invalid { message: "--kill needs a server that is a process of its own. Add --sockets or --lab" } }
     for name in ["no-udp", "disk", "mac", "deaf", "since", "nap"] { if given.contains(name) && !o.lab { fail Invalid { message: "--$name needs --lab, where the network and the disk belong to the match" } } }
     if given.contains("moves") && (given.lookup("mac") ?? 0) == 0 { fail Invalid { message: "--moves needs --mac N, because only players on the Mac have a computer that can move" } }
@@ -247,6 +287,7 @@ priv fn room_command(root: str, cwd: str, args: [str]) -> (str, u8)
     if args.is_empty() || core_among(args, "--help") || core_among(args, "-h") { return (room_help(), 0) }
     let o = room_options(cwd, args)?
     let g = room_game(root, cwd, o.game)?
+    if o.numbers.contains("matches") { return (room_matches(root, g, o)?, 0) }
     if o.tests { return room_test(root, g)? }
     let seats = g.settings.seats
     let players = o.numbers.lookup("players") ?? seats

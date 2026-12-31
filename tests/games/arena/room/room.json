@@ -1,6 +1,7 @@
 {
   "title": "Arena", "version": 1,
   "room": "Ring", "bot": "Dodger",
+  "tells": { "hits": "people[0].hits", "blows": "blows", "came": "came" },
   "seats": 16, "ticks": 20, "body": 28, "me": "Body",
   "shows": {
     "Body": { "as": "newest", "key": 1, "smooth": ["x", "y"], "fields": { "seat": [0, 15], "x": [0, 40960], "y": [0, 23040] } },

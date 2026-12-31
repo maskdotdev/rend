@@ -7,7 +7,7 @@ namespace projects
 /// `window` is what a game with a window gets beside the records. It is empty without the word `me`.
 priv struct RoomSettings { title: str, room: str, bot: str, shop: str, seats: u64, ticks: u64, body: u64, text: str, window: str }
 
-priv const ROOM_KEYS: [str; 16] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers", "me"]
+priv const ROOM_KEYS: [str; 18] = ["title", "version", "room", "bot", "shop", "seats", "ticks", "back", "asked", "body", "keys", "shows", "asks", "orders", "answers", "me", "glances", "tells"]
 priv const ROOM_LARGEST: i64 = 4_294_967_294
 
 /// `package` is the namespace that the records come into.
@@ -18,6 +18,9 @@ priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails {
     let version = room_number(raw, "version", 1, 1, 1_000_000)?
     let back = room_number(raw, "back", 150, 0, 500)?
     let asks = room_number(raw, "asked", 20, 1, 100)?
+    let glances = room_number(raw, "glances", 1, 1, 1_000_000)?
+    if has(raw, "glances") && field(raw, "glances").is_null() { fail Invalid { message: "glances in room.json needs a positive whole number" } }
+    if has(raw, "tells") && !field(raw, "tells").is_object() { fail Invalid { message: "tells in room.json needs an object with a field name for each number" } }
     let body = room_number(raw, "body", 0, 0, 1_000_000)?
     let title = explain_text(raw, "title")
     if title == "" { fail Invalid { message: "room.json needs a title" } }
@@ -60,7 +63,8 @@ priv fn room_settings(raw: std.json.Value, package: str) -> RoomSettings fails {
     out.push("")
     out.push("/// What the server and every player have to agree on.")
     out.push("pub fn plan() -> rooms.Plan {")
-    out.push("    rooms.Plan { version: $version, seats: $seats, ticks: $ticks, keys: $mask, back_ms: $back, asks: $asks, shapes: [")
+    let often = if glances == 1 { "" } else { "glances: $glances, " }
+    out.push("    rooms.Plan { version: $version, seats: $seats, ticks: $ticks, keys: $mask, back_ms: $back, asks: $asks, ${often}shapes: [")
     for i in 0..shapes.len() { out.push("        ${shapes[i]}${if i + 1 < shapes.len() { "," } else { "" }}") }
     out.push("    ] }")
     out.push("}")
