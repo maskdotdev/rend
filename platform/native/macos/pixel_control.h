@@ -11,6 +11,9 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
     if ([op isEqual:@"step"] && !preview_paused) return @"Pause before stepping.";
     if (![op isEqual:@"status"]) {
         preview_paused = ![op isEqual:@"resume"];
+#if TAPE_QUEUE
+        report_rest();
+#endif
         last = 0;
         release_inputs(false);
         if ([op isEqual:@"reset"] || [op isEqual:@"restore"]) {
@@ -31,8 +34,14 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
                     tape_clear(&source);
                     return @"Incomplete checkpoint.";
                 }
+#ifdef TAPE_MESSAGE_WORDS
+                preview_words = tape_messages(&source, i, preview_batch);
+#endif
                 tick();
             }
+#ifdef TAPE_MESSAGE_WORDS
+            preview_words = 0;
+#endif
             tape_clear(&source);
             if ([op isEqual:@"restore"] && tape_hash(run, WORDS) != [command[@"hash"] unsignedIntValue])
                 return @"Restore diverged.";

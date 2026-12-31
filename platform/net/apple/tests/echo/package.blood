@@ -1,0 +1,12 @@
+// The server that calls_tests.blood calls from a Mac. It runs in the container of the lab, where ngtcp2 is.
+Package {
+    name: "echo"
+    entry: "echo.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "net" }
+        Dep { name: "sockets", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "quic", source: .Blood, caps: [.Clock, .Fs, .Net], allow_ffi: true }
+    ]
+}

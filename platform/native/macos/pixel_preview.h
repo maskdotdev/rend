@@ -17,11 +17,24 @@ enum {
     PREVIEW_OUTPUT = 16, PREVIEW_SHARED = 8, // Output words, of which the first are public.
     PREVIEW_ROUTE = 5, PREVIEW_BUTTONS = 6, // The word that names a screen, and the answers a button can have.
     PREVIEW_PANEL = 120 * 54, // Pixels of the standard buttons at 1x.
-    PREVIEW_RESTART = 128, PREVIEW_WHOLE = 256
+    PREVIEW_RESTART = 128, PREVIEW_WHOLE = 256,
+    PREVIEW_ARRIVED = 32 // The word of the history with the length of the messages, in a typed world that has any.
 };
 
+// Only a world that keeps facts of a server has this one.
+#ifdef REND_FACTS
+#define PREVIEW_FACTS(X) X(facts)
+#else
+#define PREVIEW_FACTS(X)
+#endif
+#ifdef REND_TYPING
+#define PREVIEW_TYPING(X) X(fields) X(desk_close) X(desk_turn) X(desk_accept) X(desk_focus) X(desk_edit) X(desk_take) X(desk_taken) \
+    X(desk_shows)
+#else
+#define PREVIEW_TYPING(X)
+#endif
 #define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
-    X(buttons_at) X(buttons_draw) X(window_draw)
+    X(buttons_at) X(buttons_draw) X(window_draw) PREVIEW_FACTS(X) PREVIEW_TYPING(X)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -47,6 +60,20 @@ static PreviewGame preview_game = {
 #define rend_buttons_at preview_game.buttons_at
 #define rend_buttons_draw preview_game.buttons_draw
 #define rend_window_draw preview_game.window_draw
+#ifdef REND_FACTS
+#define rend_facts preview_game.facts
+#endif
+#ifdef REND_TYPING
+#define rend_fields preview_game.fields
+#define rend_desk_close preview_game.desk_close
+#define rend_desk_turn preview_game.desk_turn
+#define rend_desk_accept preview_game.desk_accept
+#define rend_desk_focus preview_game.desk_focus
+#define rend_desk_edit preview_game.desk_edit
+#define rend_desk_take preview_game.desk_take
+#define rend_desk_taken preview_game.desk_taken
+#define rend_desk_shows preview_game.desk_shows
+#endif
 
 // The host's own buffers. A reload replaces the art, the wall and the output in place.
 typedef struct {
@@ -80,6 +107,7 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
     memcpy(output, o, PREVIEW_OUTPUT * word);
     memcpy(run, s->run, s->words * word);
     if (s->history_words) memcpy(history, s->history, s->history_words * word);
+    if (REND_WORLD_SPAN == 1 && s->history_words > PREVIEW_ARRIVED) history[PREVIEW_ARRIVED] = 0; // The last tick took them.
     memcpy(previous, s->previous, s->words * word);
     if (s->wall_words) memcpy(scratch, wall, s->wall_words * word);
 
@@ -107,6 +135,11 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
             if (g->buttons_draw(i / 4, i % 2, i / 2 % 2, 1, panel, PREVIEW_PANEL) != 1)
                 return preview_refuse(g, "buttons_draw");
         }
+#ifdef REND_TYPING
+        static rend_Form form;
+        if (!tick) memset(&form, 0, sizeof form);
+        if (g->fields(run, s->world, &form, 1) > 1 || (g->trap() && *g->trap())) return preview_refuse(g, "fields");
+#endif
         if (last) return true;
         if (g->advance(0, 0, 0, source, run, s->world, history, s->history_words, previous, s->world,
                        o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "advance");

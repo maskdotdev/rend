@@ -14,7 +14,10 @@ struct Sheet {
     refusals: u64 = 0,
     dials: u32 = 0,
     tickets: u32 = 0,
+    whole: u32 = 0, // microseconds until the WebSocket was open, from the first call or from the moment that UDP stopped getting through
+    back: u32 = 0, // microseconds from waking up to a picture of what was going on by then
     plain: bool = false, // it ended on a WebSocket
+    calls: Vec<u32> = [], // microseconds until each call over QUIC was answered, or the greatest number if it never was
     late: Vec<u32> = [] // how much later than planned each picture was drawn, in microseconds
 }
 
@@ -25,7 +28,11 @@ fn Sheet.write(s: Sheet) -> std.bytes.Bytes {
     for n in [s.up, s.down, s.wrong, s.lost, s.refusals] { out.push_u64_le(n) }
     out.push_u32_le(s.dials)
     out.push_u32_le(s.tickets)
+    out.push_u32_le(s.whole)
+    out.push_u32_le(s.back)
     out.push_u32_le(if s.plain { 1 } else { 0 })
+    out.push_u32_le(s.calls.len().to_u32())
+    for n in s.calls { out.push_u32_le(n) }
     out.push_u32_le(s.late.len().to_u32())
     for n in s.late { out.push_u32_le(n) }
     out.push_u32_le(s.parts.len().to_u32())
@@ -63,7 +70,10 @@ fn sheet_of(bytes: [u8]) -> Option<Sheet> {
     s.refusals = r.u64_le()?
     s.dials = r.u32_le()?
     s.tickets = r.u32_le()?
+    s.whole = r.u32_le()?
+    s.back = r.u32_le()?
     s.plain = r.u32_le()? == 1
+    for _ in 0..r.u32_le()? { s.calls.push(r.u32_le()?) }
     for _ in 0..r.u32_le()? { s.late.push(r.u32_le()?) }
     for _ in 0..r.u32_le()? {
         let p = Part { life: r.u32_le()?, notes: rooms.Notes {} }

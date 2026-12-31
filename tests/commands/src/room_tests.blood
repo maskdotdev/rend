@@ -129,7 +129,9 @@ test "room: a server that is killed starts again, and what belongs to Linux is r
         for (options, reason) in [
             ("--sockets --loss 5", "--loss needs --lab"), ("--disk 8", "--disk needs --lab"), ("--no-udp 2", "--no-udp needs --lab"),
             ("--kill 7", "Add --sockets or --lab"), ("--sockets --lab", "Choose --sockets or --lab"), ("--players 17", "--players"),
-            ("--loss 91", "from 0 to 90"), ("--quick", "no --quick option")
+            ("--loss 91", "from 0 to 90"), ("--quick", "no --quick option"), ("--mac 2", "--mac needs --lab"), ("--deaf 2", "--deaf needs --lab"),
+            ("--nap 8", "--nap needs --lab"), ("--lab --moves 8", "--moves needs --mac"), ("--lab --since 8", "Add one of them"),
+            ("--lab --players 4 --mac 5", "--mac")
         ] {
             assert refused(root, joined(["room", ORCHARD], [word.clone() for word in options.split(" ")]))?.contains(reason)
         }

@@ -21,7 +21,33 @@ priv fn app_header(project: std.json.Value) -> str fails { Invalid } {
     for code in core_keys(bindings) {
         if draw_truthy(field(bindings, code)) { keys.push("[${core_key_code(code)?}] = ${app_number(bindings, code, 0)}u") }
     }
-    app_defines(project, "REND", keys)
+    let text = app_defines(project, "REND", keys)
+    let typing = field(project, "typing")
+    if draw_truthy(typing) {
+        for one in [("", "kind"), ("_FIELDS", "fields"), ("_BYTES", "bytes")] { text = "$text#define REND_TYPING${one.0} ${app_number(typing, one.1, 0)}\n" }
+    }
+    if !draw_truthy(field(field(project, "messages"), "queue")) { return text }
+    for one in app_server(project) { text = "$text#define REND_${one.0} ${one.1}\n" }
+    text
+}
+
+/// What a player with messages has to know about them. Only a world with a rend.Server has more than the first, and only then does
+/// the player compile what goes with it.
+priv fn app_server(project: std.json.Value) -> Vec<(str, str)> {
+    let messages = field(project, "messages")
+    let out: Vec<(str, str)> = [("CONTINUOUS", app_flag(draw_truthy(field(messages, "continuous"))))]
+    let server = field(messages, "server")
+    if !draw_truthy(server) { return out }
+    out.push(("SERVER", app_number(server, "part", 0)))
+    out.push(("ASKS", app_number(server, "asks", 0)))
+    let facts = field(server, "facts")
+    if facts.len() > 0 {
+        out.push(("FACTS", "${facts.len()}"))
+        out.push(("FACT_WORDS", app_number(server, "all", 0)))
+        out.push(("ROWS", "{${portable_list(facts, "rows", ", ")}}"))
+        out.push(("WIDE", "{${portable_list(facts, "wide", ", ")}}"))
+    }
+    out
 }
 
 /// What every player knows about its game. `keys` binds the keys as the system of this player numbers them.

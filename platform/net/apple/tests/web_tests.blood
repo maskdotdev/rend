@@ -1,0 +1,220 @@
+namespace sockets
+
+// The WebSocket of a Mac, against the server's half of this package. sockets_tests.blood has what every computer has to show.
+
+/// The server's end of the next line that somebody opens until then.
+fn caller(door: std.os.Fd, end: u64) -> Wire needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    while std.sys.Clock.now() < end {
+        if wire_accept(door, 1) is .Some(w) { return move w }
+        pause(1)
+    }
+    fail Trouble { why: "nobody called" }
+}
+
+/// Opens the line to a server that these tests play themselves, and gives them the server's end of it.
+fn met(mut l: Line, door: std.os.Fd) -> Wire needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
+    let end = std.sys.Clock.now() + 3000 * MS
+    l.dial(home(port), true, "room.test", LAB, std.sys.Clock.now())
+    let w = caller(door, end)?
+    errdefer w.close()
+    let none: Vec<Message> = []
+    while !w.opened && std.sys.Clock.now() < end { w.hear(mut none); w.flush(); pause(1) }
+    while !l.is_open() && std.sys.Clock.now() < end { l.rest(end, std.sys.Clock.now())?; let _ = l.hear(std.sys.Clock.now()) }
+    if !l.is_open() { fail Trouble { why: "never opened" } }
+    w
+}
+
+/// Stands for the certificate of the lab, whose server has nobody in front of it that could end an encryption.
+const LAB: [u8; 32] = [7; 32]
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+/// What becomes of a line on which the server sends this. The words behind it say whether it was still there after it.
+fn told(first: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let w = met(mut l, door)?
+    defer w.close()
+    w.tx.push_bytes(first)
+    w.frame(1, std.bytes.of_str("and then"))
+    w.flush()
+    let back = heard(mut l, 1, 500)?
+    if l.is_dead() { return "over" }
+    if back.len() != 1 || back[0].channel != 1 { return "${back.len()} messages" }
+    // A ping has to be answered, or whoever stands in front of a server hangs up.
+    let answer = std.bytes.Bytes.new()
+    pause(50)
+    let _ = std.sys.Net.recv_upto(w.fd, mut answer, 100) ?? return "open"
+    if answer.len() >= 2 && answer.view_of()[0] == 0x8a { "open and answered" } else { "open with something else" }
+}
+
+test "whatever is no message of a room ends a WebSocket, and a ping does not" {
+    let long = std.bytes.Bytes.new()
+    long.push_bytes([0x82, 126, 0x20, 0])
+    for _ in 0..8192 { long.push_byte(1) }
+    provide { quic.Native, std.sys.Host, std.os.Libc } {
+        assert (try { told([])? } catch { Trouble { why } => why }) == "open"
+        assert (try { told([0x89, 0])? } catch { Trouble { why } => why }) == "open and answered"
+        assert (try { told([0x81, 2, 1, 65])? } catch { Trouble { why } => why }) == "over"
+        assert (try { told([0x82, 0])? } catch { Trouble { why } => why }) == "over"
+        assert (try { told([0x88, 0])? } catch { Trouble { why } => why }) == "over"
+        assert (try { told(long.view_of())? } catch { Trouble { why } => why }) == "over"
+    }
+}
+
+/// How long it takes until a call comes to nothing because nobody listens there.
+fn nobody() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    let began = std.sys.Clock.now()
+    l.dial(home(1), true, "room.test", LAB, began)
+    while !l.is_dead() && std.sys.Clock.now() < began + 2000 * MS { l.rest(began + 2000 * MS, std.sys.Clock.now())?; let _ = l.hear(std.sys.Clock.now()) }
+    if l.is_dead() && std.sys.Clock.now() < began + 1000 * MS { "" } else { "it still waits" }
+}
+
+test "where nobody listens a WebSocket is over at once" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { nobody()? } catch { Trouble { why } => why }) == "" }
+}
+
+/// The first that a server gets from a player who expects this certificate, or whom the system has to protect.
+fn greeting(authority: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let end = std.sys.Clock.now() + 3000 * MS
+    let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
+    l.dial(home(port), true, "room.test", authority, std.sys.Clock.now())
+    let w = caller(door, end)?
+    defer w.close()
+    let first = std.bytes.Bytes.new()
+    while first.len() == 0 && std.sys.Clock.now() < end { let _ = std.sys.Net.recv_upto(w.fd, mut first, 1000) ?? 0; pause(1) }
+    if first.len() == 0 { return "nothing" }
+    if first.view_of()[0] == 0x16 { return "encrypted" }
+    let asked = std.text.from_utf8_lossy(first.view_of())
+    if asked.starts_with("GET /play HTTP/1.1\r\n") && asked.contains("\r\nHost: room.test:$port\r\n") { "a request to room.test" } else { asked.clone() }
+}
+
+test "a WebSocket is encrypted unless the lab says which certificate is right" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting([])? } catch { Trouble { why } => why }) == "encrypted" }
+}
+
+test "a request names the server and not only its address" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greeting(LAB)? } catch { Trouble { why } => why }) == "a request to room.test" }
+}
+
+/// What a server says waits on the way until the program has taken what came before.
+fn crowded() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let w = met(mut l, door)?
+    defer w.close()
+    for i in 0u64..300 { w.frame((i % 3).to_u8(), std.bytes.of_str("$i")) }
+    for _ in 0..200 { w.flush(); pause(1) }
+    let first = l.hear(std.sys.Clock.now())
+    if first.len() > 64 { return "${first.len()} messages were waiting" }
+    for m in move heard(mut l, 300 - first.len(), 3000)? { first.push(move m) }
+    if first.len() != 300 { return "${first.len()} of 300 came" }
+    for i in 0..300u64 { if first[i].channel != (i % 3).to_u8() || std.text.from_utf8_lossy(first[i].bytes.view_of()) != "$i" { return "message $i is another one" } }
+    ""
+}
+
+test "only a few messages of a WebSocket wait, and none gets lost" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { crowded()? } catch { Trouble { why } => why }) == "" }
+}
+
+/// The server takes nothing for a while. Then it gets the newest movement and no queue of old ones.
+fn behind() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let w = met(mut l, door)?
+    defer w.close()
+    let (said, late) = (0u32, 0u32)
+    while said < 20_000 && late < 50 {
+        let bytes = std.bytes.Bytes.from_vec(Vec.filled(1000, 0u8))
+        bytes.push_u32_le(said)
+        l.say(net.LOOSE, bytes)
+        l.flush(std.sys.Clock.now())
+        let end = std.sys.Clock.now() + 20 * MS
+        while l.links[0].loose is .Some(_) && std.sys.Clock.now() < end { l.rest(end, std.sys.Clock.now())?; l.flush(std.sys.Clock.now()) }
+        late = if l.links[0].loose is .Some(_) { late + 1 } else { 0 }
+        said += 1
+    }
+    if late < 50 { return "the line never filled up, so this says nothing" }
+    let got: Vec<Message> = []
+    let end = std.sys.Clock.now() + 3000 * MS
+    while std.sys.Clock.now() < end {
+        w.hear(mut got)
+        l.flush(std.sys.Clock.now())
+        if got.len() > 0 && std.bytes.load_u32_le(got[got.len() - 1].bytes.view_of(), 1000) == said - 1 { break }
+        pause(1)
+    }
+    if got.len() == 0 || std.bytes.load_u32_le(got[got.len() - 1].bytes.view_of(), 1000) != said - 1 { return "the newest never came" }
+    if got.len().to_u32() + 40 > said { "all ${got.len()} of $said came, so they were kept" } else { "" }
+}
+
+test "behind a slow line only a player's newest movement waits" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { behind()? } catch { Trouble { why } => why }) == "" }
+}
+
+/// The server confirms late, as it does at the end of a long way. A computer does so for small messages that nobody reads.
+fn far() -> str needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let door = wire_listen(home(0))?
+    defer std.sys.Net.close_quiet(move door)
+    let l = Line.new()?
+    defer l.close()
+    let w = met(mut l, door)?
+    defer w.close()
+    let late = 0u64
+    for i in 0..100 {
+        pause(10)
+        if quic.Native.waits(l.links[0].call) > 0 { late += 1 }
+        l.say(net.LOOSE, bytes_of("a movement"))
+        l.flush(std.sys.Clock.now())
+        if l.links[0].loose is .Some(_) { return "movement $i waited for the one before" }
+    }
+    let got: Vec<Message> = []
+    pause(50)
+    w.hear(mut got)
+    if got.len() != 100 { return "${got.len()} of 100 came" }
+    if late > 0 { "" } else { "everything was confirmed at once, so this says nothing" }
+}
+
+test "on a long way several movements are under way" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { far()? } catch { Trouble { why } => why }) == "" }
+}
+
+/// Calls a server that speaks with encryption and shows the certificate of the tests.
+fn sealed(pin: [u8]) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let made = provide { std.mem.Arena } { try { quic.Native.web(std.ffi.CStr.from_str("127.0.0.1")?, SEALED, std.ffi.CStr.from_str("room.test")?, true, pin) } catch { std.Malformed { .. } => .None } }
+    let l = Line.new()?
+    defer l.close()
+    l.links.push_linear(Link { call: made ?? fail Trouble { why: "no call" }, whole: true })
+    let end = std.sys.Clock.now() + 3000 * MS
+    while !l.is_open() && !l.is_dead() && std.sys.Clock.now() < end { l.rest(end, std.sys.Clock.now())?; let _ = l.hear(std.sys.Clock.now()) }
+    if l.is_dead() { return "refused" }
+    if !l.is_open() { return "silent" }
+    l.say(1, bytes_of("in secret"))
+    let back = heard(mut l, 1, 3000)?
+    if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "in secret" { "answered" } else { "open" }
+}
+
+test "an encrypted WebSocket opens only to the right certificate" {
+    if PORT > 0 {
+        provide { quic.Native, std.sys.Host, std.os.Libc } {
+            let hash = (try { pin_of(std.bytes.of_str(SHOWN))? } catch { Trouble { .. } => .None }) ?? []
+            let other = hash.clone()
+            other[0] ^= 1
+            assert (try { sealed(other)? } catch { Trouble { why } => why }) == "refused"
+            assert (try { sealed([])? } catch { Trouble { why } => why }) == "refused"
+            assert (try { sealed(hash)? } catch { Trouble { why } => why }) == "answered"
+        }
+    }
+}

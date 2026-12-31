@@ -186,9 +186,10 @@ hash 07…07
 | `./rend room GAME` | The whole match in one program, faster than a clock, with a network made of numbers. The same seed is the same match again |
 | `./rend room GAME --sockets` | A server and players as processes of their own on this computer, over a WebSocket |
 | `./rend room GAME --lab` | The same in a container that reaches no network, over QUIC. Linux itself delays and loses the packets there. Needs Docker |
+| `./rend room GAME --lab --mac N` | The same, but N of the players run on this Mac and call over the QUIC of its own system |
 | `./rend room GAME --test` | The tests in the folder `room` |
 
-`--delay`, `--uneven`, `--loss` and `--cuts` make the line worse, and `--kill SECOND` ends the server without a word and starts it again. `./rend room --help` has them all. The command fails if a limit was missed, and `--json` has every number.
+`--delay`, `--uneven`, `--loss` and `--cuts` make the line worse, and `--kill SECOND` ends the server without a word and starts it again. In the lab `--no-udp N` puts so many players into a network without UDP, `--deaf N` lets them send and hear nothing, `--nap SECOND` puts a player's computer to sleep for 15 seconds, and `--moves SECONDS` changes the address of every player on the Mac. `./rend room --help` has them all. The command fails if a limit was missed, and `--json` has every number.
 
 After a match the command plays the recording again, asks `view` what each seat was allowed to see in every tick and compares that with what every player held then. It also opens every byte that was sent and looks for records that this seat must not have.
 
@@ -212,10 +213,15 @@ After a match the command plays the recording again, asks `view` what each seat 
 
 Linux lost 5.02% of 1.5 million packets. Whoever came near was in a picture after 81 ms, in the worst 1% after 107 ms. In 0.4% of all pictures the decoration was left out, because a line was slow at that moment.
 
+The same with all 16 players on the Mac itself, over the QUIC of its own system: 159 ms, 107 ms and 0.000 bodies, 12.9 KiB/s to a player and 9.7 from one, 545,858 pictures compared, none different and nothing forbidden.
+
 - **The recording has almost no room to spare.** Most of it is the stick, and the bot's thumb trembles. A game with more to aim costs more.
 - **A room with 20 ticks a second misses the age** at 150 ms and 5% loss. Arena has 166 ms there, because every lost packet costs 50 ms more.
 - **A WebSocket misses it too.** TCP holds everything back behind a loss: 493 ms, and the own body was off by 2.5 bodies. It is the way out where UDP does not get through, and it is no equal.
-- **Without any delay a player sends up to 10.2 KiB/s**, because QUIC then confirms almost every packet by itself. From 20 ms on it is 7.2 or less.
+- **Without any delay a player sends up to 10.2 KiB/s**, because QUIC then confirms almost every packet by itself. From 20 ms on it is 7.2 or less. A Mac sends about 9 at every delay and up to 9.7 at 5% loss, which is close to the limit of 10.
+- **Without UDP a player is on the WebSocket after 3.8 seconds.** If the first packet of that one gets lost, it takes a second longer. At 5% loss two or three of 48 needed longer than the five seconds that are allowed, 6.3 at most.
+- **If UDP stops in the middle of a match, the picture stands still for 6 seconds**, because the player first waits two seconds and calls twice over QUIC. Whoever goes over sooner leaves QUIC after every short gap.
+- **A computer that slept for 15 seconds** has the room back in the picture 0.3 to 0.8 seconds after it woke. One that gets another address keeps its line and misses the age for a moment: 244 ms, with a new address every 8 seconds.
 
 ## Recordings
 
@@ -280,13 +286,14 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ## Before this meets the internet
 
 - **WebSockets are not encrypted here.** Blood's own cryptography is not audited, so it encrypts nothing that a player uses. Something with OpenSSL has to stand in front of the WebSocket port and end the encryption there. It hides the players' addresses, so the limits for an address need the one that it passes on. QUIC is encrypted by OpenSSL and ngtcp2 already.
+- **A player on a Mac encrypts a WebSocket whenever the system has to trust the server**, so it reaches nothing until something with OpenSSL stands there. Only the lab, which names the certificate that it expects, does without.
 - **The lab hands out tickets to whoever has the key of the match.** That stands in for a login service. A public server must not have such a door.
 - **The stand-in for the store survives the death of its process** and not a power cut.
 - **`quic` has no address check before a handshake**, so a forged address costs the server some work.
 
 ## How it is kept
 
-`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room, and `platform/net/hall` the sessions of browsers, with a [patch for `http.h3`](../platform/net/hall/upstream.md) that only a staged copy gets. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as on a Mac.
+`packages/rooms` has the contract, the server's side, the player's side and the recordings, without a socket or a clock, so a test plays a bad hour in a moment. `platform/net` has the sockets and knows no room, and `platform/net/hall` the sessions of browsers, with a [patch for `http.h3`](../platform/net/hall/upstream.md) that only a staged copy gets. `tools/room` puts them together for the command. A build without ngtcp2 leaves QUIC out, as a server on a Mac does. Players on a Mac have `platform/net/apple`, which calls over Apple's Network framework, QUIC and WebSocket alike. An app carries no library for it, and the system keeps the encryption up to date. The part for the network adds 60 KB to a program, 30 KB of them after packing.
 
 ```sh
 ./rend blood test packages/rooms packages/net
@@ -294,5 +301,6 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ./tools/checks/run rooms --live     # the same with a server that dies
 ./tools/checks/run rooms --lab      # the same with a full disk, a flood of QUIC and the browsers' door, in Docker
 ./tools/checks/run rooms --preview  # the same with the room beside ./rend dev GAME --players N
+./tools/checks/run rooms --mac      # the same with the calls of a Mac, whose server is in Docker
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

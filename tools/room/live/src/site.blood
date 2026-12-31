@@ -33,6 +33,7 @@ fn two(n: u64) -> str { let s = "0123456789abcdef"; "${s[n / 16..n / 16 + 1]}${s
 fn site_open(j: Job) needs { std.sys.Process } fails { Stuck } {
     for name in ["server", "wire"] { ip("netns add ${name}")?; ip("-n ${name} link set lo up")? }
     for s in 1..j.players + 1 { site_way(j, s)? }
+    if j.since == 0 { site_mute(j)? }
 }
 
 fn mac(s: u64, place: u64, end: u64) -> str { "02:00:00:0${place}:${two(s)}:0${end}" }
@@ -60,7 +61,7 @@ fn site_way(j: Job, s: u64) needs { std.sys.Process } fails { Stuck } {
     ] { ip(line)? }
     tc("-n wire qdisc add dev p${s} root netem ${netem(j, s, false, false)}")?
     tc("-n wire qdisc add dev r${s} root netem ${netem(j, s, true, false)}")?
-    if s <= j.muted { ip("-n wire rule add iif p${s} ipproto 17 blackhole")? }
+    if s > j.pages && s <= j.pages + j.mac { street(j, s)? }
 }
 
 /// Packets that the wire carried and dropped, and the most that any queue had to hold. The shares of loss are only what

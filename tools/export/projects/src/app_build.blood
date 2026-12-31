@@ -18,9 +18,7 @@ priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool)
     let practice = draw_truthy(field(given, "typed")) && draw_truthy(field(options, "rematch"))
     let version = if has(options, "version") { core_integer(field(options, "version")) ?? 0 } else { 1 }
     let why = if draw_truthy(field(field(given, "save"), "words")) && updates { "The Mac update trial cannot isolate bounded saves yet." }
-        else if draw_truthy(field(given, "typing")) { "The Mac player has no text fields yet. Use --target web." }
         else if draw_truthy(field(given, "pictures")) { "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web." }
-        else if draw_truthy(field(field(given, "messages"), "queue")) { "The native Mac player cannot run games with messages yet. Use the web or portable player." }
         else if !silicon { "${explain_text(given, "title")} for Mac requires macOS 15 on Apple silicon. Build the web player here." }
         else if qa != (header != "") { "A QA build needs both qa and qaHeader" }
         else if qa && preview || qa && updates || preview && updates { "Choose only one of QA, preview and updates" }
@@ -67,6 +65,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
         for file in ["$APP_MAC/image.c", "$APP_MAC/image.h", "platform/desktop/draw.c", "platform/desktop/stage.h", "platform/desktop/quad_art.h",
             "platform/desktop/packet_resources.c", "platform/desktop/packet_resources.h"] { inputs.push("$root/$file") }
     }
+    if draw_truthy(field(field(project, "messages"), "queue")) { inputs.push("$root/platform/export/messages.h") }
     if ask.qa { inputs.push(path_resolve(root, ask.header)) }
     for file in [art.clone(), icon.clone()] { if file != "" { inputs.push(file.clone()) } }
 

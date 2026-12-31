@@ -1,5 +1,5 @@
-// ./tools/checks/run typing [--browser]
-// A guestbook with two text fields. The page owns the letters until the game heard of them, and the game has the last word.
+// ./tools/checks/run typing [--browser] [--mac]
+// A guestbook with two text fields. The player owns the letters until the game heard of them, and the game has the last word.
 // Every line reaches the rules as a message, so a replay types it again. A shared page never sends what somebody typed.
 namespace checks
 
@@ -33,7 +33,7 @@ priv fn line_in(world: [u32], at: u64) -> str {
     std.text.from_utf8_lossy(bytes.view_of()[..world[at].to_u64()])
 }
 
-priv fn typing(root: str, browser: bool)
+priv fn typing(root: str, browser: bool, mac: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let b = bench_open(root, "typing", browser)?
     defer bench_close(b)
@@ -49,21 +49,33 @@ priv fn typing(root: str, browser: bool)
     same(count(game, "history")?, 44, "The words beside the world")?
     same(count(sized, "history")?, 80, "The words beside a world with messages and a screen")?
     let _ = all {
-        typing_only_web(b, place, game)?, typing_refused(b, sized)?, typing_waits(b, game)?, typing_script(b, place, game)?
+        typing_elsewhere(b, place)?, typing_refused(b, sized)?, typing_waits(b, game)?, typing_script(b, place, game)?
     }
     say("Text, Enter, leaving, mixed messages, invalid UTF-8, waiting and headless replay passed.")
-    if !browser { return }
+    if browser { typing_everywhere(mut b, place, game, sized)? }
+    if mac {
+        need(b.darwin, "Only a Mac has the player that this checks")?
+        let others: Vec<str> = if browser { ["run", "page-chromium", "page-webkit"] } else { ["run"] }
+        typing_mac(b, place, game, others)?
+        say("Focus, letters, an input method, paste, undo, a screen reader, practice and recordings passed in the Mac player.")
+        let (player, rules) = all { typing_missed(b)?, editing_missed(b)? }
+        need(player == "" && rules == "", "Nobody notices without this:$player$rules")?
+        say("The Mac player without each of ${TYPING_GUARDS.len()} safeguards and its rules without each of ${EDITING_GUARDS.len()}: noticed every time.")
+    }
+}
+
+priv fn typing_everywhere(mut b: Bench, place: str, game: std.json.Value, sized: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let _ = all { typing_pages(b, place, game, sized, "chromium")?, typing_pages(b, place, game, sized, "webkit")? }
     b.env.push("REND_SHARE_DIR=${b.kept("runs")}")
     typing_shared(b, place, game)?
     say("Fields, keys, paste, UTF-8 cut, focus, download and replay passed in Chromium and WebKit, and a shared page kept the text to itself.")
 }
 
-/// Only a page has text fields.
-priv fn typing_only_web(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    for done in [b.asked(["app-build"], "{\"project\":${game.encode()},\"options\":{}}")?, ran("${b.root}/rend", ["export", place.clone(), "--target", "windows"], b.outside, b.env)?] {
-        need(done.code != 0 && done.err.contains("text fields") && done.err.contains("--target web"), "Another player took the text fields: ${done.err}")?
-    }
+/// Only a page and the Mac player have text fields.
+priv fn typing_elsewhere(b: Bench, place: str) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", ["export", place.clone(), "--target", "windows"], b.outside, b.env)?
+    need(done.code != 0 && done.err.lower().contains("text fields") && done.err.contains("--target web"), "Another player took the text fields: ${done.err}")?
 }
 
 /// Which lines are none. Each stands behind messages that the game would take, and nothing of them may reach the world.
@@ -123,17 +135,238 @@ priv fn typing_script(b: Bench, place: str, game: std.json.Value) needs { std.sy
     declined(try { world.replay(tape_read(game, bytes_from(words))?)? }, "refused", "A recording with half a letter")?
 }
 
+// ---- In the Mac player ----
+
+/// Runs a case of tests/games/typing_qa.h, which types into the Mac player without opening its window. `home` is the folder for its recording.
+priv fn typing_mac_case(b: Bench, app: str, home: str, what: str, args: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
+    limited(b, 60, app, args, ["CASE=$what", "FIRST=$home/first"])?
+}
+
+/// A test app of the Mac player for this game, and its executable.
+priv fn typing_mac_app(b: Bench, game: std.json.Value, options: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let app = b.ask(["app-build"], "{\"project\":${game.encode()},\"options\":{\"qa\":true,\"qaHeader\":\"tests/games/typing_qa.h\"$options}}")?
+    "$app/Contents/MacOS/${text(game, "title")?}"
+}
+
+/// The guestbook with other rules, for a part of the test app.
+priv fn typing_mac_rules(b: Bench, place: str, game: std.json.Value, what: str) -> std.json.Value needs { std.sys.Fs } fails { Wrong } {
+    let field = "background: 0x243849ff, bytes: 12 }"
+    match what {
+        "look" => typing_edited(place, game, field, "background: if w.tick > 2 { 0xffeeddff } else { 0x243849ff }, color: if w.tick > 2 { 0x111111ff } else { 0xffffffff }, bytes: 12, middle: w.tick > 2, bold: w.tick > 2, framed: w.tick > 2 }")?,
+        "form" => typing_edited(place, game, "\"search\"", "\"password\"")?,
+        "practice" => typing_edited(place, game, "    fn observe(", "    fn outcome(w: Self) -> u32 { if w.tick < 40 { 0 } else { 2 } }\n    fn observe(")?,
+        _ => game.clone(),
+    }
+}
+
+/// A run of 40 ticks in which somebody emptied the name at the tenth input, as another player would record it.
+priv fn typing_mac_loss(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    world.reset(7, [])?
+    let tape = tape_new(game, 7)?
+    for i in 0..40 {
+        let mail = if i == 10 { typed(7, EDITING, "") } else { [] }
+        world.tick(1, 0, 0, mail)?
+        tape.add(1, 0, 0, mail)?
+    }
+    tape.encode(world.state())
+}
+
+/// The real text input of a Mac. What it records has to play in WebAssembly, in the native worker and in itself, and what others recorded in it.
+priv fn typing_mac(b: Bench, place: str, game: std.json.Value, others: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let home = b.kept("mac")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let app = typing_mac_app(b, game, "")?
+    let done = typing_mac_case(b, app, home, "play", [])?
+    need(done.code == 0, "Typing in the Mac player ended with ${done.code}, signal ${done.signal}: ${done.err}")?
+    let bytes = bytes_of("$home/first")?
+    overwritten(b.kept("typed-mac"), bytes)?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, bytes)?)?
+    same(line_in(world.state(), CHAT), "wide", "The last line of the Mac player")?
+    let _ = b.report(["replay", place.clone(), "typed-mac"])?
+    for file in joined_args(["typed-mac"], others) {
+        let again = typing_mac_case(b, app, home, "follow", ["--replay", b.kept(file)])?
+        need(again.code == 0 && bytes_of("$home/first")? == bytes_of(b.kept(file))?, "The Mac player plays the recording $file in another way: ${again.err}")?
+    }
+    let full = typing_mac_case(b, app, home, "full", [])?
+    need(full.code == 1 && full.err.contains("Resume play before typing more"), "Too many messages ended with ${full.code}: ${full.err}")?
+    let _ = all { typing_mac_variants(b, place, game, home)?, typing_mac_both(b, home)? }
+}
+
+/// How a field looks, practice and a form that no player shows.
+priv fn typing_mac_variants(b: Bench, place: str, game: std.json.Value, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let look = typing_mac_case(b, typing_mac_app(b, typing_mac_rules(b, place, game, "look")?, "")?, home, "look", [])?
+    need(look.code == 0, "The look of a field ended with ${look.code}, signal ${look.signal}: ${look.err}")?
+    let form = typing_mac_case(b, typing_mac_app(b, typing_mac_rules(b, place, game, "form")?, "")?, home, "form", [])?
+    need(form.code == 1 && form.err.contains("A password never belongs in a field"), "A field for a password ended with ${form.code}: ${form.err}")?
+    let lost = typing_mac_rules(b, place, game, "practice")?
+    overwritten(b.kept("loss"), typing_mac_loss(b, lost)?)?
+    let tried = typing_mac_case(b, typing_mac_app(b, lost, ",\"rematch\":true")?, home, "practice", ["--rematch", b.kept("loss"), "--at", "10"])?
+    need(tried.code == 0, "Practice ended with ${tried.code}, signal ${tried.signal}: ${tried.err}")?
+}
+
+/// A server speaks while somebody types.
+priv fn typing_mac_both(whole: Bench, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.clone()
+    let game = b.with(b.fixture("guestbook")?, [("messages", r#"{ "words": 8, "queue": 2 }"#)])?
+    let done = limited(b, 60, typing_mac_app(b, game, "")?, [], ["CASE=both", "FIRST=$home/both"])?
+    need(done.code == 0, "Messages and text ended with ${done.code}, signal ${done.signal}: ${done.err}")?
+    let tape = tape_read(game, bytes_of("$home/both")?)?
+    let front: Vec<u32> = [16, 6, 600, 400, 0, 0, 0, 0]
+    let heard: [Vec<u32>; 4] = [[], joined(front, typed(7, FOCUSED, "")), joined(front, typed(7, EDITING, "!")), []]
+    same(tape.ticks.len(), heard.len(), "The ticks with messages and text")?
+    for i in 0..heard.len() { same(tape.ticks[i].mail, heard[i], "What tick $i heard")? }
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same(line_in(world.state(), NAME), "!", "The name behind the messages")?
+}
+
+/// A safeguard of the text fields: what to take out of a file in platform/native/macos, and the case that has to notice.
+priv const TYPING_GUARDS: [(str, str, str, str, str); 37] = [
+    ("a line is in the middle of its field", "pixel_typing.h", "NSMinY(box) + floor((NSHeight(box) - height) / 2)", "NSMinY(box)", "play"),
+    ("letters begin at the edge of the field", "pixel_typing.h", "    view.textContainer.lineFragmentPadding = 0;\n", "", "play"),
+    ("a field shows what the rules left of a text", "pixel_typing.h", "if (![kept isEqualToString:text]) line_set(line, kept);", "(void)kept;", "play"),
+    ("undo never brings back a place in another text", "pixel_typing.h", "    [editor.undoManager removeAllActions]; // Its places belong to the text of before.\n", "", "play"),
+    ("undo stays in its field", "pixel_typing.h", "    [editor.undoManager removeAllActions];\n    line_show(line, false);", "    line_show(line, false);", "play"),
+    ("the game hears of undo and redo", "pixel_typing.h", "        [NSNotificationCenter.defaultCenter addObserver:paper selector:@selector(controlTextDidChange:) name:name object:nil];", "        (void)name;", "play"),
+    ("a line break in a paste becomes one space", "pixel_typing.h", "line.usesSingleLineMode = NO;", "line.usesSingleLineMode = YES;", "play"),
+    ("keys that are held let go when somebody types", "pixel_typing.h", "    release_inputs(false); // The game gets no key-up from here on.\n", "", "play"),
+    ("nobody writes while another window has the keyboard", "pixel_typing.h", "if (editing == line || elsewhere) return;", "if (editing == line) return;", "play"),
+    ("a word that somebody leaves is decided", "pixel_typing.h", "    if (editor.hasMarkedText) {\n        [editor.inputContext", "    if (!editor) {\n        [editor.inputContext", "play"),
+    ("the game hears whole words of an input method", "pixel_typing.h", "if (editing && !editor.hasMarkedText) line_send", "if (editing) line_send", "play"),
+    ("the game's text waits for a word", "pixel_typing.h", "editor.hasMarkedText ? TEXT_CHOOSING : TEXT_WRITING", "TEXT_WRITING", "play"),
+    ("Enter finishes a line", "pixel_typing.h", "        finished = action == @selector(insertNewline:);\n", "", "play"),
+    ("a click between the fields is for the game", "pixel_typing.h", "    if (hit == self || hit == rim) return nil;\n", "", "play"),
+    ("the window's buttons come before a field", "pixel_typing.h", "return button && button != NEAR_BUTTONS && button != MOVE_WINDOW ? nil : hit;", "(void)button;\n    return hit;", "play"),
+    ("a screen reader knows what a field is for", "pixel_typing.h", "line.cell.accessibilityLabel = label;", "line.accessibilityLabel = label;", "play"),
+    ("a screen reader finds a search", "pixel_typing.h", "line.cell.accessibilitySubrole = ", "line.accessibilitySubrole = ", "play"),
+    ("a screen reader finds the fields", "pixel_typing.h", "return NSAccessibilityUnignoredChildren(lines);", "return @[];", "play"),
+    ("the game gets the keyboard back from such a field", "pixel_typing.h", "    if (line.currentEditor) [window makeFirstResponder:stage];\n", "", "play"),
+    ("another scene has other fields", "pixel_typing.h", "        for (Line *line in lines) line_remove(line);\n        [lines removeAllObjects];\n        asked_anew = true;", "        asked_anew = true;", "play"),
+    ("a field and its letters grow with the window", "pixels.m", "#ifdef REND_TYPING\n    typing_fit();\n#endif", "", "play"),
+    ("Tab leads from the game to a field", "pixels.m", "if (code == kVK_Tab && !mask) {", "if (code == kVK_Tab && mask) {", "play"),
+    ("another window ends the writing", "pixels.m", "typing_leave(true); ", "", "play"),
+    ("it goes on when the window is back", "pixels.m", "typing_leave(false); ", "", "play"),
+    ("what was typed waits for a tick that counts", "pixels.m", "    if (flags & RECORD) {\n        if (n > told) typing_taken();", "    if (n > told) typing_taken();\n    if (flags & RECORD) {", "play"),
+    ("a new run begins without what was typed", "pixels.m", "#ifdef REND_TYPING\n    typing_open();\n    typing_read();\n#endif\n}\n\nstatic void take_over", "#ifdef REND_TYPING\n    typing_read();\n#endif\n}\n\nstatic void take_over", "play"),
+    ("a recording has no fields", "pixel_typing.h", "    if (demo || watching) return;\n", "", "follow"),
+    ("whoever takes over gets fields", "pixels.m", "        return;\n    }\n#ifdef REND_TYPING\n    typing_open();\n    typing_read();\n#endif", "        return;\n    }", "follow"),
+    ("a queue of text has a greatest length", "pixel_typing.h", "{ if (!left) die(", "{ if (!left && lines.count > 9) die(", "full"),
+    ("a wrong form stops the player", "pixel_typing.h", "    if (wrong) die([[NSString alloc]", "    if (wrong > 999) die([[NSString alloc]", "form"),
+    ("a field covers all of its place", "pixel_typing.h", "    rim.layer.backgroundColor = text_color(line->place.background).CGColor;\n", "", "look"),
+    ("a field that has no frame gets a line around it", "pixel_typing.h", "line->place.kind & TEXT_FRAMED ? 0 : 2;", "0;", "look"),
+    ("the recording's own line comes alone", "pixels.m", "const bool typed = source == PLAYER && !practice_words;", "const bool typed = source == PLAYER;", "practice"),
+    ("it comes once", "pixels.m", "        if (!watching) practice_words = 0;\n", "", "practice"),
+    ("each try has fields of its own", "pixels.m", "    dirty = true;\n#ifdef REND_TYPING\n    typing_open();\n    typing_read();\n#endif\n}\n\nstatic void practice_cancel", "    dirty = true;\n#ifdef REND_TYPING\n    typing_read();\n#endif\n}\n\nstatic void practice_cancel", "practice"),
+    ("a loss has no fields", "pixels.m", "#ifdef REND_TYPING\n    typing_open();\n#endif\n}\n\n// A forward seek", "}\n\n// A forward seek", "practice"),
+    ("text comes behind the messages of a tick", "pixel_typing.h", "history + INBOX + before, TAPE_BATCH - before);", "history + INBOX, TAPE_BATCH);", "both"),
+]
+
+/// What nobody noticed in the Mac player without each safeguard.
+priv fn typing_missed(b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (one, two, three, four, five) = all { typing_mac_without(b, 0)?, typing_mac_without(b, 1)?, typing_mac_without(b, 2)?, typing_mac_without(b, 3)?, typing_mac_without(b, 4)? }
+    "$one$two$three$four$five"
+}
+
+/// Builds the Mac player without every fifth safeguard, in a private copy of what it is made from. The case named beside it has to notice.
+/// Returns what nobody noticed.
+priv fn typing_mac_without(whole: Bench, first: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let b = whole.checkout("guards$first", joined_args(MAC_PARTS, ["examples/foxfire/assets/atlas.png"]), "\"engine\", \"engine/editing\"")?
+    let home = whole.kept("without$first")
+    try { std.sys.Fs.make_dir_all(home)? } catch { e => fail file_trouble(e) }
+    let place = b.fixture("guestbook")?
+    let game = b.with(place, [])?
+    let mixed = b.with(b.fixture("guestbook")?, [("messages", r#"{ "words": 8, "queue": 2 }"#)])?
+    let mac = "${b.root}/platform/native/macos"
+    let missed = ""
+    for i in 0..TYPING_GUARDS.len() {
+        if i % 5 != first { continue }
+        let (name, file, from, to, finds) = TYPING_GUARDS[i].clone()
+        edited("$mac/$file", from, to)?
+        // A player that does not compile has found nothing.
+        let app = try {
+            if finds == "both" { typing_mac_app(b, mixed, "")? } else {
+                typing_mac_app(b, typing_mac_rules(b, place, game, finds)?, if finds == "practice" { ",\"rematch\":true" } else { "" })?
+            }
+        } catch { Wrong { message } => { missed.push("\n$name ($message)"); "/usr/bin/false" } }
+        let args: Vec<str> = match finds {
+            "follow" => ["--replay", whole.kept("typed-mac")],
+            "practice" => ["--rematch", whole.kept("loss"), "--at", "10"],
+            _ => [],
+        }
+        let done = typing_mac_case(b, app, home, finds, args)?
+        let wanted = if finds == "full" || finds == "form" { 1u64 } else { 0u64 }
+        // Behind messages a wrong place shows in the recording alone.
+        let sound = finds != "both" || done.code != 0 || bytes_of("$home/first")? == bytes_of("${whole.kept("mac")}/both")?
+        if done.code == wanted && done.signal == 0 && sound { missed.push("\n$name (${done.out.trim()}${done.err.trim()})") }
+        copied_over("${whole.root}/platform/native/macos/$file", "$mac/$file")?
+    }
+    missed
+}
+
+/// The same for the rules in engine/editing, with the beginning of the name of the test that has to find it.
+priv const EDITING_GUARDS: [(str, str, str, str); 20] = [
+    ("nothing that waits outlives a run", "    d.first = 0\n    d.count = 0\n", "", "another scene or run"),
+    ("fields of before are others", "    for i in 0..FIELDS { d.lines[i] = Line {} }\n", "", "another scene or run"),
+    ("the same scene keeps its fields", "d.open == 1 && d.scene == scene", "false", "another scene or run"),
+    ("two fields never share an id", "if word(form, other, 0) == id { id = 0 }", "let _ = other", "a form says what is wrong"),
+    ("a field is opaque", " ||\n            word(form, i, 7) & 255 != 255 {", " {", "a form says what is wrong"),
+    ("a field needs a label", "    if blank { return", "    if blank && false { return", "a form says what is wrong"),
+    ("a field that went away is forgotten", "if place(form, d.lines[i].id) is .None { d.lines[i] = Line {} }", "let _ = i", "a field that comes back"),
+    ("a queue has a greatest length", "if d.count.to_u64() == WAITING { return false }", "", "nothing more may wait"),
+    ("an edit needs room too", "else if d.count.to_u64() == WAITING { return FULL }", "", "nothing more may wait"),
+    ("letters of one tick are one message", "newest.state == EDITING || newest.state == FOCUSED && state == LEFT", "newest.state == FOCUSED && state == LEFT", "the game hears that someone came"),
+    ("a short visit is one message", " || newest.state == FOCUSED && state == LEFT)", ")", "whoever leaves before"),
+    ("a finished line stays finished", "(newest.state == EDITING ||", "(newest.state != LEFT ||", "whoever leaves before"),
+    ("a message waits for a tick that counts", "    if batch.len() < words { return 0 }\n", "", "a tick that did not count"),
+    ("a message has no letters of another one", "    for i in 5..words { batch[i] = 0 }\n", "", "the game hears that someone came"),
+    ("a cleared line shows, whatever it was before", "if e.state != EDITING { d.lines[i].known = 0 }", "", "a finished line can be cleared"),
+    ("an older echo never replaces a newer edit", "d.lines[to].waiting == 0 && (hand", "(hand", "an older echo"),
+    ("a word that is chosen stays", "hand == .Writing && !same", "hand != .Away && !same", "letters that an input method"),
+    ("an unchanged text is no answer", "hand == .Writing && !same", "hand == .Writing", "an older echo"),
+    ("a character is never cut in two", "if bytes + size > limit { break }", "if bytes >= limit { break }", "a line ends at the last whole"),
+    ("half of a pair is no character", "} else { c = 0xfffd }", "}", "a line stays one line"),
+]
+
+/// What its tests did not notice.
+priv fn editing_missed(b: Bench) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let (one, two) = all { editing_without(b, 0)?, editing_without(b, 1)? }
+    "$one$two"
+}
+
+priv fn editing_without(whole: Bench, first: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let b = whole.checkout("rules$first", ["rend", "package.lock", "engine/editing"], "\"engine/editing\"")?
+    let blood = whole.rend(["blood-path"])?.trim().clone()
+    let file = "engine/editing/src/editing.blood"
+    let missed = ""
+    for i in 0..EDITING_GUARDS.len() {
+        if i % 2 != first { continue }
+        let (name, from, to, finds) = EDITING_GUARDS[i].clone()
+        edited("${b.root}/$file", from, to)?
+        let done = ran(blood, ["test", "engine/editing", "-k", finds.clone(), "--format=compact"], b.root, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+        // A program that does not compile has found nothing.
+        if done.code == 0 || !"${done.out}${done.err}".contains("failed=1") { missed.push("\n$name (${done.out.trim()} ${done.err.trim()})") }
+        copied_over("${whole.root}/$file", "${b.root}/$file")?
+    }
+    missed
+}
+
 // ---- In a page ----
 
-/// The page of the guestbook after one change to its rules.
-priv fn typing_changed(b: Bench, place: str, game: std.json.Value, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+/// The guestbook after one change to its rules.
+priv fn typing_edited(place: str, game: std.json.Value, from: str, to: str) -> std.json.Value needs { std.sys.Fs } fails { Wrong } {
     let rules = read("$place/src/guestbook.blood")?
     need(rules.contains(from), "The guestbook has no $from")?
     let edits = std.json.object()
     edits.push("games/${text(game, "name")?}/src/guestbook.blood", .Str { value: rules.replace(from, to) })
     let more = std.json.object()
     more.push("edits", edits.finish())
-    b.page(with_fields(game, more.finish()), "")?
+    with_fields(game, more.finish())
+}
+
+priv fn typing_changed(b: Bench, place: str, game: std.json.Value, from: str, to: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    b.page(typing_edited(place, game, from, to)?, "")?
 }
 
 /// The value of an expression about a field, which is called `e` there.
@@ -163,6 +396,7 @@ priv fn typing_pages(b: Bench, place: str, game: std.json.Value, sized: std.json
     let tape = tape_read(game, bytes)?
     world.replay(tape)?
     same(world.state(), state, "The world of the page in $browser")?
+    overwritten(b.kept("page-$browser"), bytes)?
     c.guest(b.page(game, with_tape(bytes))?)?
     same(c.words("[document.querySelectorAll('#fields input').length]")?, [0], "Fields while a recording plays")?
     same(c.advance(tape.ticks.len())?, state, "The recording in $browser")?

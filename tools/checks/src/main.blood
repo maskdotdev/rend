@@ -20,22 +20,27 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
                          one stage on phones and desks, turned and resized
-  messages [--browser] [--portable]
-                         a server on the page of the game, with every word of it recorded
-  facts [--browser] [--portable] [--cost]
-                         what a game asks of a server and what it knows from it. --cost only measures
+  messages [--browser] [--portable] [--mac]
+                         a server on the page of the game, with every word of it recorded. --mac plays in the Mac player,
+                         as it is and without each safeguard
+  facts [--browser] [--portable] [--mac] [--cost]
+                         what a game asks of a server and what it knows from it. --mac plays in the Mac player, as it is and
+                         without each safeguard. --cost only measures
   online [--browser] [--cost]
                          a page with its files beside it, its updates and broken downloads. --cost only measures
   loading [--browser] [--cost]
                          pictures that arrive while a game runs, also late, damaged or on a lost graphics card. --cost only measures
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
-  typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
+  typing [--browser] [--mac]
+                         text fields, keyboards, focus and what a shared page keeps to itself
   pieces                 check that a test notices each missing safeguard of recordings in pieces
   preview-play           both clients and each receipt from live play
   recorder               check that the simulator notices each missing recorder safeguard
-  rooms [--live] [--lab] check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
-                         --lab fills a disk and tests QUIC in Docker
+  rooms [--live] [--lab] [--preview] [--mac]
+                         check that a test notices each missing safeguard of rooms and sockets. --live kills servers instead,
+                         --lab fills a disk and tests QUIC in Docker, --preview takes the room of ./rend dev --players, and
+                         --mac calls that server with the QUIC of a Mac
   starter [--browser]    a new game from ./rend new
   tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
@@ -67,6 +72,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     let costs = options.len() == 1 && has(options, "--cost")
     let mac = has(options, "--mac")
     let slots = options.len() == (if browser { 1 } else { 0 }) + (if mac { 1 } else { 0 })
+    let anywhere = options.len() == (if browser { 1 } else { 0 }) + (if portable { 1 } else { 0 }) + (if mac { 1 } else { 0 })
     let parts = options.all({ one => has(["store", "damage", "crash", "game"], one) })
     match name {
         "contract" => return contract(root, options)?,
@@ -82,16 +88,16 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "saves" if parts => saves(root, options)?,
         "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,
-        "messages" if players => messages(root, browser, portable)?,
-        "facts" if players => facts(root, browser, portable, false)?,
-        "facts" if costs => facts(root, true, false, true)?,
+        "messages" if anywhere => messages(root, browser, portable, mac)?,
+        "facts" if anywhere => facts(root, browser, portable, mac, false)?,
+        "facts" if costs => facts(root, true, false, false, true)?,
         "online" if known => online(root, browser, false)?,
         "online" if costs => online(root, false, true)?,
         "bell" if options.is_empty() || options.len() == 1 && has(options, "--write") => bell(root, !options.is_empty())?,
         "loading" if costs => loading_cost(root)?,
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
-        "typing" if known => typing(root, browser)?,
+        "typing" if anywhere => typing(root, browser, mac)?,
         "pieces" if options.is_empty() => piece_guards(root)?,
         "preview-play" if options.is_empty() => preview_play(root)?,
         "recorder" if options.is_empty() => recorder_faults(root)?,
@@ -99,6 +105,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "rooms" if live && alone => room_deaths(root)?,
         "rooms" if options.len() == 1 && has(options, "--lab") => room_lab(root)?,
         "rooms" if options.len() == 1 && has(options, "--preview") => room_previews(root)?,
+        "rooms" if options.len() == 1 && has(options, "--mac") => room_mac(root)?,
         "starter" if known => starter(root, browser)?,
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,

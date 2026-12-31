@@ -10,6 +10,12 @@ typedef void (*RendRest)(void *state, bool resting);
 void rend_on_rest(void *state, RendRest rest);
 void rend_on_send(void *state, RendSend send);
 bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t count);
+// Right before each tick of live play takes its messages. Hand over there what arrived since the last one. A tick that ends a rest
+// takes what waited and does not ask.
+typedef void (*RendTick)(void *state);
+void rend_on_tick(void *state, RendTick tick);
+// How many more messages fit before the next tick takes them. A full queue stops the game.
+uint32_t rend_room(void *state);
 
 // For a world that keeps a rend.Server, as the browser's adapter has onAsk and facts. `run` and `number` together name a request
 // for as long as the player is open, also when it is sent again. One that is `latest` is worth nothing once a newer one is there.

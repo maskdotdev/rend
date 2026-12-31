@@ -1,0 +1,245 @@
+// What someone types into the text fields of a game, from the letter on the screen to the message that the world gets. The
+// player owns the fields, their focus, their selection and what an input method has not decided yet. Everything that these
+// rules need from it comes in as numbers and text, so they know no window, no keyboard and no clock.
+//
+// They are the rules of platform/web/typing.mjs, so a game hears the same from a Mac as from a page.
+namespace editing
+
+// How many fields a game has and how many bytes fit into one. A build puts in what the game asks for.
+const FIELDS: u64 = 4
+const BYTES: u64 = 200
+
+// The message of engine/src/typing.blood: a field, a state and a byte count, then the UTF-8 line, low byte first.
+const KIND: u32 = 3
+const EDITING: u32 = 0
+const FINISHED: u32 = 1
+const LEFT: u32 = 2
+const FOCUSED: u32 = 3
+
+// The layout of rend.Form: a count and two more numbers, twelve for each line, then the text of all lines.
+const HEADER: u64 = 3
+const LINE: u64 = 12
+
+const WAITING: u64 = 64
+
+/// What `edit` answers when nothing more may wait.
+pub const FULL: u32 = 0xffffffff
+
+/// A field as it stands on the screen. `shown` is what the game last wanted in it.
+@derive(Copy) @repr(C)
+priv struct Line { id: u32 = 0, born: u32 = 0, waiting: u32 = 0, known: u32 = 0, bytes: u32 = 0, shown: [u8; 200] = [0; 200] }
+
+/// A message that the game has not heard. `born` tells a field from an earlier one with the same id.
+@derive(Copy) @repr(C)
+priv struct Entry { born: u32 = 0, stamp: u32 = 0, id: u32 = 0, state: u32 = 0, bytes: u32 = 0, text: [u8; 200] = [0; 200] }
+
+/// Everything that waits, and what is known of each field. The host keeps it and never looks inside. All zeros is an empty one.
+@repr(C)
+pub struct Desk {
+    priv open: u32 = 0, priv scene: u32 = 0, priv first: u32 = 0, priv count: u32 = 0, priv last: u32 = 0,
+    priv lines: [Line; 4] = [Line {}; 4], priv entries: [Entry; 64] = [Entry {}; 64]
+}
+
+/// Another run begins. Its fields are others, whatever they are called.
+pub fn close(mut d: Desk) {
+    d.open = 0
+    d.first = 0
+    d.count = 0
+    for i in 0..FIELDS { d.lines[i] = Line {} }
+}
+
+/// Another scene closes every field and drops what waits. Says whether that happened, since the host then does the same.
+pub fn turn(mut d: Desk, scene: u32) -> bool {
+    if d.open == 1 && d.scene == scene { return false }
+    close(mut d)
+    d.open = 1
+    d.scene = scene
+    true
+}
+
+/// Takes the list that the game made, or says what is wrong with it. `status` is every answer of `rend.fields` since the last call.
+pub fn accept(mut d: Desk, form: [u32], status: u32, width: u32, height: u32) -> str {
+    if status & 2 != 0 { return "Increase typing.fields in export.json to fit the form." }
+    if status & 4 != 0 { return "A password never belongs in a field. Sign in on the page before the game." }
+    if status & 8 != 0 { return "Choose text, number, search or email for the field kind." }
+    if status & 16 != 0 { return "Use a label up to 256 bytes and UTF-8 text within the field limit and typing.bytes." }
+    let count = form[0].to_u64()
+    for i in 0..count {
+        let id = word(form, i, 0)
+        for other in 0..i { if word(form, other, 0) == id { id = 0 } }
+        if id == 0 { return "Give each text field a different positive id." }
+        // A place before the stage is a very large number here, so it also lies behind the end.
+        let (x, y) = (word(form, i, 1).to_u64(), word(form, i, 2).to_u64())
+        let (w, h) = (word(form, i, 3).to_u64(), word(form, i, 4).to_u64())
+        let size = word(form, i, 5).to_u64()
+        if w == 0 || h == 0 || x + w > width.to_u64() || y + h > height.to_u64() || size == 0 || size > h ||
+            word(form, i, 7) & 255 != 255 {
+            return "Keep the field and letters on stage and give the field an opaque background."
+        }
+        let blank = true
+        for at in start(form, i)..word(form, i, 10).to_u64() { if letter(form, at) > 32 { blank = false } }
+        for at in word(form, i, 10).to_u64()..word(form, i, 11).to_u64() {
+            if letter(form, at) == 10 || letter(form, at) == 13 { blank = true }
+        }
+        if blank { return "Give each field a label and one line of text." }
+    }
+    // A field that the game took away is forgotten. What was typed into it still arrives.
+    for i in 0..FIELDS { if place(form, d.lines[i].id) is .None { d.lines[i] = Line {} } }
+    for i in 0..count {
+        let id = word(form, i, 0)
+        if d.slot(id) is .Some(_) { continue }
+        for free in 0..FIELDS {
+            if d.lines[free].id == 0 {
+                d.last += 1
+                d.lines[free] = Line { id, born: d.last }
+                break
+            }
+        }
+    }
+    ""
+}
+
+/// The game may make room before the first letter. It gets no text, since it may be about to change its own. False when
+/// nothing more may wait.
+pub fn focus(mut d: Desk, id: u32) -> bool {
+    let .Some(i) = d.slot(id) else { return true }
+    if d.count.to_u64() == WAITING { return false }
+    let at = d.push()
+    d.entries[at] = Entry { born: d.lines[i].born, stamp: d.last, id, state: FOCUSED }
+    true
+}
+
+/// Someone changed a field, finished it or left it. `units` holds the whole line as UTF-16. It becomes one line that fits the
+/// field, and the answer is how many of its units are left. FULL when nothing more may wait.
+pub fn edit(mut d: Desk, form: [u32], id: u32, state: u32, mut units: [u16], used: u32) -> u32 {
+    let (.Some(i), .Some(at)) = (d.slot(id), place(form, id)) else { return used }
+    // Whoever leaves before the game heard that they came was never there.
+    let again = false
+    if d.count > 0 {
+        let newest = d.entries[(d.first + d.count - 1).to_u64() % WAITING]
+        again = newest.born == d.lines[i].born && (newest.state == EDITING || newest.state == FOCUSED && state == LEFT)
+    }
+    if again { d.count -= 1 } else if d.count.to_u64() == WAITING { return FULL }
+    let to = d.push()
+    d.entries[to] = Entry { born: d.lines[i].born, stamp: d.last, id, state }
+    let (left, bytes) = fit(mut units, used.to_u64(), word(form, at, 9).to_u64(), mut d.entries[to].text)
+    d.entries[to].bytes = bytes.to_u32()
+    d.lines[i].waiting = d.last
+    left.to_u32()
+}
+
+/// Writes the oldest message that waits into the batch of a tick and returns its length, or 0. It waits until `taken`, since
+/// a tick may not count.
+pub fn take(d: Desk, mut batch: [u32]) -> u32 {
+    if d.count == 0 { return 0 }
+    let e = d.entries[d.first.to_u64()]
+    let n = e.bytes.to_u64()
+    let words = 5 + (n + 3) / 4
+    if batch.len() < words { return 0 }
+    batch[0] = KIND
+    batch[1] = words.to_u32() - 2
+    batch[2] = e.id
+    batch[3] = e.state
+    batch[4] = e.bytes
+    for i in 5..words { batch[i] = 0 }
+    for i in 0..n { batch[5 + i / 4] |= e.text[i].to_u32() << ((i % 4).to_u32() * 8) }
+    words.to_u32()
+}
+
+/// The tick with that message counted.
+pub fn taken(mut d: Desk) {
+    if d.count == 0 { return }
+    let e = d.entries[d.first.to_u64()]
+    d.first = ((d.first + 1).to_u64() % WAITING).to_u32()
+    d.count -= 1
+    for i in 0..FIELDS {
+        if d.lines[i].waiting != 0 && d.lines[i].waiting == e.stamp {
+            d.lines[i].waiting = 0
+            // Enter and a new focus may both come before the game gets a tick to clear a chat line.
+            if e.state != EDITING { d.lines[i].known = 0 }
+        }
+    }
+}
+
+/// What a person does with a field: nothing, writing in it, or choosing letters that an input method has not decided yet.
+@derive(Copy, Eq)
+pub enum Hand { Away, Writing, Choosing }
+
+/// Whether the text of the game belongs into field number `at` now. An older echo never replaces a newer edit. A text that
+/// changed after the game heard the last one is its reply.
+pub fn shows(mut d: Desk, form: [u32], at: u32, hand: Hand) -> bool {
+    let i = at.to_u64()
+    if i >= form[0].to_u64() { return false }
+    let .Some(to) = d.slot(word(form, i, 0)) else { return false }
+    let from = word(form, i, 10).to_u64()
+    let n = word(form, i, 11).to_u64() - from
+    let same = d.lines[to].known == 1 && d.lines[to].bytes.to_u64() == n
+    for b in 0..n {
+        let c = letter(form, from + b)
+        if d.lines[to].shown[b] != c { same = false; d.lines[to].shown[b] = c }
+    }
+    d.lines[to].known = 1
+    d.lines[to].bytes = n.to_u32()
+    d.lines[to].waiting == 0 && (hand == .Away || hand == .Writing && !same)
+}
+
+priv fn Desk.slot(d: Desk, id: u32) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..FIELDS { if d.lines[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Makes room behind the last message and gives it the next stamp.
+priv fn Desk.push(mut d: Desk) -> u64 {
+    let at = (d.first + d.count).to_u64() % WAITING
+    d.count += 1
+    d.last += 1
+    at
+}
+
+priv fn word(form: [u32], line: u64, at: u64) -> u32 { form[HEADER + line * LINE + at] }
+
+priv fn start(form: [u32], line: u64) -> u64 { if line == 0 { 0 } else { word(form, line - 1, 11).to_u64() } }
+
+priv fn letter(form: [u32], at: u64) -> u8 { ((form[HEADER + FIELDS * LINE + at / 4] >> ((at % 4).to_u32() * 8)) & 255).to_u8() }
+
+priv fn place(form: [u32], id: u32) -> Option<u64> {
+    for i in 0..form[0].to_u64() { if word(form, i, 0) == id { return .Some(i) } }
+    .None
+}
+
+/// Makes one line of the units and writes it as UTF-8, up to the last whole character that fits into `limit` bytes. Returns the
+/// units and the bytes. A line break becomes a space, as in a browser, and half of a pair the sign for a missing character.
+priv fn fit(mut units: [u16], used: u64, limit: u64, mut text: [u8]) -> (u64, u64) {
+    let (i, left, bytes) = (0u64, 0u64, 0u64)
+    while i < used {
+        let c = units[i].to_u32()
+        let next = if i + 1 < used { units[i + 1].to_u32() } else { 0 }
+        i += 1
+        if c == 13 && next == 10 { i += 1 }
+        if (c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029 { c = 32 }
+        if c >= 0xd800 && c < 0xe000 {
+            if c < 0xdc00 && next >= 0xdc00 && next < 0xe000 {
+                c = 0x10000 + ((c - 0xd800) << 10) + (next - 0xdc00)
+                i += 1
+            } else { c = 0xfffd }
+        }
+        let size: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if bytes + size > limit { break }
+        match size {
+            1 => { text[bytes] = c.to_u8() },
+            2 => { text[bytes] = (0xc0 | c >> 6).to_u8() },
+            3 => { text[bytes] = (0xe0 | c >> 12).to_u8() },
+            _ => { text[bytes] = (0xf0 | c >> 18).to_u8() },
+        }
+        for k in 1..size { text[bytes + k] = (0x80 | ((c >> ((size - 1 - k).to_u32() * 6)) & 63)).to_u8() }
+        bytes += size
+        if c < 0x10000 { units[left] = c.to_u16() } else {
+            units[left] = (0xd800 + ((c - 0x10000) >> 10)).to_u16()
+            left += 1
+            units[left] = (0xdc00 + ((c - 0x10000) & 0x3ff)).to_u16()
+        }
+        left += 1
+    }
+    (left, bytes)
+}

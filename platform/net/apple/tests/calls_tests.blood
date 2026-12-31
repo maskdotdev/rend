@@ -1,0 +1,214 @@
+namespace sockets
+
+// A Mac calls a server of ngtcp2's over the QUIC of its own system. `MS` and the like are in sockets_tests.blood.
+
+/// Opens a line and waits until it says that it is open or over, or for so many milliseconds.
+fn called(mut l: Line, port: u16, name: str, authority: [u8], ms: u64) needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let end = std.sys.Clock.now() + ms * MS
+    l.dial(std.sys.SocketAddr.localhost(port), false, name, authority, std.sys.Clock.now())
+    while !l.is_open() && !l.is_dead() && std.sys.Clock.now() < end {
+        l.rest(end, std.sys.Clock.now())?
+        let _ = l.hear(std.sys.Clock.now())
+    }
+}
+
+/// What comes in so many milliseconds, or until there are so many messages.
+fn heard(mut l: Line, most: u64, ms: u64) -> Vec<Message> needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let all: Vec<Message> = []
+    let end = std.sys.Clock.now() + ms * MS
+    while all.len() < most && std.sys.Clock.now() < end {
+        l.flush(std.sys.Clock.now())
+        l.rest(end, std.sys.Clock.now())?
+        for m in move l.hear(std.sys.Clock.now()) { all.push(move m) }
+    }
+    all
+}
+
+fn channels() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    if !l.is_open() { return "never opened" }
+    for channel in [0u8, 1, 2, net.LOOSE] {
+        let bytes = std.bytes.Bytes.new()
+        for i in 0u64..(if channel == net.LOOSE { 1000u64 } else { 4000 }) { bytes.push_byte(((i * 7 + channel.to_u64()) & 255).to_u8()) }
+        l.say(channel, bytes)
+    }
+    let began = std.sys.Clock.now()
+    let back = heard(mut l, 4, 3000)?
+    // Between two pictures a program rests. What comes has to wake it.
+    if std.sys.Clock.now() > began + 2000 * MS { return "it slept through the answer" }
+    if back.len() != 4 { return "${back.len()} of 4 came back" }
+    for m in back {
+        if m.bytes.len() != (if m.channel == net.LOOSE { 1000u64 } else { 4000 }) { return "${m.bytes.len()} bytes came back on ${m.channel}" }
+        for i in 0..m.bytes.len() { if m.bytes.view_of()[i] != ((i * 7 + m.channel.to_u64()) & 255).to_u8() { return "something else came back on ${m.channel}" } }
+    }
+    let (out, into) = l.bytes()
+    if out < 13_000 || into < 13_000 { return "${out} and ${into} bytes were counted" }
+    ""
+}
+
+test "the system's own QUIC carries every channel both ways" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { channels()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+/// Whether anything comes of a call that expects this certificate.
+fn trusts(authority: [u8]) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    called(mut l, PORT, "room.test", authority, 3000)?
+    if l.is_open() { "open" } else if l.is_dead() { "refused" } else { "silent" }
+}
+
+test "a server with another certificate is refused" {
+    if PORT > 0 {
+        provide { quic.Native, std.sys.Host } {
+            let hash = (try { pin_of(std.bytes.of_str(SHOWN))? } catch { Trouble { .. } => .None }) ?? []
+            assert hash.len() == 32
+            assert (try { trusts(hash)? } catch { Trouble { why } => why }) == "open"
+            hash[31] ^= 1
+            assert (try { trusts(hash)? } catch { Trouble { why } => why }) == "refused"
+        }
+    }
+}
+
+test "without a hash the system decides whom it trusts" {
+    // The server has made its certificate itself, so nobody the system knows has signed it.
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { trusts([])? } else { "refused" } } catch { Trouble { why } => why }) == "refused" }
+}
+
+/// The first packet of the first call gets lost, and what the system repeats is refused by every server.
+fn lossy() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    let began = std.sys.Clock.now()
+    called(mut l, LOSSY, "room.test", std.bytes.of_str(SHOWN), 1900)?
+    if !l.is_open() { return "nobody answered" }
+    if std.sys.Clock.now() < began + 300 * MS { return "nothing got lost, so this says nothing" }
+    // A second call was made beside the first. Now only one of them may be left.
+    let _ = heard(mut l, 1, 1500)?
+    l.say(1, bytes_of("how many"))
+    let back = heard(mut l, 1, 2000)?
+    if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "1" { "" } else { "the server has other lines too" }
+}
+
+test "a call whose first packet gets lost is made again" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { lossy()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+/// Everybody who was called has answered by the end. Only one of them may still think that somebody is there.
+fn alone(port: u16) -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    called(mut l, port, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    if !l.is_open() { return "never opened" }
+    let _ = heard(mut l, 1, 1500)?
+    l.say(1, bytes_of("how many"))
+    let back = heard(mut l, 1, 3000)?
+    if back.len() == 1 && std.text.from_utf8_lossy(back[0].bytes.view_of()) == "1" { "" } else { "one player has several lines" }
+}
+
+test "whoever was answered calls no more" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { alone(ALONE)? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+test "over a slow line only one of two calls stays" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { alone(SLOW)? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+fn ends() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    // One of them has said something, the other has only listened so far.
+    let l = Line.new()?
+    defer l.close()
+    let quiet = Line.new()?
+    defer quiet.close()
+    called(mut l, LEAVING, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    called(mut quiet, LEAVING, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    if !quiet.is_open() { return "never opened" }
+    l.say(1, bytes_of("bye"))
+    let _ = heard(mut l, 1, 500)?
+    let _ = heard(mut quiet, 1, 500)?
+    if !l.is_dead() { "who had said something noticed nothing" } else if !quiet.is_dead() { "who had only listened noticed nothing" } else { "" }
+}
+
+test "a server that hangs up ends the line at once" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { ends()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+const FEW: str = "This says nothing, because only"
+
+/// Says one datagram after the other and never listens. Of what comes back, only the newest may be kept.
+fn deaf() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    for n in 0u32..1200 {
+        let bytes = std.bytes.Bytes.from_vec(Vec.filled(200, 7u8))
+        bytes.push_u32_le(n)
+        l.say(net.LOOSE, bytes)
+        l.flush(std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+    }
+    std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
+    let back = l.hear(std.sys.Clock.now())
+    // With fewer, nobody could tell whether any was thrown away.
+    if back.len() < 256 { return "$FEW ${back.len()} came back" }
+    if back.len() > 256 { return "${back.len()} were kept" }
+    if std.bytes.load_u32_le(back[back.len() - 1].bytes.view_of(), 200) < 1150 { return "the newest was thrown away" }
+    ""
+}
+
+/// On a busy computer newer movements take the place of older ones before they leave, so it may need another try.
+fn newest() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let why = ""
+    for _ in 0u64..5 {
+        why = deaf()?
+        if !why.starts_with(FEW) { return why }
+    }
+    why
+}
+
+test "whoever does not listen keeps only the newest movements" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { newest()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+/// What a server says on a stream waits there until the program has taken what came before.
+fn full() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?
+    for _ in 0..100 { l.say(2, std.bytes.Bytes.from_vec(Vec.filled(4000, 7u8))) }
+    l.flush(std.sys.Clock.now())
+    std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
+    let first = l.hear(std.sys.Clock.now()).len()
+    if first > 17 { return "${first} messages were waiting" }
+    let rest = heard(mut l, 100 - first, 3000)?
+    if first + rest.len() == 100 { "" } else { "${first + rest.len()} of 100 came back" }
+}
+
+test "a stream waits until the program has read what came" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { full()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+/// Calls again and again, as a player without a network does.
+fn many() -> str needs { quic.Native, std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    let l = Line.new()?
+    defer l.close()
+    let before = open_files()?
+    for i in 0..60 {
+        if i % 2 == 0 { called(mut l, PORT, "room.test", std.bytes.of_str(SHOWN), 3000)?; if !l.is_open() { return "call ${i} never opened" } }
+        else { l.dial(std.sys.SocketAddr.localhost(1), i % 4 == 1, "room.test", [], std.sys.Clock.now()) }
+    }
+    l.hang_up()
+    std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
+    let after = open_files()?
+    if after > before + 5 { "${after - before} files are still open" } else { "" }
+}
+
+fn open_files() -> u64 needs { std.sys.Fs } fails { Trouble } {
+    (std.sys.Fs.list("/dev/fd") catch { e => fail Trouble { why: "${e}" } }).len()
+}
+
+test "calls leave nothing behind" {
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { many()? } else { "" } } catch { Trouble { why } => why }) == "" }
+}

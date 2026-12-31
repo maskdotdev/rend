@@ -1,0 +1,89 @@
+namespace room_live
+
+// Some players of a lab match can run outside the container, on the Mac, whose own QUIC no container has. Docker publishes
+// ports for them there, on the loopback alone. Behind those, their packets take the same lossy wire as everybody's:
+//
+//   the Mac  <->  eth0, to1 of the container  <->  door, way of player 1  <->  p1 wire r1  <->  way1 of the server
+//
+// Docker hands on UDP packets one by one. A TCP connection ends at Docker and another one goes on from there, so for a
+// WebSocket the losses of the wire meet Linux's TCP and not the Mac's.
+
+const PORTS: u64 = 33 // that a match publishes: for each seat one for the room and one for the desk, and one for the clock
+
+/// Where player `who` outside finds the room, and the desk one further.
+fn Job.gate(j: Job, who: u64) -> u64 { j.base + who * 2 }
+fn Job.bell(j: Job) -> u64 { j.base + PORTS - 1 }
+
+/// Lays the way from outside to a player's place in the network.
+fn street(j: Job, s: u64) needs { std.sys.Process } fails { Stuck } {
+    let net = "player${s}"
+    let yard = "10.78.${s}"
+    for line in [
+        "link add to${s} mtu 1500 type veth peer name door netns ${net} mtu 1500", "addr add ${yard}.1/24 dev to${s}", "link set to${s} up",
+        "-n ${net} addr add ${yard}.2/24 dev door", "-n ${net} link set door up"
+    ] { ip(line)? }
+    let _ = tool("ethtool", split("-K to${s} tso off gso off gro off"))?
+    ip("netns exec ${net} ethtool -K door tso off gso off gro off")?
+    ip("netns exec ${net} iptables -w -t nat -A PREROUTING -i door -j DNAT --to-destination 10.77.${s}0.1")?
+    ip("netns exec ${net} iptables -w -t nat -A POSTROUTING -o way -j MASQUERADE")?
+    nat("POSTROUTING -o to${s} -j MASQUERADE")?
+    let gate = j.gate(s - 1)
+    for (kind, port, to) in [("udp", gate, PORT), ("tcp", gate, PORT), ("tcp", gate + 1, PORT + 1)] { nat("PREROUTING -i eth0 -p ${kind} --dport ${port} -j DNAT --to-destination ${yard}.2:${to}")? }
+}
+
+fn nat(rule: str) needs { std.sys.Process } fails { Stuck } { let _ = tool("iptables", split("-w -t nat -A ${rule}"))? }
+
+/// Bytes that a player's own card has sent, with everything that a network adds.
+fn street_sent(who: u64) -> u64 needs { std.sys.Process } fails { Stuck } {
+    counted(tool("ip", split("netns exec player${who + 1} cat /proc/net/dev"))?, "way").1
+}
+
+/// From some second on the network of these players lets no UDP through, in one direction or the other. Nobody is told.
+fn site_mute(j: Job) needs { std.sys.Process } fails { Stuck } {
+    for s in 1..j.players + 1 {
+        if s <= j.muted { ip("-n wire rule add iif p${s} ipproto 17 blackhole")? }
+        if s + j.deaf > j.players { ip("-n wire rule add iif r${s} ipproto 17 blackhole")? }
+    }
+}
+
+/// Gives a player outside another address, as if their computer had moved to another network. Linux forgets every
+/// connection that had the old one, and the next packet comes from the new one.
+fn street_move(s: u64, odd: bool) needs { std.sys.Process } fails { Stuck } {
+    let (old, new) = if odd { (2u64, 3u64) } else { (3u64, 2u64) }
+    ip("-n wire neigh replace 10.77.${s}1.${new} lladdr ${mac(s, 1, 2)} dev p${s} nud permanent")?
+    ip("-n player${s} addr del 10.77.${s}1.${old}/24 dev way")?
+    ip("-n player${s} addr add 10.77.${s}1.${new}/24 dev way")?
+    // The way out went with the old address.
+    ip("-n player${s} route replace default via 10.77.${s}1.1")?
+}
+
+/// What happens to the ways of some players while they play.
+fn play_troubles(j: Job) needs { std.sys.Process, std.sys.Clock } fails { Stuck } {
+    let odd = true
+    for second in 1..j.seconds {
+        rests(j.zero + second * SECOND)
+        if second == j.since { site_mute(j)? }
+        if j.moves > 0 && second > 5 && second % j.moves == 0 && second + 5 < j.seconds {
+            for i in 1..j.mac + 1 { street_move(j.pages + i, odd)? }
+            odd = !odd
+        }
+    }
+}
+
+/// Tells the programs outside what time it is here, for as long as the match goes on. The two systems count from different
+/// moments, and what a picture showed has to be compared with what the server knew then.
+fn play_bell(j: Job) needs { std.sys.Net, std.sys.Clock } fails { Stuck } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(j.bell().to_u16())) catch { e => fail Stuck { why: "The clock cannot be asked: ${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail Stuck { why: "${e}" } }
+    let into = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < j.end() + SECOND * 10 {
+        into.clear()
+        let from = std.sys.Net.recv_from(fd, mut into, 64) catch { _ => { std.sys.Clock.sleep(std.time.Duration { ns: 50_000 }); continue } }
+        if into.view_of() == std.bytes.of_str("over").view_of() { return }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(into.view_of())
+        out.push_u64_le(std.sys.Clock.now())
+        let _ = std.sys.Net.send_to(fd, from.addr, out.view_of()) catch { _ => 0 }
+    }
+}
