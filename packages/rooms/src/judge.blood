@@ -23,7 +23,14 @@ pub struct Judge {
     priv first: u32 = 0
 }
 
-struct Truth { full: u32 = 0, plain: u32 = 0, x: i32 = 0, y: i32 = 0, stands: bool = false, came: u8 = 0 }
+/// What one seat was shown in one tick, and where its own body stood.
+pub struct Truth {
+    priv full: u32 = 0, priv plain: u32 = 0, priv came: u8 = 0,
+    pub x: i32 = 0, pub y: i32 = 0, pub stands: bool = false,
+    // A window draws the positions of one tick beside the changes of a later one, so for a window each part has a number of
+    // its own: what moves, the same without decoration, and what is kept.
+    pub moves: u32 = 0, pub bare: u32 = 0, pub kept: u32 = 0
+}
 
 /// Plays everything that is left of the recording and notes what each seat was allowed to see. `taps` is what was sent.
 pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Vec<u32>) -> Judge fails { Parted } {
@@ -46,8 +53,11 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
                 let s = sight(v, r.plan.shapes, true)
                 let kept = s.kept.digest(r.plan.shapes, r.tick)
                 t.full = s.newest.digest(r.plan.shapes, kept)
+                t.moves = s.newest.digest(r.plan.shapes, 0)
+                t.kept = s.kept.digest(r.plan.shapes, 0)
                 let bare = s.newest.without_decoration(r.plan.shapes)
                 t.plain = bare.digest(r.plan.shapes, kept)
+                t.bare = bare.digest(r.plan.shapes, 0)
                 t.came = bare.newer_than(known[seat], r.plan.shapes)
                 known[seat] = move bare
                 let seen = Seen { seat, tick: r.tick, steers: r.tick, shapes: r.plan.shapes.clone(), newest: s.newest.clone(), kept: s.kept.clone() }
@@ -78,7 +88,8 @@ pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Ve
     j
 }
 
-fn Judge.at(j: Judge, tick: u32, seat: u8) -> Option<Truth> {
+/// What the rules say about this seat in this tick, if the recording has it.
+pub fn Judge.at(j: Judge, tick: u32, seat: u8) -> Option<Truth> {
     if tick < j.first || tick >= j.first + j.ticks || seat.to_u64() >= j.seats { return .None }
     .Some(j.expected[(tick - j.first).to_u64() * j.seats + seat.to_u64()])
 }

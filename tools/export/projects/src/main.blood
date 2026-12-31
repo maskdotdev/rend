@@ -96,6 +96,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5], args[6], args[7])? }
     if op == "h3" && args.len() == 3 { return hall_h3(root)? }
+    if op == "match" && args.len() == 4 { return room_lab_built(root, room_game_in(root, args[3], args[3])?)? }
     if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
     if op == "computer" && args.len() == 3 { return computer_here().encode() }
     if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
