@@ -126,6 +126,7 @@ impl rend.play.Game for World {
 | `room.state` | what a title screen shows, see below |
 | `room.seat`, `room.tick` | the own seat, and the tick that the player steers now |
 | `room.swimmer(slot)` | one record as this step draws it, or `.None`. There is a function for each record of `shows`, with its name in lowercase. A record that stays and has no key, such as a purse, needs no slot: `room.purse()` |
+| `room.phase()` | how much of that tick is over, in 65536ths. Something that moves by a formula is between `tick - 1` and `tick` |
 | `room.own()` | the own body exactly as the rules will have it in `room.tick`, without smoothing |
 | `room.then_swimmer(slot)` | where the room will see it when it judges what is asked for in this step |
 | `room.ask(…)` | asks for something, after `step`. It arrives once, or the room is gone. False if nobody can be asked now, or if this step asked for too much already |

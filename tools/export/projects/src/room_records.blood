@@ -170,7 +170,7 @@ priv fn room_place(name: str, one: std.json.Value, way: str, keys: u64, names: [
 }
 
 /// What a window calls by these names already.
-priv const ROOM_WORDS: [str; 16] = ["state", "seat", "tick", "drawn", "inside", "past", "kept", "once", "join", "leave", "ask", "send", "receive", "step", "own", "told"]
+priv const ROOM_WORDS: [str; 17] = ["state", "seat", "tick", "phase", "drawn", "inside", "past", "kept", "once", "join", "leave", "ask", "send", "receive", "step", "own", "told"]
 /// How many pictures a window remembers, as in packages/rooms/src/window.blood, and how many words of a world this may take.
 priv const ROOM_PICTURES: u64 = 12
 priv const ROOM_WIDE: u64 = 16_384
@@ -252,6 +252,7 @@ priv fn room_window(package: str, me: str, seats: u64, body: u64, places: [RoomP
     out.push("pub fn Window.leave(mut w: Window) { w.inside.leave(); w.told() }")
     out.push("pub fn Window.ask<T: rooms.Record>(mut w: Window, r: T) -> bool { w.inside.ask<T>(r) }")
     out.push("pub fn Window.own(w: Window) -> Option<$me> { w.inside.mine<$me>() }")
+    out.push("pub fn Window.phase(w: Window) -> u32 { w.inside.phase }")
     out.push("priv fn Window.told(mut w: Window) { w.state = w.inside.state; w.seat = w.inside.seat; w.tick = w.inside.tick }")
     for line in calls { out.push(line.clone()) }
     out.push("")

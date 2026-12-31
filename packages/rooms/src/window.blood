@@ -48,7 +48,8 @@ pub struct Inside {
     pub aim: u32 = 0, // the picture that is drawn. The room judges a shot by it
     priv joins: u32 = 0, priv within: u32 = 0, priv known: u32 = 0,
     priv news: u32 = 0, priv called: u32 = 0,
-    priv due: u32 = 0, priv steers: u32 = 0, priv shown: u32 = 0, priv part: u32 = 0, priv phase: u32 = 0,
+    priv due: u32 = 0, priv steers: u32 = 0, priv shown: u32 = 0, priv part: u32 = 0,
+    pub phase: u32 = 0, // how much of `tick` is over in this step, in 65536ths
     priv place: u32 = 0, // of the newest picture
     priv pressed: u32 = 0, // keys that went down since the last tick, so that a short press is never lost
     priv held: u32 = 0, priv holds: [u32; 64] = [0u32; 64],
