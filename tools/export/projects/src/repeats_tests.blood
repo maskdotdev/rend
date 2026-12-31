@@ -377,7 +377,7 @@ priv fn quilt_troubles(p: Pond, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
     let url = "file://${html_build(p.root, p.project, options.finish())?}?test"
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
     // Without a name and without the options the numbers stay the same, also on a new card.
-    for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#.clone()] {
+    for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#] {
         let tab = quilt_opened(mut c, url, starts)?
         c.until(tab, PAGE_READY, "ready")?
         let _ = c.ask(tab, "advance(40)")?
