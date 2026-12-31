@@ -37,6 +37,26 @@ test "a player who takes a recorded seat keeps the same life, place and bread" {
     assert all[0].first == 500 && played(bytes.view_of(), 500) == .Ok(h.tick)
 }
 
+test "whoever comes back into a continued room sees everybody, as before" {
+    let m = pond_match(4, 3, Road { delay_ms: 30 })
+    m.run(4000, pond_words)
+    let tape = m.tape(pond_words)
+    let (h, shop) = continued(tape.view_of(), 200) catch { e => { assert e.why == ""; return } }
+    m.restart(9)
+    m.host = move h
+    m.shop = move shop
+    m.fill()
+    for i in 0..3u64 { m.admit(i) }
+    m.run(2000, pond_words)
+    assert m.host.tick > 200 && m.host.count.wrong == 0
+    for g in m.guests {
+        assert g.playing() && g.wrong == 0 && g.seen.tick > 200
+        let seats = [d.seat for d in g.seen.all<Swims>()]
+        assert seats == [0, 1, 2]
+        assert g.seen.all<Owns>() == [Owns { bread: m.host.room.ducks[g.seen.seat].bread }]
+    }
+}
+
 test "a resumed shop answers only what was on its way, even at the end of a recording" {
     let m = pond_match(4, 1, Road {})
     m.shop_ms = 350

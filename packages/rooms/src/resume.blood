@@ -25,7 +25,8 @@ pub fn Host.resumed<R: Room + std.Storable, S: Shop + std.Storable>(move plan: P
     if Room.over<R>(r.room) { fail Parted { tick: at, why: "The match has ended already." } }
     let stamp = r.plan.stamp()
     if tape.on && tape.stamp != stamp { fail Parted { tick: at, why: "The new recording belongs to a different room." } }
-    let h = Host<R> { room: r.room, plan: r.plan, tick: at, stamp, tape: move tape, store: r.store }
+    let forms = compile_forms(r.plan.shapes)
+    let h = Host<R> { room: r.room, plan: r.plan, tick: at, stamp, forms: move forms, tape: move tape, store: r.store }
     for i in 0..r.seats.len() {
         let s = r.seats[i]
         h.places.push(Place { taken: s.taken, who: s.who, life: s.life, gone: at })

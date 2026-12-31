@@ -106,6 +106,7 @@ priv const ROOM_GUARDS: [Guard; 163] = [
     Guard { name: "a seat keeps its player", file: "rooms/resume", from: "who: s.who, life: s.life", to: "who: 0, life: s.life", finds: "a player who takes a recorded seat" },
     Guard { name: "a seat keeps its life", file: "rooms/resume", from: "life: s.life, gone: at", to: "life: s.life + 1, gone: at", finds: "a player who takes a recorded seat" },
     Guard { name: "the wait begins at the recorded tick", file: "rooms/resume", from: "gone: at", to: "gone: 0", finds: "a player who takes a recorded seat" },
+    Guard { name: "a continued room knows its records", file: "rooms/resume", from: "forms: move forms, tape", to: "forms: [], tape", finds: "whoever comes back into a continued room" },
     Guard { name: "orders go on counting", file: "rooms/resume", from: "store: r.store", to: "store: Store {}", finds: "a player who takes a recorded seat" },
     Guard { name: "the shop answers what is still on its way", file: "rooms/resume", from: "in move pending {", to: "in move pending { break;", finds: "a resumed shop answers" },
     Guard { name: "what was answered stays answered", file: "rooms/resume", from: "a.0 != l.number", to: "true", finds: "a resumed shop answers" },

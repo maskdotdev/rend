@@ -125,7 +125,7 @@ pub struct Host<R: Room> {
     pub over: bool = false,
     pub count: Count = Count {},
     pub tape: Tape = Tape {},
-    priv forms: Vec<Form> = [],
+    priv forms: Vec<Form>, // of the plan. Without them the room would show nobody anything, so they have no default
     priv scratch_seats: Vec<Seat> = [],
     priv scratch_view: View = View {},
     priv scratch_sight: Sight = Sight {},
