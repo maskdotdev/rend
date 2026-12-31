@@ -149,7 +149,7 @@ priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process,
             .Ok(ran) => {
                 let told = "${ran.out}${ran.err}"
                 need(told.contains("picked=1 executed=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
-                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()) }
+                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()); say("Without \"${g.name}\" nobody noticed:\n$told") }
             }
         }
     }
@@ -381,7 +381,7 @@ priv fn room_mac(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
             .Ok(ran) => {
                 let told = "${ran.out}${ran.err}"
                 need(told.contains("picked=1 executed=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
-                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()) }
+                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()); say("Without \"${g.name}\" nobody noticed:\n$told") }
             }
         }
     }

@@ -135,6 +135,8 @@ test "a server that hangs up ends the line at once" {
     provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { ends()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
+const FEW: str = "This says nothing, because only"
+
 /// Says one datagram after the other and never listens. Of what comes back, only the newest may be kept.
 fn deaf() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     let l = Line.new()?
@@ -149,14 +151,25 @@ fn deaf() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
     }
     std.sys.Clock.sleep(std.time.Duration { ns: 200_000_000 })
     let back = l.hear(std.sys.Clock.now())
-    if back.len() < 200 { return "only ${back.len()} came back, so this says nothing" }
+    // With fewer, nobody could tell whether any was thrown away.
+    if back.len() < 256 { return "$FEW ${back.len()} came back" }
     if back.len() > 256 { return "${back.len()} were kept" }
     if std.bytes.load_u32_le(back[back.len() - 1].bytes.view_of(), 200) < 1150 { return "the newest was thrown away" }
     ""
 }
 
+/// On a busy computer newer movements take the place of older ones before they leave, so it may need another try.
+fn newest() -> str needs { quic.Native, std.sys.Clock } fails { Trouble } {
+    let why = ""
+    for _ in 0u64..5 {
+        why = deaf()?
+        if !why.starts_with(FEW) { return why }
+    }
+    why
+}
+
 test "whoever does not listen keeps only the newest movements" {
-    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { deaf()? } else { "" } } catch { Trouble { why } => why }) == "" }
+    provide { quic.Native, std.sys.Host } { assert (try { if PORT > 0 { newest()? } else { "" } } catch { Trouble { why } => why }) == "" }
 }
 
 /// What a server says on a stream waits there until the program has taken what came before.
