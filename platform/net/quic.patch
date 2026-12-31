@@ -1,8 +1,43 @@
 diff --git a/conn.blood b/conn.blood
-index 134ce6a..e38cca2 100644
+index 134ce6a..1dba178 100644
 --- a/conn.blood
 +++ b/conn.blood
-@@ -795,11 +795,16 @@ pub fn Connection.recv_datagram(
+@@ -291,6 +291,34 @@ priv fn conn_write_batch_with_remotes_into(
+     PacketBatch { packet_count: pkts_out.to_u64(), total_bytes: bytes_out.to_u64() }
+ }
+ 
++/// Internal zero-memset batch packet writer into caller-provided output slices.
++priv fn conn_write_batch_slice(
++    mut c: Connection,
++    mut out: [u8],
++    mut lens: [u32],
++    mut remotes: [RawAddr],
++    now_ns: u64,
++) -> PacketBatch needs { Native } fails { Error } {
++    if lens.len() == 0 {
++        return PacketBatch { packet_count: 0, total_bytes: 0 }
++    }
++    let pkts_out = std.ffi.CSize.from_u64(0)
++    let bytes_out = std.ffi.CSize.from_u64(0)
++    let rc = Native.conn_write_batch(
++        c.ptr,
++        mut out,
++        mut lens,
++        mut remotes,
++        now_ns,
++        mut pkts_out,
++        mut bytes_out,
++    )
++    if rc != BQ_OK {
++        fail map_ffi_err(rc, 0)
++    }
++    PacketBatch { packet_count: pkts_out.to_u64(), total_bytes: bytes_out.to_u64() }
++}
++
+ /// Internal zero-memset batch packet writer into pre-sized `out` and `lens` buffers.
+ priv fn conn_write_batch_into(
+     mut c: Connection,
+@@ -795,11 +823,16 @@ pub fn Connection.recv_datagram(
      mut c: Connection,
      mut out: std.bytes.Bytes,
  ) -> Option<u64> needs { Native } fails { Error } {
@@ -20,7 +55,7 @@ index 134ce6a..e38cca2 100644
      if rc == 0i32 {
          out.truncate(start)
          return .None
-@@ -813,6 +818,18 @@ pub fn Connection.recv_datagram(
+@@ -813,6 +846,18 @@ pub fn Connection.recv_datagram(
      .Some(got)
  }
  
@@ -40,10 +75,113 @@ index 134ce6a..e38cca2 100644
  ///
  /// Pass the client's `scid` as `client_scid` (becomes VN DCID) and the client's `dcid` as
 diff --git a/endpoint.blood b/endpoint.blood
-index f4602c6..b7750e9 100644
+index f4602c6..6f5740e 100644
 --- a/endpoint.blood
 +++ b/endpoint.blood
-@@ -663,6 +663,29 @@ pub fn Server.bind(
+@@ -93,6 +93,29 @@ priv fn send_batch_udp(
+     true
+ }
+ 
++priv fn send_multi_udp(
++    sock: std.os.Fd,
++    remotes: [RawAddr],
++    buf_v: [u8],
++    lens: [u32],
++) -> bool needs { Native } fails { Error } {
++    let packet_count = lens.len()
++    if packet_count == 0 { return true }
++    let sent = std.ffi.CSize.from_u64(0)
++    let rc = Native.udp_send_multi(
++        sock.borrow().raw_fd(),
++        remotes,
++        buf_v,
++        lens,
++        std.ffi.CSize.from_u64(packet_count),
++        mut sent,
++    )
++    if rc != BQ_OK {
++        fail Error.IoError { detail: "UDP multi-peer batch send failed" }
++    }
++    sent.to_u64() == packet_count
++}
++
+ priv fn tune_udp_socket(fd: std.os.Fd) needs { Native, std.sys.Net } {
+     if std.sys.Net.native_fd(fd) is .Some(_) {
+         let _ = Native.tune_udp_fd(fd.borrow().raw_fd(), UDP_SOCK_BUF_BYTES)
+@@ -563,6 +586,7 @@ priv linear struct ServerPeer {
+     emitted_closed: bool,
+     tx_dirty: bool,
+     events_dirty: bool,
++    expiry: u64,
+ }
+ 
+ /// Multi-connection live UDP QUIC v1 server.
+@@ -574,7 +598,7 @@ priv linear struct ServerPeer {
+ /// address selected by `ngtcp2`.
+ pub linear struct Server {
+     priv sock: std.os.Fd,
+-    priv poller: std.sys.Poller,
++    priv poller: Option<std.sys.Poller>,
+     priv tls: ServerTlsCtx,
+     priv transport: TransportConfig,
+     priv local: std.sys.SocketAddr,
+@@ -611,32 +635,12 @@ pub fn Server.bind(
+     let bound_port = std.sys.Net.local_port(sock) catch { e => fail io_err(e) }
+     let bound_addr = local.with_port(bound_port)
+ 
+-    let poller = std.sys.Poll.open() catch { e => fail io_err(e) }
+-    errdefer { let _ = try std.sys.Poll.close(mut poller) }
+-    std.sys.Poll.register_fd(mut poller, sock.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) catch { e => fail io_err(e) }
+-
+     let is_native = std.sys.Net.native_fd(sock) is .Some(_)
+     let fast_rx = is_native && config.transport.max_udp_payload_size <= RX_BATCH_STRIDE
+     let tls = ServerTlsCtx.new(config)?
+-    let tx_cap = TX_BATCH_PACKETS * config.transport.max_udp_payload_size
+-    let tx_lens: Vec<u32> = Vec.with_capacity(TX_BATCH_PACKETS)
+-    let tx_addrs: Vec<RawAddr> = Vec.with_capacity(TX_BATCH_PACKETS)
+-    for _ in 0..TX_BATCH_PACKETS {
+-        tx_lens.push(0u32)
+-        tx_addrs.push(raw_addr_zero())
+-    }
+-    let rx_batch_buf = if fast_rx { std.bytes.Bytes.zeroed(RX_BATCH_PACKETS * RX_BATCH_STRIDE) } else { std.bytes.Bytes.new() }
+-    let rx_batch_lens: Vec<u32> = Vec.with_capacity(RX_BATCH_PACKETS)
+-    let rx_batch_addrs: Vec<RawAddr> = Vec.with_capacity(RX_BATCH_PACKETS)
+-    if fast_rx {
+-        for _ in 0..RX_BATCH_PACKETS {
+-            rx_batch_lens.push(0u32)
+-            rx_batch_addrs.push(raw_addr_zero())
+-        }
+-    }
+     Server {
+         sock: move sock,
+-        poller: move poller,
++        poller: .None,
+         tls: move tls,
+         transport: config.transport.clone(),
+         local: bound_addr,
+@@ -649,20 +653,64 @@ pub fn Server.bind(
+         id_to_slot: Map.new(),
+         events: [],
+         event_head: 0u64,
+-        tx_buf: std.bytes.Bytes.zeroed(tx_cap),
+-        tx_lens: move tx_lens,
+-        tx_addrs: move tx_addrs,
+-        rx_buf: if fast_rx { std.bytes.Bytes.new() } else { std.bytes.Bytes.with_capacity(RX_DATAGRAM_MAX) },
+-        rx_batch_buf: move rx_batch_buf,
+-        rx_batch_lens: move rx_batch_lens,
+-        rx_batch_addrs: move rx_batch_addrs,
+-        poll_events: Vec.with_capacity(8),
++        tx_buf: std.bytes.Bytes.new(),
++        tx_lens: [],
++        tx_addrs: [],
++        rx_buf: std.bytes.Bytes.new(),
++        rx_batch_buf: std.bytes.Bytes.new(),
++        rx_batch_lens: [],
++        rx_batch_addrs: [],
++        poll_events: [],
+     }
+ }
+ 
  /// Returns the bound local UDP address (with assigned ephemeral port when bound to port `0`).
  pub fn Server.local_addr(s: Server) -> std.sys.SocketAddr { s.local }
  
@@ -58,22 +196,59 @@ index f4602c6..b7750e9 100644
 +
 +/// Returns the earliest QUIC timer expiry across active peers, or `.None` when there are none.
 +pub fn Server.next_expiry_ns(s: Server) -> Option<u64> needs { Native } {
-+    let best: Option<u64> = .None
++    let best: u64 = std.u64.MAX
 +    for i in 0..s.peers.len() {
-+        if s.peers[i].conn.next_expiry_ns() is .Some(exp) {
-+            best = match best {
-+                .Some(cur) => .Some(if exp < cur { exp } else { cur }),
-+                .None => .Some(exp),
-+            }
++        let exp = s.peers[i].expiry
++        if exp < best { best = exp }
++    }
++    if best == std.u64.MAX { .None } else { .Some(best) }
++}
++
++priv fn Server.ensure_tx_bufs(mut s: Server) {
++    if s.tx_lens.len() == 0 {
++        let tx_cap = TX_BATCH_PACKETS * s.transport.max_udp_payload_size
++        s.tx_buf.resize(tx_cap, 0u8)
++        s.tx_lens.reserve(TX_BATCH_PACKETS)
++        s.tx_addrs.reserve(TX_BATCH_PACKETS)
++        for _ in 0..TX_BATCH_PACKETS {
++            s.tx_lens.push(0u32)
++            s.tx_addrs.push(raw_addr_zero())
 +        }
 +    }
-+    best
++}
++
++priv fn Server.ensure_rx_bufs(mut s: Server) {
++    if s.fast_rx && s.rx_batch_lens.len() == 0 {
++        s.rx_batch_buf.resize(RX_BATCH_PACKETS * RX_BATCH_STRIDE, 0u8)
++        s.rx_batch_lens.reserve(RX_BATCH_PACKETS)
++        s.rx_batch_addrs.reserve(RX_BATCH_PACKETS)
++        for _ in 0..RX_BATCH_PACKETS {
++            s.rx_batch_lens.push(0u32)
++            s.rx_batch_addrs.push(raw_addr_zero())
++        }
++    }
 +}
 +
  priv fn compact_events(mut events: Vec<ServerEvent>, mut event_head: u64) {
      if event_head == 0u64 { return }
      if event_head >= events.len() {
-@@ -900,7 +923,11 @@ priv fn Server.slot_for(s: Server, conn_id: u64) -> u64 fails { Error } {
+@@ -822,6 +870,7 @@ priv fn next_remote_run(
+ }
+ 
+ priv fn Server.flush_slot(mut s: Server, slot: u64, now: u64) needs { Native, std.sys.Net } fails { Error } {
++    s.ensure_tx_bufs()
+     let fallback = s.peers[slot].remote
+     let hit_backpressure = false
+     loop {
+@@ -860,6 +909,7 @@ priv fn Server.flush_slot(mut s: Server, slot: u64, now: u64) needs { Native, st
+         if hit_backpressure || batch.packet_count < TX_BATCH_PACKETS { break }
+     }
+     s.peers[slot].tx_dirty = hit_backpressure
++    s.peers[slot].expiry = s.peers[slot].conn.next_expiry_ns() ?? std.u64.MAX
+ }
+ 
+ priv fn Server.remove_slot(mut s: Server, slot: u64, emit_closed: bool) needs { Native } {
+@@ -900,28 +950,113 @@ priv fn Server.slot_for(s: Server, conn_id: u64) -> u64 fails { Error } {
  
  /// Flushes pending outgoing packets across all active server connections.
  pub fn Server.flush_all(mut s: Server) needs { Native, std.sys.Net, std.sys.Clock } fails { Error } {
@@ -83,10 +258,177 @@ index f4602c6..b7750e9 100644
 +}
 +
 +priv fn Server.flush_all_at(mut s: Server, now: u64) needs { Native, std.sys.Net } fails { Error } {
++    if !s.is_native {
++        let i: u64 = 0
++        while i < s.peers.len() {
++            if !s.peers[i].tx_dirty {
++                if s.peers[i].events_dirty { s.drain_peer_events(i) }
++                i += 1
++                continue
++            }
++            let r: Result<(), Error> = try { s.flush_slot(i, now)?; .Ok(()) } catch { e => .Err(e) }
++            s.drain_peer_events(i)
++            match r {
++                .Ok(()) => i += 1,
++                .Err(e) => {
++                    if e is .IoError { .. } { fail e }
++                    s.remove_slot(i, true)
++                }
++            }
++        }
++        return
++    }
++    s.ensure_tx_bufs()
++    let min_space = if s.transport.max_udp_payload_size > 1200u64 { s.transport.max_udp_payload_size } else { 1200u64 }
++    let tx_cap = s.tx_buf.len()
++    let queued_pkts: u64 = 0
++    let queued_bytes: u64 = 0
      let i: u64 = 0
      while i < s.peers.len() {
          if !s.peers[i].tx_dirty {
-@@ -1155,6 +1182,51 @@ pub fn Server.drive_once(
+-            if s.peers[i].events_dirty {
+-                s.drain_peer_events(i)
+-            }
++            if s.peers[i].events_dirty { s.drain_peer_events(i) }
+             i += 1
+             continue
+         }
+-        let r: Result<(), Error> = try {
+-            s.flush_slot(i, now)?
+-            .Ok(())
+-        } catch { e => .Err(e) }
+-        s.drain_peer_events(i)
+-        match r {
+-            .Ok(()) => i += 1,
+-            .Err(e) => {
+-                if e is .IoError { .. } { fail e }
+-                s.remove_slot(i, true)
++        let fallback_raw = raw_addr_of(s.peers[i].remote)
++        let peer_err: Option<Error> = .None
++        let hit_backpressure = false
++        loop {
++            if queued_pkts >= TX_BATCH_PACKETS || tx_cap - queued_bytes < min_space {
++                let full = send_multi_udp(
++                    s.sock,
++                    s.tx_addrs.view_of()[0..queued_pkts],
++                    s.tx_buf.view_of()[0..queued_bytes],
++                    s.tx_lens.view_of()[0..queued_pkts],
++                )?
++                queued_pkts = 0
++                queued_bytes = 0
++                if !full {
++                    hit_backpressure = true
++                    break
++                }
++            }
++            let rem_pkts = TX_BATCH_PACKETS - queued_pkts
++            let wr: Result<PacketBatch, Error> = try {
++                .Ok(conn_write_batch_slice(
++                    mut s.peers[i].conn,
++                    mut s.tx_buf.slice_mut(queued_bytes, tx_cap),
++                    mut s.tx_lens.slice_mut(queued_pkts, TX_BATCH_PACKETS),
++                    mut s.tx_addrs.slice_mut(queued_pkts, TX_BATCH_PACKETS),
++                    now,
++                )?)
++            } catch { e => .Err(e) }
++            match wr {
++                .Err(e) => { peer_err = .Some(e); break }
++                .Ok(batch) => {
++                    if batch.packet_count == 0 { break }
++                    s.peers[i].events_dirty = true
++                    for k in queued_pkts..queued_pkts + batch.packet_count {
++                        if s.tx_addrs[k].family == 0u8 { s.tx_addrs[k] = fallback_raw }
++                    }
++                    queued_pkts += batch.packet_count
++                    queued_bytes += batch.total_bytes
++                    if batch.packet_count < rem_pkts { break }
++                }
+             }
+         }
++        if peer_err is .Some(e) {
++            if queued_pkts > 0 {
++                let _ = send_multi_udp(
++                    s.sock,
++                    s.tx_addrs.view_of()[0..queued_pkts],
++                    s.tx_buf.view_of()[0..queued_bytes],
++                    s.tx_lens.view_of()[0..queued_pkts],
++                )?
++                queued_pkts = 0
++                queued_bytes = 0
++            }
++            s.drain_peer_events(i)
++            if e is .IoError { .. } { fail e }
++            s.remove_slot(i, true)
++        } else {
++            s.peers[i].tx_dirty = hit_backpressure
++            s.peers[i].expiry = s.peers[i].conn.next_expiry_ns() ?? std.u64.MAX
++            if s.peers[i].events_dirty { s.drain_peer_events(i) }
++            i += 1
++        }
++    }
++    if queued_pkts > 0 {
++        let _ = send_multi_udp(
++            s.sock,
++            s.tx_addrs.view_of()[0..queued_pkts],
++            s.tx_buf.view_of()[0..queued_bytes],
++            s.tx_lens.view_of()[0..queued_pkts],
++        )?
+     }
+ }
+ 
+@@ -954,6 +1089,7 @@ priv fn server_ingest_packet(
+             .Ok(true) => {
+                 s.peers[slot].tx_dirty = true
+                 s.peers[slot].events_dirty = true
++                s.peers[slot].expiry = s.peers[slot].conn.next_expiry_ns() ?? std.u64.MAX
+                 if conn_active_remote_addr(s.peers[slot].conn) is .Some(active) {
+                     s.peers[slot].remote = active
+                 }
+@@ -1006,7 +1142,9 @@ priv fn server_ingest_packet(
+                     emitted_closed: false,
+                     tx_dirty: true,
+                     events_dirty: true,
++                    expiry: 0u64,
+                 })
++                s.peers[slot].expiry = s.peers[slot].conn.next_expiry_ns() ?? std.u64.MAX
+                 s.id_to_slot.insert(cid, slot)
+                 s.reconcile_peer_cids(slot)
+                 s.drain_peer_events(slot)
+@@ -1019,6 +1157,7 @@ priv fn server_ingest_packet(
+ 
+ priv fn Server.drain_rx_now(mut s: Server, rx_now: u64) -> u64 needs { Native, std.sys.Net } fails { Error } {
+     if s.fast_rx {
++        s.ensure_rx_bufs()
+         let total: u64 = 0
+         let rounds: u64 = 0
+         while rounds < 8 {
+@@ -1118,7 +1257,16 @@ pub fn Server.drive_once(
+             }
+         }
+         if wait_ns > 0 {
+-            let _ = std.sys.Poll.wait(mut s.poller, mut s.poll_events, .Some(wait_ns)) catch { e => fail io_err(e) }
++            let p = match std.mem.replace(mut s.poller, .None) {
++                .Some(p) => p,
++                .None => {
++                    let p = std.sys.Poll.open() catch { e => fail io_err(e) }
++                    std.sys.Poll.register_fd(mut p, s.sock.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) catch { e => { close_poller_quiet(mut p); fail io_err(e) } }
++                    p
++                },
++            }
++            let _ = std.sys.Poll.wait(mut p, mut s.poll_events, .Some(wait_ns)) catch { e => { s.poller = .Some(p); fail io_err(e) } }
++            s.poller = .Some(p)
+         }
+         let rx_now = std.sys.Clock.now()
+         let _ = s.drain_rx_now(rx_now)?
+@@ -1146,6 +1292,7 @@ pub fn Server.drive_once(
+                     s.peers[i].remote = active
+                 }
+                 let _ = flush_slot_best_effort(mut s, i, after)
++                s.peers[i].expiry = s.peers[i].conn.next_expiry_ns() ?? std.u64.MAX
+                 s.drain_peer_events(i)
+                 i += 1
+             }
+@@ -1155,6 +1302,46 @@ pub fn Server.drive_once(
      }
      s.flush_all()?
  }
@@ -103,11 +445,7 @@ index f4602c6..b7750e9 100644
 +    }
 +    let i: u64 = 0
 +    while i < s.peers.len() {
-+        let expired = match s.peers[i].conn.next_expiry_ns() {
-+            .Some(exp) => exp <= now,
-+            .None => false,
-+        }
-+        if expired {
++        if s.peers[i].expiry <= now {
 +            worked = true
 +            s.peers[i].tx_dirty = true
 +            s.peers[i].events_dirty = true
@@ -119,11 +457,10 @@ index f4602c6..b7750e9 100644
 +            if exp_res is .Err(_) {
 +                s.remove_slot(i, true)
 +            } else {
++                s.peers[i].expiry = s.peers[i].conn.next_expiry_ns() ?? std.u64.MAX
 +                if conn_active_remote_addr(s.peers[i].conn) is .Some(active) {
 +                    s.peers[i].remote = active
 +                }
-+                let _ = flush_slot_best_effort(mut s, i, now)
-+                s.drain_peer_events(i)
 +                i += 1
 +            }
 +        } else {
@@ -138,7 +475,7 @@ index f4602c6..b7750e9 100644
  /// Opens a server-initiated bidirectional stream (`1, 5, 9, ...`) on `conn_id`.
  pub fn Server.open_bidi_stream(mut s: Server, conn_id: u64) -> StreamId needs { Native } fails { Error } {
      let slot = s.slot_for(conn_id)?
-@@ -1253,6 +1325,16 @@ pub fn Server.recv_datagram(
+@@ -1253,6 +1440,16 @@ pub fn Server.recv_datagram(
      s.peers[slot].conn.recv_datagram(mut out)?
  }
  
@@ -155,3 +492,133 @@ index f4602c6..b7750e9 100644
  /// Returns the negotiated ALPN protocol on `conn_id`.
  pub fn Server.negotiated_alpn(s: Server, conn_id: u64) -> Option<str> needs { Native } fails { Error } {
      let slot = s.slot_for(conn_id)?
+@@ -1323,7 +1520,7 @@ pub fn Server.close(move s: Server) needs { Native, std.sys.Net, std.sys.Clock,
+             std.Vec.drain_with(move rem) { move p => { let ServerPeer { conn, .. } = move p; conn.destroy() } }
+         }
+     }
+-    close_poller_quiet(mut poller)
++    match move poller { .Some(p) => { let q = p; close_poller_quiet(mut q) }, .None => () }
+     std.sys.Net.close_quiet(move sock)
+     tls.close()
+ }
+diff --git a/ffi.blood b/ffi.blood
+index 2f1e95d..c2ba776 100644
+--- a/ffi.blood
++++ b/ffi.blood
+@@ -330,6 +330,15 @@ pub shareable extern service Native {
+         mut sent_out: std.ffi.CSize,
+     ) -> i32 = "blood_quic_udp_send_batch"
+ 
++    priv fn udp_send_multi(
++        fd: i32,
++        @ptr remotes: [RawAddr],
++        @ptr buf: [u8],
++        @ptr lens: [u32],
++        count: std.ffi.CSize,
++        mut sent_out: std.ffi.CSize,
++    ) -> i32 = "blood_quic_udp_send_multi"
++
+     priv fn udp_recv_batch(
+         fd: i32,
+         @ptr mut buf: [u8],
+diff --git a/package.blood b/package.blood
+index 2a2aeba..f300cb9 100644
+--- a/package.blood
++++ b/package.blood
+@@ -54,6 +54,7 @@ Package {
+             "blood_quic_write_version_neg",
+             "blood_quic_tune_udp_fd",
+             "blood_quic_udp_send_batch",
++            "blood_quic_udp_send_multi",
+             "blood_quic_udp_recv_batch",
+             "blood_quic_conn_recv_udp_batch",
+         ]
+diff --git a/quic_shim.c b/quic_shim.c
+index a91089d..5a57949 100644
+--- a/quic_shim.c
++++ b/quic_shim.c
+@@ -2928,6 +2928,84 @@ int32_t blood_quic_udp_send_batch(
+ #endif
+ }
+ 
++int32_t blood_quic_udp_send_multi(
++    int32_t fd,
++    const bq_addr *remotes,
++    const uint8_t *buf,
++    const uint32_t *lens,
++    size_t count,
++    size_t *sent_out
++) {
++    if (fd < 0 || !remotes || !buf || !lens || !sent_out) return BQ_ERR_INVALID_ARG;
++    *sent_out = 0;
++    if (count == 0) return BQ_OK;
++    if (count > BQ_UDP_BATCH_MAX) count = BQ_UDP_BATCH_MAX;
++
++    struct sockaddr_storage addrs[BQ_UDP_BATCH_MAX];
++    socklen_t alens[BQ_UDP_BATCH_MAX];
++    for (size_t i = 0; i < count; i++) {
++        if (bq_addr_to_sockaddr(&remotes[i], &addrs[i], &alens[i]) != 0) return BQ_ERR_INVALID_ARG;
++    }
++
++#ifdef __APPLE__
++    struct iovec iovs[BQ_UDP_BATCH_MAX];
++    struct bq_msghdr_x hdrs[BQ_UDP_BATCH_MAX];
++    size_t off = 0;
++    for (size_t i = 0; i < count; i++) {
++        iovs[i].iov_base = (void *)(buf + off);
++        iovs[i].iov_len = lens[i];
++        memset(&hdrs[i], 0, sizeof(hdrs[i]));
++        hdrs[i].msg_name = &addrs[i];
++        hdrs[i].msg_namelen = alens[i];
++        hdrs[i].msg_iov = &iovs[i];
++        hdrs[i].msg_iovlen = 1;
++        off += lens[i];
++    }
++    ssize_t n = sendmsg_x(fd, hdrs, (unsigned int)count, 0);
++    if (n < 0) {
++        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) return BQ_OK;
++        return BQ_ERR_INTERNAL;
++    }
++    *sent_out = (size_t)n;
++    return BQ_OK;
++#elif defined(__linux__)
++    struct iovec iovs[BQ_UDP_BATCH_MAX];
++    struct mmsghdr hdrs[BQ_UDP_BATCH_MAX];
++    size_t off = 0;
++    for (size_t i = 0; i < count; i++) {
++        iovs[i].iov_base = (void *)(buf + off);
++        iovs[i].iov_len = lens[i];
++        memset(&hdrs[i], 0, sizeof(hdrs[i]));
++        hdrs[i].msg_hdr.msg_name = &addrs[i];
++        hdrs[i].msg_hdr.msg_namelen = alens[i];
++        hdrs[i].msg_hdr.msg_iov = &iovs[i];
++        hdrs[i].msg_hdr.msg_iovlen = 1;
++        off += lens[i];
++    }
++    int n = sendmmsg(fd, hdrs, (unsigned int)count, MSG_DONTWAIT);
++    if (n < 0) {
++        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) return BQ_OK;
++        return BQ_ERR_INTERNAL;
++    }
++    *sent_out = (size_t)n;
++    return BQ_OK;
++#else
++    size_t off = 0;
++    size_t sent = 0;
++    for (size_t i = 0; i < count; i++) {
++        ssize_t n = sendto(fd, buf + off, lens[i], 0, (const struct sockaddr *)&addrs[i], alens[i]);
++        if (n < 0) {
++            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == EINTR) break;
++            return BQ_ERR_INTERNAL;
++        }
++        off += lens[i];
++        sent++;
++    }
++    *sent_out = sent;
++    return BQ_OK;
++#endif
++}
++
+ int32_t blood_quic_udp_recv_batch(
+     int32_t fd,
+     uint8_t *buf,
