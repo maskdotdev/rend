@@ -4,13 +4,25 @@
 // computer that served the page. No other page contains this.
 const { warm, seconds, touch } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
+// Nobody sees the console of a phone. What goes wrong here goes to the computer that served the page, which prints it.
+let told = 0
+function tell(text) {
+  if (told++ < 20) fetch("trouble", { method: "POST", headers: { "Content-Type": "text/plain" }, body: String(text).slice(0, 4000) }).catch(() => {})
+}
+for (const kind of ["error", "warn"]) {
+  const print = console[kind]
+  console[kind] = (...what) => { tell(what.map(one => one?.message ?? one).join(" ")); print.apply(console, what) }
+}
+addEventListener("error", event => tell(event.message))
+addEventListener("unhandledrejection", ({ reason }) => tell(reason?.message ?? reason))
+
 /** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was
  *  just drawn, or nothing. `replay()` says how far a recording came, `ticks()` how many ticks the page has run, and
  *  `quick()` whether a worker keeps the time. `stock()` says what painted pieces and a library have on the card. */
 export function createPace(canvas, stage, look, replay, ticks, quick = () => false, stock) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
   const held = [], uploads = { all: 0, most: 0 }
-  let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown, before = 0, simulated = 0, opened, lost = 0
+  let first = -1, looked = false, measured = -1, last = 0, from = 0, hidden = false, done = false, shown, before = 0, simulated = 0, opened, lost = 0
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
   // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
@@ -44,7 +56,7 @@ export function createPace(canvas, stage, look, replay, ticks, quick = () => fal
     document.getElementById("app").append(button)
   }
   addEventListener("visibilitychange", () => { hidden = true })
-  canvas.addEventListener("webglcontextlost", () => { lost++ })
+  canvas.addEventListener("webglcontextlost", () => { lost++; tell("The browser took the graphics card away.") })
 
   // One row for each change in what was missing, and one every half second. It belongs to the picture before, which has the number
   // of the rows so far. pace_stream.blood names the columns.
@@ -124,6 +136,12 @@ export function createPace(canvas, stage, look, replay, ticks, quick = () => fal
       if (done && name === "show" && shown === undefined) {
         shown = look() || null
         return void finish()
+      }
+      // A black screen draws quickly too, so half-way through the warm-up it looks at one picture.
+      if (name === "show" && first >= 0 && measured < 0 && !looked && performance.now() - first > WARM / 2) {
+        looked = true
+        const { pixels } = look() || {}, colors = pixels && new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >> 2)
+        if (colors?.every(color => color === colors[0])) tell("The whole picture has one color, #" + [...pixels.subarray(0, 3)].map(n => n.toString(16).padStart(2, "0")).join("") + ".")
       }
       const now = performance.now()
       if (name === "show") opened ??= Math.round(now * 10) / 10

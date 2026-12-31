@@ -44,3 +44,10 @@ test "pace: browser pictures have a complete list followed by exactly the declar
         assert (try pace_web_picture(wrong)).is_err()
     }
 }
+
+test "pace: what a page says went wrong cannot steer the terminal and has an end" {
+    assert pace_said(std.bytes.of_str("A shader does not compile.\nline 7: \x1b[2Jno\r")) == "A shader does not compile.\n    line 7: [2Jno"
+    assert pace_said([]) == "" && pace_said([0xff, 'a', 0, 0xc3]) == "a"
+    let long = Vec.filled(9000, 'x')
+    assert pace_said(long.view_of()).len() == 4000
+}

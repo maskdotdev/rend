@@ -192,6 +192,8 @@ The game plays itself at the full resolution of the screen. After three seconds 
 
 **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
+Nobody sees the console of a phone. The command therefore prints which browser opened the page and what went wrong in it: a shader that does not compile, a painter that stopped, a lost graphics card or a picture that has one color all over.
+
 To measure what people see while they play, add `--touch` to `--on page`. The page then asks for a finger that keeps moving. The game never hears of it, so the bot plays on, and the report counts the pictures with a finger on the screen.
 
 **A game with [painted pieces](drawing.md#paint-parts-of-the-picture) or a [library](drawing.md#show-pictures-by-name)** also hears in a browser whether they came in time:

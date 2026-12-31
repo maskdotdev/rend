@@ -5,7 +5,7 @@ priv const PACE_ROWS: u64 = 48 << 20
 priv const PACE_PICTURE: u64 = 128 << 20
 priv const PACE_LOOK: u64 = SERVE_SECOND / 5 // how often to see whether the browser still runs
 priv struct PacePage { html: Vec<u8>, build: str, start: str }
-priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true, beside: PaceBeside = PaceBeside {} }
+priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true, told: u64 = 0, beside: PaceBeside = PaceBeside {} }
 
 /// The command accepts one address of this machine, never all interfaces.
 priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { Invalid } {
@@ -47,6 +47,16 @@ priv fn pace_plain(text: str) -> std.json.Value {
         if c >= 32 && c <= 126 { out.push_char(c) }
     }
     string_value(out)
+}
+
+/// What a page says went wrong, line by line. It comes from another computer, so nothing in it can steer the terminal.
+priv fn pace_said(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        if out.len() == 4000 { break }
+        if b == '\n' { out.push_str("\n    ") } else if b >= 32 && b <= 126 { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
 }
 
 priv fn pace_web_numbers(array: std.json.Value) -> bool {
@@ -146,12 +156,19 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
             return redirect
         }
         visit.beside = PaceBeside {} // a phone may open the page again
+        visit.told = 0
+        if visit.on == "page" { std.sys.Stdio.eprintln("Opened by ${pace_said(std.bytes.of_str(request.agent))}") }
         let reply = pace_served(page.html)
         // The display worker may keep time even for a game without streamed pictures.
         reply.headers = serve_headers("$SERVE_POLICY; worker-src blob:")
         return reply
     }
     if request.method == "GET" && job.options.files != "" { return pace_beside(job.options.files, path, mut visit.beside) }
+    if request.method == "POST" && path == "/trouble" {
+        visit.told += 1
+        if visit.told <= 20 { std.sys.Stdio.eprintln("${visit.on}: ${pace_said(request.body.view_of())}") }
+        return serve_plain(200, "")
+    }
     if request.method != "POST" || visit.done { return serve_plain(404, "Not found.") }
     let local = visit.on != "page"
     if path == "/result" {
