@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 130] = [
+priv const ROOM_GUARDS: [Guard; 137] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -74,6 +74,15 @@ priv const ROOM_GUARDS: [Guard; 130] = [
     Guard { name: "a line that still has trouble does not", file: "rooms/host", from: "    h.places[seat].ease = 0\n    if h.places[seat].jams >= 4", to: "    if h.places[seat].jams >= 4", finds: "a line that cannot take everything" },
     Guard { name: "trouble that is over is forgotten", file: "rooms/host", from: "    h.places[seat].jams = 0\n    h.places[seat].level = h.places[seat].level.saturating_sub(1)\n", to: "    h.places[seat].level = h.places[seat].level.saturating_sub(1)\n", finds: "a line that cannot take everything" },
     Guard { name: "what was left out counts as old", file: "rooms/judge", from: "        for tick in g.old { j.ages.push(us(g.at.saturating_sub(played[tick.to_u64() - 1]))) }\n", to: "", finds: "what was left out of a picture" },
+
+    // A room that goes on from a recording.
+    Guard { name: "a seat keeps its player", file: "rooms/resume", from: "who: s.who, life: s.life", to: "who: 0, life: s.life", finds: "a player who takes a recorded seat" },
+    Guard { name: "a seat keeps its life", file: "rooms/resume", from: "life: s.life, gone: at", to: "life: s.life + 1, gone: at", finds: "a player who takes a recorded seat" },
+    Guard { name: "the wait begins at the recorded tick", file: "rooms/resume", from: "gone: at", to: "gone: 0", finds: "a player who takes a recorded seat" },
+    Guard { name: "orders go on counting", file: "rooms/resume", from: "store: r.store", to: "store: Store {}", finds: "a player who takes a recorded seat" },
+    Guard { name: "the shop answers what is still on its way", file: "rooms/resume", from: "in move pending {", to: "in move pending { break;", finds: "a resumed shop answers" },
+    Guard { name: "what was answered stays answered", file: "rooms/resume", from: "a.0 != l.number", to: "true", finds: "a resumed shop answers" },
+    Guard { name: "a different number of seats cannot fit", file: "rooms/resume", from: "p.seats != plan.seats || ", to: "", finds: "a resumed room refuses" },
 
     // The store and the recording.
     Guard { name: "only an answer that is missing counts", file: "rooms/host", from: "!h.open.contains(number) || ", to: "", finds: "an answer that nobody waits for" },

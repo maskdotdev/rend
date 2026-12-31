@@ -1,0 +1,64 @@
+namespace rooms
+
+priv fn continued(tape: [u8], at: u32) -> (Host<Pond>, Baker) fails { Parted } {
+    let (all, _) = pieces(tape)
+    Host.resumed<Pond, Baker>(pond_plan(4), move all, at, Tape.new(pond_plan(4), 123, 6, 5), pond_from, pond_words)?
+}
+
+test "a player who takes a recorded seat keeps the same life, place and bread" {
+    let tape = slowly(3, 17_000)
+    let f = forked(tape.view_of(), Turn { seat: 0 }, 499)
+    let (h, shop) = continued(tape.view_of(), 499) catch { e => { assert e.why == ""; return } }
+    assert h.tick == 499 && pond_words(h.room) == pond_words(f.replay.room)
+    assert shop.slices == f.shop.slices && h.store.next == f.replay.store.next
+    let who = f.replay.seats[2].who
+    assert h.occupant(2) == .Some(who) && h.occupant(3).is_none()
+    h.drink(Secret { a: 9 })
+    h.drink(Secret { a: 4 })
+    let ticket = h.ticket(who, 1) ?? { assert false; return }
+    assert h.opened(7, 1, true, 1)
+    let hello = Hello { kind: TICKET, stamp: h.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }
+    h.heard(7, net.CONTROL, hello.write().view_of(), 1)
+    assert h.seat(7) == .Some(2)
+    let d = h.room.ducks[2]
+    assert d.bread > 0
+    h.turn(2, 2, pond_words)
+    assert h.room.ducks[2].bread >= d.bread && h.room.ducks[2].x == d.x && h.room.lives[2] == f.replay.seats[2].life
+    assert h.room.whose[2] == who
+    for _ in 1..1200 { h.turn(3, 3, pond_words); h.out.clear() }
+    assert h.occupant(1).is_some()
+    h.turn(4, 4, pond_words)
+    assert h.occupant(1).is_none() && h.occupant(2) == .Some(who)
+    h.tape.end(pond_words(h.room))
+    while h.tape.work() {}
+    let bytes = std.bytes.Bytes.new()
+    for p in h.tape.done { bytes.push_bytes(p.view_of()) }
+    let (all, _) = pieces(bytes.view_of())
+    assert all[0].first == 500 && played(bytes.view_of(), 500) == .Ok(h.tick)
+}
+
+test "a resumed shop answers only what was on its way, even at the end of a recording" {
+    let m = pond_match(4, 1, Road {})
+    m.shop_ms = 350
+    m.run(3500, pond_words)
+    while m.answers.is_empty() && m.host.tick < 360 { m.run(1, pond_words) }
+    let tape = m.tape(pond_words)
+    let (h, shop) = continued(tape.view_of(), m.host.tick) catch { e => { assert e.why == ""; return } }
+    assert h.answers.len() == 1 && h.open.is_empty() && h.answers[0].number == 2
+    assert !h.answered(2, 7, [5])
+    h.turn(1, 1, pond_words)
+    assert h.room.ducks[0].order == 0 && h.room.ducks[0].bread == shop.slices && h.answers.is_empty()
+}
+
+test "a resumed room refuses a recording that no longer fits or never reached the tick" {
+    let tape = recorded(3, 4000)
+    let (all, _) = pieces(tape.view_of())
+    let changed = Plan { version: 2, ..pond_plan(4) }
+    let .Err(e) = try { Host.resumed<Pond, Baker>(changed, all, 30, Tape {}, pond_from, pond_words)? } else { assert false; return }
+    assert e.why.contains("room.json")
+    let (short, _) = pieces(tape.view_of())
+    let .Err(size) = try { Host.resumed<Pond, Baker>(pond_plan(3), short, 30, Tape {}, pond_from, pond_words)? } else { assert false; return }
+    assert size.why.contains("seats")
+    assert (try { continued(tape.view_of(), 300)? }) is .Err(_)
+    assert (try { continued(tape.view_of(), 0)? }) is .Err(_)
+}

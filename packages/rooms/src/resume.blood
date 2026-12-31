@@ -1,0 +1,45 @@
+namespace rooms
+
+// A room that goes on after the given tick. Players come back with new tickets. Nothing from a connection,
+// including what somebody was holding down, can outlive the server.
+
+/// Rebuilds the shop from this match alone. It sees every order once, even those whose answers were still on
+/// the way. Only those answers belong in the first new tick. The new recording starts with that tick too.
+pub fn Host.resumed<R: Room + std.Storable, S: Shop + std.Storable>(move plan: Plan, move all: Vec<Piece>, at: u32,
+    move tape: Tape, load: ([u32]) -> R, words: (R) -> Vec<u32>) -> (Host<R>, S) fails { Parted } {
+    if all.is_empty() { fail Parted { tick: 0, why: "There is no whole piece in this recording." } }
+    let first = all[0].first
+    for p in all {
+        if p.seats != plan.seats || p.second.to_u64() != plan.ticks { fail Parted { tick: p.first, why: "The seats or ticks no longer fit this recording." } }
+    }
+    let r = Replay.new(move plan, move all, first, load)?
+    if at < first || at > r.last() { fail Parted { tick: at, why: "Choose --at from $first to ${r.last()}." } }
+    let shop = Shop.open<S>()
+    let pending: Vec<(u32, Option<Order>)> = []
+    while r.tick < at {
+        if !r.next(words)? { fail Parted { tick: r.tick, why: "The recording ends here." } }
+        r.play(words)?
+        for l in r.mail { if l.from == STORE { pending.retain { a => a.0 != l.number } } }
+        for o in r.orders { pending.push((o.number, shop.serve(o))) }
+    }
+    if Room.over<R>(r.room) { fail Parted { tick: at, why: "The match has ended already." } }
+    let stamp = r.plan.stamp()
+    if tape.on && tape.stamp != stamp { fail Parted { tick: at, why: "The new recording belongs to a different room." } }
+    let h = Host<R> { room: r.room, plan: r.plan, tick: at, stamp, tape: move tape, store: r.store }
+    for i in 0..r.seats.len() {
+        let s = r.seats[i]
+        h.places.push(Place { taken: s.taken, who: s.who, life: s.life, gone: at })
+        if h.tape.on { h.tape.before[i] = s }
+    }
+    for (number, answer) in move pending {
+        let a = answer ?? fail Parted { tick: at, why: "The store cannot answer order $number." }
+        h.open.push(number)
+        if !h.answered(a.number, a.kind, a.words) { fail Parted { tick: at, why: "The store's answer to order ${a.number} no longer fits." } }
+    }
+    (move h, move shop)
+}
+
+/// The identity for which this seat waits. The ticket for it goes through the ordinary door.
+pub fn Host.occupant<R: Room>(h: Host<R>, seat: u64) -> Option<u32> {
+    if seat < h.places.len() && h.places[seat].taken { .Some(h.places[seat].who) } else { .None }
+}
