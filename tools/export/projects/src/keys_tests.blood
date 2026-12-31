@@ -52,12 +52,17 @@ test "keys: only a page that needs them ships the button and the code" {
 priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let project = resolve_game(root, Found { name: "relay", home: "tests/games/relay" }, .None, false, true)?.project.clone()
     project = pond_with(pond_with(project, "keys", std.json.Value.from_u64(15)), "bindings", html_json(bindings))
+    // A click is Space. Relay normally uses bit 1, which belongs to the left Shift in this test.
+    project = pond_with(project, "controls", html_json(r#"{"primary":8}"#))
+    // Ask Relay to allow the demo that the Shift-only case starts.
+    project = pond_with(project, "demo", .Bool { value: true })
     let game = player_checked(root, project, "native", "")?
     let project = html_sized(project, game)?
     build_write("$dir/project.h", app_header(project)?)?
     build_write("$dir/pixel_tape_format.h", app_tape(project))?
     let _ = app_run("xcrun", ["clang", "-std=gnu11", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-I", dir.clone(), "-I", game.clone(),
-        "$root/tests/pixels/keys.m", "$game/game.a", "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "IOSurface", "-lz", "-o", "$dir/keys"], root)?
+        "$root/tests/pixels/keys.m", "$root/platform/native/macos/pixel_devices.m", "$game/game.a",
+        "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "IOSurface", "-framework", "IOKit", "-lz", "-o", "$dir/keys"], root)?
 }
 
 /// Gives the view these events and returns the mask of each tick and the number of save panels.
@@ -93,8 +98,10 @@ test "keys: the view of the Mac player follows each Shift and leaves V to the ga
             ("49+ 49- . 56=20000 60=20000 . 55=120000 . 55=20000 56=20000 . 60=0 .", "8 3 0 0 0, 0 saved, 0 moved"),
             // Shift and V in a shortcut are no press, with Control as with Option.
             ("49+ 49- . 59=40000 56=60002 . 9+ . 9- 56=40000 59=0 . 58=80000 56=a0002 . 9+ . 9- 56=80000 58=0 .", "8 0 0 0 0 0 0, 0 saved, 0 moved"),
-            // A click with Shift plays. V is held while the menu saves.
-            ("49+ 49- . 56=20002 @8,8 !8,8 . ^8,8 56=0 . 9+ . % .", "8 9 0 4 4, 1 saved, 0 moved"),
+            // Space and a click share a bit. A click on the very next tick must wait for the release.
+            ("49+ 49- . 56=20002 @8,8 !8,8 . ^8,8 56=0 .", "8 1 8, 0 saved, 0 moved"),
+            // With the release already seen, Shift and the click play together. V is held while the menu saves.
+            ("49+ 49- . . 56=20002 @8,8 !8,8 . ^8,8 56=0 . 9+ . % .", "8 0 9 0 4 4, 1 saved, 0 moved"),
         ] {
             let got = keys_told(root, dir, events)?
             assert "$events: $got" == "$events: $told"

@@ -13,6 +13,8 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     if server != "" { project = pond_with(project, "pieces", std.json.Value.parse(field(project, "pieces").encode().replace("stones/", "$server/stones/")) ?? .Null) }
     if blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "blocks", .Bool { value: true })) }
     if side != 0 { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "side", std.json.Value.from_u64(side))) }
+    // The reference needs the same fourteen finished drawers as the compressed page. Each 512-square RGBA place with drafts costs 1.25 MiB.
+    if side == 512 && !blocks { project = pond_with(project, "pieces", pond_with(field(project, "pieces"), "memoryMiB", std.json.Value.from_u64(20))) }
     if library != "" { project = pond_with(project, "library", std.json.Value.parse(library) ?? .Null) }
     let texts = Map.new<str, str>()
     for (file, from, to) in changes {

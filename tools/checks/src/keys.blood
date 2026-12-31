@@ -314,7 +314,7 @@ priv fn keys_rematch(b: Bench, game: std.json.Value, loss: [u8]) needs { std.sys
 priv fn keys_portable(b: Bench, game: std.json.Value, want: [u32]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
     let (dir, library) = b.player_parts(game)?
     b.hosted(dir, library, "native", "tests/games/keys.c", [])?
-    let played = ran("/bin/sh", ["-c", "cd \"$1\"; exec ./native >saved", "sh", dir.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy", "XDG_DATA_HOME=$dir", "HOME=$dir"])?
+    let played = ran("/bin/sh", ["-c", "cd \"$1\" && exec ./native >saved", "sh", dir.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
     need(played.code == 0, "The portable player ended with ${played.code}: ${played.err}")?
     let tape = tape_read(game, bytes_of("$dir/saved")?)?
     let world = b.machine(game)?

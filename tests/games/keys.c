@@ -37,6 +37,8 @@ int main(void) {
     assert(p);
     SDL_SetMainReady();
     assert(SDL_Init(SDL_INIT_VIDEO));
+    // Each variant starts in a fresh directory. On macOS SDL_GetPrefPath uses Application Support even with a private HOME.
+    SDL_strlcpy(p->folder, "./", sizeof p->folder);
     p->access = SEEDED;
     p->source = PLAYER;
     p->seed = 7;
