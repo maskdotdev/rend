@@ -225,7 +225,8 @@ A page asks for EAC before BC4, because some phones name BC4 and then lose the c
 named, a page never asks for them again and takes the next kind.
 
 A piece of blocks goes to the card whole, bytes go in bands. Chrome on an Adreno 830 loses every block of a cell that does not
-begin at its top row, and reports no error. So on a slow device one piece may take more than its share of a frame.
+begin at its top row, and reports no error. So on a slow device one piece may take more than its share of a frame. One of 512 by 512
+is 256 KiB, one of 2,048 by 2,048 is 4 MiB. With blocks keep pieces at 512 or measure them on a phone.
 
 A shader reads a value of 255 beside the colors as at least 254.4. One of 254 can become 255
 where its block also has much smaller ones, so leave a wider gap if a shader tells the two apart.

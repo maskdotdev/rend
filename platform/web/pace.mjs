@@ -7,7 +7,7 @@ const { warm, seconds, touch } = Object.fromEntries(new URLSearchParams(location
 // Nobody sees the console of a phone. What goes wrong here goes to the computer that served the page, which prints it.
 let told = 0
 function tell(text) {
-  if (told++ < 20) fetch("trouble", { method: "POST", headers: { "Content-Type": "text/plain" }, body: String(text).slice(0, 4000) }).catch(() => {})
+  if (told++ < 20) return fetch("trouble", { method: "POST", headers: { "Content-Type": "text/plain" }, body: String(text).slice(0, 4000) }).catch(() => {})
 }
 for (const kind of ["error", "warn"]) {
   const print = console[kind]
@@ -22,7 +22,7 @@ addEventListener("unhandledrejection", ({ reason }) => tell(reason?.message ?? r
 export function createPace(canvas, stage, look, replay, ticks, quick = () => false, stock) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
   const held = [], uploads = { all: 0, most: 0 }
-  let first = -1, looked = false, measured = -1, last = 0, from = 0, hidden = false, done = false, shown, before = 0, simulated = 0, opened, lost = 0
+  let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown, before = 0, simulated = 0, opened, lost = 0
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
   // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
@@ -80,6 +80,9 @@ export function createPace(canvas, stage, look, replay, ticks, quick = () => fal
   }
 
   async function finish() {
+    // A black screen draws quickly too. To read a picture earlier would hold up the page, which then sends less to the card.
+    const pixels = shown?.pixels, colors = pixels && new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >> 2)
+    if (colors?.every(color => color === colors[0])) await tell("The whole picture has one color, #" + [...pixels.subarray(0, 3)].map(n => n.toString(16).padStart(2, "0")).join("") + ".")
     const name = gl?.getExtension("WEBGL_debug_renderer_info")
     const result = { rows, card, hidden, ...stock && { stock: held, lost }, ...swiping && { touched }, ticks: simulated, ...!handheld && { startup: { firstPicture: opened, clock: "navigation to the end of the first draw" } }, quick: quick(), replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
       gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
@@ -136,12 +139,6 @@ export function createPace(canvas, stage, look, replay, ticks, quick = () => fal
       if (done && name === "show" && shown === undefined) {
         shown = look() || null
         return void finish()
-      }
-      // A black screen draws quickly too, so half-way through the warm-up it looks at one picture.
-      if (name === "show" && first >= 0 && measured < 0 && !looked && performance.now() - first > WARM / 2) {
-        looked = true
-        const { pixels } = look() || {}, colors = pixels && new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length >> 2)
-        if (colors?.every(color => color === colors[0])) tell("The whole picture has one color, #" + [...pixels.subarray(0, 3)].map(n => n.toString(16).padStart(2, "0")).join("") + ".")
       }
       const now = performance.now()
       if (name === "show") opened ??= Math.round(now * 10) / 10
