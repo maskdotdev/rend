@@ -29,18 +29,6 @@ Lock {
       caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     }
     LockedDep {
-      name: "quic"
-      url: "https://github.com/anomalyco/blood.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.0.26"
-      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
-      hash: "blake3:dabad0020cea5d21c101a725828192d04e5528b512872364889c6725589ed38c"
-      path: "pkg/quic"
-      deps: ["tls"]
-      caps: [.Clock, .Fs, .Net]
-      allow_ffi: true
-    }
-    LockedDep {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -53,6 +41,7 @@ Lock {
       name: "tls"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
       commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
       hash: "blake3:51a776daeb370556ffca449b970638b07023084b3a419c43ab3a1abe1dbda80f"
       path: "pkg/tls"

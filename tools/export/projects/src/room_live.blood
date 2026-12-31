@@ -8,7 +8,8 @@ priv const ROOM_LIVE: str = "tools/room/live"
 /// `quic` belongs to a build only if the computer has ngtcp2. The other one gets an empty package of that name.
 priv const ROOM_QUIC: str = "Dep { name: \"quic\", caps: [.Clock, .Fs, .Net], allow_ffi: true }"
 priv const ROOM_APPLE: str = "Dep { name: \"quic\", allow_ffi: true }"
-priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+priv const ROOM_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+priv const ROOM_QUIC_GRANTS: str = "[Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
 
 /// Whose QUIC a match gets: ngtcp2's, the one of Apple's systems, or nobody's. Then both sides speak WebSocket.
 priv enum RoomQuic { None, Ngtcp2, Apple }
@@ -46,8 +47,8 @@ priv fn room_live_files(root: str, g: RoomGame, way: RoomQuic) -> Map<str, str> 
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"room_live\", caps: $all, allow_ffi: true }, ${match way { .Ngtcp2 => ROOM_QUIC, .Apple => ROOM_APPLE, _ => "Dep { name: \"quic\" }" }}, Dep { name: \"rooms\" }, Dep { name: \"${g.name}\" }] }\n")
     files.insert("entry/src/main.blood", room_entry(g, rules, "room_live", "quic.Native, std.sys.Host, std.os.Libc, room_live.Usage"))
     members.push("entry")
-    files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()}, grants: $ROOM_GRANTS }\n")
-    files.insert("package.lock", path_read("$root/$ROOM_LIVE/plain.lock")?)
+    files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()}, grants: ${if quic { ROOM_QUIC_GRANTS } else { ROOM_GRANTS }} }\n")
+    files.insert("package.lock", path_read("$root/$ROOM_LIVE/${if quic { "quic" } else { "plain" }}.lock")?)
     files
 }
 
