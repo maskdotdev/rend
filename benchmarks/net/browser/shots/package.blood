@@ -1,0 +1,1 @@
+Package { name: "shots", entry: "shots.main", caps: [.Stdio, .Env, .Scheduler], deps: [Dep { name: "rend" }, Dep { name: "rooms" }, Dep { name: "orchard" }, Dep { name: "orchard_window" }] }

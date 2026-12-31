@@ -93,9 +93,7 @@ fn orchard(back: u64) needs { std.sys.Fs, std.sys.Process } fails { Stuck } {
     put(path, text)?
     if back == 0 { return }
     let plan = "${EVENING}/orchard/room/room.json"
-    put(plan, replaced(text_of(plan)?, "\"back\": 150", "\"back\": ${back}")?)?
-    let rules = "${EVENING}/orchard/room/src/orchard.blood"
-    put(rules, replaced(text_of(rules)?, "const PAST: u64 = 16", "const PAST: u64 = 32")?)?
+    put(plan, replaced(text_of(plan)?, "\"back\": 300", "\"back\": ${back}")?)?
 }
 
 /// One of the numbers in the words, or this.

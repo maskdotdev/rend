@@ -1,0 +1,74 @@
+namespace shots
+
+// How often a picture shows a hit that the room does not confirm. A browser throws about a dozen times a minute, and a limit
+// of 2 in 1,000 needs thousands, so here sixteen windows of Orchard play each other in memory, with the same world, driver
+// and rules as a page. `./rend blood run net_browser.main -- shots` puts it together with the game and starts it.
+
+const MOST: u64 = 2 // of 1,000, fixed before anything was measured. Never move it
+
+struct Tally { drawn: u64 = 0, confirmed: u64 = 0, unconfirmed: u64 = 0, thrown: u64 = 0, hits: u64 = 0 }
+
+fn words(z: orchard.Orchard) -> Vec<u32> { [] }
+
+/// One room for so many seconds.
+fn plays(seed: u64, seconds: u64, back: u64, road: rooms.Road) -> Tally {
+    let plan = orchard.plan()
+    if back > 0 { plan.back_ms = back }
+    let m = rooms.Match.new<orchard.Orchard, orchard.Picker, orchard.Till>(plan, seed, 16, road)
+    m.windows = 16
+    let worlds: Vec<orchard_window.World> = []
+    let players: Vec<rooms.Player> = []
+    let notes: Vec<[u32; 64]> = []
+    let looked: Vec<u64> = []
+    for i in 0..16u64 {
+        worlds.push(orchard_window.World {})
+        players.push(rooms.Player.new())
+        notes.push([(i * 3).to_u32(); 64])
+        looked.push(0)
+    }
+    for now in 0..seconds * 1000 {
+        m.run(1, words)
+        for i in 0..16u64 {
+            let beat = (now + i * 7) * 60 / 1000
+            if beat == looked[i] { continue }
+            looked[i] = beat
+            let w = worlds[i]
+            let note = notes[i]
+            let keys = rend.play.Game.agent(w, 0, mut note)
+            notes[i] = note
+            m.window(i, mut players[i], { news =>
+                if news.len > 0 { rend.play.Game.receive(mut w, rooms.NEWS, news) }
+                rend.play.Game.step(mut w, rend.play.Input { keys, x: 0, y: 0 })
+                let out = [0u32; 256]
+                let count = rend.play.Game.send(w, mut out)
+                out[..count.to_u64()].to_vec()
+            })
+            worlds[i] = w
+        }
+    }
+    let t = Tally {}
+    for w in worlds { t.drawn += w.drawn.to_u64(); t.confirmed += w.confirmed.to_u64(); t.unconfirmed += w.unconfirmed.to_u64(); t.thrown += w.thrown.to_u64() }
+    for p in m.host.room.people { t.hits += p.hits.to_u64() }
+    t
+}
+
+fn number(words: [str], name: str, or: u64) -> u64 {
+    for w in words { if w.starts_with("${name}=") { return std.num.parse_u64(w[name.len() + 1..]) ?? or } }
+    or
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let back = number(args, "back", 0) // or what room.json says
+        let seconds = number(args, "seconds", 600)
+        let road = rooms.Road { delay_ms: number(args, "delay", 150) / 2, sway_ms: number(args, "sway", 5), loss: number(args, "loss", 20) * 10 }
+        let seeds: Vec<u64> = []
+        for n in 0..number(args, "seeds", 8) { seeds.push(n + number(args, "seed", 1)) }
+        let all = std.tasks.par_map_dynamic(seeds, 1, { seed => plays(seed, seconds, back, road) })
+        let t = Tally {}
+        for a in all { t.drawn += a.drawn; t.confirmed += a.confirmed; t.unconfirmed += a.unconfirmed; t.thrown += a.thrown; t.hits += a.hits }
+        std.sys.Stdio.eprintln("${t.drawn} of ${t.thrown} throws were drawn as hits at once. The room confirmed ${t.confirmed} and never ${t.unconfirmed}, at most ${MOST} of 1,000")
+        if t.drawn >= 1000 && t.unconfirmed * 1000 <= t.drawn * MOST { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,31 @@
+namespace net_browser
+
+// Puts shots/ into one workspace with Orchard, its room, the engine and the packages, as the project tool stages the game for
+// every player, and plays it there. It needs no container and no browser.
+
+const SHOTS: str = ".rend/net-browser/shots"
+
+fn shots(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs } fails { Stuck } {
+    let here = ask("pwd", [])?
+    let _ = ask("mkdir", ["-p", SHOTS.clone()])?
+    let answer = ask("sh", ["-c", r#""$0" "$1" "$1" project tests/games/orchard | "$0" "$1" "$1" staged game"#, ask("./rend", ["projects-path"])?, here.clone()])?
+    let staged = std.json.Value.parse(answer) catch { e => fail Stuck { why: "The project tool staged nothing: ${e}" } }
+    let homes: Vec<str> = ["\"shots\""]
+    let files: Vec<(str, str)> = []
+    try {
+        let packages = staged.get("packages")?
+        for n in 0..packages.len() { homes.push(packages.at(n)?.get("at")?.encode()) }
+        let all = staged.get("files")?
+        for n in 0..all.len() { files.push((all.at(n)?.at(0)?.as_str() ?? "", all.at(n)?.at(1)?.as_str() ?? "")) }
+    } catch { std.NotFound => fail Stuck { why: "The project tool staged something that nobody can read" } }
+    for (path, text) in files {
+        let _ = ask("mkdir", ["-p", std.path.parent("${SHOTS}/${path}") ?? "."])?
+        put("${SHOTS}/${path}", text)?
+    }
+    let _ = ask("cp", ["-R", "${HERE}/shots", SHOTS.clone()])?
+    put("${SHOTS}/workspace.blood", "Workspace { members: [${std.text.join(homes, ", ")}] }\n")?
+    let _ = blood(SHOTS, ["build", "shots.main", "--release", "-o", "shots.bin"])?
+    let c = std.sys.command("${SHOTS}/shots.bin")
+    c.args = [a.clone() for a in args if a.contains("=")]
+    run(move c)?
+}

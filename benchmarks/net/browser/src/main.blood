@@ -12,6 +12,7 @@ namespace net_browser
 //   ./rend blood run net_browser.main -- proof        which packets were UDP, and which of them Linux dropped
 //   ./rend blood run net_browser.main -- room         a minute of a real game in a full room, for example browser=2 seconds=600 delay=150 loss=50
 //   ./rend blood run net_browser.main -- judge        judges the last such evening again, with the same words
+//   ./rend blood run net_browser.main -- shots        hits that the picture showed and the room did not confirm, in memory, for example back=150 loss=20
 //   ./rend blood run net_browser.main -- patch        the tests of `http.h3` with the patch, and a fault in it that they notice
 //   ./rend blood run net_browser.main -- check        types of all the parts and tests of the page, without a container
 //
@@ -41,9 +42,10 @@ pub fn main() -> u8 {
 fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Stuck } {
     let what = if args.is_empty() || args[0].contains("=") { "measure" } else { args[0].clone() }
     if what == "check" { stage()?; return check()? }
+    if what == "shots" { return shots(args)? }
     let known = false
     for t in TASKS { if t == what { known = true } }
-    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch, room, judge or check" } }
+    if !known { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, trials, trial, hidden, certificates, proof, patch, room, judge, shots or check" } }
     let words: Vec<str> = if what == "quick" { ["measure", "seeds=1", "loss=20"] } else { [what.clone()] }
     for a in args { if a.contains("=") { words.push(a.clone()) } }
     stage()?
