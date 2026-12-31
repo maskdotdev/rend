@@ -9,7 +9,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 163] = [
+priv const ROOM_GUARDS: [Guard; 164] = [
     // Rules and bots alone.
     Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
     Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
