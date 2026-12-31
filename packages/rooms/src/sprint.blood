@@ -1,0 +1,162 @@
+namespace rooms
+
+// On a steady line the distance from the picture to the turn is known. Instead of keeping old rooms or pictures,
+// decide as soon as the picture exists and put the answer that far ahead. A seat knows only its picture and its holds.
+
+fn Plan.looks(p: Plan, seat: u64, tick: u32) -> bool { p.glances == 1 || tick % p.glances == seat.to_u32() % p.glances }
+
+struct Scheduled {
+    holds: [Hold; 16] = [Hold {}; 16],
+    wishes: Vec<Letter> = [],
+    answers: Vec<Letter> = []
+}
+
+pub struct Sprint<R: Room, B: Bot, S: Shop> {
+    pub room: R,
+    pub tick: u32 = 0,
+    pub bots: Vec<B> = [],
+    pub tape: Tape = Tape {},
+    priv shop: S,
+    priv plan: Plan,
+    priv store: Store = Store {},
+    priv seats: Vec<Seat> = [],
+    priv asking: Vec<Bucket> = [],
+    priv turns: Vec<Scheduled> = [],
+    priv away: u32,
+    priv wait: u32,
+    priv mail: Vec<Letter> = [],
+    priv seen: Seen,
+    priv view: View = View {}
+}
+
+/// The first tick after a round trip and two to spare, as in Guest. The store answers after 40 ms as in Match.
+pub fn Sprint.new<R: Room, B: Bot, S: Shop>(plan: Plan, players: u64, delay_ms: u64, seed: u64) -> Sprint<R, B, S> {
+    let away = (delay_ms * plan.ticks / 1000).to_u32() + 1 + SPARE
+    let wait = ((40 * plan.ticks + 999) / 1000).to_u32()
+    let m = Sprint<R, B, S> { room: R.open(seed), shop: S.open(), plan: plan.clone(), away, wait, seen: Seen { shapes: plan.shapes.clone() } }
+    for i in 0..plan.seats {
+        if i < players {
+            m.seats.push(Seat { taken: true, here: true, who: 1000 + i.to_u32(), life: 1 })
+            m.bots.push(B.sit(seed * 1000 + i))
+            m.asking.push(Bucket { left: 20_000 })
+        } else { m.seats.push(Seat {}) }
+    }
+    for _ in 0..std.num.max(away, wait) + 1 { m.turns.push(Scheduled {}) }
+    m
+}
+
+/// A new match on the same seats. Nothing in flight or in the store survives it.
+pub fn Sprint.again<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>, seed: u64) {
+    m.tick = 0
+    m.room = R.open(seed)
+    m.shop = S.open()
+    m.store.next = 1
+    m.tape = Tape {}
+    for i in 0..m.bots.len() {
+        m.bots[i] = B.sit(seed * 1000 + i)
+        m.asking[i] = Bucket { left: 20_000 }
+    }
+    for i in 0..m.turns.len() {
+        m.turns[i].holds = [Hold {}; 16]
+        m.turns[i].wishes.clear()
+        m.turns[i].answers.clear()
+    }
+}
+
+pub fn Sprint.run<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>, limit: u32, words: (R) -> Vec<u32>) {
+    while m.tick < limit {
+        m.tick += 1
+        let now = m.tick.to_u64() % m.turns.len()
+        for i in 0..m.bots.len() { m.seats[i].hold = m.turns[now].holds[i] }
+        m.mail.clear()
+        for l in move std.mem.replace(mut m.turns[now].answers, []) { m.mail.push(move l) }
+        for l in move std.mem.replace(mut m.turns[now].wishes, []) { m.mail.push(move l) }
+        if m.tape.begins() { m.tape.begin(m.tick, words(m.room), m.store.next) }
+        R.step(mut m.room, m.seats, m.mail, mut m.store)
+        if m.tape.on {
+            m.tape.turn(m.seats, m.mail, m.store.orders)
+            if m.tape.checks() { m.tape.check(words(m.room)) }
+            let _ = m.tape.work()
+        }
+        if !m.store.orders.is_empty() { m.serve() }
+        if R.over(m.room) { break }
+        m.decide()
+    }
+    if m.tape.on {
+        m.tape.end(words(m.room))
+        while m.tape.work() {}
+    }
+}
+
+fn Sprint.serve<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>) {
+    let at = (m.tick + m.wait).to_u64() % m.turns.len()
+    for o in m.store.orders {
+        let a = S.serve(mut m.shop, o) ?? continue
+        let shape = shaped(m.plan.shapes, a.kind, .Answer) ?? continue
+        if a.number != o.number || !m.plan.shapes[shape].allows(a.words) { continue }
+        m.turns[at].answers.push(Letter { from: STORE, number: a.number, back: 0, kind: a.kind, words: a.words })
+    }
+    m.store.orders.clear()
+}
+
+fn Sprint.decide<R: Room, B: Bot, S: Shop>(mut m: Sprint<R, B, S>) {
+    let tick = m.tick + m.away
+    let at = tick.to_u64() % m.turns.len()
+    let last = (tick - 1).to_u64() % m.turns.len()
+    for i in 0..m.bots.len() {
+        if !m.plan.looks(i, tick) { m.turns[at].holds[i] = m.turns[last].holds[i]; continue }
+        m.view.rows.clear()
+        m.view.words.clear()
+        R.view(m.room, i, mut m.view)
+        m.seen.picture(m.view)
+        m.seen.seat = i
+        m.seen.tick = m.tick
+        m.seen.steers = tick
+        m.seen.ahead.clear()
+        for t in m.tick + 1..tick { m.seen.ahead.push(m.turns[t.to_u64() % m.turns.len()].holds[i]) }
+        let asks = Asks {}
+        let h = B.play(mut m.bots[i], m.seen, mut asks)
+        m.turns[at].holds[i] = Hold { keys: h.keys & m.plan.keys, ..h }
+        for o in move asks.list {
+            let n = shaped(m.plan.shapes, o.kind, .Ask) ?? continue
+            if !m.plan.shapes[n].allows(o.words) || !m.asking[i].take(m.plan.asks, m.plan.asks, tick.to_u64() * m.plan.tick_ns()) { continue }
+            let back = std.num.min(m.away, m.plan.within(m.plan.back_ms))
+            m.turns[at].wishes.push(Letter { from: i, number: 0, back, kind: o.kind, words: o.words })
+        }
+    }
+}
+
+/// As in sight, except that each table keeps its storage. Seen.all asks for one kind at a time, so only records
+/// of the same kind need to be in key order. Check the last of that kind first, as most games show them in order.
+fn Seen.picture(mut s: Seen, v: View) {
+    s.newest.empty()
+    s.kept.empty()
+    s.once.empty()
+    let last = [0u32; 64]
+    for i in 0..v.rows.len() {
+        let row = v.rows[i]
+        let k = row.kind.to_u64()
+        if k == 0 || k > s.shapes.len() { continue }
+        let shape = s.shapes[k - 1]
+        let end = if i + 1 < v.rows.len() { v.rows[i + 1].at.to_u64() } else { v.words.len() }
+        let words = v.words.view_of()[row.at.to_u64()..end]
+        if !shape.allows(words) { continue }
+        if shape.way == .Once { s.once.push(row.kind, false, words); continue }
+        if last[k] != 0 {
+            let from = v.rows[last[k].to_u64() - 1].at.to_u64()
+            if order(v.words.view_of()[from..from + shape.keys], words, shape.keys) >= 0 {
+                // Unordered or repeated keys are uncommon. Let the full reader sort them and drop duplicates.
+                let full = sight(v, s.shapes, true)
+                s.newest = full.newest
+                s.kept = full.kept
+                s.once = full.once
+                return
+            }
+        }
+        last[k] = i.to_u32() + 1
+        if shape.way == .Newest { s.newest.push(row.kind, false, words) }
+        if shape.way == .Kept { s.kept.push(row.kind, false, words) }
+    }
+}
+
+fn Table.empty(mut t: Table) { t.rows.clear(); t.words.clear() }

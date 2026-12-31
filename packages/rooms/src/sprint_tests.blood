@@ -1,0 +1,100 @@
+namespace rooms
+
+test "a sprint starts over with nothing left from the last seed" {
+    let m: Sprint<Pond, Diver, Baker> = Sprint.new(pond_plan(4), 4, 150, 7)
+    m.run(750, pond_words)
+    let before = pond_words(m.room)
+    assert m.shop.slices > 0
+    m.again(8)
+    m.run(120, pond_words)
+    m.again(7)
+    m.run(750, pond_words)
+    assert pond_words(m.room) == before
+}
+
+priv struct HungryDuck { looks: u32 = 0, tick: u32 = 0, steer: u32 = 0, ahead: Vec<Hold> = [], bread: Option<u32> = .None }
+
+impl Bot for HungryDuck {
+    fn sit(seed: u64) -> Self { HungryDuck {} }
+    fn play(mut b: Self, seen: Seen, mut asks: Asks) -> Hold {
+        b.looks += 1
+        b.tick = seen.tick
+        b.steer = seen.steers
+        b.ahead = seen.ahead.clone()
+        b.bread = if seen.one<Owns>() is .Some(o) { .Some(o.bread) } else { .None }
+        if b.looks == 1 && seen.seat == 1 { asks.ask(Hungry { slices: 3 }) }
+        Hold { x: (b.looks % 100).to_i8() }
+    }
+    fn stand(seen: Seen) -> Option<(i32, i32)> { .None }
+}
+
+test "a sprint shows a seat only its own bread, and nothing while the shop is busy" {
+    let m: Sprint<Pond, HungryDuck, Baker> = Sprint.new(pond_plan(4), 2, 0, 8)
+    m.run(4, pond_words)
+    assert m.bots[0].bread == .Some(0) && m.bots[1].bread is .None
+    assert m.room.ducks[1].bread == 0 && m.shop.slices == 3
+    m.run(6, pond_words)
+    assert m.bots[1].bread is .None
+    m.run(7, pond_words)
+    assert m.bots[0].bread == .Some(0) && m.bots[1].bread == .Some(3)
+    assert !m.seats[2].taken && m.seats[1].who == 1001
+}
+
+test "a sprint steers after the round trip, with the holds since the picture" {
+    for (ms, away) in [(0u64, 3u32), (150, 12), (300, 21)] {
+        let m: Sprint<Pond, HungryDuck, Baker> = Sprint.new(pond_plan(4), 2, ms, 8)
+        m.run(away, pond_words)
+        assert m.shop.slices == 0 && m.seats[1].hold.x == 0
+        let b = m.bots[1]
+        assert b.tick == away && b.steer == away * 2 && b.ahead.len() == away.to_u64() - 1
+        for i in 0..b.ahead.len() { assert b.ahead[i].x == (i + 1).to_i8() }
+        m.run(away + 1, pond_words)
+        assert m.shop.slices == 3 && m.seats[1].hold.x == 1
+        assert m.mail.len() == 1 && m.mail[0].back == std.num.min(away, 9)
+    }
+}
+
+test "a sprint and a guest both look by seat and hold between looks" {
+    let p = pond_plan(4)
+    p.glances = 5
+    let m: Sprint<Pond, HungryDuck, Baker> = Sprint.new(p, 2, 0, 7)
+    m.run(10, pond_words)
+    assert m.bots[0].steer == 10 && m.bots[1].steer == 11
+    assert m.seats[0].hold.x == 2 && m.seats[1].hold.x == 1
+    let real: Match<Pond, HungryDuck, Baker> = Match.new(p, 7, 2, Road {})
+    real.run(4000, pond_words)
+    for g in real.guests {
+        assert g.bot.looks > 35 && g.bot.looks < 47
+        assert g.bot.steer % 5 == g.seen.seat.to_u32()
+        assert (g.holds.at(g.holds.last) ?? Hold {}).x == g.bot.looks.to_i8()
+    }
+}
+
+test "a sprint recording replays through every piece and store answer" {
+    let p = pond_plan(4)
+    let m: Sprint<Pond, Diver, Baker> = Sprint.new(p, 4, 100, 1)
+    m.tape = Tape.new(p, 1, 42, 2)
+    m.run(771, pond_words)
+    let bytes = std.bytes.Bytes.new()
+    for piece in m.tape.done { bytes.push_bytes(piece.view_of()) }
+    let (all, broken) = pieces(bytes.view_of())
+    assert broken is .None && all.len() == 7
+    let r = Replay.new(p.clone(), move all, 1, pond_from)?
+    while r.next(pond_words)? { r.play(pond_words)? }
+    assert r.tick == m.tick && pond_words(r.room) == pond_words(m.room)
+}
+
+test "the same divers in a sprint and a match buy much the same bread" {
+    let plan = pond_plan(4)
+    let bought = 0u32
+    let quick = 0u32
+    for seed in 1u64..5 {
+        let real: Match<Pond, Diver, Baker> = Match.new(plan, seed, 4, Road {})
+        real.run(30_000, pond_words)
+        let m: Sprint<Pond, Diver, Baker> = Sprint.new(plan, 4, 0, seed)
+        m.run(real.host.tick, pond_words)
+        bought += real.shop.slices
+        quick += m.shop.slices
+    }
+    assert bought > 800 && quick * 10 >= bought * 9 && quick * 10 <= bought * 11
+}

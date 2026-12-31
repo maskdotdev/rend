@@ -151,6 +151,7 @@ pub struct Plan {
     pub keys: u16 = 65535, // those that mean something
     pub back_ms: u64 = 150, // how far a shot looks back at most
     pub asks: u64 = 20, // how many things a player may ask for in a second, over a while
+    pub glances: u32 = 1, // a bot decides once in this many ticks
     pub shapes: Vec<Shape> = []
 }
 

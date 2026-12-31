@@ -302,7 +302,7 @@ fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
         for t in from..tick { g.holds.say(t, same) }
         g.look(tick)
         let asks = Asks {}
-        let hold = B.play(mut g.bot, g.seen, mut asks)
+        let hold = if g.plan.looks(g.seen.seat, tick) { B.play(mut g.bot, g.seen, mut asks) } else { same }
         g.holds.say(tick, hold)
         g.look(tick)
         for o in asks.list { g.asks(tick, g.seen.tick, o, now) }

@@ -9,7 +9,19 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 130] = [
+priv const ROOM_GUARDS: [Guard; 140] = [
+    // Rules and bots alone.
+    Guard { name: "a new seed starts at tick zero", file: "rooms/sprint", from: "    m.tick = 0\n", to: "", finds: "a sprint starts over" },
+    Guard { name: "the picture belongs to this seat", file: "rooms/sprint", from: "R.view(m.room, i,", to: "R.view(m.room, 0,", finds: "a sprint shows a seat" },
+    Guard { name: "no bread left from another picture", file: "rooms/sprint", from: "    s.kept.empty()\n", to: "", finds: "a sprint shows a seat" },
+    Guard { name: "a shop answer takes forty milliseconds", file: "rooms/sprint", from: "40 * plan.ticks", to: "10 * plan.ticks", finds: "a sprint shows a seat" },
+    Guard { name: "the picture is a round trip away", file: "rooms/sprint", from: "delay_ms * plan.ticks / 1000", to: "delay_ms * plan.ticks / 2000", finds: "a sprint steers after" },
+    Guard { name: "a bot knows what it held in between", file: "rooms/sprint", from: "for t in m.tick + 1..tick", to: "for t in m.tick + 2..tick", finds: "a sprint steers after" },
+    Guard { name: "a wish looks back only so far", file: "rooms/sprint", from: "std.num.min(m.away, m.plan.within(m.plan.back_ms))", to: "m.away", finds: "a sprint steers after" },
+    Guard { name: "a bot holds between decisions", file: "rooms/sprint", from: "m.turns[at].holds[i] = m.turns[last].holds[i]", to: "let _ = last", finds: "a sprint and a guest" },
+    Guard { name: "a guest looks as often as in a sprint", file: "rooms/guest", from: "if g.plan.looks(g.seen.seat, tick)", to: "if true", finds: "a sprint and a guest" },
+    Guard { name: "a sprint records its final piece", file: "rooms/sprint", from: "        m.tape.end(words(m.room))\n", to: "", finds: "a sprint recording replays" },
+
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
