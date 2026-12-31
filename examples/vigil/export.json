@@ -3,6 +3,7 @@
   "description": "Up to sixteen keep one light alive until the morning. A strike is a leap forward, through whatever stands there. Bring the embers of the fallen to the light.",
   "renderer": "quads", "width": 960, "height": 540, "room": "room",
   "presentation": { "quads": 6000, "atlas": { "from": "vigil", "art": "cast.png" }, "background": ["@examples/riftfall/assets/chambers/4.webp"] },
+  "sounds": { "table": "sound.json" }, "vibration": { "3": [12], "6": [90], "11": [30] },
   "keys": 8191, "touch": false,
   "bindings": {
     "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "ArrowUp": 4, "KeyW": 4, "ArrowDown": 8, "KeyS": 8,

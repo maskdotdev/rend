@@ -38,7 +38,63 @@ pub struct World {
     pub light: u32 = 60, pub dims: u32 = 0, pub gains: u32 = 0, // how the light changed lately
     pub shake: u32 = 0, pub dawn: u32 = 0, pub rested: u32 = 0,
     pub falls: rend.Bursts = rend.Bursts {}, pub sparks: rend.Bursts = rend.Bursts {},
-    pub slain: u32 = 0, pub claimed: u32 = 0, pub confirmed: u32 = 0, pub refused: u32 = 0
+    pub slain: u32 = 0, pub claimed: u32 = 0, pub confirmed: u32 = 0, pub refused: u32 = 0,
+    pub heard: [u32; 2] = [0u32; 2], // what sounds in this step
+    pub embers: u32 = 0, pub down: u32 = 0, pub state: u32 = 0, pub rang: u32 = 0 // as they sounded last
+}
+
+// What sounds. sound.json has one entry for each.
+const S_STRIKE: u32 = 1
+const S_SLAIN: u32 = 2 // by a friend. The level is the kind
+const S_MINE: u32 = 3 // by the player
+const S_HIT: u32 = 4
+const S_CLANG: u32 = 5
+const S_HURT: u32 = 6
+const S_FELL: u32 = 7 // anybody
+const S_STANDS: u32 = 8
+const S_EMBER: u32 = 9 // the level is how many the player carries
+const S_FED: u32 = 10 // the level is how much light there is
+const S_DIMS: u32 = 11
+const S_WAVE: u32 = 12
+const S_REST: u32 = 13
+const S_DAWN: u32 = 14
+const S_OUT: u32 = 15
+const S_CALL: u32 = 16 // the level is what was called
+const S_RING: u32 = 17
+const S_AIMS: u32 = 18 // somebody is about to leap, near the player
+const S_LOW: u32 = 19 // hardly any light is left
+
+fn World.sounds(mut w: World, id: u32, level: u32 = 0) {
+    let e = rend.Events { low: w.heard[0], high: w.heard[1] }
+    e.emit(id, level)
+    w.heard = e.words()
+}
+
+/// What sounds because something is different from the step before.
+fn World.listens(mut w: World) {
+    let night = w.room.night() ?? return
+    if night.state != w.state {
+        w.state = night.state
+        match night.state { rules.FIGHT => w.sounds(S_WAVE, night.wave - 1), rules.REST => { if night.wave > 0 { w.sounds(S_REST) } }, rules.DAWN => w.sounds(S_DAWN), rules.OUT => w.sounds(S_OUT), _ => {} }
+    }
+    if night.state == rules.FIGHT && night.light <= 20 && w.time % 60 == 0 { w.sounds(S_LOW) }
+    for i in 0..16u64 {
+        let bit = 1u32 << i.to_u32()
+        let lies = if w.room.bearer(i) is .Some(b) { b.hearts == 0 } else { false }
+        if lies && w.down & bit == 0 { w.down |= bit; w.sounds(S_FELL) }
+        if !lies && w.down & bit != 0 { w.down ^= bit; if w.room.bearer(i) is .Some(_) { w.sounds(S_STANDS) } }
+    }
+    for n in 0..8u64 { if w.room.ring(n) is .Some(ring) { if ring.from > w.rang { w.rang = ring.from; w.sounds(S_RING) } } }
+    let me = w.me() ?? return
+    if me.embers > w.embers { w.sounds(S_EMBER, me.embers - 1) }
+    if me.embers < w.embers && me.hearts > 0 && w.hurts[w.room.seat.to_u64()] == 0 { w.sounds(S_FED, night.light / 13) }
+    w.embers = me.embers
+    for n in 0..64u64 {
+        let f = w.room.foe(n) ?? continue
+        if f.does(w.room.tick) != rules.AIMS || f.does(w.room.tick.saturating_sub(1)) == rules.AIMS { continue }
+        let at = f.at(w.room.tick)
+        if f.kind == rules.LORD || rules.near(at.x, at.y, me.x.to_i32(), me.y.to_i32(), 200 * rules.POINT) { w.sounds(S_AIMS, f.kind) }
+    }
 }
 
 /// The body that the player steers, as the rules have it now.
@@ -126,6 +182,7 @@ fn World.hears(mut w: World) {
         if s.by == w.room.seat { w.slain += 1 }
         if w.lost[i] > 0 { w.lost[i] = 0; w.blows[i] = 0; if s.by == w.room.seat { w.confirmed += 1 }; continue }
         w.fall(s.kind, s.x.to_i32(), s.y.to_i32(), 0)
+        w.sounds(if s.by == w.room.seat { S_MINE } else { S_SLAIN }, s.kind)
     }
     for n in 0..16u64 {
         let h = w.room.hit(n) ?? continue
@@ -139,16 +196,17 @@ fn World.hears(mut w: World) {
         let h = w.room.hurt(n) ?? continue
         w.hurts[h.seat.to_u64()] = 24
         if w.room.bearer(h.seat.to_u64()) is .Some(b) { w.spark(EMBERS, b.x.to_i32(), b.y.to_i32(), 0) }
-        if h.seat == w.room.seat { w.shake = 24 }
+        if h.seat == w.room.seat { w.shake = 24; w.sounds(S_HURT, h.hearts) }
     }
     for n in 0..8u64 {
         let c = w.room.called(n) ?? continue
         w.calls[c.seat.to_u64()] = SPEAKS
         w.said[c.seat.to_u64()] = c.what
+        w.sounds(S_CALL, c.what)
     }
     let night = w.room.night() ?? return
     // One at a time is only the burning.
-    if night.light + 1 < w.light { w.dims = 30 } else if night.light > w.light { w.gains = 20 }
+    if night.light + 1 < w.light { w.dims = 30; w.sounds(S_DIMS) } else if night.light > w.light { w.gains = 20 }
     w.light = night.light
     w.dawn = if night.state == rules.DAWN { std.num.min(w.dawn + 1, 240) } else { 0 }
     w.rested = if night.state == rules.REST { w.rested + 1 } else { 0 }
@@ -166,6 +224,7 @@ fn World.fights(mut w: World) {
     let me = w.me() ?? return
     if me.dash > w.dash {
         w.met = [0u32; 2]
+        w.sounds(S_STRIKE, me.sparks)
         w.spark(DUST, me.x.to_i32(), me.y.to_i32(), rend.bearing(-me.fx, -me.fy))
     }
     w.dash = me.dash
@@ -176,14 +235,15 @@ fn World.fights(mut w: World) {
         w.met[n / 32] |= 1u32 << (n % 32).to_u32()
         let at = f.at(w.room.tick)
         let way = rend.bearing(me.fx, me.fy)
-        if me.parried(f, w.room.tick) { w.spark(CLANG, (at.x + me.x.to_i32()) / 2, (at.y + me.y.to_i32()) / 2, way + 32768); continue }
+        if me.parried(f, w.room.tick) { w.spark(CLANG, (at.x + me.x.to_i32()) / 2, (at.y + me.y.to_i32()) / 2, way + 32768); w.sounds(S_CLANG); continue }
         w.claimed += 1
         w.blows[n] += 1
         w.hits[n] = FLASH
         if f.kind != rules.LORD && f.health <= w.blows[n] {
             w.lost[n] = CLAIM
             w.fall(f.kind, at.x, at.y, way)
-        } else { w.spark(BLOOD, at.x, at.y, way) }
+            w.sounds(S_MINE, f.kind)
+        } else { w.spark(BLOOD, at.x, at.y, way); w.sounds(S_HIT, f.kind) }
         w.shake = std.num.max(w.shake, 6)
     }
 }
@@ -213,8 +273,10 @@ impl rend.play.Game for World {
         w.dims = w.dims.saturating_sub(1)
         w.gains = w.gains.saturating_sub(1)
         for k in 0..16u64 { w.hurts[k] = w.hurts[k].saturating_sub(1); w.calls[k] = w.calls[k].saturating_sub(1) }
+        w.heard = [0u32; 2]
         w.hears()
         w.fights()
+        w.listens()
         if w.room.state != rooms.PLAYING { return }
         for n in 0..4u32 { if fresh & (CALL << n) != 0 { let _ = w.room.ask(rules.Call { what: n }); break } }
     }
@@ -235,6 +297,8 @@ impl rend.play.Game for World {
         fields[5] = w.refused
         6
     }
+
+    fn events(w: Self) -> rend.Events { rend.Events { low: w.heard[0], high: w.heard[1] } }
 
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { w.shows(before, blend, mut c) }
 }
