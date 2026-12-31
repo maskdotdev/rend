@@ -1,0 +1,153 @@
+namespace voyage
+
+// Travels over a made-up sea with islands by itself, slowly, fast, standing still and with jumps, and begins again after a minute.
+// make.blood leaves out the lines of what a variant does not have.
+
+const PIECE: i32 = 256 // pixels of the stage. A piece has twice as many texels // with ground
+const AROUND: i32 = 8192 // pixels until the sea repeats
+const LONG: u32 = 36_000
+const ROUND: u32 = 3600
+const FAR: i32 = 64 * AROUND // so that nothing gets below 0
+const STEP: i32 = CARD_STEP // with pictures
+
+const RIGHT: u32 = 1
+const LEFT: u32 = 2
+const DOWN: u32 = 4
+const UP: u32 = 8
+const RUN: u32 = 16
+const COLORS: u32 = 32
+const JUMP: u32 = 64
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    stage: rend.play.Screen = rend.play.Screen {},
+    tick: u32 = 0, seed: u32 = 0,
+    x: i32 = FAR, y: i32 = FAR, // the middle of the stage
+    dx: i32 = 0, dy: i32 = 0, // in the last tick
+    colors: u32 = 0, held: u32 = 0
+}
+
+fn ground(column: i32, row: i32, colors: u32) -> rend.Piece { rend.Piece { place: ((row & 31) * 32 + (column & 31)).to_u32(), version: colors, width: 512, height: 512 } } // with ground
+fn card(column: i32, row: i32) -> rend.Picture { rend.art.CARDS_FLAT[((column * 7 + row * 53).to_u64()) % rend.art.CARDS_FLAT.len()] } // with pictures
+
+/// When something `away` pixels ahead comes into the picture at this speed.
+fn arrives(away: i32, speed: i32) -> u32 { (std.num.max(away, 0) * 1000 / (60 * speed)).to_u32() }
+
+struct View { left: i32, right: i32, top: i32, bottom: i32 }
+/// The first and the last cells that show, `more` pixels included on each side.
+fn view(w: World, x: i32, y: i32, step: i32, more: i32 = 0) -> View {
+    View {
+        left: (x - w.stage.width / 2 - more) / step, right: (x + w.stage.width / 2 + more) / step,
+        top: (y - w.stage.height / 2 - more) / step, bottom: (y + w.stage.height / 2 + more) / step
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick >= LONG { return }
+        w.tick += 1
+        let speed: i32 = if input.keys & RUN != 0 { 12 } else { 3 }
+        w.dx = (if input.keys & RIGHT != 0 { speed } else { 0 }) - (if input.keys & LEFT != 0 { speed } else { 0 })
+        w.dy = (if input.keys & DOWN != 0 { speed } else { 0 }) - (if input.keys & UP != 0 { speed } else { 0 })
+        w.x += w.dx
+        w.y += w.dy
+        let fresh = input.keys & ~w.held
+        if fresh & COLORS != 0 { w.colors ^= 1 }
+        if fresh & JUMP != 0 { w.x += if w.x > FAR { -3000 } else { 3000 } }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        let at = w.tick % ROUND
+        if at == 1300 || at == 3300 { return COLORS }
+        if at == 2100 || at == 2250 { return JUMP }
+        if at < 600 { RIGHT } else if at < 1200 { RIGHT | DOWN | RUN } else if at < 1500 { 0 } else if at < 2100 { LEFT | DOWN }
+        else if at < 2400 { 0 } else if at < 3000 { UP | RUN } else { LEFT }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.tick >= LONG { 1 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.x.to_u32()
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.tick >= LONG { 1 } else { 0 }, clock: w.tick, action: w.tick < LONG, home: w.tick >= LONG })
+    }
+
+    fn piece(w: Self, p: rend.Piece, mut o: rend.Order) { // with ground
+        let x = p.place & 31 // with ground
+        let y = p.place >> 5 // with ground
+        o.data([coast.depth(p.width, PIECE.to_u32()), x, y, p.version]) // with ground
+        o.draft([rend.TileKey { z: 13, x: x >> 3, y: y >> 3 }], 3) // with ground
+        o.draft([rend.TileKey { z: 14, x: x >> 2, y: y >> 2 }], 2) // with ground
+        let own = rend.TileKey { z: 15, x: x >> 1, y: y >> 1 } // with ground
+        o.draft([own], 1) // with ground
+        o.final([own]) // with ground
+        // Trees reach over the edges of tiles, so the three at this corner matter. // with ground
+        let beside = rend.TileKey { x: (own.x + (x & 1) * 2 + 15) & 15, ..own } // with ground
+        let above = rend.TileKey { y: (own.y + (y & 1) * 2 + 15) & 15, ..own } // with ground
+        o.optional([beside, above, rend.TileKey { y: above.y, ..beside }]) // with ground
+    } // with ground
+
+    fn soon(w: Self, mut ahead: rend.Ahead) { // with ground
+        let now = view(w, w.x, w.y, PIECE) // with ground
+        for i in 1..3i32 { // with ground
+            if w.dx != 0 { // with ground
+                let column = if w.dx > 0 { now.right + i } else { now.left - i } // with ground
+                let away = if w.dx > 0 { column * PIECE - w.x } else { w.x - (column + 1) * PIECE } - w.stage.width / 2 // with ground
+                for row in now.top..now.bottom + 1 { ahead.add(ground(column, row, w.colors), arrives(away, w.dx.abs())) } // with ground
+            } // with ground
+            if w.dy != 0 { // with ground
+                let row = if w.dy > 0 { now.bottom + i } else { now.top - i } // with ground
+                let away = if w.dy > 0 { row * PIECE - w.y } else { w.y - (row + 1) * PIECE } - w.stage.height / 2 // with ground
+                for column in now.left..now.right + 1 { ahead.add(ground(column, row, w.colors), arrives(away, w.dy.abs())) } // with ground
+            } // with ground
+        } // with ground
+    } // with ground
+
+    fn soon_art(w: Self, mut coming: rend.Coming) { // with pictures
+        let now = view(w, w.x, w.y, STEP) // with pictures
+        for i in 1..3i32 { // with pictures
+            if w.dx != 0 { // with pictures
+                let column = if w.dx > 0 { now.right + i } else { now.left - i } // with pictures
+                let away = if w.dx > 0 { column * STEP - w.x } else { w.x - (column + 1) * STEP } - w.stage.width / 2 // with pictures
+                for row in now.top..now.bottom + 1 { coming.add(card(column, row), arrives(away, w.dx.abs())) } // with pictures
+            } // with pictures
+            if w.dy != 0 { // with pictures
+                let row = if w.dy > 0 { now.bottom + i } else { now.top - i } // with pictures
+                let away = if w.dy > 0 { row * STEP - w.y } else { w.y - (row + 1) * STEP } - w.stage.height / 2 // with pictures
+                for column in now.left..now.right + 1 { coming.add(card(column, row), arrives(away, w.dy.abs())) } // with pictures
+            } // with pictures
+        } // with pictures
+    } // with pictures
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, w.stage.width, w.stage.height), 0x24607aff)
+        // Nothing glides through a jump.
+        let from = if (w.x - before.x).abs() > 100 { w } else { before }
+        let x = rend.between(from.x * 256, w.x * 256, blend)
+        let y = rend.between(from.y * 256, w.y * 256, blend)
+        c.look(rend.Camera { x, y, unit: 256 })
+        let sea = coast.Coast { time: rend.moment(before.tick, w.tick, blend) } // with ground
+        let pieces = view(w, x >> 8, y >> 8, PIECE, 1) // with ground
+        for row in pieces.top..pieces.bottom + 1 { for column in pieces.left..pieces.right + 1 { // with ground
+            let to = rend.area(column * PIECE * 256, row * PIECE * 256, PIECE * 256, PIECE * 256) // with ground
+            let p = ground(column, row, w.colors) // with ground
+            match sea.over(c, (column * PIECE).to_i64(), (row * PIECE).to_i64(), PIECE.to_u32()) { // with ground
+                .Some(m) => c.piece_material(m.which, p, to, m.data, m.effect, m.extra), // with ground
+                .None => c.piece(p, to), // with ground
+            } // with ground
+        } } // with ground
+        let cards = view(w, x >> 8, y >> 8, STEP, 1) // with pictures
+        for row in cards.top..cards.bottom + 1 { for column in cards.left..cards.right + 1 { // with pictures
+            c.art(card(column, row), rend.Put { x: (column * STEP + STEP / 2) * 256, y: (row * STEP + STEP / 2) * 256, scale: 72 }) // with pictures
+        } } // with pictures
+    }
+}

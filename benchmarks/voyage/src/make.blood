@@ -1,0 +1,111 @@
+namespace voyage
+
+// Makes three games that travel over the same sea, for measuring painted pieces, tiles and a library on a device:
+//
+//   ground    pieces that the map package paints from tiles of a server, with moving water
+//   pictures  a library of 240 pictures that does not fit into memory
+//   both      the two together
+//
+// Everything is made up here, so a test shows nobody's art and no real place. Run it from the root of the repository:
+//
+//   ./rend blood run voyage.main -- .rend/voyage
+//   ./rend pace ./.rend/voyage/both --files .rend/voyage/tiles --on chrome --seconds 60
+
+const CARDS: u64 = 240
+const GAME: str = "benchmarks/voyage/game"
+
+struct Wrong { why: str }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try { run()? } catch {
+        Wrong { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("A file of $GAME is no text.")
+            return 1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Cannot read or write $path.")
+            return 1
+        }
+    }
+    0
+}
+
+fn run() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong, std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 1 { fail Wrong { why: "Usage: ./rend blood run voyage.main -- FOLDER" } }
+    let out = args[0].clone()
+    let bytes = 0u64
+    for z in 13..16u32 {
+        let across = 1i64 << (z - 11).to_i64()
+        for x in 0..across {
+            std.sys.Fs.make_dir_all("$out/tiles/ground/$z/$x")?
+            for y in 0..across {
+                let t = tile(z, x, y)
+                bytes += t.len()
+                std.sys.Fs.write_atomic("$out/tiles/ground/$z/$x/$y", t.view_of())?
+            }
+        }
+    }
+    std.sys.Stdio.write_out("Tiles: ${bytes / 1024} KiB\n")?
+    let drawn: Vec<std.bytes.Bytes> = []
+    bytes = 0
+    for n in 0..CARDS {
+        drawn.push(picture(n))
+        bytes += drawn[n].len()
+    }
+    std.sys.Stdio.write_out("Pictures: ${bytes / 1024} KiB\n")?
+    for (name, ground, pictures) in [("ground", true, false), ("pictures", false, true), ("both", true, true)] {
+        let home = "$out/$name"
+        std.sys.Fs.make_dir_all("$home/src")?
+        let called = "voyage_$name"
+        let deps = if ground { "Dep { name: \"rend\" }, Dep { name: \"coast\" }" } else { "Dep { name: \"rend\" }" }
+        text("$home/package.blood", "Package { name: \"$called\", caps: [], deps: [$deps] }\n")?
+        text("$home/export.json", settings(name, ground, pictures))?
+        let source = kept(std.sys.Fs.read_text("$GAME/voyage.blood.in")?, ground, pictures)
+        text("$home/src/$called.blood", source.replace("namespace voyage\n", "namespace $called\n").replace("CARD_STEP", if ground { "256" } else { "160" }))?
+        if ground {
+            std.sys.Fs.make_dir_all("$home/painter/src")?
+            text("$home/painter/package.blood", "Package { name: \"voyage_painter\", caps: [], deps: [Dep { name: \"rend\" }, Dep { name: \"map\" }] }\n")?
+            text("$home/painter/src/voyage_painter.blood", std.sys.Fs.read_text("$GAME/painter.blood.in")?)?
+        }
+        if pictures {
+            std.sys.Fs.make_dir_all("$home/pictures/cards")?
+            for n in 0..CARDS { std.sys.Fs.write_atomic("$home/pictures/cards/flat_${digits(n)}.png", drawn[n].view_of())? }
+        }
+    }
+    std.sys.Stdio.write_out("Games: ground, pictures and both in $out\n")?
+}
+
+fn digits(n: u64) -> str { "${n / 100}${n / 10 % 10}${n % 10}" }
+fn text(path: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, std.bytes.of_str(value))? }
+
+/// Without the lines that belong to something this game does not have.
+fn kept(source: str, ground: bool, pictures: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    for line in source.split("\n") {
+        if !ground && line.ends_with("// with ground") || !pictures && line.ends_with("// with pictures") { continue }
+        out.push_str(line.replace(" // with ground", "").replace(" // with pictures", ""))
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+fn settings(name: str, ground: bool, pictures: bool) -> str {
+    let more = ""
+    if ground {
+        more = std.text.join([more, r#", "pieces": { "painter": "painter", "painters": 2, "side": 512, "memoryMiB": 48, "tilesMiB": 16, "beside": true, "blocks": true, "tiles": [{ "address": "ground/{z}/{x}/{y}", "mostKiB": 480 }] }"#], "")
+    }
+    if pictures { more = std.text.join([more, r#", "library": { "folder": "pictures", "memoryMiB": 32, "blocks": true }"#], "") }
+    let packages = if ground { r#", "packages": { "coast": { "reach": 48 } }"# } else { "" }
+    std.text.join([
+        "{ \"id\": \"games.bench.voyage.$name\", \"title\": \"Voyage\", \"display\": \"Voyage\", \"description\": \"Travel over a sea that never ends.\", ",
+        r#""renderer": "quads", "width": 960, "height": 540, "screen": { "min": [300, 300], "max": [1400, 1400], "pixel": 1 }, "#,
+        r#""keys": 127, "bindings": { "ArrowRight": 1, "ArrowLeft": 2, "ArrowDown": 4, "ArrowUp": 8, "Space": 16, "KeyC": 32, "KeyJ": 64 }, "controls": { "primary": 1 }, "#,
+        r#""buttons": { "primary": "Go" }, "policies": ["round"], "metrics": { "x": "max", "ticks": "max" }, "tape": { "magic": ["VOY1"], "extension": "voyage" }, "#,
+        r#""presentation": { "quads": 512"#, packages, " }", more, " }\n"
+    ], "")
+}

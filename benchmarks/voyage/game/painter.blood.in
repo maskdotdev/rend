@@ -1,0 +1,148 @@
+namespace voyage_painter
+
+// Paints a piece of the sea from one tile, with the distance to the shore beside the color. The trees of the tiles around it that
+// reach over the edge come on top. Trees stand in a field of their own behind the layers, see make.blood.
+
+const LAYERS: str = "land water streams roads houses"
+
+pub struct Painter {
+    tile: map.Tile, read: Option<rend.TileKey>,
+    brushes: Vec<map.Painter>, sides: Vec<u32>, // by how often a draft is halved
+    held: Option<rend.Job>, pixels: Vec<u32>
+}
+
+/// Lengths are in 256ths of a pixel, which a draft has fewer of.
+priv fn rules(depth: u32, shrink: u32, dusk: bool) -> Vec<map.Rule> {
+    let one = 256u32 >> shrink
+    [
+        map.Rule { layer: "land", color: if dusk { 0x5f6f62ff } else { 0x86a25cff } },
+        map.Rule { layer: "land", color: if dusk { 0x9c8f84ff } else { 0xdcc890ff }, width: 28 * one, rim: true },
+        map.Rule { layer: "water", color: if dusk { 0x2a4468ff } else { 0x24607aff } },
+        map.Rule { layer: "water", color: 0x5fb0ac40, width: 140 * one, rim: true },
+        map.Rule { layer: "water", color: 0x5fb0ac40, width: 90 * one, rim: true },
+        map.Rule { layer: "water", color: 0x8fd0b860, width: 36 * one, rim: true },
+        map.Rule { layer: "streams", color: 0x9fd8d030, width: 3 * one },
+        map.Rule { layer: "water", depth: depth >> shrink },
+        map.Rule { layer: "roads", color: 0x6d5a44ff, width: 14 * one },
+        map.Rule { layer: "roads", color: if dusk { 0x8a7f78ff } else { 0xd8c8a0ff }, width: 9 * one },
+        map.Rule { layer: "houses", color: if dusk { 0xb58a5cff } else { 0xb8674aff } }
+    ]
+}
+
+priv fn number(bytes: [u8], mut at: u64) -> u64 {
+    let sum = 0u64
+    let shift = 0u64
+    while at < bytes.len() && shift < 63 {
+        let b = bytes[at].to_u64()
+        at += 1
+        sum |= (b & 127) << shift
+        if b < 128 { break }
+        shift += 7
+    }
+    sum
+}
+
+/// Where the trees of a tile begin. First comes a number with a bit for each tile around it whose trees reach into this one.
+priv fn trees(bytes: [u8]) -> u64 {
+    let at = 0u64
+    while at < bytes.len() {
+        let field = number(bytes, mut at)
+        let long = number(bytes, mut at)
+        if field == 15 << 3 | 2 { return at }
+        at += long
+    }
+    bytes.len()
+}
+
+/// The place of a neighbour, from -1 to 1.
+priv fn beside_of(own: u32, other: u32) -> i32 { if other == own { 0 } else if other == (own + 1) & 15 { 1 } else { -1 } }
+
+priv fn plant(mut p: Painter, job: rend.Job, tile: rend.Tile, across: i32, down: i32, dusk: bool) {
+    let at = trees(tile.bytes)
+    if at >= tile.bytes.len() { return }
+    let _ = number(tile.bytes, mut at)
+    let count = number(tile.bytes, mut at)
+    let side = job.width.to_i32()
+    let leaf: [i32; 3] = if dusk { [58, 84, 74] } else { [62, 118, 58] }
+    for _ in 0..count {
+        // A texel is four units of the tile wide.
+        let x = number(tile.bytes, mut at).to_i32() + across
+        let y = number(tile.bytes, mut at).to_i32() + down
+        let r = std.num.max(number(tile.bytes, mut at).to_i32(), 1)
+        for row in std.num.max((y - r) / 4 - 1, 0)..std.num.min((y + r) / 4 + 2, side) {
+            for column in std.num.max((x - r) / 4 - 1, 0)..std.num.min((x + r) / 4 + 2, side) {
+                let dx = column * 4 + 2 - x
+                let dy = row * 4 + 2 - y
+                let cover = std.num.clamp((r * r - dx * dx - dy * dy) * 32 / r + 128, 0, 256)
+                if cover == 0 { continue }
+                let light = std.num.clamp(24 - (dx + dy) * 32 / r, -20, 56)
+                let i = (row * side + column).to_u64()
+                let old = p.pixels[i]
+                let mix = 0u32
+                for k in 0..3u64 {
+                    let shift = (8 * k).to_u32()
+                    let under = ((old >> shift) & 255).to_i32()
+                    mix |= (under + ((leaf[k] + light - under) * cover >> 8)).to_u32() << shift
+                }
+                let shore = (old >> 24).to_i32()
+                p.pixels[i] = mix | (shore + ((255 - shore) * cover >> 8)).to_u32() << 24
+            }
+        }
+    }
+}
+
+impl rend.Painter for Painter {
+    fn begin() -> Painter {
+        Painter { tile: map.tile(), read: .None, brushes: [map.painter(8), map.painter(8), map.painter(8), map.painter(8)], sides: [8, 8, 8, 8], held: .None, pixels: [] }
+    }
+
+    fn paint(mut p: Painter, job: rend.Job, given: rend.Given, mut out: [u32], mut beside: [u8]) -> rend.Painted {
+        if given.data.len() != 4 || given.tiles.len() == 0 || beside.len() == 0 || job.shrink > 3 { return .Failed }
+        // `map` paints a whole piece, so it stays for the rows that come later.
+        let whole = rend.Job { from: 0, to: 0, ..job }
+        if p.held != .Some(whole) || job.from == 0 {
+            p.held = .None
+            let own = given.tiles[0]
+            if p.read != .Some(own.key) {
+                p.read = .None
+                if (try p.tile.read(own.bytes, LAYERS)) is .Err(_) { return .Failed }
+                p.read = .Some(own.key)
+            }
+            let k = job.shrink.to_u64()
+            if p.sides[k] != job.width {
+                p.brushes[k] = map.painter(job.width)
+                p.sides[k] = job.width
+            }
+            let size = job.width.to_u64() * job.height.to_u64()
+            if p.pixels.len() != size { p.pixels = Vec.filled(size, 0u32) }
+            let deeper = 16 - own.key.z
+            let mask = (1u32 << deeper) - 1
+            let piece = map.Piece { deeper, x: given.data[1] & mask, y: given.data[2] & mask }
+            let dusk = given.data[3] & 1 != 0
+            p.brushes[k].paint(p.tile, own.bytes, piece, 0x24607aff, rules(given.data[0], job.shrink, dusk), [], mut p.pixels[..])
+            if job.shrink == 0 {
+                for t in given.tiles {
+                    let across = beside_of(own.key.x, t.key.x) * 4096 - piece.x.to_i32() * 2048
+                    let down = beside_of(own.key.y, t.key.y) * 4096 - piece.y.to_i32() * 2048
+                    plant(mut p, job, t, across, down, dusk)
+                }
+            }
+            p.held = .Some(whole)
+        }
+        let first = job.from.to_u64() * job.width.to_u64()
+        for i in 0..out.len() {
+            let pixel = p.pixels[first + i]
+            out[i] = pixel | 0xff000000
+            beside[i] = (pixel >> 24).to_u8()
+        }
+        .Both
+    }
+
+    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool {
+        let own = given.tiles[0]
+        let at = trees(own.bytes)
+        if at >= own.bytes.len() { return false }
+        let place = (beside_of(own.key.y, key.y) + 1) * 3 + beside_of(own.key.x, key.x) + 1
+        number(own.bytes, mut at) >> place.to_u64() & 1 != 0
+    }
+}
