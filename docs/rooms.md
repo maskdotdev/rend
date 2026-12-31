@@ -164,6 +164,20 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 
 Nothing in there belongs only to a server, a bot or a test. The game's own half, which moves everybody between two pictures, is another 5.4 KB in its world.
 
+**What it adds to a Mac app** is 273 KB in Orchard, 484 instead of 211, or 145 KB in a packed download. The plan allowed 64 KiB, so this is missed by far. No library is in there. QUIC, the WebSocket and the encryption belong to the system. The 273 are:
+
+| KB | Part |
+| ---: | --- |
+| 121 | Blood's own: 54 for memory, 40 for checks and a profiler that every program with memory carries, 27 for reading text |
+| 62 | the player's side: the door, the session, steering ahead of the room, packing and checking pictures |
+| 26 | the lines of the source that a program names when it stops |
+| 21 | the calls over QUIC and the WebSocket, and their place in the window |
+| 17 | names, tables and text |
+| 15 | messages from outside, and the recording in pieces |
+| 8 | the game's own half, which moves everybody between two pictures |
+
+About 70 of the 121 are there in every game whose rules ask Blood for memory. Orchard without its room does not. Beside a game with messages, pieces and memory the room adds 156 KB. A game without a room does not change by a byte.
+
 **A window that nobody sees**, such as a page in the background or a hidden app, draws nothing, but its player stays in the room for a minute and stands still. After that the line is closed, and the seat is free 20 seconds later. Whoever comes back goes on where they were, or joins anew.
 
 **The recording is the player's own.** `./rend replay`, `inspect` and `fork` play it without a server, because everything that the room said came through `receive`. It comes [in pieces](pixel-tape.md#recordings-in-pieces) of a minute, and the page and the Mac app keep those of the last hour. `"tape": { "pieces": 30 }` changes how long one is. What players write to each other does not reach a window yet, because it would end up in there.
@@ -241,7 +255,21 @@ After a match the command plays the recording again, asks `view` what each seat 
 
 Linux lost 5.02% of 1.5 million packets. Whoever came near was in a picture after 81 ms, in the worst 1% after 107 ms. In 0.4% of all pictures the decoration was left out, because a line was slow at that moment.
 
-The same with all 16 players on the Mac itself, over the QUIC of its own system: 159 ms, 107 ms and 0.000 bodies, 12.9 KiB/s to a player and 9.7 from one, 545,858 pictures compared, none different and nothing forbidden.
+Three windows in one such room at the same time, with programs in the other 13 seats and a lossy line for each:
+
+| | Limit | Chromium | Firefox | Mac app |
+| --- | --- | --- | --- | --- |
+| Longest wait for a newer picture | 1 s | 175 ms | 158 ms | 154 ms |
+| Age of the positions as drawn, worst 1% | 150 ms | 127 ms | 115 ms | 120 ms |
+| Own position off, worst 1% | 0.5 bodies | 0.00 | 0.00 | 0.00 |
+| Largest correction of the own body in one picture | 1 body | 0.40 | 0.00 | 0.21 |
+| Pictures compared with `view`, and different | 0 different | 36,185 and 0 | 35,284 and 0 | 72,249 and 0 |
+| The network's share of a picture, slowest 1% | 2 ms | 0.12 ms | 0.18 ms | 0.05 ms |
+| Back in the picture after half a minute hidden | 1 s | 0.09 s | 0.08 s | 0.09 s |
+
+[The lab](../benchmarks/net/browser/README.md#a-whole-game-in-a-full-room) has the rest, also what was missed.
+
+A match like the first one with all 16 players on the Mac itself, as programs over the QUIC of its own system: 159 ms, 107 ms and 0.000 bodies, 12.9 KiB/s to a player and 9.7 from one, 545,858 pictures compared, none different and nothing forbidden.
 
 - **The recording has almost no room to spare.** Most of it is the stick, and the bot's thumb trembles. A game with more to aim costs more.
 - **A room with 20 ticks a second misses the age** at 150 ms and 5% loss. Arena has 166 ms there, because every lost packet costs 50 ms more.
@@ -331,5 +359,6 @@ A room could go on from its last complete piece instead. Then up to a minute wou
 ./tools/checks/run rooms --lab      # the same with a full disk, a flood of QUIC and the browsers' door, in Docker
 ./tools/checks/run rooms --preview  # the same with the room beside ./rend dev GAME --players N
 ./tools/checks/run rooms --mac      # the same with the calls of a Mac, whose server is in Docker
+./tools/checks/run rooms --app      # the same with the Mac app of a room, which plays without a person
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "room:" --engine native
 ```

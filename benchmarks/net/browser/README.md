@@ -108,40 +108,49 @@ Another page stood in front for 30 seconds, over both ways.
 
 ## A whole game in a full room
 
-`room` plays Orchard from `tests/games/`, as `./rend export` would ship it, against the server of `./rend room`. The page has one of the 16 seats and plays itself. Programs in the same network have the other 15, over QUIC. Linux delays and loses the packets of all of them. The page notes for every picture what it drew and which tick it steered, the room notes what `view` showed to each seat, and afterwards the two are compared: every position in every picture, and every hit.
+`room` plays Orchard from `tests/games/`, as `./rend export` would ship it, against the server of `./rend room`. With `browser=124` three windows play in the same room: Chromium, Firefox and the Mac app. They play themselves. Programs in the same network have the other 13 seats, over QUIC. Every window notes for each picture what it drew and which tick it steered, the room notes what `view` showed to each seat, and afterwards the two are compared: every position in every picture, and every hit.
 
-Measured on 2026-12-31 with Chromium 151, Firefox 162 and WebKit 26.5, each window by itself. Ten minutes at 150 ms there and back and 5% loss:
+**Each window has a lossy line of its own.** The app plays on this Mac and not in the container, so its packets come in through ports that Docker publishes on the loopback and then take the third line of the same Linux. Linux counts what it dropped on each line and in each direction, and the judge refuses an evening in which one of them lost much less than asked:
 
-| | Limit | Chromium | Firefox | WebKit |
-| --- | --- | --- | --- | --- |
-| Longest time with nothing newer | 1000 ms | 157 ms | 156 ms | 145 ms |
-| Age of the positions as drawn, worst 1% | 150 ms | 124 ms | 118 ms | 115 ms |
-| Own position off, worst 1% | 0.5 bodies | 0.00 | 0.00 | 0.00 |
-| Correction of the own body in one picture, worst 1% | 0.125 bodies | 0.00 | 0.00 | 0.00 |
-| Largest correction of the own body | 1 body | 0.00 | 0.00 | 0.05 |
-| Pictures that differ from what the rules showed | 0 | 0 of 36,150 | 0 of 35,467 | 0 of 36,159 |
-| To the page | 32 KiB/s | 12.6 | 13.1 | 12.5 |
-| From the page | 10 KiB/s | 7.4 | 8.7 | 8.4 |
-| The network's share of a picture, slowest 1% | 2 ms | 0.06 ms | 0.14 ms | 0.12 ms |
-| Hits drawn at once that the room never confirmed | | 0 of 48 | 0 of 53 | 0 of 56 |
+| Dropped, of all packets | Chromium | Firefox | Mac app |
+| --- | --- | --- | --- |
+| on the way to it | 2,894 of 59,742 | 2,964 of 59,191 | 3,048 of 60,224 |
+| on the way from it | 2,191 of 43,786 | 2,745 of 55,245 | 2,714 of 51,459 |
 
-A minute each for the rest:
+Measured on 2026-12-31 with Chromium 151, Firefox 162 and the app on macOS 26. Ten minutes at 150 ms there and back and 5% loss, all three in one room. WebKit played its ten minutes by itself:
 
-| | Limit | Chromium | Firefox | WebKit |
-| --- | --- | --- | --- | --- |
-| Hidden for half a minute, back in the picture after | 1000 ms | 90 ms | 96 ms | 93 ms, only kept from drawing |
-| Without UDP, in the room over the WebSocket after | 5000 ms | 4832 ms | 4813 ms | 4833 ms |
-| There, own position off, worst 1% | 0.5 bodies | **2.66** | **2.74** | **2.75** |
-| There, correction of the own body in one picture, worst 1% | 0.125 bodies | **0.19** | **0.20** | **0.18** |
-| There, hits drawn at once that the room never confirmed | | 0 of 2 | 1 of 3 | 1 of 2 |
+| | Limit | Chromium | Firefox | Mac app | WebKit, alone |
+| --- | --- | --- | --- | --- | --- |
+| Longest time with nothing newer | 1000 ms | 175 ms | 158 ms | 154 ms | 155 ms |
+| Age of the positions as drawn, worst 1% | 150 ms | 127 ms | 115 ms | 120 ms | 114 ms |
+| Own position off, worst 1% | 0.5 bodies | 0.00 | 0.00 | 0.00 | 0.00 |
+| Correction of the own body in one picture, worst 1% | 0.125 bodies | 0.00 | 0.00 | 0.00 | 0.00 |
+| Largest correction of the own body | 1 body | 0.40 | 0.00 | 0.21 | 0.00 |
+| Pictures that differ from what the rules showed | 0 | 0 of 36,185 | 0 of 35,284 | 0 of 72,249 | 0 of 36,078 |
+| To the window | 32 KiB/s | 12.4 | 12.7 | 12.6 | 12.6 |
+| From the window | 10 KiB/s | 7.4 | 8.6 | 8.4 | 8.8 |
+| The network's share of a picture, slowest 1% | 2 ms | 0.12 ms | 0.18 ms | 0.05 ms | 0.20 ms |
+| Hits that the window drew and the room never confirmed | | 0 of 42 | 0 of 46 | 0 of 49 | 0 of 51 |
+| Pictures a second | | 60 | 59 | 120 | 60 |
 
-At 2% loss for a minute every limit of the first table holds too, and none of 19 hits was left unconfirmed. `shots` counts thousands of them in memory: 0 of 4,510.
+A minute each for the rest, again with all three in one room:
+
+| | Limit | Chromium | Firefox | Mac app | WebKit, alone |
+| --- | --- | --- | --- | --- | --- |
+| Hidden for half a minute, back in the picture after | 1000 ms | 88 ms | 80 ms | 90 ms | 97 ms, only kept from drawing |
+| Without UDP, in the room over the WebSocket after | 5000 ms | 4286 ms | 4338 ms | 4483 ms | 4284 ms |
+| There, own position off, worst 1% | 0.5 bodies | **2.40** | **3.60** | **2.76** | **2.76** |
+| There, correction of the own body in one picture, worst 1% | 0.125 bodies | **0.21** | **0.23** | **0.15** | **0.16** |
+| There, hits that the window drew and the room never confirmed | | 1 of 4 | 0 of 1 | 1 of 8 | 2 of 5 |
+
+In five minutes at 2% loss every limit of the first table holds too, and none of 27, 28 and 20 hits was left unconfirmed. `shots` counts thousands of them in memory, with the part that a page and the app share: 0 of 4,467.
 
 **What was missed:**
 
-- **The own body behind a WebSocket at 5% loss.** TCP holds the steering back behind every lost packet, so it reaches the room too late. Without loss the same way has 0.00 for both. Everybody else misses the age there as well: half of the positions are 210 ms old already, and up to 0.66 seconds pass without a newer picture. [Rooms](../../../docs/rooms.md#what-it-costs) says the same of programs.
-- **The five seconds until the WebSocket, now and then.** When the evening was played again with another seed, WebKit was in the room after 5,266 ms, because the WebSocket's own first packets can get lost too. The three runs in the table and one more in Chromium took 4.8 seconds.
-- **One position in Chromium**, of 225,777, by a check that the lab makes on top of the limits. Nobody may be drawn more than a sixteenth of a body beside the way that they took. For ten ticks nothing had come about somebody far away, who turned a corner in that time. They were drawn on the straight line, 20.5 units beside their way instead of at most 20. Behind a WebSocket that happens about 250 times a minute, and the judge counts it there by itself.
+- **The own body behind a WebSocket at 5% loss.** TCP holds the steering back behind every lost packet, so it reaches the room too late. Without loss the same way has 0.00 for both. Everybody else misses the age there as well. [Rooms](../../../docs/rooms.md#what-it-costs) says the same of programs.
+- **Somebody drawn beside their way**, by a check that the lab makes on top of the limits: nobody may be drawn more than a sixteenth of a body beside the way that they took, which is less than one point of the picture. In the ten minutes that happened to 6 of 219,825 positions in Chromium, 4 of 227,353 in Firefox and 18 of 483,111 in the Mac app, and to 1 at 2% loss. Each time a picture had got lost while another window's player turned sharply with the keys. The way between the two pictures around it is a straight line, which cuts the corner. The app draws every tick twice and therefore counts each moment twice. Behind a WebSocket this happens several hundred times a minute, and the judge counts it there by itself.
+
+**The five seconds until the WebSocket** are not safe. A player calls over UDP for 2.2 and once more for 0.8 seconds, and the WebSocket's own first packets can get lost too. [Rooms](../../../docs/rooms.md#what-it-costs) has the counts of thousands of joins.
 
 WebKit runs without a window on the Mac and always believes that somebody looks. The lab keeps its page from drawing for half a minute and lets its timers run once a second. That tests our part of the page, and not what WebKit does with a page behind another one.
 
@@ -153,7 +162,7 @@ The limits were fixed before anything was measured. `room` prints what was misse
 - Everybody was drawn 100 ms later than necessary for minutes after a bad moment.
 - A room looks back 150 ms by default. That is less than the way there and back plus the time that a picture needs, so for players 150 ms away it refused 6 of 100 hits. Orchard looks back 300.
 
-**A computer that suddenly has much to do** shows somebody the wrong place for their own body. The player measures the way every few seconds and steers two ticks ahead of it. Until the next measurement a page or a line that got slower steers too late, and the room uses what was held before. That lasts for 4 to 8 seconds each time. A page that is always slow is not affected: in memory the own body was never wrong at 15 pictures a second. So measure on a quiet computer, and look at the pictures a second before believing a missed limit.
+**Measure on a quiet computer.** The player measures the way every few seconds and steers two ticks ahead of it. Until the next measurement a page or a line that got slower steers too late, and the room uses what was held before. That lasts for 4 to 8 seconds each time. A page that is always slow is not affected: in memory the own body was never wrong at 15 pictures a second. Two earlier evenings with three windows do not count for such reasons. In the first, other work on this Mac left Chromium 49 pictures a second instead of 60. It missed the age with 198 ms and the largest correction with 1.07 bodies, while Firefox and the app held every limit. In the second, another program's window covered the app for four seconds. A covered game pauses and says nothing newer in that time, which is as it should be. Chromium alone needs about six processors here, because it draws without a graphics card.
 
 ## The transport
 
@@ -174,7 +183,8 @@ The limits were fixed before anything was measured. `room` prints what was misse
 - **Safari.** WebKit here is Playwright's build on macOS. Nobody has opened the page in Safari itself, on a Mac or a phone.
 - The internet, Wi-Fi, phones and networks that treat UDP worse than TCP. All of this is one computer.
 - Browsers on Intel. The builds are for 64-bit ARM.
-- Lines that are full instead of lossy, and more than one page in the same room. The other fifteen here are programs.
+- Lines that are full instead of lossy.
+- WebKit in the same room as the others. It plays only by itself.
 
 ## What makes it fair
 
