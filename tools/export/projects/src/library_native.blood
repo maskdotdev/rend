@@ -22,9 +22,9 @@ priv fn kernel_opener(root: str, target: str, blocks: bool) -> Kernel needs { st
         files.insert("src/opener.blood", (files.lookup("src/opener.blood") ?? "").replace("// @BLOCKS@ ", ""))
     }
     files.insert("workspace.blood", stage_workspace(["."]))
-    files.insert("package.blood", player_manifest(LIBRARY_OPENER, [], ", entry: \"opener.rend_opener_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    files.insert("package.blood", player_manifest(LIBRARY_OPENER, [], ", entry: \"opener.rend_opener_strip\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let (args, output) = kernel_beside(target, LIBRARY_OPENER)
-    Kernel { home: "library/$target", title: "The opener of pictures", files, entry: "opener.rend_opener_new", target: target.clone(), args, output, prefix: LIBRARY_OPENER.clone() }
+    Kernel { home: "library/$target", title: "The opener of pictures", files, entry: "opener.rend_opener_strip", target: target.clone(), args, output, prefix: LIBRARY_OPENER.clone() }
 }
 
 /// The pictures as the opener reads them, in the order of their numbers, which is the order of the table.
