@@ -55,7 +55,7 @@ priv fn player_alike(name: str)
     if usual.typed { assert kiln.host.read_text("$a/world.json")? == kiln.host.read_text("$b/world.json")? }
     let before = kiln.host.read_bytes("$a/game.wasm")?
     let after = kiln.host.read_bytes("$b/game.wasm")?
-    // Blood 0.0.30 compresses a module like this on its own, so the setting can find nothing left to do.
+    // Blood compresses a module like this on its own since 0.0.27, so the setting can find nothing left to do.
     assert after.len() <= before.len()
     // The encoding changes. Optimizing for size instead would change the instructions.
     let first = kiln.wasm.read(before)?
