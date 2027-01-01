@@ -366,7 +366,7 @@ The page waits for 150 ms of quiet after a change to the visible window, browser
 
 The window of the native Mac player follows the same rules, also in full screen, where the camera of a laptop is a safe area at the top. Its paused preview keeps the size until play continues.
 
-No server, adapter or `messages` setting is needed. The web player, the native Mac player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL player starts live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
+No server, adapter or `messages` setting is needed. The web player, the native Mac player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. `./rend replay` with `--frame` or `--sheet` [shows them as they were](pixels.md#see-a-whole-run-at-once). The SDL player starts live play at the default size with clear edges. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 

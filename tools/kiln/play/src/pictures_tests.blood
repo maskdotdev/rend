@@ -214,6 +214,66 @@ test "pictures: one is averaged, repeated or kept, and never shifted" {
     assert sheet_fit(columns, 1024, 4, 512, 2) == Vec.filled(3 * 512 * 2, 100u8)
 }
 
+test "pictures: every shape keeps its own in a cell" {
+    // A picture of the size that the cells were made for fills one, as if its project had that size.
+    for (w, h) in [(390u64, 844u64), (1280, 300), (752, 752), (1920, 1440), (300, 1440), (16, 4096)] { for count in [1u64, 4, 24] {
+        let cell = sheet_cells(w, h, count)
+        let from: Vec<u8> = if count == 24 && h < 1000 { [((i * 37 + (i >> 9)) & 255).to_u8() for i in 0..4 * w * h] } else { [] }
+        if !from.is_empty() { assert sheet_inside(from, w, h, cell) == sheet_fit(from, w, h, cell.width, cell.height) }
+    } }
+    // Others touch two sides of it and have paper beside them.
+    for (w, h, to, high) in [(40u64, 20u64, 100u64, 50u64), (20, 40, 30, 60), (200, 200, 60, 60), (1, 400, 1, 60), (4000, 1, 100, 1)] {
+        let made = sheet_inside(Vec.filled(4 * w * h, 200u8), w, h, SheetGrid { columns: 1, width: 100, height: 60 })
+        let page = Sheet { width: 100, height: 60, data: made }
+        assert pictures_has(page, 200, (100 - to) / 2, (60 - high) / 2, to, high)
+        if to < 100 { assert page.data[0] == 22 && page.data[2] == 28 }
+    }
+}
+
+/// A list that names this stage. It says that it has more quads than it holds, so nothing starts to draw it.
+priv fn pictures_list(width: u32, height: u32) -> Vec<u8> {
+    let list = Vec.filled(160, 0u8)
+    for (word, value) in [(0u64, 5u32), (32, 9), (36, width), (37, height)] { std.bytes.store_u32_le_slice(mut list, 4 * word, value) }
+    list
+}
+
+test "pictures: the size in a list is checked before anything is as large" {
+    assert picture_stage(pictures_list(408, 872)) == (408, 872) && picture_stage(pictures_list(4096, 1)) == (4096, 1)
+    for (w, h) in [(0u32, 9u32), (9, 0), (4097, 9), (9, 4097), (0xffff_ffff, 0xffff_ffff)] { assert picture_stage(pictures_list(w, h)) == (0, 0) && shots_pixels(pictures_list(w, h)) == 0 }
+    assert picture_stage(pictures_list(9, 9)[..159]) == (0, 0) && picture_stage([]) == (0, 0)
+    let fits = std.json.Value.parse(r#"{"width":64,"height":64,"presentation":{"quads":64},"screen":{"max":[90,90]}}"#)?
+    let stands = std.json.Value.parse(r#"{"width":64,"height":64,"presentation":{"quads":64}}"#)?
+    assert picture_follows(fits) && !picture_follows(stands)
+    provide { std.sys.Host } {
+        for (actual, w, h) in [(true, 4097u32, 64u32), (true, 64, 0xffff_ffff), (false, 64, 64)] {
+            let e = easel_new("", fits, .None)
+            e.actual = actual
+            let list = pictures_list(w, h)
+            if actual { std.bytes.store_u32_le_slice(mut list, 4 * 32, 0) }
+            let said = try { let _ = easel_develop(mut e, [list])?; "" } catch { kiln.base.Invalid { message } => message.clone() }
+            assert said == if actual { "A stage of $w x $h pixels is too large for a picture. Both sides go up to 4096" } else { "Incomplete quad list" }
+            assert e.hosts.is_empty()
+            easel_leave(move e, false)
+        }
+        // 2,000 x 2,000 pixels need 16 MB, so a batch ends with the fourth of them and not with the twelfth.
+        let easel = easel_new("", fits, .None)
+        easel.actual = true
+        let d = ShotDesk { easel: move easel, films: Vec.new_linear<Film>(), close: CloseUp { video: false, between: 1, slow: 1, view: .None }, project: fits, names: [],
+            width: 0, height: 0, cell: .None, actual: true, room: 24, frames: [[]], pictures: [[]] }
+        for _ in 0..5u64 { shots_take(mut d, [PictureShot { tick: 1, part: 0, whole: false, press: .None, frame: pictures_list(2000, 2000) }]) }
+        shots_take(mut d, [PictureShot { tick: 2, part: 0, whole: false, press: .None, frame: pictures_list(16, 4096) }])
+        assert d.trouble == "" && (d.width, d.height) == (2000, 4096)
+        let rows = shots_settle(mut d)
+        assert rows.len() == 6 && d.cell is .Some(_)
+        for i in 0..4u64 {
+            assert d.trouble == "" && d.waiting.len() == i
+            shots_take(mut d, rows[i].clone())
+        }
+        assert d.trouble == "Incomplete quad list" && d.waiting.is_empty()
+        shots_leave(move d, false)
+    }
+}
+
 test "pictures: a PNG holds the same pixels" {
     for channels in [3u64, 4] {
         let data: Vec<u8> = [((i * 91 + (i >> 3)) & 255).to_u8() for i in 0..7 * 5 * channels]

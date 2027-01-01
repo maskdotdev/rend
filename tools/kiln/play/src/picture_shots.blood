@@ -140,6 +140,9 @@ priv struct ShotDesk {
     easel: Easel, films: Vec<Film>, close: CloseUp, project: std.json.Value, names: Vec<str>,
     /// The size of a drawn picture, and that on the page, which is unknown while the number of pictures is.
     width: u64, height: u64, cell: Option<SheetGrid>,
+    /// Whole pictures of a game that fits the screen have sizes of their own. Until all are known their lists wait, unless those
+    /// are too `large` together. `width` and `height` are then the widest and the highest so far.
+    actual: bool = false, large: bool = false,
     /// How many pictures have room, and how many there were. Without room for all of them none is kept.
     room: u64, count: u64 = 0,
     waiting: Vec<Vec<PictureShot>> = [], held: u64 = 0, done: Vec<Vec<PictureShot>> = [],
@@ -148,14 +151,42 @@ priv struct ShotDesk {
     keys: u32 = 0, trouble: str = "",
 }
 
-priv fn ShotDesk.take(mut d: ShotDesk, move row: Vec<PictureShot>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+priv fn shots_take(mut d: ShotDesk, move row: Vec<PictureShot>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     d.count += 1
     if d.count > d.room { d.waiting = []; d.done = []; return }
     if d.trouble != "" { return }
-    for shot in row { d.held += shot.frame.len() }
+    if d.actual && d.cell.is_none() { d.measure(move row); return }
+    // Nobody chose how large a recorded stage is, so what its pixels will need counts too.
+    for shot in row { d.held += shot.frame.len() + (if d.actual { shots_pixels(shot.frame) } else { 0 }) }
     d.waiting.push(move row)
     if d.waiting.len() * d.frames.len() < SHOTS_BATCH && d.held < SHOTS_BYTES { return }
     d.flush()
+}
+
+/// The bytes of a picture that is as large as its list says.
+priv fn shots_pixels(list: [u8]) -> u64 { let size = picture_stage(list); 4 * size.0 * size.1 }
+
+/// Notes how large these pictures are, and keeps their lists as long as there is room for them.
+priv fn ShotDesk.measure(mut d: ShotDesk, move row: Vec<PictureShot>) {
+    for shot in row {
+        let size = picture_stage(shot.frame)
+        d.width = std.num.max(d.width, size.0)
+        d.height = std.num.max(d.height, size.1)
+        d.held += shot.frame.len()
+    }
+    if d.held > SHOTS_BYTES { d.large = true; d.waiting = [] }
+    if !d.large { d.waiting.push(move row) }
+}
+
+/// Once all pictures were measured, this gives them their cells. The lists that waited come back for drawing.
+priv fn shots_settle(mut d: ShotDesk) -> Vec<Vec<PictureShot>> {
+    let cell = sheet_cells(std.num.max(d.width, 1), std.num.max(d.height, 1), d.count)
+    // Enlarged, a narrow stage could become higher than any picture.
+    cell.height = std.num.min(cell.height, PAINT_DRAWN)
+    d.cell = .Some(cell)
+    d.count = 0
+    d.held = 0
+    std.mem.take(mut d.waiting)
 }
 
 /// Draws what waits. A recording that ends differently explains more than a picture that failed, so that is only noted.
@@ -181,8 +212,13 @@ priv fn ShotDesk.drawn(mut d: ShotDesk) needs { std.sys.Fs, std.sys.Env, std.sys
         }
     }
     for n in 0..latest.len() { if latest[n] > 0 { d.frames[n] = frames[latest[n] - 1].clone() } }
+    let sizes = [if d.actual { picture_stage(one) } else { (d.width, d.height) } for one in frames]
     let pictures = easel_develop(mut d.easel, move frames)?
-    if d.cell is .Some(cell) { pictures = [sheet_fit(one, d.width, d.height, cell.width, cell.height) for one in pictures] }
+    if d.cell is .Some(cell) {
+        for i in 0..pictures.len() {
+            pictures[i] = if d.actual { sheet_inside(pictures[i], sizes[i].0, sizes[i].1, cell) } else { sheet_fit(pictures[i], d.width, d.height, cell.width, cell.height) }
+        }
+    }
     for i in 0..rows.len() {
         for n in 0..rows[i].len() { rows[i][n].frame = if uses[i][n] == 0 { d.pictures[n].clone() } else { pictures[uses[i][n] - 1].clone() } }
     }
@@ -266,11 +302,13 @@ priv fn shots_frame(root: str, q: Query) -> std.json.Value
     let end = shots_play(root, q.project, [shots_build(dir, !q.given.contains("rules"))?], tape, [at], PicturePace { look: shots_look(q.given)? }, false, { move row => shots.append_move(move row) })?
     let shot = shots.pop() ?? fail kiln.base.Invalid { message: "The recording has no such moment" }
     let easel = easel_new(root, q.project, .None)
+    easel.actual = picture_follows(q.project)
+    let size = if easel.actual { picture_stage(shot.frame) } else { (kiln.base.whole(q.project, "width"), kiln.base.whole(q.project, "height")) }
     let made = try { easel_develop(mut easel, [std.mem.take(mut shot.frame)])? }
     easel_leave(move easel, made is .Ok(_))
     let pixels = made?
     let file = q.given.lookup("frame") ?? ""
-    shots_write(file, sheet_png(kiln.base.whole(q.project, "width"), kiln.base.whole(q.project, "height"), pixels[0], 4))?
+    shots_write(file, sheet_png(size.0, size.1, pixels[0], 4))?
     let out = shots_report(q.project, tape, end)
     if q.given.contains("at") {
         let then = std.json.object()
@@ -338,19 +376,30 @@ pub fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     if close.between == 1 && pictures > room { fail shots_crowded(close, pictures, room, width, height, builds.len()) }
     let whole = SheetGrid { columns: 1, width, height }
     let names: Vec<str> = if builds.len() == 1 { [] } else { ["build ${builds[0].name}", "against ${builds[1].name}"] }
-    let desk = ShotDesk { easel: easel_new(root, project, close.view), films: Vec.new_linear<Film>(), close: close.clone(), project: project.clone(), names: names.clone(), width, height,
-        cell: if close.video || close.view.is_some() { .Some(whole) } else if known { .Some(sheet_cells(width, height, pictures)) } else { .None },
+    // A video has one size for all of its pictures.
+    let actual = !close.video && close.view.is_none() && picture_follows(project)
+    let easel = easel_new(root, project, close.view)
+    easel.actual = actual
+    let desk = ShotDesk { easel: move easel, films: Vec.new_linear<Film>(), close: close.clone(), project: project.clone(), names: names.clone(),
+        width: if actual { 0 } else { width }, height: if actual { 0 } else { height }, actual,
+        cell: if actual { .None } else if close.video || close.view.is_some() { .Some(whole) } else if known { .Some(sheet_cells(width, height, pictures)) } else { .None },
         // When there are too many anyway, nothing is drawn.
         room: if known && pictures > room { 0 } else { room }, frames: [[] for _ in builds], pictures: [[] for _ in builds] }
     let made = try {
         if close.video { desk.films.push_linear(film_open("${60 * close.between}/${close.slow}", still.0, still.1)?) }
-        let end = shots_play(root, project, builds, tape, moments, pace, asked.is_some(), { move row => desk.take(move row) })?
+        let end = shots_play(root, project, builds, tape, moments, pace, asked.is_some(), { move row => shots_take(mut desk, move row) })?
+        if actual && desk.count <= room {
+            let rows = shots_settle(mut desk)
+            if desk.large { let _ = shots_play(root, project, builds, tape, moments, pace, asked.is_some(), { move row => shots_take(mut desk, move row) })? }
+            rows.drain_with { move row => shots_take(mut desk, move row) }
+        }
         desk.flush()
         if desk.count > room { fail shots_crowded(close, desk.count, room, width, height, builds.len()) }
         if desk.trouble != "" { fail kiln.base.Invalid { message: desk.trouble.clone() } }
         end
     }
     let many = desk.count
+    let cell = desk.cell
     let film: Option<Film> = if made is .Ok(_) { try desk.films.pop_linear() } else { .None }
     let shots = std.mem.take(mut desk.done)
     shots_leave(move desk, made is .Ok(_))
@@ -364,8 +413,8 @@ pub fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     out.push("build", kiln.base.string_value(builds[0].name))
     if builds.len() > 1 { out.push("against", kiln.base.string_value(builds[1].name)) }
     if !close.video {
-        let size = if close.view.is_some() { whole } else { sheet_cells(width, height, many) }
-        if !close.view.is_some() && !known {
+        let size = cell ?? sheet_cells(width, height, many)
+        if cell.is_none() {
             for row in mut shots { for shot in mut row { shot.frame = sheet_fit(shot.frame, width, height, size.width, size.height) } }
         }
         bytes = shots_page(project, tape, end, shots, close, size, asked.is_some(), builds[0].name, names, note, given.lookup("crop") ?? "")
