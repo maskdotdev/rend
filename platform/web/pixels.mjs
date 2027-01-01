@@ -561,7 +561,7 @@ function step(delay, input, restoring) {
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
-    if (@AXES@ && !demo && !input && game.rend_axes_take(axesAt, 9)) messages.add(axesNews, 4);
+    if (@AXES@ && !demo && (@PRACTICE@ || !input) && game.rend_axes_take(axesAt, 9)) messages.add(axesNews, 4);
     if (@KEYBOARD@ && typed) messages.add(boardNews, typed);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
@@ -891,18 +891,18 @@ function settle() {
   dirty = true;
 }
 
-// The keys of the keyboard that were recorded with the first input are those of somebody else.
-function withoutBoard(batch) {
-  for (let i = 0; i < batch.length; i += 2 + batch[i + 1]) if (batch[i] === 9) return batch.filter((_, at) => at < i || at > i + 2);
-  return batch;
-}
-
 function retry() {
   const { tape, start } = practice, [, x, y, batch] = tape.at(start.at);
   practice.loss = false;
-  practice.first = batch && [0, 0, 0, @KEYBOARD@ ? withoutBoard(batch) : batch];
   recall(start);
+  if (@AXES@ || @KEYBOARD@) messages.before(false, batch);
   call("rend_practice", historyAt, HISTORY, outAt, OUTPUTS);
+  let kept = batch;
+  if ((@AXES@ || @KEYBOARD@) && batch) {
+    const history = new Uint32Array(buffer, historyAt, HISTORY), from = 34 + project.messages.words;
+    kept = history.slice(from, from + history[32]);
+  }
+  practice.first = kept?.length ? [0, 0, 0, kept] : null;
   if (@PAD@) out[HELD] = padKeys; // a stick that is still held is no new press
   settle();
   px = x;
@@ -947,7 +947,7 @@ async function seek(action) {
   retry();
 }
 
-// The messages recorded with the first input arrive with the first press. Live ones follow a tick later.
+// The checkpoint brings the messages left by rend_practice. The player supplies keys and sticks.
 function practiceStep(delay) {
   const { first } = practice;
   if (!first) return step(delay);

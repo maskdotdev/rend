@@ -216,11 +216,33 @@ pub fn practice_at(length: u32, at: u32, action: u32) -> u32 {
     }
 }
 
-/// Arm a restored checkpoint. Only a replay may be practiced. Keep its inbox and picture cache intact.
+/// Arm a restored checkpoint with the next recorded batch in its inbox. Preserve the picture cache.
 /// A player's first press counts even if the recording held the same key across the checkpoint.
 pub fn practice(mut h: [u32], mut o: [u32], box: Inbox = Inbox {}) -> u32 {
     if o.len() != OUTPUT || h.len() != history(box) || o[rend.pixels.FORM] != rend.pixels.FORM_FULL ||
        o[rend.pixels.ACCESS] != rend.pixels.ACCESS_REPLAY || o[rend.pixels.FLAGS] & OVER != 0 { return 0 }
+    // Keys and sticks belong to the player from the first press. Keep every other message in order, even across
+    // several ticks spent waiting. The hosts append live controls to this prefix on each attempt.
+    let own: u32 = 0
+    own |= 1 << AXES // with axes
+    own |= 1 << KEYBOARD_TOLD // with keyboard
+    if own != 0 && h.len() > NOTES && h[NOTES] != 0 {
+        let size = current(o)
+        if !batch(box, h, mut size, o) { return 0 }
+        let start = NOTES + 2 + box.words.to_u64()
+        let end = start + h[NOTES].to_u64()
+        let at = start
+        let kept = start
+        while at < end {
+            let next = at + 2 + h[at + 1].to_u64()
+            if h[at] >= 16 || own & (1 << h[at]) == 0 {
+                if kept != at { for i in at..next { h[kept + (i - at)] = h[i] } }
+                kept += next - at
+            }
+            at = next
+        }
+        h[NOTES] = (kept - start).to_u32()
+    }
     for i in 0..NOTES { h[i] = 0 }
     keyboard_practice(mut h) // with keyboard
     o[rend.pixels.HELD] = 0

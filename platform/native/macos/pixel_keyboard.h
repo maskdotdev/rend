@@ -39,14 +39,3 @@ static uint32_t board_add(uint32_t typed) {
     memcpy(history + INBOX + before, board + BOARD_MESSAGE, typed * sizeof *board);
     return history[ARRIVED] = before + typed;
 }
-
-#ifdef REND_TYPED_PRACTICE
-// The keys that were recorded with the first input of a try are those of somebody else.
-static void board_strip(void) {
-    uint32_t *at = history + INBOX, *end = at + history[ARRIVED];
-    while (at < end && at[0] != 9) at += 2 + at[1];
-    if (at >= end) return;
-    memmove(at, at + 3, (size_t)(end - at - 3) * sizeof *at);
-    history[ARRIVED] -= 3;
-}
-#endif

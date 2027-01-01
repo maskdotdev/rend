@@ -321,6 +321,27 @@ test "a bad last message refuses the first too, even in a script" {
     }
 }
 
+test "practice keeps the messages on both sides of a stick change until the first live press" {
+    let r = [Inbox {}]
+    let p = [Inbox {}]
+    let h: [u32; 48] = [0; 48]
+    let o: [u32; 16] = [0; 16]
+    let box = rend.play.Inbox { words: 2, queue: 2, engine: 4 }
+    assert rend.play.open<Inbox>(RULES, 1, 0, 1, 3, mut r, mut h, mut p, mut o, box) == 1
+    let first = [17u32, 2, 8, 9, 8, 2, 127, 0, 16, 2, 3, 4]
+    for i in 0..first.len() { h[36 + i] = first[i] }
+    h[32] = 11 // The last message is short. Refuse it before moving anything.
+    assert rend.play.practice(mut h, mut o, box) == 0
+    assert h[32] == 11 && h[36..48] == first[..]
+    h[32] = 12
+    assert rend.play.practice(mut h, mut o, box) == 1
+    assert h[32] == 8 && h[36..40] == first[..4] && h[40..44] == first[8..]
+    assert rend.play.advance<Inbox>(RULES, 0, 0, 0, 0, mut r, mut h, mut p, mut o, box) == 1
+    assert h[32] == 8 && r[0].value == 0 && !has(o[0], rend.pixels.RECORD)
+    assert rend.play.advance<Inbox>(RULES, GO, 0, 0, 0, mut r, mut h, mut p, mut o, box) == 1
+    assert h[32] == 0 && r[0].value == 1870 && has(o[0], rend.pixels.RECORD)
+}
+
 test "practice seeks before an input and clamps at either end" {
     assert rend.play.practice_at(0, 0, 0) == 0xffffffff
     assert rend.play.practice_at(1, 0xffffffff, 0) == 0

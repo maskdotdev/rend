@@ -313,7 +313,7 @@ Choose `--target both` on an Apple silicon Mac to open both players. Each player
 | **Escape** | Show the verified original loss. **R** reopens the same checkpoint. |
 | **V**, or the [other way to save](pixels.md#use-shift-and-v) if the game binds it | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
 
-If a game uses one of the practice keys, use the page’s touch buttons or hold **Option** with the key on Mac. A rematch never opens the live save or connects to a live message service. Messages recorded at the chosen input arrive on the first changed tick. Later play uses the player's own inputs. The same game can still play normally without any practice setting in its manifest.
+If a game uses one of the practice keys, use the page’s touch buttons or hold **Option** with the key on Mac. A rematch never opens the live save or connects to a live message service. The first changed tick uses the player’s own keys, sticks and triggers. It also delivers the other messages recorded at that input, including any server replies. Later ticks use only the player’s own inputs. The same game can still play normally without any practice setting in its manifest.
 
 Only a typed rematch build exports `rend_practice_at` and `rend_practice`. The player retains the checkpoint and the verified loss, each with the current and previous world, session history and output. Retry and cancel restore one snapshot. Moving forward advances from the checkpoint. Moving backward replays the prefix from reset, so the work grows with the length of that prefix. No per-tick history of worlds is needed.
 

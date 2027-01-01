@@ -93,15 +93,17 @@ int main(void) {
     press(kVK_ANSI_R, NSEventModifierFlagOption);
     assert(retries == 1 && !board[TAPS]);
 
-    // The keys that were recorded with the first input of a try are those of somebody else.
+    // As in practice_start, give the next recorded batch to the session before offering the live controls.
     const uint32_t batches[][7] = {{8, 2, 5, 6, 9, 1, 3}, {9, 1, 3, 8, 2, 5, 6}};
     for (int i = 0; i < 2; i++) {
+        history[ARRIVED] = 0;
+        assert(rend_open(1, 0, 1, 3, run, 1, history, HISTORY, previous, 1, out, 16) == 1);
         memcpy(history + INBOX, batches[i], sizeof batches[i]);
         history[ARRIVED] = 7;
-        board_strip();
-        assert(history[ARRIVED] == 4 && history[INBOX] == 8 && history[INBOX + 3] == 6);
-        board_strip();
-        assert(history[ARRIVED] == 4);
+        assert(rend_practice(history, HISTORY, out, 16) == 1 && !history[ARRIVED]);
+        press(kVK_ANSI_A, 0);
+        assert(tick(0) == A && run[0] == 1 && !run[7]);
+        board_release();
     }
     return 0;
 }

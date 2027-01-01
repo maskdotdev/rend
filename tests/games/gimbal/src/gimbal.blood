@@ -13,6 +13,9 @@ impl rend.play.Game for World {
     fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
     fn keep(from: Self, mut to: Self) { to = from }
     fn outcome(w: Self) -> u32 { w.over }
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind == 16 && words.len() == 1 { w.x = words[0].to_i32() }
+    }
     fn axes(mut w: Self, a: rend.play.Axes) {
         w.calls += 1
         w.sticks = a

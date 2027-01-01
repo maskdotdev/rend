@@ -841,17 +841,13 @@ static void forget_inputs(void) {
 // Every try begins at the checkpoint and waits for a new press.
 static void practice_start(void) {
     restore_moment(&checkpoint);
-    must("rend_practice", rend_practice(history, HISTORY, out, OUTPUTS));
 #ifdef TAPE_MESSAGE_WORDS
-    // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
     history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
-#ifdef REND_KEYBOARD
-    board_strip();
 #endif
+    must("rend_practice", rend_practice(history, HISTORY, out, OUTPUTS));
 #if defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD
-    practice_words = history[ARRIVED];
-#endif
+    practice_words = history[ARRIVED]; // The player adds keys and sticks anew on every waiting tick.
 #endif
     PixelTape input = checkpoint_input;
     uint32_t keys;
@@ -1004,7 +1000,7 @@ static void tick(void) {
 #if defined REND_TYPED_PRACTICE && (defined REND_TYPING || defined REND_HANDS || defined REND_AXES || defined REND_KEYBOARD)
     if (practice && !watching) n = history[ARRIVED] = practice_words;
 #endif
-#if defined REND_TYPING || defined REND_HANDS || defined REND_AXES
+#if defined REND_TYPING || defined REND_HANDS
 #ifdef REND_TYPED_PRACTICE
     const bool own = source == PLAYER && !practice_words; // What the player types, turns and touches.
 #else
@@ -1031,7 +1027,7 @@ static void tick(void) {
     n = hands_take(own);
 #endif
 #ifdef REND_AXES
-    if (own) n = axes_take();
+    if (source == PLAYER) n = axes_take();
 #endif
 #ifdef REND_KEYBOARD
     n = board_add(typed);
@@ -1463,6 +1459,9 @@ static void shift_keys(unsigned short changed, NSEventModifierFlags all) {
         } else if (code == changed && !key_held[code] && !APART_HELD(code) && !(all & SHORTCUT_KEYS) && !demo && !watching) {
 #ifdef REND_TYPED_PRACTICE
             if (at_loss) continue;
+#endif
+#ifdef REND_TYPING
+            if (editing) continue;
 #endif
             key_held[code] = key_masks[code];
             // The second Shift on a bit holds it on. As a new press it would let go of a chord for a tick.
