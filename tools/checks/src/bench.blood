@@ -236,9 +236,10 @@ pub fn Bench.checkout(b: Bench, name: str, paths: [str], members: str) -> Bench 
     let place = b.kept(name)
     let tool = b.rend(["projects-path"])?.trim().clone()
     let own = "$place/${std.path.parent(tool[b.root.len() + 1..]) ?? "."}"
-    let own_program = std.slice.any(paths, { path => path == "tools/kiln" })
-    let wanted = paths.to_vec()
-    if own_program { wanted.push("tests/kiln") }
+    // Whoever wants the tools gets every package of the program behind them.
+    let own_program = std.slice.any(paths, { path => path == "tools/export" || path == "tools/kiln" })
+    let wanted: Vec<str> = [path.clone() for path in paths if path != "tools/kiln"]
+    if own_program { wanted.push("tools/kiln"); wanted.push("tests/kiln") }
     for path in wanted {
         try { std.sys.Fs.make_dir_all(std.path.parent("$place/$path") ?? ".")? } catch { e => fail file_trouble(e) }
         copied("${b.root}/$path", "$place/$path")?
