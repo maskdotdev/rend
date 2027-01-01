@@ -1,6 +1,6 @@
 // Plays the module of a compact cartridge and checks everything that it answers. docs/preview-protocol.md describes both
 // buffers, and platform/web/game.mjs is the same host in a browser.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const CART_INPUT: u64 = 40
 priv const CART_OUTPUT: u64 = 12328

@@ -73,7 +73,7 @@ BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --
 run_check tune-refusals
 check_phase 'Art and codecs'
 ./rend blood test tools/kiln/art tools/kiln/codec \
-    tools/kiln/deliver/src/pages_tests.blood tools/kiln/build/src/painting_tests.blood tools/kiln/build/src/packet_tests.blood \
+    tools/kiln/export/src/pages_tests.blood tools/kiln/build/src/painting_tests.blood tools/kiln/build/src/packet_tests.blood \
     tools/kiln/build/src/art_tests.blood examples/foxfire/recipe examples/riftfall/recipe tools/checks/artwork --format=compact
 absent=none
 if [ ! -d tools/art/node_modules/@fontsource ]; then absent=$absent,fontsource; fi

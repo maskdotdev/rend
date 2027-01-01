@@ -87,9 +87,9 @@ priv fn room_pack(root: str, cwd: str, g: RoomGame, asked: str, cpu: str) -> str
     let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), true, true)?.project
     if !kiln.base.truthy(kiln.base.field(project, "room")) { fail kiln.base.Invalid { message: "${g.settings.title} has no window that joins its room, so nobody could play it in a browser. See docs/rooms.md" } }
     let files: Vec<PackFile> = []
-    let scratch = export_scratch(root, "pack")?
+    let scratch = kiln.export.export_scratch(root, "pack")?
     defer { let _ = try kiln.host.remove(scratch) }
-    let _ = export_page(root, project, "online", 1, "$scratch/page")?
+    let _ = kiln.export.export_page(root, project, "online", 1, "$scratch/page")?
     let linux = room_linux(root, arch)?
     let room = room_lab_built(root, g, arch)?
     let gate = room_linux_built(root, linux, room_gate(root, "rooms/gate-$arch")?)?

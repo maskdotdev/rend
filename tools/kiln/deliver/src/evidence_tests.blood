@@ -102,12 +102,12 @@ test "settings are read from their own line" {
 }
 
 priv fn evidence_check() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
-    let options = export_options("/r", "/r", ["check", "coin", "--version", "3"], ExportHost { system: "darwin", arch: "arm64" })? ?? fail kiln.base.Invalid { message: "help" }
+    let options = kiln.export.export_options("/r", "/r", ["check", "coin", "--version", "3"], kiln.export.ExportHost { system: "darwin", arch: "arm64" })? ?? fail kiln.base.Invalid { message: "help" }
     let project = kiln.fixtures.json(r#"{"name":"coin","title":"Coin"}"#)
-    let job = ExportJob { root: "/r", project: project.clone(), source: project, called: "coin", options, release: "/r/.rend/exports/coin/v3", bundle: "" }
+    let job = kiln.export.ExportJob { root: "/r", project: project.clone(), source: project, called: "coin", options, release: "/r/.rend/exports/coin/v3", bundle: "" }
     let own = kiln.host.read_text("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?
     let sha = kiln.fixtures.json("[{\"target\":\"macos-arm64\",\"sha256\":\"${kiln.base.text(kiln.fixtures.json(own), "sha256")}\"}]")
-    export_replayed(job, "2026-12-29T10:00:00.123Z", kiln.fixtures.json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
+    kiln.export.export_replayed(job, "2026-12-29T10:00:00.123Z", kiln.fixtures.json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
 }
 
 test "a check proves the replay of exactly the packages it played" {
@@ -139,7 +139,7 @@ test "a site is intact as long as all of its files are" {
         let beside = "$site/files/${kiln.base.sha256_hex(picture)[..24]}.webp"
         proof_test_write("$site/index.html", "page")?
         proof_test_write(beside, "picture")?
-        let files = export_files(export_site(site)?).encode()
+        let files = kiln.export.export_files(kiln.export.export_site(site)?).encode()
         proof_test_write("/r/.rend/exports/coin/v3/online/receipt.json", "{\"file\":\"site\",\"sha256\":\"${kiln.base.sha256_hex(page)}\",\"site\":$files,\"content\":\"$PROOF_C\"}")?
         assert (proof_test_open("web:built", [])?).1
         proof_test_write("$site/index.html", "pagf")?
@@ -151,7 +151,7 @@ test "a site is intact as long as all of its files are" {
 }
 
 priv fn evidence_timed(project: str) -> str {
-    try { export_timed(kiln.fixtures.json(project))?.encode() } catch { kiln.base.Invalid { message } => message }
+    try { kiln.export.export_timed(kiln.fixtures.json(project))?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a package with a stopwatch installs beside the game" {
@@ -159,7 +159,7 @@ test "a package with a stopwatch installs beside the game" {
         r#"{"demo":true,"id":"org.example.moth.pace","title":"Moth Pace","display":"Moth & Co Pace"}"#
     assert evidence_timed(r#"{"id":"org.example.moth","title":"Moth","demo":false}"#) == "Moth has no bot that plays it, so nothing could be measured"
     provide { std.sys.Random.Fixed } {
-        let one = export_stopwatch(1200, PROOF_C)?
+        let one = kiln.export.export_stopwatch(1200, PROOF_C)?
         assert kiln.base.text(one, "id").len() == 32 && kiln.base.text(one, "content") == PROOF_C && kiln.base.field(one, "seconds").as_u64() == .Some(1200)
     }
 }

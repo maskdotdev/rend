@@ -9,7 +9,7 @@ priv fn pace_mac(job: PaceJob) -> std.json.Value
     options.push("qa", .Bool { value: true })
     options.push("qaHeader", kiln.base.string_value("tools/pixels/pace.h"))
     let app = kiln.build.app_build(job.root, job.project, options.finish())?
-    let dir = export_scratch(job.root, "pace")?
+    let dir = kiln.export.export_scratch(job.root, "pace")?
     defer { let _ = try kiln.host.remove(dir) }
     let file = "$dir/rows.json"
     let plist = kiln.build.app_run("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", "$app/Contents/Info.plist"], job.root)?

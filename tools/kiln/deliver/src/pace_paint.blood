@@ -6,7 +6,7 @@ priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let compiler = kiln.build.player_compiler()?
     let exe = kiln.build.build_worker(job.root, job.project, compiler, true)?
-    let dir = export_scratch(job.root, "paint")?
+    let dir = kiln.export.export_scratch(job.root, "paint")?
     defer { let _ = try kiln.host.remove(dir) }
     let ask = kiln.play.PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
     let _ = kiln.play.record_run(job.root, exe, ask, "-", "$dir/tape")?

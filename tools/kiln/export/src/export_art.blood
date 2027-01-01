@@ -1,6 +1,6 @@
 // Checks the artwork of a finished page without its sources: every picture, the levels baked for a graphics card and
 // the copies of the atlas for it. It reads all records, also those that a replay never draws.
-namespace kiln.deliver
+namespace kiln.export
 
 /// A picture in blocks for the graphics card. A preview holds only its smallest level.
 priv fn export_baked(bytes: [u8], preview: bool) fails { kiln.base.Invalid } {

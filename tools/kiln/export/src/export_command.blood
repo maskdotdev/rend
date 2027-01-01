@@ -1,6 +1,6 @@
 // ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages and
 // Mac apps are made and opened here, export_portable.blood packs the other players and cartridge.blood compact cartridges.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const EXPORT_FORMAT: str = "rend.export.1"
 
@@ -59,7 +59,7 @@ priv fn export_run(root: str, cwd: str, options: ExportOptions)
 }
 
 /// The game as a package that measures itself. An identity of its own keeps the installed game and its saves out of this.
-priv fn export_timed(project: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
+pub fn export_timed(project: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     if !kiln.base.truthy(kiln.base.field(project, "demo")) {
         fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no bot that plays it, so nothing could be measured" }
     }
@@ -94,7 +94,7 @@ priv fn export_compact(job: ExportJob)
 }
 
 /// A private folder for one run of this command.
-priv fn export_scratch(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+pub fn export_scratch(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let folder = "$root/.rend/export/$name-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     kiln.host.make_folder(folder)?
     folder
@@ -241,7 +241,7 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
 }
 
 /// What a stopwatch writes over its measurement. The id is random, so that a measurement belongs to one package.
-priv fn export_stopwatch(seconds: u64, content: str) -> std.json.Value needs { std.sys.Random } fails { kiln.base.Invalid } {
+pub fn export_stopwatch(seconds: u64, content: str) -> std.json.Value needs { std.sys.Random } fails { kiln.base.Invalid } {
     let id = std.sys.Random.bytes(16) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     let out = std.json.object()
     out.push("id", kiln.base.string_value(std.enc.hex_str(id)))
@@ -273,7 +273,7 @@ priv fn export_ours(project: std.json.Value, target: str, artifact: str, receipt
 }
 
 /// Whether two values say the same. The order of the fields in an object says nothing.
-priv fn export_same(one: std.json.Value, two: std.json.Value) -> bool {
+pub fn export_same(one: std.json.Value, two: std.json.Value) -> bool {
     if one.is_object() && two.is_object() {
         let names = kiln.base.keys(one)
         if names.len() != kiln.base.keys(two).len() { return false }
@@ -295,7 +295,7 @@ priv fn export_plain(root: str, project: std.json.Value, target: str, version: u
 }
 
 /// Packs a page, or a folder with one, and opens it again. Returns its measurements.
-priv fn export_page(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
+pub fn export_page(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let online = target == "online"
     let how = std.json.object()

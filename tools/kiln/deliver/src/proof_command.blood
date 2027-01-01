@@ -69,8 +69,8 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { kiln.base.I
 /// Whether a package is still the one that its receipt describes. An online one is a folder.
 priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !kiln.host.is_folder(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
-    let files = try { export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
-    files[0].sha256 == sha256 && export_same(site, export_files(files))
+    let files = try { kiln.export.export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
+    files[0].sha256 == sha256 && kiln.export.export_same(site, kiln.export.export_files(files))
 }
 
 priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {

@@ -34,7 +34,7 @@ The app targets macOS 14.4 or later and is signed ad hoc for local use. Develope
 
 For Sunskip the entire picture is 57,600 pixels. Blood can draw those directly on the CPU. The light player creates no OpenGL context. macOS still composites the window and can use the GPU for that. The browser and mobile renderers are unchanged.
 
-The [game](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/sunskip.blood) stays the same. The light exporter links it with two fixed Wasm pages and packs its 512 × 256 PNG as an 8-bit index per texel plus a palette. Use non-interlaced, 8-bit RGBA input with at most 256 distinct colors including alpha. The [packer](../tools/kiln/deliver/src/cartridge_light.blood) preserves every color. The app maps the packed atlas read-only and never inflates a PNG or uploads a texture.
+The [game](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/src/sunskip.blood) stays the same. The light exporter links it with two fixed Wasm pages and packs its 512 × 256 PNG as an 8-bit index per texel plus a palette. Use non-interlaced, 8-bit RGBA input with at most 256 distinct colors including alpha. The [packer](../tools/kiln/export/src/cartridge_light.blood) preserves every color. The app maps the packed atlas read-only and never inflates a PNG or uploads a texture.
 
 The game still uses the [960 × 540 packet interface](preview-protocol.md). Each 3 × 3 block corresponds to one 320 × 180 output pixel. Align rectangle and sprite positions and sizes to multiples of three. Each texel must occupy a whole number of output pixels along each axis. The renderer checks the complete packet list before writing. It clips, tints, composites straight alpha and draws in packet order without allocating per frame. Bad coordinates or an unsupported packet fail instead of rounding away detail. The export check explains the offending packet on the tested path. Other game states still need tests.
 
@@ -42,7 +42,7 @@ The [macOS presenter](../platform/native/macos/light.m) hands a BGRA surface dir
 
 ## What can fail a build
 
-The five values in [memory.json](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/memory.json) are byte counts. Copy the file beside another eligible game's `export.json` and tighten them as needed. The [profile](../tools/kiln/deliver/src/cartridge_light.blood) rejects missing, duplicated, unknown or oversized limits. The active limit must fit under or equal the peak limit.
+The five values in [memory.json](https://github.com/maskdotdev/rend/blob/78d04ad1/examples/sunskip/memory.json) are byte counts. Copy the file beside another eligible game's `export.json` and tighten them as needed. The [profile](../tools/kiln/export/src/cartridge_light.blood) rejects missing, duplicated, unknown or oversized limits. The active limit must fit under or equal the peak limit.
 
 | Setting | Sunskip limit | Enforcement |
 | --- | ---: | --- |

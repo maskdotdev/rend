@@ -30,7 +30,7 @@ static Game *game;
 
 static uint32_t frames[2][REND_WORDS];
 #ifdef REND_LIGHT
-_Static_assert(sizeof frames == 98624, "update the frame budget in tools/kiln/deliver/src/cartridge_light.blood");
+_Static_assert(sizeof frames == 98624, "update the frame budget in tools/kiln/export/src/cartridge_light.blood");
 #endif
 static uint32_t *shown = frames[0], *next = frames[1]; // The published frame, and space for a candidate.
 static bool paused; // The mode the published frame was drawn in.

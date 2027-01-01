@@ -1,7 +1,7 @@
 // Opens the packages of a compact cartridge as a player receives them, measures them and plays their modules. Nothing
 // here builds or starts a browser. Only the light player's atlas is compared with its source, since it holds the same
 // picture in another form than the other packages of its release.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const CART_CONTENT: u64 = 8388608
 
