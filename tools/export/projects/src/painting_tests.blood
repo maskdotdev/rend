@@ -216,7 +216,7 @@ test "a plate keeps the words of its painting and wrong options write nothing" {
         }
         let lost = try { plate_command("/work", ["no.png", "b.mrl"])? } catch { kiln.base.Invalid { message } => message }
         assert lost.contains("/work/no.png")
-        assert !path_exists("/work/b.mrl")
+        assert !kiln.host.exists("/work/b.mrl")
         assert plate_command("/work", ["--help"])? == PLATE_USAGE
     }
 }

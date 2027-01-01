@@ -14,7 +14,7 @@ priv enum PageKind { Smaller, Mask, Packed, Library, Native { mask: bool }, Gpu 
 priv struct Pages { folder: str, code: str }
 
 priv fn pages_open(root: str) -> Pages needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
-    Pages { folder: "$root/.rend/pages", code: package_code(root, "projects")? }
+    Pages { folder: "$root/.rend/pages", code: kiln.host.package_code(root, "projects")? }
 }
 
 priv fn pages_named(kind: PageKind) -> str {
@@ -36,18 +36,18 @@ priv fn pages_make(kind: PageKind, page: [u8]) -> Vec<u8> fails { kiln.base.Inva
 /// Converts a page once. A kept file starts with the hash of what follows, so a damaged one is made again.
 priv fn pages_get(pages: Pages, kind: PageKind, page: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let hash = std.crypto.Sha256.new()
-    hash.update(kept_hash([pages.code.clone(), pages_named(kind)]))
+    hash.update(kiln.host.kept_hash([pages.code.clone(), pages_named(kind)]))
     hash.update(page)
     let file = "${pages.folder}/${kiln.base.short_hex(hash.finish())}"
-    if path_exists(file) {
-        let saved = player_bytes(file)?
+    if kiln.host.exists(file) {
+        let saved = kiln.host.read_bytes(file)?
         if saved.len() > 32 && kiln.base.sha256(saved[32..]) == saved[0..32].to_vec() { return saved[32..].to_vec() }
     }
     let made = pages_make(kind, page)?
     let out = kiln.base.sha256(made)
     out.append_copy(made)
-    build_make(pages.folder)?
-    packet_publish(file, out)?
+    kiln.host.make_folder(pages.folder)?
+    kiln.host.publish(file, out)?
     made
 }
 
@@ -153,7 +153,7 @@ priv fn pages_picture(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fail
     let path = kiln.base.path_join(base, file)
     let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
     if real != path { fail kiln.base.invalid("Supply a picture at $file without links.") }
-    let bytes = player_bytes(path)?
+    let bytes = kiln.host.read_bytes(path)?
     let _ = pages_sides(file, bytes)?
     bytes
 }

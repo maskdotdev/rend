@@ -32,8 +32,8 @@ priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys
     let base = "$root/.rend/pixels"
     let prefix = ".live-$name."
     let found: Vec<(str, str)> = []
-    if path_exists(base) {
-        for entry in path_list(base)? {
+    if kiln.host.exists(base) {
+        for entry in kiln.host.list(base)? {
             if !entry.name.starts_with(prefix) { continue }
             let rest = entry.name[prefix.len()..].clone()
             let number = rest.split(".")[0].clone()
@@ -53,18 +53,18 @@ priv fn live_find(root: str, name: str, pid: str) -> Option<str> needs { std.sys
 /// Hands a command to the preview and waits for what came of it.
 priv fn live_request(folder: str, ask: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { kiln.base.Invalid } {
     let file = "$folder/${live_id()?}.ask"
-    build_write(file, ask)?
+    kiln.host.write_text(file, ask)?
     // Not at the end of a scope, since a file that stays only waits for a preview that has ended.
     let reply = try { live_wait(file)? }
-    build_clear(file)?
-    build_clear("$file.reply")?
+    kiln.host.remove(file)?
+    kiln.host.remove("$file.reply")?
     match reply { .Ok(value) => value, .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message } }
 }
 
 priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
     let started = std.sys.Clock.now()
     loop {
-        let asked = path_exists(file) // before the look for a reply, which comes first
+        let asked = kiln.host.exists(file) // before the look for a reply, which comes first
         if build_kept_text("$file.reply")? is .Some(text) {
             let reply = std.json.Value.parse(text) ?? fail kiln.base.Invalid { message: "The preview gave no answer that can be read" }
             let error = kiln.base.text(reply, "error")
@@ -117,7 +117,7 @@ priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> s
         for player in players {
             if kiln.base.text(kiln.base.field(clients, player), "tape") != tape { fail kiln.base.Invalid { message: "The recordings differ. Choose one --target." } }
         }
-        live_write(save, kiln.base.unbase64(tape) ?? fail kiln.base.Invalid { message: "The preview gave no recording" })?
+        kiln.host.write_new(save, kiln.base.unbase64(tape) ?? fail kiln.base.Invalid { message: "The preview gave no recording" })?
     }
     let shown = std.json.object()
     for player in players {
@@ -127,8 +127,8 @@ priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> s
             if key == "tape" { continue }
             if key != "image" { out.push(key, kiln.base.field(client, key)); continue }
             let file = "$folder/$name-$player-${live_id()?}.png"
-            build_make(folder)?
-            live_write(file, live_picture(player, client)?)?
+            kiln.host.make_folder(folder)?
+            kiln.host.write_new(file, live_picture(player, client)?)?
             out.push("image", kiln.base.string_value(file))
         }
         shown.push(player, (move out).finish())
@@ -154,7 +154,7 @@ priv fn live_line(root: str, cwd: str, args: [str]) -> str
     if (command == "record") != (save != "") { fail kiln.base.Invalid { message: "Use record --save FILE" } }
     if save != "" {
         save = kiln.base.path_resolve(cwd, save)
-        if path_exists(save) { fail kiln.base.Invalid { message: "Choose an unused recording path" } }
+        if kiln.host.exists(save) { fail kiln.base.Invalid { message: "Choose an unused recording path" } }
     }
     let folder = live_find(root, name, given.values.lookup("--pid") ?? "")? ??
         fail kiln.base.Invalid { message: "No active preview for $name. Start ./rend dev ${kiln.base.shell_word(given.words[0])} --paused first." }

@@ -246,7 +246,7 @@ priv fn saves_read(s: Saves, slot: str, row: SaveRow) -> Vec<u32> needs { std.sy
 
 /// Removes every object that no slot names.
 priv fn saves_prune(store: Store, slots: [SaveSlot]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    for entry in path_list(store.dir)? {
+    for entry in kiln.host.list(store.dir)? {
         if !release_hash(entry.name) || slots.any({ slot => slot.rows.any({ row => row.hash == entry.name }) }) { continue }
         let path = "${store.dir}/${entry.name}"
         try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "unlink", path) }

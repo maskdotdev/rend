@@ -270,5 +270,5 @@ priv fn player_text(job: PlayerJob, defines: [str]) -> str needs { std.sys.Fs } 
     values.insert("PICTURE", if quads { "rend.Canvas" } else { "u32" })
     values.insert("DRAW", draw)
     values.insert("HEAD", head)
-    stage_fill(path_read(kiln.base.path_join(job.root, PLAYER_TEMPLATE))?, values)?
+    stage_fill(kiln.host.read_text(kiln.base.path_join(job.root, PLAYER_TEMPLATE))?, values)?
 }

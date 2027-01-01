@@ -73,7 +73,7 @@ priv fn opening_compared(shot: kiln.art.Texture, first: kiln.art.Texture, ideal:
 }
 
 /// What a page shows a while after its first room has opened, as a PNG.
-priv fn opening_shot(mut c: Chrome, page: OpeningPage) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn opening_shot(mut c: kiln.host.Chrome, page: OpeningPage) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let size: Vec<u64> = [OPENING_WIDTH, OPENING_HEIGHT]
     let tab = c.open(size, OPENING_LISTEN)?
     c.go(tab, "file://${page.file}?seed=2")?
@@ -105,14 +105,14 @@ priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
     }
     if kind != "chromium" && kind != "webkit" { fail opening_wrong("--browser takes chromium or webkit") }
     if pages.is_empty() { fail opening_wrong("Nothing to look at. Add pages, like base=PAGE.html") }
-    if out != "" { build_make(out)? }
+    if out != "" { kiln.host.make_folder(out)? }
     let ideal = opening_ideal()
-    let c = chrome_open(kind)?
+    let c = kiln.host.chrome_open(kind)?
     let shots: Vec<kiln.art.Texture> = []
     let table: Vec<Vec<str>> = [["", "error", "PSNR", "right: most", "mean", "left: most", "mean"].to_vec()]
     let done = try { for page in pages {
         let png = opening_shot(mut c, page)?
-        if out != "" { packet_publish("$out/$kind-${page.name}.png", png)? }
+        if out != "" { kiln.host.publish("$out/$kind-${page.name}.png", png)? }
         let shot = kiln.art.texture_png(png, page.name)?
         if shot.width != OPENING_WIDTH || shot.height != OPENING_HEIGHT { fail opening_wrong("${page.name}: the picture has ${shot.width} × ${shot.height} pixels") }
         shots.push(shot)
@@ -120,7 +120,7 @@ priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
         table.push([page.name.clone(), report_fixed(seen.error, 2), "${report_fixed(seen.noise, 2)} dB", report_fixed(seen.right.0, 2), report_fixed(seen.right.1, 2),
             report_fixed(seen.left.0, 2), report_fixed(seen.left.1, 2)])
     } }
-    let said = chrome_close(move c)
+    let said = kiln.host.chrome_close(move c)
     if done is .Err(kiln.base.Invalid { message }) { fail opening_wrong("$message $said".trim()) }
     opening_show("$kind. Mean absolute error of the left half against the averaged source and PSNR, then the largest and the mean difference from the first page", table)
 }

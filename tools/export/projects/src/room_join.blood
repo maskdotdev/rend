@@ -16,7 +16,7 @@ priv fn room_joined(root: str, home: str, asked: std.json.Value, config: str) ->
     let path = asked.as_str() ?? ""
     if path == "" || path.starts_with("/") { fail kiln.base.Invalid { message: "$config needs room as the folder of its room, such as \"room\"" } }
     let own = kiln.base.path_relative(root, kiln.base.path_resolve(kiln.base.path_resolve(root, home), path))
-    if !path_exists(kiln.base.path_resolve(root, kiln.base.path_join(own, "room.json"))) { fail kiln.base.Invalid { message: "$config names the room $own, but there is no room.json. See docs/rooms.md" } }
+    if !kiln.host.exists(kiln.base.path_resolve(root, kiln.base.path_join(own, "room.json"))) { fail kiln.base.Invalid { message: "$config names the room $own, but there is no room.json. See docs/rooms.md" } }
     if (std.path.file_name(own) ?? "") != "room" { fail kiln.base.Invalid { message: "$config names the room $own. The folder of a room is called \"room\", as ./rend room wants it" } }
     let name = room_package(root, own)?
     if room_read(root, own, name)?.window == "" { fail kiln.base.Invalid { message: "${kiln.base.path_join(own, "room.json")} needs 'me', the record in 'shows' that is a player's own body, before a window can join" } }
@@ -36,7 +36,7 @@ priv fn room_package(root: str, own: str) -> str needs { std.sys.Fs } fails { ki
 
 priv fn room_read(root: str, own: str, name: str) -> RoomSettings needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let paper = kiln.base.path_join(own, "room.json")
-    let raw = kiln.base.parse_settings(path_read(kiln.base.path_resolve(root, paper))?)?
+    let raw = kiln.base.parse_settings(kiln.host.read_text(kiln.base.path_resolve(root, paper))?)?
     try { room_settings(raw, name)? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: message.replace("room.json", paper) } }
 }
 
@@ -67,17 +67,17 @@ priv fn room_mac_files(root: str, names: [str], mut files: Map<str, str>) -> Vec
     let out: Vec<str> = []
     for name in ["room_app", "quic", "sockets", "mac_room"] { if kiln.base.among(names, name) { fail kiln.base.Invalid { message: "The package name $name belongs to the Mac app of a game in a room" } } }
     for home in ROOM_MAC {
-        files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
-        if path_exists("$root/$home/src") { for path in path_sources(root, home, root, false)? { files.insert(path.clone(), path_read(kiln.base.path_join(root, path))?) } }
+        files.insert("$home/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
+        if kiln.host.exists("$root/$home/src") { for path in path_sources(root, home, root, false)? { files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(root, path))?) } }
         out.push(home.clone())
     }
     let apple = "platform/net/apple"
     // A library cannot name the frameworks that it needs. The app links them.
     let manifest = "$apple/quic/package.blood"
     files.insert(manifest.clone(), (files.lookup(manifest) ?? "").replace(", frameworks: [\"Foundation\", \"Network\", \"Security\"]", ""))
-    files.insert("$apple/quic/link.m", path_read("$root/$apple/quic/link.m")?)
+    files.insert("$apple/quic/link.m", kiln.host.read_text("$root/$apple/quic/link.m")?)
     // The line of a player, without everything that a server or the lab needs.
-    for (name, from) in [("line", apple.clone()), ("link", apple.clone()), ("message", "platform/net/src")] { files.insert("$apple/player/src/$name.blood", path_read("$root/$from/$name.blood")?) }
+    for (name, from) in [("line", apple.clone()), ("link", apple.clone()), ("message", "platform/net/src")] { files.insert("$apple/player/src/$name.blood", kiln.host.read_text("$root/$from/$name.blood")?) }
     out
 }
 
@@ -86,8 +86,8 @@ priv fn room_page_files(root: str, names: [str], mut files: Map<str, str>) -> Ve
     let out: Vec<str> = []
     for name in ["web_line", "room_page"] { if kiln.base.among(names, name) { fail kiln.base.Invalid { message: "The package name $name belongs to the page of a game in a room" } } }
     for home in ROOM_PAGE {
-        files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
-        for path in path_sources(root, home, root, false)? { files.insert(path.clone(), path_read(kiln.base.path_join(root, path))?) }
+        files.insert("$home/package.blood", kiln.host.read_text("$root/$home/package.blood")?)
+        for path in path_sources(root, home, root, false)? { files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(root, path))?) }
         out.push(home.clone())
     }
     out

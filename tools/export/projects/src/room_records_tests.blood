@@ -97,8 +97,8 @@ test "a window that cannot be is refused with the word that is wrong" {
 test "what the build and packages/rooms both know is the same" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let player = path_read("$root/packages/rooms/src/player.blood")?
-        let window = path_read("$root/packages/rooms/src/window.blood")?
+        let player = kiln.host.read_text("$root/packages/rooms/src/player.blood")?
+        let window = kiln.host.read_text("$root/packages/rooms/src/window.blood")?
         assert player.contains("NEWS_WORDS: u64 = $ROOM_NEWS")
         assert window.contains("const PICTURES: u64 = $ROOM_PICTURES ")
     }

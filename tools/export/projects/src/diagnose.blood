@@ -60,8 +60,8 @@ priv fn diagnose_sources(root: str, game: Found, text: str) -> str needs { std.s
         let file = if staged.starts_with(own) { kiln.base.path_join(home, staged[own.len()..].clone()) }
             else { kiln.base.path_join(std.path.parent(home) ?? "/", staged["games/".len()..].clone()) }
         // The adapter of a game with words is copied into its sources.
-        if !path_exists(file) && file.ends_with("/src/session.blood") { file = kiln.base.path_join(home, "session.blood") }
-        if !path_exists(file) { continue }
+        if !kiln.host.exists(file) && file.ends_with("/src/session.blood") { file = kiln.base.path_join(home, "session.blood") }
+        if !kiln.host.exists(file) { continue }
         out.push(text[done..at])
         out.push(file)
         done = end
@@ -81,7 +81,7 @@ priv fn diagnose_compiler(root: str, text: str) -> Option<Place> needs { std.sys
         if n < 3 { continue }
         let file = kiln.base.path_resolve(root, std.text.join(parts.slice(0, n - 2), ":"))
         let number = kiln.base.loose_number(parts[n - 2])
-        if number > 0 && path_exists(file) { return .Some(Place { file, line: number, column: kiln.base.loose_number(parts[n - 1]) }) }
+        if number > 0 && kiln.host.exists(file) { return .Some(Place { file, line: number, column: kiln.base.loose_number(parts[n - 1]) }) }
     }
     .None
 }
@@ -91,7 +91,7 @@ priv fn diagnose_file(root: str, line: str, end: u64) -> str needs { std.sys.Fs 
     let start = 0u64
     while true {
         let path = kiln.base.path_resolve(root, line[start..end].clone())
-        if path_exists(path) && !path_is_dir(path) { return path }
+        if kiln.host.exists(path) && !path_is_dir(path) { return path }
         let .Some(space) = diagnose_at(line, " ", start) else { break }
         if space >= end { break }
         start = space + 1
@@ -124,7 +124,7 @@ priv fn diagnose_settings(root: str, text: str) -> Option<Place> needs { std.sys
             if line > 0 { return .Some(Place { file, line, column: kiln.base.loose_number(words[3].replace(")", "")) }) }
         }
     }
-    let settings = path_read(file) ?? ""
+    let settings = kiln.host.read_text(file) ?? ""
     for word in rest.replace("'", " ").replace(",", " ").replace(".", " ").split(" ") {
         if word.len() < 2 { continue }
         let key = "\"$word\""

@@ -43,7 +43,7 @@ priv fn app_silicon(root: str) -> bool needs { std.sys.Process } fails { kiln.ba
 
 /// Runs a tool of the Mac and returns what it prints. What it says about an error becomes the error.
 priv fn app_run(program: str, args: Vec<str>, root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let done = build_run(program, args, root)?
+    let done = kiln.host.run(program, args, root)?
     if done.killed || done.status != 0 {
         let said = "${done.out}${done.err}".trim()
         fail kiln.base.Invalid { message: if said == "" { "$program ${args.get(0) ?? ""} failed" } else { said.clone() } }
@@ -66,7 +66,7 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
     let opener = if library_of(project) { kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks")))?)?) } else { "" }
 
     let inputs: Vec<str> = ["$game/game.a", "$game/game.h"]
-    for entry in path_list(home)? {
+    for entry in kiln.host.list(home)? {
         let name = entry.name.clone()
         if name.starts_with("pixel") && (name.ends_with(".m") || name.ends_with(".h") || name.ends_with(".c") || name.ends_with(".plist") || name.ends_with(".metal")) { inputs.push("$home/$name") }
     }
@@ -92,12 +92,12 @@ priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> 
 
     let quads = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "quads"))
     let compiler = if quads { app_compiler(root)? } else { "" }
-    let settings = kept_hash([player_cache_settings(project), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", package_code(root, "projects")?,
+    let settings = kiln.host.kept_hash([player_cache_settings(project), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kiln.host.package_code(root, "projects")?,
         app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?, compiler.clone()])
     let title = kiln.base.text(project, "title")
     let kind = if ask.qa { "qa" } else if ask.updates { "updates" } else { "mac" }
-    let dir = kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/$kind", title,
-        || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
+    let dir = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/$kind", title,
+        || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]),
         { dir =>
             if quads && compiler == "" { std.sys.Stdio.eprintln("$title $APP_NO_METAL") }
             app_make(root, dir, project, ask, game, painter, opener, art, icon, compiler)?
@@ -118,10 +118,10 @@ priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game
     let contents = "$bundle/Contents"
     let include = "$dir/include"
     let exe = "$contents/MacOS/$title"
-    for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { build_make(folder)? }
-    build_write("$include/project.h", app_header(project)?)?
-    build_write("$include/pixel_tape_format.h", app_tape(project))?
-    let packed = if art == "" { let none: Vec<u8> = []; none } else { player_bytes(art)? }
+    for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { kiln.host.make_folder(folder)? }
+    kiln.host.write_text("$include/project.h", app_header(project)?)?
+    kiln.host.write_text("$include/pixel_tape_format.h", app_tape(project))?
+    let packed = if art == "" { let none: Vec<u8> = []; none } else { kiln.host.read_bytes(art)? }
     let presentation = kiln.base.field(project, "presentation")
     let library: Vec<str> = []
     if kiln.base.truthy(kiln.base.field(presentation, "quads")) {
@@ -130,15 +130,15 @@ priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game
         let shaders = app_shaders(packet_prefix(packed)?, files)?
         library = app_quads(root, shaders.0, shaders.1, include, compiler)?
     }
-    if ask.qa { packet_publish("$include/pixel_qa.h", player_bytes(kiln.base.path_resolve(root, ask.header))?)? }
-    if art != "" { packet_publish("$contents/Resources/game.rpk", packed)? }
-    if painter != "" { packet_publish("$contents/Resources/pieces.bin", pieces_packed(root, project)?)? }
-    if opener != "" { packet_publish("$contents/Resources/library.bin", library_packed(root, project)?)? }
-    if icon != "" { packet_publish("$contents/Resources/Game.icns", app_icon(icon, player_bytes(icon)?)?)? }
-    build_write("$contents/Info.plist", app_plist(path_read("$root/$APP_MAC/pixels.plist")?, project, ask, icon != "")?)?
+    if ask.qa { kiln.host.publish("$include/pixel_qa.h", kiln.host.read_bytes(kiln.base.path_resolve(root, ask.header))?)? }
+    if art != "" { kiln.host.publish("$contents/Resources/game.rpk", packed)? }
+    if painter != "" { kiln.host.publish("$contents/Resources/pieces.bin", pieces_packed(root, project)?)? }
+    if opener != "" { kiln.host.publish("$contents/Resources/library.bin", library_packed(root, project)?)? }
+    if icon != "" { kiln.host.publish("$contents/Resources/Game.icns", app_icon(icon, kiln.host.read_bytes(icon)?)?)? }
+    kiln.host.write_text("$contents/Info.plist", app_plist(kiln.host.read_text("$root/$APP_MAC/pixels.plist")?, project, ask, icon != "")?)?
     let _ = app_run("xcrun", app_flags(root, project, ask, include, game, painter, opener, exe, library), root)?
     let _ = app_run("xcrun", ["strip", "-x", exe.clone()], root)?
-    build_clear(include)?
+    kiln.host.remove(include)?
     let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], root)?
     let _ = app_run("codesign", ["--verify", "--strict", "--deep", bundle.clone()], root)?
 }

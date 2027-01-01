@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.host
 
 // A server-sent event stream uses the rest of a connection. Give a slow reader time to catch up, but never let it
 // keep an unlimited amount of data. An idle stream has no deadline. A stalled write has the usual SERVE_STILL.

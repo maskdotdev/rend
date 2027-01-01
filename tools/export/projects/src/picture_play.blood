@@ -59,7 +59,7 @@ priv fn picture_room(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, words:
 priv fn picture_art(root: str, project: std.json.Value) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if !kiln.base.truthy(kiln.base.field(project, "art")) { return [] }
-    let packed = player_bytes(art_build(root, project)?)?
+    let packed = kiln.host.read_bytes(art_build(root, project)?)?
     if packed.len() < 4 { fail kiln.base.invalid("Invalid game artwork size") }
     let own = try { std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: PACKET_LIMIT })? } catch {
         _ => fail kiln.base.invalid("The game's own artwork is damaged"),

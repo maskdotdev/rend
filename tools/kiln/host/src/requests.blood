@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.host
 
 // Reads HTTP/1.1 requests for serve.blood, a few bytes at a time, as they arrive. Strangers write them. So everything
 // has a limit, and whatever has two readings is refused instead of guessed.

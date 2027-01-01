@@ -119,7 +119,7 @@ priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, 
 /// and without a fit there are no numbers.
 priv fn runs_build(root: str, project: std.json.Value, note: RunNote, key: str) -> RunsBuild needs { std.sys.Fs } {
     try {
-        let bytes = player_bytes("${runs_earlier(root, project, note.rules)?}/game.wasm")?
+        let bytes = kiln.host.read_bytes("${runs_earlier(root, project, note.rules)?}/game.wasm")?
         let m = kiln.wasm.read(bytes)?
         let names = if runs_measures(m, bytes, project, note.metrics)? { note.metrics.clone() } else { [] }
         RunsBuild { key: key.clone(), bytes, m, names, gone: "" }
@@ -128,7 +128,7 @@ priv fn runs_build(root: str, project: std.json.Value, note: RunNote, key: str) 
 
 priv fn runs_replay(project: std.json.Value, note: RunNote, build: RunsBuild) -> RunsPlayed needs { std.sys.Fs } {
     if build.gone != "" { return RunsPlayed { unread: build.gone.clone() } }
-    try { runs_rounds(build.m, build.bytes, project, build.names, kiln.base.tape_open(tape_format(project), player_bytes(note.file)?)?)? }
+    try { runs_rounds(build.m, build.bytes, project, build.names, kiln.base.tape_open(tape_format(project), kiln.host.read_bytes(note.file)?)?)? }
         catch { kiln.base.Invalid { message } => RunsPlayed { unread: message } }
 }
 

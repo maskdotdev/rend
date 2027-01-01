@@ -9,11 +9,11 @@ priv fn pace_measured(folder: str, id: str) -> std.json.Value needs { std.sys.Fs
     if path_is_dir(folder) { folders.push(folder.clone()) }
     while !folders.is_empty() {
         let place = folders.pop() ?? break
-        for entry in path_list(place)? {
+        for entry in kiln.host.list(place)? {
             let path = "$place/${entry.name}"
             if entry.kind is .Dir { folders.push(path); continue }
             if entry.name != "receipt.json" { continue }
-            let receipt = kiln.base.parse_settings(path_read(path)?)?
+            let receipt = kiln.base.parse_settings(kiln.host.read_text(path)?)?
             if kiln.base.text(kiln.base.field(receipt, "pace"), "id") == id { return receipt }
         }
     }

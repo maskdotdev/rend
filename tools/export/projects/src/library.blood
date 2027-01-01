@@ -65,7 +65,7 @@ priv fn library_fits(project: std.json.Value, pictures: [LibraryPicture]) fails 
 }
 
 priv fn library_walk(root: str, folder: str, within: str, mut out: Vec<LibraryPicture>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    for entry in path_list("$root/${kiln.base.path_join(folder, within)}")? {
+    for entry in kiln.host.list("$root/${kiln.base.path_join(folder, within)}")? {
         if entry.name.starts_with(".") { continue }
         let path = if within == "" { entry.name.clone() } else { "$within/${entry.name}" }
         if entry.kind is .Dir { library_walk(root, folder, path, mut out)?; continue }
@@ -75,7 +75,7 @@ priv fn library_walk(root: str, folder: str, within: str, mut out: Vec<LibraryPi
         if !(entry.kind is .File) { fail kiln.base.Invalid { message: "$file has to be a file and not a link" } }
         let name = path[..path.rfind(".") ?? 0].clone()
         for part in name.split("/") { if !library_named(part) { fail kiln.base.Invalid { message: "Rename $file. A name starts with a letter and has letters, digits, _, - and spaces" } } }
-        let bytes = player_bytes("$root/$file")?
+        let bytes = kiln.host.read_bytes("$root/$file")?
         let size = pages_header(bytes, png) ?? fail kiln.base.Invalid { message: "$file is not a still PNG or WebP" }
         if size.0 == 0 || size.1 == 0 || size.0 > LIBRARY_SIDE || size.1 > LIBRARY_SIDE { fail kiln.base.Invalid { message: "$file has ${size.0} x ${size.1} pixels. A picture of the library has at most $LIBRARY_SIDE on a side" } }
         if out.len() == LIBRARY_MOST { fail kiln.base.Invalid { message: "$folder has more than $LIBRARY_MOST pictures" } }

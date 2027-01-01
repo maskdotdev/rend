@@ -1,10 +1,10 @@
 // Reads a property list of Apple's as XML, which is how the player's build writes it. Dates, data and numbers that are not whole
 // become null.
-namespace projects
+namespace kiln.host
 
 priv const PLIST_DEPTH: u64 = 32
 
-priv fn plist_read(text: str) -> std.json.Value fails { kiln.base.Invalid } {
+pub fn plist_read(text: str) -> std.json.Value fails { kiln.base.Invalid } {
     let at = 0u64
     let first = plist_tag(text, mut at)?
     if first != "plist" { fail kiln.base.Invalid { message: "it does not begin with <plist>" } }

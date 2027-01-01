@@ -17,14 +17,14 @@ test "testing: a game keeps its tests and its own manifest" {
         path_put("/repo/engine/src/play.blood", "SAVE_SCHEMA: u32 = 0")?
         path_put("/repo/package.lock", "Lock {}")?
         assert test_ant() == TEST_AT
-        assert path_read("$TEST_AT/examples/ant/package.blood")? == path_read("/repo/examples/ant/package.blood")?
-        assert path_read("$TEST_AT/examples/ant/src/ant_tests.blood")?.contains("walks")
-        assert path_read("$TEST_AT/examples/ant/src/session.blood")? == "adapter"
-        assert path_read("$TEST_AT/engine/package.blood")? == "Package { name: \"rend\", caps: [], deps: [] }\n"
-        assert !path_exists("$TEST_AT/engine/src/lib_tests.blood")
-        assert path_read("$TEST_AT/engine/src/play.blood")? == "SAVE_SCHEMA: u32 = 7"
-        assert path_read("$TEST_AT/workspace.blood")? == "Workspace { members: [\"examples/ant\",\"engine\"] }\n"
-        assert path_read("$TEST_AT/package.lock")? == "Lock {}"
+        assert kiln.host.read_text("$TEST_AT/examples/ant/package.blood")? == kiln.host.read_text("/repo/examples/ant/package.blood")?
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/ant_tests.blood")?.contains("walks")
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/session.blood")? == "adapter"
+        assert kiln.host.read_text("$TEST_AT/engine/package.blood")? == "Package { name: \"rend\", caps: [], deps: [] }\n"
+        assert !kiln.host.exists("$TEST_AT/engine/src/lib_tests.blood")
+        assert kiln.host.read_text("$TEST_AT/engine/src/play.blood")? == "SAVE_SCHEMA: u32 = 7"
+        assert kiln.host.read_text("$TEST_AT/workspace.blood")? == "Workspace { members: [\"examples/ant\",\"engine\"] }\n"
+        assert kiln.host.read_text("$TEST_AT/package.lock")? == "Lock {}"
     }
 }
 
@@ -37,9 +37,9 @@ test "testing: an edit reaches the workspace and the compiler's cache stays" {
         std.sys.Fs.remove("/repo/examples/ant/src/old_tests.blood")?
         path_put("/repo/examples/ant/src/ant.blood", "namespace ant\nconst LEGS: u32 = 6\n")?
         assert test_ant() == TEST_AT
-        assert !path_exists("$TEST_AT/examples/ant/src/old_tests.blood")
-        assert path_read("$TEST_AT/examples/ant/src/ant.blood")?.contains("LEGS")
-        assert path_read("$TEST_AT/.blood/store")? == "cache"
+        assert !kiln.host.exists("$TEST_AT/examples/ant/src/old_tests.blood")
+        assert kiln.host.read_text("$TEST_AT/examples/ant/src/ant.blood")?.contains("LEGS")
+        assert kiln.host.read_text("$TEST_AT/.blood/store")? == "cache"
     }
 }
 
@@ -50,6 +50,6 @@ test "testing: a link never leads the workspace into another folder" {
         std.sys.Fs.make_dir_all("/repo/.rend/tests")?
         std.sys.Fs.symlink("/kept", TEST_AT)?
         assert test_ant() == "The game's test workspace must be a private directory without symlinks"
-        assert path_read("/kept/notes.blood")? == "mine"
+        assert kiln.host.read_text("/kept/notes.blood")? == "mine"
     }
 }

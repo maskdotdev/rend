@@ -91,9 +91,9 @@ priv fn preview_stop(root: str, name: str, pid: str) -> bool needs { std.sys.Fs,
         if pid != "" { fail kiln.base.Invalid { message: "No active preview for $name with pid $pid." } }
         return false
     }
-    build_write("$folder/stop", "")?
+    kiln.host.write_text("$folder/stop", "")?
     let started = std.sys.Clock.now()
-    while path_exists(folder) {
+    while kiln.host.exists(folder) {
         if std.sys.Clock.now() - started > 15000 * DEV_MS { fail kiln.base.Invalid { message: "The $name preview did not confirm shutdown. Check its terminal." } }
         std.sys.Clock.sleep(std.time.millis(30))
     }

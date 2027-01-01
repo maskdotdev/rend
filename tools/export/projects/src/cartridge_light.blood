@@ -188,6 +188,6 @@ priv fn light_memory(config: str, limits: std.json.Value, files: std.json.Value)
 /// The same for the game in `home`.
 priv fn light_budget(home: str, files: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let config = "$home/memory.json"
-    export_need(path_exists(config), "The light player needs a memory budget at $config")?
-    light_memory(config, light_limits(config, path_read(config)?)?, files)?
+    export_need(kiln.host.exists(config), "The light player needs a memory budget at $config")?
+    light_memory(config, light_limits(config, kiln.host.read_text(config)?)?, files)?
 }

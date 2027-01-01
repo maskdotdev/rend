@@ -14,10 +14,10 @@ priv fn check_heard(mut s: CheckState)
         return
     }
     let batch = "${s.folder}/moved-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make("${s.root}/$batch")?
+    kiln.host.make_folder("${s.root}/$batch")?
     let before = s.parts[CHECK_ORDER].findings.len()
     // Keep only tapes that a finding needs, also when a recording cannot be read.
-    defer { if s.parts[CHECK_ORDER].findings.len() == before { build_clear("${s.root}/$batch") ?? () } }
+    defer { if s.parts[CHECK_ORDER].findings.len() == before { kiln.host.remove("${s.root}/$batch") ?? () } }
     let times = if s.full { 10 * CHECK_SHAKES } else { CHECK_SHAKES }
     let lanes = std.num.max(1u64, std.num.min(3u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1")))
     let whole = 0u64

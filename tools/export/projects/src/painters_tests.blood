@@ -9,8 +9,8 @@ priv struct PainterRow { first: u64, held: u64, hash: u64, misses: u64, failed: 
 priv fn painters_play(root: str, dir: str, project: std.json.Value, jobs: u64, places: u64, orders: [(str, str)], painters: u64 = 1) -> (Vec<PainterRow>, str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let painter = kiln.base.path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?)
-    build_make(dir)?
-    packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)?
+    kiln.host.make_folder(dir)?
+    kiln.host.publish("$dir/pieces.bin", pieces_packed(root, project)?)?
     let args: Vec<str> = ["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-I", painter.clone(), "$root/tests/native-quads/painters.c",
         "$root/$PIECES_HOME/native/painters.c", "$painter/painter.a", "-o", "$dir/painters", "-lpthread", "-lm"]
     if pieces_tiled(project) { args.push("-DREND_PIECES_TILES") }
@@ -38,7 +38,7 @@ priv fn painters_museum(root: str, before: str, mark: str = "", edits: [(str, st
     let pieces = pond_with(kiln.base.field(project, "pieces"), "stateMiB", std.json.Value.from_u64(4))
     project = pond_with(project, "pieces", pieces)
     let path = "tests/games/museum/painter/src/painter.blood"
-    let text = path_read("$root/$path")?
+    let text = kiln.host.read_text("$root/$path")?
     let end = "        if beside.len() != 0 { .Both } else { .Color }"
     for (from, to) in [("let seed = mix(", "$before\n        let seed = mix("), (end, "$mark\n$end")] {
         if !text.contains(from) { fail kiln.base.Invalid { message: "$path has no '$from' any more" } }
@@ -153,8 +153,8 @@ priv fn painters_large(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std
 
 priv fn painters_files(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = painters_museum(root, "", PAINTERS_COUNT)?
-    build_make(dir)?
-    packet_publish("$dir/large.bin", Vec.filled(700_000, 7u8))?
+    kiln.host.make_folder(dir)?
+    kiln.host.publish("$dir/large.bin", Vec.filled(700_000, 7u8))?
     let large = kiln.base.string_value(kiln.base.path_relative(root, "$dir/large.bin"))
     let files = kiln.base.field(project, "pieces").encode().replace("\"tests/games/museum/art/woven.bin\"", "\"tests/games/museum/art/woven.bin\",${large.encode()},${large.encode()}")
     project = pond_with(project, "pieces", std.json.Value.parse(files) ?? .Null)
@@ -172,7 +172,7 @@ priv fn painters_said(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys
     let done = try { if what == "grow" { painters_grow(root, dir)? } else if what == "scratch" { painters_scratch(root, dir)? } else if what == "fail" { painters_fail(root, dir)? }
         else if what == "traps" { painters_traps(root, dir)? } else if what == "many" { painters_many(root, dir)? } else if what == "begin" { painters_begin(root, dir)? }
         else if what == "large" { painters_large(root, dir)? } else { painters_files(root, dir)? } }
-    try { build_clear(dir)?; done?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+    try { kiln.host.remove(dir)?; done?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
 @tag("native") @timeout(ms: 300000)

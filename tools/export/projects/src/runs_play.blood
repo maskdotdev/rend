@@ -224,12 +224,12 @@ priv const RUNS_LEFT: u64 = 8 // builds to name when the wanted one is gone
 priv fn runs_builds(root: str, project: std.json.Value, rules: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = "$root/.rend/pixels/${kiln.base.text(project, "name")}/web"
     let found: Vec<(i64, str)> = []
-    if !path_exists(home) { return [] }
-    for entry in path_list(home)? {
+    if !kiln.host.exists(home) { return [] }
+    for entry in kiln.host.list(home)? {
         let at = "$home/${entry.name}"
-        if !kiln.base.is_hex(entry.name, 24) || !entry.name.starts_with(rules) || !path_exists("$at/game.wasm") { continue }
-        if kiln.base.flag(project, "typed") && !path_exists("$at/game.h") { continue }
-        if !runs_holds(player_bytes("$at/game.wasm")?, "rend_outcome") { continue }
+        if !kiln.base.is_hex(entry.name, 24) || !entry.name.starts_with(rules) || !kiln.host.exists("$at/game.wasm") { continue }
+        if kiln.base.flag(project, "typed") && !kiln.host.exists("$at/game.h") { continue }
+        if !runs_holds(kiln.host.read_bytes("$at/game.wasm")?, "rend_outcome") { continue }
         let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(at)) ?? continue
         found.push((stat.modified.ns, at))
     }
@@ -247,7 +247,7 @@ priv fn runs_earlier(root: str, project: std.json.Value, rules: str) -> str need
     let native = false
     for kept in ["workers", "recorders"] {
         let folder = "$root/.rend/$kept/$name"
-        if path_exists(folder) { for entry in path_list(folder)? { if entry.name.starts_with(rules) { native = true } } }
+        if kiln.host.exists(folder) { for entry in kiln.host.list(folder)? { if entry.name.starts_with(rules) { native = true } } }
     }
     let names: Vec<str> = [runs_last(all[i])[0..RUNS_NAME].clone() for i in 0..std.num.min(all.len(), RUNS_LEFT)]
     let left = if all.is_empty() { "None is left. Check out the older rules and inspect the recording there" }

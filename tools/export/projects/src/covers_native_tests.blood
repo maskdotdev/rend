@@ -73,7 +73,7 @@ priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sy
     if kind == "metal" { return }
     if mine[2].painted == 0 || 20 * mine[2].painted > 21 * 640 * 360 { fail kiln.base.Invalid { message: "The card painted ${mine[2].painted} pixels at rest" } }
     // A player of today plays a module that has no such call, as one from an older package.
-    packet_publish("$dir/page/bundle/game/game.wasm", player_bytes("$dir/plain/bundle/game/game.wasm")?)?
+    kiln.host.publish("$dir/page/bundle/game/game.wasm", kiln.host.read_bytes("$dir/plain/bundle/game/game.wasm")?)?
     let old = pieces_mac_play(root, "$dir/page", kind, plays)?
     for i in 0..steps.len() { covers_want("An older module, ${steps[i].what}", covers_told("The $kind player with an older module, ${steps[i].what}", old[i], all[i], steps[i].under)?, 0)? }
 }
@@ -92,7 +92,7 @@ priv fn covers_native_said(kind: str) -> str needs { std.sys.Fs, std.sys.Env, st
         let root = std.sys.Fs.resolve(".") ?? "."
         let dir = "$root/.rend/qa/covers-$kind-${std.sys.Process.pid()}"
         let done = try { covers_native(root, dir, kind)? }
-        build_clear(dir)?
+        kiln.host.remove(dir)?
         done?
     }
     match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => { std.sys.Stdio.eprintln(message); message.clone() } }

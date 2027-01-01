@@ -94,7 +94,7 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
     }
     let seconds = play_number(given, "seconds", 30, 1, 3600)?
     if given.lookup("plan") is .Some(file) {
-        let plan = tune_plan(path_read(kiln.base.path_resolve(cwd, file))?, file)?
+        let plan = tune_plan(kiln.host.read_text(kiln.base.path_resolve(cwd, file))?, file)?
         for goal in goals { plan.0.push(goal.clone()) }
         for knob in knobs { plan.1.push(knob.clone()) }
         goals = plan.0.clone()

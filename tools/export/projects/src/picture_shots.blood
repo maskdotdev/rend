@@ -92,7 +92,7 @@ priv fn shots_starts(root: str, cwd: str, q: Query, compiler: str) -> (Vec<u64>,
 priv struct ShotBuild { name: str, bytes: Vec<u8>, now: bool }
 
 priv fn shots_build(dir: str, now: bool) -> ShotBuild needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    ShotBuild { name: runs_last(dir)[..RUNS_NAME].clone(), bytes: player_bytes("$dir/game.wasm")?, now }
+    ShotBuild { name: runs_last(dir)[..RUNS_NAME].clone(), bytes: kiln.host.read_bytes("$dir/game.wasm")?, now }
 }
 
 /// Plays a recording in one build or in two and gives `take` the pictures of one moment at a time, one for each build.
@@ -252,14 +252,14 @@ priv fn shots_report(project: std.json.Value, tape: kiln.base.Recording, end: Pi
 priv fn shots_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // Drawing can take a while.
     if play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
-    live_write(file, bytes)?
+    kiln.host.write_new(file, bytes)?
 }
 
 /// ./rend replay GAME FILE --frame FILE.png
 priv fn shots_frame(root: str, q: Query) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let dir = if q.given.lookup("rules") is .Some(rules) { runs_earlier(root, q.project, rules)? } else { player_checked(root, q.project, "web", "press")? }
-    let tape = kiln.base.tape_open(tape_format(q.project), player_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
     let length = tape.length.to_u64()
     let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, length.saturating_sub(1))? } else { length }
     let shots: Vec<PictureShot> = []
@@ -298,7 +298,7 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     if close.video && (given.contains("when") || given.contains("count")) { fail kiln.base.Invalid { message: "A video shows one stretch. Choose it with --at FROM-TO" } }
     let dir = if given.lookup("rules") is .Some(rules) { runs_earlier(root, project, rules)? } else { player_checked(root, project, "web", "press")? }
     let builds: Vec<ShotBuild> = [shots_build(dir, !given.contains("rules"))?]
-    let tape = kiln.base.tape_open(tape_format(project), player_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(tape_format(project), kiln.host.read_bytes(q.file)?)?
     let length = tape.length.to_u64()
     let count = play_number(given, "count", 0, 1, SHEET_MOST)?
     let note = ""

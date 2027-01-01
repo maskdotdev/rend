@@ -33,7 +33,7 @@ priv fn play_script(project: std.json.Value, file: str) -> Vec<u8> needs { std.s
     if !(info.kind is .File) || info.len > SCRIPT_FILE {
         fail kiln.base.Invalid { message: "--inputs needs a JSON file of at most 2 MiB" }
     }
-    let text = script_text(path_read(file)?)
+    let text = script_text(kiln.host.read_text(file)?)
     try { script_steps(script_stage(project), text)? } catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message },
         bad => {

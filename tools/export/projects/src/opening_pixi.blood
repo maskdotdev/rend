@@ -135,7 +135,7 @@ priv const OPENING_FRAME: str = r#"<!doctype html>
 priv struct OpeningArt { width: u64, levels: Vec<Vec<u8>> }
 
 /// Opens the first room of a page and takes its pictures.
-priv fn opening_captured(mut c: Chrome, file: str) -> Vec<OpeningArt> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn opening_captured(mut c: kiln.host.Chrome, file: str) -> Vec<OpeningArt> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = c.open([800, 400], OPENING_CAPTURE)?
     c.go(tab, "file://$file?test")?
     c.until(tab, "window.rendTest ? \"ready\" : \"\"", "ready")?
@@ -164,10 +164,10 @@ priv fn opening_library(text: str) -> str {
 
 priv fn opening_pixi(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if args.len() != 3 { fail opening_wrong("opening.main pixi REND_PAGE.html PIXI.min.js OUT_PREFIX") }
-    let library = opening_library(path_read(kiln.base.path_resolve(cwd, args[1]))?)
-    let c = chrome_open()?
+    let library = opening_library(kiln.host.read_text(kiln.base.path_resolve(cwd, args[1]))?)
+    let c = kiln.host.chrome_open()?
     let held = try { opening_captured(mut c, kiln.base.path_resolve(cwd, args[0]))? }
-    let said = chrome_close(move c)
+    let said = kiln.host.chrome_close(move c)
     let arts = match held { .Ok(arts) => arts, .Err(kiln.base.Invalid { message }) => fail opening_wrong("$message $said") }
     let large: Vec<OpeningArt> = [art.clone() for art in arts if art.width >= 512]
     let small: Vec<OpeningArt> = [art.clone() for art in arts if art.width == 8]
@@ -184,7 +184,7 @@ priv fn opening_pixi(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std
         let html = std.text.join([OPENING_FRAME, opening_tag("preview", preview), opening_tag("small", small[0].levels[0]), "<script>", library.clone(), "</script>\n",
             "<script>window.meter??={};($OPENING_CLIENT)($refine,$sizes,window.pressDelay??0)</script>\n", if refine { opening_tag("detail", detail) } else { "" }, "</html>"], "")
         let file = "${kiln.base.path_resolve(cwd, args[2])}-${if refine { "refine" } else { "preview" }}.html"
-        build_write(file, html)?
+        kiln.host.write_text(file, html)?
         share_print("$file ${html.len()} bytes $sizes, ${(if refine { detail.len() } else { preview.len() }) + small[0].levels[0].len()} bytes of textures")
     }
 }

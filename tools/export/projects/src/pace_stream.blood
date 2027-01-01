@@ -155,14 +155,14 @@ priv fn pace_beside_path(path: str) -> Option<str> {
 }
 
 /// Never kept by the browser, so that each visit fetches all of them again.
-priv fn pace_beside(folder: str, path: str, mut seen: PaceBeside) -> ServeReply needs { std.sys.Fs } {
-    let .Some(name) = pace_beside_path(path) else { return serve_plain(404, "Not found.") }
-    let .Ok(bytes) = try std.sys.Fs.read("$folder/$name") else { seen.absent += 1; return serve_plain(404, "Not found.") }
+priv fn pace_beside(folder: str, path: str, mut seen: PaceBeside) -> kiln.host.ServeReply needs { std.sys.Fs } {
+    let .Some(name) = pace_beside_path(path) else { return kiln.host.serve_plain(404, "Not found.") }
+    let .Ok(bytes) = try std.sys.Fs.read("$folder/$name") else { seen.absent += 1; return kiln.host.serve_plain(404, "Not found.") }
     seen.files += 1
     seen.bytes += bytes.len()
     let body = std.bytes.Bytes.with_capacity(bytes.len())
     body.push_bytes(bytes)
-    ServeReply { kind: "application/octet-stream", headers: serve_headers(SERVE_POLICY), body: move body }
+    kiln.host.ServeReply { kind: "application/octet-stream", headers: kiln.host.serve_headers(kiln.host.SERVE_POLICY), body: move body }
 }
 
 priv fn pace_beside_told(seen: PaceBeside) -> std.json.Value {

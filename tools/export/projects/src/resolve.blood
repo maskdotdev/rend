@@ -6,7 +6,7 @@ priv struct Resolved { project: std.json.Value, renderers: std.json.Value }
 
 priv fn read_settings(root: str, config: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = kiln.base.path_resolve(root, config)
-    let text = path_read(path)?
+    let text = kiln.host.read_text(path)?
     try { kiln.base.parse_settings(text)? } catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "${config} — ${message}" },
     }
@@ -98,7 +98,7 @@ priv fn resolve_game(root: str, game: Found, requested: Option<str>, cartridge: 
     let elsewhere = game.home.starts_with("..")
     let folder = if elsewhere { kiln.base.path_resolve(root, game.home) } else { game.home.clone() }
     let config = kiln.base.path_join(folder, "export.json")
-    if !path_exists(kiln.base.path_resolve(root, config)) {
+    if !kiln.host.exists(kiln.base.path_resolve(root, config)) {
         fail kiln.base.Invalid { message: "No offline export at ${config}. Try foxfire or riftfall." }
     }
     let raw = read_settings(root, config)?

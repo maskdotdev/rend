@@ -18,7 +18,7 @@ priv fn html_library(root: str, plan: HtmlPlan, strips: str, beside: str) -> Htm
     let paths: Vec<std.json.Value> = []
     for i in 0..pictures.len() {
         let file = pictures[i].file.clone()
-        let bytes = player_bytes("$root/$file")?
+        let bytes = kiln.host.read_bytes("$root/$file")?
         if beside != "" { paths.push(kiln.base.string_value(html_beside(beside, bytes, file[file.rfind(".") ?? 0..])?)) }
         else { html_element(mut text, "application/octet-stream", "art$i", "", bytes) }
     }
@@ -30,19 +30,19 @@ priv fn html_library(root: str, plan: HtmlPlan, strips: str, beside: str) -> Htm
 priv fn library_table(root: str, project: std.json.Value, pictures: [LibraryPicture]) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let files = ["$root/${one.file}" for one in pictures]
-    let code = package_code(root, "projects")?
-    let folder = kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/library", kiln.base.text(project, "title"),
-        || kept_hash([code.clone(), kept_contents(files)? ?? ""]),
+    let code = kiln.host.package_code(root, "projects")?
+    let folder = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/library", kiln.base.text(project, "title"),
+        || kiln.host.kept_hash([code.clone(), kiln.host.kept_contents(files)? ?? ""]),
         { dir =>
             let out = std.bytes.Bytes.with_capacity(12 * pictures.len())
             for one in pictures {
                 out.push_u32_le(one.id)
                 out.push_u32_le((one.height << 16 | one.width).to_u32())
-                out.push_u32_le(library_average(kiln.art.atlas_page(player_bytes("$root/${one.file}")?)?.pixels))
+                out.push_u32_le(library_average(kiln.art.atlas_page(kiln.host.read_bytes("$root/${one.file}")?)?.pixels))
             }
-            packet_publish("$dir/table.bin", out.view_of())?
+            kiln.host.publish("$dir/table.bin", out.view_of())?
         })?
-    player_bytes("$folder/table.bin")?
+    kiln.host.read_bytes("$folder/table.bin")?
 }
 
 /// The color that a page shows until the picture is there, as 0xRRGGBBff, or 0 for one with holes, which shows nothing.

@@ -3,7 +3,7 @@ namespace projects
 // The devices of `./rend devices` that ask for the course: a browser on this computer, any browser that opens the page, and a
 // phone with the small app. One thread serves all of them. The others only build, start and close.
 
-priv const VISIT_LOOK: u64 = SERVE_SECOND / 20 // how long to wait for the next request before looking at the rest
+priv const VISIT_LOOK: u64 = kiln.host.SERVE_SECOND / 20 // how long to wait for the next request before looking at the rest
 priv const VISIT_REST: u64 = 100000000 // nanoseconds between two looks at a browser
 priv const VISIT_MOST: u64 = 1 << 20 // bytes of an answer
 priv const VISIT_HOME: str = "platform/course"
@@ -23,7 +23,7 @@ priv struct DeviceVisit {
 }
 
 priv linear struct DeviceHost {
-    server: Serve, door: DeviceDoor, visits: Vec<DeviceVisit> = [], heard: Vec<DeviceEntry> = [], ended: Vec<str> = [], page: Vec<u8>,
+    server: kiln.host.Serve, door: DeviceDoor, visits: Vec<DeviceVisit> = [], heard: Vec<DeviceEntry> = [], ended: Vec<str> = [], page: Vec<u8>,
 }
 
 /// `page` is the course as WebAssembly.
@@ -34,7 +34,7 @@ priv fn visit_open(host: str, port: u16, move page: Vec<u8>) -> DeviceHost needs
     let name = if near { "127.0.0.1" } else { host.clone() }
     let at = std.sys.SocketAddr.parse_ip(name, port) ?? fail kiln.base.Invalid { message: "$name is no address of this computer" }
     let token = std.enc.hex_str(std.sys.Random.bytes(8) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" })
-    let server = try { serve_open(at, VISIT_MOST)? } catch {
+    let server = try { kiln.host.serve_open(at, VISIT_MOST)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind == (.Other { code: std.os.EADDRINUSE }) { fail kiln.base.Invalid { message: "Something else uses this port. Choose another with --port" } }
             fail kiln.base.path_failure(kind, "listen", at.text())
@@ -46,15 +46,15 @@ priv fn visit_open(host: str, port: u16, move page: Vec<u8>) -> DeviceHost needs
 
 priv fn visit_shut(move host: DeviceHost) needs { std.sys.Net, std.sys.Poll } {
     let DeviceHost { server, .. } = move host
-    serve_shut(move server)
+    kiln.host.serve_shut(move server)
 }
 
 /// Serves whoever asks, for a moment.
 priv fn visit_turn(mut host: DeviceHost, desk: DeviceDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { kiln.base.Invalid } {
-    let asked = serve_turn(mut host.server, .Some(VISIT_LOOK)) ?? fail kiln.base.Invalid { message: "Cannot listen at ${host.door.url}" }
+    let asked = kiln.host.serve_turn(mut host.server, .Some(VISIT_LOOK)) ?? fail kiln.base.Invalid { message: "Cannot listen at ${host.door.url}" }
     for request in asked {
         let reply = visit_route(mut host, desk, request)
-        serve_answer(mut host.server, request.link, reply)
+        kiln.host.serve_answer(mut host.server, request.link, reply)
     }
     let now = std.sys.Clock.now()
     let late: Vec<(str, str)> = [(visit.visitor.clone(), "no answer within ${visit.limit} s") for visit in host.visits if now > visit.until]
@@ -63,13 +63,13 @@ priv fn visit_turn(mut host: DeviceHost, desk: DeviceDesk) needs { std.sys.Fs, s
 
 priv fn visit_begin(mut host: DeviceHost, visit: DeviceVisit) needs { std.sys.Clock } {
     let own = visit.clone()
-    own.until = std.sys.Clock.now() + visit.limit * SERVE_SECOND
+    own.until = std.sys.Clock.now() + visit.limit * kiln.host.SERVE_SECOND
     host.visits.push(own)
 }
 
 /// Sends the answers that are still under way, within a second.
 priv fn visit_last(mut host: DeviceHost, desk: DeviceDesk) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { kiln.base.Invalid } {
-    let until = std.sys.Clock.now() + SERVE_SECOND
+    let until = std.sys.Clock.now() + kiln.host.SERVE_SECOND
     loop {
         let waits = false
         for link in host.server.links { if !link.out.is_empty() { waits = true } }
@@ -92,20 +92,20 @@ priv fn visit_fail(mut host: DeviceHost, desk: DeviceDesk, visitor: str, why: st
     host.ended.push(visitor.clone())
 }
 
-priv fn visit_reply(kind: str, bytes: [u8]) -> ServeReply {
+priv fn visit_reply(kind: str, bytes: [u8]) -> kiln.host.ServeReply {
     let body = std.bytes.Bytes.with_capacity(bytes.len())
     body.push_bytes(bytes)
-    ServeReply { kind: kind.clone(), headers: serve_headers("$SERVE_POLICY; worker-src 'self'"), body: move body }
+    kiln.host.ServeReply { kind: kind.clone(), headers: kiln.host.serve_headers("${kiln.host.SERVE_POLICY}; worker-src 'self'"), body: move body }
 }
-priv fn visit_text(kind: str, text: str) -> ServeReply { visit_reply(kind, std.bytes.of_str(text)) }
+priv fn visit_text(kind: str, text: str) -> kiln.host.ServeReply { visit_reply(kind, std.bytes.of_str(text)) }
 
-priv fn visit_route(mut host: DeviceHost, desk: DeviceDesk, request: ServeRequest) -> ServeReply needs { std.sys.Fs, std.sys.Env } {
-    let missing = serve_plain(404, "Not found.")
+priv fn visit_route(mut host: DeviceHost, desk: DeviceDesk, request: kiln.host.ServeRequest) -> kiln.host.ServeReply needs { std.sys.Fs, std.sys.Env } {
+    let missing = kiln.host.serve_plain(404, "Not found.")
     if request.path == "/" {
         let front = ""
         for visit in host.visits { if visit.visitor == "page" || (front == "" && visit.app != "") { front = visit.path.clone() } }
         if front == "" { return missing }
-        let reply = serve_plain(302, "")
+        let reply = kiln.host.serve_plain(302, "")
         reply.headers.push(("Location", "/$front/"))
         return reply
     }
@@ -128,7 +128,7 @@ priv fn visit_route(mut host: DeviceHost, desk: DeviceDesk, request: ServeReques
     for job in desk.jobs {
         if job.name != name { continue }
         if parts[3] == "result" && request.method == "POST" {
-            return try { visit_heard(mut host, at, desk, job, request)? } catch { kiln.base.Invalid { .. } => serve_plain(400, "Refused.") }
+            return try { visit_heard(mut host, at, desk, job, request)? } catch { kiln.base.Invalid { .. } => kiln.host.serve_plain(400, "Refused.") }
         }
         if request.method != "GET" { return missing }
         return match parts[3] {
@@ -151,7 +151,7 @@ priv fn visit_block(job: DeviceJob) -> Vec<u8> {
 }
 
 /// Takes in what a device played, and tells it how it went. Only an answer of the right shape counts.
-priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: DeviceJob, request: ServeRequest) -> ServeReply fails { kiln.base.Invalid } {
+priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: DeviceJob, request: kiln.host.ServeRequest) -> kiln.host.ServeReply fails { kiln.base.Invalid } {
     let said = std.json.Value.parse_bytes(request.body.view_of()) ?? fail kiln.base.Invalid { message: "" }
     let device = host.visits[at].device.clone()
     let entry = if kiln.base.field(said, "error").as_str() is .Some(why) { DeviceEntry { game: job.name.clone(), device: device.clone(), error: if why == "" { "it gave no reason" } else { share_line(why, 400) } } }
@@ -162,7 +162,7 @@ priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: Device
     let person = kiln.base.field(said, "visit").as_str() ?? ""
     let visit = host.visits[at].clone()
     let everyone = visit.visitor == "page"
-    if !everyone && kiln.base.among(visit.heard, job.name) { return serve_plain(200, verdict) }
+    if !everyone && kiln.base.among(visit.heard, job.name) { return kiln.host.serve_plain(200, verdict) }
     if !kiln.base.among(visit.heard, job.name) { visit.heard.push(job.name.clone()) }
     let who = 0u64
     while who < visit.people.len() && visit.people[who].0 != person { who += 1 }
@@ -172,7 +172,7 @@ priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: Device
     host.visits[at] = visit.clone()
     host.heard.push(entry)
     if whole { visit_fail(mut host, desk, visit.visitor, "") }
-    serve_plain(200, verdict)
+    kiln.host.serve_plain(200, verdict)
 }
 
 // ---- Pages ----
@@ -265,9 +265,9 @@ priv fn visit_module(root: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.
     let files = Map.new<str, str>()
     files.insert("package.blood", VISIT_PACKAGE.clone())
     files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.base", mut files)?]))
-    files.insert("src/page.blood", path_read("$root/$VISIT_HOME/page.blood")?)
+    files.insert("src/page.blood", kiln.host.read_text("$root/$VISIT_HOME/page.blood")?)
     files.insert("src/course_play.blood", kernel_source(root, "tools/export/projects/src/course_play.blood", "coursepage")?)
-    player_bytes(kernel_built(root, Kernel { home: "course-page", title: "The page of ./rend devices", files, entry: "coursepage.course_run", target: "web", args: [], output: "course.wasm" })?)?
+    kiln.host.read_bytes(kernel_built(root, Kernel { home: "course-page", title: "The page of ./rend devices", files, entry: "coursepage.course_run", target: "web", args: [], output: "course.wasm" })?)?
 }
 
 // ---- Devices ----
@@ -311,7 +311,7 @@ priv fn visit_work(desk: DeviceDesk, device: str, news: std.sync.Channel<DeviceN
 priv fn visit_wait(visitor: str, over: std.sync.Mutex<Vec<str>>, gone: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
     loop {
         if over.with({ mut all => kiln.base.among(all, visitor) }) { return true }
-        if gone != "" && path_exists(gone) { return false }
+        if gone != "" && kiln.host.exists(gone) { return false }
         std.tasks.sleep(std.time.Duration { ns: VISIT_REST.to_i64() }) ?? return true
     }
 }
@@ -371,10 +371,10 @@ priv fn visit_browser(device: str) -> str needs { std.sys.Fs, std.sys.Env, std.s
     if kiln.base.among(["chrome", "edge"], device) {
         if device_wsl() {
             let place = if device == "chrome" { "Google/Chrome/Application/chrome.exe" } else { "Microsoft/Edge/Application/msedge.exe" }
-            for top in ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"] { if path_exists("$top/$place") { return "$top/$place" } }
+            for top in ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"] { if kiln.host.exists("$top/$place") { return "$top/$place" } }
         } else if mac {
             let app = if device == "chrome" { "Google Chrome" } else { "Microsoft Edge" }
-            for top in ["", std.sys.Env.var("HOME") ?? ""] { if path_exists("$top/Applications/$app.app/Contents/MacOS/$app") { return "$top/Applications/$app.app/Contents/MacOS/$app" } }
+            for top in ["", std.sys.Env.var("HOME") ?? ""] { if kiln.host.exists("$top/Applications/$app.app/Contents/MacOS/$app") { return "$top/Applications/$app.app/Contents/MacOS/$app" } }
         } else {
             for name in if device == "chrome" { ["google-chrome", "google-chrome-stable"] } else { ["microsoft-edge", "microsoft-edge-stable"] } {
                 if std.sys.which(name, .BinaryOnly) is .Some(file) { return file }
@@ -382,17 +382,17 @@ priv fn visit_browser(device: str) -> str needs { std.sys.Fs, std.sys.Env, std.s
         }
         fail DeviceSkip { message: "$device is not installed" }
     }
-    let folder = browser_folder()
-    if device == "chromium" { return browser_cached(folder) ?? try { browser_find()? } catch { kiln.base.Invalid { message } => fail DeviceSkip { message: "Playwright has not installed chromium. $message" } } }
+    let folder = kiln.host.browser_folder()
+    if device == "chromium" { return kiln.host.browser_cached(folder) ?? try { kiln.host.browser_find()? } catch { kiln.base.Invalid { message } => fail DeviceSkip { message: "Playwright has not installed chromium. $message" } } }
     if device_newest(folder, "$device-") is .Some(version) {
         let home = "$folder/$device-$version"
         let places: Vec<str> = if device == "webkit" { ["pw_run.sh"] } else { ["firefox/Nightly.app/Contents/MacOS/firefox", "firefox/firefox"] }
         for place in places {
-            if path_exists("$home/$place") { return "$home/$place" }
+            if kiln.host.exists("$home/$place") { return "$home/$place" }
         }
     }
     if device == "firefox" {
-        if mac && path_exists("/Applications/Firefox.app/Contents/MacOS/firefox") { return "/Applications/Firefox.app/Contents/MacOS/firefox" }
+        if mac && kiln.host.exists("/Applications/Firefox.app/Contents/MacOS/firefox") { return "/Applications/Firefox.app/Contents/MacOS/firefox" }
         if !mac { if std.sys.which("firefox", .BinaryOnly) is .Some(file) { return file } }
         fail DeviceSkip { message: "Firefox is not installed" }
     }
@@ -410,12 +410,12 @@ priv fn visit_start(device: str, program: str, url: str, measure: bool = false, 
         try { std.sys.Fs.create_dir_mode(folder, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
         folder
     }
-    errdefer { let _ = try build_clear(dir) }
+    errdefer { let _ = try kiln.host.remove(dir) }
     let args: Vec<str> = ["-c", VISIT_SHELL.clone(), "sh", dir.clone()]
     if device == "webkit" { for arg in ["bash", "-c", VISIT_WEBKIT.clone(), "bash", dir.clone(), url.clone(), "$measure", program.clone(), "--inspector-pipe", "--headless", "--no-startup-window"] { args.push(arg.clone()) } }
     else if device == "firefox" {
         // A profile that asks nothing and looks for no updates.
-        build_write("$dir/user.js", "user_pref(\"browser.shell.checkDefaultBrowser\", false);\nuser_pref(\"app.update.enabled\", false);\nuser_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\nuser_pref(\"dom.max_script_run_time\", 0);\n")?
+        kiln.host.write_text("$dir/user.js", "user_pref(\"browser.shell.checkDefaultBrowser\", false);\nuser_pref(\"app.update.enabled\", false);\nuser_pref(\"datareporting.policy.dataSubmissionEnabled\", false);\nuser_pref(\"dom.max_script_run_time\", 0);\n")?
         for arg in [program.clone(), "--headless", "--no-remote", "--profile", dir.clone()] { args.push(arg.clone()) }
         if measure { args.append_move(["--width", "1920", "--height", "1080"]) }
         args.push(url.clone())
@@ -457,12 +457,12 @@ priv fn visit_close(move window: VisitWindow) needs { std.sys.Fs, std.sys.Proces
     let VisitWindow { child, dir, program, wsl } = move window
     if wsl {
         // From WSL that ends only the link to the browser. Its processes on Windows all name this profile.
-        let _ = try build_run("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", ["-NoProfile", "-Command",
+        let _ = try kiln.host.run("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", ["-NoProfile", "-Command",
             "Get-CimInstance Win32_Process -Filter \"Name='${path_name(program)}'\" | Where-Object { $$_.CommandLine -like '*${path_name(dir)}*' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"], "/mnt/c")
     }
     child.close_stdin()
-    let ends = (child.wait_within(10 * SERVE_SECOND) ?? .None).is_some()
-    if ends { let _ = child.close_exit() ?? .Unknown } else { child.abort(); let _ = try build_clear(dir) }
+    let ends = (child.wait_within(10 * kiln.host.SERVE_SECOND) ?? .None).is_some()
+    if ends { let _ = child.close_exit() ?? .Unknown } else { child.abort(); let _ = try kiln.host.remove(dir) }
 }
 
 /// Starts the app of one game on a phone and waits for its answer. When the computer has a --host, a phone gets the app from
@@ -483,10 +483,10 @@ priv fn visit_phone(desk: DeviceDesk, job: DeviceJob, door: DeviceDoor, news: st
     visit.physical = .Some(device_android_kind()?.physical)
     let id = device_android_id(job.name)
     let _ = device_do("adb", ["install", "-r", app.clone()], "/")?
-    defer { let _ = try build_run("adb", ["uninstall", id.clone()], "/") }
+    defer { let _ = try kiln.host.run("adb", ["uninstall", id.clone()], "/") }
     // The phone reaches this computer through adb, at a port that is free on the phone.
     let there = device_do("adb", ["reverse", "tcp:0", "tcp:${door.port}"], "/")?.trim().clone()
-    defer { let _ = try build_run("adb", ["reverse", "--remove", "tcp:$there"], "/") }
+    defer { let _ = try kiln.host.run("adb", ["reverse", "--remove", "tcp:$there"], "/") }
     visit.app = ""
     visit.limit = DEVICE_PATIENCE
     let _ = news.send(.Opens { visit })

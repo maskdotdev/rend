@@ -57,13 +57,13 @@ priv fn share_page(root: str, name: str, home: str) -> str
 /// Asks for such a page. `exe` is this program.
 priv fn share_make(exe: str, root: str, name: str, home: str) -> ShareBuilt needs { std.sys.Fs, std.sys.Process } {
     try {
-        let done = build_run(exe, [root.clone(), root.clone(), "share-page", name.clone(), home.clone()], root)?
+        let done = kiln.host.run(exe, [root.clone(), root.clone(), "share-page", name.clone(), home.clone()], root)?
         if done.killed || done.status != 0 {
             let said = done.err.trim().clone()
             fail kiln.base.Invalid { message: if said == "" { "The build ended without a word" } else { said } }
         }
         let raw = std.json.Value.parse(done.out) ?? fail kiln.base.Invalid { message: "The build gave no page" }
-        let html = player_bytes(kiln.base.text(raw, "page"))?
+        let html = kiln.host.read_bytes(kiln.base.text(raw, "page"))?
         ShareBuilt { page: .Some(SharePage { project: kiln.base.field(raw, "project").clone(), rules: kiln.base.text(raw, "rules"), html }) }
     } catch { kiln.base.Invalid { message } => ShareBuilt { wrong: message } }
 }

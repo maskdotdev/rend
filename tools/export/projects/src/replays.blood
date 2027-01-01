@@ -33,7 +33,7 @@ priv fn replays_files(cwd: str, project: std.json.Value, asked: [str]) -> Vec<st
         let path = kiln.base.path_resolve(cwd, name)
         if !path_is_dir(path) { files.push(name.clone()); continue }
         let before = files.len()
-        for entry in path_list(path)? {
+        for entry in kiln.host.list(path)? {
             if entry.name.ends_with(ending) && !path_is_dir("$path/${entry.name}") {
                 files.push("$name${if name.ends_with("/") { "" } else { "/" }}${entry.name}")
             }
@@ -76,7 +76,7 @@ priv fn replays_play(root: str, exe: str, paths: [str]) -> Replays needs { std.s
         let end = std.num.min(at + REPLAYS_AT_ONCE, paths.len())
         let args: Vec<str> = ["recordings"]
         for path in paths[at..end] { args.push(path.clone()) }
-        let run = build_run(exe, args, root)?
+        let run = kiln.host.run(exe, args, root)?
         at += replays_read(mut all, run.out, at, end - at, !run.killed && run.status == 0)?
     }
     all

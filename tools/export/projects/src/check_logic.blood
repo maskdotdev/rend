@@ -60,7 +60,7 @@ priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: st
     let ready: Result<str, kiln.base.Invalid> = try {
         let recorder = build_worker(root, project, compiler, true)?
         if !s.policies.is_empty() { s.exe = build_worker(root, project, compiler, false)? }
-        build_make("$root/$folder")?
+        kiln.host.make_folder("$root/$folder")?
         .Ok(recorder)
     } catch { kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }) }
     match ready {

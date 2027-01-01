@@ -25,12 +25,12 @@ priv fn inside_phone(target: str) -> bool { kiln.base.among(["ios", "ios-simulat
 /// Android player, so one that people already have can still be checked.
 priv fn export_inside(project: std.json.Value, target: ExportTarget, artifact: str, expected: str, compiled: bool, stream: bool, outgoing: bool) -> ExportOpened
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let data = player_bytes(artifact)?
+    let data = kiln.host.read_bytes(artifact)?
     let hash = kiln.base.sha256_hex(data)
     if expected != "" && hash != expected { fail kiln.base.Invalid { message: "Download changed after export at $artifact" } }
-    let entries: Vec<ZipEntry> = []
+    let entries: Vec<kiln.host.ZipEntry> = []
     let opened = try {
-        entries = zip_open(data)?
+        entries = kiln.host.zip_open(data)?
         inside_read(project, target, data, entries, hash, compiled, stream)?
     } catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$artifact: $message" }
@@ -40,7 +40,7 @@ priv fn export_inside(project: std.json.Value, target: ExportTarget, artifact: s
 }
 
 /// Checks a package in memory. `entries` is what zip_open found in `data`.
-priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], entries: [ZipEntry], hash: str, compiled: bool, stream: bool) -> ExportOpened fails { kiln.base.Invalid } {
+priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], entries: [kiln.host.ZipEntry], hash: str, compiled: bool, stream: bool) -> ExportOpened fails { kiln.base.Invalid } {
     let android = target.name == "android"
     inside_names(entries)?
     let folder = inside_folder(entries, target.name)?
@@ -57,26 +57,26 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
         unpacked += entry.size
         if !entry.name.starts_with("$folder/") || entry.name.ends_with("/") { inside_beside(data, entry, android, mut outside)?; continue }
         let name = entry.name[folder.len() + 1..].clone()
-        if name == "Notices.txt" { let _ = zip_take(data, entry)?; continue }
+        if name == "Notices.txt" { let _ = kiln.host.zip_take(data, entry)?; continue }
         content += entry.packed
         if name == "game.wasm" {
             export_need(entry.size > 0 && entry.size <= INSIDE_MODULE, "game.wasm must be 1 byte to 8 MiB unpacked")?
-            module = zip_take(data, entry)?
+            module = kiln.host.zip_take(data, entry)?
         } else if name == "game.bin" {
             export_need(entry.size > 0 && entry.size <= INSIDE_ART && entry.size % 4 == 0, "invalid session artwork size")?
-            art = zip_take(data, entry)?
+            art = kiln.host.zip_take(data, entry)?
         } else if name == "pieces.bin" {
             export_need(player_pieces(project), "unexpected '${entry.name}' in the game folder")?
-            pieces = zip_take(data, entry)?
+            pieces = kiln.host.zip_take(data, entry)?
         } else if name == "library.bin" {
             export_need(library_of(project), "unexpected '${entry.name}' in the game folder")?
-            library = zip_take(data, entry)?
+            library = kiln.host.zip_take(data, entry)?
         } else {
             let picture = inside_number(name, "p", ".rpi")
             let atlas = inside_number(name, "a", ".rgt")
             export_need(picture > 0 || atlas > 0 && atlas < 15, "unexpected '${entry.name}' in the game folder")?
             export_need(entry.size <= INSIDE_PICTURE, "invalid picture $name")?
-            let bytes = zip_take(data, entry)?
+            let bytes = kiln.host.zip_take(data, entry)?
             if picture > 0 { pictures.push(inside_picture(name, picture, bytes)?) } else { atlases.push(inside_atlas(name, atlas, bytes)?) }
         }
     }
@@ -103,11 +103,11 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
 }
 
 /// Keeps the beginning of a file that is not part of the game. A folder only has to be a sound entry.
-priv fn inside_beside(data: [u8], entry: ZipEntry, android: bool, mut outside: Map<str, InsideFile>) fails { kiln.base.Invalid } {
+priv fn inside_beside(data: [u8], entry: kiln.host.ZipEntry, android: bool, mut outside: Map<str, InsideFile>) fails { kiln.base.Invalid } {
     if android && entry.name.ends_with(".so") {
         export_need(entry.method == 0, "'${entry.name}' is compressed, so Android cannot map it from the APK")?
     }
-    let bytes = zip_take(data, entry)?
+    let bytes = kiln.host.zip_take(data, entry)?
     if entry.name.ends_with("/") { return }
     // Its symbols lie anywhere in the file, so they are read before only its beginning is kept.
     let linked = android && entry.name == INSIDE_MAIN && inside_linked(bytes)
@@ -164,13 +164,13 @@ priv fn inside_add(mut parts: Vec<InsidePart>, name: str, bytes: u64) {
 
 /// Attributes every byte of a package to one part, so nothing that a download needs can be left out. `entries` is what
 /// zip_open found in `data`.
-priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart> fails { kiln.base.Invalid } {
+priv fn inside_parts(data: [u8], move entries: Vec<kiln.host.ZipEntry>) -> Vec<InsidePart> fails { kiln.base.Invalid } {
     entries.sort_by_key({ entry => entry.head })
     let parts: Vec<InsidePart> = []
     let at = 0u64
     for entry in entries {
         export_need(entry.head >= at, "the files in the ZIP overlap")?
-        let named = ZIP_LOCAL + entry.name.len()
+        let named = kiln.host.ZIP_LOCAL + entry.name.len()
         // Zeros in front of a file, or in a field of its own, move it to where Android can map it.
         inside_add(mut parts, "alignment", entry.head - at + (entry.at - entry.head - named))
         inside_add(mut parts, "ZIP directory", named)
@@ -178,7 +178,7 @@ priv fn inside_parts(data: [u8], move entries: Vec<ZipEntry>) -> Vec<InsidePart>
         at = entry.at + entry.packed
     }
     // The only thing between the last file and the directory is the signature of an APK. zip_open found every file before it.
-    let from = kiln.base.u32_at(data, zip_end(data)? + 16)
+    let from = kiln.base.u32_at(data, kiln.host.zip_end(data)? + 16)
     let signed = from >= at + 16 && kiln.base.has_text(data, from - 16, "APK Sig Block 42")
     inside_add(mut parts, if signed { "signatures" } else { "alignment" }, from - at)
     inside_add(mut parts, "ZIP directory", data.len() - from)
@@ -201,7 +201,7 @@ priv fn inside_budget(parts: [InsidePart]) -> u64 fails { kiln.base.Invalid } {
 }
 
 /// Refuses names that could leave the folder they are unpacked into, or that a Mac or Windows would take for the same file.
-priv fn inside_names(entries: [ZipEntry]) fails { kiln.base.Invalid } {
+priv fn inside_names(entries: [kiln.host.ZipEntry]) fails { kiln.base.Invalid } {
     let seen = Map.new<str, bool>()
     for entry in entries {
         let folder = entry.name.ends_with("/")
@@ -218,7 +218,7 @@ priv fn inside_names(entries: [ZipEntry]) fails { kiln.base.Invalid } {
 }
 
 /// The only folder with a game, where the player of `target` reads it.
-priv fn inside_folder(entries: [ZipEntry], target: str) -> str fails { kiln.base.Invalid } {
+priv fn inside_folder(entries: [kiln.host.ZipEntry], target: str) -> str fails { kiln.base.Invalid } {
     let folders: Vec<str> = []
     let apk = false
     for entry in entries {
@@ -486,9 +486,9 @@ priv fn inside_cpu(name: str, number: u64, arm: u64, intel: u64, arch: str) fail
 priv fn inside_elf(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { kiln.base.Invalid } {
     let head = inside_file(files, name)?.head
     export_need(head.len() >= 64 && kiln.base.u32_at(head, 0) == 0x464c457f && head[4] == 2 && head[5] == 1, "'$name' is not a 64-bit ELF file")?
-    inside_cpu(name, zip_u16(head, 18), 183, 62, arch)?
+    inside_cpu(name, kiln.host.zip_u16(head, 18), 183, 62, arch)?
     // A position independent program has the type of a library, but also an entry point.
-    let kind = zip_u16(head, 16)
+    let kind = kiln.host.zip_u16(head, 16)
     let entry = kiln.base.u32_at(head, 24) | kiln.base.u32_at(head, 28)
     if library { export_need(kind == 3, "'$name' is not a shared library")? }
     else { export_need((kind == 2 || kind == 3) && entry != 0, "'$name' is not an executable")? }
@@ -512,8 +512,8 @@ priv fn inside_section(data: [u8], table: u64, index: u64) -> InsideSection {
 priv fn inside_linked(data: [u8]) -> bool {
     if data.len() < 64 || kiln.base.u32_at(data, 0) != 0x464c457f || data[4] != 2 || data[5] != 1 { return false }
     let table = std.bytes.load_u64_le(data, 40)
-    let many = zip_u16(data, 60)
-    if zip_u16(data, 58) != 64 || table < 64 || table > data.len() || many * 64 > data.len() - table { return false }
+    let many = kiln.host.zip_u16(data, 60)
+    if kiln.host.zip_u16(data, 58) != 64 || table < 64 || table > data.len() || many * 64 > data.len() - table { return false }
     for i in 0..many {
         let symbols = inside_section(data, table, i)
         if symbols.kind != 11 { continue }
@@ -537,7 +537,7 @@ priv fn inside_linked(data: [u8]) -> bool {
 priv fn inside_supplied(data: [u8], table: u64, many: u64, at: u64) -> bool {
     let info = data[at + 4].to_u64()
     let sight = data[at + 5].to_u64() & 3
-    let home = zip_u16(data, at + 6)
+    let home = kiln.host.zip_u16(data, at + 6)
     // A global or weak function with default or protected visibility.
     if info != 0x12 && info != 0x22 || sight == 1 || sight == 2 || home == 0 || home >= many { return false }
     let code = inside_section(data, table, home)
@@ -556,9 +556,9 @@ priv fn inside_windows(files: Map<str, InsideFile>, name: str, arch: str, librar
     let head = inside_file(files, name)?.head
     let from = if head.len() >= 64 { kiln.base.u32_at(head, 60) } else { 4096 }
     export_need(from <= 4070 && head.len() >= from + 26 && head[0] == 'M' && head[1] == 'Z' && kiln.base.u32_at(head, from) == 0x4550, "'$name' is not a Windows executable")?
-    inside_cpu(name, zip_u16(head, from + 4), 0xaa64, 0x8664, arch)?
-    export_need(zip_u16(head, from + 24) == 0x20b, "'$name' is not PE32+")?
-    let flags = zip_u16(head, from + 22) & 0x2002
+    inside_cpu(name, kiln.host.zip_u16(head, from + 4), 0xaa64, 0x8664, arch)?
+    export_need(kiln.host.zip_u16(head, from + 24) == 0x20b, "'$name' is not PE32+")?
+    let flags = kiln.host.zip_u16(head, from + 22) & 0x2002
     if library { export_need(flags == 0x2002, "'$name' is not a linked DLL")? }
     else { export_need(flags == 2, "'$name' is a DLL or was not fully linked")? }
 }
@@ -577,7 +577,7 @@ priv fn inside_apple(files: Map<str, InsideFile>, target: ExportTarget, title: s
     let folder = "$title.app/${if mac { "Contents/" } else { "" }}"
     inside_mach(files, "$folder${if mac { "MacOS/" } else { "" }}$title", target.arch, false)?
     let name = "${folder}Info.plist"
-    let info = try { plist_read(std.text.from_utf8_lossy(inside_file(files, name)?.head))? } catch {
+    let info = try { kiln.host.plist_read(std.text.from_utf8_lossy(inside_file(files, name)?.head))? } catch {
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message: if message.starts_with("the player") { message } else { "'$name' is not a property list: $message" } }
     }
     let system = ""

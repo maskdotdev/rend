@@ -132,11 +132,11 @@ priv fn runs_keep(project: std.json.Value, sent: std.json.Value, to: str) -> Opt
         let known = std.json.Value.parse(old) ?? fail kiln.base.Invalid { message: "Cannot read $file.json" }
         if kiln.base.whole(known, "copy") >= note.copy { return .None }
     }
-    build_make(to)?
+    kiln.host.make_folder(to)?
     // The note comes last, so it never describes a recording that is not there.
     note.file = "$file.${kiln.base.text(kiln.base.field(project, "tape"), "extension")}"
-    packet_publish(note.file, bytes)?
-    packet_publish("$file.json", std.bytes.of_str(runs_encode(project, note)))?
+    kiln.host.publish(note.file, bytes)?
+    kiln.host.publish("$file.json", std.bytes.of_str(runs_encode(project, note)))?
     .Some(note)
 }
 
@@ -182,12 +182,12 @@ priv fn runs_marked(mark: RunMark) -> std.json.ObjectBuilder {
 /// The notes of a game in the order in which people played.
 priv fn runs_notes(project: std.json.Value, from: str) -> Vec<RunNote> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let notes: Vec<RunNote> = []
-    if !path_exists(from) { return notes }
+    if !kiln.host.exists(from) { return notes }
     let extension = kiln.base.text(kiln.base.field(project, "tape"), "extension")
-    for entry in path_list(from)? {
+    for entry in kiln.host.list(from)? {
         let stem = entry.name.strip_suffix(".json") ?? continue
         if stem.len() < 29 || stem.byte(27) != 45 || !runs_is_visit(stem[0..27]) || !runs_digits(stem[28..]) { continue }
-        let raw = std.json.Value.parse(path_read("$from/${entry.name}")?) ?? fail kiln.base.Invalid { message: "Cannot read $from/${entry.name}" }
+        let raw = std.json.Value.parse(kiln.host.read_text("$from/${entry.name}")?) ?? fail kiln.base.Invalid { message: "Cannot read $from/${entry.name}" }
         if kiln.base.whole(raw, "format") == RUNS_FORMAT { notes.push(runs_note(raw, "$from/$stem.$extension")) }
     }
     notes.sort_by({ (a: RunNote, b: RunNote) -> Ordering => if a.visit == b.visit { a.run.cmp(b.run) } else { a.visit.cmp(b.visit) } })

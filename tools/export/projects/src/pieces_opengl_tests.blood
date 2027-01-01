@@ -28,13 +28,13 @@ priv fn pieces_gl_made(root: str, dir: str, project: std.json.Value, interpret: 
     }
     let job = ExportJob { root: root.clone(), project: project.clone(), source: project.clone(), called: "", options, release: "", bundle: "" }
     let bundle = "$dir/bundle"
-    build_make(dir)?
+    kiln.host.make_folder(dir)?
     let made = portable_bundle(job, target, .None, bundle)?
     if (made.code == "") != interpret { fail kiln.base.Invalid { message: "The player has the wrong half of the game" } }
     if opener != "" {
-        let settings = path_read("$bundle/session.cmake")?
+        let settings = kiln.host.read_text("$bundle/session.cmake")?
         let own = settings.split("set(REND_OPENER \"")[1].split("\"")[0].clone()
-        build_write("$bundle/session.cmake", settings.replace(own, opener))?
+        kiln.host.write_text("$bundle/session.cmake", settings.replace(own, opener))?
     }
     // The tests run side by side, and each would spoil the folder of the others.
     let _ = app_run("/bin/sh", ["-c", PIECES_GL.clone(), "sh", bundle, "$dir/pieces"], root)?

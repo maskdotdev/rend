@@ -144,12 +144,12 @@ test "pieces: a compiled painter gives the same pixels in any bands and on any i
         let root = std.sys.Fs.resolve(".")?
         let project = std.json.Value.parse(r#"{"name":"museum","title":"Museum","home":"tests/games/museum","typed":true,"width":640,"height":360,"presentation":{"quads":64},"pieces":{"painter":"tests/games/museum/painter"}}"#) ?? .Null
         let module = try { kernel_built(root, kernel_pieces(root, project)?)? } catch { kiln.base.Invalid { message } => { assert message == ""; "" } }
-        let bytes = player_bytes(module)?
+        let bytes = kiln.host.read_bytes(module)?
         let m = kiln.wasm.read(bytes)?
         let files: Vec<Vec<u8>> = []
         let sizes: Vec<u32> = []
         for name in ["rooms", "laid", "woven"] {
-            let file = player_bytes("$root/tests/games/museum/art/$name.bin")?
+            let file = kiln.host.read_bytes("$root/tests/games/museum/art/$name.bin")?
             sizes.push(file.len().to_u32())
             files.push(move file)
         }

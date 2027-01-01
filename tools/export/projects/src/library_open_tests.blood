@@ -9,19 +9,19 @@ priv struct Opened { rows: Vec<OpenedRow>, most: i64, after: i64, damaged: bool,
 
 priv fn opened_play(root: str, dir: str, opener: str, pages: [Vec<u8>], format: u32, rounds: u64, together: u64, refused: u64 = 0, opens: u64 = 1) -> Opened
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    build_make(dir)?
+    kiln.host.make_folder(dir)?
     let table = std.bytes.Bytes.new()
     for i in 0..pages.len() {
         table.push_u32_le(i.to_u32() + 1)
         table.push_u32_le((module_word(pages[i], 4, 0) | module_word(pages[i], 8, 0) << 16).to_u32())
         table.push_u32_le(0)
     }
-    packet_publish("$dir/library.bin", library_joined(table.view_of(), pages)?)?
+    kiln.host.publish("$dir/library.bin", library_joined(table.view_of(), pages)?)?
     let args: Vec<str> = ["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-Dmalloc=host_malloc", "-I", opener.clone(), "$root/tests/native-quads/library.c",
         "$root/$PIECES_HOME/native/library.c", "$opener/opener.a", "-o", "$dir/library", "-lpthread", "-lm"]
     if !player_mac() { for name in ["malloc", "calloc", "realloc", "posix_memalign", "free"] { args.push("-Wl,--wrap=$name") } }
     let _ = app_run("/usr/bin/env", args, root)?
-    let done = build_run("$dir/library", ["$dir/library.bin", "$format", "$rounds", "$together", "$refused", "$opens"], root)?
+    let done = kiln.host.run("$dir/library", ["$dir/library.bin", "$format", "$rounds", "$together", "$refused", "$opens"], root)?
     let said = done.out.trim().split("\n")
     let count = pages.len() * rounds * opens
     if done.status != 0 || said.len() != count + 1 { fail kiln.base.Invalid { message: "The library ended with ${done.status} after ${said.len()} lines: ${done.err}" } }
@@ -132,7 +132,7 @@ priv fn opened_early(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.s
 
 /// The same for lossy pictures, whose records leave more behind, and for blocks.
 priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
+    let shrine = kiln.host.read_bytes("$root/examples/foxfire/assets/shrine.webp")?
     let pages: Vec<Vec<u8>> = [kiln.art.library_page(shrine.clone())?, kiln.art.library_page(opener_lossy(shrine, 1665, 933))?, kiln.art.library_page(opener_lossy(shrine, 1670, 940))?]
     for page in pages { assert module_word(page, 12, 0) == 8 }
     let whole = opened_whole(root, "$dir/whole", pages)?
@@ -163,7 +163,7 @@ priv fn opened_said(what: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.P
     let dir = "$root/.rend/qa/opened-$what-${std.sys.Process.pid()}"
     let done = try { if what == "stop" { opened_stop(root, dir)? } else if what == "many" { opened_many(root, dir)? }
         else if what == "early" { opened_early(root, dir)? } else if what == "memory" { opened_memory(root, dir)? } else { opened_lossy(root, dir)? } }
-    try { build_clear(dir)?; done?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
+    try { kiln.host.remove(dir)?; done?; "" } catch { kiln.base.Invalid { message } => { std.sys.Stdio.eprintln(message); message.clone() } }
 }
 
 @tag("native") @timeout(ms: 300000)

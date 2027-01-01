@@ -140,7 +140,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
         fail kiln.base.Invalid { message: "Use --save alone to export a playable HTML replay." }
     }
     let file = kiln.base.path_resolve(cwd, ask.words[1])
-    if !path_exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
+    if !kiln.host.exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
     if player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
     let exe = rift_searcher(root, game)?
     if command == "rescue" { return rift_report(run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
@@ -154,7 +154,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
         return rift_report(run_recording(root, exe, search)?)?
     }
     let dir = rift_draft(save)?
-    defer { build_clear(dir) ?? () }
+    defer { kiln.host.remove(dir) ?? () }
     search.push("$dir/new")
     let found = run_recording(root, exe, search)?
     rift_publish(dir, save)?
@@ -209,8 +209,8 @@ priv fn rift_page(root: str, game: std.json.Value, options: std.json.Value, save
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let page = kiln.base.path_resolve(root, html_build(root, game, options)?)
     let dir = rift_draft(save)?
-    defer { build_clear(dir) ?? () }
-    export_copy(page, "$dir/new")?
+    defer { kiln.host.remove(dir) ?? () }
+    kiln.host.copy_file(page, "$dir/new")?
     rift_publish(dir, save)?
 }
 
@@ -234,9 +234,9 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
     for (kind, file) in made {
         let path = file.clone()
         if folder != "" {
-            build_make(folder)?
+            kiln.host.make_folder(folder)?
             path = "$folder/${std.path.file_name(file) ?? kind}"
-            if path_is_dir(file) { studio_copy(file, path)? } else { export_copy(file, path)? }
+            if path_is_dir(file) { kiln.host.copy_folder(file, path)? } else { kiln.host.copy_file(file, path)? }
         }
         let one = std.json.object()
         one.push("path", kiln.base.string_value(path))
@@ -250,7 +250,7 @@ priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: 
 priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !path_is_dir(path) { return player_size(path) }
     let sum: u64 = 0
-    for entry in path_list(path)? { sum += rift_bytes("$path/${entry.name}")? }
+    for entry in kiln.host.list(path)? { sum += rift_bytes("$path/${entry.name}")? }
     sum
 }
 
@@ -271,7 +271,7 @@ priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
     if options.save == "" { return out.finish() }
 
     let dir = rift_draft(options.save)?
-    defer { build_clear(dir) ?? () }
+    defer { kiln.host.remove(dir) ?? () }
     let run = run_recording(root, rift_searcher(root, options.project)?,
         ["search", "play", "${options.seed}", "${options.policy}", "${options.ticks}", "$dir/new"])?
     if kiln.base.field(run, "hash") != kiln.base.field(batch, "hash") || kiln.base.field(run, "inputs") != kiln.base.field(batch, "longest") {
@@ -288,7 +288,7 @@ priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: Launch, targ
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let run = run_recording(root, exe, ["search", "replay", ask.file.clone()])?
     if ask.rematch && kiln.base.text(run, "mode") != "loss" { fail kiln.base.Invalid { message: "Last Light requires a replay that ends in defeat." } }
-    let tape = player_bytes(ask.file)?
+    let tape = kiln.host.read_bytes(ask.file)?
     if save != "" {
         let options = std.json.object()
         options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))

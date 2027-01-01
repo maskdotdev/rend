@@ -27,7 +27,7 @@ priv struct DeviceJob {
 
 /// Runs a program that has to succeed and returns what it wrote. Otherwise its own words say why.
 priv fn device_do(program: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let done = build_run(program, args, cwd, env)?
+    let done = kiln.host.run(program, args, cwd, env)?
     if !done.killed && done.status == 0 { return done.out }
     let why = done.err.trim()
     if why == "" { why = done.out.trim() }
@@ -71,8 +71,8 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let folder = player_checked(root, game, "web", "")?
     let project = html_sized(game, folder)?
     let art = course_unpacked(picture_art(root, game)?)
-    let made = if recordings.is_empty() { course_make(project, player_bytes("${player_checked(root, game, "web", "press")?}/game.wasm")?, ticks)? } else { CourseMade {} }
-    for file in recordings { course_record(mut made, project, file, player_bytes(file)?)? }
+    let made = if recordings.is_empty() { course_make(project, kiln.host.read_bytes("${player_checked(root, game, "web", "press")?}/game.wasm")?, ticks)? } else { CourseMade {} }
+    for file in recordings { course_record(mut made, project, file, kiln.host.read_bytes(file)?)? }
     made = course_drawing(made, draw)
     let plan = course_plan(made, kiln.base.whole(project, "words").to_u32())?
     let words = course_words(plan)
@@ -80,16 +80,16 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let bytes = course_bytes(words)
     let painted = course_bytes(art)
     let sources: Vec<str> = ["$root/$file" for file in DEVICE_SOURCES]
-    let dir = kept_folder("$root/.rend/pixels/$name/devices", title, || {
-        let rows: Vec<str> = [header.clone(), kiln.base.short_hex(std.crypto.sha256(bytes)), kiln.base.short_hex(std.crypto.sha256(painted)), kept_contents(sources)? ?? ""]
-        rows.push(package_code(root, "projects")?)
-        kept_hash(rows)[..24].clone()
+    let dir = kiln.host.kept_folder("$root/.rend/pixels/$name/devices", title, || {
+        let rows: Vec<str> = [header.clone(), kiln.base.short_hex(std.crypto.sha256(bytes)), kiln.base.short_hex(std.crypto.sha256(painted)), kiln.host.kept_contents(sources)? ?? ""]
+        rows.push(kiln.host.package_code(root, "projects")?)
+        kiln.host.kept_hash(rows)[..24].clone()
     }, { stage =>
-        build_write("$stage/project.h", header)?
-        packet_publish("$stage/course.bin", bytes)?
-        packet_publish("$stage/art.bin", painted)?
+        kiln.host.write_text("$stage/project.h", header)?
+        kiln.host.publish("$stage/course.bin", bytes)?
+        kiln.host.publish("$stage/art.bin", painted)?
     })?
-    DeviceJob { root: root.clone(), name, called: called.clone(), title, game: game.clone(), project, folder: folder.clone(), module: player_bytes("$folder/game.wasm")?, art, made, plan, words, dir, content }
+    DeviceJob { root: root.clone(), name, called: called.clone(), title, game: game.clone(), project, folder: folder.clone(), module: kiln.host.read_bytes("$folder/game.wasm")?, art, made, plan, words, dir, content }
 }
 
 /// A program and what it reads, in a folder for this compiler and the files in `inputs`.
@@ -102,9 +102,9 @@ priv fn device_compile(job: DeviceJob, name: str, compiler: [str], inputs: [str]
     let rows = compiler.to_vec()
     rows.push(version)
     rows.append_cloned(args.to_vec())
-    rows.push(kept_contents(inputs)? ?? "")
-    let key = kept_hash(rows)[..16].clone()
-    kept_folder(job.dir, job.title, || "$name-$key", { stage =>
+    rows.push(kiln.host.kept_contents(inputs)? ?? "")
+    let key = kiln.host.kept_hash(rows)[..16].clone()
+    kiln.host.kept_folder(job.dir, job.title, || "$name-$key", { stage =>
         let all = front.clone()
         all.append_cloned(DEVICE_FLAGS.to_vec())
         for arg in ["-I", job.dir.clone(), "-I", "${job.root}/platform/desktop", "${job.root}/$DEVICE_CODE"] { all.push(arg.clone()) }

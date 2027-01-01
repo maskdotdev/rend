@@ -52,9 +52,9 @@ test "compact web: both kinds of world and a room play the same from a smaller m
             let a = player_checked(root, usual.project, "web", "")?
             let b = player_checked(root, compact.project, "web", "")?
             assert a != b && player_checked(root, usual.project, "web", "")? == a
-            if usual.typed { assert path_read("$a/world.json")? == path_read("$b/world.json")? }
-            let before = player_bytes("$a/game.wasm")?
-            let after = player_bytes("$b/game.wasm")?
+            if usual.typed { assert kiln.host.read_text("$a/world.json")? == kiln.host.read_text("$b/world.json")? }
+            let before = kiln.host.read_bytes("$a/game.wasm")?
+            let after = kiln.host.read_bytes("$b/game.wasm")?
             assert after.len() < before.len()
             // The encoding changes. Optimizing for size instead would change the instructions.
             let first = kiln.wasm.read(before)?
@@ -84,16 +84,16 @@ test "the iPhone and simulator libraries link with the native player" {
         let root = std.sys.Fs.resolve(".")?
         let minimum = app_run("/usr/bin/plutil", ["-extract", "MinimumOSVersion", "raw", "-o", "-", "platform/course/ios/Info.plist"], root)?
         for (sdk, target, suffix) in [("iphoneos", "ios-arm64", ""), ("iphonesimulator", "ios-simulator-arm64", "-simulator")] {
-            if build_run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "--show-sdk-path"], root)?.status != 0 {
+            if kiln.host.run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "--show-sdk-path"], root)?.status != 0 {
                 std.sys.Stdio.eprintln("Skipped the $sdk link. Install that SDK to check it.")
                 continue
             }
             let lib = player_built(player_sample(root, "particles", target, "")?)?
             let dir = export_scratch(root, "link-$sdk")?
-            let done = build_run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "clang", "-target", "arm64-apple-ios$minimum$suffix",
+            let done = kiln.host.run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "clang", "-target", "arm64-apple-ios$minimum$suffix",
                 "-Wl,-fatal_warnings", "-dynamiclib", "-DREND_NATIVE", "-I", lib.clone(), "-I", "platform/desktop",
                 "platform/portable/native.c", "$lib/game.a", "-o", "$dir/player.dylib"], root)?
-            build_clear(dir)?
+            kiln.host.remove(dir)?
             if done.killed || done.status != 0 { assert done.err == "" }
             assert !done.killed && done.status == 0
         }

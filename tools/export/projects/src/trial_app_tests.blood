@@ -31,13 +31,13 @@ priv const DUMMY_PLIST: str = r#"<?xml version="1.0" encoding="UTF-8"?><plist ve
 
 /// Builds `DIR/build/Lamp Game.app` with these resources and signs it.
 priv fn dummy_app(dir: str, text: str, id: str, files: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    build_clear("$dir/build")?
+    kiln.host.remove("$dir/build")?
     let bundle = "$dir/build/Lamp Game.app"
-    build_make("$bundle/Contents/MacOS")?
-    build_make("$bundle/Contents/Resources")?
-    build_write("$bundle/Contents/Info.plist", DUMMY_PLIST.replace("ID", id))?
-    for file in files { build_write("$bundle/Contents/Resources/${file.0}", file.1)? }
-    build_write("$dir/build/lamp.c", DUMMY_SOURCE.replace("TEXT", text).replace("HASH", lab_shown(text)))?
+    kiln.host.make_folder("$bundle/Contents/MacOS")?
+    kiln.host.make_folder("$bundle/Contents/Resources")?
+    kiln.host.write_text("$bundle/Contents/Info.plist", DUMMY_PLIST.replace("ID", id))?
+    for file in files { kiln.host.write_text("$bundle/Contents/Resources/${file.0}", file.1)? }
+    kiln.host.write_text("$dir/build/lamp.c", DUMMY_SOURCE.replace("TEXT", text).replace("HASH", lab_shown(text)))?
     let _ = app_run("/usr/bin/xcrun", ["clang", "-arch", "arm64", "$dir/build/lamp.c", "-o", "$bundle/Contents/MacOS/Lamp"], "/")?
     let _ = app_run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], "/")?
     bundle
@@ -75,7 +75,7 @@ test "trial app: a signed app installs whole, runs from its folder and rolls bac
         assert dummy_denied(dir, dummy_app(dir, "one", "org.rend.other", [])?) == "the app is signed as org.rend.other, expected $DUMMY_ID"
         assert dummy_denied(dir, dummy_app(dir, "one", "org.rend.lamp", [])?) == "the app is signed as org.rend.lamp, expected $DUMMY_ID"
         let changed = dummy_app(dir, "one", DUMMY_ID, [])?
-        build_write("$changed/Contents/Info.plist", "changed")?
+        kiln.host.write_text("$changed/Contents/Info.plist", "changed")?
         assert dummy_denied(dir, changed).starts_with("the signature of the app does not hold: ")
 
         let it = dummy_open(dir)?
@@ -94,10 +94,10 @@ test "trial app: a signed app installs whole, runs from its folder and rolls bac
             let (p, receipt) = app_open(ask, true)?
             defer app_close(move p)
             assert !app_closed(mut p) && receipt.presented == lab_shown("two") && receipt.path == two.path && app_save(p)? == .Some(3)
-            build_write("${p.dir}/receipt.json", "{\"save\":4}")?
+            kiln.host.write_text("${p.dir}/receipt.json", "{\"save\":4}")?
             assert app_save(p)? == .Some(4)
             let _ = app_run("/bin/kill", ["-9", "${p.child.pid()}"], "/")?
-            assert app_ended(mut p, SERVE_SECOND).is_some() && app_closed(mut p) && app_save(p)? == .Some(4)
+            assert app_ended(mut p, kiln.host.SERVE_SECOND).is_some() && app_closed(mut p) && app_save(p)? == .Some(4)
         }
 
         let sequence = 2u64
@@ -110,7 +110,7 @@ test "trial app: a signed app installs whole, runs from its folder and rolls bac
         // The release that nobody saw can be tried again.
         let again = lab_try(mut it, feed) { ask => dummy_try(ask) }
         assert again.outcome == "unseen"
-        build_write("${two.path}/Contents/extra", "")?
+        kiln.host.write_text("${two.path}/Contents/extra", "")?
         let back = lab_start(mut it) { ask => dummy_try(ask) }
         assert lab_word(back) == "recovered 1/5 3" && back.presented == lab_shown("one")
     }
@@ -124,9 +124,9 @@ test "trial app: one that never answers is ended" {
         let made = lab_new()?
         defer lab_end(move made)
         let ask = TrialAsk { path: dummy_app(made.dir, "hang", DUMMY_ID, [])?, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }
-        let said = try { let (p, _) = app_open(ask, false, SERVE_SECOND)?; app_close(move p); "it ran" } catch { kiln.base.Invalid { message } => message, Unshown { message } => "Unshown: $message" }
+        let said = try { let (p, _) = app_open(ask, false, kiln.host.SERVE_SECOND)?; app_close(move p); "it ran" } catch { kiln.base.Invalid { message } => message, Unshown { message } => "Unshown: $message" }
         assert said == "the app confirmed nothing within 1 seconds"
-        let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
+        let left = kiln.host.run("/bin/ps", ["ax", "-o", "command"], "/")?
         assert !left.out.contains(made.dir)
     }
 }
@@ -158,16 +158,16 @@ test "trial app: a new pack leaves the rest alone, and a damaged file comes from
         assert std.text.join(changed, " ").replace("Lamp Game.app/Contents/", "") == "MacOS/Lamp Resources/game.rpk _CodeSignature/CodeResources"
         // Nothing else is read from the feed.
         let icon = dummy_object(dir, two, "Resources/Game.icns")
-        let _ = build_rename(icon, "$dir/icon")?
+        let _ = kiln.host.rename(icon, "$dir/icon")?
         let done = lab_try(mut it, feed) { ask => dummy_try(ask) }
-        assert "${lab_word(done)} ${done.reason}" == "updated 2/2 7 " && path_read("${done.path}/Contents/Resources/game.rpk")? == "second"
+        assert "${lab_word(done)} ${done.reason}" == "updated 2/2 7 " && kiln.host.read_text("${done.path}/Contents/Resources/game.rpk")? == "second"
 
         let held = "${done.path}/Contents/Resources/Game.icns"
         let _ = app_run("/bin/chmod", ["644", held.clone()], "/")?
-        build_write(held, "ICON")?
+        kiln.host.write_text(held, "ICON")?
         let _ = dummy_sign(dir, dummy_app(dir, "one", DUMMY_ID, [("game.rpk", "third"), ("Game.icns", "icon")])?)?
-        let _ = build_rename("$dir/icon", icon)?
+        let _ = kiln.host.rename("$dir/icon", icon)?
         let third = lab_try(mut it, feed) { ask => dummy_try(ask) }
-        assert "${lab_word(third)} ${third.reason}" == "updated 3/3 7 " && path_read("${third.path}/Contents/Resources/Game.icns")? == "icon"
+        assert "${lab_word(third)} ${third.reason}" == "updated 3/3 7 " && kiln.host.read_text("${third.path}/Contents/Resources/Game.icns")? == "icon"
     }
 }

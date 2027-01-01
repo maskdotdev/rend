@@ -42,11 +42,11 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let inputs = ["$root/$file" for file in files]
     for file in [module.clone(), art.clone(), strips.clone(), painter.clone()] { if file != "" { inputs.push(file.clone()) } }
 
-    let settings = kept_hash([project.encode(), html_question(plan.ask), package_code(root, "projects")?, pages.code.clone()])
+    let settings = kiln.host.kept_hash([project.encode(), html_question(plan.ask), kiln.host.package_code(root, "projects")?, pages.code.clone()])
     let title = kiln.base.text(project, "title")
-    let dir = kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/page", title,
-        || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
-        { dir => build_write("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips, painter)?)? })?
+    let dir = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/page", title,
+        || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]),
+        { dir => kiln.host.write_text("$dir/$title.html", html_page(root, dir, plan, imports, pages, module, art, strips, painter)?)? })?
     "$dir/$title.html"
 }
 
@@ -61,7 +61,7 @@ priv fn html_question(ask: HtmlAsk) -> str {
 priv fn html_sized(project: std.json.Value, folder: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if !kiln.base.truthy(kiln.base.field(project, "typed")) || kiln.base.truthy(kiln.base.field(project, "layout")) { return project.clone() }
     let file = "$folder/world.json"
-    let world = std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "Cannot read $file. Delete its folder." }
+    let world = std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "Cannot read $file. Delete its folder." }
     let out = std.json.object()
     for name in kiln.base.keys(project) { out.push(name, kiln.base.field(if kiln.base.has(world, name) { world } else { project }, name)) }
     for name in kiln.base.keys(world) { if !kiln.base.has(project, name) { out.push(name, kiln.base.field(world, name)) } }
@@ -74,9 +74,9 @@ priv fn html_beside(folder: str, bytes: [u8], extension: str) -> str needs { std
     let hash = std.crypto.Sha256.new()
     hash.update(bytes)
     let path = "files/${kiln.base.short_hex(hash.finish())}$extension"
-    if !path_exists("$folder/$path") {
-        build_make("$folder/files")?
-        packet_publish("$folder/$path", bytes)?
+    if !kiln.host.exists("$folder/$path") {
+        kiln.host.make_folder("$folder/files")?
+        kiln.host.publish("$folder/$path", bytes)?
     }
     path
 }
@@ -86,14 +86,14 @@ priv fn html_beside(folder: str, bytes: [u8], extension: str) -> str needs { std
 priv fn html_bundle(root: str, dir: str, source: str, flags: [(str, bool)]) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let entry = "$dir/host.mjs"
     let result = "$dir/host.min.mjs"
-    build_write(entry, source)?
+    kiln.host.write_text(entry, source)?
     let args: Vec<str> = ["bundle", entry.clone(), "--out", result.clone()]
     for flag in flags { args.push("--define"); args.push("import.meta.${flag.0}=${flag.1}") }
-    let done = build_run("$root/rend", args, root)?
+    let done = kiln.host.run("$root/rend", args, root)?
     if done.killed || done.status != 0 { fail kiln.base.Invalid { message: "${done.out}${done.err}".trim().clone() } }
-    let script = path_read(result)?
-    build_clear(entry)?
-    build_clear(result)?
+    let script = kiln.host.read_text(result)?
+    kiln.host.remove(entry)?
+    kiln.host.remove(result)?
     html_program(script)
 }
 

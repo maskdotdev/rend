@@ -8,7 +8,7 @@ priv struct PictureWitness { run: WitnessRun, easel: Easel }
 priv fn witness_run(root: str, project: std.json.Value, tape: kiln.base.Recording) -> WitnessRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let folder = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$folder/game.wasm")?
+    let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let module = kiln.wasm.read(bytes)?
     let reel = picture_reel(module, bytes, html_sized(project, folder)?, picture_art(root, project)?, tape, true)?
     WitnessRun { module, reel }

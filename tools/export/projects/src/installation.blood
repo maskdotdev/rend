@@ -223,11 +223,11 @@ priv fn installation_verify(it: Installation, build: Release) -> str needs { std
 priv fn installation_stage(it: Installation, build: Release, dir: str) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     if try { installation_verify(it, build)? } is .Ok(_) { return }
     let folder = installation_folder(it, build)
-    build_clear(folder)?
+    kiln.host.remove(folder)?
     let draft = "${it.dir}/releases/.draft-${build.revision}"
-    build_clear(draft)?
+    kiln.host.remove(draft)?
     {
-        errdefer { let _ = build_clear(draft) ?? () }
+        errdefer { let _ = kiln.host.remove(draft) ?? () }
         let folders: Vec<str> = []
         installation_make(draft, "", mut folders)?
         for file in installation_files(it, build) {
@@ -272,7 +272,7 @@ priv fn installation_bytes(it: Installation, file: ReleaseFile, dir: str) -> Vec
 /// Keeps what the record can return to, and whatever an old client still runs from until the next update.
 priv fn installation_tidy(it: Installation) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let keep = if it.state is .Some(state) { [build.revision.clone() for build in record_builds(state)] } else { [] }
-    for entry in path_list("${it.dir}/releases")? { if !keep.contains(entry.name) { build_clear("${it.dir}/releases/${entry.name}")? } }
+    for entry in kiln.host.list("${it.dir}/releases")? { if !keep.contains(entry.name) { kiln.host.remove("${it.dir}/releases/${entry.name}")? } }
 }
 
 // The record

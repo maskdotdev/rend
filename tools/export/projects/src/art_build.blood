@@ -19,7 +19,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
     if own {
         let source = kiln.art.media_recipe(folder)?
         let recipe = kiln.art.recipe_checked(source, project)?
-        if path_exists(recipe.path) { files.push(recipe.path.clone()) }
+        if kiln.host.exists(recipe.path) { files.push(recipe.path.clone()) }
         if recipe.prepared {
             let bank = kiln.base.field(source.value, "prepared")
             let from = kiln.base.text(bank, "from")
@@ -42,9 +42,9 @@ priv fn art_build(root: str, project: std.json.Value) -> str
         for file in packet_inputs(root, project, atlas)? { files.push("$root/$file") }
     }
     let settings = player_cache_settings(project)
-    let code = "${path_read("$root/rend")?}\0${package_code(root, "projects")?}"
-    let dir = kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/art", kiln.base.text(project, "title"),
-        || kept_hash([settings.clone(), code.clone(), kept_contents(files)? ?? ""])[0..24].clone(),
+    let code = "${kiln.host.read_text("$root/rend")?}\0${kiln.host.package_code(root, "projects")?}"
+    let dir = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/art", kiln.base.text(project, "title"),
+        || kiln.host.kept_hash([settings.clone(), code.clone(), kiln.host.kept_contents(files)? ?? ""])[0..24].clone(),
         { dir =>
             let bytes: Vec<u8> = []
             if prepared != "" {
@@ -57,7 +57,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
             }
             let size = if bytes.len() > 4 { kiln.base.u32_at(bytes, 0).to_u32() } else { 0u32 }
             if size == 0 || size % 4 != 0 || size > ART_LIMIT { fail kiln.base.invalid("game.rpk must unpack to whole words and at most 16 MiB") }
-            packet_publish("$dir/game.rpk", bytes)?
+            kiln.host.publish("$dir/game.rpk", bytes)?
         })?
     "$dir/game.rpk"
 }
@@ -82,7 +82,7 @@ priv fn art_warn(root: str, project: std.json.Value, atlas: str) needs { std.sys
     let given = kiln.base.field(presentation, "fragment").len()
     for i in files.fragment.len() - given..files.fragment.len() { own.push(files.fragment[i].clone()) }
     for file in own {
-        for line in kiln.shade.noise_lines(path_read("$root/$file")?) {
+        for line in kiln.shade.noise_lines(kiln.host.read_text("$root/$file")?) {
             std.sys.Stdio.eprintln("$file:$line: Noise from fract(sin(...)) differs between graphics cards. docs/drawing.md has one from whole numbers under \"A shader of your own\".")
         }
     }

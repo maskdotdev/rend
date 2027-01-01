@@ -74,13 +74,13 @@ priv fn real_new(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sy
     it.tree = "${std.sys.Fs.resolve(it.temp.path()) ?? fail kiln.base.Invalid { message: "no folder for the test" }}/tree"
     // On a Mac the copy shares its blocks with the original until one of them changes.
     let copies: Vec<str> = if player_mac() { ["-Rc", from, it.tree.clone()] } else { ["-R", "--reflink=auto", from, it.tree.clone()] }
-    let copied = build_run("/bin/cp", copies, "/")?
+    let copied = kiln.host.run("/bin/cp", copies, "/")?
     if copied.status != 0 { fail kiln.base.Invalid { message: copied.err } }
     it.dir = "${it.tree}/.rend/updates/$name"
     it.installed = "${it.dir}/installed/$target"
     // Nothing may meet the installed game of the same name, such as its preferences.
     let file = "${real_folder(it)}/export.json"
-    let project = std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "$file is no JSON" }
+    let project = std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "$file is no JSON" }
     let id = kiln.base.text(project, "id")
     let _ = real_edit(it, RealEdit { file: "export.json", from: "\"id\": \"$id\"", to: "\"id\": \"$id.scratch\"" })?
     it
@@ -96,9 +96,9 @@ priv fn real_end(move it: Rehearsal) needs { std.sys.Fs } {
 /// Changes one place and returns the text from before.
 priv fn real_edit(it: Rehearsal, change: RealEdit) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let path = "${real_folder(it)}/${change.file}"
-    let text = path_read(path)?
+    let text = kiln.host.read_text(path)?
     if text.split(change.from).len() != 2 { fail kiln.base.Invalid { message: "${change.file} no longer has one ${change.from}" } }
-    build_write(path, text.replace(change.from, change.to))?
+    kiln.host.write_text(path, text.replace(change.from, change.to))?
     text
 }
 
@@ -109,7 +109,7 @@ priv fn real_rend(it: Rehearsal, args: Vec<str>) -> (std.json.Value, i64) needs 
     words.push("--json")
     let tries: u32 = 0
     loop {
-        let done = build_run("${it.tree}/rend", words, it.tree)?
+        let done = kiln.host.run("${it.tree}/rend", words, it.tree)?
         let said = std.json.Value.parse(done.out.trim()) ?? fail kiln.base.Invalid { message: "${args[0]}: ${done.out}${done.err}" }
         if kiln.base.text(said, "ok") == "true" { return (said, done.status) }
         let why = kiln.base.text(said, "error")
@@ -155,7 +155,7 @@ priv fn real_breaks(it: Rehearsal, change: RealEdit, sequence: u64) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid, Unshown } {
     let before = real_edit(it, change)?
     real_sign(it, sequence)?
-    build_write("${real_folder(it)}/${change.file}", before)?
+    kiln.host.write_text("${real_folder(it)}/${change.file}", before)?
     let (said, status) = real_rend(it, ["activate", "--target", it.target.clone()])?
     let reason = kiln.base.text(said, "reason")
     let known = false
@@ -220,9 +220,9 @@ priv fn real_play(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.s
 
 /// Whether the program of an app can report its own start, which only an updater build may.
 priv fn real_reports(app: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let programs = path_list("$app/Contents/MacOS")?
+    let programs = kiln.host.list("$app/Contents/MacOS")?
     if programs.len() != 1 { fail kiln.base.Invalid { message: "$app has ${programs.len()} programs" } }
-    let bytes = player_bytes("$app/Contents/MacOS/${programs[0].name}")?
+    let bytes = kiln.host.read_bytes("$app/Contents/MacOS/${programs[0].name}")?
     std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str("REND_TRIAL")) < bytes.len()
 }
 
@@ -242,12 +242,12 @@ priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let it = real_play(name, "macos")?
     defer real_end(move it)
     // The app that players get from ./rend export cannot do any of this.
-    let made = build_run("${it.tree}/rend", ["export", real_folder(it), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
+    let made = kiln.host.run("${it.tree}/rend", ["export", real_folder(it), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
     if made.status != 0 { fail kiln.base.Invalid { message: made.err } }
     let artifact = kiln.base.text(player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
-    let opened = build_run("/usr/bin/ditto", ["-x", "-k", artifact, "${it.tree}/opened"], it.tree)?
+    let opened = kiln.host.run("/usr/bin/ditto", ["-x", "-k", artifact, "${it.tree}/opened"], it.tree)?
     if opened.status != 0 { fail kiln.base.Invalid { message: opened.err } }
-    let title = path_list("${it.tree}/opened")?[0].name.clone()
+    let title = kiln.host.list("${it.tree}/opened")?[0].name.clone()
     let (status, _) = real_rend(it, ["status", "--target", "macos"])?
     let release = kiln.base.text(kiln.base.field(status, "installed"), "revision")
     let told = "${real_reports("${it.tree}/opened/$title")?} ${real_reports("${it.installed}/releases/$release/$title")?}"
@@ -281,18 +281,18 @@ exec cat -u <&3 >"$0.in"
         command.env = .Some(vars)
         let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
         defer (move child).abort()
-        let until = std.sys.Clock.now() + 20 * SERVE_SECOND
+        let until = std.sys.Clock.now() + 20 * kiln.host.SERVE_SECOND
         // The trial record alone cannot show that the client is still waiting.
-        while (path_read("$program.in") ?? "").is_empty() && std.sys.Clock.now() < until {
+        while (kiln.host.read_text("$program.in") ?? "").is_empty() && std.sys.Clock.now() < until {
             // A premature updater exit makes the trial impossible. Fail as soon as it happens.
-            assert child.wait_within(SERVE_SECOND / 100)?.is_none()
+            assert child.wait_within(kiln.host.SERVE_SECOND / 100)?.is_none()
         }
-        assert !(path_read("$program.in") ?? "").is_empty()
-        assert (path_read("${it.installed}/state.json") ?? "").contains("\"trial\"")
+        assert !(kiln.host.read_text("$program.in") ?? "").is_empty()
+        assert (kiln.host.read_text("${it.installed}/state.json") ?? "").contains("\"trial\"")
         // A second updater has to wait its turn.
         assert (try { let _ = real_rend(it, ["activate"])?; "it ran" } catch { kiln.base.Invalid { message } => message }).contains("is already open")
         std.sys.Process.kill(child.pid().to_u64(), 9)?
-        let _ = child.wait_within(10 * SERVE_SECOND)?
+        let _ = child.wait_within(10 * kiln.host.SERVE_SECOND)?
 
         let (status, _) = real_rend(it, ["status"])?
         assert real_word(kiln.base.field(status, "installed"), 0) == "0  6/7 $save"
@@ -407,9 +407,9 @@ priv fn real_unopened() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     real_sign(it, 1)?
     let _ = real_works(it, "0 installed 1/1 -")?
     let path = "${it.tree}/platform/stream/src/opener.blood"
-    let text = path_read(path)?
+    let text = kiln.host.read_text(path)?
     if text.split("!= 0x32495052 {").len() != 2 { fail kiln.base.Invalid { message: "opener.blood looks for the beginning of a file elsewhere" } }
-    build_write(path, text.replace("!= 0x32495052 {", "== 0x32495052 {"))?
+    kiln.host.write_text(path, text.replace("!= 0x32495052 {", "== 0x32495052 {"))?
     real_sign(it, 2)?
     let (said, status) = real_rend(it, ["activate", "--target", "macos"])?
     if real_word(said, status) != "1 rolled-back 1/2 -" || !kiln.base.text(said, "reason").contains("picture of the library is damaged") { fail kiln.base.Invalid { message: said.encode() } }

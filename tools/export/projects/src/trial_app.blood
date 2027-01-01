@@ -2,7 +2,7 @@
 // platform/native/macos/pixel_trial.h, which also describes the variables. Exported games are built without it.
 namespace projects
 
-priv const APP_PATIENCE: u64 = 30 * SERVE_SECOND
+priv const APP_PATIENCE: u64 = 30 * kiln.host.SERVE_SECOND
 /// The status of an app whose window nobody could see. The release is not to blame for that.
 priv const APP_UNSEEN: u8 = 75
 /// What the app says goes to the file $1. A pipe would stop a game that says much while nobody reads.
@@ -18,14 +18,14 @@ priv fn app_open(ask: TrialAsk, keep: bool, patience: u64 = APP_PATIENCE) -> (Tr
     errdefer app_close(move p)
     let until = std.sys.Clock.now() + patience
     loop {
-        if keep && path_exists("${p.dir}/receipt.json") { break }
+        if keep && kiln.host.exists("${p.dir}/receipt.json") { break }
         if app_ended(mut p, 20 * 1000000) is .Some(exit) {
             if !keep && exit is .Code { code: 0 } { break }
             let why = app_reason(p.dir, exit)
             if exit is .Code { code: APP_UNSEEN } { fail Unshown { message: why } }
             fail kiln.base.Invalid { message: why }
         }
-        if std.sys.Clock.now() > until { fail kiln.base.Invalid { message: "the app confirmed nothing within ${patience / SERVE_SECOND} seconds" } }
+        if std.sys.Clock.now() > until { fail kiln.base.Invalid { message: "the app confirmed nothing within ${patience / kiln.host.SERVE_SECOND} seconds" } }
     }
     let seen = app_receipt(p)?
     let path = kiln.base.text(seen, "path")
@@ -80,12 +80,12 @@ priv fn app_closed(mut p: TrialApp) -> bool { app_ended(mut p, 0).is_some() }
 priv fn app_save(p: TrialApp) -> Option<u64> needs { std.sys.Fs } fails { kiln.base.Invalid } { save_read(kiln.base.field(app_receipt(p)?, "save"))? }
 
 priv fn app_receipt(p: TrialApp) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    std.json.Value.parse(path_read("${p.dir}/receipt.json")?) ?? fail kiln.base.Invalid { message: "the app wrote no receipt" }
+    std.json.Value.parse(kiln.host.read_text("${p.dir}/receipt.json")?) ?? fail kiln.base.Invalid { message: "the app wrote no receipt" }
 }
 
 /// Its own words, or how it ended.
 priv fn app_reason(dir: str, exit: std.sys.Exit) -> str needs { std.sys.Fs } {
-    let log = std.text.from_utf8_lossy((player_bytes("$dir/log") ?? []))
+    let log = std.text.from_utf8_lossy((kiln.host.read_bytes("$dir/log") ?? []))
     for line in log.split("\n") { if line.starts_with("trial: ") { return line[7..].clone() } }
     match exit {
         .Code { code } => "the app ended with status $code"

@@ -212,7 +212,7 @@ pub fn FlowMeter.met(m: FlowMeter, name: str) -> u64 {
 }
 
 /// Reads what the page wrote down since the last time.
-pub fn chrome_meter(mut c: Chrome, tab: str, mut m: FlowMeter) needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn chrome_meter(mut c: kiln.host.Chrome, tab: str, mut m: FlowMeter) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let heard = c.ask(tab, "flow.take()")?
     let rows = kiln.base.item(heard, 1)
     for i in 0..rows.len() { m.take(kiln.base.item(rows, i)) }

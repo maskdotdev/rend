@@ -131,8 +131,8 @@ priv fn recorded_dir(exe: str) -> str { std.path.parent(exe) ?? "" }
 /// The names and sizes of the facts that a build was made with. An older build of the rules can have others.
 priv fn recorded_facts(exe: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let file = "${recorded_dir(exe)}/world.json"
-    if !path_exists(file) { return .Null }
-    kiln.base.field(std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "$file is not valid JSON" }, "facts")
+    if !kiln.host.exists(file) { return .Null }
+    kiln.base.field(std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "$file is not valid JSON" }, "facts")
 }
 
 priv fn recorded_name(exe: str) -> str {
@@ -163,7 +163,7 @@ priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], memory: Vec<L
         }
         else if recordings { inspect_against(mut current, mut second, q, fields, fields, true, memory)? }
         else {
-            let past = typed_layouts(path_read("${recorded_dir(exe)}/game.h")?)
+            let past = typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?)
             let prior = read_lenses(past, world, 0, recorded_facts(exe)?)?
             // An engine that keeps its facts in other places has no memory to compare.
             let same = !memory.is_empty() && against_alike(read_lenses(past, world, 0)?.fields, memory)
@@ -180,7 +180,7 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
     let world = "${kiln.base.field(q.project, "name").as_str() ?? ""}_World"
     let typed = kiln.base.flag(q.project, "typed")
-    let types = if typed { typed_layouts(path_read("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, TypedLayout>() }
+    let types = if typed { typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, TypedLayout>() }
     let facts = recorded_facts(exe)?
     let all = if typed { read_lenses(types, world, 0, facts)? } else { Lenses { fields: [], left: .Null } }
     if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
@@ -197,7 +197,7 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
         t.start()?
         if mode == "against" {
             let other = kiln.base.path_resolve(cwd, text)
-            let recordings = path_exists(other)
+            let recordings = kiln.host.exists(other)
             if recordings { recording_file(q.project, q.game, other)? }
             let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
             let memory: Vec<Lens> = if facts.len() > 0 { read_lenses(types, world, 0)?.fields } else { [] }

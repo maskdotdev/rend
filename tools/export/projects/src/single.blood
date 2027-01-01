@@ -78,8 +78,8 @@ priv fn single_search(mut files: Map<str, str>, root: str, project: std.json.Val
     for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
     own.insert("HISTORY", "${single_number(project, "history")}")
     own.insert("NAMES", std.text.join(names, ", "))
-    files.insert("${at}/src/rend_search.blood", stage_fill(path_read("${folder}/session.blood.in")?, own)?)
-    files.insert("worker_entry/src/search.blood", stage_fill(path_read("${folder}/search.blood.in")?, own)?)
+    files.insert("${at}/src/rend_search.blood", stage_fill(kiln.host.read_text("${folder}/session.blood.in")?, own)?)
+    files.insert("worker_entry/src/search.blood", stage_fill(kiln.host.read_text("${folder}/search.blood.in")?, own)?)
 }
 
 // The setting `recorder` adds the modes `report-run` and `report` with the ring of engine/recorder. Other recorders do not
@@ -88,7 +88,7 @@ priv fn single_reports(mut files: Map<str, str>, root: str, project: std.json.Va
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for file in ["package.blood", "src/recorder.blood", "src/survey.blood"] {
         let path = kiln.base.path_join(SINGLE_RECORDER, file)
-        files.insert(path.clone(), path_read(kiln.base.path_join(root, path))?)
+        files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(root, path))?)
     }
     let asked = kiln.base.field(project, "recorder")
     let own = Map.new<str, str>()
@@ -241,12 +241,12 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
         paths.insert("BACKGROUND", single_path(root, project, "background")?)
         files.insert("worker_entry/src/meter_texture.blood", stage_fill(single_template(root, "meter_texture")?, paths)?)
     }
-    let quads = path_read("${root}/platform/quads/src/quads.blood")?
+    let quads = kiln.host.read_text("${root}/platform/quads/src/quads.blood")?
     quads = single_change(quads, "namespace quads\n", "namespace worker_entry.quads\n")?
     // The library of the session exports its own functions and no others.
     for name in ["rq_prepare", "rq_draw", "rq_sample"] { quads = single_change(quads, "@export(\"${name}\")\n", "")? }
     files.insert("worker_entry/src/quads.blood", quads)
-    let plain = path_read("${root}/platform/quads/src/material.blood")?
+    let plain = kiln.host.read_text("${root}/platform/quads/src/material.blood")?
     files.insert("worker_entry/src/quads_material.blood", single_change(plain, "namespace quads\n", "namespace worker_entry.quads\n")?)
 }
 

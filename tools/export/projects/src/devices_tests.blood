@@ -102,8 +102,8 @@ test "devices: only a paired iPhone of this computer counts, and it says what it
     assert whole.agent == "iPhone 17 (iPhone18,3), iOS 26.2" && whole.physical && less.agent == "iPhone18,3 (iPhone18,3), iOS unknown"
 }
 
-priv fn devices_ask(mut host: DeviceHost, desk: DeviceDesk, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
-    let ServeReply { status, body, .. } = visit_route(mut host, desk, more)
+priv fn devices_ask(mut host: DeviceHost, desk: DeviceDesk, more: kiln.host.ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
+    let kiln.host.ServeReply { status, body, .. } = visit_route(mut host, desk, more)
     "$status ${body.to_str() ?? "bytes"}"
 }
 
@@ -144,13 +144,13 @@ test "devices: two phones on the page both count, and the first that played ever
     }
 }
 
-priv fn devices_get(path: str) -> ServeRequest { ServeRequest { method: "GET", path: path.clone() } }
+priv fn devices_get(path: str) -> kiln.host.ServeRequest { kiln.host.ServeRequest { method: "GET", path: path.clone() } }
 
 priv fn devices_body(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
 
-priv fn devices_answer(move path: str, move agent: str, visit: str, found: CourseFound) -> ServeRequest {
+priv fn devices_answer(move path: str, move agent: str, visit: str, found: CourseFound) -> kiln.host.ServeRequest {
     let text = course_text(found)
-    ServeRequest { method: "POST", path, agent, kind: "application/json", body: devices_body("${text[..text.len() - 1]},\"visit\":\"$visit\"}") }
+    kiln.host.ServeRequest { method: "POST", path, agent, kind: "application/json", body: devices_body("${text[..text.len() - 1]},\"visit\":\"$visit\"}") }
 }
 
 test "devices: the newest installation is found by its numbers" {

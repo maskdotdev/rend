@@ -40,7 +40,7 @@ priv fn probe_finish(s: CheckState, move task: PendingProbe) -> std.json.Value
     let text = run.stdout.clone()
     if run.status != .Code(0) {
         if s.typed { fail kiln.base.Invalid { message: "Cannot verify $policy on seed $seed. ${run.stderr.trim()}" } }
-        let trace = build_run(s.recorder, args, s.root)?
+        let trace = kiln.host.run(s.recorder, args, s.root)?
         if trace.status != 0 { fail kiln.base.Invalid { message: "Cannot verify $policy on seed $seed. ${trace.err.trim()}" } }
         text = trace.out.clone()
     }
@@ -51,7 +51,7 @@ priv fn probe_finish(s: CheckState, move task: PendingProbe) -> std.json.Value
     let moved = kiln.base.field(result, "moved")
     if moved.is_object() {
         let word = kiln.base.whole(moved, "word")
-        let header = path_read(kiln.base.path_join(std.path.parent(s.recorder) ?? "", "game.h"))?
+        let header = kiln.host.read_text(kiln.base.path_join(std.path.parent(s.recorder) ?? "", "game.h"))?
         let name = kiln.base.text(s.project, "name")
         let place = match typed_locate(typed_layouts(header), "${name}_World", 4 * word) {
             .Some(found) => "World.${found.0}", .None => "Word $word",
@@ -70,13 +70,13 @@ priv fn check_samples(mut s: CheckState)
     // Keep only tapes that a finding needs. Concurrent checks have separate sample files.
     let batch = "samples-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     let folder = "${s.root}/${s.folder}/$batch"
-    build_make(folder)?
+    kiln.host.make_folder(folder)?
     let keep = false
-    defer { if !keep { build_clear(folder) ?? () } }
+    defer { if !keep { kiln.host.remove(folder) ?? () } }
     let asked = kiln.base.flag(s.project, "nativeOnly")
     // A computer without a linker for WebAssembly still compares native runs.
     let missing = if asked { "" } else {
-        let tools = build_run("${s.root}/rend", ["tools", "wasm"], s.root)?
+        let tools = kiln.host.run("${s.root}/rend", ["tools", "wasm"], s.root)?
         if tools.status == 0 && !tools.killed { "" } else { tools.err.trim().replace("rend: ", "") }
     }
     if !asked && missing == "" {

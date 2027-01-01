@@ -12,7 +12,7 @@ priv fn share_example() -> Share {
 priv fn share_moth() -> SharePage { SharePage { project: runs_moth(), rules: "0123456789abcdef01234567", html: [b for b in std.bytes.of_str("<p>a game\n")] } }
 
 /// Asks the way a page at that address does, except for what `more` changes. Says what came back.
-priv fn share_ask(mut s: Share, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
+priv fn share_ask(mut s: Share, more: kiln.host.ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
     let request = more.clone()
     if request.method == "" { request.method = "GET" }
     if request.host == "" { request.host = "127.0.0.1:8460" }
@@ -23,20 +23,20 @@ priv fn share_ask(mut s: Share, more: ServeRequest) -> str needs { std.sys.Fs, s
 test "share: another name for this computer gets nothing" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs } {
         let s = share_example()
-        assert share_ask(mut s, ServeRequest { path: "/moth/" }) == "waits"
-        for host in ["127.0.0.1", "localhost:8460", "evil.example", "127.0.0.1:84600"] { assert share_ask(mut s, ServeRequest { path: "/", host: host.clone() }) == "403 Origin refused." }
+        assert share_ask(mut s, kiln.host.ServeRequest { path: "/moth/" }) == "waits"
+        for host in ["127.0.0.1", "localhost:8460", "evil.example", "127.0.0.1:84600"] { assert share_ask(mut s, kiln.host.ServeRequest { path: "/", host: host.clone() }) == "403 Origin refused." }
         for origin in ["null", "", "http://localhost:8460", "https://127.0.0.1:8460"] {
-            assert share_ask(mut s, ServeRequest { path: "/moth/", origin: .Some(origin.clone()) }) == "403 Origin refused."
+            assert share_ask(mut s, kiln.host.ServeRequest { path: "/moth/", origin: .Some(origin.clone()) }) == "403 Origin refused."
         }
         for path in ["", "//", "/moth", "/moss/", "/moth/other", "/moth/run/", "/../moth/", "/moth/files/", "/moth/files/../secret", "/favicon.ico", "/export.json"] {
-            assert share_ask(mut s, ServeRequest { path: path.clone() }) == "404 Not found."
+            assert share_ask(mut s, kiln.host.ServeRequest { path: path.clone() }) == "404 Not found."
         }
-        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/" }) == "405 Not allowed."
-        assert share_ask(mut s, ServeRequest { method: "POST", path: "/" }) == "404 Not found."
-        assert share_ask(mut s, ServeRequest { path: "/moth/run", origin: .Some(SHARE_OWN) }) == "405 Not allowed."
+        assert share_ask(mut s, kiln.host.ServeRequest { method: "POST", path: "/moth/" }) == "405 Not allowed."
+        assert share_ask(mut s, kiln.host.ServeRequest { method: "POST", path: "/" }) == "404 Not found."
+        assert share_ask(mut s, kiln.host.ServeRequest { path: "/moth/run", origin: .Some(SHARE_OWN) }) == "405 Not allowed."
         // A form of another site can post, but not JSON and not without saying where it comes from.
-        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "text/plain" }) == "403 Refused."
-        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/run", kind: "application/json" }) == "403 Refused."
+        assert share_ask(mut s, kiln.host.ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "text/plain" }) == "403 Refused."
+        assert share_ask(mut s, kiln.host.ServeRequest { method: "POST", path: "/moth/run", kind: "application/json" }) == "403 Refused."
         assert s.queue.len() == 1 && s.said.is_empty()
     } }
 }
@@ -44,10 +44,10 @@ test "share: another name for this computer gets nothing" {
 test "share: the list names only what can be played" {
     provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs } {
         let s = share_example()
-        assert !share_ask(mut s, ServeRequest { path: "/" }).contains("<a ")
+        assert !share_ask(mut s, kiln.host.ServeRequest { path: "/" }).contains("<a ")
         s.games[0].page = .Some(share_moth())
         s.games[1].broken = "no"
-        let list = share_ask(mut s, ServeRequest { path: "/" })
+        let list = share_ask(mut s, kiln.host.ServeRequest { path: "/" })
         assert list.contains("<a href=\"/moth/\">") && !list.contains("fern")
     } }
     let project = std.json.Value.parse(r#"{"name":"moth","display":"<i>Moth</i>","description":"\"A\" & 'B'"}"#)?
@@ -100,7 +100,7 @@ test "share: a page can only send runs of its own visit" {
         s.games[0].page = .Some(share_moth())
         let visit = "20170714-024000123-0a1b2c3d"
         let sent = runs_example()
-        let send = ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
+        let send = kiln.host.ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
         for pass in ["", share_pass("secret", "fern", visit), share_pass("other", "moth", visit), share_pass("secret", "moth", "20170714-024000123-0a1b2c3e")] {
             let one = send.clone()
             one.body.push_str("{\"pass\":\"$pass\",${sent[1..]}")
@@ -110,7 +110,7 @@ test "share: a page can only send runs of its own visit" {
         odd.body.push_str("{")
         assert share_ask(mut s, odd) == "400 Refused."
         assert s.said.len() == 5 && s.said[0] == "moth refused a run. The page was opened for another visit" && s.said[4] == "moth refused a run. The page sent no JSON"
-        assert !path_exists("/runs/moth")
+        assert !kiln.host.exists("/runs/moth")
         send.body.push_str("{\"pass\":\"${share_pass("secret", "moth", visit)}\",${sent[1..]}")
         assert share_ask(mut s, send) == "200 "
         assert s.said[5] == "moth $visit run 2, 0.7 s, over, Fun, Dull"
@@ -119,7 +119,7 @@ test "share: a page can only send runs of its own visit" {
         assert notes.len() == 1 && notes[0].file == "/runs/moth/$visit-2.moth" && notes[0].copy == 5
         assert std.sys.Fs.read(notes[0].file)? == kiln.base.word_bytes(kiln.fixtures.tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
         // An old copy is taken and changes nothing.
-        let late = ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
+        let late = kiln.host.ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
         late.body.push_str("{\"pass\":\"${share_pass("secret", "moth", visit)}\",${sent.replace("\"copy\":5", "\"copy\":4").replace("Fun", "Unfair")[1..]}")
         assert share_ask(mut s, late) == "200 " && s.said.len() == 6 && runs_notes(project, "/runs/moth")?[0].marks[0].says == "Fun"
     } }

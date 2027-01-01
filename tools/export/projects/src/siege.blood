@@ -178,7 +178,7 @@ priv fn siege_told(root: str, cwd: str, size: SiegeSize, args: [str]) -> std.jso
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let words: Vec<str> = ["${size.fighters}"]
     for arg in args { words.push(arg.clone()) }
-    let done = build_run(siege_worker(root)?, words, cwd)?
+    let done = kiln.host.run(siege_worker(root)?, words, cwd)?
     let told = std.json.Value.parse(done.out) ?? fail kiln.base.Invalid { message: "The siege worker stopped without a result. ${done.err.trim()}".trim().clone() }
     if done.status != 0 { fail SiegeStop { message: kiln.base.text(told, "message"), status: if done.status == 1 { 1 } else { 2 } } }
     told
@@ -207,17 +207,17 @@ priv fn siege_import(root: str, cwd: str, file: str) -> (Vec<u8>, std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let told = siege_told(root, cwd, SIEGE_SIZES[0], ["script", file.clone()])?
     let exe = build_worker(root, launch_game(root, "emberfall")?, rift_compiler()?, true)?
-    build_make("$root/.rend/siege")?
+    kiln.host.make_folder("$root/.rend/siege")?
     let dir = rift_draft("$root/.rend/siege/recording")?
-    defer { build_clear(dir) ?? () }
-    packet_publish("$dir/script", siege_bytes(kiln.base.field(told, "words")))?
+    defer { kiln.host.remove(dir) ?? () }
+    kiln.host.publish("$dir/script", siege_bytes(kiln.base.field(told, "words")))?
     let run = run_recording(root, exe, [kiln.base.field(told, "seed").encode(), "0", "1", "$dir/script", "$dir/new"])?
     let ended = kiln.base.field(run, "metrics")
     let same = kiln.base.text(told, "digest") == "${siege_hex(ended, "digestHigh")}${siege_hex(ended, "digestLow")}" &&
         kiln.base.text(told, "verdict") == SIEGE_VERDICTS[std.num.min(stage_number(ended, "phase", 0), 2u64)]
     for name in ["tick", "gate", "kills", "losses"] { same = same && kiln.base.field(told, name) == kiln.base.field(ended, name) }
     if !same { fail SiegeStop { message: "$file played differently in Emberfall", status: 1 } }
-    (player_bytes("$dir/new")?, told)
+    (kiln.host.read_bytes("$dir/new")?, told)
 }
 
 priv fn siege_hex(metrics: std.json.Value, name: str) -> str { std.text.fmt_hex_u64(stage_number(metrics, name, 0), 8) }
@@ -245,8 +245,8 @@ priv fn siege_convert(root: str, cwd: str, size: u64, args: [str])
 /// Writes a new file, whole or not at all.
 priv fn siege_save(save: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let dir = rift_draft(save)?
-    defer { build_clear(dir) ?? () }
-    packet_publish("$dir/new", bytes)?
+    defer { kiln.host.remove(dir) ?? () }
+    kiln.host.publish("$dir/new", bytes)?
     rift_publish(dir, save)?
 }
 
@@ -265,9 +265,9 @@ priv fn siege_original(root: str, cwd: str, target: str, seed: u64, file: str, n
     }
     // The Mac player reads its recording from a file. Its name is its content, so that open players can share it.
     let folder = "$root/.rend/pixels/emberfall/recordings"
-    build_make(folder)?
+    kiln.host.make_folder(folder)?
     let kept = "$folder/${kiln.base.short_hex(std.crypto.sha256(tape))}.emb"
-    packet_publish(kept, tape)?
+    kiln.host.publish(kept, tape)?
     rift_start(root, game, target, Launch { file: kept, tape })?
 }
 

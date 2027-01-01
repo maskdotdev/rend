@@ -19,13 +19,13 @@ float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x))
 
 priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let checked = 0u64
-    for entry in path_list(dir)? {
+    for entry in kiln.host.list(dir)? {
         let path = "$dir/${entry.name}"
         if entry.kind is .Dir {
             checked += check_shader_noise(path)?
         } else {
             assert entry.kind is .File
-            assert kiln.shade.noise_lines(path_read(path)?).is_empty()
+            assert kiln.shade.noise_lines(kiln.host.read_text(path)?).is_empty()
             checked += 1
         }
     }
@@ -35,7 +35,7 @@ priv fn check_shader_noise(dir: str) -> u64 needs { std.sys.Fs } fails { kiln.ba
 test "the shaders of Rend have no noise from a sine" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let files = path_list("$root/engine/shaders")?
+        let files = kiln.host.list("$root/engine/shaders")?
         assert files.any({ file => file.name.ends_with(".frag") })
         assert files.any({ file => file.name.ends_with(".vert") })
         assert check_shader_noise("$root/engine/shaders")? > 8
@@ -56,13 +56,13 @@ import "../b.mjs"
 
 test "art: choose a local recipe variant without following links" {
     provide { std.sys.MemFs } {
-        build_make("/work/examples/easel/recipe")?
-        build_make("/work/examples/small")?
-        build_write("/work/examples/easel/recipe/package.blood", "")?
-        build_write("/work/examples/small/recipe.json", r#"{"package":"easel"}"#)?
+        kiln.host.make_folder("/work/examples/easel/recipe")?
+        kiln.host.make_folder("/work/examples/small")?
+        kiln.host.write_text("/work/examples/easel/recipe/package.blood", "")?
+        kiln.host.write_text("/work/examples/small/recipe.json", r#"{"package":"easel"}"#)?
         assert art_package("/work", "easel")? == "easel"
         assert art_package("/work", "small")? == "easel"
-        build_write("/work/examples/small/recipe.json", r#"{"package":"../outside"}"#)?
+        kiln.host.write_text("/work/examples/small/recipe.json", r#"{"package":"../outside"}"#)?
         assert (art_package("/work", "small") ?? "refused") == "refused"
         std.sys.Fs.symlink("easel", "/work/examples/alias")?
         assert (art_package("/work", "alias") ?? "refused") == "refused"
@@ -71,24 +71,24 @@ test "art: choose a local recipe variant without following links" {
 
 test "art: a missing or edited recipe input invalidates its build" {
     provide { std.sys.MemFs } {
-        build_make("/art")?
-        build_write("/art/inputs.json", r#"["/first","/second","/first"]"#)?
-        build_write("/first", "a")?
+        kiln.host.make_folder("/art")?
+        kiln.host.write_text("/art/inputs.json", r#"["/first","/second","/first"]"#)?
+        kiln.host.write_text("/first", "a")?
         assert art_found("/art")?.is_none()
-        build_write("/second", "b")?
+        kiln.host.write_text("/second", "b")?
         let first = art_found("/art")?
         assert first.is_some()
         assert art_inputs("/art/inputs.json")? == ["/first", "/second"]
-        build_write("/other", "changed")?
+        kiln.host.write_text("/other", "changed")?
         assert art_found("/art")? == first
-        build_write("/first", "changed")?
+        kiln.host.write_text("/first", "changed")?
         assert art_found("/art")? != first
-        build_write("/art/inputs.json", r#"{"files":["/first","/second"],"absent":["/optional/atlas"]}"#)?
+        kiln.host.write_text("/art/inputs.json", r#"{"files":["/first","/second"],"absent":["/optional/atlas"]}"#)?
         assert art_found("/art")?.is_some()
-        build_make("/optional/atlas")?
+        kiln.host.make_folder("/optional/atlas")?
         assert art_found("/art")?.is_none()
         for broken in ["[]", "{}", "[1]", r#"["relative"]"#, r#"{"files":["/first"],"absent":["relative"]}"#] {
-            build_write("/art/inputs.json", broken)?
+            kiln.host.write_text("/art/inputs.json", broken)?
             assert (art_inputs("/art/inputs.json") ?? []).is_empty()
         }
     }
@@ -105,9 +105,9 @@ test "art: a renderer and its compiled recipe both select the build" {
 
 test "the inputs of a recipe are its own files once and the letters of its families" {
     provide { std.sys.Host } { provide { std.sys.MemFs } {
-        build_make("/work/case/assets")?
-        for name in ["a.png", "s.wav", "unused.png", "face.ttf"] { build_write("/work/case/assets/$name", "")? }
-        build_write("/work/case/assets/pack.json", r#"{"sprites":[{"file":"a.png","width":8,"height":8},{"file":"a.png","width":4,"height":4}],"sounds":["s.wav"],"fonts":[{"family":"cinzel","size":9},{"file":"face.ttf","size":9}]}"#)?
+        kiln.host.make_folder("/work/case/assets")?
+        for name in ["a.png", "s.wav", "unused.png", "face.ttf"] { kiln.host.write_text("/work/case/assets/$name", "")? }
+        kiln.host.write_text("/work/case/assets/pack.json", r#"{"sprites":[{"file":"a.png","width":8,"height":8},{"file":"a.png","width":4,"height":4}],"sounds":["s.wav"],"fonts":[{"family":"cinzel","size":9},{"file":"face.ttf","size":9}]}"#)?
         let project = std.json.Value.parse(r#"{"width":32,"height":18,"audio":{"count":1,"table":24,"rate":11025}}"#)?
         let parts = kiln.art.recipe_parts("/work/case", project)?
         assert kiln.art.recipe_inputs("/work", parts) == ["/work/case/assets/a.png", "/work/case/assets/face.ttf", "/work/case/assets/s.wav", "/work/tools/art/strikes/cinzel.rfs"]
@@ -119,14 +119,14 @@ test "finished artwork follows an edit of the game's own shader and is there aga
         let temp = std.r#test.TempDir.with_prefix("rend-art")?
         defer { temp.close() ?? () }
         let dir = std.sys.Fs.resolve(temp.path())?
-        for folder in ["game", "engine/shaders", STREAM_CODE] { build_make("$dir/$folder")? }
-        for name in ["rend", "engine/shaders/stage.vert", "engine/shaders/draw.frag", "tools/export/projects/package.blood", "$STREAM_CODE/art_build.blood"] { build_write("$dir/$name", path_read(name)?)? }
+        for folder in ["game", "engine/shaders", STREAM_CODE] { kiln.host.make_folder("$dir/$folder")? }
+        for name in ["rend", "engine/shaders/stage.vert", "engine/shaders/draw.frag", "tools/export/projects/package.blood", "$STREAM_CODE/art_build.blood"] { kiln.host.write_text("$dir/$name", kiln.host.read_text(name)?)? }
         let project = std.json.Value.parse(r#"{"name":"paint","title":"Paint","home":"game","width":640,"height":360,"renderer":"stage","presentation":{"material":[0,1,1,0],"fragment":["paint.frag"]}}"#)?
         let files: Vec<str> = []
         for shade in ["0.0", "0.0", "1.0", "0.0"] {
-            build_write("$dir/game/paint.frag", "out vec4 c; void main() { c = vec4($shade); }\n")?
+            kiln.host.write_text("$dir/game/paint.frag", "out vec4 c; void main() { c = vec4($shade); }\n")?
             let file = art_build(dir, project)?
-            assert packet_seen(player_bytes(file)?)?.fragment.contains("vec4($shade)")
+            assert packet_seen(kiln.host.read_bytes(file)?)?.fragment.contains("vec4($shade)")
             files.push(file)
         }
         assert files[0] == files[1] && files[0] == files[3] && files[0] != files[2]

@@ -49,7 +49,7 @@ priv fn siege_drill(root: str, cwd: str, args: [str])
     parts.insert("tape", kiln.base.base64(tape))
     parts.insert("gate", "${example || given.values.contains("--gate")}")
     let file = "$SIEGE_WEB/drill.html"
-    siege_shown(root, "Emberfall Drill.html", name, save, std.bytes.of_str(siege_fill(file, path_read("$root/$file")?, parts)?))?
+    siege_shown(root, "Emberfall Drill.html", name, save, std.bytes.of_str(siege_fill(file, kiln.host.read_text("$root/$file")?, parts)?))?
 }
 
 // ---- The showcase ----
@@ -70,7 +70,7 @@ priv fn siege_showcase(root: str, cwd: str, args: [str])
 
     let size = SIEGE_SIZES[1]
     let parts = Map.new<str, str>()
-    parts.insert("drill", siege_layout(path_read("$root/$SIEGE_WEB/drill.html")?)?)
+    parts.insert("drill", siege_layout(kiln.host.read_text("$root/$SIEGE_WEB/drill.html")?)?)
     parts.insert("tape", kiln.base.base64(siege_tape(root, cwd, size, "$root/$SIEGE_CASES/last-stand.json", true)?))
     let replays = std.json.object()
     for (key, file) in [("commander", "commander"), ("rescue", "rescue"), ("flawless", "legions")] {
@@ -95,7 +95,7 @@ priv fn siege_showcase(root: str, cwd: str, args: [str])
 
 priv fn siege_showcase_page(root: str, parts: Map<str, str>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let file = "$SIEGE_WEB/legions.html"
-    siege_fill(file, path_read("$root/$file")?, parts)?
+    siege_fill(file, kiln.host.read_text("$root/$file")?, parts)?
 }
 
 /// The styles and the elements of the drill, which the showcase puts on a stage of its own.
@@ -128,8 +128,8 @@ priv fn siege_wanted(asset: str, program: [u8], field: [u8]) -> str {
 /// is in front and can start to compile before the artwork has arrived.
 priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: str, folder: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let program = player_bytes(siege_module(root)?)?
-    let field = siege_field(player_bytes(siege_art(root, size, "field.rpk")?)?)?
+    let program = kiln.host.read_bytes(siege_module(root)?)?
+    let field = siege_field(kiln.host.read_bytes(siege_art(root, size, "field.rpk")?)?)?
     let body = program.clone()
     body.append_cloned(field)
     let asset = "legions-${kiln.base.short_hex(std.crypto.sha256(body))}.bin"
@@ -144,13 +144,13 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
     let over = small.len() + packed.len()
     if over >= SIEGE_SITE_MOST { fail kiln.base.Invalid { message: "Legions needs $over bytes over HTTP with Brotli, budget 1 MB" } }
     let draft = rift_draft(folder)?
-    defer { build_clear(draft) ?? () }
+    defer { kiln.host.remove(draft) ?? () }
     let raw = page.len() + body.len()
-    build_make("$draft/site")?
+    kiln.host.make_folder("$draft/site")?
     for (file, bytes) in [("index.html", page), (asset.clone(), body), ("index.html.br", small), ("$asset.br", packed)] {
-        packet_publish("$draft/site/$file", bytes)?
+        kiln.host.publish("$draft/site/$file", bytes)?
     }
-    if !build_rename("$draft/site", folder)? { fail kiln.base.Invalid { message: "Cannot write $folder" } }
+    if !kiln.host.rename("$draft/site", folder)? { fail kiln.base.Invalid { message: "Cannot write $folder" } }
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
     out.push("file", kiln.base.string_value(kiln.base.path_join(name, "index.html")))
@@ -167,12 +167,12 @@ priv fn siege_squeezed(root: str, kind: str, bytes: [u8]) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let exe = kernel_built(root, Kernel { home: "squeeze", title: "The packer", files: kernel_packages(root, ["tools/squeeze"])?,
         entry: "squeeze.main", target: "program", args: [], output: "squeeze" })?
-    build_make("$root/.rend/siege")?
+    kiln.host.make_folder("$root/.rend/siege")?
     let dir = rift_draft("$root/.rend/siege/squeeze")?
-    defer { build_clear(dir) ?? () }
-    packet_publish("$dir/in", bytes)?
+    defer { kiln.host.remove(dir) ?? () }
+    kiln.host.publish("$dir/in", bytes)?
     let _ = app_run(exe, [kind.clone(), "$dir/in", "$dir/out"], root)?
-    player_bytes("$dir/out")?
+    kiln.host.read_bytes("$dir/out")?
 }
 
 /// One page in a ZIP archive that always has the same bytes. Its two large streams are packed again first.
@@ -253,7 +253,7 @@ priv fn siege_tactics(root: str, cwd: str, args: [str])
     let parts = siege_parts(root, SIEGE_SIZES[2], "tactics")?
     parts.insert("table", table.encode().replace("<", "\\u003c"))
     let file = "$SIEGE_WEB/tactics.html"
-    siege_save(save, std.bytes.of_str(siege_fill(file, path_read("$root/$file")?, parts)?))?
+    siege_save(save, std.bytes.of_str(siege_fill(file, kiln.host.read_text("$root/$file")?, parts)?))?
 }
 
 /// The checkpoint and the measured choices. Nothing else of the table belongs in the page.

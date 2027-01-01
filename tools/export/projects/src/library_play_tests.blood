@@ -72,7 +72,7 @@ priv fn album_full(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 
 /// Damages two of the stamps that a walk of 60 ticks shows, the first one at its beginning.
 priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let file = player_bytes(path)?
+    let file = kiln.host.read_bytes(path)?
     let all = library_pictures(root, project)?
     let count = module_word(file, 0, 0)
     let head = (4 + 20 * count + 15) & ~15
@@ -80,7 +80,7 @@ priv fn album_hurt(root: str, path: str, project: std.json.Value) needs { std.sy
         let one = all[album_place(all, name)].id.to_u64()
         for i in 0..count { if module_word(file, 4, 3 * i) == one { file[head + module_word(file, 4 + 12 * count, 2 * i) + off] ^= 255 } }
     }
-    packet_publish(path, file)?
+    kiln.host.publish(path, file)?
 }
 
 /// A picture that is damaged in the file, or at which the opener stops, leaves only its own place empty.
@@ -114,7 +114,7 @@ priv fn album_mac_trial(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, st
     album_mac_tried(root, dir, [], "2 ")?
     album_mac_tried(root, dir, ["REND_TRIAL_FILE=$dir/receipt", "REND_TRIAL_KEEP=1"], "2 ")?
     album_mac_tried(root, dir, trial, "")?
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     pieces_mac_made(root, dir, g.project, "{\"updates\":true}", album_full(root)?)?
     album_mac_tried(root, dir, trial, "9 ")?
 }
@@ -124,7 +124,7 @@ priv fn album_mac_tried(root: str, dir: str, env: Vec<str>, told: str) needs { s
     let args: Vec<str> = ["MTL_DEBUG_LAYER=1"]
     for word in env { args.push(word.clone()) }
     for word in ["$dir/pieces", "$dir/art", ALBUM_HOLE.clone(), "1", "60", "4", "now", "$dir/0", "0", "200", "4", "now", "$dir/1"] { args.push(word.clone()) }
-    let done = build_run("/usr/bin/env", args, root)?
+    let done = kiln.host.run("/usr/bin/env", args, root)?
     std.sys.Stdio.eprintln("${std.text.join(env, " ")}: ${done.status} ${done.out}${done.err}")
     let good = if told == "" { done.status == 1 && done.err.contains("pieces: A picture of the library is damaged") } else { done.status == 0 && done.out.contains("\n$told") }
     if !good { fail kiln.base.Invalid { message: "A trial with '${std.text.join(env, " ")}' ended with ${done.status}: ${done.out}${done.err}" } }
@@ -167,7 +167,7 @@ priv fn album_native_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, s
         "blocks" => album_native_blocks(root, dir, kind)?,
         _ => album_native_both(root, dir, kind)?,
     } }
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     done?
 }
 

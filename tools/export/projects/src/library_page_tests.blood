@@ -14,12 +14,12 @@ priv fn album_game(root: str, options: str = "{}", memory: u64 = 0, blocks: bool
     if blocks { project = pond_with(project, "library", pond_with(kiln.base.field(project, "library"), "blocks", .Bool { value: true })) }
     let url = html_build(root, project, std.json.Value.parse(options) ?? .Null)?
     let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     PieceGame { project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }
 }
 
-priv fn album_rest(mut c: Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+priv fn album_rest(mut c: kiln.host.Chrome, tab: str, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let end = std.sys.Clock.now() + 20 * kiln.host.SERVE_SECOND
     loop {
         let said = c.say(tab, "advance(1, 0); $ALBUM_STILL")?
         if said == "still" { break }
@@ -48,7 +48,7 @@ priv fn album_near(picture: [u8], x: u64, y: u64, color: [u64]) -> bool {
 }
 
 /// Looks at every cover once. Each shows its own color or itself from its first moment, and never another one.
-priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_covers(root: str, g: PieceGame, mut c: kiln.host.Chrome, tab: str, at: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let waited = 0u64
     for i in 1..=6u64 {
         let n = (at + i) % 6
@@ -57,7 +57,7 @@ priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) 
         let mean = album_mean(n)
         let cover = album_color(AlbumPicture { name: "", width: 1280, height: 720, kind: 0, number: n }, 20, 20)
         let own = [(cover & 255).to_u64(), (cover >> 8 & 255).to_u64(), (cover >> 16 & 255).to_u64()]
-        let end = std.sys.Clock.now() + 20 * SERVE_SECOND
+        let end = std.sys.Clock.now() + 20 * kiln.host.SERVE_SECOND
         loop {
             let now = chrome_look(mut c, tab)?
             if album_near(now, 10, 10, own) { break }
@@ -77,7 +77,7 @@ priv fn album_covers(root: str, g: PieceGame, mut c: Chrome, tab: str, at: u64) 
     if waited == 0 { fail kiln.base.Invalid { message: "Every cover was there at once" } }
 }
 
-priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_walk(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
     let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     // Some may have come by now. A stamp has holes, so while it is missing its place shows what is behind it.
@@ -120,7 +120,7 @@ priv fn album_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 }
 
 /// Together the covers fit only without their largest copies, and nobody sees that these are missing.
-priv fn album_all(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_all(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
     for size in [PIECES_WIDE, [480u64, 270]] {
         let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", size, true)?
@@ -145,7 +145,7 @@ priv fn album_place(all: [LibraryPicture], name: str) -> u64 {
 }
 
 /// Files that are damaged, missing or another picture leave only their own place empty, and show once they are right.
-priv fn album_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_fail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
     let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     let project = g.project.clone()
@@ -169,29 +169,29 @@ priv fn album_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 /// Serves the files of a finished page until `stop`. Every fifth picture fails once and one comes damaged at first. Says its port
 /// first, or 0 without one, and in the end how many pictures it sent, their bytes and how many requests it refused.
 priv fn album_site(dir: str, news: std.sync.Channel<u64>, stop: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let server = try { serve_open(std.sys.SocketAddr.localhost(0), 0)? } catch { std.sys.IoError { .. } => { let _ = news.try_send(0); return } }
-    defer serve_shut(move server)
+    let server = try { kiln.host.serve_open(std.sys.SocketAddr.localhost(0), 0)? } catch { std.sys.IoError { .. } => { let _ = news.try_send(0); return } }
+    defer kiln.host.serve_shut(move server)
     let _ = news.try_send((std.sys.Net.local_port(server.door) ?? 0).to_u64())
     let asked = Map.new<str, u64>()
     let (count, bytes, refused) = (0u64, 0u64, 0u64)
     while !stop.load(.Relaxed) {
-        let new = serve_turn(mut server, .Some(2_000_000)) ?? return
+        let new = kiln.host.serve_turn(mut server, .Some(2_000_000)) ?? return
         for q in new {
             let path = q.path.split("?")[0].clone()
             let tries = asked.lookup(path) ?? 0
             let picture = path.ends_with(".png")
             if picture { asked.insert(path.clone(), tries + 1) }
-            let body = player_bytes("$dir$path") ?? { serve_answer(mut server, q.link, serve_text_reply(404, "")); continue }
-            if picture && tries == 0 && asked.len() % 5 == 1 { refused += 1; serve_answer(mut server, q.link, serve_text_reply(503, "")); continue }
+            let body = kiln.host.read_bytes("$dir$path") ?? { kiln.host.serve_answer(mut server, q.link, kiln.host.serve_text_reply(404, "")); continue }
+            if picture && tries == 0 && asked.len() % 5 == 1 { refused += 1; kiln.host.serve_answer(mut server, q.link, kiln.host.serve_text_reply(503, "")); continue }
             if picture && tries == 0 && asked.len() == 3 { refused += 1; body.truncate(body.len() / 2) } else if picture { count += 1; bytes += body.len() }
             let kind = if picture { "image/png" } else if path.ends_with(".html") { "text/html" } else { "application/octet-stream" }
-            serve_answer(mut server, q.link, ServeReply { headers: [("Content-Type", kind.clone())], body: std.bytes.Bytes.from_vec(move body) })
+            kiln.host.serve_answer(mut server, q.link, kiln.host.ServeReply { headers: [("Content-Type", kind.clone())], body: std.bytes.Bytes.from_vec(move body) })
         }
     }
     for number in [count, bytes, refused] { let _ = news.try_send(number) }
 }
 
-priv fn album_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { kiln.base.Invalid } {
+priv fn album_served(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { kiln.base.Invalid } {
     let g = album_game(root, "{\"online\":true}")?
     let cut = g.url.rfind("/") ?? 0
     let dir = g.url[..cut].clone()
@@ -238,7 +238,7 @@ priv fn album_museum(root: str, more: [(str, str, str)] = []) -> PieceGame needs
 }
 
 /// Painted pieces and pictures by name on one page, which share the time of a frame.
-priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_both(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_museum(root)?
     let tab = chrome_visit(mut c, g.url, PIECES_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
@@ -267,7 +267,7 @@ priv fn album_both(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 }
 
 /// The start, all covers and one of them, as they are once everything rests, with the numbers of the library after that.
-priv fn album_views(mut c: Chrome, tab: str, what: str) -> (Vec<Vec<u8>>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn album_views(mut c: kiln.host.Chrome, tab: str, what: str) -> (Vec<Vec<u8>>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let out: Vec<Vec<u8>> = []
     for key in ["", "ArrowUp", "Space"] {
         if key != "" { chrome_hold(mut c, tab, key)? }
@@ -295,7 +295,7 @@ priv fn album_room(now: std.json.Value) -> u64 {
 }
 
 /// Blocks of every kind look like the files and take a quarter of the card, also when the browser gives another card back.
-priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_blocks(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     // In thousandths of a level. BC7 and ASTC have finer colors than BC3 and ETC2.
@@ -341,7 +341,7 @@ priv fn album_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, 
 }
 
 /// Blocks that a driver names and then refuses give way to the next kind, after one try each.
-priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_refused(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     for (formats, loses, tries) in [("0x8e8c", false, 1u64), ("0x8e8c", true, 1), ("0x8e8c, 0x93b0, 0x83f3, 0x9278", false, 4)] {
@@ -362,7 +362,7 @@ priv fn album_refused(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
 }
 
 /// A driver that loses without a word all blocks of an array that do not begin at the top of a layer. The library has none.
-priv fn album_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_dropped(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$PIECES_DROPS")?
     c.go(tab, "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test")?
@@ -376,7 +376,7 @@ priv fn album_dropped(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
 }
 
 /// A card whose textures end at 4,096 texels. Its three layers lie below each other, so covers are read from far down.
-priv fn album_narrow(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_narrow(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
     let tab = c.open([1280, 720], "$PAGE_CLOCK\n$ALBUM_NARROW")?
     c.go(tab, "file://${g.url}?seed=5&test")?
@@ -404,7 +404,7 @@ window.lowest = 0
 """
 
 /// Much more memory than the two layers take that a card with such short textures has. Every picture is whole all the same.
-priv fn album_short(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_short(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for blocks in [false, true] {
         let g = album_game(root, "{}", 512, blocks)?
         let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${ALBUM_NARROW.replace("4096", "2048")}")?
@@ -433,7 +433,7 @@ window.waiting = []; window.holding = false; window.warnings = 0
 """
 
 /// A picture that the page opened for one card never reaches the decoder of the next, where its ticket means another picture.
-priv fn album_late(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn album_late(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root, "{}", 0, true)?
     let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", "")}\n$ALBUM_HOLD")?
     c.go(tab, "file://${g.url}?seed=5&test")?
@@ -460,7 +460,7 @@ priv fn album_late(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, st
 priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let done = try {
         let root = std.sys.Fs.resolve(".") ?? "."
-        let c = chrome_open(kind)?
+        let c = kiln.host.chrome_open(kind)?
         let done = try { match part {
             "walk" => album_walk(root, mut c)?,
             "all" => album_all(root, mut c)?,
@@ -474,7 +474,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             "late" => album_late(root, mut c)?,
             _ => album_served(root, mut c)?,
         } }
-        let thrown = chrome_close(move c)
+        let thrown = kiln.host.chrome_close(move c)
         "${pond_said(done)}$thrown"
     }
     let said = match done { .Ok(thrown) => thrown.clone(), .Err(kiln.base.Invalid { message }) => message.clone() }

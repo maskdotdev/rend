@@ -1,8 +1,8 @@
 namespace projects
 
 priv fn proof_test_write(file: str, text: str) -> () needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    build_make(std.path.parent(file) ?? "/")?
-    build_write(file, text)?
+    kiln.host.make_folder(std.path.parent(file) ?? "/")?
+    kiln.host.write_text(file, text)?
 }
 
 // One package that is what its receipt says, with content c...
@@ -35,7 +35,7 @@ test "the gate opens for a real sustained run and closes when the build changes"
         assert !(proof_test_open("macos:played", [])?).1 && !(proof_test_open("ios:sustained", [])?).1
         // The same receipt beside other content.
         proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json",
-            path_read("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?.replace(PROOF_C, PROOF_A))?
+            kiln.host.read_text("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?.replace(PROOF_C, PROOF_A))?
         let (later, still) = proof_test_open("macos:sustained", [])?
         assert !still && proof_test_state(later, "sustained") == "stale" && kiln.base.field(later, "weakest").is_null()
     }
@@ -92,7 +92,7 @@ test "a waiver opens the gate by name and shows as waived" {
 
 test "a name that no game has is refused" {
     provide { std.sys.MemFs } {
-        build_make("/r/examples")?
+        kiln.host.make_folder("/r/examples")?
         assert (try { proof_game("/r", "/r", "nothing")?; "" } catch { kiln.base.Invalid { message } => message }) != ""
     }
 }

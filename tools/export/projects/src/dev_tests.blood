@@ -11,7 +11,7 @@ priv fn dev_example() -> Dev {
 }
 
 /// Asks the way the page of this preview does, except for what `more` changes. Says what came back.
-priv fn dev_ask(mut s: Dev, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn dev_ask(mut s: Dev, more: kiln.host.ServeRequest) -> str needs { std.sys.Fs, std.sys.Clock } {
     let request = more.clone()
     if request.method == "" { request.method = "GET" }
     if request.host == "" { request.host = "127.0.0.1:8460" }
@@ -19,26 +19,26 @@ priv fn dev_ask(mut s: Dev, more: ServeRequest) -> str needs { std.sys.Fs, std.s
     "${reply.status} ${reply.body.to_str() ?? "?"}"
 }
 
-priv fn dev_post(path: str, query: str, body: str) -> ServeRequest {
+priv fn dev_post(path: str, query: str, body: str) -> kiln.host.ServeRequest {
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(body)
-    ServeRequest { method: "POST", path: path.clone(), query: query.clone(), origin: .Some(DEV_OWN), kind: "application/json", body: move bytes }
+    kiln.host.ServeRequest { method: "POST", path: path.clone(), query: query.clone(), origin: .Some(DEV_OWN), kind: "application/json", body: move bytes }
 }
 
 test "dev: another name for this computer gets nothing" {
     provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
         let s = dev_example()
         for host in ["127.0.0.1", "localhost:8460", "evil.example", "127.0.0.1:84600"] {
-            assert dev_ask(mut s, ServeRequest { path: "/preview", host: host.clone() }) == "403 Origin refused."
+            assert dev_ask(mut s, kiln.host.ServeRequest { path: "/preview", host: host.clone() }) == "403 Origin refused."
         }
         for origin in ["null", "", "http://localhost:8460", "https://127.0.0.1:8460"] {
-            assert dev_ask(mut s, ServeRequest { path: "/", origin: .Some(origin.clone()) }) == "403 Origin refused."
+            assert dev_ask(mut s, kiln.host.ServeRequest { path: "/", origin: .Some(origin.clone()) }) == "403 Origin refused."
         }
         for path in ["//", "/../secret", "/files/", "/files/../secret", "/favicon.ico", "/export.json", "/ba9876543210.wasm", "/0123456789ab"] {
-            assert dev_ask(mut s, ServeRequest { path: path.clone() }) == "404 Not found."
+            assert dev_ask(mut s, kiln.host.ServeRequest { path: path.clone() }) == "404 Not found."
         }
-        assert dev_ask(mut s, ServeRequest { method: "POST", path: "/" }) == "405 Not allowed."
-        assert dev_ask(mut s, ServeRequest { path: "/receipt" }) == "404 Not found."
+        assert dev_ask(mut s, kiln.host.ServeRequest { method: "POST", path: "/" }) == "405 Not allowed."
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/receipt" }) == "404 Not found."
         // A form of another site can post, but not JSON and not without saying where it comes from.
         let form = dev_post("/answer", "", "{}")
         form.kind = "text/plain"
@@ -56,24 +56,24 @@ test "dev: a page opens only with a seed and waits for its own revision" {
     provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
         let s = dev_example()
         for query in ["", "seed=", "seed=x", "seed=-1", "seed=4294967296", "seeds=1"] {
-            let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/", query: query.clone() }) ?? serve_plain(0, "")
+            let reply = dev_route(mut s, kiln.host.ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/", query: query.clone() }) ?? kiln.host.serve_plain(0, "")
             assert reply.status == 302
             let (name, place) = reply.headers[reply.headers.len() - 1]
             assert name == "Location" && place == "/?seed=7"
         }
         s.paused = true
         assert dev_start(s) == "?seed=7&paused=1"
-        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=4294967295", link: 3 }) == "waits"
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/", query: "seed=4294967295", link: 3 }) == "waits"
         assert s.waiting == [3]
         // The page of an earlier revision is not enough.
         s.page = .Some(DevPage { revision: "ba9876543210", html: [] })
-        assert dev_ask(mut s, ServeRequest { path: "/", query: "test&seed=1", link: 4 }) == "waits"
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/", query: "test&seed=1", link: 4 }) == "waits"
         let made = dev_page(std.bytes.of_str("<p>a game\n"), s.current)
         let replies = dev_packed(mut s, .Some(made), "")
         assert replies.len() == 2 && replies[0].0 == 3 && replies[1].0 == 4 && s.waiting.is_empty()
         let page = replies[0].1.body.to_str()?
         assert page.starts_with("<p>a game\n<script type=\"application/json\" id=\"preview\">{\"project\":") && page.ends_with("</script>\n")
-        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=1" }) == "200 $page"
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/", query: "seed=1" }) == "200 $page"
     } }
 }
 
@@ -148,7 +148,7 @@ test "dev: an edit waits for a branch and a failure waits for the next edit" {
     provide { std.sys.MemFs } {
         let s = dev_example()
         let next = DevRevision { revision: "ba9876543210", project: runs_moth() }
-        build_make("/r")?
+        kiln.host.make_folder("/r")?
         std.sys.write_text("/r/rules.blood", "a")?
         // The same revision again is no news.
         dev_take(mut s, .Some(DevBuilt { next: s.current.clone() }), "", 1000)?
@@ -205,7 +205,7 @@ test "dev: the folders of shared pictures are watched too" {
 
 test "dev: a repository and its packages are not part of a game" {
     provide { std.sys.MemFs } {
-        for folder in ["/g", "/g/src", "/g/.git", "/g/node_modules"] { build_make(folder)? }
+        for folder in ["/g", "/g/src", "/g/.git", "/g/node_modules"] { kiln.host.make_folder(folder)? }
         for file in ["/g/a.blood", "/g/src/b.blood", "/g/.git/c", "/g/node_modules/d", "/g/src/.x"] { std.sys.write_text(file, "")? }
         let seen: Set<str> = Set.new()
         let files: Vec<Watched> = []

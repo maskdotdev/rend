@@ -5,7 +5,7 @@ namespace projects
 /// A new folder that only its owner may read. Other previews have theirs beside it.
 priv fn dev_folder(root: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { kiln.base.Invalid } {
     let parent = "$root/.rend/pixels"
-    build_make(parent)?
+    kiln.host.make_folder(parent)?
     let random = std.sys.Random.bytes(6) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     let folder = "$parent/$prefix${std.enc.hex_str(random)}"
     try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
@@ -16,9 +16,9 @@ priv fn dev_folder(root: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Ra
 priv fn dev_launch(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let bundle = s.bundle.clone()
     s.bundle = ""
-    build_write("${s.home}/$DEV_LAUNCHED", s.current.project.encode())?
+    kiln.host.write_text("${s.home}/$DEV_LAUNCHED", s.current.project.encode())?
     let folder = "$bundle/Contents/MacOS"
-    let programs = path_list(folder)?
+    let programs = kiln.host.list(folder)?
     if programs.is_empty() { fail kiln.base.Invalid { message: "$folder has no program" } }
     let command = std.sys.command("$folder/${programs[0].name}")
     let seat = dev_app_seat(s)
@@ -62,8 +62,8 @@ priv fn dev_app_leaves(mut run: DevRun) needs { std.sys.Process } {
 priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let revision = built.next.revision.clone()
     if built.refused != "" { dev_report(mut s, "native", revision, built.refused); return }
-    build_write("${s.home}/next.tmp", revision)?
-    let _ = build_rename("${s.home}/next.tmp", "${s.home}/next")?
+    kiln.host.write_text("${s.home}/next.tmp", revision)?
+    let _ = kiln.host.rename("${s.home}/next.tmp", "${s.home}/next")?
     // An undo can lead back to the revision that the app already runs. It will not answer for that twice.
     if s.heard == revision { let why = s.refused.clone(); dev_report(mut s, "native", revision, why) }
 }
@@ -71,7 +71,7 @@ priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { ki
 /// Removes the files of a revision that nobody will load any more.
 priv fn dev_discard(s: Dev, revision: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if s.home == "" || revision == "" { return }
-    for kind in [".dylib", ".art"] { build_clear("${s.home}/$revision$kind")? }
+    for kind in [".dylib", ".art"] { kiln.host.remove("${s.home}/$revision$kind")? }
 }
 
 /// Reads what the app says about the last revision.

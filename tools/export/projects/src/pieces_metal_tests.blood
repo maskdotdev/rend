@@ -33,16 +33,16 @@ priv fn pieces_mac_made(root: str, dir: str, plain: std.json.Value, options: str
     let painter = if player_pieces(project) { kiln.base.path_folder(kernel_built(root, kernel_pieces(root, project, "native")?)?) } else { "" }
     let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "library"), "blocks"))
     let opener = if other != "" { other.clone() } else if library_of(project) { kiln.base.path_folder(kernel_built(root, kernel_opener(root, "native", blocks)?)?) } else { "" }
-    build_make(dir)?
-    let art = packet_prefix(player_bytes(art_build(root, project)?)?)?
+    kiln.host.make_folder(dir)?
+    let art = packet_prefix(kiln.host.read_bytes(art_build(root, project)?)?)?
     let files = packet_files(root, kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "atlas", .Null)), "")?
-    build_write("$dir/project.h", app_header(project)?)?
+    kiln.host.write_text("$dir/project.h", app_header(project)?)?
     let shaders = app_shaders(art, files)?
     let library = app_quads(root, shaders.0, shaders.1, dir, app_compiler(root)?)?
-    packet_publish("$dir/art", art)?
+    kiln.host.publish("$dir/art", art)?
     // A program without a bundle has its resources beside it.
-    if painter != "" { packet_publish("$dir/pieces.bin", pieces_packed(root, project)?)? }
-    if opener != "" { packet_publish("$dir/library.bin", library_packed(root, project)?)? }
+    if painter != "" { kiln.host.publish("$dir/pieces.bin", pieces_packed(root, project)?)? }
+    if opener != "" { kiln.host.publish("$dir/library.bin", library_packed(root, project)?)? }
     let ask = app_asked(project, std.json.Value.parse(options) ?? .Null, true)?
     let args: Vec<str> = ["$root/tests/pixels/pieces.m"]
     let flags = app_flags(root, project, ask, dir, own, painter, opener, "$dir/pieces", library)
@@ -74,9 +74,9 @@ priv fn pieces_mac_play(root: str, dir: str, kind: str, steps: [(u32, u64, u64, 
 /// What the program printed and wrote for step `i`.
 priv fn pieces_mac_told(dir: str, kind: str, i: u64, said: str) -> PieceTold needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let n = [word.parse_u64() ?? 1_000_000 for word in said.split(" ")]
-    let picture = player_bytes("$dir/$i")?
+    let picture = kiln.host.read_bytes("$dir/$i")?
     if kind == "metal" { for p in 0..picture.len() / 4 { let blue = picture[4 * p]; picture[4 * p] = picture[4 * p + 2]; picture[4 * p + 2] = blue } }
-    PieceTold { picture, world: player_bytes("$dir/$i.world")?, list: player_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6], painted: if n.len() > 7 { n[7] } else { 0 } }
+    PieceTold { picture, world: kiln.host.read_bytes("$dir/$i.world")?, list: kiln.host.read_bytes("$dir/$i.list")?, empty: n[0], unfinished: n[1], used: n[2], worst: n[3], bare: n[4], packs: n[5] + n[6] > 0, named: n[6], painted: if n.len() > 7 { n[7] } else { 0 } }
 }
 
 fn PieceMac.agrees(m: PieceMac, told: PieceTold, what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -111,7 +111,7 @@ priv fn pieces_mac_fail(root: str, dir: str, kind: str) needs { std.sys.Fs, std.
         let told = m.play([(0, 200, 5, "now"), (1, 100, 16, "rest")])?
         if told[0].empty != 2 { fail kiln.base.Invalid { message: "Two broken pieces left ${told[0].empty} empty" } }
         m.agrees(told[1], "The drawers behind the broken ones")?
-        build_clear(dir)?
+        kiln.host.remove(dir)?
     }
 }
 
@@ -129,7 +129,7 @@ priv fn pieces_mac_blocks(root: str, dir: str, kind: str) needs { std.sys.Fs, st
 
 /// Ground from a painter with the water of a package on it, which reads what lies beside the colors.
 priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    build_make(dir)?
+    kiln.host.make_folder(dir)?
     let l = lagoon_build(root, dir)?
     let project = l.game.project.clone()
     if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
@@ -157,7 +157,7 @@ enum StoneMood { Silent, Drafts, Upper, Slow, Awake }
 priv struct StoneStep { mood: StoneMood, keys: u32 = 0, ticks: u64 = 0, pause: u64 = 0, until: str = "rest" }
 
 /// Plays the steps while this test is the server, and also returns how often the tile that is too large was fetched until each end.
-priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve, steps: [StoneStep]) -> (Vec<PieceTold>, Vec<u64>, bool)
+priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: kiln.host.Serve, steps: [StoneStep]) -> (Vec<PieceTold>, Vec<u64>, bool)
     needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let command = std.sys.command("/usr/bin/env")
     for word in ["MTL_DEBUG_LAYER=1", "REND_PREVIEW=$dir", "$dir/pieces", if kind == "metal" { "$dir/art" } else { "$dir/bundle/game/" }, "141820"] { std.sys.arg(mut command, word) }
@@ -168,7 +168,7 @@ priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve,
     let got = std.bytes.Bytes.new()
     let floods: Vec<u64> = []
     let mood: Option<StoneMood> = .None
-    let end = std.sys.Clock.now() + 90 * SERVE_SECOND
+    let end = std.sys.Clock.now() + 90 * kiln.host.SERVE_SECOND
     loop {
         let done = 0u64
         for b in got.view_of() { if b == '\n' { done += 1 } }
@@ -178,7 +178,7 @@ priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve,
             mood = .Some(steps[done].mood)
             w.coarse = steps[done].mood == .Drafts
             w.low = steps[done].mood == .Upper
-            w.late = match steps[done].mood { .Silent => 1000 * SERVE_SECOND, .Slow => 200_000_000, _ => 0 }
+            w.late = match steps[done].mood { .Silent => 1000 * kiln.host.SERVE_SECOND, .Slow => 200_000_000, _ => 0 }
             // What waited for a silent server comes now.
             for i in 0..w.waiting.len() { w.waiting[i].1 = std.num.min(w.waiting[i].1, std.sys.Clock.now() + w.late) }
         }
@@ -197,7 +197,7 @@ priv fn pieces_mac_stones_play(dir: str, kind: str, mut w: Stones, mut s: Serve,
 }
 
 /// The wall with the tiles of a server that is silent, slow and wrong, compared with arithmetic that knows nothing else of the game.
-priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: kiln.host.Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
     let g = pieces_game(root, [], "http://127.0.0.1:$port")?
     pieces_made(root, dir, kind, g.project)?
@@ -251,9 +251,9 @@ priv fn pieces_mac_stones(root: str, dir: str, kind: str, mut s: Serve) needs { 
 }
 
 priv fn pieces_mac_served(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
+    let s = try { kiln.host.serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
     let done = try { pieces_mac_stones(root, dir, kind, mut s)? }
-    serve_shut(move s)
+    kiln.host.serve_shut(move s)
     done?
 }
 
@@ -261,7 +261,7 @@ priv fn pieces_mac_in(kind: str, what: str) needs { std.sys.Fs, std.sys.Env, std
     let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "No folder" } }
     let dir = "$root/.rend/qa/pieces-$kind-$what-${std.sys.Process.pid()}"
     let done = try { if what == "walk" { pieces_mac_walk(root, dir, kind)? } else if what == "fail" { pieces_mac_fail(root, dir, kind)? } else if what == "lagoon" { pieces_mac_lagoon(root, dir, kind)? } else if what == "stones" { pieces_mac_served(root, dir, kind)? } else if what == "shore" { pieces_mac_lagoon(root, dir, kind, true)? } else { pieces_mac_blocks(root, dir, kind)? } }
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     done?
 }
 

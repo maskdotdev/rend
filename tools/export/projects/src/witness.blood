@@ -12,7 +12,7 @@ pub fn witness(root: str, game: str) -> Witness
     let found = find_game(root, root, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let folder = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$folder/game.wasm")?
+    let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let m = kiln.wasm.read(bytes)?
     let seat = runs_seat(m, bytes, html_sized(project, folder)?, [])?
     Witness { agent: module_export(m, "rend_agent")?, m, seat, build: runs_last(folder) }
@@ -63,7 +63,7 @@ pub fn witness_reel(root: str, game: str, seed: u32, moves: [Moved]) -> Reeled
     let found = find_game(root, root, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let folder = player_checked(root, project, "web", "")?
-    let bytes = player_bytes("$folder/game.wasm")?
+    let bytes = kiln.host.read_bytes("$folder/game.wasm")?
     let m = kiln.wasm.read(bytes)?
     let w = Witness { agent: 0, m, seat: runs_seat(m, bytes, html_sized(project, folder)?, [], false)?, build: "" }
     let size = witness_asks(mut w, "rend_reel_size", [])?

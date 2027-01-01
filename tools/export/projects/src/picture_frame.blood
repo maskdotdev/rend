@@ -7,7 +7,7 @@ priv fn frame_command(root: str, cwd: str, project: std.json.Value, files: [str]
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let frames: Vec<Vec<u8>> = []
     for i in 0..files.len() / 2 {
-        let frame = player_bytes(kiln.base.path_resolve(cwd, files[2 * i]))?
+        let frame = kiln.host.read_bytes(kiln.base.path_resolve(cwd, files[2 * i]))?
         if frame.len() < 160 || frame.len() % 4 != 0 { fail kiln.base.Invalid { message: "${files[2 * i]} holds no frame" } }
         frames.push(frame)
     }

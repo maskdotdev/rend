@@ -137,7 +137,7 @@ priv fn flow_json(m: FlowMeter, sums: [FlowSums], head: str, refresh: u64, card:
 }
 
 /// Plays one page from the start and returns its meter and the last error of the card.
-priv fn flow_measured(mut c: Chrome, file: str, size: u64, rooms: bool, slow: bool) -> (FlowMeter, u64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn flow_measured(mut c: kiln.host.Chrome, file: str, size: u64, rooms: bool, slow: bool) -> (FlowMeter, u64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let view: Vec<u64> = if size == 4 { [640, 360] } else if size == 64 { [1280, 720] } else { [960, 540] }
     let tab = c.open(view, FLOW_PAGE)?
     if slow && !c.kit { let _ = c.order(tab, "Emulation.setCPUThrottlingRate", "{\"rate\":4}")? }
@@ -154,7 +154,7 @@ priv fn flow_measured(mut c: Chrome, file: str, size: u64, rooms: bool, slow: bo
 
 /// The pages of this checkout in `dir`.
 priv fn flow_pages(root: str, dir: str, sizes: [u64]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    build_make(dir)?
+    kiln.host.make_folder(dir)?
     for size in sizes {
         flow_built(root, flow_route(root, "flowtime", size)?, "$dir/route-$size.html")?
         if size != 4 && size != 8 { continue }
@@ -201,21 +201,21 @@ pub fn flow_time(args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     let texts: Vec<str> = []
     let engines: Vec<str> = if o.webkit { ["chromium", "webkit"] } else { ["chromium"] }
     for engine in engines {
-        let c = chrome_open(engine)?
+        let c = kiln.host.chrome_open(engine)?
         let done = try {
             for round in 0..o.rounds { for size in o.sizes { for game in ["route", "foxfire"] { for i in 0..o.builds.len() {
                 let build = o.builds[if round % 2 == 1 { o.builds.len() - 1 - i } else { i }].clone()
                 let named = kiln.base.path_resolve(root, "${build.1}/$game-$size.html")
-                if !path_exists(named) { continue }
+                if !kiln.host.exists(named) { continue }
                 let (m, card) = flow_measured(mut c, named, size, game == "foxfire", o.slow)?
                 let refresh = flow_refresh(m)
                 let sums = flow_sums(m, refresh)
-                texts.push(flow_json(m, sums, "\"engine\":\"$engine\",\"slow\":${o.slow},\"round\":$round,\"game\":\"$game\",\"size\":$size,\"name\":${page_quoted(build.0)}", refresh, card))
+                texts.push(flow_json(m, sums, "\"engine\":\"$engine\",\"slow\":${o.slow},\"round\":$round,\"game\":\"$game\",\"size\":$size,\"name\":${kiln.host.page_quoted(build.0)}", refresh, card))
                 samples.push(FlowSample { engine: engine.clone(), size, build: build.0.clone(), names: [phase.name.clone() for phase in m.phases], sums })
-                build_write(o.out, "[${std.text.join(texts, ",\n")}]\n")?
+                kiln.host.write_text(o.out, "[${std.text.join(texts, ",\n")}]\n")?
             } } } }
         }
-        let said = "${match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() }}${chrome_close(move c)}"
+        let said = "${match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() }}${kiln.host.chrome_close(move c)}"
         if said != "" { fail flow_wrong(said) }
     }
     if samples.is_empty() { fail flow_wrong("The folders have no route-SIZE.html or foxfire-SIZE.html for these sizes") }

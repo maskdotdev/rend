@@ -13,7 +13,7 @@ priv fn studio_patch(s: Studio) -> str { if s.system == "darwin" { "studio/mac.p
 priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let parts: Vec<str> = [s.system.clone(), s.arch.clone()]
     for path in ["studio/deps/package.lock", "studio/deps/package.blood", "tools/export/projects/src/studio_kit.blood", studio_patch(s)] {
-        parts.push(path_read("${s.root}/$path")?)
+        parts.push(kiln.host.read_text("${s.root}/$path")?)
     }
     kiln.base.short_hex(std.crypto.sha256(std.text.join(parts, "\0")))
 }
@@ -22,18 +22,18 @@ priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { kiln.bas
 /// then puts them beside the staged sources.
 priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
-    let lock = path_read("${s.root}/studio/deps/package.lock")?
+    let lock = kiln.host.read_text("${s.root}/studio/deps/package.lock")?
     let locked = studio_locked(lock)
     let paths: Vec<str> = []
     for (_, path) in locked { paths.push(path.clone()) }
     let deps = "${s.home}/deps"
     let build = "${s.home}/build"
     let ready = "$build/pkg/$stamp"
-    if path_exists(ready) { return paths }
-    build_make(deps)?
-    build_write("$deps/workspace.blood", studio_workspace(["."]))?
-    build_write("$deps/package.lock", lock)?
-    build_write("$deps/package.blood", path_read("${s.root}/studio/deps/package.blood")?)?
+    if kiln.host.exists(ready) { return paths }
+    kiln.host.make_folder(deps)?
+    kiln.host.write_text("$deps/workspace.blood", studio_workspace(["."]))?
+    kiln.host.write_text("$deps/package.lock", lock)?
+    kiln.host.write_text("$deps/package.blood", kiln.host.read_text("${s.root}/studio/deps/package.blood")?)?
     // --frozen refuses to download, so it only works on a computer that has the packages already.
     // A plain fetch gets them and checks each against its hash. It must not choose others.
     // Blood keeps packages in one cache for the whole computer, outside any checkout. Naming it here lets the copy below
@@ -41,14 +41,14 @@ priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     let cache = std.os.env("BLOOD_PKG_CACHE") ?? ""
     if cache == "" { cache = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs" }
     studio_run(deps, "env", ["BLOOD_PKG_CACHE=$cache", "${s.blood}", "pkg", "fetch"])?
-    if path_read("$deps/package.lock")? != lock { fail kiln.base.Invalid { message: "Fetching the UI packages changed studio/deps/package.lock" } }
-    build_clear("$build/pkg")?
-    for (hash, path) in locked { studio_copy("$cache/$hash", "$build/$path")? }
+    if kiln.host.read_text("$deps/package.lock")? != lock { fail kiln.base.Invalid { message: "Fetching the UI packages changed studio/deps/package.lock" } }
+    kiln.host.remove("$build/pkg")?
+    for (hash, path) in locked { kiln.host.copy_folder("$cache/$hash", "$build/$path")? }
     if s.system == "linux" { studio_gpu(s)? }
     // Patch only the staged Blood 0.0.26 hosts. Both smooth enlarged pictures, which blurs pixel art.
     // The Linux backend also drops key releases.
     studio_run(s.root, "git", ["apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
-    build_write(ready, "")?
+    kiln.host.write_text(ready, "")?
     paths
 }
 
@@ -66,12 +66,12 @@ priv fn studio_gpu(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process
 /// Only Studio links Lua. The exported games and the other tools do without it.
 priv fn studio_lua(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
     let folder = "${s.home}/build/studio/lua"
-    if path_exists("$folder/$STUDIO_LUA") { return }
+    if kiln.host.exists("$folder/$STUDIO_LUA") { return }
     let tar = studio_download(s, "lua-5.4.9.tar.gz", "https://www.lua.org/ftp/lua-5.4.9.tar.gz", STUDIO_LUA, "Lua 5.4.9 for Studio code mode")?
-    build_clear(folder)?
-    build_make(folder)?
+    kiln.host.remove(folder)?
+    kiln.host.make_folder(folder)?
     studio_run(folder, "tar", ["-xzf", tar, "--strip-components=2", "lua-5.4.9/src"])?
-    build_write("$folder/$STUDIO_LUA", "")?
+    kiln.host.write_text("$folder/$STUDIO_LUA", "")?
 }
 
 /// A file with this hash, from an earlier build or the network.

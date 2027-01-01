@@ -55,18 +55,18 @@ priv fn siege_fill(file: str, text: str, values: Map<str, str>) -> str fails { k
 
 /// A script of a page, which stands in the page itself and so exports nothing.
 priv fn siege_script(root: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    stage_first(path_read("$root/$SIEGE_WEB/$name.mjs")?, "export ", "")
+    stage_first(kiln.host.read_text("$root/$SIEGE_WEB/$name.mjs")?, "export ", "")
 }
 
 /// The program, the artwork and the script NAME.mjs, as every page of these battles takes them.
 priv fn siege_parts(root: str, size: SiegeSize, name: str) -> Map<str, str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let program = player_bytes(siege_module(root)?)?
+    let program = kiln.host.read_bytes(siege_module(root)?)?
     let parts = Map.new<str, str>()
     parts.insert("host", siege_script(root, name)?)
     parts.insert("wasm", html_pack(program))
     parts.insert("codeBytes", "${program.len()}")
-    parts.insert("art", kiln.base.base64(player_bytes(siege_art(root, size, "field.rpk")?)?))
+    parts.insert("art", kiln.base.base64(kiln.host.read_bytes(siege_art(root, size, "field.rpk")?)?))
     parts
 }
 
@@ -77,7 +77,7 @@ priv fn siege_page(root: str, size: SiegeSize, show: SiegeShow) -> str
     let parts = siege_parts(root, size, "siege")?
     parts.insert("title", size.title.clone())
     parts.insert("mode", if size.fighters == 100000 { "data-grand " } else { "" })
-    siege_marked(siege_fill(file, path_read("$root/$file")?, parts)?, show)
+    siege_marked(siege_fill(file, kiln.host.read_text("$root/$file")?, parts)?, show)
 }
 
 /// The page with its wishes on the canvas, where the script finds them. All of them share the program and the artwork.
@@ -92,8 +92,8 @@ priv fn siege_marked(page: str, show: SiegeShow) -> str {
 /// Where a page that opens stays. A browser may tie what it saves to this address.
 priv fn siege_kept(root: str, size: SiegeSize, name: str, page: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let folder = "$root/.rend/siege/${size.folder}"
-    build_make(folder)?
-    packet_publish("$folder/$name", std.bytes.of_str(page))?
+    kiln.host.make_folder(folder)?
+    kiln.host.publish("$folder/$name", std.bytes.of_str(page))?
     "$folder/$name"
 }
 
@@ -137,16 +137,16 @@ priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
     let header = "${std.path.parent(library) ?? "."}/game.h"
     let inputs: Vec<str> = ["$root/$APP_MAC/siege.m", "$root/$APP_MAC/siege.plist", library.clone(), header.clone(), field.clone(), icon.clone()]
     let name = if proof { "Siege Proof.app" } else { "${size.title}.app" }
-    let settings = kept_hash([name.clone(), size.id.clone(), package_code(root, "projects")?,
+    let settings = kiln.host.kept_hash([name.clone(), size.id.clone(), kiln.host.package_code(root, "projects")?,
         app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?])
-    let dir = kept_folder("$root/.rend/siege/${size.folder}/mac", size.title, || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]), { dir =>
+    let dir = kiln.host.kept_folder("$root/.rend/siege/${size.folder}/mac", size.title, || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]), { dir =>
         let contents = "$dir/$name/Contents"
         let include = "$dir/include"
-        for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { build_make(folder)? }
-        export_copy(header, "$include/siege.h")?
-        export_copy(field, "$contents/Resources/field.rpk")?
-        packet_publish("$contents/Resources/Citadel.icns", app_icon(icon, player_bytes(icon)?)?)?
-        build_write("$contents/Info.plist", stage_first(path_read("$root/$APP_MAC/siege.plist")?, "games.rend.emberfall", size.id).replace("Fractara Siege", size.title))?
+        for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { kiln.host.make_folder(folder)? }
+        kiln.host.copy_file(header, "$include/siege.h")?
+        kiln.host.copy_file(field, "$contents/Resources/field.rpk")?
+        kiln.host.publish("$contents/Resources/Citadel.icns", app_icon(icon, kiln.host.read_bytes(icon)?)?)?
+        kiln.host.write_text("$contents/Info.plist", stage_first(kiln.host.read_text("$root/$APP_MAC/siege.plist")?, "games.rend.emberfall", size.id).replace("Fractara Siege", size.title))?
         let exe = "$contents/MacOS/FractaraSiege"
         let args: Vec<str> = ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-mmacosx-version-min=15.0", "-Wl,-dead_strip"]
         if proof { args.push("-DSIEGE_PROOF") }
@@ -155,7 +155,7 @@ priv fn siege_app(root: str, size: SiegeSize, proof: bool) -> str
             "-framework", "IOSurface", "-lz", "-o", exe.clone()] { args.push(word.clone()) }
         let _ = app_run("xcrun", args, root)?
         let _ = app_run("xcrun", ["strip", "-x", exe], root)?
-        build_clear(include)?
+        kiln.host.remove(include)?
         let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", "$dir/$name"], root)?
         let _ = app_run("codesign", ["--verify", "--strict", "--deep", "$dir/$name"], root)?
     })?
@@ -173,10 +173,10 @@ priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
     let home = "$root/platform/agents"
     let name = if player_mac() { "worlds.dylib" } else { "worlds.so" }
     let cc = std.os.env("CC") ?? player_ask("$root/rend", ["tools", "native"], root, player_tools(root, "native")?.env)?.trim().clone()
-    let settings = kept_hash([name.clone(), package_code(root, "projects")?, app_run(cc, ["--version"], root)?])
+    let settings = kiln.host.kept_hash([name.clone(), kiln.host.package_code(root, "projects")?, app_run(cc, ["--version"], root)?])
     let inputs: Vec<str> = [world.clone(), header.clone(), "$home/worlds.c", "$home/worlds.h"]
-    let dir = kept_folder("$root/.rend/siege/batch", "The training library", || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]), { dir =>
-        export_copy(header, "$dir/world.h")?
+    let dir = kiln.host.kept_folder("$root/.rend/siege/batch", "The training library", || kiln.host.kept_hash([settings.clone(), kiln.host.kept_contents(inputs)? ?? ""]), { dir =>
+        kiln.host.copy_file(header, "$dir/world.h")?
         let args: Vec<str> = ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-fPIC", "-I", dir.clone(), "$home/worlds.c", world.clone()]
         if player_mac() {
             for word in ["-dynamiclib", "-Wl,-dead_strip"] { args.push(word.clone()) }

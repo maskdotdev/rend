@@ -104,7 +104,7 @@ test "the checking program leaves its exports to the library" {
     assert typed_program(main) == main.replace("@export(\"rend_check_open\")\n", "")
     // Blood wants the attribute on a line of its own for this.
     for name in ["validate", "meter_typed"] {
-        let text = provide { std.sys.Host } { path_read("tools/pixels/worker/$name.blood.in")? }
+        let text = provide { std.sys.Host } { kiln.host.read_text("tools/pixels/worker/$name.blood.in")? }
         assert text.contains("\n@export(\"rend_check_") && !typed_program(text).contains("@export(")
     }
 }
@@ -117,12 +117,12 @@ test "a failed check leaves the workspace as it was" {
         // This test's computer has no compiler.
         let result = try { validate_typed("/repo", typed_game(), "/blood", "/work", 65536)? }
         assert result is .Err(_)
-        assert path_read("/work/worker_entry/src/main.blood")? == "campaign"
-        assert path_read("/work/worker_entry/package.blood")? == "manifest"
-        assert !path_exists("/work/worker_entry/$TYPED_OUT")
+        assert kiln.host.read_text("/work/worker_entry/src/main.blood")? == "campaign"
+        assert kiln.host.read_text("/work/worker_entry/package.blood")? == "manifest"
+        assert !kiln.host.exists("/work/worker_entry/$TYPED_OUT")
         path_put("/work/worker_entry/src/session.blood", "session")?
         assert try { validate_typed("/repo", typed_game(), "/blood", "/work", 65536, "/work/trials")? } is .Err(_)
-        assert path_read("/work/worker_entry/src/session.blood")? == "session"
-        assert path_read("/work/worker_entry/src/main.blood")? == "campaign"
+        assert kiln.host.read_text("/work/worker_entry/src/session.blood")? == "session"
+        assert kiln.host.read_text("/work/worker_entry/src/main.blood")? == "campaign"
     }
 }

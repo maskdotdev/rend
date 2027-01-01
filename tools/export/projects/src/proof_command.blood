@@ -68,7 +68,7 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { kiln.base.I
 
 /// Whether a package is still the one that its receipt describes. An online one is a folder.
 priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if !path_is_dir(path) { return kiln.base.sha256_hex(player_bytes(path)?) == sha256 }
+    if !path_is_dir(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
     let files = try { export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
     files[0].sha256 == sha256 && export_same(site, export_files(files))
 }
@@ -76,7 +76,7 @@ priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs
 priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let newest = 0u64
     if path_is_dir(folder) {
-        for entry in path_list(folder)? {
+        for entry in kiln.host.list(folder)? {
             if !entry.name.starts_with("v") { continue }
             let n = std.num.parse_u64(entry.name[1..].clone()) ?? 0
             if n > newest { newest = n }
@@ -91,16 +91,16 @@ priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) 
     let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", quads: true, packages: [] }
     let folder = "$out/$game/v${candidate.version}"
     if !path_is_dir(folder) { return candidate }
-    for entry in path_list(folder)? {
+    for entry in kiln.host.list(folder)? {
         let receipt = "$folder/${entry.name}/receipt.json"
-        if entry.name.starts_with(".") || !path_exists(receipt) { continue }
-        let info = kiln.base.parse_settings(path_read(receipt)?)?
+        if entry.name.starts_with(".") || !kiln.host.exists(receipt) { continue }
+        let info = kiln.base.parse_settings(kiln.host.read_text(receipt)?)?
         let file = proof_text(info, "file")
         let sha256 = proof_text(info, "sha256")
         // The name comes from the file, so it may not lead anywhere else.
         if file == "" || file.contains("/") || !proof_digest(sha256) { fail kiln.base.Invalid { message: "$receipt is no receipt of an export" } }
         let path = "$folder/${entry.name}/$file"
-        let intact = path_exists(path) && proof_intact(path, sha256, kiln.base.field(info, "site"))?
+        let intact = kiln.host.exists(path) && proof_intact(path, sha256, kiln.base.field(info, "site"))?
         let content = proof_text(info, "content")
         let renderer = proof_text(info, "renderer")
         if renderer != "" && renderer != "quads" { candidate.quads = false }
@@ -119,11 +119,11 @@ priv fn proof_gather(root: str, candidate: ProofCandidate) -> ProofFound needs {
     for part in ["pace", "devices", "proof"] {
         let folder = "$root/.rend/$part/${candidate.game}"
         if !path_is_dir(folder) { continue }
-        for entry in path_list(folder)? {
+        for entry in kiln.host.list(folder)? {
             if entry.name.starts_with(".") || !entry.name.ends_with(".json") { continue }
             let file = ".rend/$part/${candidate.game}/${entry.name}"
             try {
-                let bytes = player_bytes("$folder/${entry.name}")?
+                let bytes = kiln.host.read_bytes("$folder/${entry.name}")?
                 if part == "pace" {
                     let pace = proof_pace_read(bytes)?
                     if proof_text(pace.about, "schema") == "rend.pace.1" && proof_text(pace.about, "game") != candidate.game { fail kiln.base.Invalid { message: "it measured another game" } }
@@ -460,7 +460,7 @@ priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
     let waivers: Vec<ProofWaiver> = []
     let refused: Vec<ProofRejected> = []
     if asked.given.lookup("waivers") is .Some(file) {
-        let list = kiln.base.parse_settings(path_read(kiln.base.path_resolve(cwd, file))?)?
+        let list = kiln.base.parse_settings(kiln.host.read_text(kiln.base.path_resolve(cwd, file))?)?
         if !(list is .List { .. }) { fail kiln.base.Invalid { message: "$file needs a JSON list of waivers" } }
         for i in 0..list.len() {
             try { waivers.push(proof_waiver(list.at(i) ?? .Null, candidate, today)?) } catch {
@@ -507,7 +507,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     let tape: Vec<u8> = []
     if given.lookup("recording") is .Some(file) {
         let path = kiln.base.path_resolve(cwd, file)
-        tape = player_bytes(path)?
+        tape = kiln.host.read_bytes(path)?
         // The replay runs in another process and another runtime than the one that recorded it.
         let replay = kiln.base.parse_settings(recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?.0)?
         let row = std.json.object()
@@ -518,6 +518,6 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     let note = out.finish()
     // Refuse now what the report would refuse later.
     let session = proof_session(note, candidate, "note")?
-    let kept = computer_keep(root, candidate.game, at, note, tape)?
+    let kept = kiln.host.computer_keep(root, candidate.game, at, note, tape)?
     "Kept $kept.json for ${own.key} on ${session.device}. ./rend proof ${candidate.called} --version ${candidate.version} shows where it stands."
 }

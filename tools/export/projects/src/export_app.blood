@@ -12,15 +12,15 @@ priv fn export_app(root: str, project: std.json.Value, version: u64, temp: str) 
     how.push("version", std.json.Value.from_u64(version))
     let app = app_build(root, project, (move how).finish())?
     let title = kiln.base.text(project, "title")
-    let files: Vec<ExportFile> = [export_file(title, player_bytes("$app/Contents/MacOS/$title")?)]
+    let files: Vec<ExportFile> = [export_file(title, kiln.host.read_bytes("$app/Contents/MacOS/$title")?)]
     let art = art_build(root, project)?
-    if art != "" { files.push(export_file("game.rpk", player_bytes(art)?)) }
+    if art != "" { files.push(export_file("game.rpk", kiln.host.read_bytes(art)?)) }
     if player_pieces(project) { files.push(export_file("pieces.bin", pieces_packed(root, project)?)) }
     if library_of(project) { files.push(export_file("library.bin", library_packed(root, project)?)) }
     // Neither the user's options nor the attributes of a Mac file belong in the package.
     export_tool("zip", ["-q", "-9", "-X", "-r", temp.clone(), app[kiln.base.path_folder(app).len() + 1..].clone()], kiln.base.path_folder(app), ["ZIPOPT=", "COPYFILE_DISABLE=1"])?
     let folder = export_scratch(root, "app")?
-    defer { let _ = try build_clear(folder) }
+    defer { let _ = try kiln.host.remove(folder) }
     let sizes = export_app_open(root, project, version, temp, "", folder)?.sizes
     export_need(export_same(kiln.base.field(sizes, "files"), export_files(files)), "macos changed the game files during packaging")?
     sizes
@@ -32,13 +32,13 @@ priv fn export_tool(program: str, args: Vec<str>, cwd: str, more: [str]) -> str 
 }
 
 /// The same with both outputs.
-priv fn export_ran(program: str, args: Vec<str>, cwd: str, more: [str]) -> BuildRun needs { std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
+priv fn export_ran(program: str, args: Vec<str>, cwd: str, more: [str]) -> kiln.host.Ran needs { std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
         if !name.is_empty() && !std.slice.any(more, { one => one.starts_with("$name=") }) { env.push("$name=$value") }
     }
     for one in more { env.push(one.clone()) }
-    let done = build_run(program, args, cwd, .Some(env))?
+    let done = kiln.host.run(program, args, cwd, .Some(env))?
     if done.killed || done.status != 0 {
         let said = "${done.out}${done.err}".trim()
         let end = if done.killed { "was stopped" } else { "failed with ${done.status}" }
@@ -50,7 +50,7 @@ priv fn export_ran(program: str, args: Vec<str>, cwd: str, more: [str]) -> Build
 /// Unpacks a finished app into the empty `folder` and checks it. `expected` is the hash in its receipt or empty.
 priv fn export_app_open(root: str, project: std.json.Value, version: u64, artifact: str, expected: str, folder: str) -> ExportApp
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    let data = player_bytes(artifact)?
+    let data = kiln.host.read_bytes(artifact)?
     let hash = kiln.base.sha256_hex(data)
     if expected != "" && hash != expected { fail kiln.base.Invalid { message: "Download changed after export at $artifact" } }
     try { export_app_read(root, project, version, data, hash, artifact, folder)? } catch {
@@ -73,7 +73,7 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     if drawn { wanted.push("$contents/Resources/game.rpk") }
     for name in more { wanted.push("$contents/Resources/$name") }
     if kiln.base.truthy(kiln.base.field(project, "icon")) { wanted.push("$contents/Resources/Game.icns") }
-    let entries = zip_open(data)?
+    let entries = kiln.host.zip_open(data)?
     let names: Vec<str> = [entry.name.clone() for entry in entries]
     export_need(export_app_whole(names, wanted, "$contents/Resources/"), "the ZIP does not hold exactly one complete app")?
 
@@ -85,13 +85,13 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
         installed += found.len
     }
     let exe = "$folder/$contents/MacOS/$title"
-    let code = player_bytes(exe)?
+    let code = kiln.host.read_bytes(exe)?
     export_need(export_app_code(code) && export_stat(exe)?.mode & 0x40 != 0, "the app has no arm64 executable")?
     let text = app_run("plutil", ["-convert", "json", "-o", "-", "$folder/$contents/Info.plist"], root)?
     export_app_named(project, version, std.json.Value.parse(text) ?? .Null)?
     let _ = app_run("codesign", ["--verify", "--strict", "--deep", "$folder/$app"], root)?
 
-    let packed: Vec<u8> = if drawn { player_bytes("$folder/$contents/Resources/game.rpk")? } else { [] }
+    let packed: Vec<u8> = if drawn { kiln.host.read_bytes("$folder/$contents/Resources/game.rpk")? } else { [] }
     let art = packet_prefix(packed)?
     let files: Vec<ExportFile> = [export_file(title, code)]
     let content = packed.len()
@@ -99,7 +99,7 @@ priv fn export_app_read(root: str, project: std.json.Value, version: u64, data: 
     for name in more {
         // The ZIP makes them smaller, and the artwork is packed already.
         for entry in entries { if entry.name.ends_with("/$name") { content += entry.packed } }
-        files.push(export_file(name, player_bytes("$folder/$contents/Resources/$name")?))
+        files.push(export_file(name, kiln.host.read_bytes("$folder/$contents/Resources/$name")?))
     }
     let most = kiln.base.whole(project, "downloadLimit")
     export_need(data.len() < most, "the download has ${data.len()} bytes and must stay under $most")?
@@ -155,7 +155,7 @@ priv fn export_app_play(root: str, project: std.json.Value, app: ExportOpened, r
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let library = "$folder/probe.dylib"
     let art = "$folder/art.bin"
-    packet_publish(art, app.art)?
+    kiln.host.publish(art, app.art)?
     let _ = app_run("xcrun", ["clang", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-DTICKS=$MODULE_TICKS",
         "-DMARK=$MODULE_MARK", "-DHOLD=$MODULE_HOLD", "-o", library.clone(), "$APP_MAC/probe.c"], root)?
     let words = kiln.base.whole(project, "words")

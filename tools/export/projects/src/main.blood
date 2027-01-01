@@ -77,9 +77,9 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "quic" && args.len() == 3 { return room_quic(root)? }
     if op == "match" && args.len() == 4 { return room_lab_built(root, room_game_in(root, args[3], args[3])?)? }
     if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
-    if op == "computer" && args.len() == 3 { return computer_here().encode() }
-    if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
-    if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(kiln.base.path_join(root, HTML_TAPE))?)? }
+    if op == "computer" && args.len() == 3 { return kiln.host.computer_here().encode() }
+    if op == "revision" && args.len() == 3 { return kiln.host.computer_revision(root).encode() }
+    if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, kiln.host.read_text(kiln.base.path_join(root, HTML_TAPE))?)? }
     if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
     if op == "app-header" && args.len() == 3 { return app_header(player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }

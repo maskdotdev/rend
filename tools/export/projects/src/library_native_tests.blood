@@ -71,14 +71,14 @@ priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) ->
     files.insert("workspace.blood", stage_workspace(["."]))
     let play = kernel_built(root, Kernel { home: "library/play", title: "The test of the opener", files, entry: "play.main", target: "program", args: [], output: "play", library })?
     let out: Vec<Vec<u8>> = []
-    let dir = "$root/.rend/pixels/library/said-${kept_hash([std.text.from_utf8_lossy(file[0..std.num.min(file.len(), 4096)]), "$format"])}"
+    let dir = "$root/.rend/pixels/library/said-${kiln.host.kept_hash([std.text.from_utf8_lossy(file[0..std.num.min(file.len(), 4096)]), "$format"])}"
     std.sys.Fs.make_dir_all(dir) ?? fail kiln.base.Invalid { message: "Cannot make $dir" }
-    defer { let _ = try build_clear(dir) }
+    defer { let _ = try kiln.host.remove(dir) }
     std.sys.Fs.write_atomic("$dir/library.bin", file) ?? fail kiln.base.Invalid { message: "Cannot write $dir" }
-    let done = build_run(play, ["$dir/library.bin", dir.clone(), "$format"], dir)?
+    let done = kiln.host.run(play, ["$dir/library.bin", dir.clone(), "$format"], dir)?
     std.sys.Stdio.eprintln(done.err)
     if done.status != 0 { fail kiln.base.Invalid { message: "The opener failed: ${done.out} ${done.err}" } }
-    for i in 0..module_word(file, 0, 0) { out.push(player_bytes("$dir/$i")?) }
+    for i in 0..module_word(file, 0, 0) { out.push(kiln.host.read_bytes("$dir/$i")?) }
     out
 }
 
@@ -208,8 +208,8 @@ priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
         all.push(one)
     }
     // Lossy files, whose rows come sixteen at a time and one record late, and a lossless one with alpha.
-    let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
-    for bytes in [shrine.clone(), opener_lossy(shrine, 1665, 933), player_bytes("$root/examples/riftfall/assets/lord.webp")?] {
+    let shrine = kiln.host.read_bytes("$root/examples/foxfire/assets/shrine.webp")?
+    for bytes in [shrine.clone(), opener_lossy(shrine, 1665, 933), kiln.host.read_bytes("$root/examples/riftfall/assets/lord.webp")?] {
         pages.push(kiln.art.library_page(bytes)?)
         all.push(kiln.art.atlas_page(bytes)?)
     }

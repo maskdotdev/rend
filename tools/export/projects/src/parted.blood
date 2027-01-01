@@ -149,7 +149,7 @@ priv fn parted_snapshot(exe: str, project: std.json.Value, message: str) -> str 
     if start + 5 >= at || !kiln.base.flag(project, "typed") { return message.clone() }
     let word = std.num.parse_u64(message[start + 5..at]) ?? return message.clone()
     let fields: Result<Vec<Lens>, kiln.base.Invalid> = try {
-        read_lenses(typed_layouts(path_read("${recorded_dir(exe)}/game.h")?), "${kiln.base.text(project, "name")}_World", 0)?.fields
+        read_lenses(typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?), "${kiln.base.text(project, "name")}_World", 0)?.fields
     }
     match fields {
         .Ok(all) => {
@@ -207,7 +207,7 @@ priv fn parted_damage(cwd: str, q: Query, message: str) -> str needs { std.sys.F
     let .Some(name) = q.given.lookup("against") else { return "" }
     if !message.starts_with("Replay ") && !message.starts_with("Invalid ") { return "" }
     let other = kiln.base.path_resolve(cwd, name)
-    if !path_exists(other) { return "" }
+    if !kiln.host.exists(other) { return "" }
     let one = std.sys.Fs.read(q.file) ?? return ""
     let two = std.sys.Fs.read(other) ?? return ""
     parted_files(q.project, one, two)

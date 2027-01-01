@@ -108,8 +108,8 @@ priv fn live_send(mut s: Dev, mut run: DevRun, players: [str], op: str, data: [s
         let text = (move out).finish().encode()
         if wait.player == "web" { live_ask(mut s.live, wait.id, text) }
         else if s.app {
-            build_clear("${s.home}/answer")?
-            build_write("${s.home}/command", text)?
+            kiln.host.remove("${s.home}/answer")?
+            kiln.host.write_text("${s.home}/command", text)?
         } else { wait.wrong = "The Mac preview was closed. Choose --target web."; wait.over = true }
         waits.push(wait)
     }
@@ -142,7 +142,7 @@ priv fn live_hear(mut s: Dev, mut wait: LiveWait, op: str, started: u64) needs {
         let file = "${s.home}/answer"
         if build_kept_text(file)? is .Some(text) {
             let read = std.json.Value.parse(text) ?? live_error("The app gave no answer that can be read.")
-            build_clear(file)?
+            kiln.host.remove(file)?
             if kiln.base.text(read, "id") == wait.id || kiln.base.text(read, "error") != "" { reply = read }
         }
     } else { reply = s.live.reply.clone() }
@@ -153,7 +153,7 @@ priv fn live_hear(mut s: Dev, mut wait: LiveWait, op: str, started: u64) needs {
         wait.wrong = "${wait.player} did not confirm $op. Keep the preview visible and inspect it before retrying."
     } else { wait.wrong = live_wrong(wait.player, reply); wait.reply = reply }
     wait.over = true
-    if mac { build_clear("${s.home}/command")? } else { live_ask(mut s.live, "", "") }
+    if mac { kiln.host.remove("${s.home}/command")? } else { live_ask(mut s.live, "", "") }
 }
 
 // ---- One command ----
@@ -341,18 +341,18 @@ priv fn live_client(slot: LiveSlot, reply: std.json.Value, command: str, verifie
 priv fn live_serve(mut s: Dev, mut run: DevRun)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals } fails { kiln.base.Invalid } {
     let file = ""
-    for entry in path_list(s.live.dir)? {
+    for entry in kiln.host.list(s.live.dir)? {
         if entry.name == "stop" { s.stopping = true; return }
         if file == "" && entry.name.ends_with(".ask") && live_named(entry.name[..entry.name.len() - 4]) { file = "${s.live.dir}/${entry.name}" }
     }
     if file == "" { return }
     s.live.busy = true
-    let reply = try { live_execute(mut s, mut run, std.json.Value.parse(path_read(file)?) ?? fail kiln.base.Invalid { message: "Unknown live command" })? } catch {
+    let reply = try { live_execute(mut s, mut run, std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "Unknown live command" })? } catch {
         kiln.base.Invalid { message } => live_error(message)
     }
     s.live.busy = false
     // Whoever asked may have given up.
-    if s.stopping || !path_exists(file) { return }
-    build_write("$file.reply", reply.encode())?
-    build_clear(file)?
+    if s.stopping || !kiln.host.exists(file) { return }
+    kiln.host.write_text("$file.reply", reply.encode())?
+    kiln.host.remove(file)?
 }

@@ -72,8 +72,8 @@ priv fn evidence_version(mut p: TrialPage) -> str needs { std.sys.Clock } fails 
         return product
     }
     let agent = page_look(mut p, "function () { return navigator.userAgent }", PAGE_ANSWER)?.as_str() ?? ""
-    let version = computer_between("$agent ", "Version/", " ")
-    if version != "" { version } else { computer_between("$agent ", "AppleWebKit/", " ") }
+    let version = kiln.host.computer_between("$agent ", "Version/", " ")
+    if version != "" { version } else { kiln.host.computer_between("$agent ", "AppleWebKit/", " ") }
 }
 
 /// A cold replay can wait several display frames at the tick of a picture arrival.
@@ -103,8 +103,8 @@ priv fn evidence_data(shown: std.json.Value, key: str) -> Vec<u8> fails { kiln.b
 /// key or the mouse is let go.
 priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs { std.sys.Clock, std.sys.Fs } fails { kiln.base.Invalid } {
     let dir = "$folder/download"
-    build_make(dir)?
-    defer { let _ = try build_clear(dir) }
+    kiln.host.make_folder(dir)?
+    defer { let _ = try kiln.host.remove(dir) }
     let path = kiln.base.string_value(dir).encode()
     if p.webkit {
         let _ = page_order(mut p, "Playwright.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":$path,\"browserContextId\":${kiln.base.string_value(p.context).encode()}}", PAGE_ANSWER)?
@@ -120,7 +120,7 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
         else { [if p.webkit { "keyDown" } else { "rawKeyDown" }, "keyUp"] }
     let down = page_send(mut p, event, "{\"type\":\"${kinds[0]}\",$what}")?
     let up = page_send(mut p, event, "{\"type\":\"${kinds[1]}\",$what}")?
-    let until = std.sys.Clock.now() + 10 * SERVE_SECOND
+    let until = std.sys.Clock.now() + 10 * kiln.host.SERVE_SECOND
     let id = ""
     loop {
         let (of, said) = page_hear(mut p, until)? ?? fail kiln.base.Invalid { message: "The page did not save a recording within 10 seconds" }
@@ -142,7 +142,7 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
             _ => {},
         }
     }
-    shots_write("$folder/recording.$extension", player_bytes("$dir/$id")?)?
+    shots_write("$folder/recording.$extension", kiln.host.read_bytes("$dir/$id")?)?
 }
 
 priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, folder: str, tape: kiln.base.Recording) -> std.json.Value
@@ -157,7 +157,7 @@ priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, f
     let packets = kiln.base.truthy(kiln.base.field(project, "presentation"))
     let at = 0u64
     let mean = 0.0f64
-    let until = std.sys.Clock.now() + (60 + (length + 39) / 40) * SERVE_SECOND
+    let until = std.sys.Clock.now() + (60 + (length + 39) / 40) * kiln.host.SERVE_SECOND
     for tick in stops {
         evidence_advance(mut p, at, tick, kiln.base.has(project, "pictures"), until)?
         let shown = page_look(mut p, EVIDENCE_READ, PAGE_ANSWER)?

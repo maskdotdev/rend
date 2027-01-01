@@ -126,7 +126,7 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
     }
     let tape: Vec<u8> = []
     if ask.replay != "" {
-        tape = kiln.base.tape_whole(tape_format(project), player_bytes(kiln.base.path_resolve(cwd, ask.replay))?)?
+        tape = kiln.base.tape_whole(tape_format(project), kiln.host.read_bytes(kiln.base.path_resolve(cwd, ask.replay))?)?
         let ticks = kiln.base.tape_open(tape_format(project), tape)?.length.to_u64()
         // Three seconds to warm up and one left before the controls go back to the player.
         if ticks < 300 { fail kiln.base.Invalid { message: "${ask.replay} is ${report_fixed(ticks.to_f64() / 60.0, 1)} seconds long, and measuring takes at least 5" } }
@@ -140,15 +140,15 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
     let passed = true
     if ask.from != "" {
         let file = kiln.base.path_resolve(cwd, ask.from)
-        let data = pace_stopwatch(player_bytes(file)?, "$root/.rend/measure/${game.name}", ask)?
+        let data = pace_stopwatch(kiln.host.read_bytes(file)?, "$root/.rend/measure/${game.name}", ask)?
         let stamp = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(file))?.modified
         let at = "${runs_stamp(stamp.ns / 1000000, "-", ":", "T", ".")}Z"
-        let result = pace_report(root, game.name, kiln.base.text(data, "target"), at, computer_revision(root), PACE_BOT, false, data, data, .Null, ask.json)?
+        let result = pace_report(root, game.name, kiln.base.text(data, "target"), at, kiln.host.computer_revision(root), PACE_BOT, false, data, data, .Null, ask.json)?
         results.push(result)
         if kiln.base.text(data, "content") != content_digest(root, project)? { std.sys.Stdio.eprintln("The game has changed since. This measurement belongs to other content.") }
     } else {
-        let job = PaceJob { root: root.clone(), project: project.clone(), options: ask.clone(), tape: move tape, here: computer_here(),
-            content: content_digest(root, project)?, revision: computer_revision(root), paint: .Null }
+        let job = PaceJob { root: root.clone(), project: project.clone(), options: ask.clone(), tape: move tape, here: kiln.host.computer_here(),
+            content: content_digest(root, project)?, revision: kiln.host.computer_revision(root), paint: .Null }
         job.paint = pace_survey(job)?
         if !ask.json && !job.paint.is_null() { std.sys.Stdio.write_out("${pace_paint_text(job.paint)}\n")? }
         if kiln.base.among(ask.on, "mac") { results.push(pace_mac(job)?) }
@@ -162,7 +162,7 @@ priv struct PaceWatch { at: str, next: u64, loads: Vec<std.json.Value> = [] }
 
 /// The first load average, just before the run, every fifteen seconds during it and once more when it ends.
 priv fn pace_load(mut watch: PaceWatch) needs { std.sys.Process } {
-    let line = if player_mac() { computer_told("sysctl", ["-n", "vm.loadavg"]) } else { computer_line("/proc/loadavg") }
+    let line = if player_mac() { kiln.host.computer_told("sysctl", ["-n", "vm.loadavg"]) } else { kiln.host.computer_line("/proc/loadavg") }
     for part in line.split(" ") {
         let load = std.num.parse_f64(part) ?? continue
         watch.loads.push(report_round(load, 2))
@@ -171,14 +171,14 @@ priv fn pace_load(mut watch: PaceWatch) needs { std.sys.Process } {
 }
 
 priv fn pace_begin() -> PaceWatch needs { std.sys.Clock, std.sys.Process } {
-    let watch = PaceWatch { at: "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z", next: std.sys.Clock.now() + 15 * SERVE_SECOND }
+    let watch = PaceWatch { at: "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z", next: std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND }
     pace_load(mut watch)
     watch
 }
 
 priv fn pace_sample(mut watch: PaceWatch) needs { std.sys.Clock, std.sys.Process } {
     if std.sys.Clock.now() < watch.next { return }
-    watch.next = std.sys.Clock.now() + 15 * SERVE_SECOND
+    watch.next = std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND
     pace_load(mut watch)
 }
 
@@ -245,8 +245,8 @@ priv fn pace_report(root: str, game: str, on: str, at: str, revision: std.json.V
     for key in PACE_RAW { add(mut receipt, raw, key) }
     let folder = "$root/.rend/pace/$game"
     let name = "${at.replace(":", "-").replace(".", "-")}-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(folder)?
-    live_write("$folder/$name.json", std.bytes.of_str("${receipt.finish().encode()}\n"))?
+    kiln.host.make_folder(folder)?
+    kiln.host.write_new("$folder/$name.json", std.bytes.of_str("${receipt.finish().encode()}\n"))?
     if !json { std.sys.Stdio.write_out("${pace_explain(report)}\n") ?? fail kiln.base.Invalid { message: "Could not print the measurement" } }
     report
 }

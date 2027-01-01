@@ -4,7 +4,7 @@ namespace projects
 
 priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
-    let bytes = kiln.base.tape_whole(tape_format(q.project), player_bytes(q.file)?)?
+    let bytes = kiln.base.tape_whole(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
     let tape = kiln.base.tape_open(tape_format(q.project), bytes)?
     let app = ""
     let page = ""
@@ -20,12 +20,12 @@ priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.js
         page = kiln.base.path_resolve(root, html_build(root, q.project, options.finish())?)
     }
 
-    build_make(parent)?
+    kiln.host.make_folder(parent)?
     let folder = "$parent/${kiln.base.text(q.project, "name")}-${live_id()?}"
     try { std.sys.Fs.create_dir_mode(folder, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", folder) }
     let extension = kiln.base.text(kiln.base.field(q.project, "tape"), "extension")
     let file = "$folder/original.$extension"
-    live_write(file, bytes)?
+    kiln.host.write_new(file, bytes)?
     let wanted = q.given.lookup("browser") ?? ""
     let out = std.json.object()
     out.push("folder", kiln.base.string_value(folder))
@@ -35,10 +35,10 @@ priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.js
         } else if page == "" || wanted != "" && name != wanted { continue }
         let dir = "$folder/$name"
         try {
-            build_make(dir)?
+            kiln.host.make_folder(dir)?
             let seen = if name == "macos" { replay_mac(root, q.project, app, file, dir, tape)? }
                 else { replay_web(root, q.project, name, page, dir, tape)? }
-            let saved = player_bytes("$dir/recording.$extension")?
+            let saved = kiln.host.read_bytes("$dir/recording.$extension")?
             let recording = replay_saved(tape_format(q.project), tape, bytes, saved, dir)?
             out.push(name, kiln.base.with_field(seen, "recording", kiln.base.string_value(recording)))
         } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$message\nThe incomplete evidence is in $folder" } }
@@ -78,7 +78,7 @@ priv fn replay_window(program: str, file: str, folder: str, ticks: u64)
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
         ?? fail kiln.base.Invalid { message: "Cannot start $program" }
     let seconds = 60 + (ticks + 39) / 40
-    if (child.wait_within(seconds * SERVE_SECOND) ?? .None).is_none() {
+    if (child.wait_within(seconds * kiln.host.SERVE_SECOND) ?? .None).is_none() {
         child.abort()
         fail kiln.base.Invalid { message: "The Mac player did not finish in $seconds seconds. A Mac window needs an unlocked, visible display." }
     }
@@ -107,7 +107,7 @@ priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, fold
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let program = "$app/Contents/MacOS/${kiln.base.text(project, "title")}"
     replay_window(program, file, folder, tape.length.to_u64())?
-    let names = [entry.name.clone() for entry in path_list(folder)?]
+    let names = [entry.name.clone() for entry in kiln.host.list(folder)?]
     let shots = replay_surfaces(names, tape.length.to_u64())?
     let packed = kiln.base.truthy(kiln.base.field(project, "presentation"))
     let witness = witness_open(root, project, tape)?
@@ -115,8 +115,8 @@ priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, fold
     let most = 0.0f64
     for (tick, alpha) in shots {
         let name = "$tick-$alpha"
-        let pixels = player_bytes("$folder/$name.bgra")?
-        let packets: Vec<u8> = if packed { player_bytes("$folder/$name.packets")? } else { [] }
+        let pixels = kiln.host.read_bytes("$folder/$name.bgra")?
+        let packets: Vec<u8> = if packed { kiln.host.read_bytes("$folder/$name.packets")? } else { [] }
         most = std.f64.max(most, witness_check(mut witness, tape, tick, alpha, [], pixels, packets, "Mac at $name", true)?)
     }
     let out = std.json.object()

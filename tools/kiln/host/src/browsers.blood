@@ -1,12 +1,12 @@
 // Finds a browser on this computer for the checks and measurements that play in one. No picture that ./rend makes needs it.
-namespace projects
+namespace kiln.host
 
 /// Browsers that are installed for everyone, on a Mac and on Linux.
 priv const BROWSER_APPS: [str; 4] = ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"]
 priv const BROWSER_NAMES: [str; 6] = ["google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
 
 /// The newest browser of a folder that Playwright fills. Its small one without windows starts fastest.
-priv fn browser_cached(folder: str) -> Option<str> needs { std.sys.Fs } {
+pub fn browser_cached(folder: str) -> Option<str> needs { std.sys.Fs } {
     let best = 0u64
     for entry in std.sys.Fs.list(folder) ?? [] {
         if entry.name.starts_with("chromium_headless_shell-") { best = std.num.max(best, std.num.parse_u64(entry.name[24..]) ?? 0) }
@@ -23,14 +23,14 @@ priv fn browser_cached(folder: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The folder that Playwright fills with browsers.
-priv fn browser_folder() -> str needs { std.sys.Env } {
+pub fn browser_folder() -> str needs { std.sys.Env } {
     let folder = std.sys.Env.var("PLAYWRIGHT_BROWSERS_PATH") ?? ""
     if folder != "" && folder != "0" { return folder }
     let home = std.sys.Env.var("HOME") ?? ""
     if std.sys.Env.var("REND_OS") == .Some("darwin") { "$home/Library/Caches/ms-playwright" } else { "$home/.cache/ms-playwright" }
 }
 
-priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+pub fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     if std.sys.Env.var("REND_BROWSER") is .Some(file) { if file != "" { return file } }
     let home = std.sys.Env.var("HOME") ?? ""
     let mac = std.sys.Env.var("REND_OS") == .Some("darwin")

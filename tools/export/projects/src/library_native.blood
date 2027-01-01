@@ -31,7 +31,7 @@ priv fn library_packed(root: str, project: std.json.Value) -> Vec<u8>
     pictures.sort_by_key(|one| one.id)
     let store = pages_open(root)?
     let pages: Vec<Vec<u8>> = []
-    for one in pictures { pages.push(pages_get(store, .Library, player_bytes("$root/${one.file}")?)?) }
+    for one in pictures { pages.push(pages_get(store, .Library, kiln.host.read_bytes("$root/${one.file}")?)?) }
     library_joined(library_table(root, project, pictures)?, pages)?
 }
 

@@ -157,7 +157,7 @@ priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sy
             after.insert(settings, stage_manifest(package))
             for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let staged = stage_path(root, name, home, path)
-                let text = path_read(kiln.base.path_resolve(root, path))?
+                let text = kiln.host.read_text(kiln.base.path_resolve(root, path))?
                 if from == home { own.push(staged.clone()) }
                 before.insert(staged.clone(), text.clone())
                 after.insert(staged, text)
@@ -173,7 +173,7 @@ priv fn knob_game(root: str, project: std.json.Value) -> KnobGame needs { std.sy
     }
     if kiln.base.field(plan, "adapter").as_bool() ?? false {
         let path = kiln.base.path_join(g.home, "session.blood")
-        g.adapter = .Some(knob_file(path, path_read(kiln.base.path_resolve(root, path))?))
+        g.adapter = .Some(knob_file(path, kiln.host.read_text(kiln.base.path_resolve(root, path))?))
     }
     g
 }

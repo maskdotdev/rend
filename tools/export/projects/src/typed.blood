@@ -35,12 +35,12 @@ priv const TYPED_LIMIT: u64 = 300_000_000_000
 priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "")
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let check = if recorder == "" {
-        typed_entry(path_read(kiln.base.path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
+        typed_entry(kiln.host.read_text(kiln.base.path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
     } else { "" }
     let main = kiln.base.path_join(source, typed_exporter(recorder))
     let settings = kiln.base.path_join(source, TYPED_MANIFEST)
-    let entry = path_read(main)?
-    let manifest = path_read(settings)?
+    let entry = kiln.host.read_text(main)?
+    let manifest = kiln.host.read_text(settings)?
     let out = kiln.base.path_join(source, "worker_entry/$TYPED_OUT")
     let checked = try { typed_check(project, compiler, source, out, room, check, recorder)? }
     // The compiler's cache in the same workspace stays sound. The next build sees the sources it knows.
@@ -92,7 +92,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     let program = if recorder == "" { kiln.base.path_join(out, "check") } else { recorder.clone() }
     let dirt = kiln.base.path_join(out, "dirt")
     let exporter = kiln.base.path_join(source, typed_exporter(recorder))
-    let main = if recorder != "" { path_read(exporter)? }
+    let main = if recorder != "" { kiln.host.read_text(exporter)? }
         else { "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n" }
     try {
         std.sys.Fs.make_dir_all(out)?
@@ -106,16 +106,16 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     for flag in session_flags(recorder != "") { build.push(flag.clone()) }
     for flag in ["--emit-header", header.clone(), "-o", library] { build.push(flag.clone()) }
     typed_build(compiler, build, source)?
-    let text = path_read(header)?
+    let text = kiln.host.read_text(header)?
     // Publish the exact layout next to its executable, including for older revisions.
     if recorder != "" {
         let beside = std.path.parent(recorder) ?? out.clone()
-        build_write(kiln.base.path_join(beside, "game.h"), text)?
+        kiln.host.write_text(kiln.base.path_join(beside, "game.h"), text)?
         let facts = kiln.base.field(kiln.base.field(kiln.base.field(project, "messages"), "server"), "facts")
         if facts.len() > 0 {
             let known = std.json.object()
             known.push("facts", facts)
-            build_write(kiln.base.path_join(beside, "world.json"), "${known.finish().encode()}\n")?
+            kiln.host.write_text(kiln.base.path_join(beside, "world.json"), "${known.finish().encode()}\n")?
         }
     }
     let (types, size) = typed_shape(project, text)?
@@ -162,7 +162,7 @@ priv fn typed_shape(project: std.json.Value, header: str) -> (Map<str, TypedLayo
 priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let all: Vec<str> = ["build"]
     for arg in args { all.push(arg.clone()) }
-    let built = typed_run(compiler, build_cached(all), source)?
+    let built = typed_run(compiler, kiln.host.cached(all), source)?
     if built.status != .Code(0) {
         fail kiln.base.Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
     }

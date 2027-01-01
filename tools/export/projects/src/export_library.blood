@@ -144,7 +144,7 @@ priv fn export_library_files(library: ExportLibrary, folder: str) needs { std.sy
     for i in 0..library.pictures.len() {
         let one = library.pictures[i]
         if !known.contains(one.file) {
-            let bytes = player_bytes("$folder/${one.file}")?
+            let bytes = kiln.host.read_bytes("$folder/${one.file}")?
             let sides = pages_header(bytes, one.file.ends_with(".png")) ?? fail kiln.base.Invalid { message: "${one.file} is not a still PNG or WebP" }
             // The header says how much there is to unpack, so nothing larger than the table allows gets that far.
             export_need(sides == (one.width, one.height), "${one.file} has another size than the library says")?
@@ -165,7 +165,7 @@ priv fn export_library_source(root: str, project: std.json.Value, made: [Library
     export_need(wanted.len() == made.len(), "the page has ${made.len()} of ${wanted.len()} pictures of the library")?
     for i in 0..wanted.len() {
         let one = wanted[i]
-        let file = export_file("", player_bytes("$root/${one.file}")?)
+        let file = export_file("", kiln.host.read_bytes("$root/${one.file}")?)
         let path = "files/${file.sha256[0..24]}${one.file[one.file.rfind(".") ?? 0..]}"
         export_need(one.id == made[i].id && path == made[i].file, "the page has another picture for ${one.file}")?
     }

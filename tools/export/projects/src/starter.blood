@@ -43,7 +43,7 @@ priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.F
             "struct", "test", "true", "while"], name) {
             fail kiln.base.Invalid { message: "$name is reserved. Choose another name with --name." }
         }
-        if path_exists(kiln.base.path_join(root, path_named(root, name)?.home)) {
+        if kiln.host.exists(kiln.base.path_join(root, path_named(root, name)?.home)) {
             fail kiln.base.Invalid { message: "The name $name is taken. Choose another with --name." }
         }
         let game = Found { name: name.clone(), home: kiln.base.path_relative(root, folder) }
@@ -101,28 +101,28 @@ priv fn starter_write(root: str, game: Found, quality: str, display: str) needs 
     let source = kiln.base.path_join(root, "templates/lantern")
     let files: Vec<(str, str)> = []
     let title = "${std.text.upper(name[0..1])}${name[1..]}"
-    let config = path_read("$source/export.json")?.replace("org.example.lantern", "org.example.$name").replace("Lantern", title)
+    let config = kiln.host.read_text("$source/export.json")?.replace("org.example.lantern", "org.example.$name").replace("Lantern", title)
     if display != "" { config = config.replace("\"display\": \"$title\"", "\"display\": ${kiln.base.string_value(display).encode()}") }
     let detail = if quality == "light" { "0" } else if quality == "shader" { "2" } else { "1" }
     if quality == "shader" {
-        files.push(("pond.frag", path_read("$root/templates/materials/pond.frag")?))
+        files.push(("pond.frag", kiln.host.read_text("$root/templates/materials/pond.frag")?))
         config = config.replace(r#""quads": 2048"#, r#""quads": 2048, "fragment": ["pond.frag"]"#)
     }
     files.push(("export.json", config))
-    files.push(("sound.json", path_read("$source/sound.json")?))
+    files.push(("sound.json", kiln.host.read_text("$source/sound.json")?))
     for file in ["lantern", "lantern_tests", "lettering", "scene"] {
         let path = "src/$file.blood"
-        let text = path_read("$source/$path")?.replace("namespace lantern", "namespace $name")
+        let text = kiln.host.read_text("$source/$path")?.replace("namespace lantern", "namespace $name")
         if file == "scene" { text = text.replace("const DETAIL: u32 = 1", "const DETAIL: u32 = $detail") }
         files.push((path, text))
     }
-    files.push(("package.blood", path_read("$source/package.blood")?.replace("lantern", name)))
+    files.push(("package.blood", kiln.host.read_text("$source/package.blood")?.replace("lantern", name)))
     try { std.sys.Fs.create_dir_mode(folder, 448)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind == .Exists { fail kiln.base.Invalid { message: "$folder already exists. Choose a new directory." } }
             fail kiln.base.path_failure(kind, "mkdir", folder)
         },
     }
-    build_make("$folder/src")?
-    for file in files { build_write("$folder/${file.0}", file.1)? }
+    kiln.host.make_folder("$folder/src")?
+    for file in files { kiln.host.write_text("$folder/${file.0}", file.1)? }
 }

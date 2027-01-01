@@ -25,7 +25,7 @@ priv fn store_open(dir: str) -> Store needs { std.sys.Fs } fails { kiln.base.Inv
         std.sys.IoError { kind, .. } => fail kiln.base.Invalid { message: "Could not lock $file. ${kiln.base.path_failure(kind, "lock", file).message}" }
     }
     // Only a crash leaves these behind. The lock proves that nobody writes them now.
-    for entry in path_list(dir)? {
+    for entry in kiln.host.list(dir)? {
         if entry.name.ends_with(STORE_DRAFT) && store_named(entry.name[0..entry.name.len() - STORE_DRAFT.len()]) {
             let _ = std.sys.Fs.remove("$dir/${entry.name}") ?? ()
         }
@@ -44,7 +44,7 @@ priv fn store_named(name: str) -> bool { name == STORE_STATE || release_hash(nam
 priv fn store_make(dir: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let missing: Vec<str> = []
     let at = dir.clone()
-    while at != "" && !path_exists(at) { missing.push(at.clone()); at = kiln.base.path_folder(at) }
+    while at != "" && !kiln.host.exists(at) { missing.push(at.clone()); at = kiln.base.path_folder(at) }
     missing.reverse()
     for one in missing {
         try { std.sys.Fs.create_dir_mode(one, STORE_FOLDER)? } catch {

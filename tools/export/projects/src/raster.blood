@@ -87,5 +87,5 @@ priv fn raster_painter(mut files: Map<str, str>, root: str, project: std.json.Va
     names.insert("HEIGHT", "${single_number(project, "height")}")
     files.insert("shade", code)
     files.insert("meter_packets", stage_fill(raster_edges(single_template(root, "meter_packets")?, names)?, names)?)
-    files.insert("camera", stage_fill(path_read("$root/$PAINTER_HOME/packets.blood.in")?, names)?)
+    files.insert("camera", stage_fill(kiln.host.read_text("$root/$PAINTER_HOME/packets.blood.in")?, names)?)
 }

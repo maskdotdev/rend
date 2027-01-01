@@ -88,10 +88,10 @@ priv fn updates_follow(kind: str) -> str
     said.push("${updates_turn(mut it, mut play)?} ${updates_heard()}")
 
     // What is wrong with a feed is said once.
-    let _ = build_rename("$feed/feed/state.json", "$dir/state.json")?
+    let _ = kiln.host.rename("$feed/feed/state.json", "$dir/state.json")?
     said.push("${updates_turn(mut it, mut play)?} ${updates_heard().starts_with("refused")}")
     said.push("${updates_turn(mut it, mut play)?} ${updates_heard()}")
-    let _ = build_rename("$dir/state.json", "$feed/feed/state.json")?
+    let _ = kiln.host.rename("$dir/state.json", "$feed/feed/state.json")?
 
     // Progress in the last moment before the window closes is not lost.
     let _ = page_look(mut play.client.pages[0], "function () { earn(); earn() }", PAGE_ANSWER)?

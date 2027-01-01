@@ -14,9 +14,9 @@ priv fn test_stage(root: str, game: Found, project: std.json.Value) -> str needs
     let members = stage_game(root, project, plan, true, mut files)?
     files.insert("workspace.blood", stage_workspace(members))
     let lock = "$root/package.lock"
-    if path_exists(lock) { files.insert("package.lock", path_read(lock)?) }
+    if kiln.host.exists(lock) { files.insert("package.lock", kiln.host.read_text(lock)?) }
     let stage = "$root/.rend/tests/${game.name}"
-    build_make(stage)?
+    kiln.host.make_folder(stage)?
     let own = try { std.sys.Fs.resolve(stage)? == "${std.sys.Fs.resolve(root)?}/.rend/tests/${game.name}" } catch {
         std.sys.IoError { kind, path } => fail kiln.base.path_failure(kind, "realpath", path)
     }

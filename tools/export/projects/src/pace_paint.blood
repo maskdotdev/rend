@@ -7,10 +7,10 @@ priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
     let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend pace to select the compiler" }
     let exe = build_worker(job.root, job.project, compiler, true)?
     let dir = export_scratch(job.root, "paint")?
-    defer { let _ = try build_clear(dir) }
+    defer { let _ = try kiln.host.remove(dir) }
     let ask = PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
     let _ = record_run(job.root, exe, ask, "-", "$dir/tape")?
-    kiln.base.tape_open(tape_format(job.project), player_bytes("$dir/tape")?)?
+    kiln.base.tape_open(tape_format(job.project), kiln.host.read_bytes("$dir/tape")?)?
 }
 
 /// A change to the clock alone does not move a picture.

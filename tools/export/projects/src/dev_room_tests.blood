@@ -39,11 +39,11 @@ test "dev room: only the page of a player gets to the door" {
         other.origin = .Some("http://evil.example")
         assert dev_ask(mut s, other) == "403 Origin refused."
         for path in ["/room", "/5/room", "/3/rooms"] { assert dev_ask(mut s, dev_post(path, "", "")) == "405 Not allowed." }
-        assert dev_ask(mut s, ServeRequest { path: "/3/room" }) == "404 Not found."
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/3/room" }) == "404 Not found."
         assert s.party.knocks.is_empty() && s.waiting.is_empty()
         // A preview without a room has no door.
         let alone = dev_example()
-        assert dev_ask(mut alone, dev_post("/1/room", "", "")) == "405 Not allowed." && dev_ask(mut alone, ServeRequest { path: "/1/", query: "seed=1" }) == "404 Not found."
+        assert dev_ask(mut alone, dev_post("/1/room", "", "")) == "405 Not allowed." && dev_ask(mut alone, kiln.host.ServeRequest { path: "/1/", query: "seed=1" }) == "404 Not found."
     } }
 }
 
@@ -52,16 +52,16 @@ test "dev room: every player has a page, and it may reach the room and nothing e
         let s = dev_party_example()
         s.page = .Some(DevPage { revision: DEV_FIRST, html: [65] })
         for (path, query, place) in [("/", "", "/1/?seed=7"), ("/3/", "", "/3/?seed=7"), ("/4/", "seed=no", "/4/?seed=7")] {
-            let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: path.clone(), query: query.clone() }) ?? serve_plain(0, "")
+            let reply = dev_route(mut s, kiln.host.ServeRequest { method: "GET", host: "127.0.0.1:8460", path: path.clone(), query: query.clone() }) ?? kiln.host.serve_plain(0, "")
             assert "${reply.status} ${reply.headers[reply.headers.len() - 1].1}" == "302 $place"
         }
-        let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/2/", query: "seed=1" }) ?? serve_plain(0, "")
+        let reply = dev_route(mut s, kiln.host.ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/2/", query: "seed=1" }) ?? kiln.host.serve_plain(0, "")
         assert reply.status == 200 && reply.headers[1].1.contains("connect-src 'self' blob: ws://127.0.0.1:9003/; base-uri 'none'")
-        assert !serve_policy(.Null).contains("ws:")
-        assert dev_ask(mut s, ServeRequest { path: "/2/$DEV_FIRST.art" }).starts_with("200 ")
+        assert !kiln.host.serve_policy(.Null).contains("ws:")
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/2/$DEV_FIRST.art" }).starts_with("200 ")
         s.page = .None
-        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=1" }) == "404 Not found."
-        assert dev_ask(mut s, ServeRequest { path: "/2/", query: "seed=1", link: 5 }) == "waits" && s.waiting == [5]
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/", query: "seed=1" }) == "404 Not found."
+        assert dev_ask(mut s, kiln.host.ServeRequest { path: "/2/", query: "seed=1", link: 5 }) == "waits" && s.waiting == [5]
     } }
 }
 
@@ -108,16 +108,16 @@ priv fn dev_room_ended(code: u8, said: str) -> std.sys.Output { std.sys.Output {
 test "dev room: a match that ends and a room that breaks are told apart, and both leave their recording" {
     provide { std.sys.MemFs } {
         let s = dev_party_example()
-        build_make(s.party.dir)?
-        build_write("${s.party.dir}/server-1.rpc", "RPC1")?
+        kiln.host.make_folder(s.party.dir)?
+        kiln.host.write_text("${s.party.dir}/server-1.rpc", "RPC1")?
         dev_room_over(mut s, dev_room_ended(0, ""), 0)
         assert s.said == ["room   recorded. See it with ./rend replay duck .rend/pixels/rooms/pond/played/1", "room   ended its match, and a new one waits for its first player"]
-        assert path_read("/r/.rend/pixels/rooms/pond/played/1")? == "RPC1" && s.party.port == 0 && s.party.tries == 0
+        assert kiln.host.read_text("/r/.rend/pixels/rooms/pond/played/1")? == "RPC1" && s.party.port == 0 && s.party.tries == 0
         // A room that nobody entered has an empty one.
         s.said = []
         s.party.life = 2
         s.party.runs = ""
-        build_write("${s.party.dir}/server-2.rpc", "")?
+        kiln.host.write_text("${s.party.dir}/server-2.rpc", "")?
         dev_room_over(mut s, dev_room_ended(0, ""), 0)
         assert s.said == ["room   has new rules and waits for its first player"]
         // Three failures in a row are enough, until an edit makes another program.
@@ -148,7 +148,7 @@ test "dev room: a room that always fails is left alone until the next edit" {
         let s = dev_party_example()
         s.party.exe = "/usr/bin/true"
         s.party.dir = ""
-        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        let run = DevRun { server: Vec.new_linear<kiln.host.Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
         s.party.tries = 3
         let left = try { dev_room(mut s, mut run)?; run.children.len() }
         s.party.tries = 2
@@ -161,9 +161,9 @@ test "dev room: a room that always fails is left alone until the next edit" {
 test "dev room: only the last recordings stay" {
     provide { std.sys.MemFs } {
         let p = dev_party_example().party
-        build_make(p.dir)?
+        kiln.host.make_folder(p.dir)?
         for i in 1u64..12 {
-            build_write("${p.dir}/server-1.rpc", "$i")?
+            kiln.host.write_text("${p.dir}/server-1.rpc", "$i")?
             assert dev_room_kept("/r", p) == .Some(".rend/pixels/rooms/pond/played/$i")
         }
         let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list("/r/.rend/pixels/rooms/pond/played")?]
@@ -175,20 +175,20 @@ test "dev room: only the last recordings stay" {
 test "dev room: a room is ready when this life of it says so" {
     provide { std.sys.MemFs } {
         let p = DevParty { dir: "/room", life: 2 }
-        build_make("/room")?
-        for (file, text) in [("room-1", "5"), ("port", "9001"), ("desk", "9002\n")] { build_write("/room/$file", text)? }
+        kiln.host.make_folder("/room")?
+        for (file, text) in [("room-1", "5"), ("port", "9001"), ("desk", "9002\n")] { kiln.host.write_text("/room/$file", text)? }
         dev_room_ready(mut p)
         assert p.port == 0 // the ports are those of the life before
-        build_write("/room/room-2", "6")?
-        build_write("/room/desk", "")?
+        kiln.host.write_text("/room/room-2", "6")?
+        kiln.host.write_text("/room/desk", "")?
         dev_room_ready(mut p)
         assert p.port == 0 // half written
-        build_write("/room/desk", "9002\n")?
+        kiln.host.write_text("/room/desk", "9002\n")?
         dev_room_ready(mut p)
         assert p.port == 9001 && p.desk == 9002
         assert dev_line_heard("/room") == ""
         for (said, want) in [("ws://127.0.0.1:71", ""), ("ws://127.0.0.1:7100/ leads to ws://127.0.0.1:9001", "ws://127.0.0.1:7100/"), ("rend: no room", "")] {
-            build_write("/room/line", said)?
+            kiln.host.write_text("/room/line", said)?
             assert dev_line_heard("/room") == want
         }
     }
@@ -259,7 +259,7 @@ test "dev room: either half of an edit starts another match" {
 
 test "dev room: an edit makes another app, unless nobody has one any more" {
     provide { std.sys.MemFs } {
-        build_make("/r")?
+        kiln.host.make_folder("/r")?
         std.sys.write_text("/r/rules.blood", "a")?
         let s = dev_party_example()
         s.native = true
@@ -267,7 +267,7 @@ test "dev room: an edit makes another app, unless nobody has one any more" {
         s.home = "/r/preview"
         let next = "ba9876543210"
         dev_take(mut s, .Some(DevBuilt { next: DevRevision { revision: next.clone(), project: runs_moth() }, room: "/two" }), "", 1000)?
-        assert s.packs && s.current.revision == next && s.party.exe == "/two" && !path_exists("/r/preview/next")
+        assert s.packs && s.current.revision == next && s.party.exe == "/two" && !kiln.host.exists("/r/preview/next")
         // Only the last revision gets one.
         s.packs = false
         dev_packed_app(mut s, DEV_FIRST, "/old", "", false)
@@ -300,7 +300,7 @@ priv fn dev_until(mut s: Dev, mut run: DevRun, log: str, words: str) needs { std
     for _ in 0..1000u64 {
         dev_children(mut s, mut run)?
         dev_app_again(mut s, mut run)?
-        if (path_read(log) ?? "").contains(words) { return }
+        if (kiln.host.read_text(log) ?? "").contains(words) { return }
         std.sys.Clock.sleep(std.time.millis(10))
     }
     fail kiln.base.Invalid { message: "Nothing happened" }
@@ -313,9 +313,9 @@ test "dev room: the app before ends first, and the next one is the same player" 
         let dir = export_scratch(root, "stand-in")?
         for name in ["one", "two"] {
             let file = "$dir/$name/Contents/MacOS/Pond"
-            build_make(std.path.parent(file) ?? "")?
-            build_write(file, DEV_STAND_IN.replace("NAME", name).replace("DIR", dir))?
-            let _ = build_run("/bin/chmod", ["755", file], root)?
+            kiln.host.make_folder(std.path.parent(file) ?? "")?
+            kiln.host.write_text(file, DEV_STAND_IN.replace("NAME", name).replace("DIR", dir))?
+            let _ = kiln.host.run("/bin/chmod", ["755", file], root)?
         }
         let s = dev_party_example()
         s.web = false
@@ -323,8 +323,8 @@ test "dev room: the app before ends first, and the next one is the same player" 
         s.url = "http://127.0.0.1:1"
         s.home = "$dir/home"
         s.party.dir = ""
-        build_make(s.home)?
-        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        kiln.host.make_folder(s.home)?
+        let run = DevRun { server: Vec.new_linear<kiln.host.Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
         let log = "$dir/log"
         let done = try {
             s.bundle = "$dir/one"
@@ -335,7 +335,7 @@ test "dev room: the app before ends first, and the next one is the same player" 
             s.bundle = "$dir/two"
             s.live.busy = true
             dev_app_again(mut s, mut run)?
-            build_write("$dir/ask", "")?
+            kiln.host.write_text("$dir/ask", "")?
             dev_until(mut s, mut run, log, "here one")?
             s.live.busy = false
             dev_until(mut s, mut run, log, "begin two")?
@@ -343,8 +343,8 @@ test "dev room: the app before ends first, and the next one is the same player" 
         let (said, app, stopping) = (s.said.clone(), s.app, s.stopping)
         dev_close(mut s, move run)
         let told = "720 430 720 430 --seed 7 --room http://127.0.0.1:1/4/room"
-        let wrote = path_read(log) ?? ""
-        build_clear(dir)?
+        let wrote = kiln.host.read_text(log) ?? ""
+        kiln.host.remove(dir)?
         assert pond_said(done) == ""
         assert wrote == "begin one $told\nhere one\nend one\nbegin two $told\nend two\n"
         // The one before did not close, it was replaced.
@@ -360,23 +360,23 @@ priv const DEV_MEETS: [u64; 2] = [640, 360]
 priv const DEV_STATE: str = "window.rendTest ? [...rendTest.snapshot().slice(0, 2)].join() : ''"
 
 /// Leaves the title of the game, and waits for a place in the room.
-priv fn dev_enters(mut c: Chrome, tab: str, seat: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_enters(mut c: kiln.host.Chrome, tab: str, seat: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     c.until(tab, DEV_STATE, "0,0")?
     chrome_hold(mut c, tab, "Space")?
     c.until(tab, DEV_STATE, "2,$seat")?
 }
 
 /// Waits until the terminal says something with these words, and returns that line.
-priv fn dev_says(mut dev: PictureHost, words: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn dev_says(mut dev: kiln.host.Talk, words: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
     loop { let line = page_line(mut dev)?; if line.contains(words) { return line } }
 }
 
 /// Waits until the preview listens. Its launcher would miss a signal that comes earlier, and nobody would end it.
-priv fn dev_waits(mut dev: PictureHost) needs { std.sys.Process } { let _ = try { dev_says(mut dev, "\"urls\"")? } }
+priv fn dev_waits(mut dev: kiln.host.Talk) needs { std.sys.Process } { let _ = try { dev_says(mut dev, "\"urls\"")? } }
 
 /// The numbers at the start of a world, as a page has it now. In Orchard they are state, seat and tick, five for every
 /// walker, four for every leaf, five for every tree and every basket, three for every hat and then what the player has.
-priv fn dev_numbers(mut c: Chrome, tab: str) -> Vec<i64> needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn dev_numbers(mut c: kiln.host.Chrome, tab: str) -> Vec<i64> needs { std.sys.Process } fails { kiln.base.Invalid } {
     [std.num.parse_i64(word) ?? 0 for word in c.say(tab, "[...rendTest.snapshot().slice(0, 360)].join()")?.split(",")]
 }
 
@@ -386,7 +386,7 @@ priv const DEV_HIDES: str = "(w => w[8] && !w[12] ? '0' : '1')(rendTest.snapshot
 priv const DEV_APPLES: u64 = 356
 
 /// Where a point of the picture is on the page. The buttons for a finger may have made the picture smaller.
-priv fn dev_place(mut c: Chrome, tab: str, x: i64, y: i64) -> (u64, u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn dev_place(mut c: kiln.host.Chrome, tab: str, x: i64, y: i64) -> (u64, u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let said = c.say(tab, "(r => [r.x + $x * r.width / 640, r.y + $y * r.height / 360].map(Math.round).join())(document.querySelector('canvas').getBoundingClientRect())")?.split(",")
     if said.len() != 2 { fail kiln.base.Invalid { message: "The page has no picture" } }
     (std.num.parse_u64(said[0]) ?? 0, std.num.parse_u64(said[1]) ?? 0)
@@ -394,7 +394,7 @@ priv fn dev_place(mut c: Chrome, tab: str, x: i64, y: i64) -> (u64, u64) needs {
 
 /// The second player has nothing but a finger. They walk to a tree, throw what they picked there and hide, and the first
 /// one sees them hide.
-priv fn dev_picks(mut c: Chrome, tab: str, other: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_picks(mut c: kiln.host.Chrome, tab: str, other: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let kind = "touchStart"
     for _ in 0..60u64 {
         let w = dev_numbers(mut c, tab)?
@@ -429,7 +429,7 @@ priv fn dev_picks(mut c: Chrome, tab: str, other: str) needs { std.sys.Process, 
     c.until(other, DEV_HIDES, "0")?
 }
 
-priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_meeting(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, home: str, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let first = html_json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
     page_want("the number of windows", "${urls.len()}", "3")?
@@ -451,14 +451,14 @@ priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: st
     dev_enters(mut c, tabs[2], "2")?
     // An edit of the rules opens a room with them, and the pages come to it by themselves.
     let rules = "$home/room/src/orchard.blood"
-    let good = path_read(rules)?
-    build_write(rules, good.replace("const COOL: u32 = 30", "const COOL: u32 = 31"))?
-    if path_read(rules)? == good { fail kiln.base.Invalid { message: "The edit changed nothing" } }
+    let good = kiln.host.read_text(rules)?
+    kiln.host.write_text(rules, good.replace("const COOL: u32 = 30", "const COOL: u32 = 31"))?
+    if kiln.host.read_text(rules)? == good { fail kiln.base.Invalid { message: "The edit changed nothing" } }
     let recorded = dev_says(mut dev, "\"recording\"")?
     let _ = dev_says(mut dev, "has new rules")?
     let _ = dev_says(mut dev, "\"target\":\"web\"")?
     for i in 0..3u64 { dev_enters(mut c, tabs[2 - i], "$i")? } // whoever comes first has the first seat
-    build_write("$pictures/recording", kiln.base.text(html_json(recorded), "recording"))?
+    kiln.host.write_text("$pictures/recording", kiln.base.text(html_json(recorded), "recording"))?
 }
 
 priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { kiln.base.Invalid } { std.sys.Fs.write(file, bytes) ?? fail kiln.base.Invalid { message: "Cannot write $file" } }
@@ -471,8 +471,8 @@ priv fn dev_copy(root: str, name: str, room: str = "orchard") -> str needs { std
     dev_below("$root/tests/games/orchard", mut seen, mut files)
     for file in files {
         let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
-        if path_is_dir(file.path) { build_make(to)?; continue }
-        build_write(to, path_read(file.path)?.replace("orchard_window", name).replace("orchard", room))?
+        if path_is_dir(file.path) { kiln.host.make_folder(to)?; continue }
+        kiln.host.write_text(to, kiln.host.read_text(file.path)?.replace("orchard_window", name).replace("orchard", room))?
     }
     home
 }
@@ -484,19 +484,19 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
         let name = "orchard${std.sys.Process.pid()}"
         let home = dev_copy(root, name)?
         let pictures = "$root/.rend/qa/dev-room"
-        build_make(pictures)?
-        let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--players", "3", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
-        let said = match try { chrome_open()? } {
+        kiln.host.make_folder(pictures)?
+        let dev = kiln.host.talk(root, "$root/rend", ["dev", "./$home", "--players", "3", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { kiln.host.chrome_open()? } {
             .Err(kiln.base.Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_meeting(mut c, mut dev, "$root/$home", pictures)? }
-                let thrown = chrome_close(move c)
+                let thrown = kiln.host.chrome_close(move c)
                 "${pond_said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
-        picture_leave(move dev)
-        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        kiln.host.talk_end(move dev)
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { kiln.host.remove("$root/$folder")? }
         assert said == ""
         // Another test can play in this room at the same time. What belongs to a process that has ended is left behind.
         for entry in std.sys.Fs.list("$root/.rend/pixels/rooms/orchard")? {
@@ -508,29 +508,29 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
 }
 
 /// The second player has the Mac app, and ./rend live presses the key. Its window comes back where it was after an edit.
-priv fn dev_mixed(mut c: Chrome, mut dev: PictureHost, root: str, name: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_mixed(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, name: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let first = html_json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
     page_want("the pages and the seat of the app", "${urls.len()} ${kiln.base.whole(first, "app")}", "1 2")?
     let shared = ""
-    for entry in path_list("$root/.rend/pixels")? {
-        if (path_read("$root/.rend/pixels/${entry.name}/$DEV_LAUNCHED") ?? "").contains(name) { shared = "$root/.rend/pixels/${entry.name}" }
+    for entry in kiln.host.list("$root/.rend/pixels")? {
+        if (kiln.host.read_text("$root/.rend/pixels/${entry.name}/$DEV_LAUNCHED") ?? "").contains(name) { shared = "$root/.rend/pixels/${entry.name}" }
     }
     let tab = chrome_visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
     for turn in 0..2u64 {
         dev_enters(mut c, tab, "0")?
         for words in ["pause", "step 3 --keys Space", "resume"] {
-            let done = build_run("$root/rend", "live ./$home $words --target macos".split(" "), root)?
+            let done = kiln.host.run("$root/rend", "live ./$home $words --target macos".split(" "), root)?
             if done.status != 0 { fail kiln.base.Invalid { message: "live $words: ${done.err}" } }
         }
         c.until(tab, "'' + (rendTest.snapshot()[8] !== 0)", "true")?
         if turn == 1 { break }
-        build_write("$shared/place", "{{40, 90}, {480, 270}}")?
+        kiln.host.write_text("$shared/place", "{{40, 90}, {480, 270}}")?
         let rules = "$root/$home/room/src/orchard.blood"
-        build_write(rules, single_change(path_read(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
+        kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
         let told = html_json(dev_says(mut dev, "\"target\":\"native\"")?)
         page_want("the next app", "${kiln.base.flag(told, "ok")} ${kiln.base.flag(told, "closed")}", "true false")?
-        page_want("its place", path_read("$shared/place")?, "{{40, 90}, {480, 270}}")?
+        page_want("its place", kiln.host.read_text("$shared/place")?, "{{40, 90}, {480, 270}}")?
     }
 }
 
@@ -541,32 +541,32 @@ test "dev room: a page and the Mac app meet, and an edit brings both into the ne
         let name = "orchardapp${std.sys.Process.pid()}"
         let home = dev_copy(root, name)?
         // Its window takes neither the keyboard nor the mouse.
-        let dev = picture_host(root, "/usr/bin/env", ["REND_PREVIEW_QA=1", "$root/rend", "dev", "./$home", "--players", "2", "--target", "both", "--seed", "5", "--no-open", "--json"], "The preview")?
-        let said = match try { chrome_open()? } {
+        let dev = kiln.host.talk(root, "/usr/bin/env", ["REND_PREVIEW_QA=1", "$root/rend", "dev", "./$home", "--players", "2", "--target", "both", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { kiln.host.chrome_open()? } {
             .Err(kiln.base.Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_mixed(mut c, mut dev, root, name, home)? }
-                let thrown = chrome_close(move c)
+                let thrown = kiln.host.chrome_close(move c)
                 "${pond_said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
-        picture_leave(move dev)
-        let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
-        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        kiln.host.talk_end(move dev)
+        let left = kiln.host.run("/bin/ps", ["ax", "-o", "command"], "/")?
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { kiln.host.remove("$root/$folder")? }
         assert said == ""
         assert !left.out.contains(".rend/pixels/$name/")
     }
 }
 
 /// A finger on the picture, whose measure this is, or none.
-priv fn dev_finger(mut c: Chrome, tab: str, kind: str, x: u64, y: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn dev_finger(mut c: kiln.host.Chrome, tab: str, kind: str, x: u64, y: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let _ = c.order(tab, "Input.dispatchTouchEvent", "{\"type\":\"$kind\",\"touchPoints\":[${if kind == "touchEnd" { "" } else { "{\"x\":$x,\"y\":$y}" }}]}")?
 }
 
 /// Where a player of the arena stands, as a page has it now. Behind state, seat and tick a world has four words for every
 /// body: whether it is there, whose it is, and where.
-priv fn dev_stands(mut c: Chrome, tab: str, seat: u64) -> (i64, i64) needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn dev_stands(mut c: kiln.host.Chrome, tab: str, seat: u64) -> (i64, i64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let said = c.say(tab, "[...rendTest.snapshot().slice(${seat * 4 + 3}, ${seat * 4 + 7})].join()")?.split(",")
     if said.len() != 4 || said[0] != "1" { fail kiln.base.Invalid { message: "Seat $seat is not in the picture" } }
     (std.num.parse_i64(said[2]) ?? 0, std.num.parse_i64(said[3]) ?? 0)
@@ -577,7 +577,7 @@ priv fn dev_near(who: str, at: (i64, i64), x: i64, y: i64) fails { kiln.base.Inv
     if (at.0 / 64 - x).abs() > 6 || (at.1 / 64 - y).abs() > 6 { fail kiln.base.Invalid { message: "$who should be at $x,$y and is at ${at.0 / 64},${at.1 / 64}" } }
 }
 
-priv fn dev_ring(mut c: Chrome, mut dev: PictureHost, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_ring(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let urls = kiln.base.strings(kiln.base.field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..4u64 {
@@ -606,24 +606,24 @@ test "dev room: a second game takes the same way, with keys and with a finger" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let pictures = "$root/.rend/qa/dev-room"
-        build_make(pictures)?
-        let dev = picture_host(root, "$root/rend", ["dev", "./tests/games/ring", "--players", "4", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
-        let said = match try { chrome_open()? } {
+        kiln.host.make_folder(pictures)?
+        let dev = kiln.host.talk(root, "$root/rend", ["dev", "./tests/games/ring", "--players", "4", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { kiln.host.chrome_open()? } {
             .Err(kiln.base.Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_ring(mut c, mut dev, pictures)? }
-                let thrown = chrome_close(move c)
+                let thrown = kiln.host.chrome_close(move c)
                 "${pond_said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
-        picture_leave(move dev)
+        kiln.host.talk_end(move dev)
         assert said == ""
     }
 }
 
 /// Somebody plays for longer than two pieces and saves. The recording is all that is used afterwards.
-priv fn dev_reels(mut c: Chrome, mut dev: PictureHost, root: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn dev_reels(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let urls = kiln.base.strings(kiln.base.field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..2u64 {
@@ -644,30 +644,30 @@ test "dev room: what a page recorded in a room plays without it, from every piec
         let root = std.sys.Fs.resolve(".")?
         let name = "orchardreel${std.sys.Process.pid()}"
         let home = dev_copy(root, name)?
-        let settings = path_read("$root/$home/export.json")?
-        build_write("$root/$home/export.json", single_change(settings, "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?)?
-        let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--players", "2", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
-        let said = match try { chrome_open()? } {
+        let settings = kiln.host.read_text("$root/$home/export.json")?
+        kiln.host.write_text("$root/$home/export.json", single_change(settings, "\"tape\": { ", "\"tape\": { \"pieces\": 10, ")?)?
+        let dev = kiln.host.talk(root, "$root/rend", ["dev", "./$home", "--players", "2", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { kiln.host.chrome_open()? } {
             .Err(kiln.base.Invalid { message }) => { dev_waits(mut dev); message },
             .Ok(c) => {
                 let done = try { dev_reels(mut c, mut dev, root, home)? }
-                let thrown = chrome_close(move c)
+                let thrown = kiln.host.chrome_close(move c)
                 "${pond_said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
-        picture_leave(move dev)
+        kiln.host.talk_end(move dev)
         let shown: Vec<str> = []
         if said == "" {
             for part in ["", "--piece 1", "--piece 2", "--piece 2-", "--piece 3", "--piece 2-3 --at 600"] {
                 let args: Vec<str> = ["replay", "./$home", "$root/$home/one.orc"]
                 if part != "" { for word in part.split(" ") { args.push(word.clone()) } }
-                let done = build_run("$root/rend", args, root)?
+                let done = kiln.host.run("$root/rend", args, root)?
                 let (r, reel) = (html_json(done.out), kiln.base.field(html_json(done.out), "pieces"))
                 shown.push(if done.status == 0 { "${kiln.base.whole(reel, "from")}-${kiln.base.whole(reel, "to")} ${kiln.base.flag(r, "verified")}" } else { done.err })
             }
         }
-        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { kiln.host.remove("$root/$folder")? }
         assert said == ""
         assert shown == ["1-3 true", "1-1 true", "2-2 true", "2-3 true", "3-3 true", "2-3 true"]
     }
@@ -712,7 +712,7 @@ test "dev room: the bots and server end when the command closes its pipe" {
         let s = dev_party_example()
         s.party.dir = ""
         s.party.bots = 7
-        let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
+        let run = DevRun { server: Vec.new_linear<kiln.host.Serve>(), children: Vec.new_linear<DevChild>(), signals: std.sys.Signals.open([.Int])? }
         let done = try {
             dev_spawn(mut run, .Room, s.current, std.sys.command("/bin/cat"), "")?
             let waited = (run.children[0].child.wait_within(200 * DEV_MS) ?? .None).is_none()
@@ -726,7 +726,7 @@ test "dev room: the bots and server end when the command closes its pipe" {
 }
 
 /// A person sees the bot in the next seat move. A restored player has the same place after a restart and an edit.
-priv fn dev_with_bots(mut c: Chrome, mut dev: PictureHost, root: str, home: str, name: str, bots: u64, from: bool)
+priv fn dev_with_bots(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, home: str, name: str, bots: u64, from: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let first = html_json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
@@ -764,20 +764,20 @@ priv fn dev_with_bots(mut c: Chrome, mut dev: PictureHost, root: str, home: str,
         if turn == 3 { break }
         std.sys.Clock.sleep(std.time.millis(250))
         if turn == 0 {
-            let done = build_run("$root/rend", ["live", "./$home", "again"], root)?
+            let done = kiln.host.run("$root/rend", ["live", "./$home", "again"], root)?
             if done.status != 0 { fail kiln.base.Invalid { message: done.err.clone() } }
         } else if turn == 1 {
             let rules = "$root/$home/room/src/orchard.blood"
-            build_write(rules, single_change(path_read(rules)?, "const LONG: u32 = 108000", "const LONG: u32 = 420")?)?
+            kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "const LONG: u32 = 108000", "const LONG: u32 = 420")?)?
             let _ = dev_says(mut dev, "has new rules")?
         } else {
             let _ = dev_says(mut dev, "ended its match")?
             for _ in 0..100 {
-                if path_exists("$dir/room-4") { break }
+                if kiln.host.exists("$dir/room-4") { break }
                 std.sys.Clock.sleep(std.time.millis(30))
             }
         }
-        let counts = html_json(path_read("$dir/server-${turn + 1}.json")?)
+        let counts = html_json(kiln.host.read_text("$dir/server-${turn + 1}.json")?)
         page_want("tickets", "${kiln.base.whole(counts, "tickets")}", "${bots + 1}")?
         page_want("connections", "${kiln.base.whole(counts, "cutOff")}", "${bots + 1}")?
         page_want("newcomers", "${kiln.base.whole(counts, "joined")}", if from { "0" } else { "${bots + 1}" })?
@@ -790,11 +790,11 @@ priv fn dev_with_bots(mut c: Chrome, mut dev: PictureHost, root: str, home: str,
 priv fn dev_gone(root: str, name: str, pid: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let parent = ".rend/pixels/rooms/grove$name"
     for _ in 0..100 {
-        let left = build_run("/bin/ps", ["ax", "-o", "command"], "/")?
+        let left = kiln.host.run("/bin/ps", ["ax", "-o", "command"], "/")?
         if left.status != 0 { fail kiln.base.Invalid { message: left.err.clone() } }
         if !left.out.contains("$parent/dev-$pid-") {
             for (dir, prefix) in [(parent.clone(), "dev-$pid-"), (".rend/pixels", ".live-$name.$pid.")] {
-                for e in std.sys.Fs.list("$root/$dir") ?? [] { if e.name.starts_with(prefix) { build_clear("$root/$dir/${e.name}")? } }
+                for e in std.sys.Fs.list("$root/$dir") ?? [] { if e.name.starts_with(prefix) { kiln.host.remove("$root/$dir/${e.name}")? } }
             }
             return true
         }
@@ -810,35 +810,35 @@ test "dev room: bots play beside one window, come back after an edit and end wit
         let name = "pickers${std.sys.Process.pid()}"
         let home = dev_copy(root, name, "grove$name")?
         let file = "$root/.rend/qa/$name.rpc"
-        let made = build_run("$root/rend", ["room", "./$home", "--players", "8", "--seed", "5", "--seconds", "12", "--save", file.clone()], root)?
+        let made = kiln.host.run("$root/rend", ["room", "./$home", "--players", "8", "--seed", "5", "--seconds", "12", "--save", file.clone()], root)?
         assert made.status == 0
         let said = ""
         {
-            let c = chrome_open()?
-            errdefer { let _ = chrome_close(move c) }
+            let c = kiln.host.chrome_open()?
+            errdefer { let _ = kiln.host.chrome_close(move c) }
             for (bots, from) in [(15u64, false), (7, true)] {
                 let args: Vec<str> = ["dev", "./$home", "--players", "1", "--bots", "$bots", "--seed", "5", "--no-open", "--json"]
                 if from { for word in ["--from", file.clone(), "--at", "300", "--seat", "1", "--delay", "40", "--uneven", "5", "--loss", "1"] { args.push(word.clone()) } }
-                let dev = picture_host(root, "$root/rend", args, "The preview")?
+                let dev = kiln.host.talk(root, "$root/rend", args, "The preview")?
                 let pid = std.sys.IoChild.pid(dev.child).to_u64()
                 let done = try { dev_with_bots(mut c, mut dev, root, home, name, bots, from)? }
                 std.sys.Process.kill(pid, if from { 9 } else { std.os.SIGINT }) ?? ()
-                picture_leave(move dev)
+                kiln.host.talk_end(move dev)
                 said = pond_said(done)
                 if !dev_gone(root, name, pid)? { said = "A room with bots stayed behind. $said" }
                 if said != "" { break }
             }
-            said = "$said${chrome_close(move c)}"
+            said = "$said${kiln.host.chrome_close(move c)}"
         }
         if said == "" {
             let rules = "$root/$home/room/src/orchard.blood"
-            build_write(rules, single_change(path_read(rules)?, "pub seed: u64", "pub extra: u64 = 0, pub seed: u64")?)?
-            let refused = build_run("$root/rend", ["dev", "./$home", "--players", "1", "--from", file.clone(), "--at", "300", "--no-open"], root)?
+            kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "pub seed: u64", "pub extra: u64 = 0, pub seed: u64")?)?
+            let refused = kiln.host.run("$root/rend", ["dev", "./$home", "--players", "1", "--from", file.clone(), "--at", "300", "--no-open"], root)?
             if refused.status == 0 || !refused.err.contains("Cannot resume the recording") || !refused.err.contains("bytes long") {
                 said = "Expected a refusal about the size of the room, got ${refused.out}${refused.err}"
             }
         }
-        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name", ".rend/pixels/rooms/grove$name", ".rend/qa/$name.rpc"] { build_clear("$root/$folder")? }
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name", ".rend/pixels/rooms/grove$name", ".rend/qa/$name.rpc"] { kiln.host.remove("$root/$folder")? }
         assert said == ""
     }
 }

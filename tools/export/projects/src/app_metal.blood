@@ -10,7 +10,7 @@ priv const APP_NO_METAL: str = "compiles its shaders at the first launch, becaus
 /// The version of Apple's shader compiler, or nothing. Xcode installs it separately, so a Mac that builds games can be
 /// without it.
 priv fn app_compiler(root: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let asked = build_run("xcrun", ["-sdk", "macosx", "metal", "--version"], root)?
+    let asked = kiln.host.run("xcrun", ["-sdk", "macosx", "metal", "--version"], root)?
     if asked.killed || asked.status != 0 { "" } else { asked.out.trim().clone() }
 }
 
@@ -27,26 +27,26 @@ priv fn app_stages(root: str, quads: str) -> Vec<(str, str, Vec<str>)> {
 /// library into the player.
 priv fn app_quads(root: str, metal: str, sum: u64, folder: str, compiler: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    let cover = path_read("$root/$APP_COVER")?
+    let cover = kiln.host.read_text("$root/$APP_COVER")?
     let header = "$folder/quads_metal.h"
-    if compiler == "" { build_write(header, app_quads_header(metal, cover, sum, .None))?; return [] }
+    if compiler == "" { kiln.host.write_text(header, app_quads_header(metal, cover, sum, .None))?; return [] }
     let source = "$folder/quads.metal"
     let library = "$folder/quads.metallib"
-    build_write(source, metal)?
+    kiln.host.write_text(source, metal)?
     let link: Vec<str> = ["-sdk", "macosx", "metallib"]
     for one in app_stages(root, source) {
         let made = "$folder/${one.0}.air"
         let args: Vec<str> = ["-sdk", "macosx", "metal", "-mmacosx-version-min=15.0"]
         for flag in one.2 { args.push(flag.clone()) }
         for word in ["-c", one.1.clone(), "-o", made.clone()] { args.push(word.clone()) }
-        let done = build_run("xcrun", args, root)?
+        let done = kiln.host.run("xcrun", args, root)?
         if done.killed || done.status != 0 { fail kiln.base.Invalid { message: "the shaders do not compile: ${app_first_error("${done.out}${done.err}")}" } }
         link.push(made)
     }
     link.push("-o")
     link.push(library.clone())
     let _ = app_run("xcrun", link, root)?
-    build_write(header, app_quads_header(metal, cover, sum, .Some(std.hash.crc32(player_bytes(library)?).to_u64())))?
+    kiln.host.write_text(header, app_quads_header(metal, cover, sum, .Some(std.hash.crc32(kiln.host.read_bytes(library)?).to_u64())))?
     let out = [word.clone() for word in APP_SECTION]
     out.push(library)
     out

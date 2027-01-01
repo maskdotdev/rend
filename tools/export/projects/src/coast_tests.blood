@@ -44,7 +44,7 @@ priv fn cove_picture() -> kiln.art.Texture {
 test "coast: the atlas of the cove is what this file makes" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert kiln.art.texture_png(player_bytes("$root/tests/games/cove/atlas.png")?, "atlas")?.pixels == cove_picture().pixels
+        assert kiln.art.texture_png(kiln.host.read_bytes("$root/tests/games/cove/atlas.png")?, "atlas")?.pixels == cove_picture().pixels
     }
 }
 
@@ -60,7 +60,7 @@ priv fn cove_build(root: str, look: str = "") -> Pond needs { std.sys.Fs, std.sy
         project = pond_with(project, "presentation", kiln.base.field(shown, "presentation"))
     }
     let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
@@ -241,7 +241,7 @@ test "coast: a page draws the water like the painter" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let builds = [("cove", cove_build(root)?), ("moon", cove_build(root, "moon.frag")?)]
-        let c = chrome_open()?
+        let c = kiln.host.chrome_open()?
         let done = try {
             for (name, p) in builds {
                 let tab = chrome_visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
@@ -260,7 +260,7 @@ test "coast: a page draws the water like the painter" {
                 pond_agrees("$name at night", p.paint([list], pond_view([480, 320]))?[0], chrome_look(mut c, dark)?, 480)?
             }
         }
-        let thrown = chrome_close(move c)
+        let thrown = kiln.host.chrome_close(move c)
         assert pond_said(done) == ""
         assert thrown == ""
     }
@@ -273,7 +273,7 @@ test "coast: the renderer of the Mac player draws the water like the painter" {
         for look in ["", "moon.frag"] {
             let p = cove_build(root, look)?
             let dir = "$root/.rend/qa/cove-metal-${std.sys.Process.pid()}"
-            build_make(dir)?
+            kiln.host.make_folder(dir)?
             let done = try {
                 pond_metal(p, dir)?
                 for (name, list) in cove_lists(p)? { for zoom in [1u64, 2] {
@@ -281,7 +281,7 @@ test "coast: the renderer of the Mac player draws the water like the painter" {
                     pond_agrees("Metal $look $name at $zoom", painted[0], pond_mac(root, dir, list, [480, 320], zoom)?, 480 * zoom)?
                 } }
             }
-            build_clear(dir)?
+            kiln.host.remove(dir)?
             assert pond_said(done) == ""
         }
     }
@@ -295,19 +295,19 @@ test "coast: the renderer of the portable player draws the water like the painte
         for look in ["", "moon.frag"] {
             let p = cove_build(root, look)?
             let dir = "$root/.rend/qa/cove-opengl-${std.sys.Process.pid()}"
-            build_make(dir)?
+            kiln.host.make_folder(dir)?
             let done = try {
-                packet_publish("$dir/art", packet_prefix(player_bytes(art_build(root, p.project)?)?)?)?
+                kiln.host.publish("$dir/art", packet_prefix(kiln.host.read_bytes(art_build(root, p.project)?)?)?)?
                 for (name, list) in cove_lists(p)? {
-                    packet_publish("$dir/list", list)?
+                    kiln.host.publish("$dir/list", list)?
                     for zoom in [1u64, 2] {
                         let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
                         let painted = p.paint([list.clone()], pond_view([480, 320], zoom))?
-                        pond_agrees("OpenGL $look $name at $zoom", painted[0], player_bytes("$dir/rgba")?, 480 * zoom)?
+                        pond_agrees("OpenGL $look $name at $zoom", painted[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
                     }
                 }
             }
-            build_clear(dir)?
+            kiln.host.remove(dir)?
             assert pond_said(done) == ""
         }
     }

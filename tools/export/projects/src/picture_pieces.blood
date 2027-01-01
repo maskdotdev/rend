@@ -162,7 +162,7 @@ priv fn piece_told(key: [u32; 4]) -> str { "painter ${key[0]}, place ${key[1]}, 
 /// Starts the painter of a game.
 priv fn piece_artist(root: str, project: std.json.Value) -> PieceArtist
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let bytes = player_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
+    let bytes = kiln.host.read_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
     let m = kiln.wasm.read(bytes)?
     let machine = kiln.wasm.open(m, bytes)?
     let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
@@ -262,7 +262,7 @@ priv fn piece_files(root: str, project: std.json.Value, mut a: PieceArtist, stag
         for i in 0..count {
             if missing >> i & 1 == 0 { continue }
             let number = module_word(a.machine.memory, a.table, 3 * i)
-            let file = player_bytes("$root/${kiln.base.item(kiln.base.field(kiln.base.field(project, "pieces"), "files"), number - 1).as_str() ?? ""}")?
+            let file = kiln.host.read_bytes("$root/${kiln.base.item(kiln.base.field(kiln.base.field(project, "pieces"), "files"), number - 1).as_str() ?? ""}")?
             if file.len() != a.sizes[number - 1].to_u64() { fail kiln.base.Invalid { message: "A file of the painter changed meanwhile" } }
             a.machine.memory.copy_from_slice(a.room.at + module_word(a.machine.memory, a.table, 3 * i + 1), file, 0, file.len())
         }

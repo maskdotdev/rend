@@ -1,11 +1,11 @@
 // What this computer is, how it is powered and which commit it built, for the receipts that ./rend proof reads. It keeps
 // no name, serial number or address. What it cannot find out stays empty, and then a receipt proves nothing.
-namespace projects
+namespace kiln.host
 
 priv const COMPUTER_WAIT: u64 = 10_000_000_000
 
 /// What a program of the system prints, or nothing when it fails, hangs or is not there.
-priv fn computer_told(program: str, args: [str]) -> str needs { std.sys.Process } {
+pub fn computer_told(program: str, args: [str]) -> str needs { std.sys.Process } {
     let command = std.sys.command(program)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.timeout(mut command, COMPUTER_WAIT)
@@ -15,7 +15,7 @@ priv fn computer_told(program: str, args: [str]) -> str needs { std.sys.Process 
 }
 
 /// What stands after `name` and a separator on its line.
-priv fn computer_after(text: str, name: str, separator: str) -> str {
+pub fn computer_after(text: str, name: str, separator: str) -> str {
     for line in text.split("\n") {
         let row = line.trim()
         if !row.starts_with(name) { continue }
@@ -27,13 +27,13 @@ priv fn computer_after(text: str, name: str, separator: str) -> str {
 }
 
 /// The text between the first two of these marks.
-priv fn computer_between(text: str, open: str, close: str) -> str {
+pub fn computer_between(text: str, open: str, close: str) -> str {
     let from = text.find(open) ?? return ""
     let rest = text[from + open.len()..]
     rest[..rest.find(close) ?? 0].clone()
 }
 
-priv fn computer_here() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+pub fn computer_here() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     match std.os.target() { .MacOs => computer_mac(), .Linux => computer_linux(), _ => computer_value("", 0, "", "", "", false, "", "") }
 }
 
@@ -53,7 +53,7 @@ priv fn computer_value(platform: str, cores: u64, processor: str, model: str, os
     (move out).finish()
 }
 
-priv fn computer_mac() -> std.json.Value needs { std.sys.Process } {
+pub fn computer_mac() -> std.json.Value needs { std.sys.Process } {
     let settings = computer_told("pmset", ["-g"])
     let low = computer_after(settings, "lowpowermode", "")
     let mode = match (if low == "" { computer_after(settings, "powermode", "") } else { low }) { "0" => "automatic", "1" => "low", "2" => "high", _ => "" }
@@ -63,13 +63,13 @@ priv fn computer_mac() -> std.json.Value needs { std.sys.Process } {
 }
 
 /// These files say nothing true about their own length, so a program reads them.
-priv fn computer_line(file: str) -> str needs { std.sys.Process } { computer_told("cat", [file.clone()]) }
+pub fn computer_line(file: str) -> str needs { std.sys.Process } { computer_told("cat", [file.clone()]) }
 
-priv fn computer_linux() -> std.json.Value needs { std.sys.Fs, std.sys.Process } {
+pub fn computer_linux() -> std.json.Value needs { std.sys.Fs, std.sys.Process } {
     let mains = false
     let powered = false
     let supplies = "/sys/class/power_supply"
-    let names = try { path_list(supplies)? } catch { kiln.base.Invalid { .. } => [] }
+    let names = try { list(supplies)? } catch { kiln.base.Invalid { .. } => [] }
     for entry in names {
         if computer_line("$supplies/${entry.name}/type") != "Mains" { continue }
         mains = true
@@ -84,7 +84,7 @@ priv fn computer_linux() -> std.json.Value needs { std.sys.Fs, std.sys.Process }
 }
 
 /// The commit that was built and whether the files differ from it.
-priv fn computer_revision(root: str) -> std.json.Value needs { std.sys.Process } {
+pub fn computer_revision(root: str) -> std.json.Value needs { std.sys.Process } {
     let out = std.json.object()
     out.push("commit", kiln.base.string_value(computer_told("git", ["-C", root.clone(), "rev-parse", "HEAD"])))
     out.push("edited", .Bool { value: computer_told("git", ["-C", root.clone(), "status", "--porcelain", "--untracked-files=no"]) != "" })
@@ -93,12 +93,12 @@ priv fn computer_revision(root: str) -> std.json.Value needs { std.sys.Process }
 
 /// Keeps one receipt where ./rend proof looks for it and returns its path without the ending. The name holds the time
 /// and never a device. `beside` is a recording that belongs to it.
-priv fn computer_keep(root: str, game: str, at: str, receipt: std.json.Value, beside: [u8]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn computer_keep(root: str, game: str, at: str, receipt: std.json.Value, beside: [u8]) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let text = "${receipt.encode()}\n"
     let folder = ".rend/proof/$game"
     let name = "${at.replace(":", "-").replace(".", "-")}-${kiln.base.sha256_hex(std.bytes.of_str(text))[..8]}"
-    build_make("$root/$folder")?
-    if beside.len() > 0 { packet_publish("$root/$folder/$name.tape", beside)? }
-    packet_publish("$root/$folder/$name.json", std.bytes.of_str(text))?
+    make_folder("$root/$folder")?
+    if beside.len() > 0 { publish("$root/$folder/$name.tape", beside)? }
+    publish("$root/$folder/$name.json", std.bytes.of_str(text))?
     "$folder/$name"
 }

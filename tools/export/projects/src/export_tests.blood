@@ -408,8 +408,8 @@ test "an adaptive page holds every picture once, in the order of its download" {
 /// Puts a file into the site and returns its name there.
 priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let name = "files/${kiln.base.sha256_hex(bytes)[0..24]}.$extension"
-    build_make("/out/site/files")?
-    packet_publish("/out/site/$name", bytes)?
+    kiln.host.make_folder("/out/site/files")?
+    kiln.host.publish("/out/site/$name", bytes)?
     name
 }
 

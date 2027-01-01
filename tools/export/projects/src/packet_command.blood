@@ -35,24 +35,24 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
     if core_empty(presentation) {
         if art.is_empty() { fail kiln.base.invalid("This game has no artwork to pack") }
         let folder = "${root}/.rend/pixels/${found.name}/packed/${kiln.base.short_hex(std.crypto.sha256(art))}"
-        build_make(folder)?
+        kiln.host.make_folder(folder)?
         let file = "${folder}/game.rpk"
-        if (std.sys.Fs.read(file) ?? []) != art { packet_publish(file, art)? }
+        if (std.sys.Fs.read(file) ?? []) != art { kiln.host.publish(file, art)? }
         return file
     }
     art_warn(root, game, atlas)?
     let raw = packet_block(root, game, art, atlas)?
     let folder = "${root}/.rend/pixels/${found.name}/packed/${kiln.base.short_hex(std.crypto.sha256(raw))}"
-    build_make(folder)?
+    kiln.host.make_folder(folder)?
     let file = "${folder}/game.rpk"
     // A cache hit avoids the level-nine encoder. Check even the cached contents so a
     // truncated stream or a valid package from another project cannot survive reuse.
-    if path_exists(file) {
+    if kiln.host.exists(file) {
         let cached = std.sys.Fs.read(file) ?? []
         if (packet_prefix(cached) ?? []) == raw { return file }
     }
     let bytes = kiln.art.compress(raw)
-    packet_publish(file, bytes)?
+    kiln.host.publish(file, bytes)?
     file
 }
 
@@ -72,10 +72,10 @@ priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails {
     }
     let quality = kiln.base.parsed_digits(given.values.lookup("--quality") ?? "76") ?? 0
     if quality < 7 || quality > 100 { fail kiln.base.Invalid { message: "--quality needs a whole number from 7 to 100" } }
-    let image = kiln.art.painting_open(player_bytes(kiln.base.path_resolve(cwd, given.words[0]))?, given.words[0])?
+    let image = kiln.art.painting_open(kiln.host.read_bytes(kiln.base.path_resolve(cwd, given.words[0]))?, given.words[0])?
     let words = kiln.art.painting_words(image, sides[0], sides[1], quality.to_f64())?
     let packed: Vec<u8> = []
     std.compress.deflate.deflate_zlib_level_into(words, 9, mut packed)
-    packet_publish(output, packed)?
+    kiln.host.publish(output, packed)?
     output
 }

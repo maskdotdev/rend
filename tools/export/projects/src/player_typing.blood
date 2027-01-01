@@ -47,7 +47,7 @@ priv fn player_typing_files(job: PlayerJob, mut files: Map<str, str>) needs { st
     let (fields, bytes) = (stage_number(typing, "fields", 0), stage_number(typing, "bytes", 0))
     files.insert("$TYPING_HOME/package.blood", player_manifest("editing", [], ""))
     let path = "$TYPING_HOME/src/editing.blood"
-    files.insert(path.clone(), path_read(kiln.base.path_join(job.root, path))?)
+    files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(job.root, path))?)
     stage_set(mut files, path, "FIELDS: u64 = ", "4", fields)?
     stage_set(mut files, path, "BYTES: u64 = ", "200", bytes)?
     let text = stage_text(files, path)?

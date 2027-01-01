@@ -50,16 +50,16 @@ priv fn rift_place(home: str, name: str) -> str needs { std.sys.Fs } {
 priv fn rift_places(home: str)
     -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
     fails { kiln.base.Invalid, std.sys.IoError, std.Malformed } {
-    build_write("$home/taken", "old")?
+    kiln.host.write_text("$home/taken", "old")?
     let out: Vec<str> = [rift_place(home, name) for name in ["", "new.rfr", "taken", "no/new.rfr"]]
     let dir = rift_draft("$home/late")?
-    build_write("$dir/new", "mine")?
-    build_write("$home/late", "theirs")?
+    kiln.host.write_text("$dir/new", "mine")?
+    kiln.host.write_text("$home/late", "theirs")?
     let why = try { rift_publish(dir, "$home/late")?; "" } catch { kiln.base.Invalid { message } => message }
     out.push(if why.contains("EEXIST") { "refused" } else { "replaced" })
     out.push(std.sys.Fs.read_text("$home/late")?)
     rift_publish(dir, "$home/mine")?
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     out.push(std.sys.Fs.read_text("$home/mine")?)
     out.push("${rift_bytes(home)?}")
     out

@@ -1,19 +1,19 @@
 // Reads a ZIP that is in memory. Its names and kinds can be judged before anything reaches the disk. Only what the
 // packages of a game need is read: one volume, stored or deflated files and less than 4 GiB.
-namespace projects
+namespace kiln.host
 
 /// One file or folder. `head` is where it begins, `at` where its packed bytes do and `mode` the file mode that a Unix
 /// program gave it.
-priv struct ZipEntry { name: str, method: u64, mode: u64, crc: u32, packed: u64, size: u64, head: u64, at: u64 }
+pub struct ZipEntry { name: str, method: u64, mode: u64, crc: u32, packed: u64, size: u64, head: u64, at: u64 }
 
 priv const ZIP_END: u64 = 22
 priv const ZIP_HEAD: u64 = 46
-priv const ZIP_LOCAL: u64 = 30
+pub const ZIP_LOCAL: u64 = 30
 
-priv fn zip_u16(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_le(bytes, at).to_u64() }
+pub fn zip_u16(bytes: [u8], at: u64) -> u64 { std.bytes.load_u16_le(bytes, at).to_u64() }
 
 /// The entries as the directory at the end lists them. Each has to say the same in front of its bytes.
-priv fn zip_open(data: [u8]) -> Vec<ZipEntry> fails { kiln.base.Invalid } {
+pub fn zip_open(data: [u8]) -> Vec<ZipEntry> fails { kiln.base.Invalid } {
     let end = zip_end(data)?
     let many = zip_u16(data, end + 10)
     let whole = kiln.base.u32_at(data, end + 12)
@@ -37,7 +37,7 @@ priv fn zip_open(data: [u8]) -> Vec<ZipEntry> fails { kiln.base.Invalid } {
 }
 
 /// Where the last record begins. A comment may follow it.
-priv fn zip_end(data: [u8]) -> u64 fails { kiln.base.Invalid } {
+pub fn zip_end(data: [u8]) -> u64 fails { kiln.base.Invalid } {
     let back = ZIP_END
     while back <= data.len() && back <= ZIP_END + 65535 {
         let at = data.len() - back
@@ -71,7 +71,7 @@ priv fn zip_entry(data: [u8], at: u64, named: u64, until: u64) -> ZipEntry fails
 }
 
 /// Unpacks one entry and checks it.
-priv fn zip_take(data: [u8], entry: ZipEntry) -> Vec<u8> fails { kiln.base.Invalid } {
+pub fn zip_take(data: [u8], entry: ZipEntry) -> Vec<u8> fails { kiln.base.Invalid } {
     let from = data[entry.at..entry.at + entry.packed]
     let bytes: Vec<u8> = if entry.method == 0 { from.to_vec() } else { [] }
     if entry.method != 0 {

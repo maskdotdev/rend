@@ -16,7 +16,7 @@ priv fn shade_compiler_env() -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Build separately so the translated program still inherits every guard of its parent test.
-priv fn shade_program(name: str, source: str, mode: str) -> BuildRun
+priv fn shade_program(name: str, source: str, mode: str) -> kiln.host.Ran
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("rend-shader")?
     defer { temp.close() ?? () }
@@ -28,9 +28,9 @@ priv fn shade_program(name: str, source: str, mode: str) -> BuildRun
     let root = std.sys.Fs.resolve(".")?
     let compiler = std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood"
     let exe = "${temp.path()}/shader"
-    let built = build_blood(compiler, ["build", "worker_entry.main", mode.clone(), "-o", exe.clone()], temp.path(), .Some(shade_compiler_env()))?
+    let built = kiln.host.run_blood(compiler, ["build", "worker_entry.main", mode.clone(), "-o", exe.clone()], temp.path(), .Some(shade_compiler_env()))?
     if built.killed || built.status != 0 { return built }
-    build_run(exe, [], ".")?
+    kiln.host.run(exe, [], ".")?
 }
 
 test "shader programs inherit the test guards and their compiler does not" {

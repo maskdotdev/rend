@@ -31,12 +31,12 @@ priv fn cart_build(root: str, project: std.json.Value, bundle: str, light: bool)
     // Read first, so that a wrong picture costs no build.
     let made: Vec<(str, Vec<u8>)> = []
     if light {
-        made.push(("atlas.r8", light_atlas(player_bytes("$home/assets/atlas.png")?)?))
+        made.push(("atlas.r8", light_atlas(kiln.host.read_bytes("$home/assets/atlas.png")?)?))
     } else {
         made.push(("atlas.png", cart_image("$home/assets/atlas.png", if sprites { 512 } else { 1024 }, if sprites { 256 } else { 512 })?))
         for end in ["vert", "frag"] {
             let path = "engine/shaders/${kiln.base.text(project, "renderer")}.$end"
-            let shader = player_bytes("$root/$path")?
+            let shader = kiln.host.read_bytes("$root/$path")?
             if shader.is_empty() || shader.len() > CART_SHADER { fail cart_wrong("Invalid shader size at $path") }
             made.push(("stage.$end", shader))
         }
@@ -45,18 +45,18 @@ priv fn cart_build(root: str, project: std.json.Value, bundle: str, light: bool)
     let material: Vec<str> = if sprites { ["0", "0", "0", "0"] } else { cart_material("$home/assets/material.json")? }
 
     let game = "$bundle/game"
-    build_make(game)?
+    kiln.host.make_folder(game)?
     let module = "$game/game.wasm"
     cart_compile(root, kiln.base.text(project, "name"), module, light)?
-    let bytes = player_bytes(module)?
+    let bytes = kiln.host.read_bytes(module)?
     if light { light_module(bytes)? }
     cart_smoke(cart_game(move bytes, sprites)?)?
-    for one in made { live_write("$game/${one.0}", one.1)? }
+    for one in made { kiln.host.write_new("$game/${one.0}", one.1)? }
     let lines: Vec<str> = ["#define REND_TITLE \"${kiln.base.text(project, "title")}\"", "#define REND_ID \"${kiln.base.text(project, "id")}\"",
         "#define REND_ARCADE ${app_flag(cart_flag(project, "arcade"))}", "#define REND_MATERIAL {${std.text.join(material, ", ")}}\n"]
-    build_write("$bundle/cartridge.h", std.text.join(lines, "\n"))?
-    build_write("$bundle/material.json", "[${std.text.join(material, ",")}]")?
-    export_copy("$home/assets/icon.png", "$bundle/icon.png")?
+    kiln.host.write_text("$bundle/cartridge.h", std.text.join(lines, "\n"))?
+    kiln.host.write_text("$bundle/material.json", "[${std.text.join(material, ",")}]")?
+    kiln.host.copy_file("$home/assets/icon.png", "$bundle/icon.png")?
 }
 
 /// Compiles the rules without vectors, which the interpreter of the native players has not. For the light player it also
@@ -74,7 +74,7 @@ priv fn cart_compile(root: str, name: str, file: str, light: bool)
 
 /// Reads a PNG and looks at its size. A width of 0 accepts any size up to 4096.
 priv fn cart_image(path: str, width: u64, height: u64) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let png = player_bytes(path)?
+    let png = kiln.host.read_bytes(path)?
     cart_png(path, png, width, height)?
     png
 }
@@ -90,7 +90,7 @@ priv fn cart_png(path: str, png: [u8], width: u64, height: u64) fails { kiln.bas
 }
 
 priv fn cart_material(file: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    cart_lit(path_read(file)?) ?? fail cart_wrong("Invalid stage material in $file")
+    cart_lit(kiln.host.read_text(file)?) ?? fail cart_wrong("Invalid stage material in $file")
 }
 
 /// The four numbers of a material in the order of the shader, as JavaScript writes them.
@@ -112,24 +112,24 @@ priv fn cart_page(root: str, project: std.json.Value, bundle: str, version: u64,
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let title = kiln.base.text(project, "title")
     let small = "${cart_home(root, project)}/assets/favicon.png"
-    let icon = kiln.base.base64(player_bytes(if path_exists(small) { small } else { "$bundle/icon.png" })?)
+    let icon = kiln.base.base64(kiln.host.read_bytes(if kiln.host.exists(small) { small } else { "$bundle/icon.png" })?)
     let script = "$bundle/browser.js"
     let _ = app_run("$root/rend", ["bundle", entry.clone(), "--script", "--out", script.clone()], root)?
     let data = std.json.object()
-    for name in cart_files(cart_flag(project, "sprites"), false) { data.push(name, kiln.base.string_value(kiln.base.base64(player_bytes("$bundle/game/$name")?))) }
+    for name in cart_files(cart_flag(project, "sprites"), false) { data.push(name, kiln.base.string_value(kiln.base.base64(kiln.host.read_bytes("$bundle/game/$name")?))) }
     let config = std.json.object()
     config.push("id", kiln.base.field(project, "id"))
     config.push("version", std.json.Value.from_u64(version))
     for name in ["arcade", "sprites"] { config.push(name, .Bool { value: cart_flag(project, name) }) }
-    config.push("material", std.json.Value.parse(path_read("$bundle/material.json")?) ?? .Null)
+    config.push("material", std.json.Value.parse(kiln.host.read_text("$bundle/material.json")?) ?? .Null)
     let lines: Vec<str> = ["<!doctype html>", "<html lang=\"en\">", "<meta charset=\"utf-8\">",
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">",
         "<meta http-equiv=\"Content-Security-Policy\" content=\"$CART_POLICY\">", "<title>$title</title>",
         "<link rel=\"icon\" href=\"data:image/png;base64,$icon\">", "<style>", CART_STYLE.clone(), "</style>",
         "<canvas tabindex=\"0\" aria-label=\"$title\"></canvas>", "<div id=\"status\" role=\"status\">Opening $title…</div>",
         "${cart_script("game")}${(move config).finish().encode()}</script>", "${cart_script("cartridge")}${(move data).finish().encode()}</script>",
-        "<script>${html_program(path_read(script)?)}</script>", "</html>\n"]
-    live_write(file, std.bytes.of_str(std.text.join(lines, "\n")))?
+        "<script>${html_program(kiln.host.read_text(script)?)}</script>", "</html>\n"]
+    kiln.host.write_new(file, std.bytes.of_str(std.text.join(lines, "\n")))?
 }
 
 priv fn cart_script(name: str) -> str { "<script id=\"$name\" type=\"application/json\">" }
@@ -144,14 +144,14 @@ priv fn export_cartridge(job: ExportJob, target: ExportTarget, stage: str, temp:
         let more: Vec<str> = []
         if light {
             let config = "${cart_home(job.root, job.project)}/memory.json"
-            let limits = light_limits(config, path_read(config)?)?
+            let limits = light_limits(config, kiln.host.read_text(config)?)?
             more.push("REND_LIGHT_POOL_BYTES=${kiln.base.whole(limits, "poolLimitBytes")}")
             more.push("REND_LIGHT_HEADLESS_BYTES=${kiln.base.whole(limits, "headlessLimitBytes")}")
         }
         portable_player(job, target, bundle, "$stage/app", temp, more)?
     }
     let files: Vec<ExportFile> = []
-    for name in cart_files(cart_flag(job.project, "sprites"), light) { files.push(export_file(name, player_bytes("$bundle/game/$name")?)) }
+    for name in cart_files(cart_flag(job.project, "sprites"), light) { files.push(export_file(name, kiln.host.read_bytes("$bundle/game/$name")?)) }
     let sizes = cart_open(job.project, target, job.options.version, temp, "")?.sizes
     export_need(export_same(kiln.base.field(sizes, "files"), export_files(files)), "${target.key} changed the game files during packaging")?
     if !light { return sizes }
@@ -169,10 +169,10 @@ priv fn cart_request(root: str, cwd: str, args: [str]) -> str
     let found = find_game(root, cwd, args[0])?
     let project = resolve_game(root, found, .None, true, true)?.project
     let bundle = export_scratch(root, "game")?
-    defer { let _ = try build_clear(bundle) }
+    defer { let _ = try kiln.host.remove(bundle) }
     cart_build(root, project, bundle, false)?
     let file = kiln.base.path_resolve(cwd, args[1])
-    if path_exists(file) { build_clear(file)? }
+    if kiln.host.exists(file) { kiln.host.remove(file)? }
     cart_page(root, project, bundle, 1, file, args[2])?
     let target = ExportTarget { name: "web", arch: "wasm32", player: "", key: "web" }
     let sizes = cart_open(project, target, 1, file, "")?.sizes

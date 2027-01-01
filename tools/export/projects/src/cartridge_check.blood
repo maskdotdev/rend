@@ -11,7 +11,7 @@ priv struct CartOpened { sizes: std.json.Value, module: Vec<u8> }
 /// Opens a package. `expected` is the hash in its receipt or empty.
 priv fn cart_open(project: std.json.Value, target: ExportTarget, version: u64, artifact: str, expected: str) -> CartOpened
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let data = player_bytes(artifact)?
+    let data = kiln.host.read_bytes(artifact)?
     let hash = kiln.base.sha256_hex(data)
     if expected != "" && hash != expected { fail kiln.base.Invalid { message: "Download changed after export at $artifact" } }
     try {
@@ -102,7 +102,7 @@ priv fn cart_size(name: str, size: u64, light: bool) fails { kiln.base.Invalid }
 priv fn cart_archive(project: std.json.Value, target: ExportTarget, data: [u8], hash: str) -> CartOpened fails { kiln.base.Invalid } {
     let light = target.player == "light"
     let known = cart_files(false, light)
-    let entries = zip_open(data)?
+    let entries = kiln.host.zip_open(data)?
     inside_names(entries)?
     let folder = inside_folder(entries, target.name)?
     let outside = Map.new<str, InsideFile>()
@@ -117,12 +117,12 @@ priv fn cart_archive(project: std.json.Value, target: ExportTarget, data: [u8], 
             continue
         }
         let name = entry.name[folder.len() + 1..].clone()
-        if name == "Notices.txt" { let _ = zip_take(data, entry)?; continue }
+        if name == "Notices.txt" { let _ = kiln.host.zip_take(data, entry)?; continue }
         export_need(kiln.base.among(known, name), "unexpected '${entry.name}' in the game folder")?
         cart_size(name, entry.size, light)?
         content += entry.packed
         seen.push(name.clone())
-        held.insert(name, zip_take(data, entry)?)
+        held.insert(name, kiln.host.zip_take(data, entry)?)
     }
     let files: Vec<ExportFile> = []
     for name in cart_wanted(project, light, seen)? { files.push(export_file(name, held.lookup(name) ?? [])) }
@@ -167,7 +167,7 @@ priv fn export_cartridges(job: ExportJob, called: str)
     }
     let source: Option<(str, str)> = .None
     if std.slice.any(targets, { one => one.0.player == "light" }) {
-        let png = player_bytes("${cart_home(job.root, job.project)}/assets/atlas.png")?
+        let png = kiln.host.read_bytes("${cart_home(job.root, job.project)}/assets/atlas.png")?
         source = .Some((kiln.base.sha256_hex(png), kiln.base.sha256_hex(light_atlas(png)?)))
     }
     let results: Vec<std.json.Value> = []

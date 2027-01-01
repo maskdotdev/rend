@@ -36,11 +36,11 @@ priv fn server_command(root: str, cwd: str, operation: str, args: [str]) -> u8
     let (asked, rest) = server_arguments(args)?
     if asked == "" && operation == "dev" && kiln.base.among(rest, "--stop") {
         let session = "$root/.rend/preview/session.json"
-        if !path_exists(session) {
+        if !kiln.host.exists(session) {
             std.sys.Stdio.write_out(if kiln.base.among(rest, "--json") { "{\"ok\":true,\"stopped\":false}\n" } else { "No development server is running.\n" }) ?? ()
             return 0
         }
-        asked = kiln.base.text(kiln.base.parse_settings(path_read(session)?)?, "game")
+        asked = kiln.base.text(kiln.base.parse_settings(kiln.host.read_text(session)?)?, "game")
         // Older sessions left the name out. A single installed host can
         // verify the running game's identity before it accepts the stop.
         if asked == "" {
@@ -63,9 +63,9 @@ priv fn server_command(root: str, cwd: str, operation: str, args: [str]) -> u8
     if path_outside(home) || home.starts_with("/") || !art_plain(root, "$home/package.blood") {
         fail kiln.base.Invalid { message: "A development server must belong to this checkout, without links." }
     }
-    let package = path_first_name(path_read("$root/$home/package.blood")?) ?? fail kiln.base.Invalid { message: "$home/package.blood needs a name" }
+    let package = path_first_name(kiln.host.read_text("$root/$home/package.blood")?) ?? fail kiln.base.Invalid { message: "$home/package.blood needs a name" }
     if !path_valid_name(package) { fail kiln.base.Invalid { message: "Invalid development host name in $home/package.blood" } }
-    let packages = code_homes(root)?
+    let packages = kiln.host.code_homes(root)?
     packages.push(home.clone())
     let files = kernel_packages(root, packages)?
     let exe = kernel_built(root, Kernel { home: "${game.name}/host", title: "${game.name} development host", files,

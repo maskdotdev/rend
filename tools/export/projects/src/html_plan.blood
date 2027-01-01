@@ -69,7 +69,7 @@ priv fn html_arrange(root: str, project: std.json.Value) -> str needs { std.sys.
     // Shaders of packages have a program of their own beside the game's.
     let split = brought > 0 && kiln.base.field(presentation, "fragment").len() > brought
     for file in kiln.base.strings(kiln.base.field(presentation, "fragment")) {
-        for line in path_read("$root/${source_path(kiln.base.text(project, "home"), file)}")?.split("\n") {
+        for line in kiln.host.read_text("$root/${source_path(kiln.base.text(project, "home"), file)}")?.split("\n") {
             if line == "#define REND_ORDERED 1" { ordered = true }
             if line.starts_with("#define REND_SPLIT ") { split = true }
         }

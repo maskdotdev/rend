@@ -71,10 +71,10 @@ test "a page repeats a function of a module" {
     assert html_exported(module, "third2") == "() => {\n  if (1) { 2 }\n}"
     assert html_exported(module, "third") == "m.mjs does not export third as a page can repeat it"
     provide { std.sys.Host } {
-        let open = path_read(HTML_OPEN)?
+        let open = kiln.host.read_text(HTML_OPEN)?
         let unpack = html_export(HTML_OPEN, open, "open")?
         assert open.trim_end().ends_with("export const open = $unpack")
-        let opening = path_read(HTML_OPENING)?
+        let opening = kiln.host.read_text(HTML_OPENING)?
         let decoder = html_export(HTML_OPENING, opening, "startDecoder")?
         assert decoder.starts_with("function startDecoder(") && decoder.ends_with("\n}")
         assert opening.contains("export $decoder") && !decoder.contains("\nexport ")
@@ -213,17 +213,17 @@ test "an adaptive page starts between what it shows first and the rest" {
     assert html_opening("atlas,mip1,", ["largest,", "mip2,", "small,", "mip3,"], "music") == "atlas,mip1,${start}mip2,mip3,small,largest,music"
     provide { std.sys.Host } {
         // The start waits for this call, or for the end of a page that broke off before it.
-        let boot = path_read(html_boot(true))?
+        let boot = kiln.host.read_text(html_boot(true))?
         assert boot.contains("tag.open=r;document.addEventListener(\"DOMContentLoaded\",r,{once:true})")
         assert boot.contains("await opened\ndocument.body.append(child)")
-        assert !path_read(html_boot(false))?.contains("opened")
+        assert !kiln.host.read_text(html_boot(false))?.contains("opened")
     }
 }
 
 test "only the predicted preview of an adaptive page stands before its start" {
     provide { std.sys.MemFs } {
         let pages = Pages { folder: "/work/.rend/pages", code: "one" }
-        build_make("/work")?
+        kiln.host.make_folder("/work")?
         std.sys.Fs.write("/work/a.png", export_noise(256, 256, 9))?
         std.sys.Fs.write("/work/b.png", export_noise(256, 256, 90))?
         for (more, first, late) in [("", "mip1 picture1 mip2 picture2", ""), (",\"residencyMiB\":64", "", "mip1 picture1 mip2 picture2"),
@@ -305,7 +305,7 @@ test "a page explains the refusals that its game can meet" {
     assert html_told_of(r#"{"presentation":{"clips":true},"pictures":{}}"#, false) == "1234567"
     provide { std.sys.Host } {
         // The tools in JavaScript say the same.
-        let machine = path_read("tools/pixels/machine.mjs")?
+        let machine = kiln.host.read_text("tools/pixels/machine.mjs")?
         for i in 0..TYPED_DRAW.len() { assert machine.contains("  ${i + 1}: ${kiln.base.string_value(TYPED_DRAW[i]).encode()},") }
         assert machine.contains("  0xffffffff: ${kiln.base.string_value(TYPED_ASKS_MORE).encode()},")
         assert machine.contains("  0xfffffffe: ${kiln.base.string_value(TYPED_ASKS_LONG).encode()},")
@@ -329,19 +329,19 @@ test "a converted page is kept, and a damaged one is made again" {
         let png = kiln.art.empty(64, 64)
         let small = pages_get(pages, .Smaller, png)?
         assert kiln.base.has_text(small, 0, "RIFF")
-        let kept = path_list(pages.folder)?
+        let kept = kiln.host.list(pages.folder)?
         assert kept.len() == 1
         let file = "${pages.folder}/${kept[0].name}"
-        let whole = player_bytes(file)?
+        let whole = kiln.host.read_bytes(file)?
         assert whole[32..] == small.view_of()
         // Another conversion of the same picture has its own file, and so has another version of the code.
         assert pages_get(pages, .Mask, png)? != small
         let _ = pages_get(Pages { folder: pages.folder.clone(), code: "two" }, .Smaller, png)?
-        assert path_list(pages.folder)?.len() == 3
+        assert kiln.host.list(pages.folder)?.len() == 3
         for damage in [whole[0..whole.len() - 1].to_vec(), whole[0..20].to_vec(), []] {
             std.sys.Fs.write(file, damage)?
             assert pages_get(pages, .Smaller, png)? == small
-            assert player_bytes(file)? == whole
+            assert kiln.host.read_bytes(file)? == whole
         }
         // The kept answer counts, and nothing is encoded twice.
         let other = kiln.base.sha256([1, 2, 3])
@@ -386,7 +386,7 @@ test "a page refuses a picture that no player can show" {
     assert html_pictured("a.webp", png) == "Supply a valid still PNG or WebP at a.webp."
     assert html_pictured("a.png", png[0..png.len() - 1]) == "Supply a valid still PNG or WebP at a.png."
     provide { std.sys.Host } {
-        let webp = player_bytes("tests/games/walk/two.webp")?
+        let webp = kiln.host.read_bytes("tests/games/walk/two.webp")?
         assert html_pictured("a.webp", webp).split(" ").len() == 3
         assert html_pictured("a.webp", webp[0..webp.len() - 1]) == "Supply a valid still PNG or WebP at a.webp."
     }

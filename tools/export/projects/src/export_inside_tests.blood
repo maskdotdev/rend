@@ -111,7 +111,7 @@ priv fn inside_told(files: [InsideMade], target: str, project: str) -> str {
     let one = ExportTarget { name, arch, player: "portable", key: target.clone() }
     let compiled = target == "windows-x64" || target == "android-arm64"
     let zip = inside_zip(files)
-    try { let _ = inside_read(html_json(project), one, zip, zip_open(zip)?, "", compiled, false)?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = inside_read(html_json(project), one, zip, kiln.host.zip_open(zip)?, "", compiled, false)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv const INSIDE_TARGETS: [str; 9] = ["macos-arm64", "macos-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"]
@@ -124,7 +124,7 @@ test "inside: a package of every device names its files and sizes" {
     }
     let zip = inside_zip(inside_good("android-arm64"))
     let one = ExportTarget { name: "android", arch: "arm64", player: "portable", key: "android-arm64" }
-    let opened = inside_read(html_json(INSIDE_GAME), one, zip, zip_open(zip)?, "abc", true, false)?
+    let opened = inside_read(html_json(INSIDE_GAME), one, zip, kiln.host.zip_open(zip)?, "abc", true, false)?
     assert kiln.base.keys(opened.sizes) == ["sha256", "downloadBytes", "installedBytes", "compressedBytes", "shellBytes", "contentBytes", "expandedBytes", "files"]
     let art = portable_block([])
     assert kiln.base.whole(opened.sizes, "contentBytes") == 4 + art.len()
@@ -244,7 +244,7 @@ priv fn inside_wider(zip: [u8], at: u64, more: [u8]) -> Vec<u8> {
 /// The parts of a package in the order of its files.
 priv fn inside_spent(zip: [u8]) -> str {
     try {
-        let parts = inside_parts(zip, zip_open(zip)?)?
+        let parts = inside_parts(zip, kiln.host.zip_open(zip)?)?
         let sum = 0u64
         for part in parts { sum += part.bytes }
         if sum != zip.len() { return "$sum of ${zip.len()} bytes" }
@@ -320,22 +320,22 @@ priv fn inside_sent(name: str, arch: str, artifact: str, compiled: bool, outgoin
 
 test "inside: only an Android package on its way out has to keep to the limit" {
     provide { std.sys.MemFs } {
-        build_make("/out")?
+        kiln.host.make_folder("/out")?
         let more = Vec.filled<u8>(700000, 0)
         let large = inside_good("android-arm64")
         large.push(inside_made("lib/arm64-v8a/libextra.so", more))
-        packet_publish("/out/large.apk", inside_zip(large))?
+        kiln.host.publish("/out/large.apk", inside_zip(large))?
         assert inside_sent("android", "arm64", "/out/large.apk", true, true) == "The android player adds 701,226 bytes to the game and must stay under 700,000. Largest: player 700,064, ZIP directory 1,088, SDL 64, Java 8, metadata 1"
         // People already have this one.
         assert inside_sent("android", "arm64", "/out/large.apk", true, false) == ""
-        packet_publish("/out/small.apk", inside_zip(inside_good("android-arm64")))?
+        kiln.host.publish("/out/small.apk", inside_zip(inside_good("android-arm64")))?
         assert inside_sent("android", "arm64", "/out/small.apk", true, true) == ""
         let other = inside_good("linux-x64")
         other.push(inside_made("extra", more))
-        packet_publish("/out/large.zip", inside_zip(other))?
+        kiln.host.publish("/out/large.zip", inside_zip(other))?
         assert inside_sent("linux", "x64", "/out/large.zip", false, true) == ""
         // What is wrong with the package itself comes first and names the file.
-        packet_publish("/out/broken.apk", [1, 2, 3])?
+        kiln.host.publish("/out/broken.apk", [1, 2, 3])?
         assert inside_sent("android", "arm64", "/out/broken.apk", true, true) == "/out/broken.apk: the download is not a ZIP"
     }
 }

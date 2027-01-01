@@ -227,7 +227,7 @@ priv fn bench_open(root: str, prefix: str, browser: bool) -> Bench needs { std.s
     let outside = try { std.sys.Fs.create_dir_mode(made, 448)?; std.sys.Fs.resolve(made)? } catch { e => fail file_trouble(e) }
     let name = "$prefix$mark"
     Bench { root: root.clone(), home: "$outside/my game", outside, browser, made: [name.clone()], name,
-        darwin: std.sys.Env.var("REND_OS") == .Some("darwin"), chromium: projects.installed_browser() ?? "", webkit: webkit_program() }
+        darwin: std.sys.Env.var("REND_OS") == .Some("darwin"), chromium: kiln.host.installed_browser() ?? "", webkit: webkit_program() }
 }
 
 /// A private copy of these files and folders, for a check that changes the tools or their catalog. Its commands run in it, with the

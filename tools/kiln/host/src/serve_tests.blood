@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.host
 
 /// What a reader makes of `sent` when it arrives in parts of `step` bytes: every request in one line, then what went wrong.
 fn serve_heard(sent: str, step: u64, most: u64) -> Vec<str> {

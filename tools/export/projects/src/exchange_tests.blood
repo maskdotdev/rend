@@ -6,7 +6,7 @@ namespace projects
 /// Puts a build of this game where the player looks for the revision `name`.
 priv fn exchange_revision(root: str, dir: str, name: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     dev_link(root, "${player_checked(root, project, "native", "")?}/game.a", "$dir/$name.dylib")?
-    packet_publish("$dir/$name.art", dev_art(art_build(root, project)?)?)?
+    kiln.host.publish("$dir/$name.art", dev_art(art_build(root, project)?)?)?
 }
 
 priv fn exchange_museum(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -23,7 +23,7 @@ priv fn exchange_museum(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, st
     exchange_revision(root, dir, "b2", album_museum(root, [("src/museum.blood", "o.draft([], 3)", "o.draft([], 4)")])?.project)?
     let told = album_play(root, dir, "metal", [(1, 60, 0, "rest"), (1, 1, 0, ">a1"), (0, 1, 0, ">b0"), (1, 1, 0, ">b1"), (0, 1, 0, ">b2"), (1, 40, 4, "rest"), (4, 1, 0, ">a0"), (1, 40, 4, "rest")])?
     for (step, revision, why) in [(1u64, "a1", ""), (2, "b0", "rend_desk_next refused the session: "), (3, "b1", "rend_desk_settle refused the session: "), (4, "b2", "a piece in view has an order"), (6, "a0", "")] {
-        let said = path_read("$dir/$step.receipt")?
+        let said = kiln.host.read_text("$dir/$step.receipt")?
         if !said.starts_with("$revision\n$why") || (why == "") != (said == "$revision\n") { fail kiln.base.Invalid { message: "Revision $revision was answered with '$said'" } }
     }
     for i in 0..told.len() { album_agrees(root, if i == 0 || i > 5 { first } else { second }, told[i], "The preview at step $i")? }
@@ -31,7 +31,7 @@ priv fn exchange_museum(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, st
 }
 
 /// Tiles on their way belong to the old game, and the new one asks for its own.
-priv fn exchange_wall(root: str, dir: str, mut s: Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn exchange_wall(root: str, dir: str, mut s: kiln.host.Serve) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let port = try { std.sys.Net.local_port(s.door)? } catch { std.sys.IoError { .. } => 0 }
     let g = pieces_game(root, [], "http://127.0.0.1:$port")?
     pieces_mac_made(root, dir, g.project, "{\"preview\":true}")?
@@ -58,10 +58,10 @@ priv fn exchange_wall(root: str, dir: str, mut s: Serve) needs { std.sys.Fs, std
 priv fn exchange_in(what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let root = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "No folder" } }
     let dir = "$root/.rend/qa/exchange-$what-${std.sys.Process.pid()}"
-    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
+    let s = try { kiln.host.serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "The test's server did not start" } }
     let done = try { if what == "museum" { exchange_museum(root, dir)? } else { exchange_wall(root, dir, mut s)? } }
-    serve_shut(move s)
-    build_clear(dir)?
+    kiln.host.serve_shut(move s)
+    kiln.host.remove(dir)?
     done?
 }
 

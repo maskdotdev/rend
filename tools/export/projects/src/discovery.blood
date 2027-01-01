@@ -11,7 +11,7 @@ pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } 
     if !path_is_folder(asked) { return path_named(root, asked)? }
     let folder = kiln.base.path_resolve(cwd, asked)
     let file = kiln.base.path_join(folder, "package.blood")
-    if !path_exists(file) {
+    if !kiln.host.exists(file) {
         fail kiln.base.Invalid { message: "There is no game at $folder. Use the name of a game under examples/ or a folder with package.blood and export.json" }
     }
     let real = try { std.sys.Fs.resolve(folder)? } catch {
@@ -23,7 +23,7 @@ pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } 
     if !path_valid_name(name) { fail kiln.base.Invalid { message: "$file needs a lowercase name" } }
     // Builds, recordings and previews are kept by name.
     let known = path_named(root, name)?
-    if known.home != home && path_exists(kiln.base.path_join(root, known.home)) {
+    if known.home != home && kiln.host.exists(kiln.base.path_join(root, known.home)) {
         fail kiln.base.Invalid { message: "$file has the name of ${known.home}. Rename one" }
     }
     Found { name, home }
@@ -47,11 +47,11 @@ pub fn called(root: str, game: Found) -> str needs { std.sys.Fs } fails { kiln.b
 pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let games: Vec<Found> = []
     let others: Vec<str> = []
-    for entry in path_list(kiln.base.path_join(root, "examples"))? {
+    for entry in kiln.host.list(kiln.base.path_join(root, "examples"))? {
         let home = kiln.base.path_join("examples", entry.name)
-        if path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "export.json"))) {
+        if kiln.host.exists(kiln.base.path_join(root, kiln.base.path_join(home, "export.json"))) {
             games.push(path_named(root, entry.name)?)
-        } else if path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "package.blood"))) {
+        } else if kiln.host.exists(kiln.base.path_join(root, kiln.base.path_join(home, "package.blood"))) {
             others.push(home)
         }
     }
@@ -62,9 +62,9 @@ pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.In
     }
     for home in others {
         let file = kiln.base.path_join(home, "package.blood")
-        if !libraries.contains(home) || path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.blood"))) ||
-            path_exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.json"))) ||
-            path_sets_entry(path_uncomment(path_read(kiln.base.path_join(root, file))?)) || path_paints(root, home)? {
+        if !libraries.contains(home) || kiln.host.exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.blood"))) ||
+            kiln.host.exists(kiln.base.path_join(root, kiln.base.path_join(home, "session.json"))) ||
+            path_sets_entry(path_uncomment(kiln.host.read_text(kiln.base.path_join(root, file))?)) || path_paints(root, home)? {
             fail kiln.base.Invalid { message: "$home needs export.json and a game session. See docs/games.md." }
         }
     }
@@ -89,7 +89,7 @@ priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { k
     if !path_valid_name(name) {
         fail kiln.base.Invalid { message: "Use the name of a game under examples/ or the path of a game's folder" }
     }
-    let measured = path_exists(kiln.base.path_join(root, "benchmarks/$name/export.json"))
+    let measured = kiln.host.exists(kiln.base.path_join(root, "benchmarks/$name/export.json"))
     Found { name: name.clone(), home: if measured { "benchmarks/$name" } else { "examples/$name" } }
 }
 
@@ -204,7 +204,7 @@ priv fn path_text(token: str) -> Option<str> {
 
 /// Reads the one record in a Blood manifest, such as Package { name: "game" }.
 priv fn path_record(root: str, file: str, kind: str) -> Vec<PathField> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    path_parse(file, kind, path_read(kiln.base.path_join(root, file))?)?
+    path_parse(file, kind, kiln.host.read_text(kiln.base.path_join(root, file))?)?
 }
 
 priv fn path_parse(file: str, kind: str, text: str) -> Vec<PathField> fails { kiln.base.Invalid } {
@@ -317,7 +317,7 @@ priv struct PathSpace {
 priv fn path_inside(root: str, path: str, own: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let full = kiln.base.path_join(root, path)
     let real = try { std.sys.Fs.resolve(full)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "There is no $path" } }
-    if !path_exists(full) { fail kiln.base.Invalid { message: "There is no $path" } }
+    if !kiln.host.exists(full) { fail kiln.base.Invalid { message: "There is no $path" } }
     let away = path_outside(path) && path_outside(kiln.base.path_relative(kiln.base.path_resolve(root, own), full))
     if away || real != full {
         fail kiln.base.Invalid { message: "$path must be in this repository or the game's folder, without links" }
@@ -517,9 +517,9 @@ priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sy
 priv fn path_adapter(root: str, game: Found) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let adapter = kiln.base.path_join(game.home, "session.blood")
     let usual = kiln.base.path_join(game.home, "src/session.blood")
-    if path_exists(kiln.base.path_join(root, adapter)) {
+    if kiln.host.exists(kiln.base.path_join(root, adapter)) {
         path_inside(root, adapter, game.home)?
-        if path_exists(kiln.base.path_join(root, usual)) { fail kiln.base.Invalid { message: "Choose one of $adapter and $usual" } }
+        if kiln.host.exists(kiln.base.path_join(root, usual)) { fail kiln.base.Invalid { message: "Choose one of $adapter and $usual" } }
         return true
     }
     false
@@ -547,7 +547,7 @@ priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec
     while next < folders.len() {
         let folder = folders[next].clone()
         next = next + 1
-        for entry in path_list(kiln.base.path_join(root, folder))? {
+        for entry in kiln.host.list(kiln.base.path_join(root, folder))? {
             let path = kiln.base.path_join(folder, entry.name)
             // A linked folder is searched so that its files are refused below, but only once since it can lead back here.
             let linked = entry.kind is .Symlink && path_is_dir(kiln.base.path_join(root, path))
@@ -601,7 +601,7 @@ priv fn path_sets_entry(manifest: str) -> bool {
 
 priv fn path_paints(root: str, home: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     for path in path_sources(root, home, home, false)? {
-        if path_has_paint(path_read(kiln.base.path_join(root, path))?) { return true }
+        if path_has_paint(kiln.host.read_text(kiln.base.path_join(root, path))?) { return true }
     }
     false
 }

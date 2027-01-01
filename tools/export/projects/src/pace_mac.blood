@@ -10,7 +10,7 @@ priv fn pace_mac(job: PaceJob) -> std.json.Value
     options.push("qaHeader", kiln.base.string_value("tools/pixels/pace.h"))
     let app = app_build(job.root, job.project, options.finish())?
     let dir = export_scratch(job.root, "pace")?
-    defer { let _ = try build_clear(dir) }
+    defer { let _ = try kiln.host.remove(dir) }
     let file = "$dir/rows.json"
     let plist = app_run("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", "$app/Contents/Info.plist"], job.root)?
     let settings = kiln.base.parse_settings(plist)?
@@ -23,12 +23,12 @@ priv fn pace_mac(job: PaceJob) -> std.json.Value
         for arg in ["--demo", "--seed", "1"] { std.sys.arg(mut command, arg) }
     } else {
         // Exactly the bytes that the survey played, even if the user changed the file since.
-        packet_publish("$dir/recording", job.tape)?
+        kiln.host.publish("$dir/recording", job.tape)?
         std.sys.arg(mut command, "--replay")
         std.sys.arg(mut command, "$dir/recording")
     }
     let watch = pace_begin()
-    let deadline = std.sys.Clock.now() + (job.options.seconds + 30) * SERVE_SECOND
+    let deadline = std.sys.Clock.now() + (job.options.seconds + 30) * kiln.host.SERVE_SECOND
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
         ?? fail kiln.base.Invalid { message: "Cannot start $program" }
     loop {
@@ -42,9 +42,9 @@ priv fn pace_mac(job: PaceJob) -> std.json.Value
         pace_sample(mut watch)
     }
     if (child.close_exit() ?? .Unknown) != .Code(0) { fail kiln.base.Invalid { message: "The Mac player stopped before finishing the measurement" } }
-    let data = std.json.Value.parse_bytes(player_bytes(file)?) ?? fail kiln.base.Invalid { message: PACE_INCOMPLETE }
+    let data = std.json.Value.parse_bytes(kiln.host.read_bytes(file)?) ?? fail kiln.base.Invalid { message: PACE_INCOMPLETE }
     pace_mac_rows(data)?
-    pace_take(job, "mac", kiln.base.with_field(data, "build", kiln.base.string_value(kiln.base.sha256_hex(player_bytes(program)?))), watch)?
+    pace_take(job, "mac", kiln.base.with_field(data, "build", kiln.base.string_value(kiln.base.sha256_hex(kiln.host.read_bytes(program)?))), watch)?
 }
 
 priv fn pace_mac_rows(data: std.json.Value) fails { kiln.base.Invalid } {

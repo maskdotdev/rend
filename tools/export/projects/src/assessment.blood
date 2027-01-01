@@ -32,16 +32,16 @@ priv fn assess_patch(project: std.json.Value, absolute_path: str) -> std.json.Va
 }
 
 priv fn assess_write(file: str, text: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    build_make(std.path.parent(file) ?? ".")?
+    kiln.host.make_folder(std.path.parent(file) ?? ".")?
     try { std.sys.Fs.write_atomic(file, text)?
     } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", file) }
 }
 
 priv fn assess_batch(exe: str, policy: u64, seed: u64, count: u64, ticks: u64, jobs: u64, profile: Option<u64>)
-    -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
+    -> kiln.host.Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
     let args: Vec<str> = ["$seed", "$count", "${std.num.min(jobs, count)}", "$policy", "$ticks"]
     if profile is .Some(n) { args.push("--profile"); args.push("$n") }
-    build_run(exe, args, std.path.parent(exe) ?? ".")?
+    kiln.host.run(exe, args, std.path.parent(exe) ?? ".")?
 }
 
 priv fn assess_rows(exe: str, project: std.json.Value, seed: u64, count: u64, text: str) -> Assessment fails { kiln.base.Invalid } {

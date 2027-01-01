@@ -24,7 +24,7 @@ priv fn lab_end(move made: Lab) needs { std.sys.Fs } {
 }
 
 priv fn lab_page(dir: str, text: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    build_write("$dir/Lamp.html", text)?
+    kiln.host.write_text("$dir/Lamp.html", text)?
     "$dir/Lamp.html"
 }
 
@@ -39,7 +39,7 @@ priv fn lab_open(dir: str) -> Installation needs { std.sys.Fs } fails { kiln.bas
 }
 
 priv fn lab_client(ask: TrialAsk) -> Tried needs { std.sys.Fs } {
-    let text = path_read(ask.path) ?? return .Broke { message: "no page" }
+    let text = kiln.host.read_text(ask.path) ?? return .Broke { message: "no page" }
     if text.starts_with("crash") { return .Broke { message: "the client crashed" } }
     .Ran { receipt: TrialReceipt { path: ask.path.clone(), presented: kiln.base.sha256_hex(std.bytes.of_str(text)), save: ask.save } }
 }
@@ -82,7 +82,7 @@ priv fn lab_number(value: Option<u64>) -> str { if value is .Some(word) { "$word
 priv fn lab_mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode & 0x1ff }
 
 priv fn lab_folders(dir: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let names = [entry.name.clone() for entry in path_list("$dir/installed/releases")?]
+    let names = [entry.name.clone() for entry in kiln.host.list("$dir/installed/releases")?]
     names.sort()
     std.text.join(names, " ")
 }
@@ -91,9 +91,9 @@ priv fn lab_refused(said: str, words: str) -> bool { said.contains(words) }
 
 /// Copies a folder as a process that dies now would leave it.
 priv fn lab_copy(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    build_make(to)?
-    for entry in path_list(from)? {
-        if path_is_dir("$from/${entry.name}") { lab_copy("$from/${entry.name}", "$to/${entry.name}")? } else { packet_publish("$to/${entry.name}", player_bytes("$from/${entry.name}")?)? }
+    kiln.host.make_folder(to)?
+    for entry in kiln.host.list(from)? {
+        if path_is_dir("$from/${entry.name}") { lab_copy("$from/${entry.name}", "$to/${entry.name}")? } else { kiln.host.publish("$to/${entry.name}", kiln.host.read_bytes("$from/${entry.name}")?)? }
     }
 }
 
@@ -113,13 +113,13 @@ test "store: one process holds it and only the owner looks inside" {
             let second = try { store_close(move store_open("$dir/deep/store")?); "opened twice" } catch { kiln.base.Invalid { message } => message }
             assert second == "The update store $dir/deep/store is already open."
             // What a crash leaves behind goes with the next opening, and nothing else does.
-            build_write("$dir/deep/store/state.json.tmp", "half")?
-            build_write("$dir/deep/store/${lab_shown("y")}.tmp", "half")?
-            build_write("$dir/deep/store/notes.tmp", "mine")?
+            kiln.host.write_text("$dir/deep/store/state.json.tmp", "half")?
+            kiln.host.write_text("$dir/deep/store/${lab_shown("y")}.tmp", "half")?
+            kiln.host.write_text("$dir/deep/store/notes.tmp", "mine")?
         }
         let two = store_open("$dir/deep/store")?
         defer store_close(move two)
-        assert !path_exists("$dir/deep/store/state.json.tmp") && !path_exists("$dir/deep/store/${lab_shown("y")}.tmp") && path_exists("$dir/deep/store/notes.tmp")
+        assert !kiln.host.exists("$dir/deep/store/state.json.tmp") && !kiln.host.exists("$dir/deep/store/${lab_shown("y")}.tmp") && kiln.host.exists("$dir/deep/store/notes.tmp")
         let state = store_read(two)? ?? .Null
         assert state.encode() == "{\"a\":1}"
         assert (store_get(two, lab_shown("x"))? ?? []) == std.bytes.of_str("x") && store_get(two, lab_shown("y"))?.is_none()
@@ -138,19 +138,19 @@ test "store: damage is told apart from an empty store" {
             ("${std.text.repeat(" ", 65537)}", "state.json has 65537 bytes. The limit is 65536."),
         ]
         for one in cases {
-            build_write("$dir/store/state.json", one.0)?
+            kiln.host.write_text("$dir/store/state.json", one.0)?
             assert lab_refused(try { let _ = store_read(s)?; "" } catch { kiln.base.Invalid { message } => message }, one.1)
         }
         std.sys.Fs.remove("$dir/store/state.json")?
-        build_write("$dir/store/real", "{}")?
+        kiln.host.write_text("$dir/store/real", "{}")?
         std.sys.Fs.symlink("$dir/store/real", "$dir/store/state.json")?
         assert lab_refused(try { let _ = store_read(s)?; "" } catch { kiln.base.Invalid { message } => message }, "state.json is not a regular file")
         // A write that cannot happen keeps the old file.
         std.sys.Fs.remove("$dir/store/state.json")?
         store_commit(s, std.json.Value.parse("{\"a\":1}") ?? .Null)?
-        build_make("$dir/store/state.json.tmp")?
+        kiln.host.make_folder("$dir/store/state.json.tmp")?
         assert lab_refused(try { store_commit(s, std.json.Value.parse("{\"a\":2}") ?? .Null)?; "" } catch { kiln.base.Invalid { message } => message }, "Could not save the update state. ")
-        assert path_read("$dir/store/state.json")? == "{\"a\":1}"
+        assert kiln.host.read_text("$dir/store/state.json")? == "{\"a\":1}"
     }
 }
 
@@ -165,9 +165,9 @@ test "publisher: keys are private and never replaced" {
         assert publisher_key("$dir/publisher")? == key
         // Half of another pair signs nothing.
         publisher_create("$dir/stranger")?
-        packet_publish("$dir/publisher/public.key", publisher_key("$dir/stranger")?)?
+        kiln.host.publish("$dir/publisher/public.key", publisher_key("$dir/stranger")?)?
         assert lab_refused(try { let _ = lab_sign(dir, "one")?; "" } catch { kiln.base.Invalid { message } => message }, "private.pem and public.key are not a pair")
-        assert !path_exists("$dir/publisher/feed")
+        assert !kiln.host.exists("$dir/publisher/feed")
     }
 }
 
@@ -177,7 +177,7 @@ test "publisher: links and mislabelled builds are never signed" {
         defer lab_end(move made)
         let dir = made.dir.clone()
         let page = lab_page(dir, "one")?
-        build_write("$dir/Lamp.txt", "one")?
+        kiln.host.write_text("$dir/Lamp.txt", "one")?
         std.sys.Fs.symlink(page, "$dir/Link.html")?
         let contract = release_contract(release_lamp())
         for one in [("Link.html", "Link.html is not a regular file"), ("Lamp.txt", "web must be one HTML file"), ("None.html", "ENOENT")] {
@@ -185,7 +185,7 @@ test "publisher: links and mislabelled builds are never signed" {
             assert lab_refused(refused, one.1)
         }
         assert lab_refused(try { let _ = publisher_sign("$dir/publisher", "lamp", contract, [], LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "targets must be among")
-        assert !path_exists("$dir/publisher/feed/state.json")
+        assert !kiln.host.exists("$dir/publisher/feed/state.json")
     }
 }
 
@@ -200,15 +200,15 @@ test "publisher: a damaged feed stops before it spends a sequence" {
             assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "lamp", bad, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "cannot roll back to $bad, expected a sequence before 2")
         }
         assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "other", 1, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "the feed holds lamp 2, expected other 2")
-        let feed = path_read("$dir/publisher/feed/state.json")?
+        let feed = kiln.host.read_text("$dir/publisher/feed/state.json")?
         // The files of release 1 are gone, so it cannot come back.
-        build_write("$dir/publisher/feed/${lab_shown("one")}", "ONE")?
+        kiln.host.write_text("$dir/publisher/feed/${lab_shown("one")}", "ONE")?
         assert lab_refused(try { let _ = publisher_withdraw("$dir/publisher", "lamp", 1, LAB_LATER)?; "" } catch { kiln.base.Invalid { message } => message }, "Lamp.html does not match its hash")
         for state in ["{}", "{\"releases\":\"\"}", "{\"releases\":[1]}", "{\"releases\":[\"../../x\"]}"] {
-            build_write("$dir/publisher/feed/state.json", state)?
+            kiln.host.write_text("$dir/publisher/feed/state.json", state)?
             assert lab_refused(try { let _ = lab_sign(dir, "three")?; "" } catch { kiln.base.Invalid { message } => message }, "the feed is damaged")
         }
-        build_write("$dir/publisher/feed/state.json", feed)?
+        kiln.host.write_text("$dir/publisher/feed/state.json", feed)?
         assert lab_sign(dir, "three")?.sequence == 3
     }
 }
@@ -227,12 +227,12 @@ test "installation: holds the whole signed page and no signing material" {
         assert lab_word(done) == "installed 1/1 -" && done.presented == lab_shown("one") && done.revision == one.revision
         assert done.path == "$dir/installed/releases/${one.revision}/Lamp.html" && lab_mode(done.path)? == 0x124
         assert lab_folders(dir)? == one.revision
-        let names = [entry.name.clone() for entry in path_list("$dir/installed")?]
+        let names = [entry.name.clone() for entry in kiln.host.list("$dir/installed")?]
         names.sort()
         assert names == ["lock", "releases", "state.json"]
         assert lab_word(lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "ran again" } }) == "current 1/1 -"
         // A system leaves files of its own beside the page.
-        build_write("$dir/installed/releases/${one.revision}/.DS_Store", "")?
+        kiln.host.write_text("$dir/installed/releases/${one.revision}/.DS_Store", "")?
         assert lab_word(lab_start(mut it) { ask => lab_client(ask) }) == "started 1/1 -"
     }
 }
@@ -244,7 +244,7 @@ test "installation: a foreign or changed head is refused before anything is stor
         let dir = made.dir.clone()
         let it = lab_ready(dir, ["one"])?
         defer installation_close(move it)
-        let before = path_read("$dir/installed/state.json")?
+        let before = kiln.host.read_text("$dir/installed/state.json")?
         let two = lab_sign(dir, "two")?
         let payload = kiln.base.field(std.json.Value.parse(two.head) ?? .Null, "payload").as_str() ?? ""
         let empty = std.enc.base64_str([0u8; 64], .UrlNoPad)
@@ -253,12 +253,12 @@ test "installation: a foreign or changed head is refused before anything is stor
             ("{\"payload\":\"$payload\"}", "must have a payload and a signature"), (release_envelope(payload, "AA"), "must be 64 bytes"),
             (release_envelope(payload, empty), "does not match the public key"), ("", "head is 0 bytes"), (release_forged(RELEASE_LAMP), "does not match the public key"),
         ] {
-            build_write(file, one.0)?
+            kiln.host.write_text(file, one.0)?
             let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
             assert done.outcome == "refused" && done.reason.contains(one.1)
         }
-        build_write(file, two.head)?
-        assert path_read("$dir/installed/state.json")? == before
+        kiln.host.write_text(file, two.head)?
+        assert kiln.host.read_text("$dir/installed/state.json")? == before
         assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
     }
 }
@@ -286,7 +286,7 @@ test "installation: a damaged record is never a fresh start" {
         defer lab_end(move made)
         let dir = made.dir.clone()
         installation_close(move lab_ready(dir, ["one", "two"])?)
-        let good = path_read("$dir/installed/state.json")?
+        let good = kiln.host.read_text("$dir/installed/state.json")?
         let record = std.json.Value.parse(good) ?? .Null
         let digest = kiln.base.field(kiln.base.field(record, "highest"), "digest").as_str() ?? ""
         for one in [
@@ -298,10 +298,10 @@ test "installation: a damaged record is never a fresh start" {
             ("\"save\":null", "\"kept\":null", "an installed game must have exactly head, save"), ("\"active\":{", "\"active\":[{", "The saved value is not an object"),
         ] {
             assert good.contains(one.0)
-            build_write("$dir/installed/state.json", good.replace(one.0, one.1))?
+            kiln.host.write_text("$dir/installed/state.json", good.replace(one.0, one.1))?
             assert lab_refused(try { installation_close(move lab_open(dir)?); "" } catch { kiln.base.Invalid { message } => message }, one.2)
         }
-        build_write("$dir/installed/state.json", good.replace("\"save\":null", "\"save\":4294967295"))?
+        kiln.host.write_text("$dir/installed/state.json", good.replace("\"save\":null", "\"save\":4294967295"))?
         let it = lab_open(dir)?
         defer installation_close(move it)
         assert lab_word(installation_told(it, "kept")) == "kept 2/2 4294967295"
@@ -414,7 +414,7 @@ test "installation: every kind of bad receipt keeps the old game and its save" {
 /// Replaces an installed file, which is read-only.
 priv fn lab_damage(path: str, text: str) needs { std.sys.Fs } {
     std.sys.Fs.remove(path) ?? ()
-    build_write(path, text) ?? ()
+    kiln.host.write_text(path, text) ?? ()
 }
 
 test "installation: a failed first launch installs nothing and may be tried again" {
@@ -426,7 +426,7 @@ test "installation: a failed first launch installs nothing and may be tried agai
         defer installation_close(move it)
         let _ = lab_sign(dir, "one")?
         let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "no window" } }
-        assert done.outcome == "refused" && done.reason == "no window" && !path_exists("$dir/installed/state.json")
+        assert done.outcome == "refused" && done.reason == "no window" && !kiln.host.exists("$dir/installed/state.json")
         assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "installed 1/1 -"
     }
 }
@@ -458,13 +458,13 @@ test "installation: damaged downloads never run" {
         let _ = lab_sign(dir, "two")?
         let object = "$dir/publisher/feed/${lab_shown("two")}"
         for one in [("TWO", "Lamp.html does not match its hash"), ("longer", "has 6 bytes. The limit is 3."), ("no", "Lamp.html is missing or has the wrong size")] {
-            build_write(object, one.0)?
+            kiln.host.write_text(object, one.0)?
             let done = lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }
             assert done.outcome == "refused" && done.reason.contains(one.1)
         }
         std.sys.Fs.remove(object)?
         assert lab_try(mut it, "$dir/publisher") { _ => .Broke { message: "it ran" } }.reason.contains("ENOENT")
-        build_write(object, "two")?
+        kiln.host.write_text(object, "two")?
         assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 -"
     }
 }
@@ -484,17 +484,17 @@ test "installation: only an intact installed file replaces a download" {
             std.sys.Fs.remove(object)?
             if kind != "none" { std.sys.Fs.remove(path)? }
             match kind {
-                "same size" => build_write(path, "two")?
-                "shorter" => build_write(path, "on")?
-                "longer" => build_write(path, "one more")?
-                "folder" => { build_make(path)?; build_write("$path/Lamp.html", "one")? }
-                "link" => { build_write("$path.txt", "one")?; std.sys.Fs.symlink("$path.txt", path)? }
+                "same size" => kiln.host.write_text(path, "two")?
+                "shorter" => kiln.host.write_text(path, "on")?
+                "longer" => kiln.host.write_text(path, "one more")?
+                "folder" => { kiln.host.make_folder(path)?; kiln.host.write_text("$path/Lamp.html", "one")? }
+                "link" => { kiln.host.write_text("$path.txt", "one")?; std.sys.Fs.symlink("$path.txt", path)? }
                 _ => {}
             }
             let done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
             if kind != "none" {
                 assert done.outcome == "refused" && done.reason.contains("ENOENT")
-                build_write(object, "one")?
+                kiln.host.write_text(object, "one")?
                 done = lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }
             }
             assert lab_word(done) == "updated 2/2 -" && done.presented == lab_shown("one")
@@ -512,14 +512,14 @@ test "installation: a failed write at confirmation returns to the old game" {
         installation_save(mut it, .Some(7))?
         let _ = lab_sign(dir, "two")?
         // A folder stands where the next record is drafted.
-        let done = lab_try(mut it, "$dir/publisher") { ask => build_make("$dir/installed/state.json.tmp/full") ?? (); lab_client(ask) }
+        let done = lab_try(mut it, "$dir/publisher") { ask => kiln.host.make_folder("$dir/installed/state.json.tmp/full") ?? (); lab_client(ask) }
         assert done.outcome == "refused" && done.reason.starts_with("Could not save the update state. ")
         std.sys.Fs.remove_tree("$dir/installed/state.json.tmp")?
         assert lab_word(lab_start(mut it) { ask => lab_client(ask) }) == "started 1/2 7"
         // The write that failed is made up for, although the save is the same.
-        assert path_read("$dir/installed/state.json")?.contains("\"trial\"")
+        assert kiln.host.read_text("$dir/installed/state.json")?.contains("\"trial\"")
         installation_save(mut it, .Some(7))?
-        assert !path_read("$dir/installed/state.json")?.contains("\"trial\"")
+        assert !kiln.host.read_text("$dir/installed/state.json")?.contains("\"trial\"")
         assert lab_word(lab_try(mut it, "$dir/publisher") { ask => lab_client(ask) }) == "updated 2/2 7"
     }
 }
@@ -535,12 +535,12 @@ test "installation: an end in the middle of a trial comes back to the old game" 
         let _ = lab_sign(dir, "two")?
         let done = lab_try(mut it, "$dir/publisher") { ask => lab_copy("$dir/installed", "$dir/killed") ?? (); lab_client(ask) }
         assert lab_word(done) == "updated 2/2 41"
-        assert path_read("$dir/killed/state.json")?.contains("\"status\":\"trial\"")
-        build_make("$dir/killed/releases/.draft-0")?
+        assert kiln.host.read_text("$dir/killed/state.json")?.contains("\"status\":\"trial\"")
+        kiln.host.make_folder("$dir/killed/releases/.draft-0")?
         let again = installation_open("$dir/killed", publisher_key("$dir/publisher")?, "lamp", "web", release_contract(release_lamp()))?
         defer installation_close(move again)
         assert lab_word(installation_told(again, "back")) == "back 1/2 41"
-        assert path_list("$dir/killed/releases")?.len() == 1 && path_read("$dir/killed/state.json")?.contains("\"status\":\"failed\"")
+        assert kiln.host.list("$dir/killed/releases")?.len() == 1 && kiln.host.read_text("$dir/killed/state.json")?.contains("\"status\":\"failed\"")
         assert lab_try(mut again, "$dir/publisher") { _ => .Broke { message: "it ran" } }.outcome == "blocked"
         assert lab_start(mut again) { ask => lab_client(ask) }.presented == lab_shown("one")
     }

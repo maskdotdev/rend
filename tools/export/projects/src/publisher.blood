@@ -29,7 +29,7 @@ priv fn publisher_create(dir: str) needs { std.sys.Fs, std.sys.Random } fails { 
 }
 
 /// The public key that an installation pins.
-priv fn publisher_key(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } { player_bytes("$dir/public.key")? }
+priv fn publisher_key(dir: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } { kiln.host.read_bytes("$dir/public.key")? }
 
 /// Signs finished builds as the next release. `outputs` has the page or the app of each target.
 priv fn publisher_sign(dir: str, name: str, contract: std.json.Value, outputs: [(str, str)], expires: u64) -> Release
@@ -65,7 +65,7 @@ priv fn publisher_withdraw(dir: str, name: str, sequence: u64, expires: u64) -> 
 
 priv fn feed_open(dir: str, name: str) -> Feed needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let key = publisher_key(dir)?
-    let pem = player_bytes("$dir/private.pem")?
+    let pem = kiln.host.read_bytes("$dir/private.pem")?
     defer std.mem.volatile_zero(mut pem)
     let secret = release_secret(pem)?
     if secret.ed25519_public() != key { (move secret).wipe(); fail kiln.base.Invalid { message: "private.pem and public.key are not a pair" } }
@@ -151,7 +151,7 @@ priv fn release_collect(path: str, name: str, mut files: Vec<ReleaseFile>) needs
     let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
     match info.kind {
         .Dir => {
-            let names = [entry.name.clone() for entry in path_list(path)?]
+            let names = [entry.name.clone() for entry in kiln.host.list(path)?]
             names.sort()
             for child in names { release_collect("$path/$child", "$name/$child", mut files)? }
         },
@@ -177,9 +177,9 @@ priv fn release_copy(path: str, file: ReleaseFile) -> Vec<u8> needs { std.sys.Fs
 /// exported app is refused and the save of its player stays out of reach.
 priv fn release_app(path: str, id: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     if !player_mac() { fail kiln.base.Invalid { message: "Mac apps can only be checked on a Mac" } }
-    let held = build_run("/usr/bin/codesign", ["--verify", "--strict", "--deep", path.clone()], "/")?
+    let held = kiln.host.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", path.clone()], "/")?
     if held.status != 0 { fail kiln.base.Invalid { message: "the signature of the app does not hold: ${held.err.trim()}" } }
-    let shown = build_run("/usr/bin/codesign", ["--display", "--verbose=2", path.clone()], "/")?
+    let shown = kiln.host.run("/usr/bin/codesign", ["--display", "--verbose=2", path.clone()], "/")?
     let name = "undefined"
     let silicon = false
     for line in shown.err.split("\n") {

@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.host
 
 priv fn plist_told(body: str) -> str {
     try { plist_read("<?xml version=\"1.0\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\">\n<plist version=\"1.0\">$body</plist>\n")?.encode() } catch {

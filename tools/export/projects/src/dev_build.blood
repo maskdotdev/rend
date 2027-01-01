@@ -30,7 +30,7 @@ priv fn dev_contents(root: str, files: Vec<str>) -> str needs { std.sys.Fs } fai
     let hash = std.crypto.Sha256.new()
     for file in files {
         hash.update(file)
-        hash.update(player_bytes(kiln.base.path_resolve(root, file))?)
+        hash.update(kiln.host.read_bytes(kiln.base.path_resolve(root, file))?)
     }
     std.enc.hex_32(hash.finish())[..12].clone()
 }
@@ -73,7 +73,7 @@ priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { 
 
 priv fn dev_art(packed: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if packed == "" { let none: Vec<u8> = []; return none }
-    packet_prefix(player_bytes(packed)?)?
+    packet_prefix(kiln.host.read_bytes(packed)?)?
 }
 
 /// The program's folder changes even for an edit to rules that only the server uses.
@@ -98,21 +98,21 @@ priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchang
     let packed = art_build(root, packet_numbered(project))?
     let art = dev_art(packed)?
     project = dev_project(root, project)?
-    let archive = if native { player_bytes("$machine/game.a")? } else { let none: Vec<u8> = []; none }
+    let archive = if native { kiln.host.read_bytes("$machine/game.a")? } else { let none: Vec<u8> = []; none }
     let hash = std.crypto.Sha256.new()
     hash.update(std.crypto.sha256(project.encode()))
-    hash.update(std.crypto.sha256(player_bytes("$module/game.wasm")?))
+    hash.update(std.crypto.sha256(kiln.host.read_bytes("$module/game.wasm")?))
     hash.update(std.crypto.sha256(archive))
     hash.update(std.crypto.sha256(art))
     let revision = dev_revision(move hash, root, room)
     let out = std.json.object()
     if exchange != "" && revision != last {
-        let launched = std.json.Value.parse(path_read("$exchange/$DEV_LAUNCHED")?) ?? fail kiln.base.Invalid { message: "Cannot read $exchange/$DEV_LAUNCHED" }
+        let launched = std.json.Value.parse(kiln.host.read_text("$exchange/$DEV_LAUNCHED")?) ?? fail kiln.base.Invalid { message: "Cannot read $exchange/$DEV_LAUNCHED" }
         let reason = dev_refusal(launched, project)
         if reason != "" { out.push("refused", kiln.base.string_value(reason)) } else {
             dev_link(root, "$machine/game.a", "$exchange/$revision.dylib")?
             // The app compares its shaders with those that it was built from.
-            packet_publish("$exchange/$revision.art", dev_art(art_build(root, project)?)?)?
+            kiln.host.publish("$exchange/$revision.art", dev_art(art_build(root, project)?)?)?
         }
     }
     if room != "" { out.push("room", kiln.base.string_value(room)) }
@@ -162,7 +162,7 @@ priv fn dev_below(folder: str, mut seen: Set<str>, mut files: Vec<Watched>) need
     if seen.contains(folder) { return }
     seen.insert(folder.clone())
     files.push(watch_file(folder))
-    let entries = path_list(folder) ?? return
+    let entries = kiln.host.list(folder) ?? return
     for entry in entries {
         if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
         let path = kiln.base.path_join(folder, entry.name)

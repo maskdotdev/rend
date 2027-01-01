@@ -5,8 +5,8 @@
 // installs speaks its own inspector's protocol in the same way. There a page is a proxy, and a visit may replace the target behind it.
 namespace projects
 
-priv const PAGE_PATIENCE: u64 = 15 * SERVE_SECOND // until the game has drawn
-priv const PAGE_ANSWER: u64 = 30 * SERVE_SECOND // for the page to load, and for any one answer
+priv const PAGE_PATIENCE: u64 = 15 * kiln.host.SERVE_SECOND // until the game has drawn
+priv const PAGE_ANSWER: u64 = 30 * kiln.host.SERVE_SECOND // for the page to load, and for any one answer
 priv const PAGE_FRAMES: u64 = 30 // how long a game draws before its receipt
 priv const PAGE_PAINTED: u64 = 120 // and how long one whose painters begin meanwhile
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers on the fourth, and it ends when
@@ -82,9 +82,9 @@ priv struct TrialPage {
 
 /// The program that runs pages, `chromium` or `webkit`. A window needs a whole Chromium and not the small one without windows.
 priv fn page_browser(kind: str, windowed: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    if kind == "chromium" && !windowed { return browser_find()? }
+    if kind == "chromium" && !windowed { return kiln.host.browser_find()? }
     if kind == "chromium" && std.sys.Env.var("REND_BROWSER") is .Some(file) { if file != "" { return file } }
-    let folder = browser_folder()
+    let folder = kiln.host.browser_folder()
     let best = (0u64, "")
     for entry in std.sys.Fs.list(folder) ?? [] {
         if !entry.name.starts_with("$kind-") { continue }
@@ -92,7 +92,7 @@ priv fn page_browser(kind: str, windowed: bool) -> str needs { std.sys.Fs, std.s
         if page_program("$folder/${entry.name}", kind) is .Some(file) { if age > best.0 { best = (age, file) } }
     }
     if best.1 != "" { return best.1 }
-    if kind == "chromium" { return browser_find()? }
+    if kind == "chromium" { return kiln.host.browser_find()? }
     fail kiln.base.Invalid { message: "WebKit is not installed. Install it with npx playwright install webkit, or use --browser chromium" }
 }
 
@@ -154,7 +154,7 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
         gives = "if (location.protocol === 'file:' && localStorage.getItem($name) === null) localStorage.setItem($name, '$word')"
     } }
     // A page that cannot be read says so when it opens.
-    let page = path_read(ask.path) ?? ""
+    let page = kiln.host.read_text(ask.path) ?? ""
     let tiles = page_tiles(export_host(page) ?? "", ask.contract)
     let begins = if tiles.is_empty() { "" } else { "Object.defineProperty(document, 'baseURI', { value: ${kiln.base.string_value(PAGE_HOME).encode()} })" }
     let frames = if page.contains("id=\"piece0\"") { PAGE_PAINTED } else { PAGE_FRAMES }
@@ -168,7 +168,7 @@ priv fn page_close(move p: TrialPage) needs { std.sys.Process, std.sys.Clock } {
     if !p.ended { let _ = try page_send(mut p, if p.webkit { "Playwright.close" } else { "Browser.close" }, "{}") }
     let TrialPage { child, .. } = move p
     child.close_stdin()
-    if (child.wait_within(5 * SERVE_SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+    if (child.wait_within(5 * kiln.host.SERVE_SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
 }
 
 /// Makes a page of the game's size that hears the orders from here on.
@@ -254,7 +254,7 @@ priv fn page_present(mut p: TrialPage) -> str needs { std.sys.Clock } fails { ki
     loop {
         if page_shown(mut p, 1)?.is_some() { break }
         page_checked(p)?
-        if std.sys.Clock.now() > until { fail kiln.base.Invalid { message: "the game drew nothing within ${p.patience / SERVE_SECOND} seconds" } }
+        if std.sys.Clock.now() > until { fail kiln.base.Invalid { message: "the game drew nothing within ${p.patience / kiln.host.SERVE_SECOND} seconds" } }
         std.sys.Clock.sleep(std.time.millis(50))
     }
     let shown = page_shown(mut p, p.frames)?
@@ -284,7 +284,7 @@ priv fn page_visit(mut p: TrialPage) needs { std.sys.Clock } fails { kiln.base.I
         page_checked(p)?
         // Without its debugger the page goes on, and the game never runs under it.
         if p.held { p.held = false; let _ = page_send(mut p, "Debugger.disable", "{}")? }
-        if !page_heard(mut p, until)? { fail kiln.base.Invalid { message: "the page did not load within ${PAGE_ANSWER / SERVE_SECOND} seconds" } }
+        if !page_heard(mut p, until)? { fail kiln.base.Invalid { message: "the page did not load within ${PAGE_ANSWER / kiln.host.SERVE_SECOND} seconds" } }
     }
     // From here on the storage belongs to the game. An old save must not come back when the page opens again.
     if stop != "" { let _ = page_order(mut p, "Page.removeScriptToEvaluateOnNewDocument", "{\"identifier\":$stop}", PAGE_ANSWER)? }
@@ -382,7 +382,7 @@ priv fn page_order(mut p: TrialPage, method: str, params: str, within: u64) -> s
     let id = page_send(mut p, method, params)?
     let until = std.sys.Clock.now() + within
     loop {
-        let heard = page_hear(mut p, until)? ?? { page_checked(p)?; fail kiln.base.Invalid { message: "the page did not answer within ${within / SERVE_SECOND} seconds" } }
+        let heard = page_hear(mut p, until)? ?? { page_checked(p)?; fail kiln.base.Invalid { message: "the page did not answer within ${within / kiln.host.SERVE_SECOND} seconds" } }
         if release_number(kiln.base.field(heard.1, "id").encode()) == .Some(id) {
             if kiln.base.has(heard.1, "error") { fail kiln.base.Invalid { message: "$method: ${kiln.base.text(kiln.base.field(heard.1, "error"), "message")}" } }
             return kiln.base.field(heard.1, "result")
@@ -464,7 +464,7 @@ priv fn page_message(mut p: TrialPage, until: u64) -> Option<std.json.Value> nee
 priv fn page_over(mut p: TrialPage) -> kiln.base.Invalid {
     p.ended = true
     let last = std.bytes.Bytes.new()
-    let _ = p.child.read_stderr_within(mut last, SERVE_SECOND) ?? 0
+    let _ = p.child.read_stderr_within(mut last, kiln.host.SERVE_SECOND) ?? 0
     kiln.base.Invalid { message: "the browser ended by itself. ${std.text.from_utf8_lossy(last.view_of()).trim()}".trim().clone() }
 }
 

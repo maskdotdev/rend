@@ -3,22 +3,22 @@ namespace projects
 priv const KEPT_HOME: str = "/r/.rend/pixels/game/art"
 
 /// What builds left behind, finished or not.
-priv fn kept_left() -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { std.text.join([entry.name.clone() for entry in path_list(KEPT_HOME)?], " ") }
+priv fn kept_left() -> str needs { std.sys.Fs } fails { kiln.base.Invalid } { std.text.join([entry.name.clone() for entry in kiln.host.list(KEPT_HOME)?], " ") }
 
 test "a build is kept under its name and made once" {
     provide { std.sys.Host } {
         provide { std.sys.MemFs } {
             let made = 0u32
             for _ in 0..2 {
-                assert kept_folder(KEPT_HOME, "Moth", || "one", { dir => made += 1; build_write("$dir/art", "a")? })? == "$KEPT_HOME/one"
+                assert kiln.host.kept_folder(KEPT_HOME, "Moth", || "one", { dir => made += 1; kiln.host.write_text("$dir/art", "a")? })? == "$KEPT_HOME/one"
             }
-            assert made == 1 && path_read("$KEPT_HOME/one/art")? == "a"
-            let failed = try { kept_folder(KEPT_HOME, "Moth", || "two", { dir => build_write("$dir/art", "a")?; fail kiln.base.Invalid { message: "No paint" } })? }
+            assert made == 1 && kiln.host.read_text("$KEPT_HOME/one/art")? == "a"
+            let failed = try { kiln.host.kept_folder(KEPT_HOME, "Moth", || "two", { dir => kiln.host.write_text("$dir/art", "a")?; fail kiln.base.Invalid { message: "No paint" } })? }
                 catch { kiln.base.Invalid { message } => message }
             assert failed == "No paint" && kept_left()? == "one"
             // An input changed while it was read.
             let asked = 0u32
-            let changed = try { kept_folder(KEPT_HOME, "Moth", || { asked += 1; "three $asked" }, { dir => build_write("$dir/art", "a")? })? }
+            let changed = try { kiln.host.kept_folder(KEPT_HOME, "Moth", || { asked += 1; "three $asked" }, { dir => kiln.host.write_text("$dir/art", "a")? })? }
                 catch { kiln.base.Invalid { message } => message }
             assert changed == "Moth changed during the build. Run it again." && kept_left()? == "one"
         }
@@ -28,10 +28,10 @@ test "a build is kept under its name and made once" {
 test "another process can publish the same build first" {
     provide { std.sys.Host } {
         provide { std.sys.MemFs } {
-            let to = kept_folder(KEPT_HOME, "Moth", || "one", { dir =>
-                build_write("$dir/art", "a")?
-                build_make("$KEPT_HOME/one")?
-                build_write("$KEPT_HOME/one/art", "a")?
+            let to = kiln.host.kept_folder(KEPT_HOME, "Moth", || "one", { dir =>
+                kiln.host.write_text("$dir/art", "a")?
+                kiln.host.make_folder("$KEPT_HOME/one")?
+                kiln.host.write_text("$KEPT_HOME/one/art", "a")?
             })?
             assert to == "$KEPT_HOME/one" && kept_left()? == "one"
         }
@@ -39,9 +39,9 @@ test "another process can publish the same build first" {
 }
 
 test "a hash tells lists apart that read the same when joined" {
-    assert kept_hash(["ab", "c"]) != kept_hash(["a", "bc"]) && kept_hash(["ab"]) != kept_hash(["ab", ""])
+    assert kiln.host.kept_hash(["ab", "c"]) != kiln.host.kept_hash(["a", "bc"]) && kiln.host.kept_hash(["ab"]) != kiln.host.kept_hash(["ab", ""])
     // First twelve bytes of SHA-256 over the length-prefixed rows 2\0ab1\0c.
-    assert kept_hash(["ab", "c"]) == "499cdd84814fbc4f27d17a78"
+    assert kiln.host.kept_hash(["ab", "c"]) == "499cdd84814fbc4f27d17a78"
 }
 
 priv fn kernel_said(text: str, function: str) -> str {
@@ -60,7 +60,7 @@ test "every program can be put together from this repository" {
         let quads = kernel_quads(root)?
         assert quads.entry == "quads.draw" && quads.target == "web"
         for path in ["engine/package.blood", "engine/src/canvas.blood", "platform/quads/package.blood", "platform/quads/src/quads.blood"] {
-            assert quads.files.lookup(path) == .Some(path_read("$root/$path")?)
+            assert quads.files.lookup(path) == .Some(kiln.host.read_text("$root/$path")?)
         }
         for name in build_names(quads.files) { assert !name.ends_with("_tests.blood") }
         let strip = kernel_strips(root, true, true, true)?

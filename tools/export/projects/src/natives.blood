@@ -31,22 +31,22 @@ priv fn native_windows(root: str, cpu: str) -> Vec<(str, str)>
     let home = kiln.base.path_folder(kiln.base.path_folder(prefix))
     let clang = "$prefix-clang"
     let start = "$NATIVE_START${if cpu == "x86_64" { NATIVE_STACK } else { "" }}"
-    let key = kept_hash([home.clone(), cpu.clone(), native_run(clang, ["--version"], root)?, start.clone()])
-    let to = kept_folder("$root/.rend/windows", "The Windows toolchain", || "blood-${key[0..16]}", { dir =>
+    let key = kiln.host.kept_hash([home.clone(), cpu.clone(), native_run(clang, ["--version"], root)?, start.clone()])
+    let to = kiln.host.kept_folder("$root/.rend/windows", "The Windows toolchain", || "blood-${key[0..16]}", { dir =>
         let lib = "$home/$cpu-w64-mingw32/lib"
-        for name in ["kernel32", "synchronization", "bcrypt", "ws2_32", "ucrt"] { export_copy("$lib/lib$name.a", "$dir/$name.lib")? }
+        for name in ["kernel32", "synchronization", "bcrypt", "ws2_32", "ucrt"] { kiln.host.copy_file("$lib/lib$name.a", "$dir/$name.lib")? }
         let ar = "$home/bin/llvm-ar"
         for name in ["legacy_stdio_definitions", "vcruntime", "oldnames"] { let _ = native_run(ar, ["rc", "$dir/$name.lib"], root)? }
-        build_write("$dir/start.c", start)?
+        kiln.host.write_text("$dir/start.c", start)?
         let _ = native_run(clang, ["-O2", "-c", "$dir/start.c", "-o", "$dir/start.o"], root)?
-        let versions = path_list("$home/lib/clang")?
+        let versions = kiln.host.list("$home/lib/clang")?
         if versions.is_empty() { fail kiln.base.Invalid { message: "$home has no libraries for $cpu" } }
         // This adds the members of libraries instead of the libraries.
         let all: Vec<str> = ["qcL", "$dir/msvcrt.lib", "$dir/start.o", "$lib/dllcrt2.o"]
         for name in ["mingw32", "mingwex", "ucrt"] { all.push("$lib/lib$name.a") }
         all.push("$home/lib/clang/${versions[0].name}/lib/windows/libclang_rt.builtins-$cpu.a")
         let _ = native_run(ar, all, root)?
-        build_make("$dir/bin")?
+        kiln.host.make_folder("$dir/bin")?
         std.sys.Fs.symlink("$home/bin/lld-link", "$dir/bin/lld-link") ?? fail kiln.base.Invalid { message: "Cannot link to $home/bin/lld-link" }
     })?
     // The clang of a Mac brings no linker for Windows. Any other one finds its own first.
@@ -82,8 +82,8 @@ priv fn native_ndk() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.
     let places: Vec<str> = [std.os.env("ANDROID_HOME") ?? "", std.os.env("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk",
         "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
     for place in places {
-        if place == "" || !path_exists("$place/ndk") { continue }
-        let newest = native_newest([entry.name.clone() for entry in path_list("$place/ndk")?])
+        if place == "" || !kiln.host.exists("$place/ndk") { continue }
+        let newest = native_newest([entry.name.clone() for entry in kiln.host.list("$place/ndk")?])
         if newest != "" { return "$place/ndk/$newest" }
     }
     fail kiln.base.Invalid { message: "No Android NDK found. Install one with Android Studio, or set ANDROID_NDK_HOME." }

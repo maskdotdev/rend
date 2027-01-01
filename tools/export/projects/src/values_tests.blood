@@ -74,7 +74,7 @@ test "values: a game without them has none of their file, lines or room" {
 priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "loupe", home: LOUPE.clone() }, .None, false, true)?.project.clone()
     let edits = std.json.object()
-    let rules = path_read("$root/$LOUPE/src/loupe.blood")?
+    let rules = kiln.host.read_text("$root/$LOUPE/src/loupe.blood")?
     if from != "" {
         if rules.split(from).len() != 2 { fail kiln.base.Invalid { message: "The loupe has no '$from' any more" } }
         rules = rules.replace(from, to)
@@ -88,7 +88,7 @@ priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") 
     project = pond_with(project, "edits", edits.finish())
     if without != "" { project = pond_with(project, "presentation", kiln.base.without(kiln.base.field(project, "presentation"), without.split(" "))) }
     let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
@@ -255,7 +255,7 @@ test "values: the painter refuses a list that lacks them or cuts to one of them"
     }
 }
 
-priv fn loupe_browse(root: str, mut c: Chrome)
+priv fn loupe_browse(root: str, mut c: kiln.host.Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for without in ["", "clips"] {
         let p = loupe_build(root, "", "", without)?
@@ -305,9 +305,9 @@ priv fn loupe_browse(root: str, mut c: Chrome)
 test "values: a page draws them like the painter, rests with them and wakes for one" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let c = chrome_open()?
+        let c = kiln.host.chrome_open()?
         let done = try { loupe_browse(root, mut c)? }
-        let thrown = chrome_close(move c)
+        let thrown = kiln.host.chrome_close(move c)
         assert pond_said(done) == ""
         assert thrown == ""
     }
@@ -326,14 +326,14 @@ test "values: the renderer of the Mac player draws them like the painter" {
         for without in ["", "clips"] {
             let p = loupe_build(root, "", "", without)?
             let dir = "$root/.rend/qa/loupe-metal-${std.sys.Process.pid()}"
-            build_make(dir)?
+            kiln.host.make_folder(dir)?
             let done = try {
                 pond_metal(p, dir)?
                 for list in loupe_lists(p)? { for zoom in [1u64, 2] {
                     pond_agrees("Metal at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], pond_mac(root, dir, list, [480, 320], zoom)?, 480 * zoom)?
                 } }
             }
-            build_clear(dir)?
+            kiln.host.remove(dir)?
             assert pond_said(done) == ""
         }
     }
@@ -347,18 +347,18 @@ test "values: the renderer of the portable player draws them like the painter" {
         for without in ["", "clips"] {
             let p = loupe_build(root, "", "", without)?
             let dir = "$root/.rend/qa/loupe-opengl-${std.sys.Process.pid()}"
-            build_make(dir)?
+            kiln.host.make_folder(dir)?
             let done = try {
-                packet_publish("$dir/art", packet_prefix(player_bytes(art_build(root, p.project)?)?)?)?
+                kiln.host.publish("$dir/art", packet_prefix(kiln.host.read_bytes(art_build(root, p.project)?)?)?)?
                 for list in loupe_lists(p)? {
-                    packet_publish("$dir/list", list)?
+                    kiln.host.publish("$dir/list", list)?
                     for zoom in [1u64, 2] {
                         let _ = app_run("$build/quads", ["$dir/art", "0", "$dir/list", "${480 * zoom}", "${320 * zoom}", "$dir/rgba"], root)?
-                        pond_agrees("OpenGL at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], player_bytes("$dir/rgba")?, 480 * zoom)?
+                        pond_agrees("OpenGL at $zoom", p.paint([list.clone()], pond_view([480, 320], zoom))?[0], kiln.host.read_bytes("$dir/rgba")?, 480 * zoom)?
                     }
                 }
             }
-            build_clear(dir)?
+            kiln.host.remove(dir)?
             assert pond_said(done) == ""
         }
     }

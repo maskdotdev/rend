@@ -30,7 +30,7 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
     let file = "tests/games/pier/src/pier.blood"
     let project = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
     if without != "" || course {
-        let rules = path_read("$root/$file")?
+        let rules = kiln.host.read_text("$root/$file")?
         if course {
             // Both policies need at least 600 ticks and a visible change between samples even on Low, where the water is still.
             rules = rules.replace("w.caught >= 3", "w.caught >= 8").replace("w.missed >= 3", "w.missed >= 24").replace("0..3u32", "0..24u32")
@@ -43,7 +43,7 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
         project = pond_with(project, "edits", edits.finish())
     }
     let dir = player_checked(root, project, "web", "press")?
-    let bytes = player_bytes("$dir/game.wasm")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: kiln.wasm.read(bytes)? }
 }
 
@@ -226,7 +226,7 @@ priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
 }
 
 /// Plays the pier in a page until the middle of a tick, while the float dips.
-priv fn chrome_pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
+priv fn chrome_pond(mut c: kiln.host.Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let tab = chrome_visit(mut c, "file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
@@ -237,7 +237,7 @@ priv fn chrome_pond(mut c: Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
 }
 
 /// The list and the picture that a page shows on this tier, without letting time pass.
-priv fn chrome_shows(mut c: Chrome, tab: str, tier: u64) -> (Vec<u8>, Vec<u8>) needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn chrome_shows(mut c: kiln.host.Chrome, tab: str, tier: u64) -> (Vec<u8>, Vec<u8>) needs { std.sys.Process } fails { kiln.base.Invalid } {
     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(1, 0)")?
     let list = chrome_words(mut c, tab, "rendTest.packets()")?
@@ -256,7 +256,7 @@ priv fn pond_agrees(name: str, painted: [u8], shown: [u8], width: u64) needs { s
     if !by.same { fail kiln.base.Invalid { message: said } }
 }
 
-priv fn pond_browse(p: Pond, dry: Pond, mut c: Chrome)
+priv fn pond_browse(p: Pond, dry: Pond, mut c: kiln.host.Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] {
         let tab = chrome_pond(mut c, p, size, zoom)?
@@ -285,9 +285,9 @@ test "pond: a page shows on every tier what the painter draws" {
         let root = std.sys.Fs.resolve(".")?
         let p = pond_build(root)?
         let dry = pond_build(root, POND_REFLECTION)?
-        let c = chrome_open()?
+        let c = kiln.host.chrome_open()?
         let done = try { pond_browse(p, dry, mut c)? }
-        let thrown = chrome_close(move c)
+        let thrown = kiln.host.chrome_close(move c)
         assert pond_said(done) == ""
         assert thrown == ""
     }
@@ -312,7 +312,7 @@ fn Pond.played(p: Pond, bot: u64, size: [u64]) -> (Vec<u8>, u64) fails { kiln.ba
 }
 
 /// Plays the run of a bot in a page and compares twelve moments all over it with the painter, in turn on every tier.
-priv fn pond_course(p: Pond, bot: u64, mut c: Chrome)
+priv fn pond_course(p: Pond, bot: u64, mut c: kiln.host.Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let (tape, length) = p.played(bot, POND_WIDE)?
     if length < 600 { fail kiln.base.Invalid { message: "Bot $bot ended after $length ticks" } }
@@ -348,9 +348,9 @@ test "pond: two recorded runs agree with the painter across changes of tier" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let p = pond_build(root, "", true)?
-        let c = chrome_open()?
+        let c = kiln.host.chrome_open()?
         let done = try { for bot in 0..2u64 { pond_course(p, bot, mut c)? } }
-        let thrown = chrome_close(move c)
+        let thrown = kiln.host.chrome_close(move c)
         assert pond_said(done) == ""
         assert thrown == ""
     }
@@ -377,14 +377,14 @@ priv fn pond_gl(root: str) -> str needs { std.sys.Process } fails { kiln.base.In
 
 /// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the game's own shaders.
 priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let art = packet_prefix(player_bytes(art_build(p.root, p.project)?)?)?
+    let art = packet_prefix(kiln.host.read_bytes(art_build(p.root, p.project)?)?)?
     let presentation = kiln.base.field(p.project, "presentation")
     let files = packet_files(p.root, kiln.base.with_field(p.project, "presentation", kiln.base.with_field(presentation, "atlas", .Null)), "")?
-    build_write("$dir/project.h", app_header(p.project)?)?
+    kiln.host.write_text("$dir/project.h", app_header(p.project)?)?
     // Use the same header and optional compiled library as app_make.
     let shaders = app_shaders(art, files)?
     let library = app_quads(p.root, shaders.0, shaders.1, dir, app_compiler(p.root)?)?
-    packet_publish("$dir/art", art)?
+    kiln.host.publish("$dir/art", art)?
     let mac = "${p.root}/$APP_MAC"
     let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
         "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
@@ -398,15 +398,15 @@ priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.P
 
 /// Draws one list at this many times the size of its stage.
 priv fn pond_mac(root: str, dir: str, list: [u8], size: [u64], zoom: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    packet_publish("$dir/list", list)?
+    kiln.host.publish("$dir/list", list)?
     // Metal's own checks stop the program at any wrong call.
     let _ = app_run("/usr/bin/env", ["MTL_DEBUG_LAYER=1", "$dir/metal", "$dir/art", "$dir/list", "${size[0] * zoom}", "${size[1] * zoom}", "$dir/bgra"], root)?
-    let out = player_bytes("$dir/bgra")?
+    let out = kiln.host.read_bytes("$dir/bgra")?
     for i in 0..out.len() / 4 { let blue = out[4 * i]; out[4 * i] = out[4 * i + 2]; out[4 * i + 2] = blue }
     out
 }
 
-priv fn pond_compare(p: Pond, dir: str, mut c: Chrome)
+priv fn pond_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     pond_metal(p, dir)?
     for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] {
@@ -429,11 +429,11 @@ test "pond: the renderer of the Mac player draws the water of a browser" {
         let root = std.sys.Fs.resolve(".")?
         let p = pond_build(root)?
         let dir = "$root/.rend/qa/pond-metal-${std.sys.Process.pid()}"
-        build_make(dir)?
-        let c = chrome_open()?
+        kiln.host.make_folder(dir)?
+        let c = kiln.host.chrome_open()?
         let done = try { pond_compare(p, dir, mut c)? }
-        let thrown = chrome_close(move c)
-        build_clear(dir)?
+        let thrown = kiln.host.chrome_close(move c)
+        kiln.host.remove(dir)?
         assert pond_said(done) == ""
         assert thrown == ""
     }

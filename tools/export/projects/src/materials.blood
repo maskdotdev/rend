@@ -18,7 +18,7 @@ priv fn material_packages(root: str, home: str) -> Vec<MaterialPackage> needs { 
     let names: Vec<str> = [package.name.clone() for package in graph[1..]]
     names.sort()
     for name in names { for package in graph[1..] {
-        if package.name != name || !path_exists(kiln.base.path_resolve(root, kiln.base.path_join(package.home, "rend.json"))) { continue }
+        if package.name != name || !kiln.host.exists(kiln.base.path_resolve(root, kiln.base.path_join(package.home, "rend.json"))) { continue }
         out.push(material_read(root, home, package.name, package.home)?)
     } }
     out

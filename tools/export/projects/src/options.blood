@@ -180,7 +180,7 @@ priv fn play_taken(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.stat(path)?
         true
-    } catch { std.sys.IoError { .. } => path_exists(path) }
+    } catch { std.sys.IoError { .. } => kiln.host.exists(path) }
 }
 
 priv fn play_number(given: Map<str, str>, name: str, usual: u64, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {

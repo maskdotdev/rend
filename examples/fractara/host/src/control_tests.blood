@@ -113,7 +113,7 @@ test "control: one HTTP request reaches the preview and returns its partial play
                         d.reply(event.id, partial)
                     }
                 }
-                if received > 0 && !projects.serve_sending(d.server) { break }
+                if received > 0 && !kiln.host.serve_sending(d.server) { break }
             }
             let result = std.tasks.Task.join_ok(move client)
             assert received == 1 && result == partial

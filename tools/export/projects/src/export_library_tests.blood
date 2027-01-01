@@ -107,7 +107,7 @@ test "named site: every row of the table fits its file, and every file has a row
         // The same name for other bytes, none at all and one too many.
         std.sys.Fs.remove("/out/site/$blue")?
         assert named_seen(project, code, size, program) == "the page and the files beside it disagree"
-        packet_publish("/out/site/$blue", std.bytes.of_str("x"))?
+        kiln.host.publish("/out/site/$blue", std.bytes.of_str("x"))?
         assert named_seen(project, code, size, program) == "Unexpected file or wrong hash at /out/site/$blue"
         let _ = export_beside_page(named_plain(20, 10, [1, 2, 250]), "png")?
         assert named_seen(project, code, size, program) == "fine"
@@ -170,7 +170,7 @@ test "named site: pictures by number and by name, music and a painter share a pa
 priv fn named_rewrite(dir: str, page: str, program: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let at = export_find(page, "id=\"host\">", 0) + 10
     let end = export_find(page, "<", at)
-    build_write("$dir/index.html", "${page[..at]}${html_embed(kiln.base.deflated(std.bytes.of_str(program)))}${page[end..]}")?
+    kiln.host.write_text("$dir/index.html", "${page[..at]}${html_embed(kiln.base.deflated(std.bytes.of_str(program)))}${page[end..]}")?
 }
 
 priv fn named_opened(project: std.json.Value, dir: str, hash: str) -> str needs { std.sys.Fs } {
@@ -180,13 +180,13 @@ priv fn named_opened(project: std.json.Value, dir: str, hash: str) -> str needs 
 /// Exports a game, opens the folder again and spoils one thing after the other in it.
 priv fn named_built(root: str, project: std.json.Value, name: str, pictures: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let home = export_scratch(root, "named-$name")?
-    defer { let _ = try build_clear(home) }
+    defer { let _ = try kiln.host.remove(home) }
     let dir = "$home/site"
     let sizes = export_page(root, project, "online", 1, dir)?
     export_need(kiln.base.whole(kiln.base.field(sizes, "library"), "pictures") == pictures, "the receipt counts ${kiln.base.field(sizes, "library").encode()}")?
     let hash = kiln.base.text(sizes, "sha256")
     export_need(named_opened(project, dir, hash) == "fine", named_opened(project, dir, hash))?
-    let page = path_read("$dir/index.html")?
+    let page = kiln.host.read_text("$dir/index.html")?
     let program = export_host(page)?
     let settings = kiln.base.field(export_settings(program, project)?.all, "library")
     let table = kiln.base.text(settings, "table")
@@ -204,13 +204,13 @@ priv fn named_built(root: str, project: std.json.Value, name: str, pictures: u64
         export_need(said.contains(wanted), "instead of '$wanted' it says: $said")?
         export_need(named_opened(project, dir, hash).starts_with("Download changed after export"), "the receipt accepts another page")?
     }
-    build_write("$dir/index.html", page)?
-    let kept = player_bytes("$dir/${paths[0]}")?
+    kiln.host.write_text("$dir/index.html", page)?
+    let kept = kiln.host.read_bytes("$dir/${paths[0]}")?
     let _ = std.sys.Fs.remove("$dir/${paths[0]}") ?? fail kiln.base.Invalid { message: "cannot remove a picture" }
     export_need(named_opened(project, dir, hash).contains("the files beside it disagree"), "a missing picture went unseen")?
-    packet_publish("$dir/${paths[0]}", kept[..kept.len() - 9])?
+    kiln.host.publish("$dir/${paths[0]}", kept[..kept.len() - 9])?
     export_need(named_opened(project, dir, hash).contains("wrong hash"), "half a picture went unseen")?
-    packet_publish("$dir/${paths[0]}", kept)?
+    kiln.host.publish("$dir/${paths[0]}", kept)?
     export_need(named_opened(project, dir, hash) == "fine", "the repaired folder does not open")?
 
     // Only the build knows the names, so it compares them with the folder of the game.

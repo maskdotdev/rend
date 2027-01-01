@@ -54,7 +54,7 @@ priv fn probe_try(kind: str, ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys
     try {
         let p = page_start(kind, page_browser(kind, false)?, false, ask)?
         defer page_close(move p)
-        p.patience = SERVE_SECOND
+        p.patience = kiln.host.SERVE_SECOND
         page_tab(mut p)?
         let presented = page_present(mut p)?
         let save = page_save(mut p)?
@@ -255,7 +255,7 @@ priv fn probe_place(host: str, kind: str, worker: str, place: str, said: str) ne
     let made = lab_new()?
     defer lab_end(move made)
     try { std.sys.Fs.create_dir_mode("${made.dir}/near", STORE_FOLDER)? } catch { std.sys.IoError { .. } => fail kiln.base.Invalid { message: "no folder" } }
-    for name in ["5-40-3", "5-40-x"] { build_write("${made.dir}/near/$name", "private")? }
+    for name in ["5-40-3", "5-40-x"] { kiln.host.write_text("${made.dir}/near/$name", "private")? }
     let code = PROBE_ASKS.replace("WORKER", worker).replace("PLACE", if place == "SECRET" { "file://${made.dir}/near/5-40-3" } else { place })
     let path = lab_page(made.dir, "${probe_page(release_lamp(), 5, code)}$host")?
     let done = match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
@@ -292,7 +292,7 @@ test "trial page: each tile keeps the literals the browser sees" {
 priv fn probe_shut(mut p: TrialPage) needs { std.sys.Clock } fails { kiln.base.Invalid } {
     let page = p.page.clone()
     let _ = if p.webkit { page_send(mut p, "Playwright.closePage", "{\"pageProxyId\":\"$page\",\"runBeforeUnload\":false}")? } else { page_send(mut p, "Page.close", "{}")? }
-    let until = std.sys.Clock.now() + 5 * SERVE_SECOND
+    let until = std.sys.Clock.now() + 5 * kiln.host.SERVE_SECOND
     while !page_closed(mut p) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
 }
 
@@ -371,7 +371,7 @@ test "trial page: a browser that quits counts, and one that never opens a page d
         let (p, _) = page_open("chromium", page_browser("chromium", false)?, false, ask)?
         defer page_close(move p)
         let _ = page_send(mut p, "Browser.close", "{}")?
-        let _ = p.child.wait_within(10 * SERVE_SECOND)?
+        let _ = p.child.wait_within(10 * kiln.host.SERVE_SECOND)?
         let _ = page_closed(mut p)
         // The last save that was read stands.
         let last = page_save(mut p)?

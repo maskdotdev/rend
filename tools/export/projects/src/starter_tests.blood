@@ -6,14 +6,14 @@ test "new: reject invalid options and incomplete templates before writing anythi
         for value in ["fn", "mut", "rend", "std", "moth", "1moth", "space here", ""] {
             let reply = starter("/repo", "/", ["nest", "--name", value.clone(), "--json"])?
             assert reply.1 == 1 && reply.0.contains(r#""ok":false"#)
-            assert !path_exists("/nest")
+            assert !kiln.host.exists("/nest")
         }
         let repeated = starter("/repo", "/", ["nest", "--quality", "shader", "--quality", "light", "--json"])?
         assert repeated.1 == 1 && repeated.0.contains("Usage")
         path_put("/repo/templates/lantern/export.json", "{}")?
         let absent = starter("/repo", "/", ["nest", "--json"])?
         assert absent.1 == 1 && absent.0.contains("sound.json")
-        assert !path_exists("/nest")
+        assert !kiln.host.exists("/nest")
     }
 }
 
@@ -35,13 +35,13 @@ test "new: a folder in any language gets a name or a command that works" {
         }
         let made = starter("/repo", "/", ["Mina's Lantern Fjörd", "--json"])?
         assert made.1 == 0 && made.0.contains(r#""name":"minaslanternfjoerd""#)
-        let config = path_read("/Mina's Lantern Fjörd/export.json")?
+        let config = kiln.host.read_text("/Mina's Lantern Fjörd/export.json")?
         assert config.contains(r#""display": "Mina's Lantern Fjörd""#)
         assert config.contains(r#""title": "Minaslanternfjoerd""#) && config.contains(r#""mac": "Minaslanternfjoerd""#)
         let named = starter("/repo", "/", ["plain", "--name", "wasp", "--json"])?
-        assert named.1 == 0 && path_read("/plain/export.json")?.contains(r#""display": "Wasp""#)
+        assert named.1 == 0 && kiln.host.read_text("/plain/export.json")?.contains(r#""display": "Wasp""#)
         let refused = starter("/repo", "/", ["夜の庭", "--json"])?
-        assert refused.1 == 1 && !path_exists("/夜の庭")
+        assert refused.1 == 1 && !kiln.host.exists("/夜の庭")
         assert refused.0.contains(r#""next":"./rend new"#) && refused.0.contains("--name mygame")
         let digit = starter("/repo", "/", ["2048", "--json"])?
         assert digit.1 == 1 && digit.0.contains("--name game2048")

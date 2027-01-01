@@ -147,7 +147,7 @@ test "the materials of a game with quads give the colors that their shader says"
         let files = kernel_packages(root, ["engine", "platform/quads"])?
         files.insert("platform/quads/src/material.blood", shade_material_file([("quads.vert", PACKET_MATERIAL.clone()),
             ("engine/shaders/quads.frag", std.text.from_utf8_lossy(packet_code(root, "engine/shaders/quads.frag", 1, true)?)), ("areas.frag", SHADE_AREAS.clone())], 1, 1)?)
-        files.insert("platform/quads/src/quads_tests.blood", path_read("$root/platform/quads/src/quads_tests.blood")?)
+        files.insert("platform/quads/src/quads_tests.blood", kiln.host.read_text("$root/platform/quads/src/quads_tests.blood")?)
         files.insert("platform/quads/src/material_tests.blood", SHADE_AREA_TESTS.clone())
         let temp = std.r#test.TempDir.with_prefix("rend-material")?
         defer { temp.close() ?? () }
@@ -157,7 +157,7 @@ test "the materials of a game with quads give the colors that their shader says"
         if guarded {
             args.push(if std.sys.Env.var("BLOOD_RT_GUARD_UNDERFLOW") == .Some("1") { "--guard=underflow" } else { "--guard" })
         }
-        let ran = build_run(std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood", args, temp.path(), if guarded { .Some(shade_compiler_env()) } else { .None })?
+        let ran = kiln.host.run(std.os.env("REND_BLOOD") ?? "$root/.rend/toolchain/blood", args, temp.path(), if guarded { .Some(shade_compiler_env()) } else { .None })?
         if ran.status != 0 { std.sys.Stdio.eprintln("${ran.out}${ran.err}") }
         assert ran.status == 0 && ran.out.contains("executed=6 passed=6 failed=0")
     }

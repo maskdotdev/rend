@@ -59,7 +59,7 @@ priv fn player_hands(job: PlayerJob) -> bool { job.target == "native" && hands_w
 priv fn player_hands_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     files.insert("$HANDS_HOME/package.blood", player_manifest("hands", [], ""))
     let path = "$HANDS_HOME/src/hands.blood"
-    files.insert(path.clone(), path_read(kiln.base.path_join(job.root, path))?)
+    files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(job.root, path))?)
 }
 
 /// What the project asks for, as the C code of the Mac player hands it to the package. Without a screen the largest size is 0.

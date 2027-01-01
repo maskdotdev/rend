@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.host
 
 /// Lists of two packages as the launcher writes them. `high` uses `low`.
 priv fn kept_list(high: str, low: str) -> str { "high $high low brotli\nlow $low\n" }
@@ -26,8 +26,8 @@ priv layer KeptProcess: std.sys.Process {
 
 test "kept: a program names its work after the sources that it was made from, whatever the checkout has now" {
     provide { std.sys.MemFs, KeptProcess } {
-        build_make("/tool")?
-        build_write("/tool/packages", kept_list("aa", "bb"))?
+        make_folder("/tool")?
+        write_text("/tool/packages", kept_list("aa", "bb"))?
         assert package_code("/rend", "high")? == kept_keys(kept_list("aa", "bb"))?.1
     }
 }
@@ -38,7 +38,7 @@ test "kept: the launcher sees every edit of a source and none of a test" {
         defer { temp.close() ?? () }
         let root = std.sys.Fs.resolve(temp.path())?
         for (path, text) in [
-            ("rend", path_read("rend")?),
+            ("rend", read_text("rend")?),
             ("tools/export/projects/package.blood", "Package { name: \"high\", caps: [], deps: [Dep { name: \"low\" }, Dep { name: \"brotli\", source: .Blood }] }\n"),
             ("tools/export/projects/src/high.blood", "// high\n"),
             ("tools/export/projects/entry.blood.in", "// entry\n"),
@@ -46,22 +46,22 @@ test "kept: the launcher sees every edit of a source and none of a test" {
             ("tools/kiln/low/src/low.blood", "// low\n"),
             ("tools/kiln/low/src/low_tests.blood", "// tests\n"),
         ] {
-            build_make(std.path.parent("$root/$path") ?? "/")?
-            build_write("$root/$path", text)?
+            make_folder(std.path.parent("$root/$path") ?? "/")?
+            write_text("$root/$path", text)?
         }
         let was = (package_code(root, "low")?, package_code(root, "high")?)
         for (file, both) in [("kiln/low/src/low.blood", true), ("kiln/low/package.blood", true), ("export/projects/src/high.blood", false), ("export/projects/entry.blood.in", false)] {
             let path = "$root/tools/$file"
-            let text = path_read(path)?
-            build_write(path, "$text\n")?
+            let text = read_text(path)?
+            write_text(path, "$text\n")?
             assert (package_code(root, "low")? != was.0) == both && package_code(root, "high")? != was.1
-            build_write(path, text)?
+            write_text(path, text)?
             assert (package_code(root, "low")?, package_code(root, "high")?) == was
         }
-        build_write("$root/tools/kiln/low/src/new.blood", "// new\n")?
+        write_text("$root/tools/kiln/low/src/new.blood", "// new\n")?
         assert package_code(root, "low")? != was.0
-        build_clear("$root/tools/kiln/low/src/new.blood")?
-        build_write("$root/tools/kiln/low/src/low_tests.blood", "// other tests\n")?
+        remove("$root/tools/kiln/low/src/new.blood")?
+        write_text("$root/tools/kiln/low/src/low_tests.blood", "// other tests\n")?
         assert (package_code(root, "low")?, package_code(root, "high")?) == was
     }
 }

@@ -68,7 +68,7 @@ priv fn packet_files(root: str, project: std.json.Value, prepared: str) -> Packe
         let path = kiln.base.path_join(base, file)
         let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", path) }
         if real != path { fail kiln.base.invalid("${file} must be in the repository without links") }
-        if !path_exists(path) { fail kiln.base.path_failure(.NotFound, "lstat", path) }
+        if !kiln.host.exists(path) { fail kiln.base.path_failure(.NotFound, "lstat", path) }
     }
     files
 }

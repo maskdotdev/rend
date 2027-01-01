@@ -1,13 +1,13 @@
-namespace projects
+namespace kiln.host
 
 // The HTTP server of ./rend share. One loop waits for all the sockets, hands out each request once it is complete and
 // sends the answer whenever the caller has it. It serves pages on this computer and its own network, one answer at a
 // time on each connection, and knows nothing about what they contain.
-priv const SERVE_SECOND: u64 = 1000000000
+pub const SERVE_SECOND: u64 = 1000000000
 priv const SERVE_LINKS: u64 = 128 // connections at once. A shell on a Mac allows a program 256 open files
 priv const SERVE_PULL: u64 = 65536 // bytes taken from a socket at once
 priv const SERVE_HELD: u64 = 64 << 20 // bytes of all unfinished requests together
-priv const SERVE_IDLE: u64 = 60 * SERVE_SECOND // how long a connection may wait for its next request
+pub const SERVE_IDLE: u64 = 60 * SERVE_SECOND // how long a connection may wait for its next request
 priv const SERVE_SLOW: u64 = 15 * SERVE_SECOND // how long a head may take
 priv const SERVE_STILL: u64 = 30 * SERVE_SECOND // how long nothing may move in a body or an answer
 priv const SERVE_FADE: u64 = 5 * SERVE_SECOND // how long what comes after the last answer is thrown away
@@ -51,7 +51,7 @@ pub linear struct Serve {
     wants: std.sys.Interest = std.sys.Interest.empty()
 }
 
-priv fn serve_text_reply(status: u64, text: str) -> ServeReply {
+pub fn serve_text_reply(status: u64, text: str) -> ServeReply {
     let body = std.bytes.Bytes.new()
     body.push_str(text)
     ServeReply { status, body: move body }
@@ -67,7 +67,7 @@ priv fn serve_reason(status: u64) -> str {
 }
 
 /// An answer as it leaves. `bare` answers a HEAD request.
-priv fn serve_bytes(reply: ServeReply, bare: bool, ends: bool) -> std.bytes.Bytes {
+pub fn serve_bytes(reply: ServeReply, bare: bool, ends: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(reply.body.len() + 1024)
     out.push_str("HTTP/1.1 ${reply.status} ${serve_reason(reply.status)}\r\nContent-Type: ${reply.kind}\r\nContent-Length: ${reply.body.len()}\r\n")
     for (name, value) in reply.headers { out.push_str("${name}: ${value}\r\n") }
@@ -77,7 +77,7 @@ priv fn serve_bytes(reply: ServeReply, bare: bool, ends: bool) -> std.bytes.Byte
     out
 }
 
-priv fn serve_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+pub fn serve_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
 
 pub fn serve_open(at: std.sys.SocketAddr, most: u64, upload: ServeUpload = ServeUpload {}) -> Serve
     needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {

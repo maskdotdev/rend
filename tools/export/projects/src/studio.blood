@@ -20,7 +20,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
         let s = Studio { root: root.clone(), home: "$root/.rend/studio", blood, system, arch }
         // Refuse a wrong option before the long build and not after it.
         let app: Option<StudioApp> = if args[0] == "app" { .Some(studio_app_options(s, cwd, args[1..])?) } else { .None }
-        build_make(s.home)?
+        kiln.host.make_folder(s.home)?
         if args[0] == "test" {
             studio_test(s, args[1..])?
             return 0
@@ -46,7 +46,7 @@ priv fn studio_test(s: Studio, args: [str])
     studio_stage(s, studio_kit_stamp(s)?, studio_files(s.root, true)?)?
     let command: Vec<str> = ["test", "studio", "studio/game"]
     for arg in args { command.push(arg.clone()) }
-    studio_run("${s.home}/build", s.blood, build_cached(command))?
+    studio_run("${s.home}/build", s.blood, kiln.host.cached(command))?
 }
 
 /// The executable for the current sources. It is only built again after a change.
@@ -56,15 +56,15 @@ priv fn studio_build(s: Studio) -> str
     let made = studio_files(s.root, false)?
     let kit = studio_kit_stamp(s)?
     let by = Builder {
-        compiler: s.blood.clone(), stamp: "$kit ${build_stamp(s.blood)?}", os: s.system.clone(), arch: s.arch.clone(),
+        compiler: s.blood.clone(), stamp: "$kit ${kiln.host.compiler_stamp(s.blood)?}", os: s.system.clone(), arch: s.arch.clone(),
         cpu: std.os.env("BLOOD_CPU") ?? "", cc: std.os.env("BLOOD_CC") ?? "",
     }
     let version = build_fingerprint(by, made.files)
-    if path_exists(binary) && (build_kept_text("${s.home}/version")? ?? "") == version { return binary }
+    if kiln.host.exists(binary) && (build_kept_text("${s.home}/version")? ?? "") == version { return binary }
     studio_stage(s, kit, made)?
-    studio_run("${s.home}/build", s.blood, build_cached(["build", "studio.main", "--release", "-o", "$binary.new"]))?
-    build_rename("$binary.new", binary)?
-    build_write("${s.home}/version", version)?
+    studio_run("${s.home}/build", s.blood, kiln.host.cached(["build", "studio.main", "--release", "-o", "$binary.new"]))?
+    kiln.host.rename("$binary.new", binary)?
+    kiln.host.write_text("${s.home}/version", version)?
     binary
 }
 
@@ -83,7 +83,7 @@ priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
         }
         build_sync("$build/$folder", own)?
     }
-    build_write("$build/workspace.blood", studio_workspace(members))?
+    kiln.host.write_text("$build/workspace.blood", studio_workspace(members))?
 }
 
 priv fn studio_workspace(members: [str]) -> str { "Workspace { members: ${core_list(members).encode()} }\n" }
@@ -112,20 +112,20 @@ priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs }
             let from = kiln.base.field(package, "home").as_str() ?? ""
             let settings = kiln.base.path_join(from, "package.blood")
             // Its tests may need what the game itself may not use, so they keep the manifest as written.
-            let manifest = if tests && from == home { path_read("$root/$settings")? } else { stage_manifest(package) }
+            let manifest = if tests && from == home { kiln.host.read_text("$root/$settings")? } else { stage_manifest(package) }
             files.insert(settings.clone(), studio_apart(manifest))
             let moves = from == home || from == "engine/motion"
             for path in kiln.base.strings(kiln.base.field(package, "paths")) {
-                let text = path_read("$root/$path")?
+                let text = kiln.host.read_text("$root/$path")?
                 files.insert(path.clone(), if moves { studio_apart(text) } else { text })
             }
             game.push(from)
         }
     }
     stage_sizes(mut files, .Null)?
-    files.insert("studio/package.blood", studio_apart(path_read("$root/studio/package.blood")?))
-    for path in ["studio/code.c", "studio/alert.c"] { files.insert(path.clone(), path_read("$root/$path")?) }
-    for path in path_sources(root, "studio", "studio", tests)? { files.insert(path.clone(), path_read("$root/$path")?) }
+    files.insert("studio/package.blood", studio_apart(kiln.host.read_text("$root/studio/package.blood")?))
+    for path in ["studio/code.c", "studio/alert.c"] { files.insert(path.clone(), kiln.host.read_text("$root/$path")?) }
+    for path in path_sources(root, "studio", "studio", tests)? { files.insert(path.clone(), kiln.host.read_text("$root/$path")?) }
     files.insert("studio/src/sources.blood", studio_embedded(root)?)
     StudioFiles { files, game }
 }
@@ -136,15 +136,15 @@ priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { kiln.base
     let lines: Vec<str> = []
     for (name, path) in [("PACKAGE_SOURCE", "game/package.blood"), ("EXPORT_SOURCE", "game/export.json"),
         ("WORLD_SOURCE", "game/src/world.blood"), ("SCENE_SOURCE", "game/src/scene.blood"), ("SPRITE_SOURCE", "game/src/sprite.blood")] {
-        lines.push(studio_constant(name, path_read("$root/studio/$path")?))
+        lines.push(studio_constant(name, kiln.host.read_text("$root/studio/$path")?))
     }
     for (name, path) in [("TOOLS", "tools.json"), ("CODE_TOOLS", "code-tools.json")] {
         let list = std.json.object()
-        list.push("tools", kiln.base.parse_settings(path_read("$root/studio/$path")?)?)
+        list.push("tools", kiln.base.parse_settings(kiln.host.read_text("$root/studio/$path")?)?)
         lines.push(studio_constant(name, list.finish().encode()))
     }
     for (name, path) in [("CODE_API", "code.lua"), ("LUA_LICENSE", "deps/LUA-LICENSE.txt"), ("HELP", "help.txt")] {
-        lines.push(studio_constant(name, path_read("$root/studio/$path")?))
+        lines.push(studio_constant(name, kiln.host.read_text("$root/studio/$path")?))
     }
     "namespace studio\n\n${std.text.join(lines, "\n")}\n"
 }
@@ -171,7 +171,7 @@ priv fn studio_run(cwd: str, program: str, args: Vec<str>) needs { std.sys.Proce
 
 /// What a program prints.
 priv fn studio_ask(cwd: str, program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let result = build_run(program, args, cwd)?
+    let result = kiln.host.run(program, args, cwd)?
     if result.killed || result.status != 0 { fail kiln.base.Invalid { message: "$program failed. ${result.err.trim()}" } }
     result.out
 }

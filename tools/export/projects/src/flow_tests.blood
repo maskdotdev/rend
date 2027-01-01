@@ -5,7 +5,7 @@
 // Every step has a time limit and an exact limit in bytes. The memory of the processes is printed next to them and never compared.
 namespace projects
 
-priv const FLOW_REST: u64 = 12 * SERVE_SECOND
+priv const FLOW_REST: u64 = 12 * kiln.host.SERVE_SECOND
 /// The budget, or two complete sets of levels while one replaces the other. At 8 MiB pressure asks for 1376256 + 327680 while
 /// 5570560 + 1376256 are shown.
 priv fn flow_most(budget: u64) -> u64 { if budget == 4 { 4 << 20 } else { 8650752 } }
@@ -15,7 +15,7 @@ priv fn flow_view(budget: u64) -> Vec<u64> { if budget == 4 { [640, 360] } else 
 /// was told to walk on.
 struct FlowPage { tab: str, name: str, budget: u64, meter: FlowMeter = FlowMeter {}, scene: Vec<u8> = [], stop: u64 = 0, rows: Vec<Vec<str>> = [], began: u64 = 0 }
 
-priv fn flow_visit(mut c: Chrome, file: str, name: str, budget: u64, more: str = "") -> FlowPage needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn flow_visit(mut c: kiln.host.Chrome, file: str, name: str, budget: u64, more: str = "") -> FlowPage needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = c.open(flow_view(budget), FLOW_PAGE)?
     c.go(tab, "file://$file?test$more")?
     c.until(tab, PAGE_READY, "ready")?
@@ -25,7 +25,7 @@ priv fn flow_visit(mut c: Chrome, file: str, name: str, budget: u64, more: str =
 /// Presses a key, at least `ms` apart. Two presses between two pictures are one for a game, and a busy computer can take longer than
 /// `ms` for a picture. So the next press waits until this one was heard, or the walk would end at another stop. That takes up to two
 /// ticks, because a key that the game still sees as down comes up in the first.
-fn FlowPage.press(mut p: FlowPage, mut c: Chrome, code: str, times: u64 = 1, ms: u64 = 0) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+fn FlowPage.press(mut p: FlowPage, mut c: kiln.host.Chrome, code: str, times: u64 = 1, ms: u64 = 0) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     for _ in 0..times {
         let next = std.sys.Clock.now() + ms * 1000000
         let _ = c.ask(p.tab, "flow.press(\"$code\", 1, 0)")?
@@ -41,7 +41,7 @@ fn FlowPage.press(mut p: FlowPage, mut c: Chrome, code: str, times: u64 = 1, ms:
     }
 }
 
-priv fn FlowPage.tick(p: FlowPage, mut c: Chrome) -> u64 needs { std.sys.Process } fails { kiln.base.Invalid } { explain_number(c.ask(p.tab, "rendTest.snapshot()[0]")?) }
+priv fn FlowPage.tick(p: FlowPage, mut c: kiln.host.Chrome) -> u64 needs { std.sys.Process } fails { kiln.base.Invalid } { explain_number(c.ask(p.tab, "rendTest.snapshot()[0]")?) }
 
 /// The base of each place that the plan asked for.
 fn FlowMeter.wants(m: FlowMeter) -> Vec<u64> {
@@ -57,7 +57,7 @@ fn FlowPage.shows(p: FlowPage) -> bool {
 }
 
 /// Rest means that Blood has no more wishes, both places show what it asked for and nothing moved for a while.
-fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+fn FlowPage.rest(mut p: FlowPage, mut c: kiln.host.Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let end = std.sys.Clock.now() + FLOW_REST
     let still = 0u64
     let moved = 0u64
@@ -79,7 +79,7 @@ fn FlowPage.expect(p: FlowPage, what: str, right: bool, wrong: str) fails { kiln
 /// Whether the game heard every press. Another picture at another stop says nothing about streaming.
 fn FlowPage.stands(p: FlowPage, what: str) fails { kiln.base.Invalid } { p.expect(what, p.meter.world[1] == p.stop, "stands at stop ${p.meter.world[1]} instead of ${p.stop}")? }
 
-fn FlowPage.begin(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+fn FlowPage.begin(mut p: FlowPage, mut c: kiln.host.Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     chrome_meter(mut c, p.tab, mut p.meter)?
     p.meter.begin(what)
     p.began = std.sys.Clock.now()
@@ -90,7 +90,7 @@ fn FlowPage.begin(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Pro
 enum FlowEnd { Moves, Still, Blank, Refused }
 
 /// Ends a step and compares what it did with what it may do.
-fn FlowPage.end(mut p: FlowPage, mut c: Chrome, may: FlowEnd) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+fn FlowPage.end(mut p: FlowPage, mut c: kiln.host.Chrome, may: FlowEnd) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let what = p.meter.phases[p.meter.phases.len() - 1].name.clone()
     p.rest(mut c, what)?
     p.meter.open = false
@@ -124,7 +124,7 @@ fn FlowPage.end(mut p: FlowPage, mut c: Chrome, may: FlowEnd) needs { std.sys.Pr
 }
 
 /// One step after the other, each with something that goes wrong.
-priv fn flow_faults(mut c: Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn flow_faults(mut c: kiln.host.Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = flow_visit(mut c, file, name, budget)?
     p.rows.push(["step", "ms", "moved", "peak", "resident", "spares", "overlap", "queued", "levels", "why"])
     p.press(mut c, "KeyX", 1, 50)?
@@ -222,7 +222,7 @@ priv fn flow_faults(mut c: Chrome, file: str, name: str, budget: u64) needs { st
 }
 
 /// How many MiB each kind of process of Chromium uses. It is the only browser that names them.
-priv fn flow_processes(mut c: Chrome) -> Vec<str> needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn flow_processes(mut c: kiln.host.Chrome) -> Vec<str> needs { std.sys.Process } fails { kiln.base.Invalid } {
     if c.kit { return ["", ""] }
     let all = kiln.base.field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
     let out: Vec<str> = []
@@ -230,7 +230,7 @@ priv fn flow_processes(mut c: Chrome) -> Vec<str> needs { std.sys.Process } fail
         let ids: Vec<str> = []
         for i in 0..all.len() { if kiln.base.text(kiln.base.item(all, i), "type") == kind { ids.push(kiln.base.text(kiln.base.item(all, i), "id")) } }
         let sum = 0u64
-        for line in build_run("/bin/ps", ["-o", "rss=", "-p", std.text.join(ids, ",")], "/")?.out.split("\n") { sum += std.num.parse_u64(line.trim()) ?? 0 }
+        for line in kiln.host.run("/bin/ps", ["-o", "rss=", "-p", std.text.join(ids, ",")], "/")?.out.split("\n") { sum += std.num.parse_u64(line.trim()) ?? 0 }
         out.push("${sum / 1024}")
     }
     out
@@ -238,7 +238,7 @@ priv fn flow_processes(mut c: Chrome) -> Vec<str> needs { std.sys.Process } fail
 
 /// Walks on for this many rooms and leaves each only when it shows its pictures. The plan sees 60 ms between two rooms, so which
 /// textures stay follows from the way alone and not from how busy the computer is.
-fn FlowPage.steady(mut p: FlowPage, mut c: Chrome, rooms: u64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+fn FlowPage.steady(mut p: FlowPage, mut c: kiln.host.Chrome, rooms: u64) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let _ = c.ask(p.tab, "flow.fault.pace = 60")?
     for _ in 0..rooms {
         let stop = p.meter.world[1] + 1
@@ -265,7 +265,7 @@ priv fn flow_held(m: FlowMeter) -> Vec<(u32, u32)> {
 /// Four laps of 28 rooms at a run, each followed by a steady one. A run leaves rooms before their pictures arrive, and only a
 /// picture that arrived can stay as a spare. So a run may end with fewer textures, but never with one that the plan forgot.
 /// After a steady lap the same room has to hold the same textures.
-priv fn flow_leaks(mut c: Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn flow_leaks(mut c: kiln.host.Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = flow_visit(mut c, file, name, budget)?
     let rows: Vec<Vec<str>> = [["walk", "stop", "textures", "bytes", "made", "peak", "queued", "wasm", "GPU MiB", "page MiB", "file@level"].to_vec()]
     let first: Vec<u64> = []
@@ -358,11 +358,11 @@ priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
 
 /// Watches the recording under one budget and schedule of uploads. The page itself compares its last world and stops when it
 /// differs. Then the player takes over, and the new file has to start with every arrival of the old one in its order.
-priv fn flow_watch(mut c: Chrome, mut w: FlowWorld, file: str, name: str, budget: u64, fault: str, original: FlowRun) -> Vec<str>
+priv fn flow_watch(mut c: kiln.host.Chrome, mut w: FlowWorld, file: str, name: str, budget: u64, fault: str, original: FlowRun) -> Vec<str>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let p = flow_visit(mut c, file, name, budget)?
     let _ = c.ask(p.tab, "Object.assign(flow.fault, { $fault }), 0")?
-    let end = std.sys.Clock.now() + 60 * SERVE_SECOND
+    let end = std.sys.Clock.now() + 60 * kiln.host.SERVE_SECOND
     while c.ask(p.tab, "rendTest.stats().watching")?.as_bool() == .Some(true) {
         let wrong = c.say(p.tab, "document.getElementById(\"failure\")?.textContent ?? \"\"")?
         p.expect("the recording", wrong == "", wrong)?
@@ -386,14 +386,14 @@ priv fn flow_watch(mut c: Chrome, mut w: FlowWorld, file: str, name: str, budget
 
 // ---- The checks ----
 
-priv fn flow_browsers(run: |str, mut Chrome| -> Result<(), kiln.base.Invalid>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+priv fn flow_browsers(run: |str, mut kiln.host.Chrome| -> Result<(), kiln.base.Invalid>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let wrong: Vec<str> = []
     for engine in ["chromium", "webkit"] {
-        match try { chrome_open(engine)? } {
+        match try { kiln.host.chrome_open(engine)? } {
             .Err(kiln.base.Invalid { message }) => wrong.push(message.clone()),
             .Ok(c) => {
                 let done = run(engine, mut c)
-                let said = "${pond_said(done)}${chrome_close(move c)}"
+                let said = "${pond_said(done)}${kiln.host.chrome_close(move c)}"
                 if said != "" { wrong.push(said) }
             },
         }

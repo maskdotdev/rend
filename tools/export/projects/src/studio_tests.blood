@@ -64,9 +64,9 @@ test "studio: packages are copied with their folders and a wrong file is not a d
     provide { std.sys.MemFs } {
         path_put("/deps/pkgs/aa/src/one.blood", "one")?
         path_put("/deps/pkgs/aa/mac/host/two.m", "two")?
-        studio_copy("/deps/pkgs/aa", "/build/pkg/ui")?
-        assert path_read("/build/pkg/ui/src/one.blood")? == "one"
-        assert path_read("/build/pkg/ui/mac/host/two.m")? == "two"
+        kiln.host.copy_folder("/deps/pkgs/aa", "/build/pkg/ui")?
+        assert kiln.host.read_text("/build/pkg/ui/src/one.blood")? == "one"
+        assert kiln.host.read_text("/build/pkg/ui/mac/host/two.m")? == "two"
         assert studio_digest("/build/pkg/ui/src/one.blood") == "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed"
         assert studio_digest("/none") == ""
     }

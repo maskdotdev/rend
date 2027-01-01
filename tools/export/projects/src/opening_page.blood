@@ -59,22 +59,22 @@ priv fn opening_edit(text: str, old: str, new: str) -> str fails { kiln.base.Inv
 /// Copies Walk into `home` with a picture that is worth streaming.
 priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let walk = "$root/tests/games/walk"
-    build_make("$home/src")?
+    kiln.host.make_folder("$home/src")?
     for entry in (try { std.sys.Fs.list(walk)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "scandir", walk) }) {
-        if entry.name != "src" { packet_publish("$home/${entry.name}", player_bytes("$walk/${entry.name}")?)? }
+        if entry.name != "src" { kiln.host.publish("$home/${entry.name}", kiln.host.read_bytes("$walk/${entry.name}")?)? }
     }
-    let rules = path_read("$walk/src/walk.blood")?
+    let rules = kiln.host.read_text("$walk/src/walk.blood")?
     let draw = "c.sprite(area, rend.Rect { x: 0, y: 0, w: 8, h: 8 }, 0xffffffff)"
     if !crop {
         let how = if fine { "c.put(rend.Rect { x: 0, y: 0, w: side, h: side }, rend.Put { x: area.x + area.w / 2, y: area.y + area.h / 2, scale: 64 * 256 / side })" }
             else { "c.sprite(area, rend.Rect { x: 0, y: 0, w: side, h: side }, 0xffffffff)" }
         rules = opening_edit(rules, draw, "let side = if i == 0 { ${OPENING_SIDE} } else { 8 }\n            $how")?
     }
-    build_write("$home/src/walk.blood", rules)?
-    let config = path_read("$walk/export.json")?
+    kiln.host.write_text("$home/src/walk.blood", rules)?
+    let config = kiln.host.read_text("$walk/export.json")?
     config = opening_edit(config, "\"width\": 128,", "\"downloadLimit\": 3145728, \"width\": 128,")?
-    build_write("$home/export.json", opening_edit(config, "\"places\": 2,", "\"places\": 2, \"blocks\": true, \"bake\": \"smaller\", \"mipFirst\": true, \"prefetch\": [1, 2], \"residencyMiB\": 4,")?)?
-    packet_publish("$home/one.png", sheet_png(OPENING_SIDE, OPENING_SIDE, opening_pixels(), 4))?
+    kiln.host.write_text("$home/export.json", opening_edit(config, "\"places\": 2,", "\"places\": 2, \"blocks\": true, \"bake\": \"smaller\", \"mipFirst\": true, \"prefetch\": [1, 2], \"residencyMiB\": 4,")?)?
+    kiln.host.publish("$home/one.png", sheet_png(OPENING_SIDE, OPENING_SIDE, opening_pixels(), 4))?
 }
 
 /// Writes the page of another checkout with the tools of that checkout.
@@ -93,13 +93,13 @@ priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process,
     let dir = "$root/.rend/qa/opening-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     let made = try {
         opening_walk(root, "$dir/walk", crop, fine)?
-        let run = build_run("$root/rend", ["export", "$dir/walk", "--target", "web", "--out", "$dir/out"], root)?
+        let run = kiln.host.run("$root/rend", ["export", "$dir/walk", "--target", "web", "--out", "$dir/out"], root)?
         if run.status != 0 { fail opening_wrong("$root cannot export this page. ${run.err.trim()}") }
-        let page = player_bytes("$dir/out/walk/v1/web/index.html")?
-        packet_publish(out, page)?
+        let page = kiln.host.read_bytes("$dir/out/walk/v1/web/index.html")?
+        kiln.host.publish(out, page)?
         page.len()
     }
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     match made {
         .Ok(size) => share_print("$out $size bytes"),
         .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message },

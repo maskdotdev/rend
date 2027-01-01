@@ -100,7 +100,7 @@ priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str
     }
     std.sys.Stdio.eprintln("Building one worker for every setting.")
     let work = "$root/$parent/.work-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    defer { build_clear(work) ?? () }
+    defer { kiln.host.remove(work) ?? () }
     let worker = tune_answer_table(task, "$work/table.patch")?
     let table = tune_table(worker, task.knobs, work)?
     tune_answer_lap(mut laps, "build")
@@ -446,7 +446,7 @@ priv fn tune_answer_record(task: TuneTask, spot: TuneSpot, number: u64, changed:
     if !tune_search_same([seen.clone()], [played], ["outcome", "inputs", "hash", "metrics"]) {
         fail kiln.base.Invalid { message: "Seed $seed ends in another world when it is recorded. Run ./rend check ${assess_called(task.project)}" }
     }
-    if !build_rename(save, "${task.root}/$file")? { fail kiln.base.Invalid { message: "Missing answer recording for seed $seed" } }
+    if !kiln.host.rename(save, "${task.root}/$file")? { fail kiln.base.Invalid { message: "Missing answer recording for seed $seed" } }
     let out = std.json.object()
     out.push("file", kiln.base.string_value(file))
     out.push("policy", kiln.base.string_value(policy))

@@ -18,7 +18,7 @@ priv fn room_watch_built(root: str, project: std.json.Value) -> str
     files.insert("workspace.blood", stage_workspace(members))
     files.insert("entry/package.blood", "Package { name: \"room_entry\", entry: \"room_entry.main\", ffi: Ffi { symbols: [\"memcpy\"] }, deps: [Dep { name: \"rend\" }, Dep { name: \"rooms\" }, Dep { name: \"reels\" }, Dep { name: \"$package\" }, Dep { name: \"$name\" }] }\n")
     files.insert("entry/src/state.blood", room_memory(state))
-    let text = typed_entry(path_read("$root/tools/room/watch.blood.in")?, project)
+    let text = typed_entry(kiln.host.read_text("$root/tools/room/watch.blood.in")?, project)
     files.insert("entry/src/watch.blood", text.replace("@PACKAGE@", package).replace("@STATE@", state).replace("@SHAPE@", reels_shape(project)).replace("@REST@", "${reels_rest(project)}").replace("@ROOM@", "${reels_room(project)}"))
     kernel_built(root, Kernel { home: "rooms/$package/watch/$name", title: "The window of ${settings.title}", files: move files, entry: "room_entry.main", target: "program", args: [], output: "watch" })?
 }
@@ -54,7 +54,7 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
     }
     if game == "" { fail kiln.base.Invalid { message: "Which game has the window? See ./rend room --help" } }
     let file = play_file(given, "watch", cwd)?
-    if !path_exists(file) || !room_taped(file) { fail kiln.base.Invalid { message: "--watch needs a room recording. There is none at $file" } }
+    if !kiln.host.exists(file) || !room_taped(file) { fail kiln.base.Invalid { message: "--watch needs a room recording. There is none at $file" } }
     let found = find_game(root, cwd, game)?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let room = kiln.base.field(project, "room")
@@ -65,8 +65,8 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
     let save = play_file(given, "save", cwd)?
     let temporary = save == "" && !pictures.is_empty()
     let dir = "$root/.rend/.watch-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    if temporary { build_make(dir)? }
-    defer { if temporary { let _ = try build_clear(dir) } }
+    if temporary { kiln.host.make_folder(dir)? }
+    defer { if temporary { let _ = try kiln.host.remove(dir) } }
     if save == "" { save = if temporary { "$dir/watch.$ext" } else { "$file.seat-$seat.$ext" } }
     if play_taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
     let replay: Vec<str> = [game.clone(), save.clone()]

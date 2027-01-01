@@ -14,7 +14,7 @@ priv struct DeviceProgram { command: str, args: Vec<str>, cwd: str, on: DeviceKi
 priv struct DeviceKind { agent: str, physical: bool }
 
 priv fn device_here() -> DeviceKind needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let here = computer_here()
+    let here = kiln.host.computer_here()
     DeviceKind { agent: "${kiln.base.text(here, "model")}, ${kiln.base.text(here, "os")}", physical: kiln.base.flag(here, "physical") }
 }
 
@@ -38,7 +38,7 @@ priv fn device_windows_folder(name: str) -> str needs { std.sys.Fs, std.sys.Proc
     let told = device_do("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %TEMP%"], "/mnt/c")?.trim().clone()
     if told.len() < 3 || told[1..3] != ":\\" { fail kiln.base.Invalid { message: "Windows named no folder for temporary files" } }
     let folder = "${device_do("wslpath", ["-u", told], "/")?.trim()}/$name${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(folder)?
+    kiln.host.make_folder(folder)?
     folder
 }
 
@@ -116,7 +116,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
             if !device_wsl() { fail DeviceSkip { message: "it was built, but only Windows can run it" } }
             // Windows loads a program faster, and more surely, from its own disk.
             let stage = device_windows_folder("rend-course-")?
-            for entry in path_list(dir)? { device_copy("$dir/${entry.name}", "$stage/${entry.name}")? }
+            for entry in kiln.host.list(dir)? { device_copy("$dir/${entry.name}", "$stage/${entry.name}")? }
             DeviceProgram { command: "$stage/course.exe", args: ["-", "course.bin", "art.bin"], cwd: stage.clone(), on: device_here(), trash: stage }
         },
         "android" => {
@@ -159,8 +159,8 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
 }
 
 priv fn device_shut(program: DeviceProgram) needs { std.sys.Fs, std.sys.Process } {
-    for args in program.undo { let _ = try build_run(args[0], args[1..].to_vec(), program.cwd) }
-    if program.trash != "" { let _ = try build_clear(program.trash) }
+    for args in program.undo { let _ = try kiln.host.run(args[0], args[1..].to_vec(), program.cwd) }
+    if program.trash != "" { let _ = try kiln.host.remove(program.trash) }
 }
 
 /// What a program says, without the lines that whatever starts an app may add. With a tick it is the world after that tick, one
@@ -170,7 +170,7 @@ priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std
     for arg in program.args { std.sys.arg(mut command, arg) }
     if tick is .Some(n) { std.sys.arg(mut command, "$n") }
     std.sys.in_dir(mut command, program.cwd)
-    std.sys.timeout(mut command, program.limit * SERVE_SECOND)
+    std.sys.timeout(mut command, program.limit * kiln.host.SERVE_SECOND)
     let done = try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind == .TimedOut { fail kiln.base.Invalid { message: "no answer within ${program.limit} s" } }
@@ -216,7 +216,7 @@ priv fn device_difference(job: DeviceJob, tick: u32, here: [u32], there: [u32]) 
     while word < here.len() && here[word] == there[word] { word += 1 }
     if word == here.len() { return .None }
     if kiln.base.flag(job.project, "typed") {
-        let types = typed_layouts(path_read("${job.folder}/game.h")?)
+        let types = typed_layouts(kiln.host.read_text("${job.folder}/game.h")?)
         for lens in read_lenses(types, "${job.name}_World", 0, kiln.base.field(job.project, "facts"))?.fields {
             if !lens.same(here, there) { return .Some(DeviceFirst { tick, field: lens.path.clone(), word: .None, here: lens.value(here), there: lens.value(there) }) }
         }

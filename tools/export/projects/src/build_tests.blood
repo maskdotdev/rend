@@ -30,38 +30,38 @@ test "a room only grows" {
 test "sources are synced without touching the compiler's cache" {
     provide { std.sys.MemFs } {
         for path in ["/w/.blood/cache.blood", "/w/old/src/gone.blood", "/w/a/src/same.blood"] {
-            build_make(std.path.parent(path) ?? "/")?
-            build_write(path, "x")?
+            kiln.host.make_folder(std.path.parent(path) ?? "/")?
+            kiln.host.write_text(path, "x")?
         }
         let files = Map.new<str, str>()
         files.insert("a/src/same.blood", "x")
         files.insert("a/src/new.blood", "y")
         files.insert("a/src/empty.blood", "")
         build_sync("/w", files)?
-        assert path_exists("/w/.blood/cache.blood") && !path_exists("/w/old/src/gone.blood") && path_exists("/w/a/src/empty.blood")
+        assert kiln.host.exists("/w/.blood/cache.blood") && !kiln.host.exists("/w/old/src/gone.blood") && kiln.host.exists("/w/a/src/empty.blood")
         assert build_kept_text("/w/a/src/same.blood")? == .Some("x") && build_kept_text("/w/a/src/new.blood")? == .Some("y")
     }
 }
 
 test "the compiler keeps its cache in the stage where it runs" {
-    assert build_cached(["build", "ant.main", "-o", "ant"]) == ["build", "--db", ".blood", "ant.main", "-o", "ant"]
+    assert kiln.host.cached(["build", "ant.main", "-o", "ant"]) == ["build", "--db", ".blood", "ant.main", "-o", "ant"]
 }
 
 test "a used cache is given up after enough builds or an interrupted one" {
     provide { std.sys.MemFs } {
-        build_make("/p/stage")?
+        kiln.host.make_folder("/p/stage")?
         assert !build_keep("/p/stage", "/p/kept", BUILD_REUSE, true)
         assert !build_keep("/p/stage", "/p/kept", 1, false)
         assert build_keep("/p/stage", "/p/kept", 1, true)
-        assert build_kept_text("/p/kept/builds")? == .Some("1") && !path_exists("/p/stage")
+        assert build_kept_text("/p/kept/builds")? == .Some("1") && !kiln.host.exists("/p/stage")
     }
 }
 
 test "a second build of a revision keeps the first" {
     provide { std.sys.MemFs } {
         for path in ["/p/one", "/p/two"] {
-            build_make(path)?
-            build_write("${path}/trials", path)?
+            kiln.host.make_folder(path)?
+            kiln.host.write_text("${path}/trials", path)?
         }
         build_publish("/p/one", "/p/to")?
         build_publish("/p/two", "/p/to")?

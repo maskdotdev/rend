@@ -211,8 +211,8 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
     recording_file(q.project, q.game, q.file)?
     if q.part == "" { return recording_asked(root, cwd, op, q, compiler)? }
     let dir = "$root/.rend/.part-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(dir)?
-    defer { let _ = try build_clear(dir) }
+    kiln.host.make_folder(dir)?
+    defer { let _ = try kiln.host.remove(dir) }
     q.file = recording_part(q, dir)?
     recording_asked(root, cwd, op, q, compiler)?
 }

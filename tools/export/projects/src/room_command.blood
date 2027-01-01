@@ -68,10 +68,10 @@ players' pictures and the recording holds for every network. How long a tick tak
 priv fn room_home(root: str, cwd: str, asked: str) -> Option<str> needs { std.sys.Fs } {
     if path_is_folder(asked) {
         let folder = kiln.base.path_resolve(cwd, asked)
-        return if path_exists(kiln.base.path_join(folder, ROOM_PAPER)) { .Some(kiln.base.path_relative(root, folder)) } else { .None }
+        return if kiln.host.exists(kiln.base.path_join(folder, ROOM_PAPER)) { .Some(kiln.base.path_relative(root, folder)) } else { .None }
     }
     if !path_valid_name(asked) { return .None }
-    for place in ["examples", "benchmarks"] { if path_exists("$root/$place/$asked/$ROOM_PAPER") { return .Some("$place/$asked") } }
+    for place in ["examples", "benchmarks"] { if kiln.host.exists("$root/$place/$asked/$ROOM_PAPER") { return .Some("$place/$asked") } }
     .None
 }
 
@@ -82,7 +82,7 @@ priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.F
 priv fn room_game_in(root: str, home: str, called: str) -> RoomGame needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let own = kiln.base.path_join(home, "room")
     let name = room_package(root, own)?
-    RoomGame { name, home: home.clone(), called: called.clone(), settings: room_read(root, own, name)?, raw: kiln.base.parse_settings(path_read(kiln.base.path_resolve(root, kiln.base.path_join(home, ROOM_PAPER)))?)? }
+    RoomGame { name, home: home.clone(), called: called.clone(), settings: room_read(root, own, name)?, raw: kiln.base.parse_settings(kiln.host.read_text(kiln.base.path_resolve(root, kiln.base.path_join(home, ROOM_PAPER)))?)? }
 }
 
 /// The room, the packages that it names and what plays it, as one workspace. `tests` adds the tests of the room.
@@ -110,7 +110,7 @@ priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<s
             queue.push(Found { name: dep.name.clone(), home })
         }
         for path in path_sources(root, one.home, own, tests && next == 1)? {
-            files.insert("$folder${path[one.home.len()..]}", path_read(kiln.base.path_resolve(root, path))?)
+            files.insert("$folder${path[one.home.len()..]}", kiln.host.read_text(kiln.base.path_resolve(root, path))?)
         }
         files.insert("$folder/package.blood", player_manifest(one.name, deps, ""))
         members.push(folder)
@@ -124,7 +124,7 @@ priv fn room_files(root: str, g: RoomGame, tests: bool) -> (Map<str, str>, Vec<s
 priv fn room_rules(files: Map<str, str>) -> str {
     let rows: Vec<str> = []
     for name in build_names(files) { if name.starts_with("room/") || name.starts_with("with/") || name.starts_with("packages/rooms/src/room") { rows.push(name.clone()); rows.push(files.lookup(name) ?? "") } }
-    kept_hash(rows)[..16].clone()
+    kiln.host.kept_hash(rows)[..16].clone()
 }
 
 /// The program around a room. `by` is the package that answers, and `needs` what it wants from the system.
@@ -205,7 +205,7 @@ priv fn room_layout(root: str, g: RoomGame) -> Map<str, TypedLayout>
     members.push("shape")
     files.insert("workspace.blood", stage_workspace(members))
     let made = try { kernel_built(root, Kernel { home: "rooms/${g.name}/shape", title: "The room of ${g.settings.title}", files: move files, entry: "room_shape.shape", target: "native", args: ["--emit", "staticlib"], output: "shape.a" })? } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: room_places(message, g) } }
-    let types = typed_layouts(path_read("${std.path.parent(made) ?? ""}/game.h")?)
+    let types = typed_layouts(kiln.host.read_text("${std.path.parent(made) ?? ""}/game.h")?)
     let world = room_world(g)
     let size = (types.get_view(world) ?? fail kiln.base.Invalid { message: "${g.settings.room} is not a flat struct. A room holds numbers, arrays and structs of them, and no Vec, str or Option" }).size
     if typed_padding(types, world, size) is .Some(why) { fail kiln.base.Invalid { message: why.replace("World has", "${g.settings.room} has") } }
@@ -373,7 +373,7 @@ priv fn room_test(root: str, g: RoomGame) -> (str, u8)
     let (files, members) = room_files(root, g, true)?
     files.insert("workspace.blood", stage_workspace(members))
     let work = "$root/.rend/pixels/rooms/${g.name}/tests"
-    build_make(work)?
+    kiln.host.make_folder(work)?
     build_sync(work, files)?
     let ran = player_blood(player_tools(root, "program")?, work, ["test", "room", "--format=compact"])?
     (room_places("${ran.out}${ran.err}".trim().clone(), g), if ran.killed || ran.status != 0 { 1 } else { 0 })
@@ -409,11 +409,11 @@ priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str
     }
     if words.len() != 2 { return .None }
     let file = kiln.base.path_resolve(cwd, words[1])
-    if !path_exists(file) || !room_taped(file) {
+    if !kiln.host.exists(file) || !room_taped(file) {
         // A game that is nothing but a room has no other recordings.
         let home = room_home(root, cwd, words[0]) ?? return .None
-        if path_exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "export.json"))) { return .None }
-        fail kiln.base.Invalid { message: if path_exists(file) { "$file is no recording of a room" } else { "There is no recording at $file" } }
+        if kiln.host.exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "export.json"))) { return .None }
+        fail kiln.base.Invalid { message: if kiln.host.exists(file) { "$file is no recording of a room" } else { "There is no recording at $file" } }
     }
     let known: Vec<str> = match op { "replay" => ["json"], "inspect" => ["at", "when", "track", "against", "fields", "json"], _ => ["at", "seat", "keys", "stick", "ticks", "until", "save", "json"] }
     for name in given.keys() { if !kiln.base.among(known, name) { fail kiln.base.Invalid { message: "$op has no --$name option for the recording of a room. It knows --${std.text.join(known, ", --")}" } } }
@@ -499,7 +499,7 @@ priv fn room_inspect(root: str, cwd: str, g: RoomGame, exe: str, file: str, show
         t.start()?
         if mode == "against" {
             let other = kiln.base.path_resolve(cwd, text)
-            if !path_exists(other) || !room_taped(other) { fail kiln.base.Invalid { message: "--against needs another recording of this room" } }
+            if !kiln.host.exists(other) || !room_taped(other) { fail kiln.base.Invalid { message: "--against needs another recording of this room" } }
             inspect_pair(mut t, q, all, [], world, other, true, exe)?
         } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
         else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }

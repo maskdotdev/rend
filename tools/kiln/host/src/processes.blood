@@ -1,9 +1,9 @@
-namespace projects
+namespace kiln.host
 
 // The system calls of a worker build that nothing else in this package makes.
 
 /// Moves a file or folder in one step. Returns false if there is nothing at `from`.
-priv fn build_rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try {
         std.sys.Fs.rename(from, to)?
         true
@@ -14,7 +14,7 @@ priv fn build_rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { ki
 
 /// Names the compiler by its path, dev, ino, size, mtime and ctime, exactly as compilerStamp in
 /// tools/lib/tools.mjs does. Both times are whole nanoseconds. A link is followed.
-priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn compiler_stamp(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))? } catch {
         std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "stat", path)
     }
@@ -23,12 +23,12 @@ priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { kiln.base.Inv
 
 /// Runs the compiler in a private stage and keeps its cache there, so that both go together. On its own Blood keeps one
 /// cache for each folder in the user's home, and nothing there notices that a stage is gone.
-priv fn build_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
-    build_run(compiler, build_cached(args), cwd, env)?
+pub fn run_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
+    run(compiler, cached(args), cwd, env)?
 }
 
 /// The arguments of a command of the compiler, with its cache in the folder where it runs.
-priv fn build_cached(args: [str]) -> Vec<str> {
+pub fn cached(args: [str]) -> Vec<str> {
     let all: Vec<str> = [args[0].clone(), "--db", ".blood"]
     for arg in args[1..] { all.push(arg.clone()) }
     all
@@ -36,7 +36,7 @@ priv fn build_cached(args: [str]) -> Vec<str> {
 
 /// Runs a program without input and collects both outputs. `env` replaces this environment. Only a failed start is
 /// Invalid.
-priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(exe)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
@@ -47,43 +47,43 @@ priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .N
     let out = output.stdout.clone()
     let err = output.stderr.clone()
     match output.status {
-        .Code { code } => BuildRun { status: code.to_i64(), killed: false, out, err },
-        _ => BuildRun { status: -1, killed: true, out, err },
+        .Code { code } => Ran { status: code.to_i64(), killed: false, out, err },
+        _ => Ran { status: -1, killed: true, out, err },
     }
 }
 
 /// What a finished program left behind. `killed` is true when a signal ended it.
-priv struct BuildRun { status: i64, killed: bool, out: str, err: str }
+pub struct Ran { status: i64, killed: bool, out: str, err: str }
 
-pub struct PictureHost { child: std.sys.IoChild, title: str, got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0 }
+pub struct Talk { child: std.sys.IoChild, title: str, got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0 }
 
-priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHost needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn talk(root: str, exe: str, args: [str], title: str) -> Talk needs { std.sys.Process } fails { kiln.base.Invalid } {
     let cmd = std.sys.command(exe)
     for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, root)
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail kiln.base.Invalid { message: "Cannot start $title" }
-    PictureHost { child: move child, title: title.clone() }
+    Talk { child: move child, title: title.clone() }
 }
 
 /// What a program that hears or says nothing more left behind as its reason.
-priv fn picture_reason(mut h: PictureHost) -> str needs { std.sys.Process } {
+priv fn talk_reason(mut h: Talk) -> str needs { std.sys.Process } {
     h.child.close_stdin()
     let said = std.bytes.Bytes.new()
     while (h.child.read_stderr_some(mut said) ?? 0) != 0 {}
     std.text.from_utf8_lossy(said.view_of()).trim().clone()
 }
 
-pub fn PictureHost.wrong(mut h: PictureHost) -> kiln.base.Invalid needs { std.sys.Process } {
-    let why = picture_reason(mut h)
+pub fn Talk.wrong(mut h: Talk) -> kiln.base.Invalid needs { std.sys.Process } {
+    let why = talk_reason(mut h)
     kiln.base.Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
 }
 
-pub fn PictureHost.say(mut h: PictureHost, bytes: [u8]) needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn Talk.say(mut h: Talk, bytes: [u8]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     if try { h.child.write_all(bytes)? } is .Err(_) { fail h.wrong() }
 }
 
 /// The next `n` bytes, borrowed until more are taken.
-pub fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Process } fails { kiln.base.Invalid } {
+pub fn Talk.take(mut h: Talk, n: u64) -> [u8] needs { std.sys.Process } fails { kiln.base.Invalid } {
     if h.got.len() - h.cursor < n {
         let rest = std.bytes.Bytes.with_capacity(std.num.max(65536, n))
         rest.push_bytes(h.got.view_of()[h.cursor..])
@@ -97,8 +97,8 @@ pub fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Proc
 }
 
 /// Lets go of a program that has answered everything.
-priv fn picture_leave(move host: PictureHost) needs { std.sys.Process } {
-    let PictureHost { child, .. } = move host
+pub fn talk_end(move host: Talk) needs { std.sys.Process } {
+    let Talk { child, .. } = move host
     child.close_stdin()
     let _ = child.close_exit() ?? .Unknown
 }

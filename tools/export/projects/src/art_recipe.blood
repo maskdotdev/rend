@@ -10,14 +10,14 @@ priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { ki
     if from.len() > 48 || !kiln.art.media_name(from, "_") { fail kiln.base.Invalid { message: "Invalid artwork recipe name" } }
     let alias = "examples/$from/recipe.json"
     let name = from.clone()
-    if path_exists("$root/$alias") {
+    if kiln.host.exists("$root/$alias") {
         if !art_plain(root, alias) { fail kiln.base.Invalid { message: "$alias must belong to this checkout, without links" } }
-        let link = kiln.base.parse_settings(path_read("$root/$alias")?)?
+        let link = kiln.base.parse_settings(kiln.host.read_text("$root/$alias")?)?
         name = kiln.base.text(link, "package")
         if link.len() != 1 || name.len() > 48 || !kiln.art.media_name(name, "_") { fail kiln.base.Invalid { message: "$alias needs a local recipe package" } }
     }
     let package = "examples/$name/recipe/package.blood"
-    if !path_exists("$root/$package") || !art_plain(root, package) {
+    if !kiln.host.exists("$root/$package") || !art_plain(root, package) {
         fail kiln.base.Invalid { message: "The $from artwork needs $package in this checkout, without links" }
     }
     name
@@ -29,11 +29,11 @@ priv fn art_program(root: str, name: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let home = "examples/$name/recipe"
     let packages: Vec<str> = [home.clone()]
-    let manifest = path_read("$root/$home/package.blood")?
+    let manifest = kiln.host.read_text("$root/$home/package.blood")?
     if manifest.contains("\"brush\"") { packages.push("tools/art/brush") }
     if manifest.contains("\"brush\"") || manifest.contains("\"fonts\"") { packages.push("tools/art/fonts") }
-    if path_exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
-    else if path_exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
+    if kiln.host.exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
+    else if kiln.host.exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
     for package in ["tools/kiln/base", "tools/kiln/codec", "tools/kiln/art"] { packages.push(package.clone()) }
     let files = kernel_packages(root, packages)?
     kernel_built(root, Kernel { home: "$name/recipe", title: "$name artwork", files, entry: "${name}_recipe.main",
@@ -45,7 +45,7 @@ priv fn art_source_key(program: str, renderer: str) -> str needs { std.sys.Env }
     for name in ["HOME", "FRACTARA_ROOT"] {
         rows.push(if std.sys.Env.var(name) is .Some(value) { "$name=$value" } else { name.clone() })
     }
-    kept_hash(rows)[0..24].clone()
+    kiln.host.kept_hash(rows)[0..24].clone()
 }
 
 priv fn art_made(root: str, project: std.json.Value, from: str, fresh: bool = false) -> ArtMade
@@ -55,19 +55,19 @@ priv fn art_made(root: str, project: std.json.Value, from: str, fresh: bool = fa
     let renderer = kiln.base.text(project, "renderer")
     let program = art_program(root, name)?
     let home = "$root/.rend/art/$from/${art_source_key(program, renderer)}"
-    if !fresh { if art_found(home)? is .Some(dir) { if path_exists(dir) { return ArtMade { dir, module } } } }
-    build_make(home)?
+    if !fresh { if art_found(home)? is .Some(dir) { if kiln.host.exists(dir) { return ArtMade { dir, module } } } }
+    kiln.host.make_folder(home)?
     let stage = "$home/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     try { std.sys.Fs.create_dir_mode(stage, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", stage) }
-    defer { let _ = try build_clear(stage) }
+    defer { let _ = try kiln.host.remove(stage) }
     // Use the filesystem's clock for the edit guard, including on hosts where
     // file timestamps are coarser than the wall clock.
     let probe = "$stage/.clock"
-    build_write(probe, "")?
+    kiln.host.write_text(probe, "")?
     let started = art_changed(probe)?
-    while art_changed(probe)? == started { build_write(probe, "")? }
+    while art_changed(probe)? == started { kiln.host.write_text(probe, "")? }
     std.sys.Fs.remove(probe) ?? fail kiln.base.Invalid { message: "Cannot remove $probe" }
-    let run = build_run(program, [root.clone(), stage.clone(), renderer.clone(), from.clone()], root, .None)?
+    let run = kiln.host.run(program, [root.clone(), stage.clone(), renderer.clone(), from.clone()], root, .None)?
     if run.killed || run.status != 0 {
         fail kiln.base.Invalid { message: "$module could not make the art for ${kiln.base.text(project, "title")}.\n${run.err}${run.out}".trim().clone() }
     }
@@ -76,11 +76,11 @@ priv fn art_made(root: str, project: std.json.Value, from: str, fresh: bool = fa
     for path in inputs {
         if art_changed(path)? > started { fail kiln.base.Invalid { message: "$path changed while $module was reading it. Run the command again." } }
     }
-    let contents = kept_contents(inputs)? ?? fail kiln.base.Invalid { message: "A file that $module read is gone. Run it again." }
+    let contents = kiln.host.kept_contents(inputs)? ?? fail kiln.base.Invalid { message: "A file that $module read is gone. Run it again." }
     let dir = "$home/${contents[0..24]}"
     // Publish the input list last. A reader sees an entire folder or retries.
-    let list = path_read("$stage/inputs.json")?
-    kept_publish(stage, dir)?
+    let list = kiln.host.read_text("$stage/inputs.json")?
+    kiln.host.kept_publish(stage, dir)?
     try { std.sys.Fs.write_atomic("$home/inputs.json", list)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "write", home) }
     ArtMade { dir, module }
 }
@@ -107,12 +107,12 @@ priv fn art_paths(path: str, read: std.json.Value) -> Vec<str> fails { kiln.base
 /// An array names the files read. A recipe with fallbacks can also name paths whose
 /// absence mattered. An empty result means the fallback is no longer valid.
 priv fn art_inputs(path: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let read = std.json.Value.parse(path_read(path)?) ?? fail kiln.base.Invalid { message: "Cannot read $path. Delete its folder." }
+    let read = std.json.Value.parse(kiln.host.read_text(path)?) ?? fail kiln.base.Invalid { message: "Cannot read $path. Delete its folder." }
     let files = art_paths(path, if read.is_object() { kiln.base.field(read, "files") } else { read })?
     if files.is_empty() { fail kiln.base.Invalid { message: "$path needs the files the recipe read" } }
     if read.is_object() {
         for missing in art_paths(path, kiln.base.field(read, "absent"))? {
-            if path_exists(missing) { return [] }
+            if kiln.host.exists(missing) { return [] }
         }
     }
     files
@@ -120,10 +120,10 @@ priv fn art_inputs(path: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base
 
 priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let list = "$home/inputs.json"
-    if !path_exists(list) { return .None }
+    if !kiln.host.exists(list) { return .None }
     let files = art_inputs(list)?
     if files.is_empty() { return .None }
-    let .Some(contents) = kept_contents(files)? else { return .None }
+    let .Some(contents) = kiln.host.kept_contents(files)? else { return .None }
     .Some("$home/${contents[0..24]}")
 }
 
@@ -132,7 +132,7 @@ priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { kiln.ba
 priv fn art_renderer(root: str, from: str, requested: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = "examples/$from"
     let config = "$home/export.json"
-    if !path_exists("$root/$config") {
+    if !kiln.host.exists("$root/$config") {
         if requested != "" && requested != "pixels" {
             fail kiln.base.Invalid { message: "$home has no export.json and only supports the 'pixels' presentation" }
         }
@@ -163,7 +163,7 @@ priv fn art_command(root: str, args: [str]) -> str
 
 /// A file that the recipe made.
 priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
+    for entry in kiln.host.list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
     fail kiln.base.Invalid { message: "${made.module} made no $name" }
 }
 
@@ -179,7 +179,7 @@ priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails
     while next < found.len() {
         let from = found[next].clone()
         next += 1
-        for name in art_imports(path_read("$root/$from")?) {
+        for name in art_imports(kiln.host.read_text("$root/$from")?) {
             let path = kiln.base.path_join(kiln.base.path_folder(from), name)
             if !kiln.base.among(found, path) { found.push(path) }
         }

@@ -82,10 +82,10 @@ priv fn dev_who(p: DevParty, path: str) -> (u64, str) {
 }
 
 /// The invitation of one player, as packages/rooms/page reads it.
-priv fn dev_invited(p: DevParty, who: u64) -> ServeReply needs { std.sys.Net, std.sys.Clock } {
-    if p.port == 0 || p.line == "" { return serve_plain(503, "The room is not open.") }
-    let ticket = dev_ticket(p, who) ?? return serve_plain(503, "The room gave no ticket.")
-    serve_plain(200, "ticket $ticket\nsocket ${p.line}\n")
+priv fn dev_invited(p: DevParty, who: u64) -> kiln.host.ServeReply needs { std.sys.Net, std.sys.Clock } {
+    if p.port == 0 || p.line == "" { return kiln.host.serve_plain(503, "The room is not open.") }
+    let ticket = dev_ticket(p, who) ?? return kiln.host.serve_plain(503, "The room gave no ticket.")
+    kiln.host.serve_plain(200, "ticket $ticket\nsocket ${p.line}\n")
 }
 
 /// Asks the room for a ticket, or gives up after a moment.
@@ -148,9 +148,9 @@ priv fn dev_room_new(mut p: DevParty, exe: str) {
 
 /// Looks whether the room listens. It writes its name last of all when it begins once more, for its ports stay.
 priv fn dev_room_ready(mut p: DevParty) needs { std.sys.Fs } {
-    if !path_exists("${p.dir}/room-${p.life}") { return }
-    let desk = kiln.base.parsed_digits((path_read("${p.dir}/desk") ?? "").trim()) ?? 0
-    let port = kiln.base.parsed_digits((path_read("${p.dir}/port") ?? "").trim()) ?? 0
+    if !kiln.host.exists("${p.dir}/room-${p.life}") { return }
+    let desk = kiln.base.parsed_digits((kiln.host.read_text("${p.dir}/desk") ?? "").trim()) ?? 0
+    let port = kiln.base.parsed_digits((kiln.host.read_text("${p.dir}/port") ?? "").trim()) ?? 0
     if desk > 0 && port > 0 { p.desk = desk; p.port = port }
 }
 
@@ -200,7 +200,7 @@ priv fn dev_room_kept(root: str, p: DevParty) -> Option<str> needs { std.sys.Fs 
     let from = "${p.dir}/server-${p.life}.rpc"
     if (std.sys.Fs.stat(from) ?? return .None).len == 0 { return .None }
     let folder = kiln.base.path_join(std.path.parent(p.dir) ?? "", "played")
-    build_make(folder) ?? return .None
+    kiln.host.make_folder(folder) ?? return .None
     let numbers: Vec<u64> = []
     for entry in std.sys.Fs.list(folder) ?? [] { if kiln.base.parsed_digits(entry.name) is .Some(n) { numbers.push(n) } }
     numbers.sort()
@@ -213,7 +213,7 @@ priv fn dev_room_kept(root: str, p: DevParty) -> Option<str> needs { std.sys.Fs 
 /// Makes the folder of this preview's room. Those of previews that were killed go, and their recordings stay.
 priv fn dev_room_folder(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let parent = "$root/.rend/pixels/rooms/$name"
-    build_make(parent)?
+    kiln.host.make_folder(parent)?
     for entry in std.sys.Fs.list(parent) ?? [] {
         if !entry.name.starts_with("dev-") { continue }
         let rest = entry.name[4..].clone()
@@ -243,7 +243,7 @@ priv fn dev_line_start(s: Dev, mut run: DevRun) needs { std.sys.Process } fails 
 
 /// The address that the line said, once it did.
 priv fn dev_line_heard(dir: str) -> str needs { std.sys.Fs } {
-    let said = path_read("$dir/line") ?? return ""
+    let said = kiln.host.read_text("$dir/line") ?? return ""
     let end = said.find(" ") ?? return ""
     if said.starts_with("ws://127.0.0.1:") { said[..end].clone() } else { "" }
 }
@@ -258,7 +258,7 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
     }
     let random = std.sys.Random.bytes(16) ?? fail kiln.base.Invalid { message: "This computer gave no random numbers" }
     s.party.key = std.enc.hex_str(random)
-    build_write("${s.party.dir}/key", s.party.key)?
+    kiln.host.write_text("${s.party.dir}/key", s.party.key)?
     dev_room_start(mut s, mut run)?
     let end = std.sys.Clock.now() + DEV_BEGINS
     while s.party.line == "" {
@@ -274,7 +274,7 @@ priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
         else { s.party.line = dev_line_heard(s.party.dir) }
     }
     if s.party.bots > 0 {
-        build_write("${s.party.dir}/way", dev_bot_port(s.party)?)?
+        kiln.host.write_text("${s.party.dir}/way", dev_bot_port(s.party)?)?
     }
     true
 }

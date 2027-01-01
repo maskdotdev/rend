@@ -22,8 +22,8 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     for member in stage_game(root, project, plan, false, mut files)? { members.push(member.clone()) }
     if !single {
         let settings = kiln.base.path_join(STAGE_WORKER, "package.blood")
-        files.insert(settings.clone(), path_read(kiln.base.path_resolve(root, settings))?)
-        for path in kiln.base.strings(kiln.base.field(plan, "worker")) { files.insert(path.clone(), path_read(kiln.base.path_resolve(root, path))?) }
+        files.insert(settings.clone(), kiln.host.read_text(kiln.base.path_resolve(root, settings))?)
+        for path in kiln.base.strings(kiln.base.field(plan, "worker")) { files.insert(path.clone(), kiln.host.read_text(kiln.base.path_resolve(root, path))?) }
     }
     if single && kiln.base.has(project, "recorder") { members.push(SINGLE_RECORDER.clone()) }
     if single && reels_seconds(project) > 0 { members.push(REELS_HOME.clone()) }
@@ -57,16 +57,16 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
         for package in items.view_of() {
             let from = kiln.base.field(package, "home").as_str() ?? ""
             let settings = kiln.base.path_join(from, "package.blood")
-            let manifest = if tests && from == home { path_read(kiln.base.path_resolve(root, settings))? } else { stage_manifest(package) }
+            let manifest = if tests && from == home { kiln.host.read_text(kiln.base.path_resolve(root, settings))? } else { stage_manifest(package) }
             files.insert(stage_path(root, name, home, settings), manifest)
             for path in kiln.base.strings(kiln.base.field(package, "paths")) {
                 let to = stage_path(root, name, home, path)
-                let text = if kiln.base.field(edits, to).as_str() is .Some(edited) { edited } else { path_read(kiln.base.path_resolve(root, path))? }
+                let text = if kiln.base.field(edits, to).as_str() is .Some(edited) { edited } else { kiln.host.read_text(kiln.base.path_resolve(root, path))? }
                 files.insert(to, text)
             }
             members.push(stage_path(root, name, home, from))
             // What comes with the compiler is locked like everything else.
-            for dep in player_items(package, "deps") { if kiln.base.field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", path_read("$root/package.lock")?) } }
+            for dep in player_items(package, "deps") { if kiln.base.field(dep, "bundled").as_bool() ?? false { files.insert("package.lock", kiln.host.read_text("$root/package.lock")?) } }
         }
     }
     stage_materials(root, project, plan, mut files)?
@@ -76,7 +76,7 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
     room_staged(root, project, mut files)?
     library_stage(root, project, mut files)?
     if kiln.base.field(plan, "adapter").as_bool() ?? false {
-        let text = path_read(kiln.base.path_resolve(root, kiln.base.path_join(home, "session.blood")))?
+        let text = kiln.host.read_text(kiln.base.path_resolve(root, kiln.base.path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, kiln.base.path_join(home, "src/session.blood")), text)
     }
     members
@@ -119,7 +119,7 @@ priv fn stage_answer(root: str, project: std.json.Value, mode: str) -> str needs
 // The project was checked when it was resolved. These are the limits that only a worker has.
 priv fn stage_check(root: str, project: std.json.Value, name: str, home: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if name == "trials" || name == "worker_entry" { fail kiln.base.Invalid { message: "${name} worker: this name belongs to the worker" } }
-    if !path_exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "package.blood"))) {
+    if !kiln.host.exists(kiln.base.path_resolve(root, kiln.base.path_join(home, "package.blood"))) {
         fail kiln.base.Invalid { message: "${name} worker: no package.blood in ${home}" }
     }
 }
@@ -257,8 +257,8 @@ priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, 
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let folder = kiln.base.path_join(root, STAGE_WORKER)
     let kind = if typed { "typed" } else { "entry" }
-    let top = path_read("${folder}/${kind}.blood.in")?
-    let bottom = path_read("${folder}/main.blood.in")?
+    let top = kiln.host.read_text("${folder}/${kind}.blood.in")?
+    let bottom = kiln.host.read_text("${folder}/main.blood.in")?
     let places = stage_number(kiln.base.field(project, "pictures"), "places", 0)
     let metrics = kiln.base.field(project, "metrics")
     let fields: Vec<str> = []

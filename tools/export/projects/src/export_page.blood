@@ -127,15 +127,15 @@ priv fn export_is(path: str, wanted: std.sys.FileKind) -> bool needs { std.sys.F
 priv fn export_site(folder: str) -> Vec<ExportFile> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let shape = kiln.base.Invalid { message: "Expected only index.html and files/ in $folder" }
     if !export_is(folder, .Dir) || !export_is("$folder/files", .Dir) { fail shape }
-    let names: Vec<str> = [entry.name.clone() for entry in path_list(folder)?]
+    let names: Vec<str> = [entry.name.clone() for entry in kiln.host.list(folder)?]
     if names != ["files", "index.html"] { fail kiln.base.Invalid { message: "Expected only index.html and files/ in $folder" } }
     let wanted: Vec<str> = ["index.html"]
-    for entry in path_list("$folder/files")? { wanted.push("files/${entry.name}") }
+    for entry in kiln.host.list("$folder/files")? { wanted.push("files/${entry.name}") }
     let out: Vec<ExportFile> = []
     for name in wanted {
         let path = "$folder/$name"
         if !export_is(path, .File) { fail kiln.base.Invalid { message: "Expected a regular file at $path" } }
-        let file = export_file(name, player_bytes(path)?)
+        let file = export_file(name, kiln.host.read_bytes(path)?)
         if name != "index.html" && name != "files/${file.sha256[0..24]}${name[name.rfind(".") ?? name.len()..]}" {
             fail kiln.base.Invalid { message: "Unexpected file or wrong hash at $path" }
         }
@@ -149,7 +149,7 @@ priv fn export_open(project: std.json.Value, target: str, version: u64, artifact
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let online = target == "online"
     let files: Vec<ExportFile> = if online { export_site(artifact)? } else { [] }
-    let data = player_bytes(if online { "$artifact/index.html" } else { artifact.clone() })?
+    let data = kiln.host.read_bytes(if online { "$artifact/index.html" } else { artifact.clone() })?
     let hash = kiln.base.sha256_hex(data)
     if expected != "" && hash != expected { fail kiln.base.Invalid { message: "Download changed after export at $artifact" } }
     try { export_read(project, version, data, hash, if online { artifact.clone() } else { "" }, files)? } catch {
@@ -179,7 +179,7 @@ priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str
             if !std.slice.any(files, { file => file.name == piece.0 && file.bytes == piece.1 }) {
                 fail kiln.base.Invalid { message: "${piece.0} is missing or has another size than the page expects" }
             }
-            bundle.append_copy(player_bytes("$folder/${piece.0}")?)
+            bundle.append_copy(kiln.host.read_bytes("$folder/${piece.0}")?)
         }
     }
 
@@ -410,7 +410,7 @@ priv fn export_beside(project: std.json.Value, page: str, program: str, library:
     let kept: Vec<str> = [files[i].name.clone() for i in 1..files.len()]
     kept.sort()
     export_need(named == kept, "the page and the files beside it disagree")?
-    for i in 0..paths.len() { export_painter_file(player_bytes("$folder/${paths[i]}")?, kiln.base.item(rows, i), i)? }
+    for i in 0..paths.len() { export_painter_file(kiln.host.read_bytes("$folder/${paths[i]}")?, kiln.base.item(rows, i), i)? }
 
     let pictures = kiln.base.field(project, "pictures")
     let shown: Vec<str> = [name.clone() for name in asked if !name.ends_with(".mp3") && !name.ends_with(".mip")]
@@ -428,10 +428,10 @@ priv fn export_beside(project: std.json.Value, page: str, program: str, library:
     export_need(early == [name.clone() for name in previews if name != ""], "invalid mip table")?
     for i in 0..shown.len() {
         export_need(shown[i].ends_with(".r8") == kiln.base.truthy(kiln.base.field(pictures, "fonts")), "wrong picture type")?
-        let preview: Option<Vec<u8>> = if i < previews.len() && previews[i] != "" { .Some(player_bytes("$folder/${previews[i]}")?) } else { .None }
-        export_picture(pictures, shown[i], player_bytes("$folder/${shown[i]}")?, preview)?
+        let preview: Option<Vec<u8>> = if i < previews.len() && previews[i] != "" { .Some(kiln.host.read_bytes("$folder/${previews[i]}")?) } else { .None }
+        export_picture(pictures, shown[i], kiln.host.read_bytes("$folder/${shown[i]}")?, preview)?
     }
-    for name in heard { export_need(export_mp3(player_bytes("$folder/$name")?), "the page has an invalid music piece")? }
+    for name in heard { export_need(export_mp3(kiln.host.read_bytes("$folder/$name")?), "the page has an invalid music piece")? }
     (move opening).finish()
 }
 

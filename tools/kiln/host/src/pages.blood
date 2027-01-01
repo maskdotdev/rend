@@ -1,12 +1,12 @@
-namespace projects
+namespace kiln.host
 
 // What the servers of game pages have in common. ./rend share and ./rend dev both use it.
 
-priv const SERVE_POLICY: str = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+pub const SERVE_POLICY: str = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 /// `project` decides whether its page may start a worker, which unpacks streamed pictures. `reach` is one more address
 /// that the page may talk to, such as that of its room.
-priv fn serve_policy(project: std.json.Value, reach: str = "") -> str {
+pub fn serve_policy(project: std.json.Value, reach: str = "") -> str {
     let policy = if reach == "" { SERVE_POLICY.clone() } else { SERVE_POLICY.replace("connect-src 'self' blob:", "connect-src 'self' blob: $reach") }
     if kiln.base.truthy(kiln.base.field(project, "pictures")) { "$policy; worker-src blob:" } else { policy }
 }
@@ -16,14 +16,14 @@ pub fn serve_headers(policy: str, cache: str = "no-store") -> Vec<(str, str)> {
         ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")]
 }
 
-priv fn serve_plain(status: u64, text: str) -> ServeReply {
+pub fn serve_plain(status: u64, text: str) -> ServeReply {
     let reply = serve_text_reply(status, text)
     reply.headers = serve_headers(SERVE_POLICY)
     reply
 }
 
 /// A file beside the page of a game, such as files/HASH.png. The name describes its contents completely.
-priv fn serve_file(root: str, name: str, rest: str) -> Option<ServeReply> needs { std.sys.Fs } {
+pub fn serve_file(root: str, name: str, rest: str) -> Option<ServeReply> needs { std.sys.Fs } {
     if rest.len() < 32 || !rest.starts_with("files/") || !kiln.base.is_hex(rest[6..30], 24) { return .None }
     let kind = match rest[30..] {
         ".png" => "image/png", ".webp" => "image/webp", ".mp3" => "audio/mpeg",

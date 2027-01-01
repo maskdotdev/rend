@@ -84,11 +84,11 @@ test "live: a recording never replaces a file" {
         std.sys.write_text("/old", "mine")?
         let reply = std.json.Value.parse(r#"{"clients":{"macos":{"tape":"QQ=="},"web":{"tape":"QQ=="}}}"#)?
         assert (try { let _ = live_save("moth", reply, "/old", "/out")?; "" } catch { kiln.base.Invalid { message } => message }) != ""
-        assert path_read("/old")? == "mine"
+        assert kiln.host.read_text("/old")? == "mine"
         assert live_save("moth", reply, "/new", "/out")?.encode() == r#"{"clients":{"macos":{},"web":{}},"saved":"/new"}"#
-        assert path_read("/new")? == "A"
+        assert kiln.host.read_text("/new")? == "A"
         let apart = std.json.Value.parse(r#"{"clients":{"macos":{"tape":"QQ=="},"web":{"tape":"Qg=="}}}"#)?
         assert (try { let _ = live_save("moth", apart, "/other", "/out")?; "" } catch { kiln.base.Invalid { message } => message }) == "The recordings differ. Choose one --target."
-        assert !path_exists("/other")
+        assert !kiln.host.exists("/other")
     } }
 }

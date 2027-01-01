@@ -25,14 +25,14 @@ priv fn device_iphone(job: DeviceJob, simulator: bool, signing: Option<DeviceSig
     let extra = device_app_flags(job)
     for flag in ["-target", "arm64-apple-ios17.4${if simulator { "-simulator" } else { "" }}", "-fobjc-arc", "${job.root}/$DEVICE_HOME/ios/main.m", "-framework", "UIKit"] { extra.push(flag.clone()) }
     let dir = device_link(job, if simulator { "ios-simulator-arm64" } else { "ios-arm64" }, ["xcrun", "--sdk", if simulator { "iphonesimulator" } else { "iphoneos" }, "clang"], extra)?
-    let key = if signing is .Some(by) { "-${kept_hash([by.identity.clone(), kiln.base.short_hex(std.crypto.sha256(player_bytes(by.profile)?))])[..16]}" } else { "" }
-    kept_folder(job.dir, job.title, || "${path_name(dir)}$key.app", { app => device_pack_iphone(job, dir, app, simulator, signing)? })?
+    let key = if signing is .Some(by) { "-${kiln.host.kept_hash([by.identity.clone(), kiln.base.short_hex(std.crypto.sha256(kiln.host.read_bytes(by.profile)?))])[..16]}" } else { "" }
+    kiln.host.kept_folder(job.dir, job.title, || "${path_name(dir)}$key.app", { app => device_pack_iphone(job, dir, app, simulator, signing)? })?
 }
 
 /// Fills the folder of an iPhone app from the folder of its program.
 priv fn device_pack_iphone(job: DeviceJob, dir: str, app: str, simulator: bool, signing: Option<DeviceSigning>)
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    for entry in path_list(dir)? { device_copy("$dir/${entry.name}", "$app/${entry.name}")? }
+    for entry in kiln.host.list(dir)? { device_copy("$dir/${entry.name}", "$app/${entry.name}")? }
     let plist = "$app/Info.plist"
     device_copy("${job.root}/$DEVICE_HOME/ios/Info.plist", plist)?
     let id = device_apple_id(job.name)
@@ -46,10 +46,10 @@ priv fn device_pack_iphone(job: DeviceJob, dir: str, app: str, simulator: bool, 
     // The profile says what the app may do, and codesign wants to hear it again.
     device_copy(by.profile, "$app/embedded.mobileprovision")?
     let stage = "$app-rights"
-    build_make(stage)?
-    defer { let _ = try build_clear(stage) }
+    kiln.host.make_folder(stage)?
+    defer { let _ = try kiln.host.remove(stage) }
     let (profile, rights) = ("$stage/profile.plist", "$stage/rights.plist")
-    build_write(profile, device_do("security", ["cms", "-D", "-i", by.profile.clone()], job.root)?)?
+    kiln.host.write_text(profile, device_do("security", ["cms", "-D", "-i", by.profile.clone()], job.root)?)?
     let _ = device_do("plutil", ["-extract", "Entitlements", "xml1", "-o", rights.clone(), profile.clone()], job.root)?
     let team = device_do("plutil", ["-extract", "TeamIdentifier.0", "raw", profile.clone()], job.root)?.trim().clone()
     let _ = device_do("plutil", ["-replace", "application-identifier", "-string", "$team.$id", rights.clone()], job.root)?
@@ -64,7 +64,7 @@ priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env 
     let wrong = kiln.base.Invalid { message: "No Android SDK with platform 35 and build-tools 35 or newer found. Set ANDROID_HOME." }
     let sdk = ""
     for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", kiln.base.path_normal("${native_ndk()?}/../..")] {
-        if sdk == "" && folder != "" && path_exists("$folder/platforms") { sdk = folder.clone() }
+        if sdk == "" && folder != "" && kiln.host.exists("$folder/platforms") { sdk = folder.clone() }
     }
     if sdk == "" { fail wrong }
     let platform = device_newest("$sdk/platforms", "android-") ?? fail wrong
@@ -72,7 +72,7 @@ priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env 
     // Older tools cannot align libraries for 16 KB pages.
     if native_newest(["35", platform.clone()]) != platform || native_newest(["35", tools.clone()]) != tools { fail wrong }
     let java = device_named("JAVA_HOME") ?? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
-    if !path_exists("$java/bin/javac") { fail kiln.base.Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
+    if !kiln.host.exists("$java/bin/javac") { fail kiln.base.Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
     let env: Vec<str> = ["$name=$value" for (name, value) in device_env([("JAVA_HOME", java.clone()), ("PATH", "$java/bin:${std.sys.Env.var("PATH") ?? ""}")])]
     DeviceAndroid { jar: "$sdk/platforms/android-$platform/android.jar", tools: "$sdk/build-tools/$tools", java: "$java/bin", env }
 }
@@ -81,11 +81,11 @@ priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env 
 priv fn device_test_key(root: str, java: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let keys = "$root/.rend/export/keys"
     let key = "$keys/android.keystore"
-    if path_exists(key) { return key }
-    build_make(keys)?
+    if kiln.host.exists(key) { return key }
+    kiln.host.make_folder(keys)?
     let stage = "$keys/new.${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(stage)?
-    defer { let _ = try build_clear(stage) }
+    kiln.host.make_folder(stage)?
+    defer { let _ = try kiln.host.remove(stage) }
     let _ = device_do("chmod", ["700", keys.clone(), stage.clone()], root)?
     let _ = device_do("$java/keytool", ["-genkeypair", "-keystore", "$stage/key", "-storetype", "PKCS12", "-storepass", "android", "-alias", "rend",
         "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Rend Local Export"], root)?
@@ -103,7 +103,7 @@ priv fn device_android(job: DeviceJob) -> str
     let extra = device_app_flags(job)
     for flag in ["-shared", "-fPIC", "-Wl,-soname,libcourse.so", "${job.root}/$DEVICE_HOME/android/course.c"] { extra.push(flag.clone()) }
     let dir = device_link(job, "android-arm64", device_android_compiler()?, extra)?
-    let app = kept_folder(job.dir, job.title, || "${path_name(dir)}-app", { stage => device_pack_android(job, dir, stage)? })?
+    let app = kiln.host.kept_folder(job.dir, job.title, || "${path_name(dir)}-app", { stage => device_pack_android(job, dir, stage)? })?
     "$app/course.apk"
 }
 
@@ -126,7 +126,7 @@ priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sy
     let from = "$root/$DEVICE_HOME/android"
     let work = "$stage/work"
     let libraries = "$work/apk/lib/arm64-v8a"
-    for folder in [libraries.clone(), "$work/assets", "$work/classes", "$work/java", "$work/res/values"] { build_make(folder)? }
+    for folder in [libraries.clone(), "$work/assets", "$work/classes", "$work/java", "$work/res/values"] { kiln.host.make_folder(folder)? }
     let ndk = device_ndk_tools()?
     for (file, to) in [("course.exe", "libcourse.so"), ("libgame.so", "libgame.so")] {
         let loads = 0u64
@@ -140,7 +140,7 @@ priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sy
     }
     for file in ["course.bin", "art.bin"] { device_copy("$dir/$file", "$work/assets/$file")? }
     let id = device_android_id(job.name)
-    build_write("$work/res/values/names.xml", "<resources><string name=\"title\">${device_resource(job.title)}</string><string name=\"game\">${job.name}</string><string name=\"link\">${device_scheme(job.name)}</string></resources>\n")?
+    kiln.host.write_text("$work/res/values/names.xml", "<resources><string name=\"title\">${device_resource(job.title)}</string><string name=\"game\">${job.name}</string><string name=\"link\">${device_scheme(job.name)}</string></resources>\n")?
     let _ = device_do("$tools/aapt2", ["compile", "--dir", "$work/res", "-o", "$work/res.zip"], root)?
     // From 37 on, an app must ask a person before it may talk to a computer nearby. An app that targets 35 need not.
     let _ = device_do("$tools/aapt2", ["link", "-o", "$work/app.apk", "-I", by.jar.clone(), "--manifest", "$from/AndroidManifest.xml", "-A", "$work/assets", "--java", "$work/java",
@@ -155,5 +155,5 @@ priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sy
     let _ = device_do("$tools/apksigner", ["sign", "--ks", device_test_key(root, by.java)?, "--ks-key-alias", "rend", "--ks-pass", "pass:android", "--v4-signing-enabled", "false",
         "--out", "$stage/course.apk", "$work/aligned.apk"], root, .Some(env.clone()))?
     let _ = device_do("$tools/zipalign", ["-c", "-P", "16", "4", "$stage/course.apk"], root)?
-    build_clear(work)?
+    kiln.host.remove(work)?
 }

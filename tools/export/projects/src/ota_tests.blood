@@ -20,22 +20,22 @@ test "ota: an archived offer must be signed and match the recorded head" {
             store_make("$folder/public")?
             store_make("$folder/history")?
             let text = r#"{"format":1,"title":"wispwake","channel":"internal","sequence":3,"action":"update"}"#
-            let secret = release_secret(player_bytes("$folder/private.pem")?)?
+            let secret = release_secret(kiln.host.read_bytes("$folder/private.pem")?)?
             let head = release_sign(text, secret)
             (move secret).wipe()
             let ask = ota_asked(["report", "--json"])?
             let file = "$folder/public/head.json"
-            build_write(file, head)?
+            kiln.host.write_text(file, head)?
             assert (try { ota_archive(made.dir, ask)?; "" } catch { kiln.base.Invalid { message } => message }).contains("history/3.json")
-            build_write("$folder/history/3.json", head)?
+            kiln.host.write_text("$folder/history/3.json", head)?
             assert ota_archive(made.dir, ask)?
             let value = std.json.Value.parse(std.sys.Stdio.CaptureControl.stdout_text() ?? "")?
             assert kiln.base.field(value, "offered").encode() == text
             let wrong = release_forged(text)
-            build_write(file, wrong)?
-            build_write("$folder/history/3.json", wrong)?
+            kiln.host.write_text(file, wrong)?
+            kiln.host.write_text("$folder/history/3.json", wrong)?
             assert (try { ota_archive(made.dir, ask)?; "" } catch { kiln.base.Invalid { message } => message }).contains("signature")
-            assert !path_exists("$folder/feed")
+            assert !kiln.host.exists("$folder/feed")
         }
     }
 }

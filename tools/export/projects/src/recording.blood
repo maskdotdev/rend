@@ -35,7 +35,7 @@ priv fn recording_piece(text: str) -> (u32, u32) fails { kiln.base.Invalid } {
 priv fn recording_part(q: Query, dir: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let (from, to) = recording_piece(q.given.lookup("piece") ?? "")?
     let file = "$dir/part.${kiln.base.text(kiln.base.field(q.project, "tape"), "extension")}"
-    live_write(file, kiln.base.tape_cut(tape_format(q.project), player_bytes(q.file)?, from, to)?)?
+    kiln.host.write_new(file, kiln.base.tape_cut(tape_format(q.project), kiln.host.read_bytes(q.file)?, from, to)?)?
     file
 }
 
@@ -75,7 +75,7 @@ priv fn recording_args(q: Query) -> Vec<str> fails { kiln.base.Invalid } {
 }
 
 priv fn run_recording(root: str, exe: str, args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let result = build_run(exe, args, root)?
+    let result = kiln.host.run(exe, args, root)?
     if result.status != 0 {
         let why = result.err.trim()
         fail kiln.base.Invalid { message: if why.is_empty() { "The recording worker stopped without a result." } else { why.clone() } }
@@ -115,7 +115,7 @@ priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.jso
             kiln.base.Invalid { message: "${q.save} already exists. Choose a new file." }
         } else { kiln.base.path_failure(kind, "write", path) }),
     }
-    build_clear(dir)?
+    kiln.host.remove(dir)?
     match result { .Ok(value) => value, .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message: message.clone() } }
 }
 
@@ -183,9 +183,9 @@ priv fn recording_cache(root: str, game: str) -> Vec<RecordingBuild> needs { std
     let dir = "$root/.rend/recorders/$game"
     let builds: Vec<RecordingBuild> = []
     if !path_is_dir(dir) { return builds }
-    for entry in path_list(dir)? {
+    for entry in kiln.host.list(dir)? {
         let name = entry.name
-        if name.len() != 24 || !path_exists("$dir/$name/.recording") { continue }
+        if name.len() != 24 || !kiln.host.exists("$dir/$name/.recording") { continue }
         let valid = true
         for i in 0..name.len() {
             let c = name.byte(i)

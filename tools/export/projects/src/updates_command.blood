@@ -29,7 +29,7 @@ for about a second. Mac releases are updater builds for this computer. Use
 
 priv const UPDATES_COMMANDS: [str; 6] = ["create", "sign", "activate", "play", "rollback", "status"]
 /// The rest between two looks at the feed.
-priv const UPDATES_REST: u64 = SERVE_SECOND / 2
+priv const UPDATES_REST: u64 = kiln.host.SERVE_SECOND / 2
 
 priv struct UpdatesAsk {
     command: str = "help", game: str = "", sequence: u64 = 0,
@@ -187,10 +187,10 @@ priv fn updates_play(mut it: Installation, ask: UpdatesAsk, feed: str, watched: 
     let play = Playing { ask: ask.clone(), feed: feed.clone(), watched: watched.clone(), hidden: hidden.clone() }
     defer updates_leave(move play)
     let watch = "${it.dir}/$OTA_WATCH"
-    if ask.command == "start" && !ota_watching(watch)? { build_write(watch, OTA_MARK)? }
+    if ask.command == "start" && !ota_watching(watch)? { kiln.host.write_text(watch, OTA_MARK)? }
     defer { if ask.command == "start" { let _ = std.sys.Fs.remove(watch) ?? () } }
     updates_begin(mut it, mut play)?
-    while (ask.command != "start" || path_exists(watch)) && updates_turn(mut it, mut play)? {
+    while (ask.command != "start" || kiln.host.exists(watch)) && updates_turn(mut it, mut play)? {
         if (std.sys.Signals.wait(signals, .Some(UPDATES_REST)) ?? .None).is_some() { break }
     }
     installation_save(mut it, client_save(mut play.client)?)?
@@ -254,15 +254,15 @@ priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
     if ask.dir == "" && ota_archive(dir, ask)? { return 0 }
     let publisher = "$dir/publisher"
     let preparing = kiln.base.among(["init", "start", "trial"], ask.command)
-    if ask.command == "create" || (preparing && !path_exists(publisher)) {
+    if ask.command == "create" || (preparing && !kiln.host.exists(publisher)) {
         publisher_create(publisher)?
         if !preparing {
             updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", kiln.base.string_value("created")), ("publisher", kiln.base.string_value(publisher))]), ask.json)
             return 0
         }
     }
-    if !path_exists("$publisher/public.key") { fail kiln.base.Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
-    if preparing && !path_exists("$publisher/feed/$STORE_STATE") {
+    if !kiln.host.exists("$publisher/public.key") { fail kiln.base.Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
+    if preparing && !kiln.host.exists("$publisher/feed/$STORE_STATE") {
         let _ = updates_sign(root, cwd, ask, project, publisher, found.name)?
     }
     if kiln.base.among(["sign", "rollback", "init"], ask.command) {

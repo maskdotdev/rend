@@ -79,7 +79,7 @@ priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Lau
         // with a patch that nobody applied gets its own.
         if !ask.demo && ask.file == "" && ask.seed.is_none() && !kiln.base.has(project, "patch") && !kiln.base.has(project, "edits") {
             let stable = "$root/.rend/pixels/${kiln.base.text(project, "name")}/${std.path.file_name(page) ?? "game.html"}"
-            packet_publish(stable, player_bytes(page)?)?
+            kiln.host.publish(stable, kiln.host.read_bytes(page)?)?
             page = stable
         }
         address = launch_address(page)
@@ -146,7 +146,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
     if given.contains("target") && target != "headless" && !kiln.base.among(LAUNCH_PLAYERS, target) {
         fail kiln.base.Invalid { message: "--target must be macos, web or both, or headless for the report alone" }
     }
-    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || path_exists(evidence) && !path_is_dir(evidence)) {
+    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || kiln.host.exists(evidence) && !path_is_dir(evidence)) {
         fail kiln.base.Invalid { message: "--evidence needs a folder separate from the frame file" }
     }
     if rematch && !kiln.base.flag(project, "typed") && !kiln.base.truthy(kiln.base.field(project, "history")) {
@@ -166,7 +166,7 @@ priv fn launch_practice(root: str, q: Query, report: std.json.Value)
         return
     }
     // The recorder plays only the rules. Whether there is practice is known to the session around them.
-    let tape = kiln.base.tape_open(tape_format(q.project), player_bytes(q.file)?)?
+    let tape = kiln.base.tape_open(tape_format(q.project), kiln.host.read_bytes(q.file)?)?
     let builds = [shots_build(player_checked(root, q.project, "web", "press")?, true)?]
     let end = shots_play(root, q.project, builds, tape, [], PicturePace {}, true, { move _ => () })?
     if end.flags & LAUNCH_REMATCH == 0 { fail kiln.base.Invalid { message: "${kiln.base.text(q.project, "title")} offers no practice at the end of this recording" } }
@@ -182,20 +182,20 @@ priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.V
         let text = whole.encode()
         let file = "${kiln.base.text(told, "folder")}/report.json"
         if play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
-        live_write(file, std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n"))?
+        kiln.host.write_new(file, std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n"))?
         return whole
     }
     let rematch = q.given.contains("rematch")
     // Only typed games can go back to any input.
     let at: Option<u64> = .None
     if rematch && kiln.base.flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(play_whole(text, "at", 0, PLAY_MOST_TICKS - 1)?) } }
-    let tape = player_bytes(q.file)?
+    let tape = kiln.host.read_bytes(q.file)?
     let file = q.file.clone()
     if kiln.base.tape_pieced(tape) {
         // The Mac player opens a file, and goes on reading it after this command.
         tape = kiln.base.tape_whole(tape_format(q.project), tape)?
-        file = "$root/.rend/pixels/${kiln.base.text(q.project, "name")}/${kept_hash([std.text.to_hex(tape)])[..24]}.${kiln.base.text(kiln.base.field(q.project, "tape"), "extension")}"
-        packet_publish(file, tape)?
+        file = "$root/.rend/pixels/${kiln.base.text(q.project, "name")}/${kiln.host.kept_hash([std.text.to_hex(tape)])[..24]}.${kiln.base.text(kiln.base.field(q.project, "tape"), "extension")}"
+        kiln.host.publish(file, tape)?
     }
     let opened = launch_players(root, q.project, target, Launch { file, tape, rematch, at })?
     kiln.base.with_field(report, "opened", opened)

@@ -48,7 +48,7 @@ test "materials: a game's name can stand behind its packages and a comment with 
         let usual = material_shown("{}")?
         assert usual.contains("rug/rug.frag")
         let file = "/repo/examples/loom/package.blood"
-        let deps = path_read(file)?.replace("Package { name: \"loom\", ", "").replace("] }] }", "] }]").replace("} }] }", "} }]")
+        let deps = kiln.host.read_text(file)?.replace("Package { name: \"loom\", ", "").replace("] }] }", "] }]").replace("} }] }", "} }]")
         path_put(file, "// name: \"old\"\nPackage { $deps, name: \"loom\" }\n")?
         assert material_shown("{}")? == usual
         // Such a comment gives no name, and the manifest has to follow the same rules as before.
@@ -143,7 +143,7 @@ test "materials: a build writes numbers and settings into a package and nowhere 
         let files = Map.new<str, str>()
         let _ = stage_game("/repo", project, plan, false, mut files)?
         let changed: Vec<str> = []
-        for path in files.keys_view() { if files.lookup(path) != .Some(path_read("/repo/$path")?) && path.ends_with(".blood") && !path.ends_with("package.blood") { changed.push(path.clone()) } }
+        for path in files.keys_view() { if files.lookup(path) != .Some(kiln.host.read_text("/repo/$path")?) && path.ends_with(".blood") && !path.ends_with("package.blood") { changed.push(path.clone()) } }
         changed.sort()
         assert changed == ["examples/loom/rug/src/rug.blood", "packages/fog/src/fog.blood"]
         assert files.lookup(changed[0]) == .Some("namespace rug\nconst MATERIAL: u32 = 124 // written\nconst THREADS: u32 = 9\nconst FRINGE: bool = true\n")
@@ -187,7 +187,7 @@ test "materials: a file of the game finishes the shader of a package" {
         let project = pond_with(std.json.Value.parse(r#"{"name":"loom","home":"examples/loom"}"#)?, "presentation", presentation)
         let files = Map.new<str, str>()
         let _ = stage_game("/repo", project, source_plan("/repo", Found { name: "loom", home: "examples/loom" }, "game")?, false, mut files)?
-        assert files.lookup("examples/loom/rug/src/rug.blood") == .Some(path_read("/repo/examples/loom/rug/src/rug.blood")?.replace("u32 = 0", "u32 = 124"))
+        assert files.lookup("examples/loom/rug/src/rug.blood") == .Some(kiln.host.read_text("/repo/examples/loom/rug/src/rug.blood")?.replace("u32 = 0", "u32 = 124"))
 
         for look in ["3", "true", "\"@engine/shaders/draw.frag\"", "\"../own.frag\"", "\"own.png\""] {
             assert material_shown("{\"packages\":{\"rug\":{\"look\":$look}}}")? == "g.json needs the name of a .frag file of this game for look of the package 'rug'"

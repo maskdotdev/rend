@@ -125,7 +125,7 @@ priv struct PagesKernel { module: kiln.wasm.Module, machine: kiln.wasm.Machine }
 
 priv fn pages_kernel(root: str, kernel: Kernel) -> PagesKernel
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let bytes = player_bytes(kernel_built(root, kernel)?)?
+    let bytes = kiln.host.read_bytes(kernel_built(root, kernel)?)?
     let module = kiln.wasm.read(bytes)?
     let machine = kiln.wasm.open(module, bytes)?
     if kiln.wasm.function(module, "__wasm_call_ctors").is_some() { let _ = kiln.wasm.call(module, mut machine, "__wasm_call_ctors", [])? }
@@ -261,7 +261,7 @@ test "pages: blocks are a choice only where the sides allow them and they make a
         }
         let noise = kiln.art.png_file(dense)?
         let solid = kiln.art.png_file(pages_paint(32, 32, { _, _ => 0u32 }))?
-        for source in [noise.clone(), solid.clone(), player_bytes("tests/games/walk/four.webp")?] {
+        for source in [noise.clone(), solid.clone(), kiln.host.read_bytes("tests/games/walk/four.webp")?] {
             let plain = kiln.art.native_page(source, false)?
             for format in [1u32, 3] {
                 let baked = bake_gpu(source, format, 1, false)?

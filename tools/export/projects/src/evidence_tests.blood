@@ -25,10 +25,10 @@ test "the digest of a game covers its rules, art, sounds, music and pictures" {
         let seen: Vec<str> = [known, evidence_digest(EVIDENCE_GAME, "rulez", .Some(art.clone()))?, evidence_digest(EVIDENCE_GAME, "rules", .None)?,
             evidence_digest(EVIDENCE_GAME.replace("0.5", "0.6"), "rules", .Some(art.clone()))?]
         for name in ["sounds.json", "bell.ogg", "calm.ogg", "a.webp"] {
-            let before = path_read("/r/g/$name")?
-            build_write("/r/g/$name", "another")?
+            let before = kiln.host.read_text("/r/g/$name")?
+            kiln.host.write_text("/r/g/$name", "another")?
             seen.push(evidence_digest(EVIDENCE_GAME, "rules", .Some(art.clone()))?)
-            build_write("/r/g/$name", before)?
+            kiln.host.write_text("/r/g/$name", before)?
         }
         for i in 0..seen.len() { for j in 0..i { assert seen[i] != seen[j] } }
         proof_test_write("/r/g/a.webp", "picture")?
@@ -80,32 +80,32 @@ priv layer EvidenceLinux: std.sys.Process {
 
 test "a computer says what it is, how it is powered and what it built" {
     provide { EvidenceMac } {
-        assert computer_mac().encode() == r#"{"platform":"darwin","local":true,"cores":15,"processor":"Apple M5 Pro","model":"Mac17,9","os":"macOS 26.7.2 (25H1)","physical":true,"power":{"source":"Battery Power","mode":"high"}}"#
-        assert computer_revision("/r").encode() == r#"{"commit":"0c08b769","edited":true}"#
+        assert kiln.host.computer_mac().encode() == r#"{"platform":"darwin","local":true,"cores":15,"processor":"Apple M5 Pro","model":"Mac17,9","os":"macOS 26.7.2 (25H1)","physical":true,"power":{"source":"Battery Power","mode":"high"}}"#
+        assert kiln.host.computer_revision("/r").encode() == r#"{"commit":"0c08b769","edited":true}"#
     }
     provide { std.sys.MemFs } {
-        for name in ["ACAD", "BAT1"] { build_make("/sys/class/power_supply/$name")? }
+        for name in ["ACAD", "BAT1"] { kiln.host.make_folder("/sys/class/power_supply/$name")? }
         provide { EvidenceLinux } {
-            assert computer_linux().encode() == r#"{"platform":"linux","local":true,"cores":8,"processor":"AMD Custom APU 0405","model":"Jupiter","os":"SteamOS 3.8","physical":true,"power":{"source":"Battery Power","mode":"balanced"}}"#
+            assert kiln.host.computer_linux().encode() == r#"{"platform":"linux","local":true,"cores":8,"processor":"AMD Custom APU 0405","model":"Jupiter","os":"SteamOS 3.8","physical":true,"power":{"source":"Battery Power","mode":"balanced"}}"#
             // Nothing that a program did not say counts, least of all that this is a real computer.
-            let bare = computer_mac()
+            let bare = kiln.host.computer_mac()
             assert kiln.base.field(bare, "physical").as_bool() == .Some(false) && kiln.base.text(bare, "model") == "" && kiln.base.field(bare, "cores").as_u64() == .Some(0)
         }
     }
 }
 
 test "settings are read from their own line" {
-    assert computer_after(" lowpowermode         1\n powermode 0", "powermode", "") == "0"
-    assert computer_after("powermodes 3", "powermode", "") == "" && computer_after("", "powermode", "") == ""
-    assert computer_after("model name\t: A: B", "model name", ":") == "A: B"
-    assert computer_between("from 'AC Power' now", "'", "'") == "AC Power" && computer_between("from 'AC", "'", "'") == ""
+    assert kiln.host.computer_after(" lowpowermode         1\n powermode 0", "powermode", "") == "0"
+    assert kiln.host.computer_after("powermodes 3", "powermode", "") == "" && kiln.host.computer_after("", "powermode", "") == ""
+    assert kiln.host.computer_after("model name\t: A: B", "model name", ":") == "A: B"
+    assert kiln.host.computer_between("from 'AC Power' now", "'", "'") == "AC Power" && kiln.host.computer_between("from 'AC", "'", "'") == ""
 }
 
 priv fn evidence_check() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let options = export_options("/r", "/r", ["check", "coin", "--version", "3"], ExportHost { system: "darwin", arch: "arm64" })? ?? fail kiln.base.Invalid { message: "help" }
     let project = html_json(r#"{"name":"coin","title":"Coin"}"#)
     let job = ExportJob { root: "/r", project: project.clone(), source: project, called: "coin", options, release: "/r/.rend/exports/coin/v3", bundle: "" }
-    let own = path_read("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?
+    let own = kiln.host.read_text("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?
     let sha = html_json("[{\"target\":\"macos-arm64\",\"sha256\":\"${kiln.base.text(html_json(own), "sha256")}\"}]")
     export_replayed(job, "2026-12-29T10:00:00.123Z", html_json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
 }
@@ -113,8 +113,8 @@ priv fn evidence_check() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.
 test "a check proves the replay of exactly the packages it played" {
     provide { std.sys.MemFs, PlayEnv, EvidenceMac } {
         proof_test_release()?
-        let kept = computer_keep("/r", "coin", "2026-12-29T10:00:00.123Z", evidence_check()?, [])?
-        assert kept.starts_with(".rend/proof/coin/2026-12-29T10-00-00-123Z-") && !path_exists("/r/$kept.tape")
+        let kept = kiln.host.computer_keep("/r", "coin", "2026-12-29T10:00:00.123Z", evidence_check()?, [])?
+        assert kept.starts_with(".rend/proof/coin/2026-12-29T10-00-00-123Z-") && !kiln.host.exists("/r/$kept.tape")
         let (report, open) = proof_test_open("macos:built,macos:replayed", [])?
         assert open && proof_test_state(report, "replayed") == "proven" && kiln.base.field(report, "rejected").len() == 0
         // It says nothing about how a device plays.

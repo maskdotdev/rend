@@ -13,7 +13,7 @@ priv fn pieces_settings(raw: std.json.Value, typed: bool, config: str, root: str
     core_record(p, "pieces setting", ["painter", "side", "painters", "memoryMiB", "filesMiB", "stateMiB", "beside", "files", "tiles", "tilesMiB", "placeBits", "blocks", "covers"], config)?
     let painter = kiln.base.field(p, "painter").as_str() ?? ""
     let folder = source_path(home, painter)
-    if painter == "" || painter.starts_with("@") || path_outside(kiln.base.path_relative(home, folder)) || !path_exists(kiln.base.path_join(root, "$folder/package.blood")) {
+    if painter == "" || painter.starts_with("@") || path_outside(kiln.base.path_relative(home, folder)) || !kiln.host.exists(kiln.base.path_join(root, "$folder/package.blood")) {
         fail kiln.base.Invalid { message: "$config needs pieces.painter to name a folder of the game with a package.blood" }
     }
     let beside = draw_switch(p, "beside", config, "pieces.beside")?
@@ -151,7 +151,7 @@ priv fn player_pieces_files(root: str, project: std.json.Value, mut files: Map<s
     if player_pieces(project) { for name in ["src/policy", "src/session", "src/tiles"] { names.push(name.clone()) } }
     if pieces_cover(project) { names.push("src/covers") }
     if library_of(project) { names.push("src/library") }
-    for file in names { files.insert("$PIECES_HOME/$file.blood", path_read("$root/$PIECES_HOME/$file.blood")?) }
+    for file in names { files.insert("$PIECES_HOME/$file.blood", kiln.host.read_text("$root/$PIECES_HOME/$file.blood")?) }
 }
 
 /// What a host calls for both.
@@ -257,9 +257,9 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     for package in player_items(plan, "packages") { names.push(kiln.base.text(package, "name")) }
     if !kiln.base.among(names, "rend") { fail kiln.base.Invalid { message: "$home/package.blood needs Dep { name: \"rend\" }" } }
     if kiln.base.among(names, PIECES_TARGET) || kiln.base.among(names, "pieces") { fail kiln.base.Invalid { message: "The package names pieces and painting belong to the engine" } }
-    files.insert("$PIECES_HOME/package.blood", path_read("$root/$PIECES_HOME/package.blood")?)
-    for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
-    if target != "web" { files.insert("$PIECES_HOME/src/traps.blood", path_read("$root/$PIECES_HOME/src/traps.blood")?) }
+    files.insert("$PIECES_HOME/package.blood", kiln.host.read_text("$root/$PIECES_HOME/package.blood")?)
+    for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", kiln.host.read_text("$root/$PIECES_HOME/src/$file.blood")?) }
+    if target != "web" { files.insert("$PIECES_HOME/src/traps.blood", kiln.host.read_text("$root/$PIECES_HOME/src/traps.blood")?) }
     let uses: Vec<str> = [name.clone(), "rend", "pieces"]
     if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks")) { uses.push("kiln.codec") }
     files.insert("painting/package.blood", player_manifest(PIECES_TARGET, uses, ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
@@ -293,7 +293,7 @@ priv fn pieces_packed(root: str, project: std.json.Value) -> Vec<u8> needs { std
     let body = std.bytes.Bytes.new()
     head.push_u32_le(files.len().to_u32())
     for file in files {
-        let bytes = player_bytes(file)?
+        let bytes = kiln.host.read_bytes(file)?
         while body.len() % 16 != 0 { body.push_byte(0) }
         if body.len() + bytes.len() > 1u64 << 31 { fail kiln.base.Invalid { message: "The files of pieces.files are too large together" } }
         head.push_u32_le(body.len().to_u32())

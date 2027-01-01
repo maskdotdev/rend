@@ -224,7 +224,7 @@ priv fn sample_kit(root: str, given: std.json.Value) -> (SampleKit, str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     // The build of ./rend replay has the same settings, so both share it.
     let project = kiln.base.without(given, ["measure", "nativeOnly", "paintReason", "proofTape"])
-    let bytes = player_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
+    let bytes = kiln.host.read_bytes("${player_checked(root, project, "web", "press")?}/game.wasm")?
     let reason = ""
     let art = try { picture_art(root, project)? } catch {
         kiln.base.Invalid { message } => { reason = "Its art could not be made, so nothing was drawn. ${message.split("\n")[0]}"; [] }
@@ -264,7 +264,7 @@ priv fn sample_player(mut s: CheckState, batch: str)
         let sample = probe_next(mut queue, mut s, i)?
         let native = sample.result
         let file = kiln.base.text(native, "bytes")
-        let bytes: Vec<u8> = if file == "" || kiln.base.has(native, "error") || kiln.base.flag(native, "differs") { [] } else { player_bytes("${s.root}/$file")? }
+        let bytes: Vec<u8> = if file == "" || kiln.base.has(native, "error") || kiln.base.flag(native, "differs") { [] } else { kiln.host.read_bytes("${s.root}/$file")? }
         let player = assess_number(s.project, sample.job.policy) ?? fail kiln.base.Invalid { message: "Unknown sample policy" }
         tasks.push(SampleTask { file: move bytes, player, from: sample.from, count: sample.count, after: sample.after })
         samples.push(move sample)
@@ -297,7 +297,7 @@ priv fn sample_player(mut s: CheckState, batch: str)
     let proof = kiln.base.text(s.project, "proofTape")
     if proof != "" {
         let checked = try {
-            let tape = kiln.base.tape_open(kit.format, player_bytes(kiln.base.path_resolve(s.root, proof))?)?
+            let tape = kiln.base.tape_open(kit.format, kiln.host.read_bytes(kiln.base.path_resolve(s.root, proof))?)?
             let seat = runs_seat(kit.module, kit.bytes, kit.project, [])?
             sample_repeat(kit, mut seat, tape)? == tape.final_hash
         } catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "The WebAssembly player could not verify $proof. $message" } }
@@ -319,10 +319,10 @@ priv fn sample_result(root: str, sample: Sample, web: SamplePlayed) -> std.json.
     let result = sample.result.clone()
     let file = kiln.base.text(result, "bytes")
     if !web.saved.is_empty() {
-        packet_publish("$root/$file.web", web.saved)?
+        kiln.host.publish("$root/$file.web", web.saved)?
         result = kiln.base.with_field(result, "bytes", kiln.base.string_value("$file.web"))
     }
-    if web.flash is .Some(_) && sample.after > 0 { packet_publish("$root/$file.web.tail", web.tail)? }
+    if web.flash is .Some(_) && sample.after > 0 { kiln.host.publish("$root/$file.web.tail", web.tail)? }
     sample_joined(result, sample.from, file, web)
 }
 

@@ -15,18 +15,18 @@ priv fn zip_changed(changes: [(u64, u8)]) -> str {
 
 priv fn zip_said(data: [u8]) -> str {
     try {
-        for entry in zip_open(data)? { let _ = zip_take(data, entry)? }
+        for entry in kiln.host.zip_open(data)? { let _ = kiln.host.zip_take(data, entry)? }
         ""
     } catch { kiln.base.Invalid { message } => message }
 }
 
 test "zip: names, modes and bytes" {
     let data = zip_sample()
-    let entries = zip_open(data) ?? []
+    let entries = kiln.host.zip_open(data) ?? []
     assert ["${one.name} ${one.method} ${one.mode} ${one.size}" for one in entries] == ["Grün.app/ 0 16877 0",
         "Grün.app/Contents/ 0 16877 0", "Grün.app/Contents/long 8 33188 60", "Grün.app/run 0 33261 2"]
-    assert std.text.from_utf8_lossy(zip_take(data, entries[2]) ?? []) == "a".repeat(60)
-    assert std.text.from_utf8_lossy(zip_take(data, entries[3]) ?? []) == "hi"
+    assert std.text.from_utf8_lossy(kiln.host.zip_take(data, entries[2]) ?? []) == "a".repeat(60)
+    assert std.text.from_utf8_lossy(kiln.host.zip_take(data, entries[3]) ?? []) == "hi"
     let longer = data.clone()
     longer[data.len() - 2] = 3
     for byte in [80u8, 75, 5] { longer.push(byte) }

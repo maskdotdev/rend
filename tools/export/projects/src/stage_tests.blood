@@ -135,11 +135,11 @@ test "stage: a game without detail compiles the engine as if there were none" {
         let _ = stage_game(root, pond_with(pier, "presentation", kiln.base.without(shown, ["detail"])), plan, false, mut left)?
         let play = "engine/src/play.blood"
         let detail = "engine/src/detail.blood"
-        assert whole.lookup(detail) == .Some(path_read("$root/$detail")?) && !left.contains(detail)
+        assert whole.lookup(detail) == .Some(kiln.host.read_text("$root/$detail")?) && !left.contains(detail)
         let kept: Vec<str> = []
         let marked = 0u64
         for line in (whole.lookup(play) ?? "").split("\n") { if line.ends_with(" // with detail") { marked += 1 } else { kept.push(line.clone()) } }
-        assert marked == 4 && path_read("$root/$play")?.split(" // with detail\n").len() == 5
+        assert marked == 4 && kiln.host.read_text("$root/$play")?.split(" // with detail\n").len() == 5
         assert left.lookup(play) == .Some(std.text.join(kept, "\n"))
         for path in left.keys_view() {
             if !path.starts_with("engine/") { continue }

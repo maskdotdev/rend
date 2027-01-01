@@ -145,7 +145,7 @@ test "only the app of a game in a room has a way to it, and the sentence for the
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
-        let template = path_read("$root/$APP_MAC/pixels.plist")?
+        let template = kiln.host.read_text("$root/$APP_MAC/pixels.plist")?
         let meets = app_changed(r#"{"room":{"home":"games/moth/room","name":"moths"}}"#)
         let flags = app_flags("/r", meets, plain, "/i", "/g", "", "", "/x", [])
         for part in ["-DREND_ROOM", "Network", "Security"] { assert kiln.base.among(flags, part) && !kiln.base.among(app_flags("/r", app_changed("{}"), plain, "/i", "/g", "", "", "/x", []), part) }

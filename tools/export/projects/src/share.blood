@@ -38,20 +38,20 @@ priv struct ShareArgs { words: Vec<str>, host: str, port: u16, flag: str, help: 
 // ---- Answers ----
 
 /// Answers a request, or puts a build into the queue and answers after that.
-priv fn share_route(mut s: Share, request: ServeRequest) -> Option<ServeReply>
+priv fn share_route(mut s: Share, request: kiln.host.ServeRequest) -> Option<kiln.host.ServeReply>
     needs { std.sys.Fs, std.sys.Env } {
     // Another Host means that somebody's name points here.
-    if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(serve_plain(403, "Origin refused.")) }
+    if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(kiln.host.serve_plain(403, "Origin refused.")) }
     let get = request.method == "GET"
     if request.path == "/" && get {
         let offered: Vec<std.json.Value> = []
         for game in s.games { if game.page is .Some(page) { offered.push(page.project.clone()) } }
-        let reply = serve_text_reply(200, share_list(offered))
+        let reply = kiln.host.serve_text_reply(200, share_list(offered))
         reply.kind = "text/html; charset=utf-8"
-        reply.headers = serve_headers(SERVE_POLICY)
+        reply.headers = kiln.host.serve_headers(kiln.host.SERVE_POLICY)
         return .Some(reply)
     }
-    let missing = serve_plain(404, "Not found.")
+    let missing = kiln.host.serve_plain(404, "Not found.")
     let end = 1 + (if request.path.len() > 1 { request.path[1..].find("/") ?? return .Some(missing) } else { return .Some(missing) })
     let rest = request.path[end + 1..].clone()
     let at = 0u64
@@ -60,16 +60,16 @@ priv fn share_route(mut s: Share, request: ServeRequest) -> Option<ServeReply>
     if rest.starts_with("files/") {
         if !get { return .Some(missing) }
         if s.games[at].page.is_none() { return .Some(missing) }
-        return .Some(serve_file(s.root, s.games[at].name, rest) ?? missing)
+        return .Some(kiln.host.serve_file(s.root, s.games[at].name, rest) ?? missing)
     }
     if rest == "" {
-        if !get { return .Some(serve_plain(405, "Not allowed.")) }
+        if !get { return .Some(kiln.host.serve_plain(405, "Not allowed.")) }
         share_wait(mut s, at, request.link)
         return .None
     }
     if rest != "run" { return .Some(missing) }
-    if request.method != "POST" { return .Some(serve_plain(405, "Not allowed.")) }
-    if request.kind != "application/json" || request.origin.is_none() { return .Some(serve_plain(403, "Refused.")) }
+    if request.method != "POST" { return .Some(kiln.host.serve_plain(405, "Not allowed.")) }
+    if request.kind != "application/json" || request.origin.is_none() { return .Some(kiln.host.serve_plain(403, "Refused.")) }
     .Some(share_run(mut s, at, request.body.view_of()))
 }
 
@@ -87,7 +87,7 @@ priv fn share_wait(mut s: Share, game: u64, link: u64) {
 }
 
 /// Takes in what a build gave and answers everyone who waited for it.
-priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64, ServeReply)> needs { std.sys.Clock, std.sys.Random } {
+priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64, kiln.host.ServeReply)> needs { std.sys.Clock, std.sys.Random } {
     let name = s.games[job.game].name.clone()
     s.games[job.game].tried = true
     if built.page is .Some(page) {
@@ -101,9 +101,9 @@ priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64,
         }
         s.games[job.game].broken = built.wrong.clone()
     }
-    let replies: Vec<(u64, ServeReply)> = []
+    let replies: Vec<(u64, kiln.host.ServeReply)> = []
     for link in job.links {
-        let reply = if s.games[job.game].page is .Some(page) { share_opened(s, page) } else { serve_plain(503, "$name could not be built. The terminal says why.") }
+        let reply = if s.games[job.game].page is .Some(page) { share_opened(s, page) } else { kiln.host.serve_plain(503, "$name could not be built. The terminal says why.") }
         replies.push((link, reply))
     }
     replies
@@ -111,9 +111,9 @@ priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64,
 
 /// The page of a game for one visit. It may only send runs of that visit. Otherwise anyone could replace another
 /// person's run.
-priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Clock, std.sys.Random } {
+priv fn share_opened(s: Share, page: SharePage) -> kiln.host.ServeReply needs { std.sys.Clock, std.sys.Random } {
     let name = kiln.base.text(page.project, "name")
-    let random = std.sys.Random.bytes(4) ?? return serve_plain(500, "The server failed.")
+    let random = std.sys.Random.bytes(4) ?? return kiln.host.serve_plain(500, "The server failed.")
     let visit = runs_visit(std.sys.Clock.wall().ns / 1000000, std.enc.hex_str(random))
     let data = std.json.object()
     data.push("game", kiln.base.string_value(name))
@@ -124,7 +124,7 @@ priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Cl
     let body = std.bytes.Bytes.with_capacity(page.html.len() + 1024)
     body.push_bytes(page.html)
     body.push_str("<script type=\"application/json\" id=\"playtest\">${(move data).finish().encode()}</script>\n")
-    ServeReply { kind: "text/html; charset=utf-8", headers: serve_headers(serve_policy(page.project)), body: move body }
+    kiln.host.ServeReply { kind: "text/html; charset=utf-8", headers: kiln.host.serve_headers(kiln.host.serve_policy(page.project)), body: move body }
 }
 
 // ---- Runs ----
@@ -143,19 +143,19 @@ priv fn share_same(a: str, b: str) -> bool {
 }
 
 /// Keeps what a page sent.
-priv fn share_run(mut s: Share, game: u64, body: [u8]) -> ServeReply needs { std.sys.Fs, std.sys.Env } {
+priv fn share_run(mut s: Share, game: u64, body: [u8]) -> kiln.host.ServeReply needs { std.sys.Fs, std.sys.Env } {
     let name = s.games[game].name.clone()
     try {
         let project = share_project(s, game)?
-        if body.len() > runs_letters(project) + SHARE_NOTES { return serve_plain(413, "Too large.") }
+        if body.len() > runs_letters(project) + SHARE_NOTES { return kiln.host.serve_plain(413, "Too large.") }
         let sent = std.json.Value.parse_bytes(body) ?? fail kiln.base.Invalid { message: "The page sent no JSON" }
         if !share_same(runs_word(sent, "pass"), share_pass(s.key, name, runs_word(sent, "visit"))) { fail kiln.base.Invalid { message: "The page was opened for another visit" } }
         if runs_keep(project, sent, "${s.home}/$name")? is .Some(note) { share_note(mut s, name, note) }
-        serve_plain(200, "")
+        kiln.host.serve_plain(200, "")
     } catch {
         kiln.base.Invalid { message } => {
             s.said.push("$name refused a run. ${share_line(message)}")
-            serve_plain(400, "Refused.")
+            kiln.host.serve_plain(400, "Refused.")
         }
     }
 }
@@ -246,7 +246,7 @@ priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fail
         std.sys.IoError { kind, .. } => if kind != .Exists { fail kiln.base.path_failure(kind, "open", file) }
         kiln.base.Invalid { message } => fail kiln.base.Invalid { message }
     }
-    path_read(file)?
+    kiln.host.read_text(file)?
 }
 
 /// The games to offer, by the names that they are asked for or all that are here.
@@ -280,7 +280,7 @@ priv fn share_command(root: str, cwd: str, args: [str])
     let exe = std.sys.Process.self_path() ?? fail kiln.base.Invalid { message: "Cannot find this program again" }
     // Someone who hangs up must not end the server.
     std.sys.Process.ignore_sigpipe()
-    let server = try { serve_open(at, SHARE_MOST)? } catch {
+    let server = try { kiln.host.serve_open(at, SHARE_MOST)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind == (.Other { code: std.os.EADDRINUSE }) { fail kiln.base.Invalid { message: "Something else uses this port. Choose another with --port" } }
             if kind == (.Other { code: std.os.EADDRNOTAVAIL }) {
@@ -289,7 +289,7 @@ priv fn share_command(root: str, cwd: str, args: [str])
             fail kiln.base.path_failure(kind, "listen", at.text())
         }
     }
-    defer serve_shut(move server)
+    defer kiln.host.serve_shut(move server)
     let port = std.sys.Net.local_port(server.door) ?? asked.port
     // As a browser writes it.
     let url = "http://${at.with_port(port).text()}"
@@ -306,7 +306,7 @@ priv fn share_command(root: str, cwd: str, args: [str])
 }
 
 /// Serves until someone stops it. One build runs at a time, beside the server.
-priv fn share_serve(mut s: Share, mut server: Serve, exe: str)
+priv fn share_serve(mut s: Share, mut server: kiln.host.Serve, exe: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks }
     fails { kiln.base.Invalid, std.sys.IoError } {
     let jobs = std.sync.Channel.new<(str, str)>(1)
@@ -328,12 +328,12 @@ priv fn share_serve(mut s: Share, mut server: Serve, exe: str)
                 let _ = jobs.try_send((s.games[job.game].name.clone(), s.games[job.game].home.clone()))
                 running = .Some(job)
             }
-            for request in serve_turn(mut server, if running.is_some() { .Some(SHARE_LOOK) } else { .None })? {
-                if share_route(mut s, request) is .Some(reply) { serve_answer(mut server, request.link, reply) }
+            for request in kiln.host.serve_turn(mut server, if running.is_some() { .Some(SHARE_LOOK) } else { .None })? {
+                if share_route(mut s, request) is .Some(reply) { kiln.host.serve_answer(mut server, request.link, reply) }
             }
             if running is .Some(job) {
                 if done.try_recv() is .Ok(built) {
-                    for (link, reply) in share_built(mut s, job, built) { serve_answer(mut server, link, reply) }
+                    for (link, reply) in share_built(mut s, job, built) { kiln.host.serve_answer(mut server, link, reply) }
                     running = .None
                 }
             }

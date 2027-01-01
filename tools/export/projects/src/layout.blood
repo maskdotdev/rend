@@ -20,7 +20,7 @@ priv fn layout_report(root: str, q: Query, compiler: str) -> str
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
     if !kiln.base.flag(q.project, "typed") { fail kiln.base.Invalid { message: "${q.game} keeps its world in numbered words without names, so it has no layout" } }
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
-    layout_text(q.project, path_read("${recorded_dir(exe)}/game.h")?, recorded_facts(exe)?, q.given.lookup("fields"), q.given.contains("compact"))?
+    layout_text(q.project, kiln.host.read_text("${recorded_dir(exe)}/game.h")?, recorded_facts(exe)?, q.given.lookup("fields"), q.given.contains("compact"))?
 }
 
 /// The report for a header that the compiler wrote and the facts that its build knows. A world can have a hundred thousand

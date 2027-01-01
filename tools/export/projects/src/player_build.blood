@@ -112,7 +112,7 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
         // Only this one file. The rest of the worker needs threads and a clock.
         if kiln.base.among(names, "trials") { fail kiln.base.Invalid { message: "The package name trials belongs to the worker" } }
         files.insert("$STAGE_WORKER/package.blood", player_manifest("trials", [], ""))
-        files.insert(PLAYER_PRESS.clone(), path_read(kiln.base.path_join(job.root, PLAYER_PRESS))?)
+        files.insert(PLAYER_PRESS.clone(), kiln.host.read_text(kiln.base.path_join(job.root, PLAYER_PRESS))?)
         deps.push("trials")
         members.push(STAGE_WORKER.clone())
     }
@@ -167,9 +167,9 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
     }
     // As the launcher does, so that a build is the same whoever asks for it.
     let clang = "$root/.rend/llvm/bin/clang"
-    if !kiln.base.among(known, "BLOOD_CC") && path_exists(clang) { env.push("BLOOD_CC=$clang") }
+    if !kiln.base.among(known, "BLOOD_CC") && kiln.host.exists(clang) { env.push("BLOOD_CC=$clang") }
     let linker = "$root/.rend/llvm/bin/wasm-ld"
-    if !kiln.base.among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
+    if !kiln.base.among(known, "BLOOD_WASM_LD") && kiln.host.exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
     // The portable player's interpreter has no vectors.
     if target == "portable" { env.push("BLOOD_CPU=-mno-simd128") }
     for (name, value) in native_env(root, target)? {
@@ -183,7 +183,7 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
 
 /// What a program answers.
 priv fn player_ask(program: str, args: Vec<str>, root: str, env: Vec<str>) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let found = build_run(program, args, root, .Some(env.clone()))?
+    let found = kiln.host.run(program, args, root, .Some(env.clone()))?
     if found.killed || found.status != 0 {
         let reason = found.err.trim()
         fail kiln.base.Invalid { message: if reason == "" { "$program ${std.text.join(args, " ")} failed" } else { reason.replace("rend: ", "") } }
@@ -198,7 +198,7 @@ priv fn player_linker(root: str, module: bool, by: PlayerTools) -> Vec<str> need
 
 /// The compiler, the linker and what both read from the environment.
 priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
-    let rows: Vec<str> = [build_stamp(by.compiler)?]
+    let rows: Vec<str> = [kiln.host.compiler_stamp(by.compiler)?]
     let linker = player_linker(root, module, by)?
     let program = if module { linker[linker.len() - 1].clone() } else if player_mac() { "xcrun" } else { linker[0].clone() }
     rows.push(player_ask(program, if program == "xcrun" { ["clang", "--version"] } else { ["--version"] }, root, by.env)?)
@@ -213,8 +213,8 @@ priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> ne
 }
 
 /// Runs the compiler in the workspace of a build.
-priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { kiln.base.Invalid } {
-    build_blood(by.compiler, args, cwd, .Some(by.env.clone()))?
+priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> kiln.host.Ran needs { std.sys.Process } fails { kiln.base.Invalid } {
+    kiln.host.run_blood(by.compiler, args, cwd, .Some(by.env.clone()))?
 }
 
 priv fn player_compact_web(job: PlayerJob) -> bool { job.target == "web" && kiln.base.flag(job.project, "compactWeb") }
@@ -228,14 +228,14 @@ priv fn player_launcher(by: PlayerTools) -> Vec<str> {
 
 /// Blood 0.0.26 lets us choose the linker but does not admit --compress-relocations in a package.
 /// For this build alone the compiler calls this tool back with the arguments of the final link.
-priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args: [str]) -> BuildRun
+priv fn player_compact(root: str, by: PlayerTools, linker: str, work: str, args: [str]) -> kiln.host.Ran
     needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let path = player_ask("$root/rend", ["projects-path"], root, player_launcher(by))?
     let tool = std.sys.Fs.resolve(path) ?? fail kiln.base.Invalid { message: "Cannot find $path for the web link" }
     let env = [row.clone() for row in by.env if !row.starts_with("BLOOD_WASM_LD=") && !row.starts_with("REND_COMPACT_LD=")]
     env.push("BLOOD_WASM_LD=$tool")
     env.push("REND_COMPACT_LD=$linker")
-    build_blood(by.compiler, args, work, .Some(env))?
+    kiln.host.run_blood(by.compiler, args, work, .Some(env))?
 }
 
 /// Pass through the selected linker's diagnostics and exit status. Never retry without the flag.
@@ -263,9 +263,9 @@ priv fn player_link(linker: str, args: [str]) -> u8 needs { std.sys.Process, std
 priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, room: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let work = "$room/stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(work)?
+    kiln.host.make_folder(work)?
     let made = try { player_make(job, stage, by, dir, work)? }
-    build_clear(work)?
+    kiln.host.remove(work)?
     match made {
         .Ok(_) => (),
         .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message: player_own(job, stage, message) },
@@ -296,8 +296,8 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     let linker = player_linker(job.root, module, by)?
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
-    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${player_desks(job.project)}${if player_types(job) { TYPING_BRIDGE } else { "" }}${if player_hands(job) { HANDS_BRIDGE } else { "" }}")?
-    build_make(dir)?
+    kiln.host.write_text("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}${player_desks(job.project)}${if player_types(job) { TYPING_BRIDGE } else { "" }}${if player_hands(job) { HANDS_BRIDGE } else { "" }}")?
+    kiln.host.make_folder(dir)?
     let header = "$dir/game.h"
     let args: Vec<str> = ["build", "${job.name}.rend_open", "--release"]
     args.append_cloned(player_flags(job.target, player_mac()))
@@ -315,12 +315,12 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
     if built.err.trim() != "" { std.sys.Stdio.eprintln(player_own(job, stage, built.err.trim())) }
     if player_size(file) == 0 { fail kiln.base.Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
     if job.typed {
-        let text = path_read(header)?
-        if module { player_check(job, player_bytes(file)?, text)? } else { let _ = typed_shape(job.project, text)? }
-        build_write("$dir/world.json", "${player_describe(job, text)}\n")?
+        let text = kiln.host.read_text(header)?
+        if module { player_check(job, kiln.host.read_bytes(file)?, text)? } else { let _ = typed_shape(job.project, text)? }
+        kiln.host.write_text("$dir/world.json", "${player_describe(job, text)}\n")?
     }
     // Players hold every world and picture as words, so they see one interface whatever its type.
-    if !module && (job.typed || player_quads(job.project)) { build_write(header, player_words(path_read(header)?))? }
+    if !module && (job.typed || player_quads(job.project)) { kiln.host.write_text(header, player_words(kiln.host.read_text(header)?))? }
 }
 
 /// The folder of a finished build under .rend/pixels. It is made now if anything that goes into it changed.
@@ -330,14 +330,14 @@ priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std
     let home = "${job.root}/.rend/pixels"
     let parent = "$home/${job.name}/${job.target}"
     let key = player_key(job, stage, by)?
-    if path_exists("$parent/$key") { return "$parent/$key" }
+    if kiln.host.exists("$parent/$key") { return "$parent/$key" }
     // Concurrent replays can ask for the same new module. Let one compile it and
     // have the others recheck the cache inside the lock. Warm reads never wait.
-    build_make(parent)?
+    kiln.host.make_folder(parent)?
     try {
         std.sys.Fs.with_lock("$home/${job.name}/.${job.target}.lock", .Exclusive, || {
             let first = true
-            kept_folder(parent, kiln.base.text(job.project, "title"), || {
+            kiln.host.kept_folder(parent, kiln.base.text(job.project, "title"), || {
                 if first { first = false; key.clone() }
                 else { player_key(job, player_files(job)?, by)? }
             }, { dir => player_compile(job, stage, by, dir, home)? })?
@@ -368,10 +368,10 @@ priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str n
     let project = kiln.base.without(job.project, ["patch", "edits", "numbered"])
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
-    rows.push(package_code(job.root, "projects")?)
-    rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
+    rows.push(kiln.host.package_code(job.root, "projects")?)
+    rows.push(kiln.host.read_text("${job.root}/$PLAYER_TEMPLATE")?)
     for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
-    kept_hash(rows)
+    kiln.host.kept_hash(rows)
 }
 
 /// Which of the functions that this build could use the game has. Fails if it lacks one that it needs.

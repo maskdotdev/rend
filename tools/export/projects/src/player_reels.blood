@@ -22,7 +22,7 @@ priv fn reels_files(root: str, names: [str], mut files: Map<str, str>) needs { s
     if kiln.base.among(names, "reels") { fail kiln.base.Invalid { message: "The package name reels belongs to the recordings of a game with tape.pieces" } }
     for file in ["package.blood", "src/reels.blood"] {
         let path = kiln.base.path_join(REELS_HOME, file)
-        files.insert(path.clone(), path_read(kiln.base.path_join(root, path))?)
+        files.insert(path.clone(), kiln.host.read_text(kiln.base.path_join(root, path))?)
     }
 }
 

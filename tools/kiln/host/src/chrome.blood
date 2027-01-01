@@ -1,13 +1,13 @@
 // Drives a browser that has no window, over the pipe that it has for programs. Checks and measurements of pages use it. Chromium
 // speaks its DevTools protocol there. WebKit is the build that Playwright installs, with the protocol of Safari's inspector. It
 // answers for a page only through the target that shows the page now.
-namespace projects
+namespace kiln.host
 
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers in the fourth. It ends when
 /// the third closes, however this program ends. A browser that ends sooner leaves its status and the end of its log on the error
 /// pipe, from a shell of its own that may fail when nobody listens any more. Then this one lets go of the answers, since nobody
 /// could see their end while it holds them. The folder stays until the orders close.
-priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log"
+pub const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log"
 (echo "status $?."; tail -c 2000 "$dir/log") >&2; exec >/dev/null; cat; rm -rf "$dir""#
 /// WebKit confirms that it got an order for a page with a number of its own, this much above that of the order.
 priv const PAGE_CONFIRMS: u64 = 1_000_000_000
@@ -19,7 +19,7 @@ priv struct PageTab { proxy: str, target: str, starts: str, context: str = "" }
 /// `waits` holds answers that came while another one was needed, `fresh` targets of WebKit that wait for their script, and `saved`
 /// the files that pages have downloaded. `over` says why the browser ended by itself.
 pub struct Chrome {
-    host: PictureHost, dir: str, kit: bool, orders: u64 = 0, wrong: Vec<str> = [], waits: Vec<std.json.Value> = [], starts: str = "",
+    host: Talk, dir: str, kit: bool, orders: u64 = 0, wrong: Vec<str> = [], waits: Vec<std.json.Value> = [], starts: str = "",
     tabs: Vec<PageTab> = [], fresh: Vec<PageTab> = [], saved: Vec<str> = [], over: str = "",
 }
 
@@ -35,16 +35,16 @@ priv fn page_webkit() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base
 }
 
 /// Starts "chromium", "webkit" or "swiftshader", which is Chromium without the graphics card.
-priv fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+pub fn chrome_open(kind: str = "chromium") -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     chrome_start(kind, if kind == "webkit" { page_webkit()? } else { browser_find()? })?
 }
 
 /// Starts this program as a browser of that kind.
-priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+pub fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let kit = kind == "webkit"
     let dir = std.path.join(std.sys.temp_dir(), "rend-page-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
-    errdefer { let _ = try build_clear(dir) }
-    build_make("$dir/saved")?
+    errdefer { let _ = try remove(dir) }
+    make_folder("$dir/saved")?
     let args: Vec<str> = ["-c", PAGE_SHELL.clone(), "sh", dir.clone(), file.clone()]
     if kit { for one in ["--inspector-pipe", "--headless", "--no-startup-window"] { args.push(one.clone()) } } else {
         let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
@@ -56,7 +56,7 @@ priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys
         if kind == "swiftshader" || !mac { args.push("--enable-unsafe-swiftshader") }
         args.push("about:blank")
     }
-    let c = Chrome { host: picture_host("/", "/bin/sh", args, "The browser")?, dir: dir.clone(), kit }
+    let c = Chrome { host: talk("/", "/bin/sh", args, "The browser")?, dir: dir.clone(), kit }
     if kit { match try { c.order("", "Playwright.enable")? } {
         .Ok(_) => {},
         .Err(kiln.base.Invalid { message }) => { let _ = chrome_close(move c); fail kiln.base.Invalid { message } },
@@ -67,7 +67,7 @@ priv fn chrome_start(kind: str, file: str) -> Chrome needs { std.sys.Fs, std.sys
 /// The browser has ended by itself. This closes the orders and waits until its folder is gone. Later orders get the same reason.
 priv fn Chrome.ended(mut c: Chrome) -> kiln.base.Invalid needs { std.sys.Process } {
     if c.over == "" {
-        let why = picture_reason(mut c.host)
+        let why = talk_reason(mut c.host)
         c.over = "The browser ended by itself with ${why.replace("\n", " ")}"
     }
     kiln.base.Invalid { message: c.over.clone() }
@@ -192,7 +192,7 @@ priv fn Chrome.shown(mut c: Chrome, tab: str, method: str, params: str) -> std.j
     }
 }
 
-priv fn page_quoted(text: str) -> str { kiln.base.string_value(text).encode() }
+pub fn page_quoted(text: str) -> str { kiln.base.string_value(text).encode() }
 
 /// What an expression is worth in the page, or what the promise that it gives comes to.
 pub fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { kiln.base.Invalid } {
@@ -301,7 +301,7 @@ pub fn Chrome.press(mut c: Chrome, tab: str, letter: str) needs { std.sys.Proces
 /// The next file that a page saved.
 pub fn Chrome.save(mut c: Chrome) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     while c.saved.is_empty() { let heard = c.hear()?; c.take(heard)? }
-    player_bytes(c.saved.remove(0) ?? "")?
+    read_bytes(c.saved.remove(0) ?? "")?
 }
 
 /// What the page looks like, as a PNG.
@@ -313,8 +313,8 @@ pub fn Chrome.shot(mut c: Chrome, tab: str, size: [u64]) -> Vec<u8> needs { std.
 }
 
 /// Closes the browser and returns what went wrong in its pages.
-priv fn chrome_close(move c: Chrome) -> str needs { std.sys.Process } {
+pub fn chrome_close(move c: Chrome) -> str needs { std.sys.Process } {
     let Chrome { host, wrong, .. } = move c
-    picture_leave(move host)
+    talk_end(move host)
     std.text.join(wrong, " ")
 }

@@ -6,7 +6,7 @@ priv fn patch_sources(mut files: Map<str, str>, project: std.json.Value, patch_p
     let home = kiln.base.field(project, "home").as_str() ?? ""
     let name = kiln.base.field(project, "name").as_str() ?? ""
     let prefix = if home == ".." || home.starts_with("../") { "games/${name}/" } else { "" }
-    let text = path_read(patch_path)?
+    let text = kiln.host.read_text(patch_path)?
     patch_apply(mut files, name, prefix, patch_path, text)?
 }
 

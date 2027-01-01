@@ -57,7 +57,7 @@ test "album: every file has the colors of its formula" {
         for p in album_pictures() {
             let want = album_texture(p)
             let file = "$ALBUM/pictures/${p.name}.png"
-            let same = path_exists("$root/$file") && kiln.art.atlas_page(player_bytes("$root/$file")?)?.pixels == want.pixels
+            let same = kiln.host.exists("$root/$file") && kiln.art.atlas_page(kiln.host.read_bytes("$root/$file")?)?.pixels == want.pixels
             if same { continue }
             let made = "$root/.rend/album/${p.name}.png"
             std.sys.Fs.make_dir_all(made[..made.rfind("/") ?? 0])?

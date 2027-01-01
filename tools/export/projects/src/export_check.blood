@@ -19,7 +19,7 @@ priv fn export_verify(job: ExportJob)
     let policies = kiln.base.field(job.project, "policies").len()
     let lines = 1 + (policies + 1) * options.runs * (MODULE_TICKS / MODULE_MARK)
     let folder = export_scratch(job.root, "check")?
-    defer { let _ = try build_clear(folder) }
+    defer { let _ = try kiln.host.remove(folder) }
     let first: Option<ExportFirst> = .None
     let results: Vec<std.json.Value> = []
     let packages: Vec<std.json.Value> = []
@@ -63,7 +63,7 @@ priv fn export_verify(job: ExportJob)
     let played = (move play).finish()
     let game = kiln.base.text(job.project, "name")
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
-    let _ = computer_keep(job.root, game, at, export_replayed(job, at, played, kiln.base.list_value(move packages)), [])?
+    let _ = kiln.host.computer_keep(job.root, game, at, export_replayed(job, at, played, kiln.base.list_value(move packages)), [])?
     if !options.json {
         std.sys.Stdio.write_out("$ticks ticks per package under rules $rules. Play hash $hash.\n")?
         return
@@ -84,8 +84,8 @@ priv fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages:
     out.push("game", kiln.base.field(job.project, "name"))
     out.push("version", std.json.Value.from_u64(job.options.version))
     out.push("at", kiln.base.string_value(at))
-    out.push("host", computer_here())
-    out.push("revision", computer_revision(job.root))
+    out.push("host", kiln.host.computer_here())
+    out.push("revision", kiln.host.computer_revision(job.root))
     out.push("play", play)
     out.push("results", packages)
     (move out).finish()
@@ -140,7 +140,7 @@ priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value
     if target.player == "portable" {
         return export_inside(job.project, target, artifact, kiln.base.text(info, "sha256"), kiln.base.truthy(kiln.base.field(info, "compiled")), false, false)?
     }
-    build_make(folder)?
+    kiln.host.make_folder(folder)?
     let app = export_app_open(job.root, job.project, job.options.version, artifact, kiln.base.text(info, "sha256"), folder)?
     ExportOpened { sizes: app.sizes, module: [], art: app.art, exe: app.exe }
 }

@@ -38,7 +38,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     html_pick(mut settings, project, ["vibration", "settings"])
     if plan.typed || plan.pads || parts.heard {
         let table = kiln.base.text(kiln.base.field(project, "sounds"), "table")
-        let reads: Vec<str> = if table == "" || table.ends_with(".json") { [] } else { html_reads(table, path_read("$root/$table")?)? }
+        let reads: Vec<str> = if table == "" || table.ends_with(".json") { [] } else { html_reads(table, kiln.host.read_text("$root/$table")?)? }
         html_extras(mut settings, project, reads)?
     }
     if plan.quads { settings.push("drawErrors", html_draw_errors(project, ask.preview)) }
@@ -46,7 +46,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     let inline = std.bytes.Bytes.new()
     let late: Vec<str> = []
     if plan.pictures {
-        let shown = html_pictures(root, plan, pages, if strips == "" || plan.fonts { "" } else { html_pack(player_bytes(strips)?) }, beside)?
+        let shown = html_pictures(root, plan, pages, if strips == "" || plan.fonts { "" } else { html_pack(kiln.host.read_bytes(strips)?) }, beside)?
         inline.push_str(shown.text)
         late = shown.late.clone()
         settings.push("pictures", shown.settings)
@@ -59,7 +59,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     if plan.library {
         // Pictures by number may have brought the same decoder.
         let shared = plan.pictures && !plan.fonts && !plan.adaptive
-        let shown = html_library(root, plan, if shared { "" } else { html_pack(player_bytes(strips)?) }, beside)?
+        let shown = html_library(root, plan, if shared { "" } else { html_pack(kiln.host.read_bytes(strips)?) }, beside)?
         inline.push_str(shown.text)
         settings.push("library", shown.settings)
     }
@@ -76,10 +76,10 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     payload.append_copy(parts.sounds)
     let source = std.bytes.Bytes.new()
     for one in imports { source.push_str("import ${one.names} from ${kiln.base.string_value(kiln.base.path_relative(dir, kiln.base.path_join(root, one.file))).encode()}\n") }
-    source.push_str(html_tape(project, path_read("$root/$HTML_TAPE")?)?)
-    source.push_str("\n${path_read("$root/$HTML_UNPACK")?}".replace("\nexport ", "\n")[1..])
+    source.push_str(html_tape(project, kiln.host.read_text("$root/$HTML_TAPE")?)?)
+    source.push_str("\n${kiln.host.read_text("$root/$HTML_UNPACK")?}".replace("\nexport ", "\n")[1..])
     source.push_str("\n")
-    source.push_str(html_fill(HTML_HOST, path_read("$root/$HTML_HOST")?, html_values(plan, parts, (move settings).finish().encode(), payload.len()))?)
+    source.push_str(html_fill(HTML_HOST, kiln.host.read_text("$root/$HTML_HOST")?, html_values(plan, parts, (move settings).finish().encode(), payload.len()))?)
     let program = html_squeeze(plan, std.bytes.of_str(html_bundle(root, dir, std.text.from_utf8_lossy(source.view_of()), html_flags(plan))?))?
     let boot = html_start(root, dir, plan, program, strips)?
 
@@ -101,7 +101,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     for file in html_styles(plan) {
         let own = Map.new<str, str>()
         if file == "platform/web/pads.css" { own.insert("STAGE", "$hidden${if plan.typed { ", #note:not(.small)" } else { "" }}") }
-        style = "$style${html_css(html_fill(file, path_read("$root/$file")?, own)?)}"
+        style = "$style${html_css(html_fill(file, kiln.host.read_text("$root/$file")?, own)?)}"
     }
     values.insert("STYLE", style)
     let files = std.text.from_utf8_lossy(inline.view_of())
@@ -111,7 +111,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     let pads = if plan.pads { "\n  <div id=\"pads\" hidden></div>" } else { "" }
     let saver = if core_saver(project) { "\n  <button id=\"save\">Save replay</button>" } else { "" }
     values.insert("COVER", "$safe$note$pads$saver")
-    html_fill(HTML_PAGE, path_read("$root/$HTML_PAGE")?, values)?
+    html_fill(HTML_PAGE, kiln.host.read_text("$root/$HTML_PAGE")?, values)?
 }
 
 /// The files of an adaptive page. Its player starts at the call to open(), so everything that it shows first stands
@@ -129,11 +129,11 @@ priv fn html_opening(first: str, late: Vec<str>, score: str) -> str {
 }
 
 priv fn html_parts(root: str, plan: HtmlPlan, pages: Pages, module: str, art: str) -> HtmlParts needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let images: Vec<u8> = if art == "" { [] } else { player_bytes(art)? }
+    let images: Vec<u8> = if art == "" { [] } else { kiln.host.read_bytes(art)? }
     if art != "" && plan.quads { images = pages_lighter(pages, images, !plan.ask.preview)? }
     let heard = kiln.base.truthy(kiln.base.field(plan.project, "sounds"))
     HtmlParts {
-        code: html_squeeze(plan, player_bytes(module)?)?, images, shown: art != "", heard,
+        code: html_squeeze(plan, kiln.host.read_bytes(module)?)?, images, shown: art != "", heard,
         sounds: if heard { html_squeeze(plan, html_recorded(root, kiln.base.field(kiln.base.field(plan.project, "sounds"), "recordings"))?)? } else { [] },
     }
 }
@@ -143,7 +143,7 @@ priv fn html_recorded(root: str, named: std.json.Value) -> Vec<u8> needs { std.s
     let list: Vec<std.json.Value> = []
     let files = std.bytes.Bytes.new()
     for name in kiln.base.keys(named) {
-        let bytes = player_bytes("$root/${kiln.base.text(named, name)}")?
+        let bytes = kiln.host.read_bytes("$root/${kiln.base.text(named, name)}")?
         list.push(kiln.base.list_value([kiln.base.string_value(name), std.json.Value.from_u64(bytes.len())]))
         files.push_bytes(bytes)
     }
@@ -231,7 +231,7 @@ priv fn html_pieces(root: str, plan: HtmlPlan, painter: str, beside: str) -> Htm
     let paths: Vec<str> = [painter.clone()]
     for file in kiln.base.strings(kiln.base.field(pieces, "files")) { paths.push(kiln.base.path_resolve(root, file)) }
     for i in 0..paths.len() {
-        let raw = player_bytes(paths[i])?
+        let raw = kiln.host.read_bytes(paths[i])?
         let row: Vec<std.json.Value> = [std.json.Value.from_u64(raw.len())]
         let packed = html_squeeze(plan, raw)?
         if beside != "" { row.push(kiln.base.string_value(html_beside(beside, packed, ".bin")?)) } else { html_element(mut text, "application/octet-stream", "piece$i", "", packed) }
@@ -266,10 +266,10 @@ priv fn html_music(root: str, project: std.json.Value, beside: str) -> HtmlFiles
     let pulse = ""
     for track in player_items(music, "tracks") {
         let made = music_track(root, project, track)?
-        pulse = kiln.base.base64(player_bytes(made.pulse)?)
+        pulse = kiln.base.base64(kiln.host.read_bytes(made.pulse)?)
         let parts: Vec<std.json.Value> = []
         for part in made.parts {
-            let bytes = player_bytes(part.path)?
+            let bytes = kiln.host.read_bytes(part.path)?
             let place = std.json.Value.from_u64(next)
             if beside == "" { html_element(mut text, "audio/mpeg", "music$next", "", bytes); next += 1 }
             else { place = kiln.base.string_value(html_beside(beside, bytes, ".mp3")?) }
@@ -338,12 +338,12 @@ priv fn html_start(root: str, dir: str, plan: HtmlPlan, program: [u8], strips: s
     let values = Map.new<str, str>()
     values.insert("HOST", html_embed(program))
     values.insert("LENGTH", "${program.len()}")
-    values.insert("OPEN", html_export(HTML_OPEN, path_read("$root/$HTML_OPEN")?, "open")?)
-    let text = path_read("$root/$file")?
+    values.insert("OPEN", html_export(HTML_OPEN, kiln.host.read_text("$root/$HTML_OPEN")?, "open")?)
+    let text = kiln.host.read_text("$root/$file")?
     if !plan.adaptive { return html_fill(file, text, values)?.trim().clone() }
-    values.insert("START", html_export(HTML_OPENING, path_read("$root/$HTML_OPENING")?, "startDecoder")?)
+    values.insert("START", html_export(HTML_OPENING, kiln.host.read_text("$root/$HTML_OPENING")?, "startDecoder")?)
     let decoder = kiln.base.string_value(kiln.base.path_relative(dir, "$root/platform/web/pictures.mjs")).encode()
-    let packed = html_pack(player_bytes(strips)?)
+    let packed = html_pack(kiln.host.read_bytes(strips)?)
     let early = html_bundle(root, dir, "import { adaptiveDecoder } from $decoder\nadaptiveDecoder(\"$packed\")", html_flags(plan))?
     // It starts as a classic worker, which cannot read a word of a script that has import.meta anywhere.
     if early.contains("import.meta") { fail kiln.base.Invalid { message: "platform/web/pictures.mjs reads a name of import.meta that html_flags does not settle" } }

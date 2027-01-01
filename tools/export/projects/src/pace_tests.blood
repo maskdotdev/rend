@@ -92,9 +92,9 @@ test "pace: a Mac receipt keeps every graphics time and pending Metal result for
         let result = pace_report("/r", "coin", "mac", "2026-12-29T10:00:00.123Z", .Null, PACE_BOT, false, raw, raw, .Null, true)?
         assert !kiln.base.has(result, "rows") && !kiln.base.has(result, "receipts") && report_number(kiln.base.field(result, "card"), "mean") == 1.375
         let dir = "/r/.rend/pace/coin"
-        let files = path_list(dir)?
+        let files = kiln.host.list(dir)?
         assert files.len() == 1
-        let bytes = player_bytes("$dir/${files[0].name}")?
+        let bytes = kiln.host.read_bytes("$dir/${files[0].name}")?
         let pace = proof_pace_read(bytes)?
         assert pace.gaps == [16.0, 17.0] && pace.card == [1.25, 1.5] && pace.receipts
         assert kiln.base.text(pace.about, "schema") == "rend.pace.1" && !kiln.base.has(pace.about, "card")

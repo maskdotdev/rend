@@ -36,14 +36,14 @@ priv fn studio_app(s: Studio, binary: str, app: StudioApp) -> Vec<str>
     let minimum = studio_minimum(studio_ask(s.root, "vtool", ["-show-build", "$binary"])?)
     if minimum == "" { fail kiln.base.Invalid { message: "The executable does not say which macOS it needs." } }
 
-    build_make(app.out)?
+    kiln.host.make_folder(app.out)?
     let work = "${app.out}/.studio-app-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    defer { build_clear(work) ?? () }
+    defer { kiln.host.remove(work) ?? () }
     let bundle = "$work/Rend Studio.app"
     let icons = "$work/Studio.iconset"
-    for folder in ["$icons", "$bundle/Contents/MacOS", "$bundle/Contents/Resources"] { build_make(folder)? }
-    let settings = path_read("${s.root}/studio/macos.plist")?.replace("@VERSION@", app.version).replace("@MINIMUM@", minimum)
-    build_write("$bundle/Contents/Info.plist", settings)?
+    for folder in ["$icons", "$bundle/Contents/MacOS", "$bundle/Contents/Resources"] { kiln.host.make_folder(folder)? }
+    let settings = kiln.host.read_text("${s.root}/studio/macos.plist")?.replace("@VERSION@", app.version).replace("@MINIMUM@", minimum)
+    kiln.host.write_text("$bundle/Contents/Info.plist", settings)?
     studio_run(work, "plutil", ["-lint", "-s", "$bundle/Contents/Info.plist"])?
     studio_run(work, "xcrun", ["swift", "${s.root}/studio/Icon.swift", "$icons"])?
     studio_run(work, "iconutil", ["--convert", "icns", "--output", "$bundle/Contents/Resources/Studio.icns", "$icons"])?
@@ -62,14 +62,14 @@ priv fn studio_app(s: Studio, binary: str, app: StudioApp) -> Vec<str>
         studio_run(work, "xcrun", ["notarytool", "submit", "$zip", "--keychain-profile", "${app.profile}", "--wait"])?
         studio_run(work, "xcrun", ["stapler", "staple", "$bundle"])?
         studio_run(work, "spctl", ["--assess", "--type", "execute", "$bundle"])?
-        build_clear(zip)?
+        kiln.host.remove(zip)?
         studio_run(work, "ditto", pack)?
     }
     let made: Vec<str> = []
     for name in ["Rend Studio.app", "Rend-Studio-Mac.zip"] {
         let to = "${app.out}/$name"
-        build_clear(to)?
-        build_rename("$work/$name", to)?
+        kiln.host.remove(to)?
+        kiln.host.rename("$work/$name", to)?
         made.push(to)
     }
     std.sys.Stdio.eprintln(if !signed { "Signed without a Developer ID, for this Mac. Set REND_MAC_IDENTITY to share the app." }
