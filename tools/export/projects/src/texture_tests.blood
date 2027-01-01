@@ -154,7 +154,7 @@ test "Paeth without distances picks what the specification picks" {
             // A step of five visits both ends.
             for fifth in 0..52u32 {
                 let c = fifth * 5
-                if texture_paeth(a, b, c).to_i64() != texture_nearest(a.to_i64(), b.to_i64(), c.to_i64()) { wrong += 1 }
+                if kiln.codec.texture_paeth(a, b, c).to_i64() != texture_nearest(a.to_i64(), b.to_i64(), c.to_i64()) { wrong += 1 }
             }
         }
     }

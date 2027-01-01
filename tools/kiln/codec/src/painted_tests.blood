@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.codec
 
 // Reads the blocks of painted pictures as the two specifications describe
 // them, bit by bit and without anything from the encoder.

@@ -27,7 +27,7 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     }
     if single && kiln.base.has(project, "recorder") { members.push(SINGLE_RECORDER.clone()) }
     if single && reels_seconds(project) > 0 { members.push(REELS_HOME.clone()) }
-    if single { members.push("tools/kiln/base") }
+    if single { for package in single_kiln(project) { members.push(package.replace("kiln.", "tools/kiln/")) } }
     members.push("worker_entry")
     files.insert("workspace.blood", stage_workspace(members))
     if single {

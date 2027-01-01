@@ -127,7 +127,7 @@ priv fn opener_same(p: Texture, said: [u8], format: u32) -> bool {
             let want = copies[k].clone()
             let count = want.len()
             if format != 0 {
-                assert painted_blocks(mut want, (wide >> k.to_u32()).to_u32(), (rows >> k.to_u32()).to_u32(), 4) != 0
+                assert kiln.codec.painted_blocks(mut want, (wide >> k.to_u32()).to_u32(), (rows >> k.to_u32()).to_u32(), 4) != 0
                 count /= 4
             }
             if at + 4 * count > said.len() { return false }

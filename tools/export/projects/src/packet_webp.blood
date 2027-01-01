@@ -397,7 +397,7 @@ priv fn web_alpha(mut image: Texture, src: [u8]) fails { kiln.base.Invalid } {
             if i < width || (filter == 1 && i%width != 0) { predict = image.pixels[i-1]>>24 }
             else if i%width == 0 || filter == 2 { predict = image.pixels[i-width]>>24 }
             else {
-                predict = vp_byte((image.pixels[i-1]>>24).to_i64()+(image.pixels[i-width]>>24).to_i64()-
+                predict = kiln.codec.vp_byte((image.pixels[i-1]>>24).to_i64()+(image.pixels[i-width]>>24).to_i64()-
                     (image.pixels[i-width-1]>>24).to_i64()).to_u32()
             }
         }

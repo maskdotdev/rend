@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.codec
 
 // VP8 format constants from RFC 6386 sections 11, 13 and 14.
 // https://www.rfc-editor.org/rfc/rfc6386

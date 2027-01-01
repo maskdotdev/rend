@@ -13,7 +13,7 @@ pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32,
 priv const STREAM_BLOCKS: str = r#"
 @export("rend_blocks")
 pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u32 {
-    image_stream.blocks(mut pixels,w,h,y,format)
+    kiln.codec.blocks(mut pixels,w,h,y,format)
 }
 "#
 priv const STREAM_OPENING: str = r#"
@@ -71,13 +71,12 @@ priv fn player_module(target: str) -> bool { target == "web" || target == "porta
 priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let pictures = kiln.base.field(job.project, "pictures")
     let adaptive = player_adaptive(job.project)
-    files.insert("$STREAM_HOME/package.blood", player_manifest("image_stream", [], ""))
+    let uses: Vec<str> = if player_streams(job) { ["kiln.codec"] } else { [] }
+    files.insert("$STREAM_HOME/package.blood", player_manifest("image_stream", uses, ""))
     if player_streams(job) {
         let baked = player_asks(pictures, "bake")
         let found: Vec<str> = ["$STREAM_HOME/src/decode.blood", "$STREAM_HOME/src/inflate.blood"]
-        for kernel in ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"] { found.push("$STREAM_CODE/$kernel.blood") }
         if adaptive { found.push("$STREAM_HOME/src/residency.blood"); found.push("$STREAM_HOME/src/detail.blood") }
-        if player_asks(pictures, "blocks") { found.push("$STREAM_CODE/blocks.blood") }
         if baked { found.push("$STREAM_HOME/src/unbake.blood") }
         for path in found { files.insert("$STREAM_HOME/src/${player_base(path)}", player_stream_text(job.root, path, "image_stream", baked)?) }
     }
@@ -93,10 +92,9 @@ priv fn player_stream_files(job: PlayerJob, mut files: Map<str, str>) needs { st
     }
 }
 
-/// A file of the decoder in the package that it is built in. Some belong to the asset compiler.
+/// A file of the decoder in the package that it is built in.
 priv fn player_stream_text(root: str, path: str, package: str, baked: bool) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let text = path_read(kiln.base.path_join(root, path))?
-    if text.starts_with("namespace projects") { text = stage_first(text, "namespace projects", "namespace $package") }
     let load = if baked { "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }" } else { "" }
     stage_first(text, "// @BAKED@", load)
 }

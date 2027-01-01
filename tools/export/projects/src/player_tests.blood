@@ -196,7 +196,7 @@ test "a build stages the game, its packages and what the target needs" {
         for target in ["native", "ios-arm64"] {
             let app = player_files(player_changed(root, "foxfire", target, "", ("pictures", pictures.clone()))?)?
             assert app.files.contains("$STREAM_HOME/src/decode.blood") && !app.files.contains("$STREAM_HOME/src/residency.blood")
-            assert (app.files.lookup("$STREAM_HOME/src/packet_rows.blood") ?? "").contains("namespace image_stream\n")
+            assert app.files.contains("tools/kiln/codec/src/rows.blood") && !app.files.contains("$STREAM_HOME/src/rows.blood")
         }
     }
 }

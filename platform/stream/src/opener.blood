@@ -57,7 +57,7 @@ fn Opener.strip(mut o: Opener, data: [u8], first: bool, format: u32, mut out: [u
     o.held -= real
     for i in 0..o.held * w { o.rows[i] = o.rows[real * w + i] }
     o.given += rows
-    mipmaps(mut out, wide, rows)
+    kiln.codec.mipmaps(mut out, wide, rows)
     // @BLOCKS@ if format != 0 && library_blocks(mut out[0..wide * rows / 64 * 85], wide.to_u32(), rows.to_u32(), 0, format) == 0 { fail vp_bad() }
     o.at = at
     rows.to_u32()
@@ -87,7 +87,7 @@ fn Opener.more(mut o: Opener, data: [u8], w: u64, h: u64, codec: u32, mut at: u6
         let end = record_end(data, at)?
         let raw = inflate(data[at + 8..end], pitch * rows)?
         for y in 0..rows { if raw[y * pitch] > 4 { fail vp_bad() } }
-        texture_rows(raw, mut o.rows[to..to + w * rows], w, rows, 4, 0)
+        kiln.codec.texture_rows(raw, mut o.rows[to..to + w * rows], w, rows, 4, 0)
         at = end
         o.held += rows
     } else {

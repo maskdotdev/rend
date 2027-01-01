@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.codec
 
 // Shared by the asset compiler and the row decoder in the native loader.
 // Shifts to normalize the remaining arithmetic range in one step.
@@ -15,7 +15,7 @@ priv const VP_NORM: [u8;128] = [
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 ]
-priv struct VPBits {
+pub struct VPBits {
     bytes: Vec<u8>, pos: u64 = 0, range: u64 = 255, window: u64 = 0, extra: u64 = 0
 }
 priv fn VPBits.bit(mut b: VPBits, p: u64) -> u64 {
@@ -62,15 +62,15 @@ priv fn VPBits.delta(mut b: VPBits, n: u64) -> i64 {
 priv fn vp_clip(x: i64, lo: i64, hi: i64) -> i64 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
-priv fn vp_byte(x: i64) -> u8 { vp_clip(x,0,255).to_u8() }
+pub fn vp_byte(x: i64) -> u8 { vp_clip(x,0,255).to_u8() }
 priv fn vp_index(x: i64) -> u64 { vp_clip(x,0,127).to_u64() }
-priv struct VPHeader {
+pub struct VPHeader {
     segments: bool = false, probs: [u64;3] = [255u64;3], simple: bool = false,
     level: [i64;4] = [0i64;4], sharp: i64 = 0, mode: i64 = 0,
     parts: u64 = 1, skip: u64 = 256, coeff: [u8;1056] = VP_DEFAULT,
     quant: [[i64;6];4] = [[0i64;6];4]
 }
-priv fn vp_header(mut b: VPBits) -> VPHeader fails { VPDamaged } {
+pub fn vp_header(mut b: VPBits) -> VPHeader fails { VPDamaged } {
     let h = VPHeader {}
     if b.bit(128) != 0 { fail VPDamaged {} }
     let _ = b.bit(128)
@@ -317,8 +317,8 @@ priv fn vp_four(mut plane: Vec<u8>, w: u64, x: u64, y: u64, mode: u64) {
     }
 }
 
-priv struct VPFilter { level: i64, inner: bool }
-priv fn vp_filter(mut plane: Vec<u8>, stride: u64, blocks: u64, size: u64, filters: [VPFilter], h: VPHeader, first_row: u64) {
+pub struct VPFilter { level: i64, inner: bool }
+pub fn vp_filter(mut plane: Vec<u8>, stride: u64, blocks: u64, size: u64, filters: [VPFilter], h: VPHeader, first_row: u64) {
     if h.simple && size == 8 { return }
     for m in 0..filters.len() {
         let level = filters[m].level
@@ -379,8 +379,8 @@ priv fn vp_filter(mut plane: Vec<u8>, stride: u64, blocks: u64, size: u64, filte
     }
 }
 
-priv struct VPContext { modes: [u64;4] = [0u64;4], nz: [u64;9] = [0u64;9] }
-priv fn vp_block(mut b: VPBits, mut tokens: VPBits, h: VPHeader, mut above: VPContext, mut left: VPContext,
+pub struct VPContext { modes: [u64;4] = [0u64;4], nz: [u64;9] = [0u64;9] }
+pub fn vp_block(mut b: VPBits, mut tokens: VPBits, h: VPHeader, mut above: VPContext, mut left: VPContext,
     mut planes: [Vec<u8>;3], mx: u64, my: u64, blocks: u64) -> VPFilter fails { VPDamaged } {
     let segment = 0u64
     if h.segments {
@@ -467,7 +467,7 @@ priv fn vp_color(y: u8, u: i64, v: i64) -> u32 {
     let blue = vp_byte((l+((u*33050)>>8)-17685)>>6)
     0xff000000u32 | red.to_u32() | (green.to_u32()<<8) | (blue.to_u32()<<16)
 }
-priv fn vp_colors(planes: [Vec<u8>;3], stride: u64, width: u64, height: u64, first: u64, end: u64, mut pixels: [u32]) {
+pub fn vp_colors(planes: [Vec<u8>;3], stride: u64, width: u64, height: u64, first: u64, end: u64, mut pixels: [u32]) {
     let y = first
     while y <= end {
         let i = (std.num.max(1u64,y)-1)/2*(stride/2)

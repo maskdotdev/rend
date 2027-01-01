@@ -163,8 +163,8 @@ priv fn texture_key(mut pixels: [u32], key: [u8]) {
 /// are already in `out`, so nothing is kept twice.
 priv fn texture_color(raw: [u8], mut out: [u32], width: u64, height: u64, step: u64) {
     // With a constant step each call becomes its own loop.
-    if step == 3 { texture_rows(raw, mut out, width, height, 3, TEXTURE_OPAQUE) }
-    else { texture_rows(raw, mut out, width, height, 4, 0) }
+    if step == 3 { kiln.codec.texture_rows(raw, mut out, width, height, 3, TEXTURE_OPAQUE) }
+    else { kiln.codec.texture_rows(raw, mut out, width, height, 4, 0) }
 }
 
 /// Undoes the filters of rows in place. A pixel has `step` bytes, or several share one.
@@ -199,7 +199,7 @@ priv fn texture_bytes(mut raw: [u8], pitch: u64, height: u64, step: u64) {
             // Without a pixel to the left, Paeth picks the one above.
             for i in from..first { raw[i] = raw[i] + raw[i - pitch] }
             for i in first..end {
-                raw[i] = raw[i] + texture_paeth(raw[i - step].to_u32(), raw[i - pitch].to_u32(), raw[i - pitch - step].to_u32()).to_u8()
+                raw[i] = raw[i] + kiln.codec.texture_paeth(raw[i - step].to_u32(), raw[i - pitch].to_u32(), raw[i - pitch - step].to_u32()).to_u8()
             }
         }
     }

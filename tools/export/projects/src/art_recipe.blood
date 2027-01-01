@@ -25,14 +25,14 @@ priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { ki
 
 // Keep unrelated commands out of the program and its cache key. These files
 // compile together as the projects library in each recipe's private workspace.
-priv const ART_PACKER: [str; 29] = [
+priv const ART_PACKER: [str; 26] = [
     "media_recipe", "recipe_api", "texture", "packet_bytes", "packet_cells", "packet_cue", "packet_distance",
     "packet_empty", "packet_filter", "packet_fit", "packet_fonts", "packet_glyph", "packet_kern", "packet_letters",
-    "packet_page", "packet_palette", "packet_parts", "packet_plate", "packet_rans", "packet_recipe", "packet_rows",
-    "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_vp_kernel", "packet_vp_tables", "packet_webp", "packet_woff"
+    "packet_page", "packet_palette", "packet_parts", "packet_plate", "packet_rans", "packet_recipe",
+    "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_webp", "packet_woff"
 ]
 
-priv const ART_MANIFEST: str = "Package { name: \"projects\", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random], deps: [Dep { name: \"kiln.base\" }] }\n"
+priv const ART_MANIFEST: str = "Package { name: \"projects\", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random], deps: [Dep { name: \"kiln.base\" }, Dep { name: \"kiln.codec\" }] }\n"
 
 /// Compile only this recipe and its libraries. The game's code, renderer and
 /// local source art do not belong to the program and never invalidate it.
@@ -45,7 +45,7 @@ priv fn art_program(root: str, name: str) -> str
     if manifest.contains("\"brush\"") || manifest.contains("\"fonts\"") { packages.push("tools/art/fonts") }
     if path_exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
     else if path_exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
-    packages.push("tools/kiln/base")
+    for package in ["tools/kiln/base", "tools/kiln/codec"] { packages.push(package.clone()) }
     let files = kernel_packages(root, packages)?
     let tool = "tools/export/projects"
     packages.push(tool.clone())

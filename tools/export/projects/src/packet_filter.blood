@@ -21,7 +21,7 @@ pub fn png_rows(src: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
             let a = if i >= step { src[k-step].to_u32() } else { 0 }
             let b = if y > 0 { src[k-stride].to_u32() } else { 0 }
             let c = if y > 0 && i >= step { src[k-stride-step].to_u32() } else { 0 }
-            let predictors = [0u32,a,b,(a+b)>>1,texture_paeth(a,b,c)]
+            let predictors = [0u32,a,b,(a+b)>>1,kiln.codec.texture_paeth(a,b,c)]
             for f in 0..5 {
                 let r = (256+src[k].to_u32()-predictors[f])&255
                 trial[f*stride+i] = r.to_u8()

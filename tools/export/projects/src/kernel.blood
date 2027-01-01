@@ -22,14 +22,14 @@ priv const KERNEL_LIBRARY: str = r#"namespace strip
 @export("blocks")
 pub fn library_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 {
     let first = format >> 4
-    if format & 15 != 4 { return blocks_between(mut pixels, width, height, start, format & 15, first, 4) }
+    if format & 15 != 4 { return kiln.codec.blocks_between(mut pixels, width, height, start, format & 15, first, 4) }
     let size = (width * height).to_u64()
     if first > 3 || (width | height) % 32 != 0 || pixels.len() < size / 64 * 85 { return 0 }
     let (from, to) = (0u64, 0u64)
     for level in 0..4u32 {
         let n = size >> (2 * level)
         if level >= first {
-            if painted_blocks(mut pixels[from..from + n], width >> level, height >> level, 4) == 0 { return 0 }
+            if kiln.codec.painted_blocks(mut pixels[from..from + n], width >> level, height >> level, 4) == 0 { return 0 }
             if to != from { for i in 0..n / 4 { pixels[to + i] = pixels[from + i] } }
             to += n / 4
         }
@@ -104,6 +104,11 @@ priv fn kernel_source(root: str, path: str, package: str) -> str needs { std.sys
     text
 }
 
+/// The door to the block encoder of kiln.codec for a host that calls it by `name`.
+priv fn kernel_blocks(package: str, name: str) -> str {
+    "namespace $package\n\n@export(\"$name\")\npub fn encoded_blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 { kiln.codec.blocks(mut pixels, width, height, start, format) }\n"
+}
+
 /// Lets a host call a function by `name`.
 priv fn kernel_export(text: str, function: str, name: str) -> str fails { kiln.base.Invalid } {
     let line = "\npub fn $function("
@@ -169,14 +174,11 @@ priv fn kernel_view(root: str, project: std.json.Value) -> Kernel
 /// and `adaptive` adds single details. For a `library` blocks can begin with a smaller copy.
 priv fn kernel_strips(root: str, blocks: bool, baked: bool, adaptive: bool, library: bool = false) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files = Map.new<str, str>()
-    for name in ["package.blood", "workspace.blood", "src/strip.blood"] { files.insert(name.clone(), path_read("$root/$KERNEL_STRIP/$name")?) }
-    files.insert("src/levels.blood", kernel_source(root, "$STREAM_CODE/packet_levels.blood", "strip")?)
+    for name in ["package.blood", "src/strip.blood"] { files.insert(name.clone(), path_read("$root/$KERNEL_STRIP/$name")?) }
+    files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.codec", mut files)?]))
     if adaptive { files.insert("src/detail.blood", kernel_export(kernel_source(root, "$STREAM_HOME/src/detail.blood", "strip")?, "detail", "rend_detail")?) }
-    if blocks || library {
-        let text = kernel_source(root, "$STREAM_CODE/blocks.blood", "strip")?
-        files.insert("src/blocks.blood", if library { text } else { kernel_export(text, "blocks", "blocks")? })
-        if library { files.insert("src/library.blood", KERNEL_LIBRARY.clone()) }
-    }
+    if library { files.insert("src/library.blood", KERNEL_LIBRARY.clone()) }
+    else if blocks { files.insert("src/blocks.blood", kernel_blocks("strip", "blocks")) }
     if baked {
         for name in ["inflate", "unbake"] { files.insert("src/$name.blood", kernel_source(root, "$STREAM_HOME/src/$name.blood", "strip")?) }
         files.insert("src/gpu.blood", KERNEL_UNBAKE.clone())
@@ -188,22 +190,21 @@ priv fn kernel_strips(root: str, blocks: bool, baked: bool, adaptive: bool, libr
 /// "native" for the SDL checks.
 priv fn kernel_stream(root: str, target: str, blocks: bool, baked: bool, adaptive: bool) -> Kernel needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let paths: Vec<str> = ["$STREAM_HOME/src/decode.blood", "$STREAM_HOME/src/inflate.blood"]
-    for name in ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"] { paths.push("$STREAM_CODE/$name.blood") }
     if adaptive { for name in ["residency", "detail", "upload"] { paths.push("$STREAM_HOME/src/$name.blood") } }
-    if blocks { paths.push("$STREAM_CODE/blocks.blood") }
     if baked { paths.push("$STREAM_HOME/src/unbake.blood") }
     let files = Map.new<str, str>()
     for path in paths {
         let text = player_stream_text(root, path, "image_stream", baked)?
         for (file, function, name) in [("residency", "residency", "rend_residency"), ("detail", "detail", "rend_detail"),
-            ("decode", "unpack", "rend_unstrip"), ("blocks", "blocks", "rend_blocks"),
+            ("decode", "unpack", "rend_unstrip"),
             ("upload", "detail_wait", "rend_detail_wait"), ("upload", "upload", "rend_upload")] {
             if path.ends_with("/$file.blood") { text = kernel_export(text, function, name)? }
         }
         files.insert("src/${player_base(path)}", text)
     }
-    files.insert("workspace.blood", stage_workspace(["."]))
-    files.insert("package.blood", player_manifest("image_stream", [], ", entry: \"image_stream.unpack\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    if blocks { files.insert("src/blocks.blood", kernel_blocks("image_stream", "rend_blocks")) }
+    files.insert("workspace.blood", stage_workspace([".", code_beside(root, "kiln.codec", mut files)?]))
+    files.insert("package.blood", player_manifest("image_stream", ["kiln.codec"], ", entry: \"image_stream.unpack\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let args: Vec<str> = ["--opt", "3"]
     let more: Vec<str> = match target {
         "scalar" => [],

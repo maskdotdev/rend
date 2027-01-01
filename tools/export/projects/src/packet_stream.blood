@@ -21,7 +21,7 @@ priv fn stream_strip(pixels: [u32], width: u64, height: u64, mask: bool, mut out
     raw.push_u32_le(height.to_u32())
     for pixel in pixels {
         if mask { raw.push_byte((pixel>>24).to_u8()) }
-        else { raw.push_u32_le(multiply(pixel)) }
+        else { raw.push_u32_le(kiln.codec.multiply(pixel)) }
     }
     let rows = png_rows(raw.view_of())?
     let data = stream_zlib(rows)

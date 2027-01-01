@@ -260,12 +260,14 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     files.insert("$PIECES_HOME/package.blood", path_read("$root/$PIECES_HOME/package.blood")?)
     for file in ["painting", "shelf"] { files.insert("$PIECES_HOME/src/$file.blood", path_read("$root/$PIECES_HOME/src/$file.blood")?) }
     if target != "web" { files.insert("$PIECES_HOME/src/traps.blood", path_read("$root/$PIECES_HOME/src/traps.blood")?) }
-    files.insert("painting/package.blood", player_manifest(PIECES_TARGET, [name.clone(), "rend", "pieces"], ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    let uses: Vec<str> = [name.clone(), "rend", "pieces"]
+    if kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks")) { uses.push("kiln.codec") }
+    files.insert("painting/package.blood", player_manifest(PIECES_TARGET, uses, ", entry: \"painting.rend_painter_new\", ffi: Ffi { symbols: [\"rend_*\"] }"))
     let blocks = kiln.base.truthy(kiln.base.field(kiln.base.field(project, "pieces"), "blocks"))
     let tiles = pieces_tiled(project)
     files.insert("painting/src/painting.blood", std.text.join([pieces_text(name), if tiles { PIECES_MISSES.replace("@NAME@", name) } else { "" }, if blocks { PIECES_BLOCKS.clone() } else { "" },
         if target == "web" { "" } else { pieces_native(name, kiln.base.field(project, "pieces")) }, if tiles && target != "web" { PIECES_UNPACK.clone() } else { "" }], ""))
-    if blocks { for file in ["blocks", "blocks_piece"] { files.insert("painting/src/$file.blood", kernel_source(root, "$STREAM_CODE/$file.blood", PIECES_TARGET)?) } }
+    if blocks { members.push(code_beside(root, "kiln.codec", mut files)?) }
     members.push(PIECES_HOME.clone())
     members.push("painting")
     let at = members[0].clone()
@@ -401,7 +403,7 @@ pub fn rend_misses(box: u64, orders: [rend.Order], table: [u32], bytes: [u8], sp
 priv const PIECES_BLOCKS: str = r#"
 @export("rend_pack")
 pub fn rend_pack(mut out: [u32], beside: [u8], mut packed: [u32], width: u32, rows: u32, color: u32, soft: u32) -> u32 {
-    if color != 0 && piece_blocks(mut out, width, rows, color) == 0 || soft != 0 && beside_blocks(beside, width, rows, soft, mut packed) == 0 { 0 } else { 1 }
+    if color != 0 && kiln.codec.piece_blocks(mut out, width, rows, color) == 0 || soft != 0 && kiln.codec.beside_blocks(beside, width, rows, soft, mut packed) == 0 { 0 } else { 1 }
 }
 "#
 

@@ -65,7 +65,7 @@ priv fn typed_manifest(name: str, linked: bool, beside: [str]) -> str {
 
 /// The packages that recorders have beside the game. All read recordings with kiln.base.
 priv fn typed_beside(project: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = ["kiln.base"]
+    let out = single_kiln(project)
     if kiln.base.has(project, "recorder") { out.push("recorder") }
     if reels_seconds(project) > 0 { out.push("reels") }
     out

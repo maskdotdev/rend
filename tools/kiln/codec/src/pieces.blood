@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.codec
 
 // Packs the rows of a painted piece right after they were painted, see docs/drawing.md. A draft can have any width and height.
 // The last pixels go on as far as its last block does.

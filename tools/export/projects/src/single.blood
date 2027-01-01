@@ -45,7 +45,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     let hears = typed && check_hears(project)
     if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
     files.insert("worker_entry/src/press.blood", single_players(root)?)
-    let _ = code_beside(root, "kiln.base", mut files)?
+    for package in single_kiln(project) { let _ = code_beside(root, package, mut files)? }
     let reels = typed && reels_seconds(project) > 0
     if reels {
         reels_files(root, [], mut files)?
@@ -65,7 +65,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     }
     files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
     files.insert("worker_entry/package.blood",
-        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }, Dep { name: \"kiln.base\" }] }\n")
+        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }, ${std.text.join(["Dep { name: \"$package\" }" for package in single_kiln(project)], ", ")}] }\n")
 }
 
 // The private setting `search` names a folder whose session.blood.in and search.blood.in add the mode `search` to the
@@ -171,6 +171,11 @@ pub fn RendRun.picture(mut g: RendRun, before: [u32], mut frame: [u32]) -> bool 
     rend.pixels.draw<RendSession>(g.world, [], before, [], mut wall, 256, mut frame, mut g.output) == 1
 }"#
 
+/// The packages of this tool that a recorder has beside its game: one reads recordings, the other opens the pictures that it measures.
+priv fn single_kiln(project: std.json.Value) -> Vec<str> {
+    if kiln.base.flag(project, "measure") && single_textures(project) { ["kiln.base", "kiln.codec"] } else { ["kiln.base"] }
+}
+
 priv fn single_textures(project: std.json.Value) -> bool {
     let shown = kiln.base.field(project, "presentation")
     !core_empty(kiln.base.field(shown, "atlas")) || !core_empty(kiln.base.field(shown, "background"))
@@ -222,17 +227,15 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     if single_textures(project) {
         let loader = single_template(root, "meter_png")?
         if kiln.base.text(kiln.base.field(project,"presentation"),"background").ends_with(".webp") {
-            for name in ["packet_bytes","packet_webp","packet_vp","packet_vp_kernel","packet_vp_tables"] {
+            for name in ["packet_bytes","packet_webp","packet_vp"] {
                 let source = path_read("${root}/tools/export/projects/src/${name}.blood")?
                 files.insert("worker_entry/src/${name}.blood",single_change(source,"namespace projects\n","namespace worker_entry\n")?)
             }
             loader = single_change(loader,"texture_png(bytes, path)?",r#"(if path.ends_with(".webp") { recipe_webp(path,bytes)? } else { texture_png(bytes,path)? })"#)?
         }
         files.insert("worker_entry/src/meter_png.blood", move loader)
-        for name in ["texture","packet_rows"] {
-            let codec = path_read("${root}/tools/export/projects/src/${name}.blood")?
-            files.insert("worker_entry/src/${name}.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
-        }
+        let codec = path_read("${root}/tools/export/projects/src/texture.blood")?
+        files.insert("worker_entry/src/texture.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
     }
     if single_packets(project) {
         raster_files(mut files, root, project, values)?

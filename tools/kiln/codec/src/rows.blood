@@ -1,8 +1,8 @@
-namespace projects
+namespace kiln.codec
 
 @inline(always)
 @overflow(wrap)
-priv fn texture_rows(raw: [u8], mut out: [u32], width: u64, height: u64, step: u64, opaque: u32) {
+pub fn texture_rows(raw: [u8], mut out: [u32], width: u64, height: u64, step: u64, opaque: u32) {
     // A pixel of three bytes is read with the byte before it, which every row has.
     let shift = (32 - 8 * step).to_u32()
     for y in 0..height {
@@ -61,7 +61,7 @@ priv fn texture_add(a: u32, b: u32) -> u32 { ((a & 0x7f7f7f7f) + (b & 0x7f7f7f7f
 /// not need `left` comes first, because `left` is the last result.
 @inline(always)
 @overflow(wrap)
-priv fn texture_paeth(left: u32, above: u32, corner: u32) -> u32 {
+pub fn texture_paeth(left: u32, above: u32, corner: u32) -> u32 {
     let limit = corner * 3 + 512 - above - left
     let low = std.num.min(left, above)
     let high = std.num.max(left, above)

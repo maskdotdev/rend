@@ -1,4 +1,4 @@
-namespace projects
+namespace kiln.codec
 
 // Four premultiplied pixels per output word. BC3, ETC2/EAC and ASTC
 // retain alpha and use 16 bytes per 4x4 block. The caller chooses only

@@ -28,9 +28,9 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec
     while y < h {
         let rows = std.num.min(step,h-y)
         let area = w*rows
-        for i in 0..area { rgba[i] = multiply(image.pixels[y*w+i]) }
-        mipmaps(mut rgba,w,rows)
-        let n = blocks(mut rgba,w.to_u32(),rows.to_u32(),0,format).to_u64()
+        for i in 0..area { rgba[i] = kiln.codec.multiply(image.pixels[y*w+i]) }
+        kiln.codec.mipmaps(mut rgba,w,rows)
+        let n = kiln.codec.blocks(mut rgba,w.to_u32(),rows.to_u32(),0,format).to_u64()
         if n != area/64*85 { fail kiln.base.invalid("Could not encode GPU blocks") }
         let at = 0u64
         for level in 0..levels {
