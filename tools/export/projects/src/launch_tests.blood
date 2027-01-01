@@ -116,5 +116,5 @@ test "launch: Mac evidence orders all surfaces by input and requires the last" {
 }
 
 test "launch: only a replay draws, and no branch or answer does" {
-    for op in ["fork", "inspect"] { for key in LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
+    for op in ["fork", "inspect"] { for key in kiln.play.LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
 }

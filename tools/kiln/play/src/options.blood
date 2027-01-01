@@ -1,0 +1,258 @@
+namespace kiln.play
+
+// What ./rend playtest was asked to do, checked before anything is built. Paths belong to the
+// caller's directory. Projects and builds belong to the checkout.
+
+priv const PLAY_VALUES: [str; 10] = ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "report"]
+priv const PLAY_NUMBERS: [str; 4] = ["seed", "ticks", "trials", "jobs"]
+pub const PLAY_SEEDS: u64 = 0xffffffff
+priv const PLAY_TICKS: u64 = 14400
+pub const PLAY_MOST_TICKS: u64 = 216000 // an hour at 60 ticks per second
+priv const PLAY_BATCH_TICKS: u64 = 36000
+
+/// `count` is 0 for a single run. `inputs`, `save` and `against` are empty when nobody asked for them.
+/// A script sets its own length, so `ticks` and `policy` are 0 with `inputs`.
+pub struct PlayOptions {
+    project: std.json.Value,
+    seed: u64,
+    policy: u64,
+    ticks: u64,
+    count: u64,
+    jobs: u64,
+    inputs: str,
+    save: str,
+    against: str,
+    watch: bool,
+    json: bool,
+    /// Where the bug report goes, and the game as its commands name it.
+    report: str = "",
+    game: str = "",
+}
+
+// The arguments as typed. A switch has an empty value. The last of a repeated option counts.
+priv struct PlayArgs { words: Vec<str>, given: Map<str, str>, help: bool }
+
+priv fn play_help() -> str {
+    r#"Usage
+  ./rend playtest GAME --inputs SCRIPT.json [--seed N] [--save FILE] [--report FILE]
+  ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE] [--report FILE]
+  ./rend playtest GAME --policy NAME --trials N [--jobs N] [--seed N] [--ticks N]
+  ./rend playtest GAME --policy NAME --trials N --against RULES
+  ./rend playtest GAME --policy NAME --trials N --watch [--json]
+
+Plays a game without a window and prints one JSON report of the outcome, the game's named metrics
+and a world hash. GAME is a name from ./rend games or the path of a game's folder, such as ../moth.
+
+  --policy NAME   an agent listed by the game, optional when there is only one
+  --inputs FILE   JSON array of steps, e.g. [{"keys":"Space","ticks":2},{"keys":"none"}]
+                  Each step sets keys, optional point "X,Y" and duration in ticks (default 1)
+  --seed N        start from this seed, 1 if you leave it out
+  --ticks N       stop after N inputs, 14400 if you leave it out. At most 216000, or 36000 with --trials
+  --save FILE     write the recording of a single run to a new file
+  --report FILE   play with the bug recorder and write its report to a new file, also when the rules stop the
+                  run. ./rend replay plays it. Needs the setting recorder
+  --trials N      play N consecutive seeds in parallel and combine the results, up to 100000
+  --jobs N        how many run at a time, up to 64. Usually one per processor and at most 8
+  --against RULES play the same seeds under an earlier build and compare. Every batch reports the
+                  name of its rules. Builds stay in .rend/workers
+  --watch         stay open, play the batch again after every save and compare it with the last one
+  --json          with --watch, print one JSON report per line instead of text
+  --screen WxH    choose a stage in game pixels, e.g. 390x844, in games that fit the screen
+  --patch FILE    use the game as it would be with a patch from tune, without applying it"#
+}
+
+/// Whether to print the help and nothing else. False when a mistake comes first, which play_options reports.
+priv fn play_wants_help(args: [str]) -> bool {
+    try { play_parse(args)?.help } catch { kiln.base.Invalid { .. } => false }
+}
+
+priv fn play_parse(args: [str]) -> PlayArgs fails { kiln.base.Invalid } {
+    let words: Vec<str> = []
+    let given = Map.new<str, str>()
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" {
+            for word in args[i..] { words.push(word.clone()) }
+            break
+        }
+        if arg == "-" || !arg.starts_with("-") { words.push(arg); continue }
+        if arg == "-h" || arg == "--help" { return PlayArgs { words, given, help: true } }
+        let end = arg.find("=") ?? arg.len()
+        let option = arg[..end].clone()
+        let name = if option.starts_with("--") { option[2..].clone() } else { "" }
+        let inline = end < arg.len()
+        if name == "watch" || name == "json" {
+            if inline { fail kiln.base.Invalid { message: "${option} takes no value" } }
+            given.insert(name, "")
+            continue
+        }
+        if name != "patch" && !kiln.base.among(PLAY_VALUES, name) {
+            fail kiln.base.Invalid { message: "playtest has no ${option} option. See ./rend playtest --help" }
+        }
+        if inline { given.insert(name, arg[end + 1..].clone()); continue }
+        if i == args.len() { fail kiln.base.Invalid { message: "${option} needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        // A negative number gets a better answer from the range of its option.
+        let negative = kiln.base.among(PLAY_NUMBERS, name) && value.len() > 1 && kiln.build.core_kind(value.byte(1)) == kiln.build.CORE_DIGIT
+        if value.len() > 1 && value.starts_with("-") && !negative {
+            fail kiln.base.Invalid { message: "${option} needs a value before ${value}. If that is the value, write ${option}=${value}" }
+        }
+        given.insert(name, value)
+    }
+    PlayArgs { words, given, help: false }
+}
+
+/// Reads the arguments after `playtest`. The caller reads the script and the patch.
+priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayOptions
+    needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+    let asked = play_parse(args)?
+    let given = asked.given
+    if asked.help { fail kiln.base.Invalid { message: "See ./rend playtest --help" } }
+    let game = if asked.words.len() > 0 { asked.words[0].clone() } else { "" }
+    if game == "" { fail kiln.base.Invalid { message: "Name a game to play. Check the arguments with ./rend playtest GAME --help" } }
+    if asked.words.len() > 1 {
+        fail kiln.base.Invalid { message: "playtest takes one game, but '${asked.words[1]}' follows ${game}. Check the arguments with ./rend playtest ${kiln.base.shell_word(game)} --help" }
+    }
+    let inputs = if given.lookup("inputs") is .Some(file) { kiln.base.path_resolve(cwd, file) } else { "" }
+    let save = play_file(given, "save", cwd)?
+    if save != "" && play_taken(save) { fail kiln.base.Invalid { message: "${save} already exists. Choose a new file." } }
+    let report = play_file(given, "report", cwd)?
+    if report != "" && play_taken(report) { fail kiln.base.Invalid { message: "${report} already exists. Choose a new file." } }
+    if report != "" && report == save { fail kiln.base.Invalid { message: "--save and --report need a file each" } }
+    // Both appear at once under their names, which only works within one volume.
+    if report != "" && save != "" && (std.path.parent(report) ?? "") != (std.path.parent(save) ?? "") { fail kiln.base.Invalid { message: "--save and --report write into the same folder" } }
+    let patch = play_file(given, "patch", cwd)?
+    let watch = given.contains("watch")
+    let json = given.contains("json")
+    if patch != "" && watch { fail kiln.base.Invalid { message: "--watch follows the game's own files. Apply the patch first" } }
+
+    let found = kiln.build.find_game(root, cwd, game)?
+    let own = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
+    let project = play_project(own, given.lookup("screen"), patch)?
+    if report != "" && !kiln.base.has(project, "recorder") { fail kiln.base.Invalid { message: "--report needs the setting recorder in the export.json of ${found.name}, such as \"recorder\": {}" } }
+    let shown = kiln.build.called(root, found)?
+    if json && !watch { fail kiln.base.Invalid { message: "--json goes with --watch. Every other playtest already prints JSON" } }
+    let seed = play_number(given, "seed", 1, 0, PLAY_SEEDS)?
+    if inputs != "" {
+        for name in ["policy", "ticks", "jobs", "trials"] {
+            if given.contains(name) {
+                fail kiln.base.Invalid { message: "--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials" }
+            }
+        }
+        // A script plays once and prints its report. --watch and --against have always been ignored here.
+        return PlayOptions { project, seed, policy: 0, ticks: 0, count: 0, jobs: 1, inputs, save, against: "", watch: false, json: false, report, game: shown }
+    }
+
+    let policy = play_policy(project, given.lookup("policy"))?
+    let single = !given.contains("trials")
+    let ticks = play_number(given, "ticks", PLAY_TICKS, 1, if single { PLAY_MOST_TICKS } else { PLAY_BATCH_TICKS })?
+    if single {
+        for name in ["jobs", "against", "watch"] {
+            if given.contains(name) { fail kiln.base.Invalid { message: "--${name} needs --trials" } }
+        }
+        return PlayOptions { project, seed, policy, ticks, count: 0, jobs: 1, inputs, save, against: "", watch, json, report, game: shown }
+    }
+    if save != "" { fail kiln.base.Invalid { message: "Save a single run by its seed, without --trials" } }
+    if report != "" { fail kiln.base.Invalid { message: "Report a single run by its seed, without --trials" } }
+    let count = play_number(given, "trials", 1, 1, 100000)?
+    let usual = std.num.max(1u64, std.num.min(count, std.num.min(8u64, processors)))
+    let jobs = play_number(given, "jobs", usual, 1, std.num.min(64u64, count))?
+    if seed + count - 1 > PLAY_SEEDS { fail kiln.base.Invalid { message: "The last seed must fit in 32 bits" } }
+    let against = given.lookup("against") ?? ""
+    if given.contains("against") {
+        if watch { fail kiln.base.Invalid { message: "Choose --against or --watch" } }
+        if against == "" { fail kiln.base.Invalid { message: "--against needs the name of its rules, which every batch reports" } }
+    }
+    PlayOptions { project, seed, policy, ticks, count, jobs, inputs, save, against, watch, json }
+}
+
+pub fn play_file(given: Map<str, str>, name: str, cwd: str) -> str fails { kiln.base.Invalid } {
+    let .Some(file) = given.lookup(name) else { return "" }
+    if file == "" { fail kiln.base.Invalid { message: "--${name} needs a file name" } }
+    kiln.base.path_resolve(cwd, file)
+}
+
+// A link that leads nowhere is in the way of a new file too.
+pub fn play_taken(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => kiln.host.exists(path) }
+}
+
+pub fn play_number(given: Map<str, str>, name: str, usual: u64, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
+    let .Some(text) = given.lookup(name) else { return usual }
+    play_whole(text, name, min, max)?
+}
+
+pub fn play_whole(text: str, name: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
+    let n = 0u64
+    let fine = !text.is_empty()
+    for i in 0..text.len() {
+        if kiln.build.core_kind(text.byte(i)) != kiln.build.CORE_DIGIT { fine = false; break }
+        // One past the largest stays there, so any number of digits fits.
+        n = std.num.min(n * 10 + (text.byte(i) - 48).to_u64(), max + 1)
+    }
+    if !fine || n < min || n > max {
+        fail kiln.base.Invalid { message: "--${name} must be a whole number from ${min} to ${max}" }
+    }
+    n
+}
+
+priv fn play_policy(project: std.json.Value, choice: Option<str>) -> u64 fails { kiln.base.Invalid } {
+    let policies = kiln.base.field(project, "policies")
+    if policies.len() == 0 {
+        fail kiln.base.Invalid { message: "${kiln.base.field(project, "name").as_str() ?? ""} has no agent policies" }
+    }
+    if choice.is_none() && policies.len() == 1 { return 0 }
+    let names: Vec<str> = []
+    for i in 0..policies.len() {
+        let name = (policies.at(i) ?? .Null).as_str() ?? ""
+        if choice is .Some(wanted) { if wanted == name { return i } }
+        names.push(name)
+    }
+    fail kiln.base.Invalid { message: "Choose --policy from ${std.text.join(names, ", ")}" }
+}
+
+// The first message of a recording holds the size of the stage: its kind, its words and eight of them in all.
+pub fn play_project(own: std.json.Value, size: Option<str>, patch: str) -> std.json.Value fails { kiln.base.Invalid } {
+    let out = std.json.object()
+    let width = kiln.base.field(own, "width")
+    let height = kiln.base.field(own, "height")
+    if size is .Some(text) {
+        let screen = kiln.base.field(own, "screen")
+        if screen.is_null() { fail kiln.base.Invalid { message: "--screen needs a game with screen in export.json" } }
+        let sides = text.split("x")
+        if sides.len() != 2 || sides[0] == "" || sides[1] == "" {
+            fail kiln.base.Invalid { message: "--screen needs WIDTHxHEIGHT in game pixels, such as 390x844" }
+        }
+        width = play_side(screen, sides[0], "screen width", 0)?
+        height = play_side(screen, sides[1], "screen height", 1)?
+    }
+    if own is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if key == "width" { out.push(key, width) }
+            else if key == "height" { out.push(key, height) }
+            else { out.push(key, values.get(i)) }
+        }
+    }
+    if size.is_some() {
+        let screen = kiln.base.field(own, "screen")
+        let initial = std.buf.new<std.json.Value>()
+        for value in [kiln.base.field(screen, "kind"), kiln.base.field(screen, "words"), width, height] { initial.push(value.clone()) }
+        for _ in 0..4u64 { initial.push(std.json.Value.from_u64(0)) }
+        out.push("initial", .List { items: move initial })
+    }
+    if patch != "" { out.push("patch", kiln.base.string_value(patch)) }
+    out.finish()
+}
+
+priv fn play_side(screen: std.json.Value, text: str, name: str, side: u64) -> std.json.Value fails { kiln.base.Invalid } {
+    let min = (kiln.base.field(screen, "min").at(side) ?? .Null).as_u64() ?? 0
+    let max = (kiln.base.field(screen, "max").at(side) ?? .Null).as_u64() ?? 0
+    std.json.Value.from_u64(play_whole(text, name, min, max)?)
+}

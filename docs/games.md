@@ -117,7 +117,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 
 Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
-`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For [cross-player evidence](pixels.md#compare-the-players), run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. Blood drives the players directly. Browser worlds and draw commands must match the headless replay. Pixel surfaces compare exactly. The [GPU comparison](../tools/export/projects/src/witness_picture.blood) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For [cross-player evidence](pixels.md#compare-the-players), run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. Blood drives the players directly. Browser worlds and draw commands must match the headless replay. Pixel surfaces compare exactly. The [GPU comparison](../tools/kiln/play/src/witness_picture.blood) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
 ## Let people play
 

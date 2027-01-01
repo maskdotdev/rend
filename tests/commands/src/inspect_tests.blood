@@ -38,7 +38,7 @@ const CONDITIONS: [str; 3] = ["lights[2].y > 100 and x < 160", "passed changed",
 
 /// A loss that takes a while.
 fn loss(m: Moth) -> Run needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, Broken } {
-    let w = projects.witness(m.root, m.home)?
+    let w = kiln.play.witness(m.root, m.home)?
     for seed in 0..50u32 {
         let run = played(mut w, "MOT1", seed, [], 0, true)?
         if run.keys.len() > 600 && run.outcome == "loss" { return run }
@@ -120,7 +120,7 @@ test "inspect: a recording that lies answers nothing, and a wrong question says 
         let root = home()?
         let m = moth(root, [])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let run = played(mut w, "MOT1", 3, [], 0, false)?
         let (file, forged, torn) = ("${m.home}/one", "${m.home}/forged", "${m.home}/torn")
         write(file, run.bytes)?
@@ -155,7 +155,7 @@ test "inspect: two recordings part where a fork replaced one input" {
 
         let keys = if run.keys[tick] == 1 { 2u32 } else { 1u32 }
         let script = [if i < tick { run.keys[i] } else { keys } for i in 0..tick + 1]
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let other = played(mut w, "MOT1", run.seed, script, 0, true)?
         write(forked, other.bytes)?
         // ./rend fork makes the same branch from a snapshot.
@@ -180,7 +180,7 @@ test "inspect: 64 KiB of every type for two minutes neither flood the output nor
             ("        w.tick += 1\n", "        w.tick += 1\n        w.on[1] = !w.on[1]\n        w.big += 1 << 50\n        w.heat = w.heat + 0.5\n        w.trail[(w.tick % 8000).to_u64()][1] = 0 - w.tick.to_i32()\n"),
             ("const LONG: u32 = 1800", "const LONG: u32 = 7200"), ("if apart(w.lights[i].x, w.x) < REACH {", "if w.tick > 9000 {")])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let (run, file) = (played(mut w, "MOT1", 1, [], 0, false)?, "${m.home}/one")
         assert run.keys.len() == 7200 && run.worlds[0].len() > 16000
         write(file, run.bytes)?
@@ -237,7 +237,7 @@ test "inspect: a layout leads to the numbers in the memory of another player" {
             ("    x: i32 = 160,", "    x: i32 = 160, heat: f32 = 0.5, on: [bool; 4] = [true; 4], trail: [[i32; 7]; 2048] = [[0; 7]; 2048],"),
             ("        w.tick += 1\n", "        w.tick += 1\n        w.on[1] = !w.on[1]\n        w.heat = w.heat + 0.25\n        w.trail[2047 - (w.tick % 2048).to_u64()][(w.tick % 7).to_u64()] = 0 - w.tick.to_i32()\n")])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let (run, file) = (played(mut w, "MOT1", 1, [], 0, true)?, "${m.home}/one")
         write(file, run.bytes)?
         let all = asked_layout(m, [])?
@@ -274,7 +274,7 @@ test "inspect: an edit shows where it first changes an earlier recording" {
         let root = home()?
         let m = moth(root, [])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let (run, file) = (played(mut w, "MOT1", 3, [], 0, true)?, "${m.home}/one")
         write(file, run.bytes)?
         let old = text(ask(m, file, ["--track", "passed,x"])?, "rules")
@@ -320,7 +320,7 @@ test "inspect: an edit shows where it first changes an earlier recording" {
 /// says where it shows. `words` is a world without names.
 fn planted(root: str, dir: str, game: str, magic: str, seed: u32, policy: u32, key: u32, name: str, words_only: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Broken, kiln.base.Invalid } {
-    let w = projects.witness(root, game)?
+    let w = kiln.play.witness(root, game)?
     let run = played(mut w, magic, seed, [], policy, true)?
     let (intact, altered, length) = ("$dir/intact", "$dir/altered", run.keys.len())
     write(intact, run.bytes)?
@@ -421,7 +421,7 @@ test "inspect: every command that replays names the first moment that new rules 
         let root = home()?
         let m = moth(root, [])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let (run, file) = (played(mut w, "MOT1", 3, [], 0, true)?, "${m.home}/one")
         write(file, run.bytes)?
         let rules = text(ask(m, file, [])?, "rules")
@@ -482,7 +482,7 @@ test "inspect: among many recordings a bad one neither hides nor stops the other
         let root = home()?
         let m = moth(root, [])?
         defer { m.gone() }
-        let w = projects.witness(root, m.home)?
+        let w = kiln.play.witness(root, m.home)?
         let runs: Vec<Run> = []
         for seed in 3..7u32 { runs.push(played(mut w, "MOT1", seed, [], 0, false)?) }
         let (good, bad, trap, empty) = ("${m.home}/good", "${m.home}/bad", "${m.home}/trap", "${m.home}/empty")
@@ -565,7 +565,7 @@ test "inspect: two runs of Foxfire answer through the public command" {
             let saved = report(root, ["playtest", game.clone(), "--policy", policy.clone(), "--seed", "5", "--save", file.clone()])?
             let (before, inputs) = (bytes(file)?, whole(text(saved, "inputs"))?)
             let (keys, middle) = (pressed(before), inputs / 2)
-            let w = projects.witness(root, game)?
+            let w = kiln.play.witness(root, game)?
             w.open(5, 0)?
             for key in keys { w.step(key)? }
             assert keys.len() == inputs && "${hashed(w.world())}" == text(saved, "hash")
@@ -599,7 +599,7 @@ test "inspect: two runs of Foxfire answer through the public command" {
 }
 
 /// The moments `from..to` of a recording where one other key would still win with this policy.
-fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, mask: u32, from: u64, to: u64) -> Vec<str> fails { kiln.base.Invalid } {
+fn wins(player: kiln.play.Witness, seed: u32, keys: [u32], policy: u32, mask: u32, from: u64, to: u64) -> Vec<str> fails { kiln.base.Invalid } {
     let w = player.clone()
     let found: Vec<str> = []
     w.open(seed, 0)?
@@ -639,7 +639,7 @@ test "inspect: the command that --why prints wins, and no single change after it
             let manifest = std.json.Value.parse(read("$source/export.json")?)?
             let policies = list(at(manifest, "policies"))
             let mask = whole(text(manifest, "keys"))?.to_u32()
-            let player = projects.witness(root, game)?
+            let player = kiln.play.witness(root, game)?
             let index = 0u32
             while policies[index.to_u64()] != policy { index += 1 }
             let question: Vec<str> = ["inspect", game.clone(), file.clone(), "--why", "--policy", policy.clone(), "--seconds", "60"]

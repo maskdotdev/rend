@@ -110,7 +110,7 @@ The simulator in `tests/recorder/` plays runs from a seed and breaks something a
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "report:" --engine native
 ```
 
-The second line takes the first seed, how many and the steps of each. The third takes one safeguard after the other out of a private copy and requires that the simulator notices. The last plays a small game through the public commands, with 48 damaged reports and a full disk. `tools/export/projects/src/bug_report.blood` reads covers with code of its own, written from this page.
+The second line takes the first seed, how many and the steps of each. The third takes one safeguard after the other out of a private copy and requires that the simulator notices. The last plays a small game through the public commands, with 48 damaged reports and a full disk. `tools/kiln/play/src/bug_report.blood` reads covers with code of its own, written from this page.
 
 `./rend blood run recorder_sim.main --release -- cost` measures the cost on this computer. One reading on a busy Mac with Apple silicon gave these. They show the scale and are no limits:
 

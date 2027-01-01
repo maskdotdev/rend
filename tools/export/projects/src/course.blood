@@ -43,15 +43,15 @@ priv fn CourseModule.call(mut g: CourseModule, what: u32, given: [u32]) -> u32 f
     }
     if what != COURSE_DRAW || !g.list { return said.to_u32() }
     let frame = given[11].to_u64()
-    if said != 1 { fail kiln.base.Invalid { message: picture_refused(kiln.build.module_word(g.machine.memory, frame, 2)) } }
-    if g.plain && picture_outlined(g.machine.memory[frame..]) {
+    if said != 1 { fail kiln.base.Invalid { message: kiln.play.picture_refused(kiln.build.module_word(g.machine.memory, frame, 2)) } }
+    if g.plain && kiln.play.picture_outlined(g.machine.memory[frame..]) {
         fail kiln.base.Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
     }
     said.to_u32()
 }
 
 priv fn CourseModule.room(mut g: CourseModule, words: u32) -> u32 fails { kiln.base.Invalid } {
-    let part = picture_room(g.m, mut g.machine, words.to_u64())?
+    let part = kiln.play.picture_room(g.m, mut g.machine, words.to_u64())?
     // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it.
     std.slice.fill(mut g.machine.memory[part.at..part.at + 4 * part.words], 0)
     part.at.to_u32()
@@ -122,8 +122,8 @@ priv fn course_press(mut runs: Vec<CourseRun>, keys: u32, x: u32, y: u32) {
 /// the module that tools have, with rend_press.
 priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseMade fails { kiln.base.Invalid } {
     let m = kiln.wasm.read(bytes)?
-    let seat = runs_seat(m, bytes, project, [], true, true)?
-    let said = picture_room(m, mut seat.machine, 3)?
+    let seat = kiln.play.runs_seat(m, bytes, project, [], true, true)?
+    let said = kiln.play.picture_room(m, mut seat.machine, 3)?
     let press = kiln.build.module_export(m, "rend_press")?
     let policies = kiln.base.field(project, "policies").len()
     let agent = if policies > 0 { kiln.build.module_export(m, "rend_agent")? } else { 0 }
@@ -146,20 +146,20 @@ priv fn course_make(project: std.json.Value, bytes: [u8], ticks: u64) -> CourseM
         let r = seat.room
         // Every run starts from memory without anything of the one before.
         for part in [r.world, r.past, r.before, r.answer] { std.slice.fill(mut seat.machine.memory[part.at..part.at + 4 * part.words], 0) }
-        runs_open(m, mut seat, leg.seed, profile, version, [])?
+        kiln.play.runs_open(m, mut seat, leg.seed, profile, version, [])?
         let over = 0u64
         for tick in 0..limit {
             if over == COURSE_AFTER { break }
-            if over > 0 || runs_outcome(m, mut seat)? != "running" { over += 1 }
+            if over > 0 || kiln.play.runs_outcome(m, mut seat)? != "running" { over += 1 }
             let now = kiln.base.Press { keys: 0, x: 0, y: 0, start: 0, end: 0 }
-            if (own != .Some(policy)) && runs_call(m, mut seat.machine, "rend_press", press, [policy, leg.seed.to_u64(), tick, given[0], given[1], given[2], said.at, 3])? & 0xffff_ffff != 0 {
+            if (own != .Some(policy)) && kiln.play.runs_call(m, mut seat.machine, "rend_press", press, [policy, leg.seed.to_u64(), tick, given[0], given[1], given[2], said.at, 3])? & 0xffff_ffff != 0 {
                 now.keys = kiln.build.module_word(seat.machine.memory, said.at, 0).to_u32()
                 now.x = kiln.build.module_word(seat.machine.memory, said.at, 1).to_u32()
                 now.y = kiln.build.module_word(seat.machine.memory, said.at, 2).to_u32()
             } else if own is .Some(one) {
-                now.keys = runs_call(m, mut seat.machine, "rend_agent", agent, [r.world.at, seat.game.span, one, r.past.at, r.past.words])?.to_u32()
+                now.keys = kiln.play.runs_call(m, mut seat.machine, "rend_agent", agent, [r.world.at, seat.game.span, one, r.past.at, r.past.words])?.to_u32()
             }
-            runs_step(m, mut seat, now, [])?
+            kiln.play.runs_step(m, mut seat, now, [])?
             course_press(mut leg.runs, now.keys, now.x, now.y)
             left -= 1
         }

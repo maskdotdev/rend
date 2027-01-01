@@ -86,19 +86,19 @@ priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { kiln.base.Inva
         }
         match option {
             "--on" => out.on = [one.clone() for one in value.split(",")],
-            "--ticks" => out.ticks = .Some(play_whole(value, "ticks", COURSE_REPORT.to_u64(), 1000000)?),
+            "--ticks" => out.ticks = .Some(kiln.play.play_whole(value, "ticks", COURSE_REPORT.to_u64(), 1000000)?),
             "--recording" => out.recordings.push(kiln.base.path_resolve(cwd, value)),
             "--draw" => {
                 out.draw = []
                 for one in value.split(",") {
-                    let every = play_whole(one, "draw", 0, 1000)?.to_u32()
+                    let every = kiln.play.play_whole(one, "draw", 0, 1000)?.to_u32()
                     for other in out.draw { if other == every { fail kiln.base.Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } } }
                     out.draw.push(every)
                 }
                 if out.draw.len() > DEVICES_DRAWS { fail kiln.base.Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } }
             },
             "--host" => out.host = value,
-            _ => out.port = play_whole(value, "port", 0, 65535)?.to_u16(),
+            _ => out.port = kiln.play.play_whole(value, "port", 0, 65535)?.to_u16(),
         }
     }
     if !out.recordings.is_empty() && (out.games.len() != 1 || out.ticks.is_some()) { fail kiln.base.Invalid { message: "--recording takes one game and plays its whole length, so leave out --ticks" } }
@@ -170,7 +170,7 @@ priv fn devices_line(entry: DeviceEntry) -> str {
             text.push(". After tick ${first.tick} ${first.field} is ${devices_plain(first.there)} there and ${devices_plain(first.here)} in the reference")
             if entry.place is .Some(place) { text.push(", made by input ${place.input} (${entry.keys}) of ${entry.leg}") }
         }
-    } else if entry.found is .Some(found) { text.push("the same, ${report_fixed(found.ticking * 1000.0, 1)} µs a tick, ${report_fixed(found.drawing, 2)} ms a picture") }
+    } else if entry.found is .Some(found) { text.push("the same, ${kiln.play.report_fixed(found.ticking * 1000.0, 1)} µs a tick, ${kiln.play.report_fixed(found.drawing, 2)} ms a picture") }
     if entry.agent != "" && kiln.base.among(["page", "android-app"], entry.device) { text.push(", ${entry.agent}") }
     if entry.command != "" { text.push("\nRepeat it with ${entry.command}") }
     text

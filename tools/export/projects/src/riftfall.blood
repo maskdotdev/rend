@@ -76,7 +76,7 @@ priv fn rift_asked(args: [str]) -> RiftAsk fails { kiln.base.Invalid } {
 pub fn RiftAsk.text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
 
 pub fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
-    play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
+    kiln.play.play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
 }
 
 priv fn riftfall(root: str, cwd: str, args: [str])
@@ -98,7 +98,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     if !kiln.base.among(["web", "native", "both"], target) && !(command == "replay" && target == "headless") {
         fail kiln.base.Invalid { message: "Invalid --target" }
     }
-    let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, PLAY_SEEDS)?) } else { .None }
+    let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
     let save = rift_free(cwd, ask.text("save"))?
     let game = launch_game(root, "riftfall")?
 
@@ -126,8 +126,8 @@ priv fn riftfall(root: str, cwd: str, args: [str])
         let jobs = ask.number("jobs", "${std.num.min(count, std.num.min(8u64, cores))}", 1, std.num.min(64u64, count))?
         if save != "" && count != 1 { fail kiln.base.Invalid { message: "Save a single run by seed." } }
         let first = seed ?? 1
-        if first + count - 1 > PLAY_SEEDS { fail kiln.base.Invalid { message: "Seed range overflows u32." } }
-        return rift_report(rift_playtest(root, PlayOptions {
+        if first + count - 1 > kiln.play.PLAY_SEEDS { fail kiln.base.Invalid { message: "Seed range overflows u32." } }
+        return rift_report(rift_playtest(root, kiln.play.PlayOptions {
             project: game, seed: first, policy: chosen, ticks, count, jobs, inputs: "", save, against: "", watch: false, json: false,
         })?)?
     }
@@ -143,7 +143,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     if !kiln.host.exists(file) { fail kiln.base.path_failure(.NotFound, "stat", ask.words[1]) }
     if kiln.build.player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
     let exe = rift_searcher(root, game)?
-    if command == "rescue" { return rift_report(run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
+    if command == "rescue" { return rift_report(kiln.play.run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
     if command == "replay" { return rift_replay(root, game, exe, Launch { file, rematch }, target, save)? }
     let search: Vec<str> = ["search", command.clone(), file, "$draft"]
     if command == "fork" { search.push("$card") }
@@ -151,12 +151,12 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     search.push("$ticks")
     if save == "" {
         search.push("-")
-        return rift_report(run_recording(root, exe, search)?)?
+        return rift_report(kiln.play.run_recording(root, exe, search)?)?
     }
     let dir = rift_draft(save)?
     defer { kiln.host.remove(dir) ?? () }
     search.push("$dir/new")
-    let found = run_recording(root, exe, search)?
+    let found = kiln.play.run_recording(root, exe, search)?
     rift_publish(dir, save)?
     rift_report(kiln.base.with_field(found, "saved", kiln.base.string_value(save)))?
 }
@@ -186,7 +186,7 @@ priv fn rift_report(value: std.json.Value) needs { std.sys.Stdio } fails { kiln.
 priv fn rift_free(cwd: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if name == "" { return "" }
     let save = kiln.base.path_resolve(cwd, name)
-    if play_taken(save) { fail kiln.base.path_failure(.Exists, "open", name) }
+    if kiln.play.play_taken(save) { fail kiln.base.path_failure(.Exists, "open", name) }
     if !kiln.build.path_is_dir(std.path.parent(save) ?? "/") { fail kiln.base.path_failure(.NotFound, "open", name) }
     save
 }
@@ -225,7 +225,7 @@ priv fn rift_start(root: str, game: std.json.Value, target: str, ask: Launch)
 priv fn rift_build(root: str, cwd: str, game: std.json.Value, target: str, out: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let folder = if out == "" { "" } else { kiln.base.path_resolve(cwd, out) }
-    if folder != "" && play_taken(folder) { fail kiln.base.Invalid { message: "Choose a new output directory to protect existing files." } }
+    if folder != "" && kiln.play.play_taken(folder) { fail kiln.base.Invalid { message: "Choose a new output directory to protect existing files." } }
     let plain = std.json.object().finish()
     let made: Vec<(str, str)> = []
     if target != "web" { made.push(("native", kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
@@ -257,10 +257,10 @@ priv fn rift_bytes(path: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Inva
 // ---- Runs ----
 
 /// `limit` in the options counts recorded ticks. The report has the names and the order that it had before all games shared one.
-priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
+priv fn rift_playtest(root: str, options: kiln.play.PlayOptions) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
     let exe = kiln.build.build_worker(root, options.project, rift_compiler()?, false)?
-    let batch = campaign_report(campaign(exe, options, false, false)?.totals)
+    let batch = kiln.play.campaign_report(kiln.play.campaign(exe, options, false, false)?.totals)
     let metrics = kiln.base.field(batch, "metrics")
     let out = std.json.object()
     for name in ["seed", "policy", "runs", "jobs", "wins", "losses", "unfinished", "firstWin", "firstLoss"] {
@@ -272,7 +272,7 @@ priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
 
     let dir = rift_draft(options.save)?
     defer { kiln.host.remove(dir) ?? () }
-    let run = run_recording(root, rift_searcher(root, options.project)?,
+    let run = kiln.play.run_recording(root, rift_searcher(root, options.project)?,
         ["search", "play", "${options.seed}", "${options.policy}", "${options.ticks}", "$dir/new"])?
     if kiln.base.field(run, "hash") != kiln.base.field(batch, "hash") || kiln.base.field(run, "inputs") != kiln.base.field(batch, "longest") {
         fail kiln.base.Invalid { message: "The campaign and the recorder disagree. No replay written." }
@@ -286,7 +286,7 @@ priv fn rift_playtest(root: str, options: PlayOptions) -> std.json.Value
 /// Verifies the whole recording, says so and then opens it.
 priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: Launch, target: str, save: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let run = run_recording(root, exe, ["search", "replay", ask.file.clone()])?
+    let run = kiln.play.run_recording(root, exe, ["search", "replay", ask.file.clone()])?
     if ask.rematch && kiln.base.text(run, "mode") != "loss" { fail kiln.base.Invalid { message: "Last Light requires a replay that ends in defeat." } }
     let tape = kiln.host.read_bytes(ask.file)?
     if save != "" {

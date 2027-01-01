@@ -126,7 +126,7 @@ priv fn room_live(root: str, g: RoomGame, o: RoomAsked, players: u64) -> std.jso
     if !lab {
         job.push("dir", kiln.base.string_value("$dir/match"))
         job.push("save", kiln.base.string_value(if o.save == "" { "" } else { "$dir/recording" }))
-        let report = run_recording(root, exe, ["match", job.finish().encode()])?
+        let report = kiln.play.run_recording(root, exe, ["match", job.finish().encode()])?
         room_live_kept(dir, o)?
         return report
     }
@@ -210,12 +210,12 @@ priv fn room_live_said(report: std.json.Value, o: RoomAsked) -> Vec<str> {
     let lines: Vec<str> = []
     let way = kiln.base.field(report, "way")
     if way is .Null { return lines }
-    let plain = explain_count(way, "overWebSocket")
-    let players = explain_count(report, "players")
+    let plain = kiln.play.explain_count(way, "overWebSocket")
+    let players = kiln.play.explain_count(report, "players")
     let over = if plain == 0 { "QUIC" } else if plain == players { "WebSocket" } else { "QUIC, and $plain of them ended on WebSocket" }
     let lost = if kiln.base.field(way, "lab").as_bool() ?? false { ". Linux dropped ${kiln.base.text(way, "lost")} of ${kiln.base.text(way, "packets")} packets, ${room_number_said(kiln.base.field(way, "lostPercent"))}%" } else { "" }
     lines.push("  A server and $players players, each a process of its own, over $over$lost")
-    let outside = explain_count(way, "onMac")
+    let outside = kiln.play.explain_count(way, "onMac")
     if outside > 0 { lines.push("  $outside of them ran on this Mac, over the QUIC of its own system. Its clock and the lab's came ${room_number_said(kiln.base.field(way, "clocksApartMs"))} ms apart and are known to ${room_number_said(kiln.base.field(way, "clockUnsureMs"))} ms") }
     if o.numbers.contains("nap") { lines.push("  Whoever slept was back in the picture ${room_number_said(kiln.base.field(way, "backMs"))} ms after waking up") }
     let lives = kiln.base.field(report, "lives")
@@ -227,7 +227,7 @@ priv fn room_live_said(report: std.json.Value, o: RoomAsked) -> Vec<str> {
         }
         lines.push("  A restart begins a new match. What the store had confirmed is still there: ${kiln.base.text(kiln.base.field(report, "store"), "answersChecked")} answers are the ones that its books give")
     }
-    let unknown = explain_count(kiln.base.field(report, "store"), "unknownWishes")
+    let unknown = kiln.play.explain_count(kiln.base.field(report, "store"), "unknownWishes")
     if unknown > 0 { lines.push("  $unknown wishes were under way when a room ended. Nobody was told how they went, and nobody sent them again") }
     if kiln.base.field(kiln.base.field(report, "room"), "recordingEnded").as_str() is .Some(why) { lines.push("  The recording ended early and the match went on: $why") }
     let calm = kiln.base.field(report, "computer")

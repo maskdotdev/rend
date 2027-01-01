@@ -4,7 +4,7 @@ priv fn pace_test_result(text: str) -> std.json.Value fails { std.json.Bad } {
     let found = std.json.Value.parse(text)?
     let out = std.json.object()
     kiln.build.html_pick(mut out, found, ["on", "gpu", "size", "refresh", "footprint", "peak", "quick", "startup", "hidden", "agent", "replay"])
-    play_fields(mut out, pace_summary(found))
+    kiln.play.play_fields(mut out, pace_summary(found))
     out.finish()
 }
 
@@ -25,7 +25,7 @@ test "pace: an even display can still fall short of a fixed target" {
     let text = "{\"rows\":[${std.text.join(rows, ",")}],\"refresh\":120}"
     let result = pace_test_result(text)?
     assert kiln.base.whole(result, "late") == 0 && kiln.base.whole(result, "lateAt60") == 300 && kiln.base.whole(result, "lateAtMax") == 900
-    assert (report_number(result, "rate") - 30.0).abs() < 0.01
+    assert (kiln.play.report_number(result, "rate") - 30.0).abs() < 0.01
     assert pace_explain(result).contains("900 at the 120 Hz screen maximum")
     for hz in ["0", "-1", "\"120\"", "null"] {
         assert !kiln.base.has(pace_test_result(text.replace(":120}", ":$hz}"))?, "lateAtMax")
@@ -39,12 +39,12 @@ test "pace: count every interval skipped and rank the whole run, including stall
     let text = "{\"rows\":[${std.text.join(rows, ",")}]}"
     let result = pace_test_result(text)?
     assert kiln.base.whole(result, "late") == 5 && kiln.base.whole(result, "lateAt60") == 5
-    assert report_number(result, "longest") == 83.333
+    assert kiln.play.report_number(result, "longest") == 83.333
     for i in 0..5u64 { rows[i] = "[100,0,0,0,1200]" }
     rows[99] = "[125,1,3,1,1200]"
     let stopped = pace_test_result("{\"rows\":[${std.text.join(rows, ",")}]}")?
-    assert report_number(stopped, "typical") == 16.667 && report_number(stopped, "p95") == 100.0
-    assert kiln.base.whole(stopped, "over100") == 1 && report_number(kiln.base.field(stopped, "work"), "p99") == 5.0
+    assert kiln.play.report_number(stopped, "typical") == 16.667 && kiln.play.report_number(stopped, "p95") == 100.0
+    assert kiln.base.whole(stopped, "over100") == 1 && kiln.play.report_number(kiln.base.field(stopped, "work"), "p99") == 5.0
     assert pace_explain(stopped).contains("900 to 1,200 quads")
 }
 
@@ -56,8 +56,8 @@ test "pace: twelve consecutive intervals establish a rhythm, a missed picture do
     let result = pace_test_result("{\"rows\":[${std.text.join(rows, ",")}],\"quick\":true}")?
     let rhythms = kiln.base.field(result, "rhythms")
     assert rhythms.len() == 2 && kiln.base.whole(kiln.base.item(rhythms, 0), "hz") == 120
-    assert (report_number(kiln.base.item(rhythms, 0), "seconds") - 0.199992).abs() < 0.000001
-    assert (report_number(kiln.base.item(rhythms, 1), "seconds") - 1.00002).abs() < 0.000001
+    assert (kiln.play.report_number(kiln.base.item(rhythms, 0), "seconds") - 0.199992).abs() < 0.000001
+    assert (kiln.play.report_number(kiln.base.item(rhythms, 1), "seconds") - 1.00002).abs() < 0.000001
     let text = pace_explain(result)
     assert text.contains("changed its rhythm: 120 pictures a second for 0.2 s, 60 pictures a second for 1.0 s")
     assert text.contains("A worker listened to the display")
@@ -69,10 +69,10 @@ test "pace: graphics waits include retries, and older rows have no invented stal
     let result = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12,4,6,1,1,1,1],[8,1,2,0.5,90,2,0,2,0,0,0,0]],
         "card":[1.5,2.5],"footprint":5242880,"peak":6815744,"refresh":120}"#)?
     let stalls = kiln.base.field(result, "stalls")
-    assert report_number(kiln.base.field(result, "work"), "mean") == 3.5 && report_number(kiln.base.field(result, "waiting"), "mean") == 7.0
-    assert report_number(kiln.base.field(result, "waiting"), "most") == 12.0
-    assert report_number(kiln.base.field(stalls, "list"), "mean") == 2.0 && report_number(kiln.base.field(stalls, "drawable"), "mean") == 5.0
-    assert report_number(stalls, "longest") == 6.0
+    assert kiln.play.report_number(kiln.base.field(result, "work"), "mean") == 3.5 && kiln.play.report_number(kiln.base.field(result, "waiting"), "mean") == 7.0
+    assert kiln.play.report_number(kiln.base.field(result, "waiting"), "most") == 12.0
+    assert kiln.play.report_number(kiln.base.field(stalls, "list"), "mean") == 2.0 && kiln.play.report_number(kiln.base.field(stalls, "drawable"), "mean") == 5.0
+    assert kiln.play.report_number(stalls, "longest") == 6.0
     for key in ["listMisses", "drawableMisses", "unusedLists", "resumed"] { assert kiln.base.whole(stalls, key) == 1 }
     let text = pace_explain(result)
     assert text.contains("graphics card 2.00 ms (99% under 2.50)") && text.contains("memory 5.0 MiB, most 6.5")
@@ -80,7 +80,7 @@ test "pace: graphics waits include retries, and older rows have no invented stal
     let before = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12,4,6,1,1,1]]}"#)?
     assert !kiln.base.has(kiln.base.field(before, "stalls"), "resumed")
     let old = pace_test_result(r#"{"rows":[[25,1,2,0.5,100,12],[8,1,2,0.5,90,2]]}"#)?
-    assert !kiln.base.has(old, "stalls") && report_number(kiln.base.field(old, "waiting"), "mean") == 7.0
+    assert !kiln.base.has(old, "stalls") && kiln.play.report_number(kiln.base.field(old, "waiting"), "mean") == 7.0
 }
 
 test "pace: Metal drops extend the gap, missing receipts break it, and input response is an estimate" {
@@ -88,13 +88,13 @@ test "pace: Metal drops extend the gap, missing receipts break it, and input res
         "receipts":[[0,9],[8,-1],[17,26],[25,null],[34,60],[42,68],[50,null]]}"#)?
     let shown = kiln.base.field(result, "presented")
     assert kiln.base.whole(shown, "count") == 4 && kiln.base.whole(shown, "dropped") == 1 && kiln.base.whole(shown, "pending") == 2
-    assert kiln.base.whole(shown, "intervals") == 2 && report_number(shown, "longest") == 17.0
+    assert kiln.base.whole(shown, "intervals") == 2 && kiln.play.report_number(shown, "longest") == 17.0
     assert kiln.base.whole(shown, "lateAtMax") == 1 && kiln.base.whole(shown, "lateAt60") == 0 && kiln.base.whole(result, "lateAtMax") == 0
-    assert report_number(kiln.base.field(shown, "latency"), "mean") == 17.5
+    assert kiln.play.report_number(kiln.base.field(shown, "latency"), "mean") == 17.5
     let response = kiln.base.field(result, "response")
     assert kiln.base.field(response, "estimate").as_bool() == .Some(true)
-    assert (report_number(response, "mean") - 17.5 - 1000.0 / 120.0).abs() < 0.000001
-    assert (report_number(response, "p95") - 26.0 - 1000.0 / 60.0).abs() < 0.000001
+    assert (kiln.play.report_number(response, "mean") - 17.5 - 1000.0 / 120.0).abs() < 0.000001
+    assert (kiln.play.report_number(response, "p95") - 26.0 - 1000.0 / 60.0).abs() < 0.000001
     let text = pace_explain(result)
     assert text.contains("Metal reported 4 presented, 1 dropped, 2 unconfirmed, 0 missed at 60 Hz, longest gap 17.00 ms")
     assert text.contains("This is an estimate, nobody pressed")
@@ -110,7 +110,7 @@ test "pace: the first and last two minutes describe resources separately" {
     let all = kiln.base.field(resources, "all")
     let first = kiln.base.field(resources, "first")
     let last = kiln.base.field(resources, "last")
-    assert report_number(first, "processorPercent") == 10.0 && report_number(last, "processorPercent") == 20.0 && report_number(all, "processorPercent") == 15.0
+    assert kiln.play.report_number(first, "processorPercent") == 10.0 && kiln.play.report_number(last, "processorPercent") == 20.0 && kiln.play.report_number(all, "processorPercent") == 15.0
     assert kiln.base.text(first, "thermal") == "nominal" && kiln.base.text(last, "thermal") == "fair" && kiln.base.text(all, "thermal") == "critical"
     assert kiln.base.whole(first, "memory") == 1000120 && kiln.base.whole(last, "memory") == 1001200 && kiln.base.whole(all, "memory") == 6000000
     assert kiln.base.whole(first, "milliwatts") == 50 && kiln.base.whole(last, "milliwatts") == 50
@@ -140,7 +140,7 @@ test "pace: unavailable sensors and missing optional fields stay out of the repo
 test "pace: fixed units also round whole milliseconds and thousandths of a pixel" {
     let values: Vec<(f64, str)> = [(0.0, "0.000"), (0.000499, "0.000"), (0.0005, "0.001"), (0.0625, "0.063"), (0.99951, "1.000"), (4.125, "4.125")]
     for (n, text) in values {
-        assert report_fixed(n, 3) == text
+        assert kiln.play.report_fixed(n, 3) == text
     }
-    assert report_fixed(99.499, 0) == "99" && report_fixed(99.5, 0) == "100"
+    assert kiln.play.report_fixed(99.499, 0) == "99" && kiln.play.report_fixed(99.5, 0) == "100"
 }

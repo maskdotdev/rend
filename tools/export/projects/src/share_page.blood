@@ -42,11 +42,11 @@ priv fn share_page(root: str, name: str, home: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let found = kiln.build.Found { name: name.clone(), home: home.clone() }
     let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project.clone()
-    let rules = runs_last(kiln.build.player_checked(root, project, "web", "press")?)
+    let rules = kiln.play.runs_last(kiln.build.player_checked(root, project, "web", "press")?)
     let options = std.json.object()
     options.push("playtest", .Bool { value: true })
     let page = kiln.build.html_build(root, project, (move options).finish())?
-    if runs_last(kiln.build.player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
+    if kiln.play.runs_last(kiln.build.player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
     let out = std.json.object()
     out.push("project", project)
     out.push("rules", kiln.base.string_value(rules))

@@ -74,7 +74,7 @@ priv fn opening_walk(root: str, home: str, crop: bool, fine: bool) needs { std.s
     let config = kiln.host.read_text("$walk/export.json")?
     config = opening_edit(config, "\"width\": 128,", "\"downloadLimit\": 3145728, \"width\": 128,")?
     kiln.host.write_text("$home/export.json", opening_edit(config, "\"places\": 2,", "\"places\": 2, \"blocks\": true, \"bake\": \"smaller\", \"mipFirst\": true, \"prefetch\": [1, 2], \"residencyMiB\": 4,")?)?
-    kiln.host.publish("$home/one.png", sheet_png(OPENING_SIDE, OPENING_SIDE, opening_pixels(), 4))?
+    kiln.host.publish("$home/one.png", kiln.play.sheet_png(OPENING_SIDE, OPENING_SIDE, opening_pixels(), 4))?
 }
 
 /// Writes the page of another checkout with the tools of that checkout.

@@ -70,7 +70,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let content = kiln.build.content_digest(root, game)?
     let folder = kiln.build.player_checked(root, game, "web", "")?
     let project = kiln.build.html_sized(game, folder)?
-    let art = course_unpacked(picture_art(root, game)?)
+    let art = course_unpacked(kiln.play.picture_art(root, game)?)
     let made = if recordings.is_empty() { course_make(project, kiln.host.read_bytes("${kiln.build.player_checked(root, game, "web", "press")?}/game.wasm")?, ticks)? } else { CourseMade {} }
     for file in recordings { course_record(mut made, project, file, kiln.host.read_bytes(file)?)? }
     made = course_drawing(made, draw)

@@ -158,20 +158,20 @@ priv fn dev_picture_folders(project: std.json.Value) -> Vec<str> {
 }
 
 /// Everything in a folder that can be part of a game. A folder that is a repository also has a large .git.
-priv fn dev_below(folder: str, mut seen: Set<str>, mut files: Vec<Watched>) needs { std.sys.Fs } {
+priv fn dev_below(folder: str, mut seen: Set<str>, mut files: Vec<kiln.play.Watched>) needs { std.sys.Fs } {
     if seen.contains(folder) { return }
     seen.insert(folder.clone())
-    files.push(watch_file(folder))
+    files.push(kiln.play.watch_file(folder))
     let entries = kiln.host.list(folder) ?? return
     for entry in entries {
         if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
         let path = kiln.base.path_join(folder, entry.name)
-        if entry.kind is .Dir { dev_below(path, mut seen, mut files) } else { files.push(watch_file(path)) }
+        if entry.kind is .Dir { dev_below(path, mut seen, mut files) } else { files.push(kiln.play.watch_file(path)) }
     }
 }
 
 /// The files that decide what a build of this game becomes, as they are now.
-priv fn dev_watch(root: str, game: kiln.build.Found) -> Vec<Watched> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+priv fn dev_watch(root: str, game: kiln.build.Found) -> Vec<kiln.play.Watched> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project.clone()
     let homes: Vec<str> = [game.home.clone()]
     for package in kiln.build.player_items(kiln.build.source_plan(root, game, "game")?, "packages") { homes.push(kiln.base.text(package, "home")) }
@@ -180,7 +180,7 @@ priv fn dev_watch(root: str, game: kiln.build.Found) -> Vec<Watched> needs { std
     }
     for folder in dev_picture_folders(project) { homes.push(folder.clone()) }
     let seen: Set<str> = Set.new()
-    let files: Vec<Watched> = []
+    let files: Vec<kiln.play.Watched> = []
     for home in homes { dev_below(kiln.base.path_resolve(root, home), mut seen, mut files) }
     files
 }

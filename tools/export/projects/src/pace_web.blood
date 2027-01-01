@@ -101,7 +101,7 @@ priv fn pace_web_read(bytes: [u8], agent: str, build: str, recorded: bool) -> st
     out.push("gpu", pace_plain(kiln.base.text(sent, "gpu")))
     out.push("build", kiln.base.string_value(build))
     if pace_web_size(kiln.base.field(sent, "screen")) { out.push("screen", kiln.base.field(sent, "screen")) }
-    if report_number(sent, "ratio") > 0.0 { out.push("ratio", kiln.base.field(sent, "ratio")) }
+    if kiln.play.report_number(sent, "ratio") > 0.0 { out.push("ratio", kiln.base.field(sent, "ratio")) }
     if kiln.base.field(sent, "ticks").as_u64().is_some() { out.push("ticks", kiln.base.field(sent, "ticks")) }
     let startup = kiln.base.field(sent, "startup")
     if kiln.base.field(startup, "firstPicture").as_f64() is .Some(ms) {
@@ -137,9 +137,9 @@ priv fn pace_web_picture(bytes: [u8]) -> (u64, u64, u64) fails { kiln.base.Inval
 
 priv fn pace_web_difference(picture: std.json.Value, w: u64, h: u64) -> str {
     let verdict = if kiln.base.flag(picture, "same") { "the same as the CPU's within the limits" } else { "NOT the same as the CPU's" }
-    let mean = report_fixed(report_number(picture, "mean"), 3)
-    let off = report_fixed(report_number(picture, "off") * 100.0, 3)
-    let square = report_fixed(report_number(picture, "square"), 1)
+    let mean = kiln.play.report_fixed(kiln.play.report_number(picture, "mean"), 3)
+    let off = kiln.play.report_fixed(kiln.play.report_number(picture, "off") * 100.0, 3)
+    let square = kiln.play.report_fixed(kiln.play.report_number(picture, "square"), 1)
     "The picture of $w x $h is $verdict: $mean of 255 apart on average, $off% of the pixels by more than 8, the worst square of 8 x 8 by $square."
 }
 
@@ -187,11 +187,11 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
     }
     if path != "/picture" || local && !visit.waiting { return kiln.host.serve_plain(404, "Not found.") }
     let bytes = request.body.view_of()
-    let said = piece_apart(job.project)
+    let said = kiln.play.piece_apart(job.project)
     if said == "" {
         let (w, h, end) = pace_web_picture(bytes)?
         said = try {
-            let picture = witness_compare(job.root, job.project, w, h, bytes[12..end], bytes[end..])?
+            let picture = kiln.play.witness_compare(job.root, job.project, w, h, bytes[12..end], bytes[end..])?
             if local {
                 let i = results.len() - 1
                 results[i] = kiln.base.with_field(results[i], "picture", picture)

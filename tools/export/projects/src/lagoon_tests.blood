@@ -175,7 +175,7 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
 priv fn lagoon_wanted(l: Lagoon, world: [u8], tier: u64, seen: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let reel = l.game.reel([])?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
-    let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
+    let list = kiln.play.picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
     if pond_kinds(seen) != pond_kinds(list) { fail kiln.base.Invalid { message: "The page is at another moment" } }
     for i in 0..kiln.build.module_word(list, 0, 32) {
         let at = POND_WHOLE + 8 * i
@@ -197,7 +197,7 @@ priv fn lagoon_replayed(l: Lagoon) needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     for ticks in [40u64, 151] {
         for _ in 0..ticks { l.game.tick(mut reel, 1)? }
         for tier in 0..3u64 {
-            let list = picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
+            let list = kiln.play.picture_drawn(l.game.module, mut reel.seat, reel.view, 256 | tier << 16)?
             assert kiln.build.module_word(list, 0, 39) != 0
             flat.push(lagoon_flat(list))
             pieces.push(move list)

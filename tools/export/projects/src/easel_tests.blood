@@ -13,9 +13,9 @@ priv fn easel_list(p: Pond, keys: [(u32, u64)]) -> Vec<u8> fails { kiln.base.Inv
     let tape = pond_tape(PIECES_WIDE)
     tape.data = []
     tape.until = 0
-    let reel = picture_reel(p.module, p.bytes, p.project, [], tape, true)?
+    let reel = kiln.play.picture_reel(p.module, p.bytes, p.project, [], tape, true)?
     for (held, ticks) in keys { for _ in 0..ticks { p.tick(mut reel, held)? } }
-    picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256)?
 }
 
 priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -26,14 +26,14 @@ priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.E
 priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { kiln.base.Invalid } {
     let keys: Vec<[u32; 4]> = []
     let words = 0u64
-    for row in piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
+    for row in kiln.play.piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += kiln.play.piece_words(project, row.key) }
     (keys, words)
 }
 
 /// The same list with this word of every order changed.
 priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { kiln.base.Invalid } {
     let out = list.to_vec()
-    for row in piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
+    for row in kiln.play.piece_listed(list, 4 * kiln.build.module_used(list, kiln.build.ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
     out
 }
 
@@ -50,13 +50,13 @@ test "pieces: a picture of a recording has every piece whole, however few the pa
         let alone = [easel_only(p, dark)?, easel_only(p, far)?, easel_only(p, lit)?, easel_only(p, red)?]
         for i in 0..4u64 { for j in 0..i { assert pond_apart(alone[i], alone[j], PIECES_WIDE[0]).off > 2000 } }
         assert pieces_bare(alone[0]) < 11_000
-        for room in [1u64, PIECE_TEXELS] {
+        for room in [1u64, kiln.play.PIECE_TEXELS] {
             let lists: Vec<Vec<u8>> = [dark.clone(), far.clone(), dark.clone(), red.clone(), dark.clone(), far.clone(), lit.clone()]
-            let e = easel_new(root, p.project, .None)
+            let e = kiln.play.easel_new(root, p.project, .None)
             e.room = room
-            let made = try { easel_develop(mut e, move lists)? }
+            let made = try { kiln.play.easel_develop(mut e, move lists)? }
             let kept = e.pieces.len()
-            easel_leave(move e, made is .Ok(_))
+            kiln.play.easel_leave(move e, made is .Ok(_))
             let seen = made?
             for (at, from) in [(0u64, 0u64), (1, 1), (2, 0), (3, 3), (4, 0), (5, 1), (6, 2)] { assert seen[at] == alone[from] }
             assert kept == (if room == 1 { 1 } else { 3 }) * kiln.build.module_word(lit, 0, 39)
@@ -94,20 +94,20 @@ test "pieces: the pieces that no list named for longest go first, and a painter 
         let lit = easel_list(p, [(1, 40), (4, 1)])?
         // Two of the three lists fit.
         let room = easel_rows(dark, p.project)?.1 + easel_rows(far, p.project)?.1
-        let e = easel_new(root, p.project, .None)
+        let e = kiln.play.easel_new(root, p.project, .None)
         e.room = room
         let kept: Vec<[u32; 4]> = []
         let began = 0u64
         let made = try {
-            let first = easel_develop(mut e, [dark.clone(), far.clone(), dark.clone(), lit.clone()])?
+            let first = kiln.play.easel_develop(mut e, [dark.clone(), far.clone(), dark.clone(), lit.clone()])?
             for one in e.pieces { kept.push(one.key) }
             // As if all of its memory had come since it began.
             e.artists[0].least = 0
-            let second = easel_develop(mut e, [far.clone(), dark.clone()])?
+            let second = kiln.play.easel_develop(mut e, [far.clone(), dark.clone()])?
             began = e.artists[0].least
             assert second[0] == first[1] && second[1] == first[0]
         }
-        easel_leave(move e, made is .Ok(_))
+        kiln.play.easel_leave(move e, made is .Ok(_))
         made?
         for (keys, stays) in [(easel_rows(dark, p.project)?.0, true), (easel_rows(far, p.project)?.0, false), (easel_rows(lit, p.project)?.0, true)] {
             for key in keys { assert kept.contains(key) == stays }
@@ -122,8 +122,8 @@ test "pieces: a picture says when a painter fails and what a recording cannot ha
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let p = easel_pond(root, "mosaic")?
-        assert piece_bare(p.project).contains("as if none had ever arrived") && !kiln.build.single_draws(p.project)
-        assert piece_bare(kiln.base.field(easel_pond(root, "museum")?.project, "none")) == ""
+        assert kiln.play.piece_bare(p.project).contains("as if none had ever arrived") && !kiln.build.single_draws(p.project)
+        assert kiln.play.piece_bare(kiln.base.field(easel_pond(root, "museum")?.project, "none")) == ""
         let list = easel_list(p, [(5, 50)])?
         // Every tile is missing, so the whole wall is plaster between joints.
         let seen = easel_only(p, list)?

@@ -1,7 +1,7 @@
 namespace projects
 
 priv fn pace_decimal(row: std.json.Value, key: str, digits: u64) -> str {
-    report_fixed(report_number(row, key), digits)
+    kiln.play.report_fixed(kiln.play.report_number(row, key), digits)
 }
 
 priv fn pace_ms(row: std.json.Value, key: str) -> str {
@@ -20,16 +20,16 @@ priv fn pace_reply(result: std.json.Value) -> str {
     "${pace_screen(result)}. ${kiln.base.text(result, "lateAt60")} missed intervals at 60 Hz over ${kiln.base.text(result, "pictures")} pictures."
 }
 
-priv fn pace_mib(row: std.json.Value, key: str) -> str { report_fixed(report_number(row, key) / 1048576.0, 1) }
+priv fn pace_mib(row: std.json.Value, key: str) -> str { kiln.play.report_fixed(kiln.play.report_number(row, key) / 1048576.0, 1) }
 
 priv fn pace_usage_text(resources: std.json.Value, mut lines: Vec<str>) {
     for (key, label) in [("all", "whole run"), ("first", "first two minutes"), ("last", "last two minutes")] {
         let .Some(part) = resources.get_view(key) else { continue }
         let line = "  $label: "
-        if explain_known(part, "processorPercent") { line.push("${pace_decimal(part, "processorPercent", 0)}% of one processor, ") }
+        if kiln.play.explain_known(part, "processorPercent") { line.push("${pace_decimal(part, "processorPercent", 0)}% of one processor, ") }
         line.push("${pace_mib(part, "memory")} MiB")
-        if explain_known(part, "milliwatts") { line.push(", about ${pace_decimal(part, "milliwatts", 0)} mW") }
-        if explain_known(part, "thermal") { line.push(", thermal state ${kiln.base.text(part, "thermal")}") }
+        if kiln.play.explain_known(part, "milliwatts") { line.push(", about ${pace_decimal(part, "milliwatts", 0)} mW") }
+        if kiln.play.explain_known(part, "thermal") { line.push(", thermal state ${kiln.base.text(part, "thermal")}") }
         lines.push(line)
     }
 }
@@ -40,8 +40,8 @@ priv fn pace_explain(result: std.json.Value) -> str {
     let least = kiln.build.typed_commas(kiln.base.whole(quads, "least"))
     let most = kiln.build.typed_commas(kiln.base.whole(quads, "most"))
     let range = if least == most { most } else { "$least to $most" }
-    let display = report_number(result, "display")
-    let interval = if display > 0.0 { report_fixed(1000.0 / display, 2) } else { pace_decimal(result, "typical", 2) }
+    let display = kiln.play.report_number(result, "display")
+    let interval = if display > 0.0 { kiln.play.report_fixed(1000.0 / display, 2) } else { pace_decimal(result, "typical", 2) }
     lines.push("${kiln.base.text(result, "on")}: ${pace_screen(result)}, typical interval $interval ms, $range quads")
     let rhythms = kiln.base.field(result, "rhythms")
     if rhythms.len() > 1 {
@@ -69,9 +69,9 @@ priv fn pace_explain(result: std.json.Value) -> str {
         let n = changes.len() - 1
         lines.push("  Metal allowed three surfaces on ${kiln.base.text(result, "allowedThree")} of ${kiln.base.text(result, "pictures")} submissions, $n ${if n == 1 { "change" } else { "changes" }}")
     }
-    if explain_known(result, "card") { lines.push("  graphics card ${pace_ms(result, "card")}") }
+    if kiln.play.explain_known(result, "card") { lines.push("  graphics card ${pace_ms(result, "card")}") }
     if result.get_view("streamed") is .Some(streamed) { pace_stream_text(streamed, result, mut lines) }
-    if explain_known(result, "waiting") {
+    if kiln.play.explain_known(result, "waiting") {
         lines.push("  waiting per submission ${pace_ms(result, "waiting")}, memory ${pace_mib(result, "footprint")} MiB, most ${pace_mib(result, "peak")}")
     }
     if result.get_view("stalls") is .Some(stalls) {
@@ -90,8 +90,8 @@ priv fn pace_explain(result: std.json.Value) -> str {
             line.push(", ${kiln.base.text(shown, "lateAt60")} missed at 60 Hz, longest gap ${pace_decimal(shown, "longest", 2)} ms")
         }
         lines.push(line)
-        if explain_known(shown, "fromRefresh") { lines.push("  refresh callback to presentation ${pace_ms(shown, "fromRefresh")}") }
-        if explain_known(shown, "latency") { lines.push("  submission to presentation ${pace_ms(shown, "latency")}") }
+        if kiln.play.explain_known(shown, "fromRefresh") { lines.push("  refresh callback to presentation ${pace_ms(shown, "fromRefresh")}") }
+        if kiln.play.explain_known(shown, "latency") { lines.push("  submission to presentation ${pace_ms(shown, "latency")}") }
     }
     lines.push("  ${kiln.base.text(result, "gpu")}")
     let agent = kiln.base.text(result, "agent")

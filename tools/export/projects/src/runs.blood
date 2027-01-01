@@ -61,13 +61,13 @@ priv fn runs_command(root: str, cwd: str, args: [str]) -> str
         return if asked.json { runs_totals_json(totals) } else { runs_describe_all(totals) }
     }
     if asked.words.len() != 1 { fail kiln.base.Invalid { message: "Check the arguments with ./rend runs ${kiln.base.shell_word(asked.words[0])} --help" } }
-    let last = play_whole(asked.last ?? "20", "last", 1, 10000)?
+    let last = kiln.play.play_whole(asked.last ?? "20", "last", 1, 10000)?
     let found = kiln.build.find_game(root, cwd, asked.words[0])?
     let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let notes = runs_notes(project, "$home/${found.name}")?
     let current = ""
     // Without runs there is nothing that today's rules could differ from.
-    if !notes.is_empty() { current = runs_last(kiln.build.player_checked(root, project, "web", "press")?) }
+    if !notes.is_empty() { current = kiln.play.runs_last(kiln.build.player_checked(root, project, "web", "press")?) }
     let report = runs_read(root, project, kiln.build.called(root, found)?, current, notes, last)?
     if asked.json { runs_json(report, kiln.base.flag(project, "recordedReplies")) } else { runs_describe(report) }
 }
@@ -119,17 +119,17 @@ priv fn runs_read(root: str, project: std.json.Value, asked: str, current: str, 
 /// and without a fit there are no numbers.
 priv fn runs_build(root: str, project: std.json.Value, note: RunNote, key: str) -> RunsBuild needs { std.sys.Fs } {
     try {
-        let bytes = kiln.host.read_bytes("${runs_earlier(root, project, note.rules)?}/game.wasm")?
+        let bytes = kiln.host.read_bytes("${kiln.play.runs_earlier(root, project, note.rules)?}/game.wasm")?
         let m = kiln.wasm.read(bytes)?
-        let names = if runs_measures(m, bytes, project, note.metrics)? { note.metrics.clone() } else { [] }
+        let names = if kiln.play.runs_measures(m, bytes, project, note.metrics)? { note.metrics.clone() } else { [] }
         RunsBuild { key: key.clone(), bytes, m, names, gone: "" }
     } catch { kiln.base.Invalid { message } => RunsBuild { key: key.clone(), bytes: [], m: kiln.wasm.Module {}, names: [], gone: message } }
 }
 
-priv fn runs_replay(project: std.json.Value, note: RunNote, build: RunsBuild) -> RunsPlayed needs { std.sys.Fs } {
-    if build.gone != "" { return RunsPlayed { unread: build.gone.clone() } }
-    try { runs_rounds(build.m, build.bytes, project, build.names, kiln.base.tape_open(kiln.build.tape_format(project), kiln.host.read_bytes(note.file)?)?)? }
-        catch { kiln.base.Invalid { message } => RunsPlayed { unread: message } }
+priv fn runs_replay(project: std.json.Value, note: RunNote, build: RunsBuild) -> kiln.play.RunsPlayed needs { std.sys.Fs } {
+    if build.gone != "" { return kiln.play.RunsPlayed { unread: build.gone.clone() } }
+    try { kiln.play.runs_rounds(build.m, build.bytes, project, build.names, kiln.base.tape_open(kiln.build.tape_format(project), kiln.host.read_bytes(note.file)?)?)? }
+        catch { kiln.base.Invalid { message } => kiln.play.RunsPlayed { unread: message } }
 }
 
 // ---- Earlier builds ----

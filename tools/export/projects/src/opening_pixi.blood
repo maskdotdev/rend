@@ -146,7 +146,7 @@ priv fn opening_captured(mut c: kiln.host.Chrome, file: str) -> Vec<OpeningArt> 
     let out: Vec<OpeningArt> = []
     for i in 0..held.len() {
         let one = held.at(i) ?? .Null
-        let art = OpeningArt { width: explain_number(kiln.base.field(one, "width")), levels: [] }
+        let art = OpeningArt { width: kiln.play.explain_number(kiln.base.field(one, "width")), levels: [] }
         let levels = kiln.base.field(one, "levels")
         for n in 0..levels.len() { art.levels.push(kiln.base.unbase64((levels.at(n) ?? .Null).as_str() ?? "") ?? fail opening_wrong("A picture arrived damaged")) }
         out.push(art)

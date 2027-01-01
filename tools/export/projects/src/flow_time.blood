@@ -117,7 +117,7 @@ priv fn flow_refresh(m: FlowMeter) -> u64 {
     flow_middle(gaps)
 }
 
-priv fn flow_ms(time: u64) -> str { report_fixed(time.to_f64() / 1000.0, 2) }
+priv fn flow_ms(time: u64) -> str { kiln.play.report_fixed(time.to_f64() / 1000.0, 2) }
 
 /// A sample as JSON, with the levels that each stop ended with.
 priv fn flow_json(m: FlowMeter, sums: [FlowSums], head: str, refresh: u64, card: u64) -> str {
@@ -147,7 +147,7 @@ priv fn flow_measured(mut c: kiln.host.Chrome, file: str, size: u64, rooms: bool
     let said = c.say(tab, if rooms { FLOW_REPLAY } else { FLOW_WALK })?
     if said != "done" { fail flow_wrong("$file stopped. $said") }
     chrome_meter(mut c, tab, mut m)?
-    let card = explain_number(c.ask(tab, "document.getElementById(\"game\").getContext(\"webgl2\").getError()")?)
+    let card = kiln.play.explain_number(c.ask(tab, "document.getElementById(\"game\").getContext(\"webgl2\").getError()")?)
     let _ = c.go(tab, "about:blank")?
     (m, card)
 }
@@ -169,7 +169,7 @@ priv fn flow_column(sums: [FlowSums], unit: f64, places: u64, of: |FlowSums| -> 
     let list: Vec<u64> = [of(sum) for sum in sums]
     let most = 0u64
     for one in list { most = std.num.max(most, one) }
-    let cells: Vec<str> = [if places == 0 { "${(one.to_f64() / unit + 0.5).to_u64()}" } else { report_fixed(one.to_f64() / unit, places) } for one in [flow_middle(list), most]]
+    let cells: Vec<str> = [if places == 0 { "${(one.to_f64() / unit + 0.5).to_u64()}" } else { kiln.play.report_fixed(one.to_f64() / unit, places) } for one in [flow_middle(list), most]]
     std.text.join(cells, "/")
 }
 
@@ -220,6 +220,6 @@ pub fn flow_time(args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     }
     if samples.is_empty() { fail flow_wrong("The folders have no route-SIZE.html or foxfire-SIZE.html for these sizes") }
     let lines: Vec<str> = ["Each cell is the median and the worst."]
-    explain_table(flow_table(samples, o), mut lines)
+    kiln.play.explain_table(flow_table(samples, o), mut lines)
     "${std.text.join(lines, "\n")}\n"
 }

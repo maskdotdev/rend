@@ -2,7 +2,7 @@
 // Keep the original, the pictures and the player's own recording together, even when a comparison fails.
 namespace projects
 
-priv fn launch_evidence(root: str, q: Query, target: str, parent: str) -> std.json.Value
+priv fn launch_evidence(root: str, q: kiln.play.Query, target: str, parent: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let bytes = kiln.base.tape_whole(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?)?
     let tape = kiln.base.tape_open(kiln.build.tape_format(q.project), bytes)?
@@ -95,7 +95,7 @@ priv fn replay_surfaces(names: [str], length: u64) -> Vec<(u64, u64)> fails { ki
         if parts.len() != 2 { fail bad }
         let tick = std.num.parse_u64(parts[0]) ?? fail bad
         let alpha = std.num.parse_u64(parts[1]) ?? fail bad
-        if tick > length || alpha > PICTURE_FULL || stem != "$tick-$alpha" { fail bad }
+        if tick > length || alpha > kiln.play.PICTURE_FULL || stem != "$tick-$alpha" { fail bad }
         shots.push((tick, alpha))
     }
     shots.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
@@ -110,14 +110,14 @@ priv fn replay_mac(root: str, project: std.json.Value, app: str, file: str, fold
     let names = [entry.name.clone() for entry in kiln.host.list(folder)?]
     let shots = replay_surfaces(names, tape.length.to_u64())?
     let packed = kiln.base.truthy(kiln.base.field(project, "presentation"))
-    let witness = witness_open(root, project, tape)?
-    defer witness_close(move witness)
+    let witness = kiln.play.witness_open(root, project, tape)?
+    defer kiln.play.witness_close(move witness)
     let most = 0.0f64
     for (tick, alpha) in shots {
         let name = "$tick-$alpha"
         let pixels = kiln.host.read_bytes("$folder/$name.bgra")?
         let packets: Vec<u8> = if packed { kiln.host.read_bytes("$folder/$name.packets")? } else { [] }
-        most = std.f64.max(most, witness_check(mut witness, tape, tick, alpha, [], pixels, packets, "Mac at $name", true)?)
+        most = std.f64.max(most, kiln.play.witness_check(mut witness, tape, tick, alpha, [], pixels, packets, "Mac at $name", true)?)
     }
     let out = std.json.object()
     out.push("clock", kiln.base.string_value("real time"))

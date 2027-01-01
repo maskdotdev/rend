@@ -467,7 +467,7 @@ priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { kiln.
 priv fn dev_copy(root: str, name: str, room: str = "orchard") -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let home = ".rend/qa/$name"
     let seen: Set<str> = Set.new()
-    let files: Vec<Watched> = []
+    let files: Vec<kiln.play.Watched> = []
     dev_below("$root/tests/games/orchard", mut seen, mut files)
     for file in files {
         let to = file.path.replace("$root/tests/games/orchard", "$root/$home")

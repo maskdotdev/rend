@@ -138,7 +138,7 @@ priv fn quilt_build(root: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.
 priv fn quilt_list(p: Pond, ticks: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let reel = p.reel([])?
     for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
-    picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256)?
 }
 
 /// One picture with its smaller copies, from 0 to 1, worked out apart from every renderer.

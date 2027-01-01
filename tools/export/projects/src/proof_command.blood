@@ -226,7 +226,7 @@ priv fn proof_span_value(span: ProofSpan) -> std.json.Value {
     let out = std.json.object()
     out.push("pictures", .from_u64(span.count))
     for (name, value) in [("seconds", span.ms / 1000.0), ("p50", span.p50), ("p95", span.p95), ("worst", span.worst), ("missedPercent", proof_share(span) * 100.0)] {
-        out.push(name.clone(), report_round(value, 2))
+        out.push(name.clone(), kiln.play.report_round(value, 2))
     }
     out.push("missed", .from_u64(span.missed))
     out.push("over100ms", .from_u64(span.stalls))

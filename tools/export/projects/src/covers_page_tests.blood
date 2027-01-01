@@ -78,7 +78,7 @@ priv fn covers_frame(mut c: kiln.host.Chrome, tab: str) -> CoversFrame needs { s
 /// How often a list paints its stage, in all and with dust, as ./rend replay --paint counts it.
 priv fn covers_area(list: [u8]) -> (f64, f64) {
     let sums = Vec.filled(256, 0.0)
-    paint_add(list, mut sums)
+    kiln.play.paint_add(list, mut sums)
     let total = 0.0
     for one in sums { total += one }
     (total, sums[COVERS_DUST])
@@ -159,7 +159,7 @@ priv fn covers_pixels(list: [u8], i: u64, size: [u8]) -> [u64; 4] {
     for n in 0..4u64 {
         let side = n % 2
         let (pixels, stage) = if side == 0 { (w, stage_w) } else { (h, stage_h) }
-        let edge = paint_place(kiln.build.module_word(list, at, side)) + (if n < 2 { -half[side] } else { half[side] })
+        let edge = kiln.play.paint_place(kiln.build.module_word(list, at, side)) + (if n < 2 { -half[side] } else { half[side] })
         let on = std.num.clamp((edge * pixels.to_f64() / stage.to_f64() - 0.501953125).ceil(), 0.0, pixels.to_f64()).to_u64()
         out[n] = on + if side == 0 { (across - w) / 2 } else { (down - h) / 2 }
     }

@@ -211,7 +211,7 @@ priv fn siege_import(root: str, cwd: str, file: str) -> (Vec<u8>, std.json.Value
     let dir = rift_draft("$root/.rend/siege/recording")?
     defer { kiln.host.remove(dir) ?? () }
     kiln.host.publish("$dir/script", siege_bytes(kiln.base.field(told, "words")))?
-    let run = run_recording(root, exe, [kiln.base.field(told, "seed").encode(), "0", "1", "$dir/script", "$dir/new"])?
+    let run = kiln.play.run_recording(root, exe, [kiln.base.field(told, "seed").encode(), "0", "1", "$dir/script", "$dir/new"])?
     let ended = kiln.base.field(run, "metrics")
     let same = kiln.base.text(told, "digest") == "${siege_hex(ended, "digestHigh")}${siege_hex(ended, "digestLow")}" &&
         kiln.base.text(told, "verdict") == SIEGE_VERDICTS[std.num.min(kiln.build.stage_number(ended, "phase", 0), 2u64)]
@@ -312,7 +312,7 @@ priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str]
     }
     let seed: Option<u64> = .None
     if given.values.lookup("--seed") is .Some(text) {
-        seed = .Some(export_whole(text, PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
+        seed = .Some(export_whole(text, kiln.play.PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
     }
     // The tour belongs to the larger battles.
     let at = if demo && ask.size == 0 { 1u64 } else { ask.size }

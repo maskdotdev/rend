@@ -28,7 +28,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let root = args[0].clone()
     let cwd = args[1].clone()
     let op = args[2].clone()
-    if op == "playtest" { return playtest(root, cwd, args[3..])? }
+    if op == "playtest" { return kiln.play.playtest(root, cwd, args[3..])? }
     if op == "run" { return launch_command(root, cwd, args[3..])? }
     if op == "render" {
         let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
@@ -84,7 +84,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "app-header" && args.len() == 3 { return kiln.build.app_header(kiln.build.player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return kiln.build.html_picture_paths(root, kiln.build.player_settings()?)?.encode() }
     if op == "art-build" && args.len() == 3 { return kiln.build.art_build(root, kiln.build.player_settings()?)? }
-    if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return frame_command(root, cwd, kiln.build.player_settings()?, args[3..])? }
+    if op == "draw-frame" && args.len() >= 5 && args.len() % 2 == 1 { return kiln.play.frame_command(root, cwd, kiln.build.player_settings()?, args[3..])? }
     if op == "art-icon" && args.len() == 3 { return kiln.build.art_icon(root, kiln.build.player_settings()?)? }
     if op == "app-build" && args.len() == 3 {
         let asked = kiln.build.player_settings()?
@@ -177,7 +177,7 @@ priv fn run(args: [str]) -> u8
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
                 else if kiln.base.among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], kiln.build.diagnose_args(args)[3..])? }
                 else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
-                else { assessment_command(args[0], args[1], args[2], args[3..])? }
+                else { kiln.play.assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
         }

@@ -62,7 +62,7 @@ priv struct Dev {
     heard: str = "", refused: str = "", // the last revision that the app spoke of, and why it kept another
     current: DevRevision = DevRevision {},
     page: Option<DevPage> = .None, waiting: Vec<u64> = [], // the connections that wait for a page
-    files: Vec<Watched> = [], edited: bool = false, failed: Option<str> = .None,
+    files: Vec<kiln.play.Watched> = [], edited: bool = false, failed: Option<str> = .None,
     due: u64 = 0, looked: u64 = 0, pause: u64 = DEV_LOOK, asked: u64 = 0,
     stopping: bool = false,
     live: Live = Live {},
@@ -248,7 +248,7 @@ priv fn dev_built(text: str, last: str) -> DevBuilt needs { std.sys.Fs } fails {
 
 /// Decides what becomes of a build that ended. An edit in the meantime starts another one, and hides a failure of this.
 priv fn dev_take(mut s: Dev, built: Option<DevBuilt>, wrong: str, now: u64) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let again = watch_changed(s.files)
+    let again = kiln.play.watch_changed(s.files)
     if built is .Some(one) {
         if one.next.revision == s.current.revision {
             s.edited = again
@@ -275,7 +275,7 @@ priv fn dev_edits(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, 
     if now < s.due || dev_pinned(s) || dev_runs(run, .Build) { return }
     if !s.edited {
         if now < s.looked + s.pause && s.failed.is_none() { return }
-        let changed = watch_changed(s.files)
+        let changed = kiln.play.watch_changed(s.files)
         s.looked = std.sys.Clock.now()
         // A look at a large folder takes a while. Rest much longer than that.
         s.pause = std.num.max(DEV_LOOK, 20 * (s.looked - now))
@@ -289,7 +289,7 @@ priv fn dev_edits(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, 
     // Look first, so that an edit during the build is one more. While export.json is broken, the files of the last
     // build that could be read decide.
     let last = s.files.clone()
-    s.files = dev_watch(s.root, s.game) catch { kiln.base.Invalid { .. } => [watch_file(file.path) for file in last] }
+    s.files = dev_watch(s.root, s.game) catch { kiln.base.Invalid { .. } => [kiln.play.watch_file(file.path) for file in last] }
     dev_build_start(s, mut run)?
 }
 
@@ -378,7 +378,7 @@ priv fn dev_children(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Pr
             for (link, reply) in dev_packed(mut s, made, wrong) { kiln.host.serve_answer(mut run.server[0], link, reply) }
         } else if kind == .Pack {
             let made = try { dev_read(s.root, output)? } catch { kiln.base.Invalid { message } => { wrong = message; "" } }
-            dev_packed_app(mut s, about.revision, made, wrong, s.edited || dev_runs(run, .Build) || watch_changed(s.files))
+            dev_packed_app(mut s, about.revision, made, wrong, s.edited || dev_runs(run, .Build) || kiln.play.watch_changed(s.files))
         } else if kind == .Room { dev_room_over(mut s, output, std.sys.Clock.now()) }
         else if kind == .Line { fail kiln.base.Invalid { message: "The bad line broke. ${output.stderr.trim()}".trim().clone() } }
         else if kind == .App && s.bundle == "" {

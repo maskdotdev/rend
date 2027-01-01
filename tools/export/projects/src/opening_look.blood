@@ -117,8 +117,8 @@ priv fn opening_quality(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
         if shot.width != OPENING_WIDTH || shot.height != OPENING_HEIGHT { fail opening_wrong("${page.name}: the picture has ${shot.width} × ${shot.height} pixels") }
         shots.push(shot)
         let seen = opening_compared(shots[shots.len() - 1], shots[0], ideal)
-        table.push([page.name.clone(), report_fixed(seen.error, 2), "${report_fixed(seen.noise, 2)} dB", report_fixed(seen.right.0, 2), report_fixed(seen.right.1, 2),
-            report_fixed(seen.left.0, 2), report_fixed(seen.left.1, 2)])
+        table.push([page.name.clone(), kiln.play.report_fixed(seen.error, 2), "${kiln.play.report_fixed(seen.noise, 2)} dB", kiln.play.report_fixed(seen.right.0, 2), kiln.play.report_fixed(seen.right.1, 2),
+            kiln.play.report_fixed(seen.left.0, 2), kiln.play.report_fixed(seen.left.1, 2)])
     } }
     let said = kiln.host.chrome_close(move c)
     if done is .Err(kiln.base.Invalid { message }) { fail opening_wrong("$message $said".trim()) }

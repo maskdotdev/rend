@@ -1,0 +1,210 @@
+namespace kiln.play
+
+priv fn explained(report: str) -> str fails { std.json.Bad } {
+    describe_inspection(std.json.Value.parse(report)?, "games/grove", "a.rfr", "b.rfr")
+}
+
+priv fn explain_lines(lines: Vec<str>) -> str { std.text.join(lines, "\n") }
+
+test "a moment shows its inputs, what changed and the world" {
+    let text = explained(r#"{"game":"grove","rules":"0123456789ab","seed":7,"profile":0,"outcome":"loss","metrics":{"fruit":3,"pace":1.50},"hash":9,"inputs":400,"verified":true,
+        "at":{"tick":200,"by":{"keys":1,"names":"left"},"input":{"keys":3,"names":"left+right","x":-4,"y":0},"events":[{"id":3,"level":0},{"id":4,"level":2}],
+        "outcome":"running","hash":1,"changed":{"tick":[199,200],"on":[false,true]},"changedLeftOut":5,
+        "world":{"tick":200,"lights[0].x":1.0,"lights[0].y":-2.5,"trail[0]":4,"trail[1]":5,"grid[0][0]":true,"grid[0][1]":false,"pad.at.x":1,"late":"18446744073709551615"},
+        "leftOut":{"trail":7984}}}"#)?
+    assert text == explain_lines([
+        "grove seed 7, lost after 400 inputs, fruit 3, pace 1.5. Rules 0123456789ab",
+        "Moment 200 of 400, 3.3 s. Input 199 was left, events 3, 4 (level 2). Input 200 is left+right at -4,0.",
+        "Input 199 changed",
+        "  tick 199 -> 200  on false -> true",
+        "  and 5 more fields",
+        "World",
+        "  tick 200  late 18446744073709551615",
+        "  lights[0]: x 1  y -2.5",
+        "  trail: 4  5",
+        "  grid[0]: true  false",
+        "  pad.at: x 1",
+        "  trail has 7984 more entries. See all with --fields 'trail' or one with --fields 'trail[16]'",
+    ])
+}
+
+test "the first and the last moment say so" {
+    let first = explained(r#"{"game":"grove","rules":"ab","seed":7,"profile":2,"outcome":"running","inputs":9,
+        "at":{"tick":0,"input":{"names":"none"},"events":[],"world":{"x":1}}}"#)?
+    assert first == explain_lines(["grove seed 7 profile 2, still running after 9 inputs. Rules ab", "Moment 0 of 9, 0.0 s. Input 0 is none.", "World", "  x 1"])
+    let last = explained(r#"{"game":"grove","rules":"ab","seed":7,"profile":0,"outcome":"win","inputs":9,
+        "at":{"tick":9,"by":{"names":"A","x":0,"y":5},"events":[{"id":1,"level":0}],"changed":{},"world":{"x":1}}}"#)?
+    assert last == explain_lines(["grove seed 7, won after 9 inputs. Rules ab", "The end, after input 8: A at 0,5, events 1.",
+        "Input 8 changed none of these fields.", "World", "  x 1"])
+    // JavaScript cannot describe a recording without inputs. This one can.
+    let empty = explained(r#"{"game":"grove","rules":"ab","seed":7,"outcome":"running","inputs":0,"at":{"tick":0,"events":[],"world":{"x":1}}}"#)?
+    assert empty.contains("\nThe end, before any input.\nWorld\n")
+}
+
+test "long lines wrap where JavaScript wraps them" {
+    let ten = "0123456789"
+    let long = ten.repeat(9)
+    let lines: Vec<str> = []
+    // 2 + 10 + 2 + 86 is exactly 100, and one more is too long.
+    explain_wrap([ten.clone(), long[0..86].clone(), "z"], "  ", "    ", mut lines)
+    assert lines == ["  $ten  ${long[0..86]}", "    z"]
+    lines = []
+    explain_wrap([ten.clone(), long[0..87].clone()], "  ", "    ", mut lines)
+    assert lines == ["  $ten", "    ${long[0..87]}"]
+    // A line that is no longer than the heading takes another part, however long.
+    lines = []
+    explain_wrap([long.clone(), "ab", long.clone()], "  heading: ", "  ", mut lines)
+    assert lines == ["  heading: $long", "  ab  $long"]
+    // Characters outside the first plane count twice.
+    lines = []
+    explain_wrap(["😀".repeat(5), long[0..86].clone(), "z"], "  ", "  ", mut lines)
+    assert lines.len() == 2 && lines[1] == "  z"
+    lines = []
+    explain_wrap([], "  ", "  ", mut lines)
+    assert lines == [""]
+}
+
+test "a condition lists where it starts" {
+    let text = explained(r#"{"game":"grove","rules":"ab","seed":7,"profile":0,"outcome":"loss","inputs":400,"when":"hurt > 1","starts":2,"moments":13,
+        "spans":[{"from":0,"to":1,"values":{"hurt":2}},{"from":120,"to":132,"by":{"names":"left","x":3,"y":4},"values":{"hurt":2,"x":-1}}],"ranges":{"hurt":[0,2]}}"#)?
+    assert text == explain_lines([
+        "grove seed 7, lost after 400 inputs. Rules ab",
+        "'hurt > 1' starts to hold 2 times and holds at 13 of 401 moments.",
+        "  moment      time   fields as it starts  input before",
+        "  0           0.0 s  hurt 2",
+        "  120 to 131  2.0 s  hurt 2, x -1         by left at 3,4",
+    ])
+    let never = explained(r#"{"game":"grove","rules":"ab","seed":7,"outcome":"loss","inputs":400,"when":"hurt > 5","starts":0,"moments":0,"spans":[],"ranges":{"hurt":[0,2],"x":[4,4.0]}}"#)?
+    assert never.ends_with("\n'hurt > 5' never holds at any of 401 moments.\n  hurt runs from 0 to 2\n  x is always 4")
+}
+
+test "a condition shows sixteen starts" {
+    let spans: Vec<str> = []
+    for i in 0..18u64 { spans.push("{\"from\":${i * 2},\"to\":${i * 2 + 1},\"by\":{\"names\":\"none\"},\"values\":{\"x\":$i}}") }
+    let text = explained("{\"game\":\"grove\",\"rules\":\"ab\",\"seed\":7,\"outcome\":\"loss\",\"inputs\":99,\"when\":\"x changed\",\"starts\":18,\"moments\":18,\"spans\":[${std.text.join(spans, ",")}],\"ranges\":{}}")?
+    assert text.contains("  30      0.5 s  x 15                 by none\n") && text.ends_with("\n  and 2 more in --json") && !text.contains("x 16")
+    let once = explained(r#"{"game":"grove","seed":7,"outcome":"loss","inputs":9,"when":"x","starts":1,"moments":1,"spans":[{"from":3,"to":4,"by":{"names":"none"},"values":{"x":1}}]}"#)?
+    assert once.contains("\n'x' starts to hold once and holds at 1 of 10 moments.\n")
+}
+
+test "a track has steps, turns or ranges" {
+    let text = explained(r#"{"game":"grove","rules":"ab","seed":7,"outcome":"loss","inputs":400,"track":{
+        "seed":{"min":[0,7],"max":[0,7],"changes":0,"steps":[[0,7]],"values":[7]},
+        "hearts":{"min":[90,1],"max":[0,3],"changes":2,"steps":[[0,3],[40,2],[90,1]],"values":[3]},
+        "x":{"min":[5,-1.5],"max":[9,8],"changes":40,"turns":[[0,2],[5,-1.5],[9,8]],"least":0.0371,"values":[2]},
+        "y":{"min":[5,-1],"max":[9,8],"changes":13,"turns":[[0,2],[9,8]],"values":[2]},
+        "z":{"min":[5,0],"max":[9,8],"changes":300,"ranges":[[0,0,8],[33,4,4]],"values":[2]}}}"#)?
+    assert text == explain_lines([
+        "grove seed 7, lost after 400 inputs. Rules ab",
+        "Each value with the moment it starts at.",
+        "  seed: always 7",
+        "  hearts: 3 @0  2 @40  1 @90",
+        "  x: 2 @0  -1.5 @5  8 @9",
+        "    from -1.5 to 8, 40 changes. Turns of 0.0371 or less are left out",
+        "  y: 2 @0  8 @9",
+        "    from -1 to 8, 13 changes",
+        "  z: 0..8 @0  4 @33",
+        "    from 0 to 8, 300 changes. It turns too often to list, so this is its range from each of these moments on",
+    ])
+}
+
+test "two recordings compare" {
+    let text = explained(r#"{"game":"grove","compared":"recordings","sides":[
+        {"rules":"ab","seed":7,"profile":0,"outcome":"loss","metrics":{"fruit":3},"inputs":400,"recorded":true},
+        {"rules":"ab","seed":8,"profile":1,"outcome":"win","inputs":90,"recorded":true}],"verified":true,"moments":91,
+        "inputs":{"tick":60,"a":{"names":"left"},"b":null},
+        "worlds":{"tick":61,"by":[{"names":"left"},{"names":"right","x":1,"y":2}],"count":30,"fields":{"x":[1,-10],"lights[3].y":[0.5,2]}},
+        "spread":[{"tick":62,"differ":4,"added":["a","b"]},{"tick":70,"differ":30,"added":["c","d","e","f","g","h","i","j","k"],"more":2}],
+        "stretches":[[61,62],[70,91]]}"#)?
+    assert text == explain_lines([
+        "grove, two recordings",
+        "  A  a.rfr, seed 7, lost after 400 inputs, fruit 3",
+        "  B  b.rfr, seed 8 profile 1, won after 90 inputs",
+        "The inputs first differ at input 60, 1.0 s. A has left. B has nothing, the recording ends.",
+        "The worlds first differ at moment 61, 1.0 s, made by input 60: left in A and right at 1,2 in B.",
+        "  field        A    B",
+        "  x            1    -10",
+        "  lights[3].y  0.5  2",
+        "  and 28 more fields",
+        "Then it spreads.",
+        "  moment  differ  for the first time",
+        "  62      4       a, b",
+        "  70      30      c, d, e, f, g, h, i, j and 3 more",
+        "They differ at moments 61, 70 to 90. Both have 91 moments.",
+    ])
+    let same = explained(r#"{"game":"grove","compared":"recordings","only":"x","sides":[{"seed":7,"outcome":"win","inputs":9},{"seed":7,"outcome":"win","inputs":9}],
+        "moments":10,"inputs":null,"worlds":null}"#)?
+    assert same.ends_with("\nThe inputs are the same.\nThe chosen fields never differ in 10 shared moments.")
+}
+
+test "one recording compares under two builds" {
+    let text = explained(r#"{"game":"grove","compared":"rules","sides":[
+        {"rules":"old","seed":7,"profile":3,"outcome":"loss","inputs":400,"recorded":true},{"rules":"new","seed":7,"profile":3,"outcome":"trapped","inputs":90,"recorded":false}],
+        "moments":91,"worlds":{"tick":0,"count":1,"fields":{"x":[1,2]}},"spread":[],"stretches":[[0,1]],
+        "missing":{"a":["fresh"],"b":["1","2","3","4","5","6","7","8","9"]}}"#)?
+    assert text == explain_lines([
+        "grove, one recording under two builds, seed 7",
+        "  A  rules old, lost after 400 inputs, as recorded",
+        "  B  rules new, trapped after 90 inputs",
+        "Only B has fresh.",
+        "Only A has 1, 2, 3, 4, 5, 6, 7, 8 and 1 more.",
+        "The worlds first differ at moment 0, 0.0 s, before any input.",
+        "  field  A  B",
+        "  x      1  2",
+        "They differ at moment 0. Both have 91 moments.",
+    ])
+}
+
+test "a long difference is cut short" {
+    let spread: Vec<str> = []
+    let stretches: Vec<str> = []
+    for i in 0..14u64 { spread.push("{\"tick\":${i + 2},\"differ\":2,\"added\":[\"f$i\"]}") }
+    for i in 0..10u64 { stretches.push("[${i * 10 + 1},${i * 10 + 2 + i % 2}]") }
+    let text = explained("{\"game\":\"grove\",\"compared\":\"rules\",\"sides\":[{\"rules\":\"a\",\"seed\":7,\"outcome\":\"loss\",\"inputs\":9},{\"rules\":\"b\",\"seed\":7,\"outcome\":\"loss\",\"inputs\":9}],\"moments\":900,\"worlds\":{\"tick\":1,\"by\":[{\"names\":\"up\"},{\"names\":\"up\"}],\"count\":1,\"fields\":{\"x\":[1,2]}},\"spread\":[${std.text.join(spread, ",")}],\"stretches\":[${std.text.join(stretches, ",")}],\"stopped\":93}")?
+    assert text.contains(", made by input 0: up.\n") && text.contains("  f11\n  and 2 more moments in --json\n")
+    assert text.ends_with("\nThey differ at moments 1 to 1, then after others 21, 31 to 32, 41, 51 to 52, 61, 71 to 72, 81, 91 to 92. This stopped looking there, after 600 of them.")
+}
+
+priv const EXPLAIN_LOST: str = r#"{"game":"grove","rules":"ab","seed":7,"profile":0,"outcome":"loss","inputs":400,"why":{"over":390,
+    "final":{"changed":{"hearts":[1,0]},"events":[{"id":2,"level":0}]},"policy":"daring","tries":41,"ticks":9000,"ms":1250,"finished":true,CHANGE}}"#
+
+test "why ends in a fork to repeat" {
+    let report = EXPLAIN_LOST.replace("CHANGE", r#""open":{"at":300,"inputs":500,"skipped":2},
+        "change":{"at":330,"from":{"names":"left"},"to":{"names":"left+up","x":1,"y":2},"skipped":0,"fork":{"outcome":"win","inputs":612,"metrics":{"fruit":9}}}"#)
+    assert explained(report)? == explain_lines([
+        "grove seed 7, lost after 400 inputs. Rules ab",
+        "Input 389 lost it, 6.5 s, events 2. It changed",
+        "  hearts 1 -> 0",
+        "The last input whose change wins is 330, 5.5 s, 60 before the end.",
+        "Hold left+up at 1,2 there and not left, and daring, playing on from there, won after 612 inputs, fruit 9. Prove it:",
+        "  ./rend fork games/grove a.rfr --at 330 --keys left+up --policy daring",
+        "Without a change, daring still wins from moment 300, 5.0 s, and from none tried after it, skipping up to 2 between two tries.",
+        "This is evidence from 41 tries with daring in 1.3 s, not proof. A better player might win from later.",
+    ])
+    let quoted = describe_inspection(std.json.Value.parse(report)?, "", "my run's.rfr", "")
+    assert quoted.contains("\n  ./rend fork grove 'my run'\\''s.rfr' --at 330 ")
+}
+
+test "why says when nothing helped" {
+    let nothing = EXPLAIN_LOST.replace("CHANGE", r#""change":{"at":null,"back":12,"skipped":3},"open":{"at":null,"back":0,"skipped":0}"#)
+    let text = explained(nothing.replace("\"finished\":true", "\"finished\":false"))?
+    assert text.contains("\nNo other input at any moment tried back to 12, skipping up to 3 between two tries let daring win.\n")
+    assert text.contains("\nWithout a change, daring wins from no moment tried back to 0.\nTime ran out before the search was complete. Give it more with --seconds N.\nThis is evidence")
+    // The search for a change can use up the time, and then nothing is known about playing on without one.
+    let late = explained(EXPLAIN_LOST.replace("CHANGE", r#""change":{"at":null,"back":12,"skipped":0}"#))?
+    assert !late.contains("Without a change")
+}
+
+test "files are quoted for a shell only when they need it" {
+    for pair in [("runs/a-1_b.rfr", "runs/a-1_b.rfr"), ("a b", "'a b'"), ("é", "'é'"), ("", "''"), ("it's", "'it'\\''s'")] {
+        assert kiln.base.shell_word(pair.0) == pair.1
+    }
+}
+
+test "numbers print as JavaScript prints them" {
+    let numbers: Vec<(f64, str)> = [(1e-7, "1e-7"), (0.000001, "0.000001"), (0.00001234, "0.00001234"), (-2.5e-9, "-2.5e-9"), (0.1, "0.1"), (50.1, "50.1"),
+        (-0.0, "0"), (1.0, "1"), (-1200.0, "-1200"), (9007199254740992.0, "9007199254740992"), (1152921504606846976.0, "1152921504606847000"),
+        (1e20, "100000000000000000000"), (123456789012345680000.0, "123456789012345680000"), (1e21, "1e+21"), (1.5e300, "1.5e+300")]
+    for pair in numbers { assert kiln.base.show(std.json.Value.from_f64(pair.0)) == pair.1 }
+    assert kiln.base.show(std.json.Value.parse("2.50e1")?) == "25"
+}

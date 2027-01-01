@@ -1,0 +1,198 @@
+namespace kiln.play
+
+priv fn play_manifest(more: str) -> str {
+    let base = r#""id":"org.example.moth","title":"Moth","display":"Moth","description":"Fly.","renderer":"quads","width":640,"height":360,"presentation":{"quads":2048},"keys":7,"bindings":{"Space":4},"controls":{"primary":4},"save":{"mac":"Moth","web":"org.example.moth.best"},"metrics":{"score":"sum"},"tape":{"magic":["MOT1"],"extension":"moth","profile":15}"#
+    "{${base}${more}}"
+}
+
+/// Moth has two agents and fits the screen. Ant has one agent, elf none. Bee lives elsewhere.
+priv fn play_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    kiln.fixtures.put_file("/repo/examples/moth/export.json", play_manifest(r#","policies":["pilot","still"],"screen":{"min":[320,200],"max":[1440,900]}"#))?
+    kiln.fixtures.put_file("/repo/examples/ant/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/repo/examples/elf/export.json", play_manifest(r#","policies":[]"#))?
+    kiln.fixtures.put_file("/repo/examples/wasp/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/games/bee/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/games/bee/package.blood", "Package { name: \"bee\", caps: [] }")?
+    kiln.fixtures.put_file("/games/old.moth", "taken")?
+}
+
+priv fn play_ask(line: str) -> PlayOptions needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
+    play_options("/repo", "/games", kiln.fixtures.split_args(line), 10)?
+}
+
+priv fn play_said(line: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let o = play_ask(line)?
+        "seed ${o.seed} policy ${o.policy} ticks ${o.ticks} count ${o.count} jobs ${o.jobs} inputs [${o.inputs}] save [${o.save}] against [${o.against}] ${o.watch} ${o.json}"
+    } catch { kiln.base.Invalid { message } => message }
+}
+
+priv fn play_expect(rows: [(str, str)]) needs { std.sys.Fs, std.sys.Env } {
+    for row in rows {
+        let got = play_said(row.0)
+        if got != row.1 { dbg((row.0.clone(), got.clone())) }
+        assert got == row.1
+    }
+}
+
+test "play: runs, scripts and batches with their defaults" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        play_expect([
+            ("ant", "seed 1 policy 0 ticks 14400 count 0 jobs 1 inputs [] save [] against [] false false"),
+            ("--policy still moth --seed=7 --ticks 216000 --save new.moth", "seed 7 policy 1 ticks 216000 count 0 jobs 1 inputs [] save [/games/new.moth] against [] false false"),
+            ("moth --policy pilot --policy still --seed 4294967295", "seed 4294967295 policy 1 ticks 14400 count 0 jobs 1 inputs [] save [] against [] false false"),
+            ("ant --trials 100000", "seed 1 policy 0 ticks 14400 count 100000 jobs 8 inputs [] save [] against [] false false"),
+            ("ant --trials 3 --ticks 36000 --against abc123", "seed 1 policy 0 ticks 36000 count 3 jobs 3 inputs [] save [] against [abc123] false false"),
+            ("ant --trials 100 --jobs 64 --watch --json", "seed 1 policy 0 ticks 14400 count 100 jobs 64 inputs [] save [] against [] true true"),
+            ("ant --trials 2 --seed 4294967294", "seed 4294967294 policy 0 ticks 14400 count 2 jobs 2 inputs [] save [] against [] false false"),
+            ("elf --inputs ../steps.json --seed 0 --save /tmp/a", "seed 0 policy 0 ticks 0 count 0 jobs 1 inputs [/steps.json] save [/tmp/a] against [] false false"),
+            ("ant --inputs a --watch --json --against b", "seed 1 policy 0 ticks 0 count 0 jobs 1 inputs [/games/a] save [] against [] false false"),
+            ("--seed 2 -- ant", "seed 2 policy 0 ticks 14400 count 0 jobs 1 inputs [] save [] against [] false false"),
+        ])
+        assert play_options("/repo", "/", ["ant", "--trials", "9"], 2)?.jobs == 2
+        assert play_options("/repo", "/", ["ant", "--trials", "9"], 0)?.jobs == 1
+    }
+}
+
+test "play: a mistake in the arguments is named" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        let check = "Check the arguments with ./rend playtest"
+        play_expect([
+            ("", "Name a game to play. $check GAME --help"),
+            ("--seed 3", "Name a game to play. $check GAME --help"),
+            ("moth pilot", "playtest takes one game, but 'pilot' follows moth. $check moth --help"),
+            ("ant -- --seed", "playtest takes one game, but '--seed' follows ant. $check ant --help"),
+            ("ant --polcy solo", "playtest has no --polcy option. See ./rend playtest --help"),
+            ("ant --demo", "playtest has no --demo option. See ./rend playtest --help"),
+            ("ant --at=4", "playtest has no --at option. See ./rend playtest --help"),
+            ("ant -x", "playtest has no -x option. See ./rend playtest --help"),
+            ("ant --watch=yes", "--watch takes no value"),
+            ("ant --seed", "--seed needs a value"),
+            ("ant --policy --json", "--policy needs a value before --json. If that is the value, write --policy=--json"),
+            ("ant --save -run", "--save needs a value before -run. If that is the value, write --save=-run"),
+            ("ant --save=", "--save needs a file name"),
+            ("ant --patch=", "--patch needs a file name"),
+            ("ant --save old.moth", "/games/old.moth already exists. Choose a new file."),
+            ("ant --patch p --trials 2 --watch", "--watch follows the game's own files. Apply the patch first"),
+            ("missing", "No offline export at examples/missing/export.json. Try foxfire or riftfall."),
+            ("./moth", "There is no game at /games/moth. Use the name of a game under examples/ or a folder with package.blood and export.json"),
+        ])
+    }
+}
+
+test "play: values that cannot go together or are out of range" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        let script = "--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials"
+        play_expect([
+            ("ant --json", "--json goes with --watch. Every other playtest already prints JSON"),
+            ("ant --inputs a --policy solo", script.clone()),
+            ("ant --inputs a --trials 1", script),
+            ("moth", "Choose --policy from pilot, still"),
+            ("moth --policy nobody", "Choose --policy from pilot, still"),
+            ("ant --policy=", "Choose --policy from solo"),
+            ("elf", "elf has no agent policies"),
+            ("ant --seed -1", "--seed must be a whole number from 0 to 4294967295"),
+            ("ant --seed 4294967296", "--seed must be a whole number from 0 to 4294967295"),
+            ("ant --seed 99999999999999999999999999", "--seed must be a whole number from 0 to 4294967295"),
+            ("ant --seed 1.5", "--seed must be a whole number from 0 to 4294967295"),
+            ("ant --seed=", "--seed must be a whole number from 0 to 4294967295"),
+            ("ant --ticks 0", "--ticks must be a whole number from 1 to 216000"),
+            ("ant --ticks 36001 --trials 2", "--ticks must be a whole number from 1 to 36000"),
+            ("ant --jobs 2", "--jobs needs --trials"),
+            ("ant --against abc", "--against needs --trials"),
+            ("ant --watch", "--watch needs --trials"),
+            ("ant --trials 2 --save a", "Save a single run by its seed, without --trials"),
+            ("ant --trials 0", "--trials must be a whole number from 1 to 100000"),
+            ("ant --trials 3 --jobs 4", "--jobs must be a whole number from 1 to 3"),
+            ("ant --trials 100 --jobs 65", "--jobs must be a whole number from 1 to 64"),
+            ("ant --trials 2 --seed 4294967295", "The last seed must fit in 32 bits"),
+            ("ant --trials 2 --against abc --watch", "Choose --against or --watch"),
+            ("ant --trials 2 --against=", "--against needs the name of its rules, which every batch reports"),
+        ])
+    }
+}
+
+test "play: the screen sets the stage and its first message" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        let project = play_ask("moth --policy pilot --screen 390x844")?.project
+        assert kiln.base.field(project, "width").as_u64() == .Some(390)
+        assert kiln.base.field(project, "height").as_u64() == .Some(844)
+        assert kiln.base.field(project, "initial").encode() == "[1,6,390,844,0,0,0,0]"
+        let own = play_ask("moth --policy pilot")?.project
+        assert kiln.base.field(own, "width").as_u64() == .Some(640)
+        assert !kiln.base.has(own, "initial") && !kiln.base.has(own, "patch")
+        let shape = "--screen needs WIDTHxHEIGHT in game pixels, such as 390x844"
+        play_expect([
+            ("ant --screen 390x844", "--screen needs a game with screen in export.json"),
+            ("moth --screen 390", shape.clone()),
+            ("moth --screen 390x", shape.clone()),
+            ("moth --screen 390x844x2", shape),
+            ("moth --screen 319x844", "--screen width must be a whole number from 320 to 1440"),
+            ("moth --screen 390x901", "--screen height must be a whole number from 200 to 900"),
+            ("moth --screen 390x8a", "--screen height must be a whole number from 200 to 900"),
+        ])
+    }
+}
+
+test "play: paths, folders and renderers reach the project" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        let bee = play_ask("./bee --patch ../fix.patch")?.project
+        assert kiln.base.field(bee, "name").as_str() == .Some("bee")
+        assert kiln.base.field(bee, "home").as_str() == .Some("../games/bee")
+        assert kiln.base.field(bee, "patch").as_str() == .Some("/fix.patch")
+        assert kiln.base.field(play_ask("ant")?.project, "renderer").as_str() == .Some("quads")
+        // The renderer chosen in the environment only belongs to its own game.
+        assert play_said("wasp") == "examples/wasp/export.json does not declare a 'pixels' presentation"
+    }
+}
+
+test "play: a link that leads nowhere is not a new file" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-options")?
+        let root = temp.path().clone()
+        let linked = try {
+            std.sys.Fs.symlink("${root}/nowhere", "${root}/link")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let followed = kiln.host.exists("${root}/link")
+        let taken = play_taken("${root}/link")
+        let free = !play_taken("${root}/nowhere")
+        (move temp).close()?
+        assert linked && !followed && taken && free
+    }
+}
+
+test "play: help wins unless a mistake comes first" {
+    assert play_wants_help(["--help"])
+    assert play_wants_help(["moth", "--seed", "3", "-h"])
+    assert !play_wants_help(["moth", "--nope", "--help"])
+    assert !play_wants_help(["moth", "--", "--help"])
+    assert !play_wants_help(["moth"])
+    let help = play_help()
+    for name in PLAY_VALUES { assert help.contains("\n  --$name ") }
+    for name in ["watch", "json", "patch"] { assert help.contains("\n  --$name ") }
+}
+
+test "play: a bug report is one file of a single run of a game with a recorder" {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
+        play_fixture()?
+        kiln.fixtures.put_file("/repo/examples/fox/export.json", play_manifest(r#","policies":["solo"],"recorder":{}"#))?
+        let made = play_ask("fox --report a.report --save b.fox")?
+        assert made.report == "/games/a.report" && made.save == "/games/b.fox" && made.game == "fox"
+        assert play_ask("fox --inputs s --report a.report")?.report == "/games/a.report" && play_ask("fox")?.report == ""
+        play_expect([
+            ("ant --report a", "--report needs the setting recorder in the export.json of ant, such as \"recorder\": {}"),
+            ("fox --trials 2 --report a", "Report a single run by its seed, without --trials"),
+            ("fox --report old.moth", "/games/old.moth already exists. Choose a new file."),
+            ("fox --report a --save a", "--save and --report need a file each"),
+            ("fox --report a --save /tmp/a", "--save and --report write into the same folder"),
+            ("fox --report", "--report needs a value"),
+            ("fox --report=", "--report needs a file name"),
+        ])
+    }
+}

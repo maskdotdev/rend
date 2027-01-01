@@ -35,7 +35,7 @@ priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         for i in 0..5u64 { kiln.host.publish("$dir/${FLOW_FILES[i]}", kiln.base.unbase64(pages[i]) ?? fail flow_wrong("Chromium painted no picture"))? }
         let dot = std.Vec.zeroed_u8(256)
         for i in 0..64u64 { std.bytes.store_u32_le_slice(mut dot, 4 * i, 0xff1018e0) }
-        kiln.host.publish("$dir/6.png", sheet_png(8, 8, dot, 4))?
+        kiln.host.publish("$dir/6.png", kiln.play.sheet_png(8, 8, dot, 4))?
     })?
 }
 
@@ -135,7 +135,7 @@ priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = [])
 // ---- Runs without a page ----
 
 /// The rules of a game and one world in them.
-pub struct FlowWorld { project: std.json.Value, module: kiln.wasm.Module, seat: RunsSeat }
+pub struct FlowWorld { project: std.json.Value, module: kiln.wasm.Module, seat: kiln.play.RunsSeat }
 
 /// A picture that a world asked for, or that arrived.
 @derive(Copy, Eq)
@@ -146,13 +146,13 @@ priv fn flow_world(root: str, project: std.json.Value) -> FlowWorld needs { std.
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     let module = kiln.wasm.read(bytes)?
     let sized = kiln.build.html_sized(project, dir)?
-    let seat = runs_seat(module, bytes, sized, [], false)?
+    let seat = kiln.play.runs_seat(module, bytes, sized, [], false)?
     FlowWorld { project: sized, module, seat }
 }
 
-pub fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { kiln.base.Invalid } { runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
+pub fn FlowWorld.reset(mut w: FlowWorld, seed: u32, initial: [u32] = []) fails { kiln.base.Invalid } { kiln.play.runs_open(w.module, mut w.seat, seed, 0, w.seat.game.version, initial)? }
 
-pub fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { kiln.base.Invalid } { runs_step(w.module, mut w.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
+pub fn FlowWorld.step(mut w: FlowWorld, keys: u32, batch: [u32]) fails { kiln.base.Invalid } { kiln.play.runs_step(w.module, mut w.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, batch)? }
 
 /// What the world waits for. The first tick marks a request as new, and only one that is `old` can arrive.
 pub fn FlowWorld.open(w: FlowWorld, old: bool) -> Vec<FlowPicture> {
@@ -182,9 +182,9 @@ pub fn FlowWorld.told(mut w: FlowWorld, word: u32, batch: [u32]) -> Vec<u32> fai
     let count = kiln.base.field(server, "facts").len()
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at, 2) // one word more than none
     std.bytes.store_u32_le_slice(mut w.seat.machine.memory, at + 4 * count, word)
-    runs_deliver(mut w.seat, batch)?
+    kiln.play.runs_deliver(mut w.seat, batch)?
     let _ = kiln.wasm.call(w.module, mut w.seat.machine, "rend_facts", [w.seat.room.world.at, w.seat.game.span, past.at, past.words])?
-    let size = std.bytes.load_u32_le(w.seat.machine.memory, past.at + 4 * RUNS_NOTES).to_u64()
+    let size = std.bytes.load_u32_le(w.seat.machine.memory, past.at + 4 * kiln.play.RUNS_NOTES).to_u64()
     [std.bytes.load_u32_le(w.seat.machine.memory, past.at + 4 * (w.seat.game.inbox + i)) for i in 0..size]
 }
 
@@ -215,5 +215,5 @@ priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
         w.step(keys, batch)?
         tape.add(kiln.base.Press { keys }, batch)?
     }
-    tape.file(format.newest(), 3, 0, runs_hash(w.seat))
+    tape.file(format.newest(), 3, 0, kiln.play.runs_hash(w.seat))
 }

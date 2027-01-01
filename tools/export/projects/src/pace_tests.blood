@@ -47,8 +47,8 @@ test "pace: a package measurement keeps the device, load, memory and original ro
         assert kiln.base.whole(data, "footprint") == 20000000 && kiln.base.whole(data, "peak") == 30000000
         assert kiln.base.field(data, "rows").len() == 600 && kiln.base.field(data, "loads").encode() == "[]"
         let summary = pace_summary(data)
-        assert kiln.base.whole(summary, "lateAt60") == 0 && report_number(kiln.base.field(summary, "work"), "mean") == 6.0
-        assert report_number(kiln.base.field(summary, "waiting"), "mean") == 9.0
+        assert kiln.base.whole(summary, "lateAt60") == 0 && kiln.play.report_number(kiln.base.field(summary, "work"), "mean") == 6.0
+        assert kiln.play.report_number(kiln.base.field(summary, "waiting"), "mean") == 9.0
         assert kiln.base.field(kiln.base.field(kiln.base.field(summary, "resources"), "all"), "milliwatts").is_null()
         let with_load = text.replace("\"gpu\":", "\"loads\":[2.5,56],\"gpu\":")
         assert kiln.base.field(pace_test_read(with_load)?, "loads").encode() == "[2.5,56]"
@@ -90,7 +90,7 @@ test "pace: a Mac receipt keeps every graphics time and pending Metal result for
     assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", kiln.fixtures.json("[[0,-2],[16,20]]")))) is .Err(_)
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
         let result = pace_report("/r", "coin", "mac", "2026-12-29T10:00:00.123Z", .Null, PACE_BOT, false, raw, raw, .Null, true)?
-        assert !kiln.base.has(result, "rows") && !kiln.base.has(result, "receipts") && report_number(kiln.base.field(result, "card"), "mean") == 1.375
+        assert !kiln.base.has(result, "rows") && !kiln.base.has(result, "receipts") && kiln.play.report_number(kiln.base.field(result, "card"), "mean") == 1.375
         let dir = "/r/.rend/pace/coin"
         let files = kiln.host.list(dir)?
         assert files.len() == 1

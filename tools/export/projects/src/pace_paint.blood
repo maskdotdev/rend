@@ -8,8 +8,8 @@ priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
     let exe = kiln.build.build_worker(job.root, job.project, compiler, true)?
     let dir = export_scratch(job.root, "paint")?
     defer { let _ = try kiln.host.remove(dir) }
-    let ask = PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
-    let _ = record_run(job.root, exe, ask, "-", "$dir/tape")?
+    let ask = kiln.play.PlayOptions { project: job.project.clone(), seed: 1, policy: 0, ticks: 3600, count: 0, jobs: 1, inputs: "", save: "", against: "", watch: false, json: false }
+    let _ = kiln.play.record_run(job.root, exe, ask, "-", "$dir/tape")?
     kiln.base.tape_open(kiln.build.tape_format(job.project), kiln.host.read_bytes("$dir/tape")?)?
 }
 
@@ -22,22 +22,22 @@ priv fn pace_survey(job: PaceJob) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if !kiln.build.single_quads(job.project) { return .Null }
     let tape = if job.tape.is_empty() { pace_bot(job)? } else { kiln.base.tape_open(kiln.build.tape_format(job.project), job.tape)? }
-    let run = witness_run(job.root, job.project, tape)?
+    let run = kiln.play.witness_run(job.root, job.project, tape)?
     let sums = Vec.filled(256, 0.0f64)
     let rests = 0u64
     let jumps = 0u64
     let plain = !run.reel.view.plain
-    let moments = [tick for tick in sheet_spread(tape.length.to_u64(), PAINT_MOMENTS) if tick > 0]
+    let moments = [tick for tick in kiln.play.sheet_spread(tape.length.to_u64(), kiln.play.PAINT_MOMENTS) if tick > 0]
     for tick in moments {
-        witness_seek(mut run, tape, tick)?
-        let end = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL)?
-        paint_add(end, mut sums)
-        if plain && picture_outlined(end) { plain = false }
-        let middle = picture_drawn(run.module, mut run.reel.seat, run.reel.view, PICTURE_FULL / 2)?
+        kiln.play.witness_seek(mut run, tape, tick)?
+        let end = kiln.play.picture_drawn(run.module, mut run.reel.seat, run.reel.view, kiln.play.PICTURE_FULL)?
+        kiln.play.paint_add(end, mut sums)
+        if plain && kiln.play.picture_outlined(end) { plain = false }
+        let middle = kiln.play.picture_drawn(run.module, mut run.reel.seat, run.reel.view, kiln.play.PICTURE_FULL / 2)?
         if !pace_moves(end, middle) { rests += 1 }
-        else if kiln.build.module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0 { jumps += 1 }
+        else if kiln.build.module_word(run.reel.seat.machine.memory, run.reel.seat.room.answer.at, 0) & kiln.play.PICTURE_SMOOTH == 0 { jumps += 1 }
     }
-    let painted = paint_told(sums, moments.len())
+    let painted = kiln.play.paint_told(sums, moments.len())
     let parts = kiln.base.field(painted, "parts")
     let rows: Vec<std.json.Value> = []
     for key in kiln.base.keys(parts) { rows.push(kiln.base.list_value([kiln.base.string_value(key), kiln.base.field(parts, key)])) }
@@ -56,13 +56,13 @@ priv fn pace_paint_text(paint: std.json.Value) -> str {
     for i in 0..std.num.min(8u64, parts.len()) {
         let row = parts.at(i) ?? continue
         let times = pace_cell(row, 1)
-        if times >= 0.01 { names.push("${(row.at(0) ?? .Null).as_str() ?? ""} ${report_fixed(times, 2)}") }
+        if times >= 0.01 { names.push("${(row.at(0) ?? .Null).as_str() ?? ""} ${kiln.play.report_fixed(times, 2)}") }
     }
     let lines: Vec<str> = [
-        "Its pictures paint their screen ${report_fixed(report_number(paint, "times"), 1)} times over: ${std.text.join(names, ", ")}",
-        "At ${report_fixed(report_number(paint, "rests") * 100.0, 0)}% of the moments nothing moved between two ticks, so the graphics card of a browser could rest.",
+        "Its pictures paint their screen ${kiln.play.report_fixed(kiln.play.report_number(paint, "times"), 1)} times over: ${std.text.join(names, ", ")}",
+        "At ${kiln.play.report_fixed(kiln.play.report_number(paint, "rests") * 100.0, 0)}% of the moments nothing moved between two ticks, so the graphics card of a browser could rest.",
     ]
     if kiln.base.flag(paint, "plain") { lines.push("No sprite had an outline. If none ever has, `\"outlines\": false` in presentation makes every sprite and letter cheaper.") }
-    if report_number(paint, "jumps") > 0.5 { lines.push("Things move between two ticks, and a fast display does not show it, because the scene of `describe` has no action or a clock that does not grow by one with every tick.") }
+    if kiln.play.report_number(paint, "jumps") > 0.5 { lines.push("Things move between two ticks, and a fast display does not show it, because the scene of `describe` has no action or a clock that does not grow by one with every tick.") }
     std.text.join(lines, "\n")
 }

@@ -51,7 +51,7 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
         let offsets = std.buf.new<std.json.Value>()
         for at in tells.offsets { offsets.push(std.json.Value.from_u64(at)) }
         wish.push("offsets", .List { items: move offsets })
-        let raw = run_recording(root, exe, ["matches", wish.finish().encode()])?
+        let raw = kiln.play.run_recording(root, exe, ["matches", wish.finish().encode()])?
         let bad = kiln.base.Invalid { message: "Incomplete match results for $players players" }
         let list = raw.get_view("rows") ?? fail bad
         if list.len() != size { fail bad }
@@ -60,7 +60,7 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
         let columns: Vec<Vec<f64>> = [[] for _ in tells.names]
         for i in 0..size {
             let row = list.at_view(i) ?? fail bad
-            let time = explain_count(row, "ticks")
+            let time = kiln.play.explain_count(row, "ticks")
             let values = kiln.base.field(row, "values")
             if kiln.base.field(row, "seed").as_u64() != .Some(seed + i) || time == 0 || values.len() != tells.offsets.len() { fail bad }
             ticks += time
@@ -85,7 +85,7 @@ priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
                 rows.push(one.finish())
             }
         }
-        let wall = explain_count(raw, "ns").to_f64() / 1e9
+        let wall = kiln.play.explain_count(raw, "ns").to_f64() / 1e9
         if wall <= 0.0 { fail bad }
         let group = std.json.object()
         group.push("players", std.json.Value.from_u64(players))
@@ -177,7 +177,7 @@ priv fn room_line(groups: [std.json.Value], label: str, key: str, mut lines: Vec
     for g in groups {
         let n = kiln.base.field(g, key).as_f64()
         if n.is_some() { any = true }
-        let text = if n is .Some(x) { if x == x.round() || key == "ticksPerSecond" { report_fixed(x, 0) } else { report_fixed(x, 2) } } else { "-" }
+        let text = if n is .Some(x) { if x == x.round() || key == "ticksPerSecond" { kiln.play.report_fixed(x, 0) } else { kiln.play.report_fixed(x, 2) } } else { "-" }
         cells.push(proof_pad(text, 16))
     }
     if any { lines.push(cells.trim_end().clone()) }

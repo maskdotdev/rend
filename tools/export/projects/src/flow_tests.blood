@@ -41,7 +41,7 @@ fn FlowPage.press(mut p: FlowPage, mut c: kiln.host.Chrome, code: str, times: u6
     }
 }
 
-priv fn FlowPage.tick(p: FlowPage, mut c: kiln.host.Chrome) -> u64 needs { std.sys.Process } fails { kiln.base.Invalid } { explain_number(c.ask(p.tab, "rendTest.snapshot()[0]")?) }
+priv fn FlowPage.tick(p: FlowPage, mut c: kiln.host.Chrome) -> u64 needs { std.sys.Process } fails { kiln.base.Invalid } { kiln.play.explain_number(c.ask(p.tab, "rendTest.snapshot()[0]")?) }
 
 /// The base of each place that the plan asked for.
 fn FlowMeter.wants(m: FlowMeter) -> Vec<u64> {
@@ -282,7 +282,7 @@ priv fn flow_leaks(mut c: kiln.host.Chrome, file: str, name: str, budget: u64) n
             p.rest(mut c, what)?
             p.stands(what)?
             let m = p.meter.clone()
-            let wasm = explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
+            let wasm = kiln.play.explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
             let used = flow_processes(mut c)?
             let held = flow_held(m)
             let said = std.text.join(["${one.0}@${one.1}" for one in held], " ")
@@ -328,7 +328,7 @@ priv fn flow_follow(mut w: FlowWorld, bytes: [u8]) -> FlowRun fails { kiln.base.
         if !own.is_empty() && many > 1 { run.together += 1 }
         w.step(press.keys, batch)?
     }
-    run.hash = runs_hash(w.seat)
+    run.hash = kiln.play.runs_hash(w.seat)
     if run.hash != tape.final_hash { fail flow_wrong("The recording ends in ${run.hash} and says ${tape.final_hash}") }
     run
 }
@@ -353,7 +353,7 @@ priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
         w.step(keys, batch)?
         tape.add(kiln.base.Press { keys }, batch)?
     }
-    tape.file(format.newest(), 1, 0, runs_hash(w.seat))
+    tape.file(format.newest(), 1, 0, kiln.play.runs_hash(w.seat))
 }
 
 /// Watches the recording under one budget and schedule of uploads. The page itself compares its last world and stops when it
@@ -369,7 +369,7 @@ priv fn flow_watch(mut c: kiln.host.Chrome, mut w: FlowWorld, file: str, name: s
         p.expect("the recording", std.sys.Clock.now() < end, "takes longer than a minute")?
         flow_sleep(100)
     }
-    let played = explain_number(c.ask(p.tab, "rendTest.stats().played")?)
+    let played = kiln.play.explain_number(c.ask(p.tab, "rendTest.stats().played")?)
     p.expect("the recording", played == 540, "played $played ticks")?
     chrome_meter(mut c, p.tab, mut p.meter)?
     let moved = p.meter.moved

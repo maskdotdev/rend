@@ -35,7 +35,7 @@ priv struct DevParty {
 /// Reads who plays and how bad their line is, and finds the room of the game.
 priv fn dev_party(root: str, cwd: str, game: kiln.build.Found, typed: str, given: kiln.base.Given) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let text = given.values.lookup("--players") ?? return DevParty {}
-    let p = DevParty { players: play_whole(text, "players", 1, 16)? }
+    let p = DevParty { players: kiln.play.play_whole(text, "players", 1, 16)? }
     if given.values.lookup("--delay") is .Some(value) { p.delay = room_number_given(value, "delay")? }
     if given.values.lookup("--uneven") is .Some(value) { p.uneven = room_number_given(value, "uneven")? }
     if given.values.lookup("--loss") is .Some(value) { p.loss = room_share(value)? }
@@ -58,7 +58,7 @@ priv fn dev_seats(mut p: DevParty, given: kiln.base.Given, cwd: str, title: str,
     if p.players + p.bots > seats { fail kiln.base.Invalid { message: "$title has $seats seats" } }
     if given.values.lookup("--from") is .Some(file) {
         p.from = kiln.base.path_resolve(cwd, file)
-        p.at = play_whole(given.values.lookup("--at") ?? "", "at", 1, 0xffff_fffe)?
+        p.at = kiln.play.play_whole(given.values.lookup("--at") ?? "", "at", 1, 0xffff_fffe)?
         p.seat = dev_number(given, "--seat", seats - 1)? ?? 16
     }
 }

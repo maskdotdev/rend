@@ -225,8 +225,8 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     if pace.unknown * 1000 > pace.seen.len() { run.why.push("${pace.unknown} pictures have no presentation result") }
     // The rows cover the whole measurement. The first and last receipt can lie a few pictures inside it.
     let seconds = proof_span(pace.gaps, PROOF_HZ).ms / 1000.0
-    if seconds < PROOF_SECONDS { run.why.push("it lasted ${report_fixed(seconds, 1)} of ${PROOF_SECONDS.to_u64()} seconds") }
-    else if shown && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${report_fixed(all.ms / 1000.0, 1)} seconds") }
+    if seconds < PROOF_SECONDS { run.why.push("it lasted ${kiln.play.report_fixed(seconds, 1)} of ${PROOF_SECONDS.to_u64()} seconds") }
+    else if shown && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${kiln.play.report_fixed(all.ms / 1000.0, 1)} seconds") }
     if run.why.len() > 0 { return run }
     // Other work on the same machine can make a good build look bad and is no reason for a good one either.
     let cores = kiln.base.field(host, "cores").as_f64() ?? 0.0
@@ -240,16 +240,16 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
         if cores <= 0.0 || load.len() == 0 || most > cores / 2.0 {
             run.state = .Contested
             run.why.push(if cores <= 0.0 || load.len() == 0 { "nobody noted how busy the computer was" }
-                else { "the computer was busy, with a load of ${report_fixed(most, 1)} on ${cores.to_u64()} processors" })
+                else { "the computer was busy, with a load of ${kiln.play.report_fixed(most, 1)} on ${cores.to_u64()} processors" })
             return run
         }
     }
     let rate = (kiln.base.field(about, "ticks").as_u64() ?? 0).to_f64() / seconds
     let steady = rate > PROOF_HZ * 0.99 && rate < PROOF_HZ * 1.01
-    if !steady { run.why.push("the game ran at ${report_fixed(rate, 2)} instead of 60 ticks a second") }
+    if !steady { run.why.push("the game ran at ${kiln.play.report_fixed(rate, 2)} instead of 60 ticks a second") }
     let share = proof_share(all)
-    if share >= PROOF_MISSED { run.why.push("${report_fixed(share * 100.0, 2)}% of the intervals at 60 Hz were missed") }
-    if all.stalls > 0 { run.why.push("${report_count(all.stalls, "wait")} took longer than 100 ms, up to ${report_fixed(all.worst, 1)}") }
+    if share >= PROOF_MISSED { run.why.push("${kiln.play.report_fixed(share * 100.0, 2)}% of the intervals at 60 Hz were missed") }
+    if all.stalls > 0 { run.why.push("${kiln.play.report_count(all.stalls, "wait")} took longer than 100 ms, up to ${kiln.play.report_fixed(all.worst, 1)}") }
     run.state = if run.why.len() == 0 { .Proven } else { .Failed }
     let slow = proof_span(gaps, 30.0)
     run.steady30 = steady && all.stalls == 0 && proof_share(slow) < PROOF_MISSED && all.p50 > 30.0 && all.p50 < 37.0

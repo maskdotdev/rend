@@ -56,7 +56,7 @@ fn pressed(file: [u8]) -> Vec<u32> {
 }
 
 /// Plays until the run is over. `script` has the first inputs, and the policy the rest.
-fn played(mut w: projects.Witness, magic: str, seed: u32, script: [u32], policy: u32, every: bool) -> Run fails { kiln.base.Invalid } {
+fn played(mut w: kiln.play.Witness, magic: str, seed: u32, script: [u32], policy: u32, every: bool) -> Run fails { kiln.base.Invalid } {
     w.open(seed, 0)?
     let run = Run { seed, keys: [], worlds: [], outcome: "", hash: 0, bytes: [] }
     if every { run.worlds.push(w.world()) }

@@ -1,0 +1,297 @@
+namespace kiln.play
+
+priv fn held(project: std.json.Value, input: [u32]) -> std.json.Value {
+    if kiln.base.has(project, "roomRules") { return room_held(kiln.base.field(project, "roomRules"), input) }
+    let b = std.json.object()
+    b.push("keys", std.json.Value.from_u64(input[0].to_u64()))
+    b.push("names", kiln.base.string_value(kiln.build.key_names(project, input[0])))
+    if input[1] != 0 || input[2] != 0 {
+        b.push("x", std.json.Value.from_u64(input[1].to_u64()))
+        b.push("y", std.json.Value.from_u64(input[2].to_u64()))
+    }
+    if input.len() > 3 {
+        let batch = std.buf.new<std.json.Value>()
+        for i in 3..input.len() { batch.push(std.json.Value.from_u64(input[i].to_u64())) }
+        b.push("messages", .List { items: move batch })
+    }
+    b.finish()
+}
+
+priv fn inspected(t: Trace, project: std.json.Value) -> std.json.ObjectBuilder fails { kiln.base.Invalid } {
+    if !kiln.base.flag(t.end, "recorded") {
+        let trap = if kiln.base.field(t.end, "outcome").as_str() == .Some("trapped") { ", which trapped at input ${t.tick}" } else { "" }
+        let ended = kiln.base.field(t.end, "hash")
+        let end = if trap != "" || ended.is_null() || t.promised.is_null() { "" }
+            else { ". Its ${t.tick} inputs end in world hash ${kiln.base.show(ended)}, and the recording names ${kiln.base.show(t.promised)}" }
+        fail kiln.base.Invalid { message: "The recording does not play out as recorded under rules ${t.rules}$trap$end" }
+    }
+    let out = std.json.object()
+    out.push("game", kiln.base.field(project, "name"))
+    out.push("rules", kiln.base.string_value(t.rules))
+    out.push("seed", std.json.Value.from_u64(t.seed.to_u64()))
+    out.push("profile", std.json.Value.from_u64(t.profile.to_u64()))
+    play_fields(mut out, kiln.base.without(t.end, ["recorded"]))
+    out.push("verified", .Bool { value: true })
+    out
+}
+
+priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [kiln.build.Lens], before: [u32], after: [u32], limit: u64) {
+    let changed = std.json.object()
+    let count = 0u64
+    for f in fields {
+        if f.same(before, after) { continue }
+        if count < limit { changed.push(f.path, kiln.base.list_value([f.value(before), f.value(after)])) }
+        count += 1
+    }
+    out.push("changed", changed.finish())
+    if count > limit { out.push("changedLeftOut", std.json.Value.from_u64(count - limit)) }
+}
+
+pub fn inspect_at(mut t: Trace, q: Query, fields: [kiln.build.Lens], types: Map<str, kiln.build.TypedLayout>, world: str, facts: std.json.Value) -> std.json.Value
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
+    let pattern = q.given.lookup("fields")
+    let view = if pattern is .Some(text) { kiln.build.Lenses { fields: kiln.build.select_lenses(fields, text)?, left: .Null } }
+        else { kiln.build.read_lenses(types, world, 16, facts)? }
+    let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, t.length.to_u64())? } else { t.length.to_u64() }
+    let before: Vec<u32> = []
+    let by: Vec<u32> = []
+    while t.next()? {
+        if t.tick.to_u64() < at { before = t.words.clone(); by = t.input.clone() }
+    }
+    let out = inspected(t, q.project)?
+    let row = std.json.object()
+    row.push("tick", std.json.Value.from_u64(at))
+    if at > 0 { row.push("by", held(q.project, by)) }
+    if !t.input.is_empty() { row.push("input", held(q.project, t.input)) }
+    play_fields(mut row, t.detail)
+    if at > 0 {
+        if pattern.is_some() { inspect_changes(mut row, view.fields, before, t.words, view.fields.len()) }
+        else { inspect_changes(mut row, fields, before, t.words, 24) }
+    }
+    let values = std.json.object()
+    for f in view.fields {
+        let value = f.value(t.words)
+        if !value.is_null() { values.push(f.path, value) }
+    }
+    row.push("world", values.finish())
+    if view.left.len() > 0 { row.push("leftOut", view.left) }
+    out.push("at", row.finish())
+    out.finish()
+}
+
+priv fn inspect_words(list: std.json.Value) -> Vec<u32> fails { kiln.base.Invalid } {
+    let words: Vec<u32> = []
+    for i in 0..list.len() {
+        let word = (list.at(i) ?? .Null).as_u64() ?? fail kiln.base.Invalid { message: "Invalid number in inspection report" }
+        words.push(word.to_u32())
+    }
+    words
+}
+
+priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [kiln.build.Lens]) -> std.json.Value
+    needs { std.sys.Process } fails { kiln.base.Invalid } {
+    let policy = try { play_policy(q.project, q.given.lookup("policy"))? } catch {
+        kiln.base.Invalid { message } => {
+            if (kiln.base.field(q.project, "policies").at(0) ?? .Null).as_str() is .Some(name) {
+                message.push("\nTry ./rend inspect ${q.game} ${kiln.base.shell_word(q.shown)}${q.part} --why --policy $name")
+            }
+            fail kiln.base.Invalid { message }
+        },
+    }
+    let seconds = play_whole(q.given.lookup("seconds") ?? "5", "seconds", 1, 3600)?
+    let raw = run_recording(root, exe, ["recording", q.file.clone(), "why", "$policy", "$seconds"])?
+    let out = std.json.object()
+    out.push("game", kiln.base.field(q.project, "name"))
+    out.push("rules", kiln.base.string_value(rules))
+    for key in ["seed", "profile", "inputs"] { out.push(key, kiln.base.field(raw, key)) }
+    play_fields(mut out, kiln.base.field(raw, "end"))
+    out.push("verified", .Bool { value: true })
+    let why = std.json.object()
+    let report = kiln.base.field(raw, "why")
+    play_fields(mut why, kiln.base.without(report, ["change"]))
+    why.push("policy", kiln.base.field(q.project, "policies").at(policy) ?? .Null)
+    let last = std.json.object()
+    inspect_changes(mut last, fields, inspect_words(kiln.base.field(raw, "before"))?, inspect_words(kiln.base.field(raw, "after"))?, 24)
+    last.push("events", kiln.base.field(raw, "events"))
+    why.push("final", last.finish())
+    let change = kiln.base.field(report, "change")
+    if kiln.base.has(change, "fork") {
+        let found = std.json.object()
+        play_fields(mut found, kiln.base.without(change, ["from", "to", "fork"]))
+        for key in ["from", "to"] { found.push(key, held(q.project, inspect_words(kiln.base.field(change, key))?)) }
+        found.push("fork", kiln.base.without(kiln.base.field(change, "fork"), ["parent", "at"]))
+        why.push("change", found.finish())
+    } else { why.push("change", change) }
+    out.push("why", why.finish())
+    out.finish()
+}
+
+priv fn recorded_dir(exe: str) -> str { std.path.parent(exe) ?? "" }
+
+/// The names and sizes of the facts that a build was made with. An older build of the rules can have others.
+priv fn recorded_facts(exe: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let file = "${recorded_dir(exe)}/world.json"
+    if !kiln.host.exists(file) { return .Null }
+    kiln.base.field(std.json.Value.parse(kiln.host.read_text(file)?) ?? fail kiln.base.Invalid { message: "$file is not valid JSON" }, "facts")
+}
+
+priv fn recorded_name(exe: str) -> str {
+    let parts = kiln.base.path_parts(recorded_dir(exe))
+    parts[parts.len() - 1][..12].clone()
+}
+
+pub fn start_trace(exe: str, file: str, at: str, old: bool, used: Vec<u64>) -> Trace needs { std.sys.Process } fails { kiln.base.Invalid } {
+    let cmd = std.sys.command(exe)
+    for arg in ["recording", file.clone(), "trace", at.clone()] { std.sys.arg(mut cmd, arg) }
+    for word in used { std.sys.arg(mut cmd, "$word") }
+    let child = std.sys.spawn_stdin(cmd) ?? fail kiln.base.Invalid { message: "Cannot start the inspection worker" }
+    Trace { child, rules: recorded_name(exe), old, used: used.clone() }
+}
+
+pub fn inspect_pair(mut current: Trace, q: Query, fields: [kiln.build.Lens], memory: Vec<kiln.build.Lens>, world: str, other: str, recordings: bool, exe: str)
+    -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { kiln.base.Invalid } {
+    let file = if recordings { other.clone() } else { q.file.clone() }
+    let second = start_trace(exe, file, "*", !recordings || current.old, [])?
+    let result = try {
+        second.start()?
+        if !kiln.base.flag(q.project, "typed") {
+            // A world of words has numbers for names.
+            let mine = inspect_numbers(current.words.len())
+            let theirs = inspect_numbers(second.words.len())
+            if recordings { inspect_against(mut current, mut second, q, mine, theirs, true)? }
+            else { inspect_against(mut second, mut current, q, theirs, mine, false)? }
+        }
+        else if recordings { inspect_against(mut current, mut second, q, fields, fields, true, memory)? }
+        else {
+            let past = kiln.build.typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?)
+            let prior = kiln.build.read_lenses(past, world, 0, recorded_facts(exe)?)?
+            // An engine that keeps its facts in other places has no memory to compare.
+            let same = !memory.is_empty() && against_alike(kiln.build.read_lenses(past, world, 0)?.fields, memory)
+            let shared: Vec<kiln.build.Lens> = if same { memory.clone() } else { [] }
+            inspect_against(mut second, mut current, q, prior.fields, fields, false, shared)?
+        }
+    }
+    finish_trace(move second, move result)?
+}
+
+priv fn inspect_numbers(count: u64) -> Vec<kiln.build.Lens> { [kiln.build.Lens { path: "words[$i]", kind: "uint32_t", at: 4 * i } for i in 0..count] }
+
+priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    let world = "${kiln.base.field(q.project, "name").as_str() ?? ""}_World"
+    let typed = kiln.base.flag(q.project, "typed")
+    let types = if typed { kiln.build.typed_layouts(kiln.host.read_text("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, kiln.build.TypedLayout>() }
+    let facts = recorded_facts(exe)?
+    let all = if typed { kiln.build.read_lenses(types, world, 0, facts)? } else { kiln.build.Lenses { fields: [], left: .Null } }
+    if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
+    let at = if mode == "at" { q.given.lookup("at") ?? "-" } else { "*" }
+    if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
+    let text = q.given.lookup(mode) ?? ""
+    let asked: Option<kiln.build.Condition> = if mode == "when" { .Some(kiln.build.lens_condition(all.fields, text)?) } else { .None }
+    let chosen: Vec<kiln.build.Lens> = if mode == "track" { kiln.build.select_lenses(all.fields, text)? } else { [] }
+    let used = if asked is .Some(c) { series_words(c.fields) } else { series_words(chosen) }
+    // Never exceed the OS command-line budget for a very wide wildcard.
+    if used.len() > 1024 { used.clear() }
+    let t = start_trace(exe, q.file, at, q.given.contains("rules"), used)?
+    let result = try {
+        t.start()?
+        if mode == "against" {
+            let other = kiln.base.path_resolve(cwd, text)
+            let recordings = kiln.host.exists(other)
+            if recordings { recording_file(q.project, q.game, other)? }
+            let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
+            let memory: Vec<kiln.build.Lens> = if facts.len() > 0 { kiln.build.read_lenses(types, world, 0)?.fields } else { [] }
+            inspect_pair(mut t, q, all.fields, memory, world, other, recordings, second)?
+        } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
+        else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }
+        else { inspect_at(mut t, q, all.fields, types, world, facts)? }
+    }
+    finish_trace(move t, move result)?
+}
+
+pub fn inspect_recording(root: str, cwd: str, q: Query, compiler: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    let mode = ""
+    for key in ["at", "when", "track", "against", "why"] {
+        if !q.given.contains(key) { continue }
+        if mode != "" { fail kiln.base.Invalid { message: "Ask one question at a time, not --$mode and --$key" } }
+        mode = key.clone()
+    }
+    if mode == "" { mode = "at" }
+    if q.given.contains("fields") && mode != "at" && mode != "against" { fail kiln.base.Invalid { message: "--fields goes with --at or --against" } }
+    if mode != "why" && (q.given.contains("policy") || q.given.contains("seconds")) { fail kiln.base.Invalid { message: "--policy and --seconds go with --why" } }
+    if mode == "why" && q.given.contains("rules") { fail kiln.base.Invalid { message: "--why ends in a fork, which plays the current rules. Leave out --rules" } }
+    if !kiln.base.flag(q.project, "typed") && mode != "against" {
+        fail kiln.base.Invalid { message: "${q.game} keeps its world in numbered words without names. Use ./rend replay ${q.game} FILE --at N for its metrics" }
+    }
+    let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
+    let report = try { inspect_run(root, cwd, q, compiler, mode, exe)? } catch {
+        kiln.base.Invalid { message } => fail recording_advice(root, cwd, q, compiler, exe, "$message${parted_damage(cwd, q, message)}")
+    }
+    if q.given.contains("json") { report.encode() }
+    else { describe_inspection(report, q.game, q.shown, q.given.lookup("against") ?? "") }
+}
+
+/// What a tick of a room was given, from the words that the program behind it writes.
+priv fn room_held(raw: std.json.Value, input: [u32]) -> std.json.Value {
+    let names = kiln.base.field(raw, "keys")
+    let kinds: Vec<str> = []
+    let fields: Vec<std.json.Value> = []
+    for part in ["shows", "asks", "orders", "answers"] {
+        let list = kiln.base.field(raw, part)
+        for name in kiln.base.keys(list) { kinds.push(name.clone()); fields.push(if part == "shows" { .Null } else { kiln.base.field(list, name) }) }
+    }
+    let said: Vec<str> = []
+    let seats = std.buf.new<std.json.Value>()
+    let count = input[0].to_u64()
+    for i in 0..count {
+        let (mark, keys, x, y) = (input[1 + i * 4], input[2 + i * 4], input[3 + i * 4].to_i64() - 128, input[4 + i * 4].to_i64() - 128)
+        if mark & 1 == 0 { continue }
+        let held: Vec<str> = []
+        for k in 0..names.len() { if keys >> k.to_u32() & 1 == 1 { held.push((names.at(k) ?? .Null).as_str() ?? "") } }
+        if x != 0 || y != 0 { held.push("stick $x,$y") }
+        if mark & 2 == 0 { held.push("cut off") }
+        let one = std.json.object()
+        one.push("seat", std.json.Value.from_u64(i))
+        one.push("here", .Bool { value: mark & 2 != 0 })
+        one.push("keys", std.json.Value.from_u64(keys.to_u64()))
+        one.push("x", std.json.Value.from_i64(x))
+        one.push("y", std.json.Value.from_i64(y))
+        seats.push(one.finish())
+        if !held.is_empty() { said.push("seat $i ${std.text.join(held, " + ")}") }
+    }
+    let mail = std.buf.new<std.json.Value>()
+    let quiet = said.len()
+    let at = 1 + count * 4
+    while at + 4 <= input.len() {
+        let (from, kind, back, size) = (input[at], input[at + 1].to_u64(), input[at + 2], input[at + 3].to_u64())
+        at += 4
+        let one = std.json.object()
+        let name = if kind > 0 && kind <= kinds.len() { kinds[kind - 1].clone() } else { "?" }
+        let who = if from == 255 { "the store" } else { "seat $from" }
+        one.push("from", if from == 255 { kiln.base.string_value("store") } else { std.json.Value.from_u64(from.to_u64()) })
+        one.push("back", std.json.Value.from_u64(back.to_u64()))
+        let told: Vec<str> = []
+        if kind > 0 && kind <= kinds.len() {
+            let own = fields[kind - 1]
+            let keys = kiln.base.keys(own)
+            let values = std.json.object()
+            for k in 0..std.num.min(size, keys.len()) {
+                let value = input[at + k].to_i64() + ((kiln.base.field(own, keys[k]).at(0) ?? .Null).as_i64() ?? 0)
+                values.push(keys[k], std.json.Value.from_i64(value))
+                told.push("${keys[k]} $value")
+            }
+            one.push(name, values.finish())
+        }
+        mail.push(one.finish())
+        said.push("$who says $name${if told.is_empty() { "" } else { " (${std.text.join(told, ", ")})" }}${if back > 0 { " from $back ticks before" } else { "" }}")
+        at += size
+    }
+    let out = std.json.object()
+    out.push("names", kiln.base.string_value(if said.is_empty() { "nobody holds anything" } else { std.text.join(said, "; ") }))
+    // A table has no room for what sixteen players hold.
+    out.push("briefly", kiln.base.string_value(if said.len() == quiet { "nothing but what was held" } else { std.text.join(said[quiet..].to_vec(), "; ") }))
+    out.push("seats", .List { items: move seats })
+    if mail.len() > 0 { out.push("mail", .List { items: move mail }) }
+    out.finish()
+}

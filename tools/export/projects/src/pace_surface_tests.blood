@@ -12,8 +12,8 @@ test "pace: Metal counts submitted pictures and both confirmed presentation dela
     let result = pace_summary(data)
     let shown = kiln.base.field(result, "presented")
     assert kiln.base.whole(shown, "count") == 2 && kiln.base.whole(shown, "pending") == 1 && kiln.base.whole(shown, "dropped") == 1
-    assert report_number(kiln.base.field(shown, "latency"), "mean") == 30.5
-    assert report_number(kiln.base.field(shown, "fromRefresh"), "mean") == 31.25
+    assert kiln.play.report_number(kiln.base.field(shown, "latency"), "mean") == 30.5
+    assert kiln.play.report_number(kiln.base.field(shown, "fromRefresh"), "mean") == 31.25
     assert kiln.base.whole(result, "allowedThree") == 2
     let text = pace_explain(kiln.base.with_field(kiln.base.with_field(result, "mask", kiln.base.field(data, "mask")), "surfaceChanges", kiln.base.field(data, "surfaceChanges")))
     assert text.contains("refresh callback to presentation 31.25 ms") && text.contains("submission to presentation 30.50 ms")

@@ -38,9 +38,9 @@ fn PieceGame.world(g: PieceGame, keys: [(u32, u64)]) -> u32 fails { kiln.base.In
     tape.seed = 5
     tape.data = []
     tape.until = 0
-    let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
-    for (held, ticks) in keys { for _ in 0..ticks { runs_step(g.module, mut reel.seat, kiln.base.Press { keys: held, x: 0, y: 0, start: 0, end: 0 }, [])? } }
-    runs_hash(reel.seat)
+    let reel = kiln.play.picture_reel(g.module, g.bytes, g.project, [], tape, true)?
+    for (held, ticks) in keys { for _ in 0..ticks { kiln.play.runs_step(g.module, mut reel.seat, kiln.base.Press { keys: held, x: 0, y: 0, start: 0, end: 0 }, [])? } }
+    kiln.play.runs_hash(reel.seat)
 }
 
 priv fn pieces_world(mut c: kiln.host.Chrome, tab: str) -> u32 needs { std.sys.Process } fails { kiln.base.Invalid } {
@@ -74,12 +74,12 @@ fn PieceGame.paint(g: PieceGame, root: str, world: [u8], wide: [u64] = PIECES_WI
     let tape = pond_tape(wide)
     tape.data = []
     tape.until = 0
-    let reel = picture_reel(g.module, g.bytes, g.project, [], tape, true)?
+    let reel = kiln.play.picture_reel(g.module, g.bytes, g.project, [], tape, true)?
     for at in [reel.seat.room.world.at, reel.seat.room.before.at] { reel.seat.machine.memory.copy_from_slice(at, world, 0, world.len()) }
-    let lists: Vec<Vec<u8>> = [picture_drawn(g.module, mut reel.seat, reel.view, 256)?]
-    let e = easel_new(root, g.project, .None)
-    let made = try { easel_develop(mut e, move lists)? }
-    easel_leave(move e, made is .Ok(_))
+    let lists: Vec<Vec<u8>> = [kiln.play.picture_drawn(g.module, mut reel.seat, reel.view, 256)?]
+    let e = kiln.play.easel_new(root, g.project, .None)
+    let made = try { kiln.play.easel_develop(mut e, move lists)? }
+    kiln.play.easel_leave(move e, made is .Ok(_))
     let pictures = made?
     pictures.remove(0) ?? []
 }

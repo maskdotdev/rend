@@ -6,7 +6,7 @@ priv const RUNS_LOOK: u64 = 5 // moments to suggest
 priv const RUNS_SOON: f64 = 600.0 // seconds. After a longer break a player came back
 
 /// One run of a report. `gap` is how long it took until the same browser played again, if it did.
-priv struct RunsRow { note: RunNote, file: str, played: RunsPlayed, names: Vec<str>, current: bool, gap: Option<f64> }
+priv struct RunsRow { note: RunNote, file: str, played: kiln.play.RunsPlayed, names: Vec<str>, current: bool, gap: Option<f64> }
 
 priv struct RunsReport { game: str, asked: str, typed: bool, kept: u64, rows: Vec<RunsRow> }
 
@@ -178,7 +178,7 @@ priv fn runs_started(note: RunNote) -> str { "${runs_stamp(runs_opened(note.visi
 
 priv fn runs_device(note: RunNote) -> str { if note.touch { "touch" } else { "keys" } }
 
-priv fn runs_rules(note: RunNote) -> str { note.rules[0..std.num.min(RUNS_NAME, note.rules.len())].clone() }
+priv fn runs_rules(note: RunNote) -> str { note.rules[0..std.num.min(kiln.play.RUNS_NAME, note.rules.len())].clone() }
 
 // ---- What to look at ----
 

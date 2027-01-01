@@ -142,13 +142,13 @@ priv fn evidence_download(mut p: TrialPage, folder: str, extension: str) needs {
             _ => {},
         }
     }
-    shots_write("$folder/recording.$extension", kiln.host.read_bytes("$dir/$id")?)?
+    kiln.play.shots_write("$folder/recording.$extension", kiln.host.read_bytes("$dir/$id")?)?
 }
 
 priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, folder: str, tape: kiln.base.Recording) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
-    let w = witness_open(root, project, tape)?
-    defer witness_close(move w)
+    let w = kiln.play.witness_open(root, project, tape)?
+    defer kiln.play.witness_close(move w)
     let p = evidence_open(engine, page, project)?
     defer page_close(move p)
     let version = evidence_version(mut p)?
@@ -166,9 +166,9 @@ priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, f
         if world.is_empty() { fail kiln.base.Invalid { message: "$engine gave an empty world at input $tick" } }
         let pixels = evidence_data(shown, "pixels")?
         let commands: Vec<u8> = if packets { evidence_data(shown, "packets")? } else { [] }
-        let delta = witness_check(mut w, tape, tick, 256, world, pixels, commands, "$engine at input $tick", false)?
+        let delta = kiln.play.witness_check(mut w, tape, tick, 256, world, pixels, commands, "$engine at input $tick", false)?
         mean = std.f64.max(mean, delta)
-        if packets { shots_write("$folder/${runs_pad(tick, 6)}.png", page_screenshot(mut p)?)? }
+        if packets { kiln.play.shots_write("$folder/${runs_pad(tick, 6)}.png", page_screenshot(mut p)?)? }
         at = tick
     }
     let ended = page_look(mut p, "function () { return window.rendTest.stats() }", PAGE_ANSWER)?
@@ -177,7 +177,7 @@ priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, f
     }
     evidence_download(mut p, folder, kiln.base.text(kiln.base.field(project, "tape"), "extension"))?
     let _ = page_look(mut p, "function () { window.redraw() }", PAGE_ANSWER)?
-    shots_write("$folder/final.png", page_screenshot(mut p)?)?
+    kiln.play.shots_write("$folder/final.png", page_screenshot(mut p)?)?
     page_checked(p)?
     let out = std.json.object()
     out.push("version", kiln.base.string_value(version))

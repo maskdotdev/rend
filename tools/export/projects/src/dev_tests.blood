@@ -165,11 +165,11 @@ test "dev: an edit waits for a branch and a failure waits for the next edit" {
         s.live.slots[0].original = .Null
         s.edited = false
         // An edit during the build hides what it said.
-        s.files = [watch_file("/r/rules.blood")]
+        s.files = [kiln.play.watch_file("/r/rules.blood")]
         std.sys.write_text("/r/rules.blood", "longer")?
         dev_take(mut s, .None, "wrong", 1000)?
         assert s.edited && s.failed.is_none()
-        s.files = [watch_file("/r/rules.blood")]
+        s.files = [kiln.play.watch_file("/r/rules.blood")]
         s.edited = false
         dev_take(mut s, .None, "wrong", 1000)?
         assert !s.edited && s.failed == (.Some("wrong"))
@@ -208,7 +208,7 @@ test "dev: a repository and its packages are not part of a game" {
         for folder in ["/g", "/g/src", "/g/.git", "/g/node_modules"] { kiln.host.make_folder(folder)? }
         for file in ["/g/a.blood", "/g/src/b.blood", "/g/.git/c", "/g/node_modules/d", "/g/src/.x"] { std.sys.write_text(file, "")? }
         let seen: Set<str> = Set.new()
-        let files: Vec<Watched> = []
+        let files: Vec<kiln.play.Watched> = []
         dev_below("/g", mut seen, mut files)
         dev_below("/g/src", mut seen, mut files) // named twice
         dev_below("/none", mut seen, mut files)

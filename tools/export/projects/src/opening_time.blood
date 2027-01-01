@@ -97,7 +97,7 @@ priv fn opening_middle(list: [f64]) -> f64 {
 priv fn opening_stated(list: [f64]) -> str {
     if list.is_empty() { return "-" }
     let sorted = opening_sorted(list)
-    "${report_fixed(opening_middle(list), 1)} / ${report_fixed(sorted[sorted.len() - 1], 1)}"
+    "${kiln.play.report_fixed(opening_middle(list), 1)} / ${kiln.play.report_fixed(sorted[sorted.len() - 1], 1)}"
 }
 
 /// A new browser with one page, slowed down where its name asks for that.
@@ -187,7 +187,7 @@ priv fn opening_change(rows: [OpeningRow], page: u64, metric: str) -> str {
     let middle = opening_middle(changes)
     let less = 0u64
     for one in changes { if one < 0.0 { less += 1 } }
-    "${if middle > 0.0 { "+" } else { "" }}${report_fixed(middle, 1)}, $less/${changes.len()}"
+    "${if middle > 0.0 { "+" } else { "" }}${kiln.play.report_fixed(middle, 1)}, $less/${changes.len()}"
 }
 
 priv fn opening_line(mut lines: Vec<Vec<str>>, label: str, cells: Vec<str>) {
@@ -220,7 +220,7 @@ priv fn opening_table(rows: [OpeningRow], o: OpeningOptions) -> Vec<Vec<str>> {
 
 priv fn opening_show(head: str, table: Vec<Vec<str>>) needs { std.sys.Stdio } {
     let lines: Vec<str> = ["", head.clone()]
-    explain_table(table, mut lines)
+    kiln.play.explain_table(table, mut lines)
     share_print(std.text.join(lines, "\n"))
 }
 
@@ -232,7 +232,7 @@ priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs
         if own.is_empty() { continue }
         let rested = opening_sorted([row.idle * 100.0 for row in own])
         opening_show(std.text.join(["$kind, $line, ${if again { "reload" } else { "fresh" }}, input after ${run.o.delay} ms, ${run.o.rounds} launches each, CPU idle before each: ",
-            "median ${report_fixed(opening_middle(rested), 1)}%, least ${report_fixed(rested[0], 1)}%. Median / worst in ms"], ""), opening_table(own, run.o))
+            "median ${kiln.play.report_fixed(opening_middle(rested), 1)}%, least ${kiln.play.report_fixed(rested[0], 1)}%. Median / worst in ms"], ""), opening_table(own, run.o))
     }
 }
 
@@ -279,7 +279,7 @@ priv fn opening_watched(mut c: kiln.host.Chrome, tab: str) -> (f64, f64) needs {
         let all = kiln.base.field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
         for i in 0..all.len() {
             let one = all.at(i) ?? .Null
-            if kiln.base.text(one, "type") == "renderer" { ids.push("${explain_number(kiln.base.field(one, "id"))}") }
+            if kiln.base.text(one, "type") == "renderer" { ids.push("${kiln.play.explain_number(kiln.base.field(one, "id"))}") }
         }
         // A process may leave between the two questions.
         let most = 0.0

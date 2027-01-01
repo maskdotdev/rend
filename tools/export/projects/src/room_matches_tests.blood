@@ -3,11 +3,11 @@ namespace projects
 test "room matches: the seeds of ties and the ranks between neighbours" {
     let values: Vec<f64> = [10.0, 0.0, 0.0, 30.0]
     let stats = room_distribution(mut values, 77, true)
-    assert explain_count(stats, "mean") == 10 && explain_count(stats, "leastSeed") == 78 && explain_count(stats, "mostSeed") == 80
-    assert explain_count(stats, "median") == 5 && explain_count(stats, "p10") == 0 && explain_count(stats, "p90") == 24
+    assert kiln.play.explain_count(stats, "mean") == 10 && kiln.play.explain_count(stats, "leastSeed") == 78 && kiln.play.explain_count(stats, "mostSeed") == 80
+    assert kiln.play.explain_count(stats, "median") == 5 && kiln.play.explain_count(stats, "p10") == 0 && kiln.play.explain_count(stats, "p90") == 24
     assert !kiln.base.has(stats, "percent")
     let flags: Vec<f64> = [1.0, 0.0, 1.0, 1.0]
-    assert explain_count(room_distribution(mut flags, 12, true), "percent") == 75
+    assert kiln.play.explain_count(room_distribution(mut flags, 12, true), "percent") == 75
 }
 
 test "room: two checkouts never play in each other's lab" {

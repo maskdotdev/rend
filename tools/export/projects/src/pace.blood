@@ -72,8 +72,8 @@ priv fn pace_options(args: [str]) -> PaceOptions fails { kiln.base.Invalid } {
         if value == "" && !kiln.base.among(["--os", "--power", "--device"], name) { fail kiln.base.Invalid { message: "$name needs a value" } }
         match name {
             "--on" => ask.on = [one.clone() for one in value.split(",")],
-            "--port" => ask.port = play_whole(value, "port", 0, 65535)?,
-            "--seconds" => ask.seconds = play_whole(value, "seconds", 1, 1800)?,
+            "--port" => ask.port = kiln.play.play_whole(value, "port", 0, 65535)?,
+            "--seconds" => ask.seconds = kiln.play.play_whole(value, "seconds", 1, 1800)?,
             "--host" => ask.host = value,
             "--replay" => ask.replay = value,
             "--from" => ask.from = value,
@@ -129,7 +129,7 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
         tape = kiln.base.tape_whole(kiln.build.tape_format(project), kiln.host.read_bytes(kiln.base.path_resolve(cwd, ask.replay))?)?
         let ticks = kiln.base.tape_open(kiln.build.tape_format(project), tape)?.length.to_u64()
         // Three seconds to warm up and one left before the controls go back to the player.
-        if ticks < 300 { fail kiln.base.Invalid { message: "${ask.replay} is ${report_fixed(ticks.to_f64() / 60.0, 1)} seconds long, and measuring takes at least 5" } }
+        if ticks < 300 { fail kiln.base.Invalid { message: "${ask.replay} is ${kiln.play.report_fixed(ticks.to_f64() / 60.0, 1)} seconds long, and measuring takes at least 5" } }
         if ask.seconds > ticks / 60 - 4 {
             ask.seconds = ticks / 60 - 4
             std.sys.Stdio.eprintln("The recording is short, so this measures ${ask.seconds} seconds.")
@@ -165,7 +165,7 @@ priv fn pace_load(mut watch: PaceWatch) needs { std.sys.Process } {
     let line = if kiln.build.player_mac() { kiln.host.computer_told("sysctl", ["-n", "vm.loadavg"]) } else { kiln.host.computer_line("/proc/loadavg") }
     for part in line.split(" ") {
         let load = std.num.parse_f64(part) ?? continue
-        watch.loads.push(report_round(load, 2))
+        watch.loads.push(kiln.play.report_round(load, 2))
         return
     }
 }
@@ -207,7 +207,7 @@ priv fn pace_take(job: PaceJob, on: str, found: std.json.Value, watch: PaceWatch
     let plays = PACE_BOT
     if !job.tape.is_empty() {
         let tape = kiln.base.tape_open(kiln.build.tape_format(job.project), job.tape)?
-        about.push("replay", witness_replay(job.root, job.project, tape, kiln.base.field(found, "replay"), if on == "mac" { "Mac" } else { "browser" })?)
+        about.push("replay", kiln.play.witness_replay(job.root, job.project, tape, kiln.base.field(found, "replay"), if on == "mac" { "Mac" } else { "browser" })?)
         plays = "recording ${kiln.base.sha256_hex(job.tape)}"
     }
     if !kiln.base.has(found, "refresh") { about.push("refresh", std.json.Value.from_u64(0)) }

@@ -313,7 +313,7 @@ priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fa
     if at == end || block[at] != 82 { return block }
     let pages: Vec<Vec<u8>> = []
     let size = at + 44
-    for page in export_backdrops(block[at..end])? {
+    for page in kiln.play.library_backdrops(block[at..end])? {
         // Expand only the current page. A bank of 64 rooms must never mean 64 decoded canvases at once.
         let picture = if page[0] == 137 { page.clone() } else { portable_backdrop(page)? }
         size += picture.len()
@@ -356,7 +356,7 @@ priv fn portable_icon(root: str, project: std.json.Value, to: str)
     let own = "${kiln.base.path_resolve(root, kiln.base.text(project, "home"))}/assets/icon.png"
     if kiln.host.exists(own) { kiln.host.copy_file(own, to)?; return }
     let png: Vec<u8> = if kiln.base.truthy(kiln.base.field(project, "icon")) { portable_largest(kiln.host.read_bytes(kiln.build.art_icon(root, project)?)?) } else { [] }
-    kiln.host.write_new(to, sheet_png(1024, 1024, kiln.art.icon_rgb(png)?, 3))?
+    kiln.host.write_new(to, kiln.play.sheet_png(1024, 1024, kiln.art.icon_rgb(png)?, 3))?
 }
 
 /// The largest square PNG of up to 1024 pixels in a Mac icon, or nothing.

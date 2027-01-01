@@ -258,14 +258,14 @@ priv fn proof_paced(pace: ProofPace, candidate: ProofCandidate, file: str) -> Ve
 }
 
 priv fn proof_late(span: ProofSpan) -> str {
-    "p95 ${report_fixed(span.p95, 2)} ms and ${report_fixed(proof_share(span) * 100.0, 2)}% missed"
+    "p95 ${kiln.play.report_fixed(span.p95, 2)} ms and ${kiln.play.report_fixed(proof_share(span) * 100.0, 2)}% missed"
 }
 
 priv fn proof_numbers(run: ProofRun) -> str {
     let all = run.all
     if all.count == 0 { return "No pictures" }
     let clock = if run.estimate { "estimated from callbacks" } else { "reported by the display" }
-    "p50 ${report_fixed(all.p50, 2)}, p95 ${report_fixed(all.p95, 2)}, worst ${report_fixed(all.worst, 2)} ms, ${report_fixed(proof_share(all) * 100.0, 2)}% missed at 60 Hz, $clock. First two minutes ${proof_late(run.first)}, last two ${proof_late(run.last)}"
+    "p50 ${kiln.play.report_fixed(all.p50, 2)}, p95 ${kiln.play.report_fixed(all.p95, 2)}, worst ${kiln.play.report_fixed(all.worst, 2)} ms, ${kiln.play.report_fixed(proof_share(all) * 100.0, 2)}% missed at 60 Hz, $clock. First two minutes ${proof_late(run.first)}, last two ${proof_late(run.last)}"
 }
 
 // ---- Table ----

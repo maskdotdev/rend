@@ -16,9 +16,9 @@ priv const PAGE_WIDE: [u64; 2] = [960, 540]
 priv fn page_world(p: Pond, ticks: u64) -> u32 fails { kiln.base.Invalid } {
     let tape = pond_tape(PAGE_WIDE)
     tape.seed = PAGE_SEED.to_u32()
-    let reel = picture_reel(p.module, p.bytes, p.project, [], tape, true)?
-    for _ in 0..ticks { runs_step(p.module, mut reel.seat, kiln.base.Press { keys: 1, x: 0, y: 0, start: 0, end: 0 }, [])? }
-    runs_hash(reel.seat)
+    let reel = kiln.play.picture_reel(p.module, p.bytes, p.project, [], tape, true)?
+    for _ in 0..ticks { kiln.play.runs_step(p.module, mut reel.seat, kiln.base.Press { keys: 1, x: 0, y: 0, start: 0, end: 0 }, [])? }
+    kiln.play.runs_hash(reel.seat)
 }
 
 /// The words that a list expression of the page gives, as bytes.

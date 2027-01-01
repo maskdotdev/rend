@@ -110,12 +110,12 @@ priv fn launch_command(root: str, cwd: str, args: [str]) -> str
     if given.words.len() != 1 { fail kiln.base.Invalid { message: "Check the arguments with ./rend run GAME --help" } }
     let chosen = given.values.lookup("--target")
     if chosen is .Some(name) { let _ = launch_target(name)? }
-    let seed: Option<u64> = if given.values.lookup("--seed") is .Some(text) { .Some(play_whole(text, "seed", 0, PLAY_SEEDS)?) } else { .None }
+    let seed: Option<u64> = if given.values.lookup("--seed") is .Some(text) { .Some(kiln.play.play_whole(text, "seed", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
     let patch = given.values.lookup("--patch") ?? ""
     if given.values.contains("--patch") && patch == "" { fail kiln.base.Invalid { message: "--patch needs a file name" } }
     let found = kiln.build.find_game(root, cwd, given.words[0])?
     let own = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
-    let project = play_project(own, .None, if patch == "" { "" } else { kiln.base.path_resolve(cwd, patch) })?
+    let project = kiln.play.play_project(own, .None, if patch == "" { "" } else { kiln.base.path_resolve(cwd, patch) })?
     let target = (chosen ?? launch_usual(root)?).clone()
     let out = std.json.object()
     out.push("game", kiln.base.field(project, "name"))
@@ -137,7 +137,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
     if given.contains("evidence") {
         if rematch { fail kiln.base.Invalid { message: "--evidence replays the recording to the end. Use --rematch separately for interactive practice." } }
         if !named { fail kiln.base.Invalid { message: "--evidence needs --target macos, web or both" } }
-        if piece_apart(project) != "" { fail kiln.base.Invalid { message: "--evidence cannot check this game. ${piece_apart(project)} Use --frame or --sheet." } }
+        if kiln.play.piece_apart(project) != "" { fail kiln.base.Invalid { message: "--evidence cannot check this game. ${kiln.play.piece_apart(project)} Use --frame or --sheet." } }
     }
     if given.lookup("browser") is .Some(name) {
         if !given.contains("evidence") || target == "macos" { fail kiln.base.Invalid { message: "--browser goes with --evidence and --target web or both" } }
@@ -156,7 +156,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
 }
 
 /// Refuses practice that the player would not offer. `report` is that of the verified recording.
-priv fn launch_practice(root: str, q: Query, report: std.json.Value)
+priv fn launch_practice(root: str, q: kiln.play.Query, report: std.json.Value)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     if kiln.base.text(report, "outcome") != "loss" { fail kiln.base.Invalid { message: "--rematch needs a recording that ends in a loss" } }
     if kiln.base.flag(q.project, "typed") {
@@ -167,13 +167,13 @@ priv fn launch_practice(root: str, q: Query, report: std.json.Value)
     }
     // The recorder plays only the rules. Whether there is practice is known to the session around them.
     let tape = kiln.base.tape_open(kiln.build.tape_format(q.project), kiln.host.read_bytes(q.file)?)?
-    let builds = [shots_build(kiln.build.player_checked(root, q.project, "web", "press")?, true)?]
-    let end = shots_play(root, q.project, builds, tape, [], PicturePace {}, true, { move _ => () })?
+    let builds = [kiln.play.shots_build(kiln.build.player_checked(root, q.project, "web", "press")?, true)?]
+    let end = kiln.play.shots_play(root, q.project, builds, tape, [], kiln.play.PicturePace {}, true, { move _ => () })?
     if end.flags & LAUNCH_REMATCH == 0 { fail kiln.base.Invalid { message: "${kiln.base.text(q.project, "title")} offers no practice at the end of this recording" } }
 }
 
 /// Opens a verified recording in its players, or has them watched while they play it. `report` is what the command found.
-priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.Value
+priv fn launch_replay(root: str, q: kiln.play.Query, report: std.json.Value) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     let target = (q.given.lookup("target") ?? launch_usual(root)?).clone()
     if q.given.lookup("evidence") is .Some(folder) {
@@ -181,14 +181,14 @@ priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.V
         let whole = kiln.base.with_field(report, "evidence", told)
         let text = whole.encode()
         let file = "${kiln.base.text(told, "folder")}/report.json"
-        if play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
+        if kiln.play.play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
         kiln.host.write_new(file, std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n"))?
         return whole
     }
     let rematch = q.given.contains("rematch")
     // Only typed games can go back to any input.
     let at: Option<u64> = .None
-    if rematch && kiln.base.flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(play_whole(text, "at", 0, PLAY_MOST_TICKS - 1)?) } }
+    if rematch && kiln.base.flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(kiln.play.play_whole(text, "at", 0, kiln.play.PLAY_MOST_TICKS - 1)?) } }
     let tape = kiln.host.read_bytes(q.file)?
     let file = q.file.clone()
     if kiln.base.tape_pieced(tape) {

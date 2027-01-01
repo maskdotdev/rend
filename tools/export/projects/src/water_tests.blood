@@ -45,17 +45,17 @@ priv fn pond_tape(size: [u64], seed: u32 = 3) -> kiln.base.Recording {
     kiln.base.Recording { seed, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
 }
 
-fn Pond.reel(p: Pond, size: [u64], seed: u32 = 3) -> PictureReel fails { kiln.base.Invalid } {
-    picture_reel(p.module, p.bytes, p.project, [], pond_tape(size, seed), true)?
+fn Pond.reel(p: Pond, size: [u64], seed: u32 = 3) -> kiln.play.PictureReel fails { kiln.base.Invalid } {
+    kiln.play.picture_reel(p.module, p.bytes, p.project, [], pond_tape(size, seed), true)?
 }
 
-fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { kiln.base.Invalid } {
-    runs_step(p.module, mut reel.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
+fn Pond.tick(p: Pond, mut reel: kiln.play.PictureReel, keys: u32) fails { kiln.base.Invalid } {
+    kiln.play.runs_step(p.module, mut reel.seat, kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
     reel.tick += 1
 }
 
 /// The key that this bot of the game presses.
-fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { kiln.base.Invalid } {
+fn Pond.press(p: Pond, mut reel: kiln.play.PictureReel, bot: u64 = 0) -> u32 fails { kiln.base.Invalid } {
     let r = reel.seat.room
     let span = reel.seat.game.span
     (kiln.wasm.call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, span, bot, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
@@ -69,33 +69,33 @@ priv fn pond_rules(p: Pond) fails { kiln.base.Invalid } {
     let first: Option<(str, u32)> = .None
     for choice in [plain, 0, POND_CALM, 1 << 16, 1 << 16 | POND_CALM, 2 << 16, 2 << 16 | POND_CALM] {
         let reel = p.reel(POND_WIDE)?
-        while runs_outcome(p.module, mut reel.seat)? == "running" {
+        while kiln.play.runs_outcome(p.module, mut reel.seat)? == "running" {
             assert reel.tick < 2000
-            if choice != plain { for blend in [64u64, 256] { assert !picture_drawn(p.module, mut reel.seat, reel.view, blend | choice)?.is_empty() } }
+            if choice != plain { for blend in [64u64, 256] { assert !kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, blend | choice)?.is_empty() } }
             let keys = p.press(mut reel)?
             p.tick(mut reel, keys)?
         }
-        let end = (runs_outcome(p.module, mut reel.seat)?, runs_hash(reel.seat))
+        let end = (kiln.play.runs_outcome(p.module, mut reel.seat)?, kiln.play.runs_hash(reel.seat))
         if first is .Some(other) { assert end.0 == other.0 && end.1 == other.1 } else { assert end.0 == "win"; first = .Some(end) }
     }
     let reel = p.reel(POND_WIDE)?
     for bad in [3u64 << 16, 1 << 19, 1 << 31, 257] {
-        let refused = try { let _ = picture_drawn(p.module, mut reel.seat, reel.view, bad)?; false } catch { kiln.base.Invalid { .. } => true }
+        let refused = try { let _ = kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, bad)?; false } catch { kiln.base.Invalid { .. } => true }
         assert refused
     }
     p.tick(mut reel, 0)?
     for tier in 0..3u64 {
         let own: Vec<u64> = []
-        for kind in pond_kinds(picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?) { if kind >= 128 && !own.contains(kind) { own.push(kind) } }
+        for kind in pond_kinds(kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?) { if kind >= 128 && !own.contains(kind) { own.push(kind) } }
         own.sort()
         // The planks of the game itself, then the two that the build gave to water.
         assert own == if tier == 0 { [128u64, 254, 255] } else { [] }
         // Calm water has no time, so a picture between two ticks is the same one and costs nothing.
-        let still = picture_drawn(p.module, mut reel.seat, reel.view, tier << 16 | POND_CALM)?
-        for blend in [100u64, 256] { assert picture_drawn(p.module, mut reel.seat, reel.view, blend | tier << 16 | POND_CALM)?[4 * POND_WHOLE..] == still[4 * POND_WHOLE..] }
+        let still = kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, tier << 16 | POND_CALM)?
+        for blend in [100u64, 256] { assert kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, blend | tier << 16 | POND_CALM)?[4 * POND_WHOLE..] == still[4 * POND_WHOLE..] }
         // Low never moves the water.
-        let early = picture_drawn(p.module, mut reel.seat, reel.view, 100 | tier << 16)?
-        let late = picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?
+        let early = kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 100 | tier << 16)?
+        let late = kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?
         assert (early[4 * POND_WHOLE..] == late[4 * POND_WHOLE..]) == (tier == 2)
     }
 }
@@ -114,17 +114,17 @@ test "pond: no tier changes the run, and only high draws materials" {
 priv fn Pond.moment(p: Pond, size: [u64], tier: u64) -> Vec<u8> fails { kiln.base.Invalid } {
     let reel = p.reel(size)?
     for _ in 0..101 { p.tick(mut reel, 0)? }
-    picture_drawn(p.module, mut reel.seat, reel.view, 128 | tier << 16)?
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 128 | tier << 16)?
 }
 
-priv fn pond_view(size: [u64], zoom: u64 = 1) -> Option<PicturePiece> { .Some(PicturePiece { x: 0, y: 0, w: size[0], h: size[1], zoom }) }
+priv fn pond_view(size: [u64], zoom: u64 = 1) -> Option<kiln.play.PicturePiece> { .Some(kiln.play.PicturePiece { x: 0, y: 0, w: size[0], h: size[1], zoom }) }
 
 /// What the painter of ./rend replay makes of these lists.
-fn Pond.paint(p: Pond, move lists: Vec<Vec<u8>>, view: Option<PicturePiece>) -> Vec<Vec<u8>>
+fn Pond.paint(p: Pond, move lists: Vec<Vec<u8>>, view: Option<kiln.play.PicturePiece>) -> Vec<Vec<u8>>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let e = easel_new(p.root, p.project, view)
-    let made = try { easel_develop(mut e, move lists)? }
-    easel_leave(move e, made is .Ok(_))
+    let e = kiln.play.easel_new(p.root, p.project, view)
+    let made = try { kiln.play.easel_develop(mut e, move lists)? }
+    kiln.play.easel_leave(move e, made is .Ok(_))
     made?
 }
 
@@ -290,14 +290,14 @@ fn Pond.played(p: Pond, bot: u64, size: [u64]) -> (Vec<u8>, u64) fails { kiln.ba
     let format = kiln.build.tape_format(p.project)
     let opening = pond_tape(size)
     opening.seed = seed.to_u32()
-    let reel = picture_reel(p.module, p.bytes, p.project, [], opening, true)?
+    let reel = kiln.play.picture_reel(p.module, p.bytes, p.project, [], opening, true)?
     let note = kiln.base.tape_note(format, opening.data)
-    while reel.tick < 7200 && runs_outcome(p.module, mut reel.seat)? == "running" {
+    while reel.tick < 7200 && kiln.play.runs_outcome(p.module, mut reel.seat)? == "running" {
         let keys = p.press(mut reel, bot)?
         note.add(kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
         p.tick(mut reel, keys)?
     }
-    (note.file(format.newest(), seed.to_u32(), 0, runs_hash(reel.seat)), reel.tick)
+    (note.file(format.newest(), seed.to_u32(), 0, kiln.play.runs_hash(reel.seat)), reel.tick)
 }
 
 /// Plays the run of a bot in a page and compares twelve moments all over it with the painter, in turn on every tier.

@@ -42,7 +42,7 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
         let end = word.find("=") ?? word.len()
         let key = word[2..end].clone()
         let own = kiln.base.among(["watch", "seat", "save"], key)
-        if !own && !kiln.base.among(["sheet", "frame", "at", "piece", "detail"], key) && !kiln.base.among(SHEET_OPTIONS, key) {
+        if !own && !kiln.base.among(["sheet", "frame", "at", "piece", "detail"], key) && !kiln.base.among(kiln.play.SHEET_OPTIONS, key) {
             fail kiln.base.Invalid { message: "room --watch has no --$key option. See ./rend room --help" }
         }
         let value = if end < word.len() { word[end + 1..].clone() } else {
@@ -53,22 +53,22 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
         if own { given.insert(key, value) } else { pictures.push("--$key=$value") }
     }
     if game == "" { fail kiln.base.Invalid { message: "Which game has the window? See ./rend room --help" } }
-    let file = play_file(given, "watch", cwd)?
+    let file = kiln.play.play_file(given, "watch", cwd)?
     if !kiln.host.exists(file) || !room_taped(file) { fail kiln.base.Invalid { message: "--watch needs a room recording. There is none at $file" } }
     let found = kiln.build.find_game(root, cwd, game)?
     let project = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
     let room = kiln.base.field(project, "room")
     if kiln.build.core_empty(room) { fail kiln.base.Invalid { message: "$game needs a window that joins a room. See docs/rooms.md" } }
     let seats = kiln.build.room_read(root, kiln.base.text(room, "home"), kiln.base.text(room, "name"))?.seats
-    let seat = play_number(given, "seat", 0, 0, seats - 1)?
+    let seat = kiln.play.play_number(given, "seat", 0, 0, seats - 1)?
     let ext = kiln.base.text(kiln.base.field(project, "tape"), "extension")
-    let save = play_file(given, "save", cwd)?
+    let save = kiln.play.play_file(given, "save", cwd)?
     let temporary = save == "" && !pictures.is_empty()
     let dir = "$root/.rend/.watch-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     if temporary { kiln.host.make_folder(dir)? }
     defer { if temporary { let _ = try kiln.host.remove(dir) } }
     if save == "" { save = if temporary { "$dir/watch.$ext" } else { "$file.seat-$seat.$ext" } }
-    if play_taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
+    if kiln.play.play_taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
     let replay: Vec<str> = [game.clone(), save.clone()]
     replay.append_cloned(pictures)
     if !pictures.is_empty() {
@@ -77,7 +77,7 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
         if q.given.lookup("sheet") == .Some(save.clone()) || q.given.lookup("frame") == .Some(save.clone()) { fail kiln.base.Invalid { message: "Choose separate files for the pictures and --save." } }
     }
     let exe = room_watch_built(root, project)?
-    let report = run_recording(root, exe, [file, "$seat", save])?
+    let report = kiln.play.run_recording(root, exe, [file, "$seat", save])?
     if pictures.is_empty() { return (report.encode(), 0) }
     recording_command(root, cwd, "replay", replay)?
 }

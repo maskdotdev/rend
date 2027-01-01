@@ -81,7 +81,7 @@ priv fn pace_stopwatch(bytes: [u8], folder: str, ask: PaceOptions) -> std.json.V
     let seconds = kiln.build.core_integer(kiln.base.field(kiln.base.field(receipt, "pace"), "seconds")) ?? 0
     let target = kiln.base.text(receipt, "target")
     if seconds == 0 || target == "" || !proof_digest(kiln.base.text(receipt, "sha256")) { fail kiln.base.Invalid { message: "The package receipt is incomplete" } }
-    if duration < seconds.to_f64() * 0.99 { fail kiln.base.Invalid { message: "It lasted ${report_fixed(duration, 1)} of $seconds seconds" } }
+    if duration < seconds.to_f64() * 0.99 { fail kiln.base.Invalid { message: "It lasted ${kiln.play.report_fixed(duration, 1)} of $seconds seconds" } }
     if ask.hardware == "" { fail kiln.base.Invalid { message: "Say with --hardware physical or simulator what it ran on" } }
     if ask.hardware == "physical" && (simulated || target == "ios-simulator") { fail kiln.base.Invalid { message: "The device says that it is an emulator or a simulator" } }
     let host = std.json.object()

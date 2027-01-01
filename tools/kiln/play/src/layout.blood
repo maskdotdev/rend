@@ -1,0 +1,111 @@
+// ./rend inspect GAME --layout says where each number of a typed world is, for programs outside that read the world of a
+// running game. The places come from the build that also plays recordings, and nothing is played for them.
+namespace kiln.play
+
+/// A field in the compact form, which has a star for each index. Entry i, j of it starts at `lens.at` plus i and j times
+/// their steps. In a list from a server the first index counts rows as the list stands, so its step is 0 and the order
+/// says the rest.
+priv struct LayoutField { lens: kiln.build.Lens, counts: Vec<u64>, steps: Vec<u64> }
+
+/// Refuses what needs a recording.
+pub fn layout_options(given: Map<str, str>, files: [str]) fails { kiln.base.Invalid } {
+    if files.len() == 0 { fail kiln.base.Invalid { message: "Name a game, such as ./rend inspect ../moth --layout" } }
+    if files.len() > 1 { fail kiln.base.Invalid { message: "--layout describes the world of every run. Leave out ${files[1]}" } }
+    for key in given.keys_view() {
+        if !kiln.base.among(["layout", "compact", "fields", "rules", "patch", "json"], key) { fail kiln.base.Invalid { message: "--$key needs a recording. Leave it out with --layout" } }
+    }
+}
+
+pub fn layout_report(root: str, q: Query, compiler: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { kiln.base.Invalid } {
+    if !kiln.base.flag(q.project, "typed") { fail kiln.base.Invalid { message: "${q.game} keeps its world in numbered words without names, so it has no layout" } }
+    let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
+    layout_text(q.project, kiln.host.read_text("${recorded_dir(exe)}/game.h")?, recorded_facts(exe)?, q.given.lookup("fields"), q.given.contains("compact"))?
+}
+
+/// The report for a header that the compiler wrote and the facts that its build knows. A world can have a hundred thousand
+/// numbers, so their lines go straight into the text. Names and types are plain words of the rules and need no escapes.
+priv fn layout_text(project: std.json.Value, header: str, facts: std.json.Value, asked: Option<str>, compact: bool) -> str fails { kiln.base.Invalid } {
+    let name = kiln.base.text(project, "name")
+    let (types, size) = kiln.build.typed_shape(project, header)?
+    let out = "{\"game\":${kiln.base.string_value(name).encode()},\"words\":${size / 4},\"layout\":\"${kiln.build.player_layout(name, types)}\",\"fields\":["
+    let first = true
+    if compact {
+        let all = layout_compact(types, "${name}_World", facts)?
+        let chosen = Set.new<str>()
+        if asked is .Some(pattern) { for f in kiln.build.select_lenses([one.lens.clone() for one in all], pattern)? { chosen.insert(f.path.clone()) } }
+        for one in all {
+            if asked.is_some() && !chosen.contains(one.lens.path) { continue }
+            layout_row(mut out, mut first, one.lens, one.counts, one.steps, true)
+        }
+    } else {
+        let fields = kiln.build.read_lenses(types, "${name}_World", 0, facts)?.fields
+        if asked is .Some(pattern) { fields = kiln.build.select_lenses(fields, pattern)? }
+        for f in fields { layout_row(mut out, mut first, f, [], [], false) }
+    }
+    out.push("]}")
+    out
+}
+
+priv fn layout_row(mut out: str, mut first: bool, f: kiln.build.Lens, counts: [u64], steps: [u64], compact: bool) {
+    if !first { out.push(",") }
+    first = false
+    out.push("{\"path\":\"${f.path}\",\"at\":${f.at},\"kind\":\"${f.kind}\"")
+    if counts.len() > 0 { out.push(",\"counts\":[${std.text.join(["$n" for n in counts], ",")}],\"steps\":[${std.text.join(["$n" for n in steps], ",")}]") }
+    if f.row is .Some(row) {
+        out.push(",\"row\":{")
+        if !compact { out.push("\"index\":${row.index},") }
+        out.push("\"count\":${row.count},\"order\":${row.order},\"wide\":${row.wide},\"room\":${row.room}}")
+    }
+    out.push("}")
+}
+
+/// Each array once.
+priv fn layout_compact(types: Map<str, kiln.build.TypedLayout>, world: str, facts: std.json.Value) -> Vec<LayoutField> fails { kiln.base.Invalid } {
+    let out: Vec<LayoutField> = []
+    layout_add(types, facts, world, 0, "", [], [], mut out)?
+    out
+}
+
+priv fn layout_add(types: Map<str, kiln.build.TypedLayout>, facts: std.json.Value, kind: str, at: u64, path: str, counts: [u64], steps: [u64],
+    mut out: Vec<LayoutField>) fails { kiln.base.Invalid } {
+    if types.get_view(kind) is .Some(layout) {
+        if !layout.fields.is_empty() && !(kind == "rend_Server" && facts.len() > 0) {
+            for one in layout.fields {
+                let name = if path == "" { one.name.clone() } else { "$path.${one.name}" }
+                let (all, wide) = (counts.to_vec(), steps.to_vec())
+                let step = match types.get_view(one.kind) { .Some(inner) => inner.size, .None => 0 }
+                for count in one.counts { step *= count }
+                for count in one.counts {
+                    step /= std.num.max(count, 1)
+                    name.push("[*]")
+                    all.push(count)
+                    wide.push(step)
+                }
+                layout_add(types, facts, one.kind, at + one.at, name, all, wide, mut out)?
+            }
+            return
+        }
+    }
+    // A number, or a server, of which the first entries say the rest.
+    let fields: Vec<kiln.build.Lens> = []
+    let left = std.json.object()
+    kiln.build.lens_add(types, facts, kind, at, path, 1, mut fields, mut left)?
+    let more = left.finish()
+    for f in fields {
+        let one = LayoutField { lens: f.clone(), counts: counts.to_vec(), steps: steps.to_vec() }
+        if f.row is .Some(row) {
+            one.lens.path = f.path.replace("[0][0]", "[*][*]")
+            one.counts.push(row.room)
+            one.counts.push(row.wide / 4)
+            one.steps.push(0)
+            one.steps.push(4)
+        } else if f.path.ends_with("[0]") {
+            let own = f.path[..f.path.len() - 3].clone()
+            one.counts.push(kiln.base.whole(more, own) + 1)
+            one.steps.push(4)
+            one.lens.path = "$own[*]"
+        }
+        out.push(one)
+    }
+}

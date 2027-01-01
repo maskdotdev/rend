@@ -1,0 +1,141 @@
+namespace kiln.play
+
+// Keep one executable per set of rules. The executable owns the entire simulation, including
+// bot decisions, messages, metrics and tape encoding. Only commands with files need a scratch folder.
+pub fn playtest(root: str, cwd: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    if play_wants_help(args) { return play_help() }
+    let processors = kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1")
+    let options = play_options(root, cwd, args, processors)?
+    let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend playtest to select the compiler" }
+    if options.watch { return watch_games(root, cwd, args, processors, options, compiler)? }
+
+    let out = play_labels(options)
+    if options.count == 0 {
+        let steps: Vec<u8> = if options.inputs != "" { play_script(options.project, options.inputs)? } else { [] }
+        let exe = kiln.build.build_worker(root, options.project, compiler, true)?
+        play_fields(mut out, record_game(root, exe, options, steps)?)
+        if options.save != "" { out.push("saved", kiln.base.string_value(options.save)) }
+        if options.report != "" { out.push("report", kiln.base.string_value(options.report)) }
+    } else if options.against != "" {
+        let old = earlier_build(root, kiln.base.field(options.project, "name").as_str() ?? "", options.against)?
+        let before = campaign(old, options, true, true)?
+        let exe = kiln.build.build_worker(root, options.project, compiler, false)?
+        let after = campaign(exe, options, true, false)?
+        play_fields(mut out, compare_campaigns(before, after, kiln.base.field(options.project, "metrics"))?)
+    } else {
+        let exe = kiln.build.build_worker(root, options.project, compiler, false)?
+        play_fields(mut out, campaign_report(campaign(exe, options, false, false)?.totals))
+    }
+    if kiln.base.field(options.project, "recordedReplies").as_bool() ?? false { out.push("replies", kiln.base.string_value("recorded")) }
+    out.finish().encode()
+}
+
+priv fn play_labels(options: PlayOptions) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("game", kiln.base.field(options.project, "name"))
+    if options.inputs == "" { out.push("policy", kiln.base.field(options.project, "policies").at(options.policy) ?? .Null) }
+    out
+}
+
+pub fn play_fields(mut out: std.json.ObjectBuilder, result: std.json.Value) {
+    if result is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if !kiln.base.among(["game", "policy", "rows", "cpuNs", "wallNs"], key) { out.push(key, values.get(i)) }
+        }
+    }
+}
+
+priv fn earlier_build(root: str, name: str, rules: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let parent = "${root}/.rend/workers/${name}"
+    let missing = kiln.base.Invalid { message: "No build of ${name} here match rules '${rules}'" }
+    if rules.len() < 6 || rules.len() > 24 || !kiln.host.exists(parent) { fail missing }
+    for i in 0..rules.len() {
+        let c = rules.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { fail missing }
+    }
+    let exe = ""
+    for entry in kiln.host.list(parent)? {
+        if !entry.name.starts_with(rules) { continue }
+        if exe != "" { fail kiln.base.Invalid { message: "Several builds of ${name} here match rules '${rules}'" } }
+        exe = "${parent}/${entry.name}/trials"
+    }
+    if exe == "" || !kiln.host.exists(exe) { fail missing }
+    exe
+}
+
+priv fn record_game(root: str, exe: str, options: PlayOptions, steps: Vec<u8>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    if options.inputs == "" && options.save == "" && options.report == "" { return record_run(root, exe, options, "-", "-")? }
+    // A private sibling on the same volume allows atomic publication with no replacement.
+    let wanted = if options.save != "" { options.save.clone() } else { options.report.clone() }
+    let parent = if wanted == "" { "${root}/.rend" } else { std.path.parent(wanted) ?? root.clone() }
+    let dir = "${parent}/.rend-run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir)
+    }
+    let result: Result<std.json.Value, kiln.base.Invalid> = try {
+        let script = if options.inputs == "" { "-" } else { "${dir}/steps" }
+        let tape = if options.save == "" { "-" } else { "${dir}/tape" }
+        if script != "-" { std.sys.Fs.write(script, steps)? }
+        let bug = if options.report == "" { "" } else { "${dir}/report" }
+        let report = try { record_run(root, exe, options, script, tape, bug)? } catch {
+            // The report of a run that stopped is what somebody asked for.
+            kiln.base.Invalid { message } => {
+                if bug == "" || !kiln.host.exists(bug) { fail kiln.base.Invalid { message } }
+                playtest_publish(bug, options.report)?
+                fail kiln.base.Invalid { message: "${message}\nThe bug report is in ${options.report}\nTry ./rend replay ${options.game} ${kiln.base.shell_word(options.report)}" }
+            }
+        }
+        if bug != "" { playtest_publish(bug, options.report)? }
+        if tape != "-" {
+            playtest_publish(tape, options.save)?
+        }
+        .Ok(report)
+    } catch {
+        kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }),
+        std.sys.IoError { kind, path } => {
+            .Err(kiln.base.path_failure(kind, "write", path))
+        },
+    }
+    try { std.sys.Fs.remove_tree(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "remove", dir)
+    }
+    match result {
+        .Ok(report) => report,
+        .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message: message.clone() },
+    }
+}
+
+/// Gives a finished file its name, which nobody may have taken meanwhile.
+priv fn playtest_publish(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_bytes(from), std.path.OsPath.from_bytes(to))? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == .Exists { fail kiln.base.Invalid { message: "${to} already exists. Choose a new file." } }
+            fail kiln.base.path_failure(kind, "write", path)
+        },
+    }
+}
+
+/// `bug` is where the recorder writes its report, or empty.
+pub fn record_run(root: str, exe: str, options: PlayOptions, script: str, tape: str, bug: str = "") -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
+    let args: Vec<str> = if bug == "" { [] } else { ["report-run", bug_rules(exe)] }
+    for arg in ["${options.seed}", "${options.policy}", "${options.ticks}", script.clone(), tape.clone()] { args.push(arg.clone()) }
+    if bug != "" { args.push(bug.clone()) }
+    let result = kiln.host.run(exe, args, root)?
+    if result.status != 0 {
+        // Only this exit code promises a whole report. A full disk or a killed recorder can leave half of one.
+        if bug != "" && result.status != BUG_STOPPED {
+            try { std.sys.Fs.remove(bug)? } catch { std.sys.IoError { kind, .. } => if kind != .NotFound { fail kiln.base.path_failure(kind, "rm", bug) } }
+        }
+        let why = result.err.trim()
+        fail kiln.base.Invalid { message: if why.is_empty() { "The recorder stopped without completing the run" } else { why.clone() } }
+    }
+    let report = kiln.base.parse_settings(result.out)?
+    if kiln.base.field(report, "seed").as_u64() != .Some(options.seed) || !kiln.base.has(report, "hash") || !kiln.base.has(report, "inputs") {
+        fail kiln.base.Invalid { message: "Incomplete run." }
+    }
+    report
+}

@@ -124,8 +124,8 @@ priv fn pace_presented(mut out: std.json.ObjectBuilder, receipts: std.json.Value
         // Nobody pressed a button. A press would wait up to one tick before the picture that shows its result.
         let response = std.json.object()
         response.push("estimate", .Bool { value: true })
-        response.push("mean", kiln.base.number_value(1000.0 / 120.0 + report_number(delay, "mean")))
-        response.push("p95", kiln.base.number_value(1000.0 / 60.0 + report_number(delay, "p95")))
+        response.push("mean", kiln.base.number_value(1000.0 / 120.0 + kiln.play.report_number(delay, "mean")))
+        response.push("p95", kiln.base.number_value(1000.0 / 60.0 + kiln.play.report_number(delay, "p95")))
         out.push("response", response.finish())
     }
 }
@@ -179,7 +179,7 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     let .Some(rows) = found.get_view("rows") else { return .Null }
     let .Some(first) = rows.at_view(0) else { return .Null }
     let width = first.len()
-    let refresh = report_number(found, "refresh")
+    let refresh = kiln.play.report_number(found, "refresh")
     let gaps: Vec<f64> = []
     let work: Vec<f64> = []
     let tick: Vec<f64> = []

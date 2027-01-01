@@ -166,11 +166,11 @@ priv fn live_slot(l: Live, player: str) -> u64 {
 /// What a step does to its players: a count and an input.
 priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Value fails { kiln.base.Invalid } {
     let given = kiln.base.text(ask, "count")
-    let count = play_whole(if given == "" { "1" } else { given }, "ticks", 1, 600)?
-    let stage = script_stage(project)
-    let mask = if kiln.base.has(ask, "keys") { script_keys(stage, kiln.base.text(ask, "keys"))? } else { 0 }
+    let count = kiln.play.play_whole(if given == "" { "1" } else { given }, "ticks", 1, 600)?
+    let stage = kiln.play.script_stage(project)
+    let mask = if kiln.base.has(ask, "keys") { kiln.play.script_keys(stage, kiln.base.text(ask, "keys"))? } else { 0 }
     let place = (0u64, 0u64)
-    if kiln.base.has(ask, "point") { place = script_point(stage, kiln.base.text(ask, "point"))?; mask |= stage.point }
+    if kiln.base.has(ask, "point") { place = kiln.play.script_point(stage, kiln.base.text(ask, "point"))?; mask |= stage.point }
     let out = std.json.object()
     out.push("count", kiln.base.canonical_number(std.json.Value.from_f64(count.to_f64())))
     let input = std.buf.new<std.json.Value>()
@@ -183,26 +183,26 @@ priv fn live_step(project: std.json.Value, ask: std.json.Value) -> std.json.Valu
 priv fn live_check(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, player: str, reply: std.json.Value) fails { kiln.base.Invalid } {
     let seed = (kiln.build.core_integer(kiln.base.field(reply, "seed")) ?? 0).to_u32()
     let hash = (kiln.build.core_integer(kiln.base.field(reply, "hash")) ?? 0).to_u32()
-    let seat = runs_seat(m, bytes, project, [], false)?
+    let seat = kiln.play.runs_seat(m, bytes, project, [], false)?
     let version = seat.game.version
     let initial = seat.game.initial.clone()
     if kiln.build.core_integer(kiln.base.field(reply, "inputs")) == (.Some(0)) {
         // Nothing to play, but the size of the stage is part of a world.
         let first = kiln.base.field(reply, "first")
         if first.len() > 0 { initial = [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()] }
-        runs_open(m, mut seat, seed, 0, version, initial)?
-        if runs_hash(seat) != hash { fail kiln.base.Invalid { message: "The starting state has changed" } }
+        kiln.play.runs_open(m, mut seat, seed, 0, version, initial)?
+        if kiln.play.runs_hash(seat) != hash { fail kiln.base.Invalid { message: "The starting state has changed" } }
         return
     }
     let tape = kiln.base.tape_open(kiln.build.tape_format(project), kiln.base.unbase64(kiln.base.text(reply, "tape")) ?? fail kiln.base.Invalid { message: "$player sent no recording" })?
     if tape.until > tape.first { initial = tape.data[tape.first..tape.until].to_vec() }
-    runs_begin(m, mut seat, tape, initial)?
+    kiln.play.runs_begin(m, mut seat, tape, initial)?
     for tick in 0..tape.length {
         let press = tape.input(tick)
-        runs_step(m, mut seat, press, tape.data[press.start..press.end])?
+        kiln.play.runs_step(m, mut seat, press, tape.data[press.start..press.end])?
     }
     let same = kiln.build.core_integer(kiln.base.field(reply, "inputs")) == (.Some(tape.length.to_u64())) && tape.seed == seed && tape.final_hash == hash
-    if !same || runs_hash(seat) != hash { fail kiln.base.Invalid { message: "$player recording does not match its world" } }
+    if !same || kiln.play.runs_hash(seat) != hash { fail kiln.base.Invalid { message: "$player recording does not match its world" } }
 }
 
 /// Where a saved run stands, without the run itself.

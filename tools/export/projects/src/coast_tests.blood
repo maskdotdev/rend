@@ -68,7 +68,7 @@ priv fn cove_build(root: str, look: str = "") -> Pond needs { std.sys.Fs, std.sy
 priv fn cove_list(p: Pond, ticks: u64, tier: u64 = 0, seed: u32 = 3) -> Vec<u8> fails { kiln.base.Invalid } {
     let reel = p.reel([], seed)?
     for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
-    picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?
 }
 
 /// Changes the word of every piece of the coast, such as the step of its clock in the lowest 11 bits.

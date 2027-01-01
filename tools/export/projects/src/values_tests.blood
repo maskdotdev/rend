@@ -83,7 +83,7 @@ priv fn loupe_build(root: str, from: str = "", to: str = "", without: str = "") 
 priv fn loupe_list(p: Pond, ticks: u64, seed: u32 = 3) -> Vec<u8> fails { kiln.base.Invalid } {
     let reel = p.reel([], seed)?
     for _ in 0..ticks { let keys = p.press(mut reel)?; p.tick(mut reel, keys)? }
-    picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+    kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256)?
 }
 
 /// Where the numbers of a list begin, in words.
@@ -108,7 +108,7 @@ test "values: each picture begins with zeros, the last call counts and the run k
         for tick in 0..5u64 {
             let world = reel.seat.room.world
             let before = reel.seat.machine.memory[world.at..world.at + 4 * world.words].to_vec()
-            let drawn = try { picture_drawn(p.module, mut reel.seat, reel.view, 256)? }
+            let drawn = try { kiln.play.picture_drawn(p.module, mut reel.seat, reel.view, 256)? }
             if tick == 4 { assert kiln.fixtures.said(try { let _ = drawn? }) != ""; break }
             let list = drawn?
             assert loupe_values(list) == [loupe_pair(120, 160), loupe_pair(56, 14), 0xf6c860ff, 0xffb04040, 0, if tick == 2 { 9u32 } else { 0 }, tick.to_u32(), 0]

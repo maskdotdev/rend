@@ -12,19 +12,19 @@ test "pace: what was missing counts for the pictures until the next row" {
     let missing = kiln.base.field(seen, "missing")
     let coarse = kiln.base.field(seen, "coarse")
     // Picture 3 lacked two places, pictures 3 to 5 had something coarser.
-    assert report_number(missing, "pictures") == 1.0 && report_number(missing, "most") == 2.0 && report_number(missing, "longest") == 16.0
-    assert report_number(coarse, "pictures") == 3.0 && report_number(coarse, "most") == 3.0 && report_number(coarse, "longest") == 50.0
-    assert report_number(seen, "complete") == 1000.0 && report_number(seen, "tiles") == 90.0
+    assert kiln.play.report_number(missing, "pictures") == 1.0 && kiln.play.report_number(missing, "most") == 2.0 && kiln.play.report_number(missing, "longest") == 16.0
+    assert kiln.play.report_number(coarse, "pictures") == 3.0 && kiln.play.report_number(coarse, "most") == 3.0 && kiln.play.report_number(coarse, "longest") == 50.0
+    assert kiln.play.report_number(seen, "complete") == 1000.0 && kiln.play.report_number(seen, "tiles") == 90.0
     // What was sent before measuring does not count, nor do its uploads.
     let pieces = kiln.base.field(seen, "pieces")
     let library = kiln.base.field(seen, "library")
-    assert report_number(pieces, "sent") == 200.0 && report_number(pieces, "used") == 6.0 && report_number(pieces, "card") == 48.0
-    assert report_number(library, "sent") == 7.0 && report_number(library, "card") == 32.0
-    assert report_number(kiln.base.field(seen, "upload"), "mean") == 0.75 && report_number(kiln.base.field(seen, "upload"), "most") == 3.0
-    assert report_number(kiln.base.field(seen, "heap"), "first") == 20.0 && report_number(kiln.base.field(seen, "heap"), "most") == 30.0
+    assert kiln.play.report_number(pieces, "sent") == 200.0 && kiln.play.report_number(pieces, "used") == 6.0 && kiln.play.report_number(pieces, "card") == 48.0
+    assert kiln.play.report_number(library, "sent") == 7.0 && kiln.play.report_number(library, "card") == 32.0
+    assert kiln.play.report_number(kiln.base.field(seen, "upload"), "mean") == 0.75 && kiln.play.report_number(kiln.base.field(seen, "upload"), "most") == 3.0
+    assert kiln.play.report_number(kiln.base.field(seen, "heap"), "first") == 20.0 && kiln.play.report_number(kiln.base.field(seen, "heap"), "most") == 30.0
     // The last row holds until the end.
     let end = pace_stream(stock_value("[[0,10,0,0,0,0,0,0,0,0,0,9,0,0,0,0],[2,40,1,0,0,0,1,0,0,0,0,9,0,0,0,0]]")?, rows)
-    assert report_number(kiln.base.field(end, "missing"), "pictures") == 7.0 && kiln.base.field(end, "complete").is_null()
+    assert kiln.play.report_number(kiln.base.field(end, "missing"), "pictures") == 7.0 && kiln.base.field(end, "complete").is_null()
 }
 
 test "pace: rows of another shape or order do not count" {

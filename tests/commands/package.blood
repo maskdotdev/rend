@@ -1,2 +1,2 @@
 Package { name: "commands", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
-    deps: [Dep { name: "kiln.art" }, Dep { name: "kiln.base" }, Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }
+    deps: [Dep { name: "kiln.play" }, Dep { name: "kiln.art" }, Dep { name: "kiln.base" }] }

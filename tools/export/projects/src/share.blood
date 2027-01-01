@@ -213,7 +213,7 @@ priv fn share_args(args: [str]) -> ShareArgs fails { kiln.base.Invalid } {
             i += 1
         }
         if option == "--host" { out.host = value } else if option == "--flag" { out.flag = value }
-        else { out.port = play_whole(value, "port", 0, 65535)?.to_u16() }
+        else { out.port = kiln.play.play_whole(value, "port", 0, 65535)?.to_u16() }
     }
     if !kiln.base.among(SHARE_PLACES, out.flag) { fail kiln.base.Invalid { message: "--flag needs a place from top-left, top, bottom-left, bottom-right" } }
     out

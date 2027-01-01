@@ -52,7 +52,7 @@ test "browser evidence: both browsers save with a trusted key and capture the wh
             evidence_download(mut p, folder, "tape")?
             assert page_look(mut p, "function () { return window.key }", PAGE_ANSWER)?.as_str() == .Some("KeyV,v,true")
             assert kiln.host.read_text("$folder/recording.tape")? == "saved"
-            shots_write("$folder/final.png", page_screenshot(mut p)?)?
+            kiln.play.shots_write("$folder/final.png", page_screenshot(mut p)?)?
             let shot = kiln.art.texture_png(kiln.host.read_bytes("$folder/final.png")?, "the page")?
             assert shot.width == 320 && shot.height == 200 && shot.pixels[0] & 0xffffff == 0x5e3c1a
             page_checked(p)?

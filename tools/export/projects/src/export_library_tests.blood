@@ -15,7 +15,7 @@ priv fn named_table(rows: [(u32, u32, u32, u32)]) -> str {
 priv fn named_plain(width: u64, height: u64, color: [u8; 3]) -> Vec<u8> {
     let dots: Vec<u8> = []
     for _ in 0..width * height { dots.push_bytes(color) }
-    sheet_png(width, height, dots, 3)
+    kiln.play.sheet_png(width, height, dots, 3)
 }
 
 priv fn named_moth(more: str) -> std.json.Value { export_moth(",\"name\":\"moth\",\"library\":{\"folder\":\"art\",\"memoryMiB\":16}$more") }

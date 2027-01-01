@@ -118,16 +118,16 @@ priv fn pace_stream(stock: std.json.Value, rows: std.json.Value) -> std.json.Val
 
 priv fn pace_stream_gap(streamed: std.json.Value, key: str) -> str {
     let gap = kiln.base.field(streamed, key)
-    "on ${kiln.build.typed_commas(report_number(gap, "pictures").to_u64())} pictures, at most ${pace_decimal(gap, "most", 0)} at once and ${pace_decimal(gap, "longest", 0)} ms on end"
+    "on ${kiln.build.typed_commas(kiln.play.report_number(gap, "pictures").to_u64())} pictures, at most ${pace_decimal(gap, "most", 0)} at once and ${pace_decimal(gap, "longest", 0)} ms on end"
 }
 
 priv fn pace_stream_text(streamed: std.json.Value, result: std.json.Value, mut lines: Vec<str>) {
     lines.push("  nothing to show for a place ${pace_stream_gap(streamed, "missing")}")
     lines.push("  something coarser ${pace_stream_gap(streamed, "coarse")}")
-    lines.push(if explain_known(streamed, "complete") { "  everything was there ${pace_decimal(streamed, "complete", 0)} ms after the page opened" } else { "  there was never everything at once" })
+    lines.push(if kiln.play.explain_known(streamed, "complete") { "  everything was there ${pace_decimal(streamed, "complete", 0)} ms after the page opened" } else { "  there was never everything at once" })
     for (key, label) in [("pieces", "painted pieces"), ("library", "library")] {
         let .Some(one) = streamed.get_view(key) else { continue }
-        lines.push("  $label: at most ${kiln.build.typed_commas(report_number(one, "used").to_u64())} ${if key == "pieces" { "cells" } else { "squares" }} taken, ${pace_mib(one, "card")} MiB on the card, ${pace_mib(one, "sent")} MiB sent there while measuring")
+        lines.push("  $label: at most ${kiln.build.typed_commas(kiln.play.report_number(one, "used").to_u64())} ${if key == "pieces" { "cells" } else { "squares" }} taken, ${pace_mib(one, "card")} MiB on the card, ${pace_mib(one, "sent")} MiB sent there while measuring")
     }
     let upload = kiln.base.field(streamed, "upload")
     let line = "  sending ${pace_decimal(upload, "mean", 2)} ms a picture, at most ${pace_decimal(upload, "most", 2)}, on top of the work"

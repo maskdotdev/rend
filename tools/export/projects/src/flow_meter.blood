@@ -112,7 +112,7 @@ priv fn FlowMeter.level(mut m: FlowMeter, id: u64) -> u64 {
     level
 }
 
-priv fn flow_n(row: std.json.Value, i: u64) -> u64 { explain_number(kiln.base.item(row, i)) }
+priv fn flow_n(row: std.json.Value, i: u64) -> u64 { kiln.play.explain_number(kiln.base.item(row, i)) }
 
 priv fn FlowMeter.take(mut m: FlowMeter, row: std.json.Value) {
     let at = flow_n(row, 0)
@@ -216,7 +216,7 @@ pub fn chrome_meter(mut c: kiln.host.Chrome, tab: str, mut m: FlowMeter) needs {
     let heard = c.ask(tab, "flow.take()")?
     let rows = kiln.base.item(heard, 1)
     for i in 0..rows.len() { m.take(kiln.base.item(rows, i)) }
-    m.now = explain_number(kiln.base.item(heard, 0))
+    m.now = kiln.play.explain_number(kiln.base.item(heard, 0))
 }
 
 // ---- What a plan says ----
@@ -250,7 +250,7 @@ priv fn flow_why(p: FlowPlan) -> Vec<str> {
 
 priv fn flow_say(title: str, rows: Vec<Vec<str>>) needs { std.sys.Stdio } {
     let lines: Vec<str> = [title.clone()]
-    explain_table(rows, mut lines)
+    kiln.play.explain_table(rows, mut lines)
     std.sys.Stdio.eprintln(std.text.join(lines, "\n"))
 }
 
