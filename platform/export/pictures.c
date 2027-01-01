@@ -523,9 +523,13 @@ static int SDLCALL loader(void *context) {
         if (idle) prefetch(s,file,in);
         else
 #endif
-        if ((!started || !load(s, b, in)) && room(s, &b)) push(s, b);
+        {
+            const bool loaded = started && load(s, b, in);
+            // While `room` waits, it asks the decoder how much to send next.
+            if (started) started = decoder_ready(&s->decoder);
+            if (!loaded && room(s, &b)) push(s, b);
+        }
         if (in) SDL_CloseIO(in);
-        if (started) started = decoder_ready(&s->decoder);
         SDL_LockMutex(s->lock);
     }
     SDL_UnlockMutex(s->lock);
