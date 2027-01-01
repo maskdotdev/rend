@@ -10,12 +10,12 @@ priv fn start(mode: i32) -> World {
     w
 }
 priv fn click(mut w: World, x: i32, y: i32) {
-    World.step(mut w, rend.play.Input { keys: PRESS | POINT, x: x.to_u32(), y: y.to_u32() })
+    World.step(mut w, rend.play.Input { keys: PRESS | 2, x: x.to_u32(), y: y.to_u32() })
     for i in 0..3 { World.step(mut w, rend.play.Input {}) }
 }
 /// A finger on a place, and the click that a page makes of it.
 priv fn tap(mut w: World, x: i32, y: i32) {
-    for (phase, keys) in [(rend.play.Phase.Landed, PRESS | POINT), (.Left, 0)] {
+    for (phase, keys) in [(rend.play.Phase.Landed, PRESS | 2), (.Left, 0)] {
         World.fingers(mut w, [rend.play.Finger { x, y, phase }])
         World.step(mut w, rend.play.Input { keys, x: x.to_u32(), y: y.to_u32() })
     }
@@ -107,4 +107,33 @@ test "phrases fill the line, and every screen has room for all of it" {
 
 test "mistakes are counted in letters" {
     for (sent, wrong) in [("On my way", 0u32), ("on my WAY  ", 0), ("On y way", 1), ("Onn my wya", 3), ("", 9)] { assert apart("On my way", sent) == wrong }
+}
+
+test "a mouse that only moves presses nothing" {
+    let w = World {}
+    World.resize(mut w, PHONE_SCREEN)
+    let a = w.choice(0)
+    for keys in [2u32, 0, 2] { World.step(mut w, rend.play.Input { keys, x: a.x.to_u32() + 9, y: a.y.to_u32() + 9 }) }
+    assert w.mode == PICK
+    click(mut w, a.x + 9, a.y + 9)
+    for keys in [2u32, 0, 2, 0] { World.step(mut w, rend.play.Input { keys, x: 20, y: 720 }) }
+    assert w.mode == KEYS && w.line.used == 0
+    click(mut w, 20, 675)
+    assert w.line.view() == std.bytes.of_str("Q")
+}
+
+test "what shows of a long line has the next letter in it" (seed: u64, mut t: std.Tape) {
+    for round in 0..40 {
+        let l = keypad.Line {}
+        l.set("b\u{200d}🇩🇪".repeat(t.pick(8)))
+        for i in 0..t.pick(90) { let _ = l.take(.Letter('a' + t.pick(26).to_u32())) }
+        let _ = l.take(.Caret(0 - t.pick(100).to_i32()))
+        let wide = 12 + t.pick(400).to_i32()
+        let (from, to) = l.window(FACE, wide, 20)
+        assert from <= l.caret.to_u64() && to >= l.caret.to_u64() && to <= l.used.to_u64()
+        assert FACE.measure(l.text[from..to], 20) <= wide
+        // Nothing more would fit on either side.
+        if from > 0 { assert FACE.measure(l.text[keypad.before(l.view(), from)..l.caret.to_u64()], 20) > wide }
+        if to < l.used.to_u64() { assert FACE.measure(l.text[from..keypad.after(l.view(), to)], 20) > wide }
+    }
 }

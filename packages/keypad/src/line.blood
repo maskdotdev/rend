@@ -13,7 +13,7 @@ pub fn Line.view(l: Line) -> [u8] { l.text[..l.used.to_u64()] }
 /// Takes a whole line, such as one from the phone's own keyboard. The next letter goes to its end.
 pub fn Line.set(mut l: Line, text: [u8]) {
     let n = std.num.min(text.len(), LONGEST)
-    while n < text.len() && n > 0 && text[n] & 192 == 128 { n -= 1 }
+    while n < text.len() && (text[n] & 192 == 128 || !starts(text, n)) { n -= 1 }
     l = Line { used: n.to_u32(), caret: n.to_u32() }
     for i in 0..n { l.text[i] = text[i] }
 }
@@ -65,9 +65,15 @@ pub fn Line.begins(l: Line) -> bool {
 
 /// The part of the line that fits into a width and has the place of the next letter in it, as the first byte and the one behind it.
 pub fn Line.window(l: Line, face: rend.Font, wide: i32, size: i32) -> (u64, u64) {
-    let (from, caret, used) = (0u64, l.caret.to_u64(), l.used.to_u64())
-    while from < caret && face.measure(l.text[from..caret], size) > wide { from = after(l.view(), from) }
-    let to = caret
+    let (caret, used) = (l.caret.to_u64(), l.used.to_u64())
+    if face.measure(l.view(), size) <= wide { return (0, used) }
+    // From the place of the next letter outwards, so a long line costs no more than what shows of it.
+    let (from, to) = (caret, caret)
+    while from > 0 {
+        let next = before(l.view(), from)
+        if face.measure(l.text[next..caret], size) > wide { break }
+        from = next
+    }
     while to < used {
         let next = after(l.view(), to)
         if face.measure(l.text[from..next], size) > wide { break }
@@ -114,20 +120,26 @@ priv fn back(text: [u8], at: u64) -> u64 {
     i
 }
 priv fn joins(c: u32) -> bool {
-    (c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0x200d || c == 0x20e3
+    (c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f) || c == 0x200d || c == 0x20e3
 }
 priv fn is_flag(c: u32) -> bool { c >= 0x1f1e6 && c <= 0x1f1ff }
+
+/// Whether a letter begins at byte `at`, which is the first of a code. Both ways over a line ask this, so they stop at the same places.
+priv fn starts(text: [u8], at: u64) -> bool {
+    if at == 0 { return true }
+    let c = code_at(text, at)
+    if joins(c) || code_at(text, back(text, at)) == 0x200d { return false }
+    if !is_flag(c) { return true }
+    // Flags are pairs, counted from the first of a run.
+    let (run, i) = (0u64, at)
+    while i > 0 && is_flag(code_at(text, back(text, i))) { i = back(text, i); run += 1 }
+    run % 2 == 0
+}
 
 /// Where the letter before byte `at` begins.
 fn before(text: [u8], at: u64) -> u64 {
     let i = back(text, at)
-    while i > 0 && (joins(code_at(text, i)) || code_at(text, back(text, i)) == 0x200d) { i = back(text, i) }
-    if is_flag(code_at(text, i)) {
-        // Flags are pairs, counted from the first of a run.
-        let (run, j) = (0u64, i)
-        while j > 0 && is_flag(code_at(text, back(text, j))) { j = back(text, j); run += 1 }
-        if run % 2 == 1 { i = back(text, i) }
-    }
+    while !starts(text, i) { i = back(text, i) }
     i
 }
 
@@ -137,12 +149,7 @@ fn after(text: [u8], at: u64) -> u64 {
     while i < text.len() {
         i += 1
         while i < text.len() && text[i] & 192 == 128 { i += 1 }
-        // The next code belongs to this letter when going back over it ends where this one began.
-        let next = i
-        if next == text.len() { break }
-        next += 1
-        while next < text.len() && text[next] & 192 == 128 { next += 1 }
-        if before(text, next) > at { break }
+        if i == text.len() || starts(text, i) { break }
     }
     i
 }

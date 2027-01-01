@@ -4,7 +4,7 @@ namespace keypad
 //
 // Every page has four rows. A key is a number: a letter is its Unicode code and everything else lies above those.
 
-/// Three rows of letters. The longest of the first two sets how wide a key is.
+/// Three rows of letters, up to 12, 12 and 10. The longer of the first two sets how wide a key is.
 pub struct Layout { top: str, home: str, low: str }
 
 pub const QWERTY: Layout = Layout { top: "qwertyuiop", home: "asdfghjkl", low: "zxcvbnm" }
@@ -50,9 +50,13 @@ fn Row.add(mut r: Row, code: u32, from: i32, to: i32) {
     if r.count < MOST_CELLS { r.cells[r.count] = Cell { code, from, to }; r.count += 1 }
 }
 
-fn Row.letters(mut r: Row, text: str, from: i32, step: i32) {
+fn Row.letters(mut r: Row, text: str, from: i32, step: i32, most: i32 = 12) {
     let at = from
-    for c in text.chars() { r.add(c, at, at + step); at += step }
+    for c in text.chars() {
+        if at >= from + step * most { return }
+        r.add(c, at, at + step)
+        at += step
+    }
 }
 
 fn long(text: str) -> i32 {
@@ -78,7 +82,7 @@ fn letter_row(layout: Layout, shift: bool, row: i32) -> Row {
         2 => {
             let from: i32 = if shift { 1500 } else { 0 }
             if shift { r.add(SHIFT, 0, from) }
-            r.letters(layout.low, from, (8500 - from) / std.num.clamp(long(layout.low), 1, 10))
+            r.letters(layout.low, from, (8500 - from) / std.num.clamp(long(layout.low), 1, 10), 10)
             r.add(ERASE, 8500, WIDE)
         },
         _ => {
@@ -122,14 +126,15 @@ pub fn Plan.holds(plan: Plan, x: i32, y: i32) -> bool {
     x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h
 }
 
-/// The key at this place, or 0. There are no gaps: a finger beside the first or last key of a row still finds it.
+/// The key at this place, or 0. There are no gaps: a finger beside the first or last key of a row still finds it. Only a phrase
+/// without a neighbor leaves its row half empty.
 fn Plan.at(plan: Plan, signs: bool, x: i32, y: i32) -> u32 {
     if !plan.holds(x, y) { return 0 }
     let r = plan.row(signs, (y - plan.area.y) * ROWS / plan.area.h)
     if r.count == 0 { return 0 }
     let across = ((x - plan.area.x).to_i64() * WIDE.to_i64() / plan.area.w.to_i64()).to_i32()
     let found = r.cells[0].code
-    for cell in r.cells[..r.count] { if across >= cell.from { found = cell.code } }
+    for cell in r.cells[..r.count] { if across >= cell.from { found = if plan.kind == .Words && across >= cell.to { 0 } else { cell.code } } }
     found
 }
 
@@ -151,6 +156,13 @@ fn Plan.find(plan: Plan, signs: bool, code: u32) -> Option<rend.Area> {
     .None
 }
 
+fn Layout.has(l: Layout, code: u32) -> bool {
+    for c in l.top.chars() { if c == code { return true } }
+    for c in l.home.chars() { if c == code { return true } }
+    for c in l.low.chars() { if c == code { return true } }
+    false
+}
+
 /// What else a letter has when it is held: the digit over the first ten keys, then its accents.
 @derive(Copy)
 struct More { count: u64 = 0, codes: [u32; 8] = [0; 8] }
@@ -170,7 +182,7 @@ fn Plan.more(plan: Plan, signs: bool, code: u32) -> More {
         'u' => "úùûü", 'y' => "ýÿ", '.' => "?!:;-", ',' => "'\"()/", _ => ""
     }
     // A letter that has its own key needs no second place.
-    for c in others.chars() { if plan.find(false, c) is .None { m.add(c) } }
+    for c in others.chars() { if !plan.layout.has(c) { m.add(c) } }
     m
 }
 

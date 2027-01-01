@@ -27,7 +27,7 @@ priv fn keypad_key(letter: str) -> (u64, u64) fails { Wrong } {
 }
 
 priv fn keypad(root: str, browser: bool)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Wrong } {
     let b = bench_open(root, "keypad", browser)?
     defer bench_close(b)
     b.home = b.outside.clone()
@@ -40,7 +40,7 @@ priv fn keypad(root: str, browser: bool)
 
 /// The first message with one finger, without a window.
 priv fn keypad_script(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let steps: Vec<str> = [r#"{"keys":"3","point":"195,130","ticks":2}"#, r#"{"keys":"none","ticks":2}"#]
+    let steps: Vec<str> = [r#"{"keys":"1","point":"195,130","ticks":2}"#, r#"{"keys":"none","ticks":2}"#]
     for letter in ["o", "n", " ", "m", "y", " ", "w", "a", "y", "send"] {
         let (x, y) = keypad_key(letter)?
         steps.push("{\"keys\":\"none\",\"fingers\":[[0,$x,$y]],\"ticks\":2}")
@@ -110,6 +110,21 @@ priv fn keypad_page(b: Bench, game: std.json.Value)
     same(keypad_line(c.advance(1)?), "On my way", "The line of both")?
     let last = c.key_of_game("send")?
     same(picked(last, [KEYPAD_SENT, KEYPAD_WRONG, KEYPAD_LINE]), [1, 0, 0], "The sent message")?
+    // A computer has a mouse. It types when its button goes down and up, and a move alone does nothing.
+    c.pass(200)
+    let _ = c.advance(40)?
+    let (e, a) = (keypad_key("e")?, keypad_key("a")?)
+    c.mouse("move", e.0, e.1, false)?
+    let _ = c.advance(3)?
+    c.mouse("move", a.0, a.1, false)?
+    same(c.advance(3)?[KEYPAD_LINE], 0, "The line after a mouse moved over keys")?
+    c.click(a.0, a.1)?
+    let _ = c.advance(3)?
+    c.mouse("down", e.0, e.1, true)?
+    let _ = c.advance(30)?
+    c.mouse("up", e.0, e.1, false)?
+    last = c.advance(3)?
+    same(keypad_line(last), "A3", "The line after a click and a held button")?
     let world = b.machine(game)?
     world.replay(tape_read(game, c.saved()?)?)?
     same(world.state(), last, "The world of the page")?

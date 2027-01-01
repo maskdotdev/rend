@@ -4,7 +4,7 @@
   "renderer": "quads", "width": 390, "height": 844,
   "screen": { "min": [300, 300], "max": [1400, 1400] },
   "presentation": { "atlas": "atlas.png", "sharp": true },
-  "keys": 3, "bindings": { "Space": 1 }, "controls": { "primary": 1, "point": 2 }, "buttons": {},
+  "keys": 7, "bindings": { "Space": 4 }, "controls": { "primary": 1, "point": 2 }, "buttons": {},
   "fingers": 10, "typing": { "fields": 1, "bytes": 200 }, "reader": { "entries": 16, "bytes": 1024 },
   "metrics": { "sent": "sum", "letters": "sum", "wrong": "sum", "calls": "sum" },
   "tape": { "magic": ["TLG1"], "extension": "tlg" }

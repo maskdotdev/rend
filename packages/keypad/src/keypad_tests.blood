@@ -52,8 +52,12 @@ test "every place of every page has a key, and the middle of a key is its own" {
         }
         for (x, y) in [(-1i32, 600i32), (360, 600), (20, 499), (20, 684)] { assert !plan.holds(x, y) && plan.at(false, x, y) == 0 }
     }
-    // Two phrases leave the other tiles out.
-    assert Plan { area: PLACE, kind: .Words, words: 2 }.at(false, 20, 600) == 0
+    // Three phrases leave the other tiles out, also the one beside the last.
+    let three = Plan { area: PLACE, kind: .Words, words: 3 }
+    assert three.at(false, 20, 600) == 0 && three.at(false, 20, 560) == WORD + 2 && three.at(false, 340, 560) == 0
+    // A row that is too long loses letters and not the key that deletes.
+    let crowded = letters(Layout { top: "qwertyuiopåä", home: "a", low: "abcdefghijklmno" })
+    assert crowded.row(false, 2).count == 12 && crowded.find(false, ERASE) is .Some(_) && crowded.find(false, 'j') is .Some(_) && crowded.find(false, 'k') is .None
 }
 
 test "taps type, and shift counts for one letter" {
@@ -97,6 +101,20 @@ test "a finger that stays on shift makes capitals until it leaves" {
     finger(mut p, plan, .Left, SHIFT, 3)
     tap(mut p, plan, 'a')
     assert heard(mut p) == "OKa"
+    // Shift and a letter that leave together still make a capital.
+    finger(mut p, plan, .Landed, SHIFT, 3)
+    tap(mut p, plan, 'a')
+    finger(mut p, plan, .Landed, 'b', 1)
+    let (a, b) = (middle(p, plan, SHIFT), middle(p, plan, 'b'))
+    p.fingers(plan, [rend.play.Finger { id: 3, x: a.0, y: a.1, phase: .Left }, rend.play.Finger { id: 1, x: b.0, y: b.1, phase: .Left }])
+    tap(mut p, plan, 'c')
+    assert heard(mut p) == "ABc"
+    // The signs have no shift, so a finger that held it has let go.
+    finger(mut p, plan, .Landed, SHIFT, 3)
+    for i in 0..2 { tap(mut p, plan, OTHER) }
+    p.capital(true)
+    tap(mut p, plan, 'd')
+    assert heard(mut p) == "D" && p.touches[3].code == 0
 }
 
 test "letters keep the order in which their fingers landed" {
@@ -145,6 +163,20 @@ test "holding shows the digit first and then the accents" {
     wait(mut p, plan, 90)
     finger(mut p, plan, .Left, 'b')
     assert heard(mut p) == "Úb"
+    // Another layout has other letters under a key that is already held.
+    for (from, steps) in [(99u32, 0i32), (97, 6)] {
+        finger(mut p, plan, .Landed, from)
+        wait(mut p, plan, HOLD)
+        let (x, y) = middle(p, plan, from)
+        p.fingers(plan, [rend.play.Finger { x: x + steps * 36, y, phase: .Down }])
+        let other = letters(if from == 99 { PORTUGUESE } else { QWERTZ })
+        p.tick(other)
+        if from == 99 { p.fingers(other, [rend.play.Finger { x: x + 5, y, phase: .Down }]) }
+        finger(mut p, other, .Landed, 'x', 1)
+        finger(mut p, other, .Canceled, 'x', 1)
+        finger(mut p, other, .Left, from)
+        assert heard(mut p) == (if from == 99 { "c" } else { "a" })
+    }
     // A letter with a key of its own is not offered once more.
     for c in "aouscn".chars() {
         for other in letters(QWERTZ).more(false, c).codes { assert other != 0xfc && other != 0xf6 && other != 0xe4 }
@@ -173,6 +205,20 @@ test "a finger that slides corrects itself, and one that leaves the keys types n
     finger(mut p, plan, .Down, 'w')
     finger(mut p, plan, .Left, 'w')
     assert heard(mut p) == "w"
+    // There and back is the letter where it ends, also from beyond the keys.
+    let a = middle(p, plan, 'a')
+    for (x, y) in [(a.0 + 36, a.1), (a.0, 400)] {
+        finger(mut p, plan, .Landed, 'a')
+        p.fingers(plan, [rend.play.Finger { x, y, phase: .Down }])
+        finger(mut p, plan, .Down, 'a')
+        finger(mut p, plan, .Left, 'a')
+        assert heard(mut p) == "a"
+    }
+    // Somebody who slides off the key that sends does not send.
+    finger(mut p, plan, .Landed, SEND)
+    p.fingers(plan, [rend.play.Finger { x: 10, y: 10, phase: .Down }])
+    p.fingers(plan, [rend.play.Finger { x: 10, y: 10, phase: .Left }])
+    assert heard(mut p) == ""
     // A tremble at the edge of a key stays with it.
     p.fingers(plan, [rend.play.Finger { x: 35, y: 520, phase: .Landed }])
     p.fingers(plan, [rend.play.Finger { x: 38, y: 522, phase: .Left }])
@@ -244,6 +290,19 @@ test "a mouse types too, and a touch does not type twice" {
     wait(mut p, plan, CALM)
     for held in [true, false] { p.mouse(plan, x, y, held); p.tick(plan) }
     assert heard(mut p) == "m"
+    // A pad that closed under a finger works with the mouse later, and what is held while it opens types nothing.
+    p.fingers(plan, [rend.play.Finger { x, y, phase: .Landed }])
+    p.rest()
+    wait(mut p, plan, 2 * CALM)
+    for held in [true, true, false] { p.mouse(plan, x, y, held); p.tick(plan) }
+    assert heard(mut p) == ""
+    for held in [true, false] { p.mouse(plan, x, y, held); p.tick(plan) }
+    assert heard(mut p) == "m"
+    // The same when the pad changes its kind under the button.
+    let amount = Plan { area: PLACE, kind: .Amount }
+    p.mouse(plan, x, y, true)
+    for held in [true, true, false] { p.mouse(amount, x, y, held); p.tick(amount) }
+    assert heard(mut p) == ""
 }
 
 test "whatever fingers do, no letter is stuck and nothing stops the game" (seed: u64, mut t: std.Tape) {
@@ -281,7 +340,7 @@ priv fn line(text: str) -> Line { let l = Line {}; l.set(text); l }
 priv fn text_of(l: Line) -> str { std.text.from_utf8_lossy(l.view()) }
 
 test "one stroke of delete takes what looks like one letter" {
-    for (text, left) in [("Zoé", "Zo"), ("e\u{301}", ""), ("a👍🏽", "a"), ("👨‍👩‍👧!", "👨‍👩‍👧"), ("x👨‍👩‍👧", "x"), ("🇩🇪🇫🇷", "🇩🇪"), ("a🇩🇪", "a"), ("火", ""), ("❤️", ""), ("", "")] {
+    for (text, left) in [("Zoé", "Zo"), ("e\u{301}", ""), ("a👍🏽", "a"), ("👨‍👩‍👧!", "👨‍👩‍👧"), ("x👨‍👩‍👧", "x"), ("🇩🇪🇫🇷", "🇩🇪"), ("a🇩🇪", "a"), ("火", ""), ("❤️", ""), ("🏴󠁧󠁢󠁥󠁮󠁧󠁿", ""), ("b\u{200d}🇩🇪", ""), ("", "")] {
         let l = line(text)
         assert l.take(.Erase) == (text.len() != 0) && text_of(l) == left && l.caret == l.used
         // Going over it in both directions takes the same steps.
@@ -306,7 +365,27 @@ test "a sentence begins at the start and after its end" {
     for (text, begins) in [("", true), ("a", false), ("a.", false), ("a. ", true), ("Why?  ", true), ("a, ", false), ("   ", true)] { assert line(text).begins() == begins }
 }
 
+test "both ways over a line stop at the same places" (seed: u64, mut t: std.Tape) {
+    // Codes that join, come in pairs or stand alone, in any order that a phone or a prank can send.
+    let some: [u32; 8] = ['a', 0x200d, 0x1f1e9, 0x1f1ea, 0x301, 0x1f468, 0x1f3fd, 0xe0067]
+    for round in 0..60 {
+        let text = ""
+        for i in 0..t.pick(14) { text.push_char(std.text.Char(some[t.pick(8)])) }
+        let forth: Vec<u64> = [0]
+        let at: u64 = 0
+        while at < text.len() { at = after(text, at); forth.push(at) }
+        let back: Vec<u64> = [at]
+        while at > 0 { at = before(text, at); back.push(at) }
+        back.reverse()
+        assert forth == back
+    }
+}
+
 test "a whole line is cut between letters" {
+    let flags = line("🇩🇪".repeat(26))
+    assert flags.used == 200
+    let odd = line("${"x".repeat(5)}${"🇩🇪".repeat(26)}")
+    assert odd.used == 197 && before(odd.view(), 197) == 189
     let long = "x".repeat(199)
     long.push("é")
     let l = line(long)

@@ -54,8 +54,8 @@ pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: L
         let a = rend.area(k.area.x + gap, k.area.y + gap, k.area.w - 2 * gap, k.area.h - 2 * gap)
         let strong = k.pressed || k.face == .Send
         let plain = k.face is .Letter(_) | .Space | .Zeros || (plan.kind == .Words)
-        c.solid(a, if k.lit { look.strong } else if strong { look.strong } else { look.rim })
-        c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), if strong { look.strong } else if plain { look.key } else { look.side })
+        c.solid(a, if k.lit || strong { look.strong } else { look.rim })
+        if !strong { c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), if plain { look.key } else { look.side }) }
         let ink = if strong { look.strong_ink } else if k.lit { look.strong } else if plain { look.ink } else { look.quiet }
         let (x, y) = (a.x + a.w / 2, a.y + a.h / 2)
         match k.face {
@@ -76,14 +76,14 @@ pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: L
 
 // The finger hides its key, so the letter stands over it once more.
 fn Pad.over(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: Look, t: Touch) {
-    let m = plan.menu(p.signs != 0, t.code)
-    let (wide, count) = (m.step.abs(), if t.menu == 0 { 1u64 } else { m.more.count })
-    for i in 0..count {
+    let m = if t.menu == 0 { plan.alone(p.signs != 0, t.code) } else { plan.menu(p.signs != 0, t.code) }
+    let wide = m.step.abs()
+    for i in 0..m.more.count {
         let x = m.x + m.step * i.to_i32()
-        let chosen = t.menu != 0 && t.menu == i.to_u32() + 1
-        let code = if t.menu == 0 { t.code } else { m.more.codes[i] }
+        let chosen = t.menu == i.to_u32() + 1
+        let code = m.more.codes[i]
         c.solid(rend.area(x - wide / 2, m.y, wide, m.high), look.strong)
-        c.solid(rend.area(x - wide / 2 + 1, m.y + 1, wide - 2, m.high - 2), if chosen { look.strong } else { look.over })
+        if !chosen { c.solid(rend.area(x - wide / 2 + 1, m.y + 1, wide - 2, m.high - 2), look.over) }
         letter(mut c, face, if p.shift != 0 { capital(code) } else { code }, x, m.y + m.high / 2, m.high * 26 / 46, if chosen { look.strong_ink } else { look.ink })
     }
 }

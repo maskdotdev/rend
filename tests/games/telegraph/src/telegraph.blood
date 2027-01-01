@@ -6,8 +6,7 @@ namespace telegraph
 // The line is a real text field of the page all the time. A tap on it brings the keyboard of the phone, and the keys of the
 // game make room until the field is left.
 
-const PRESS: u32 = 1
-const POINT: u32 = 2
+const PRESS: u32 = 1 // a finger or the button of a mouse. 2 comes when a mouse only moves, and 4 is the space bar
 const LINE: u32 = 7
 const PRICE: u32 = 8
 const PICK: u32 = 0
@@ -161,10 +160,10 @@ impl rend.play.Game for World {
         let (x, y) = (input.x.to_i32(), input.y.to_i32())
         let pressed = input.keys & ~w.held
         w.held = input.keys
-        if pressed & POINT != 0 { w.press(x, y) }
+        if pressed & PRESS != 0 { w.press(x, y) }
         if w.open() {
             let plan = w.plan()
-            w.pad.mouse(plan, x, y, input.keys & POINT != 0)
+            w.pad.mouse(plan, x, y, input.keys & PRESS != 0)
             w.pad.tick(plan)
             while w.pad.next() is .Some(press) {
                 let changed = if w.priced() { w.price.take(press, MOST) } else { w.line.take(press, 120) }
