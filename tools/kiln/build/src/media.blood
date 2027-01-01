@@ -3,7 +3,7 @@ namespace kiln.build
 /// Checks the settings for sound, music, vibration, the screen reader and the development server.
 /// `config` names the manifest in errors and `home` is the game's folder from `root`. The result
 /// holds only the settings that the manifest has, with their defaults filled in.
-pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.json.Value
+priv fn media(project: std.json.Value, config: str, root: str, home: str) -> std.json.Value
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // The compiler knows the size of a typed world, so only a world of words names it.
     let typed = !kiln.base.has(project, "words")

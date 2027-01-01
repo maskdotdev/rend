@@ -58,7 +58,7 @@ priv fn launch_address(path: str) -> str {
 }
 
 /// Builds the players, then opens them. The answer has the path of the app as `macos` and the address of the page as `web`.
-pub fn launch_players(root: str, project: std.json.Value, target: str, ask: Launch) -> std.json.Value
+priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Launch) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if ask.demo && !kiln.base.truthy(kiln.base.field(project, "demo")) { fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no demo" } }
     let app = ""

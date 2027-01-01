@@ -572,7 +572,7 @@ priv fn seven(v: u32, low: u32) -> u64 { std.num.min((std.num.max(v,low)-low)>>1
 // under an alpha, so there it takes that of an opaque neighbor, which leaves
 // the block's colors to those that show.
 @overflow(wrap)
-pub fn alpha_apart(mut pixels: [u32], width: u32, height: u32, format: u32, mut out: [u32]) -> u32 {
+priv fn alpha_apart(mut pixels: [u32], width: u32, height: u32, format: u32, mut out: [u32]) -> u32 {
     let w = width.to_u64()
     let h = height.to_u64()
     let size = if format == 0 { w*h/4 } else { w*h/8 }

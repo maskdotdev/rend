@@ -9,7 +9,7 @@ priv const DRAW_USUAL_QUADS: u64 = 1024
 priv const DRAW_MOST_QUADS: u64 = 1_048_576
 
 /// `selected` holds what the requested renderer adds to a project and `renderers` describes each variant.
-pub struct Views { pub selected: std.json.Value, pub renderers: std.json.Value }
+priv struct Views { pub selected: std.json.Value, pub renderers: std.json.Value }
 
 /// What one renderer needs. The pixel renderer needs neither.
 priv struct DrawShown { words: Option<u64>, span: bool, settings: Option<std.json.Value> }
@@ -17,13 +17,13 @@ priv struct DrawShown { words: Option<u64>, span: bool, settings: Option<std.jso
 priv struct DrawFile { role: str, path: std.json.Value }
 
 /// A path in a manifest starts at the game's folder, or with @ at the repository. Returns it from the repository.
-pub fn source_path(home: str, file: str) -> str {
+priv fn source_path(home: str, file: str) -> str {
     if file.starts_with("@") { return file[1..file.len()].clone() }
     std.path.normalize(if home.is_empty() { file.clone() } else { "${home}/${file}" })
 }
 
 /// Whether this is such a path to a file of one of these kinds.
-pub fn is_file(file: str, kinds: [str]) -> bool {
+priv fn is_file(file: str, kinds: [str]) -> bool {
     let parts = file.split("/")
     let first: u64 = 0
     if file.starts_with("@") {
@@ -42,7 +42,7 @@ pub fn is_file(file: str, kinds: [str]) -> bool {
 }
 
 /// Whether the game's folder holds this regular file with no link on the way to it.
-pub fn local_file(root: str, home: str, file: str) -> bool needs { std.sys.Fs } {
+priv fn local_file(root: str, home: str, file: str) -> bool needs { std.sys.Fs } {
     // The game's folder may itself be a link.
     let path = try { std.path.resolve(draw_folder(root, home))? } catch { std.sys.IoError { .. } => return false }
     let parts = file.split("/")

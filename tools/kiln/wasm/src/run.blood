@@ -25,7 +25,7 @@ pub const ENDLESS: u32 = 10
 @derive(Copy) priv struct Return { pc: u64, base: u64 }
 
 /// Where a run is, kept while the memory grows.
-@derive(Copy) pub struct State { pc: u64, base: u64, depth: u64, fuel: u64 }
+@derive(Copy) priv struct State { pc: u64, base: u64, depth: u64, fuel: u64 }
 
 /// The memory and the values of one running module. Several can share the module itself.
 pub struct Machine {
@@ -171,7 +171,7 @@ priv fn nearest(x: f64, kind: u32) -> u64 {
 
 /// Runs until the first function returns or something stops it. Every op reads all it needs before it writes,
 /// because a value may replace one that it was made from.
-@overflow(wrap) pub fn run(functions: [Function], ops: [Op], pool: [u64], table: [u32], mut globals: [u64],
+@overflow(wrap) priv fn run(functions: [Function], ops: [Op], pool: [u64], table: [u32], mut globals: [u64],
     mut slots: [u64], mut calls: [Return], mut memory: [u8], mut state: State) -> u32 {
     let pc = state.pc
     let base = state.base

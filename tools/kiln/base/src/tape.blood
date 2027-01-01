@@ -6,7 +6,7 @@ namespace kiln.base
 priv const TAPE_HEADER: u64 = 6 // magic, seed, profile, length, final hash, checksum
 priv const TAPE_TICKS: u64 = 216000 // one hour at 60 ticks per second
 priv const TAPE_MOST: u64 = 2097152 // words of messages in one run
-pub const TAPE_FLAG: u32 = 0x80000000 // in the length, when messages follow the runs
+priv const TAPE_FLAG: u32 = 0x80000000 // in the length, when messages follow the runs
 priv const TAPE_SAVED: u32 = 7 // the kind of a save, as in engine/src/play.blood
 priv const TAPE_STRIDE: u32 = 64 // ticks for each entry of `near`
 

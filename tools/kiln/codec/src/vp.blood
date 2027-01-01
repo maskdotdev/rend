@@ -3,7 +3,7 @@ namespace kiln.codec
 // Shared by the asset compiler and the row decoder in the native loader.
 // Shifts to normalize the remaining arithmetic range in one step.
 /// A stream that no encoder writes. This file is also the decoder inside players, which carry no words for it.
-pub struct VPDamaged { bad: bool = true }
+priv struct VPDamaged { bad: bool = true }
 
 priv const VP_NORM: [u8;128] = [
     8,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,

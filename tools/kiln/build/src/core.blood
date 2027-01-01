@@ -21,7 +21,7 @@ priv const CORE_LABELS: [str; 6] = ["←", "→", "↑", "↓", "B", "A"]
 
 /// Checks and completes the settings every project has. `config` names the file in errors. The title, id and
 /// renderer were checked by the caller, which also adds media, messages and the presentation afterwards.
-pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+priv fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.base.Invalid } {
     core_record(raw, "setting", CORE_SETTINGS, config)?
     // The compiler knows the size of a typed world, so only a world of words says how large it is.
     let typed = !kiln.base.has(raw, "words")

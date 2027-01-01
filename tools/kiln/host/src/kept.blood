@@ -50,7 +50,7 @@ pub fn package_code(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Pro
 }
 
 /// What describe_packages in the launcher writes: a line for each package with its name, its hash and the names it uses.
-pub fn code_parsed(text: str) -> Vec<CodePackage> {
+priv fn code_parsed(text: str) -> Vec<CodePackage> {
     let out: Vec<CodePackage> = []
     for line in text.trim().split("\n") {
         let words = line.split(" ")
@@ -67,7 +67,7 @@ pub fn code_homes(root: str) -> Vec<str> needs { std.sys.Fs } fails { kiln.base.
     homes
 }
 
-pub fn code_hash(packages: [CodePackage], name: str) -> str fails { kiln.base.Invalid } {
+priv fn code_hash(packages: [CodePackage], name: str) -> str fails { kiln.base.Invalid } {
     let wanted: Vec<str> = [name.clone()]
     let rows: Vec<str> = []
     let at = 0u64

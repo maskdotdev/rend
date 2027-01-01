@@ -9,7 +9,7 @@ namespace kiln.deliver
 
 priv const SAVES_FORMAT: u64 = 1
 /// The longest message, less the word before a save in a request.
-pub const SAVES_WORDS: u64 = 1023
+priv const SAVES_WORDS: u64 = 1023
 /// The line before the words has at most 204 bytes.
 priv const SAVES_BYTES: u64 = SAVES_WORDS * 4 + 256
 priv const SAVES_ROWS: u64 = 8
@@ -34,7 +34,7 @@ priv struct SaveSlot { name: str, rows: Vec<SaveRow> }
 pub struct Saves { priv store: Store, priv game: str }
 
 /// `head` is what the next commit must name, and `skipped` says why newer generations were passed over.
-pub struct SaveFound { pub head: u64, pub generation: u64, pub words: Vec<u32>, pub skipped: Vec<str> }
+priv struct SaveFound { pub head: u64, pub generation: u64, pub words: Vec<u32>, pub skipped: Vec<str> }
 
 pub fn saves_open(dir: str, game: str) -> Saves needs { std.sys.Fs } fails { kiln.base.Invalid } {
     saves_name("game", game)?

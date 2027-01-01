@@ -72,7 +72,7 @@ priv fn side(w: Writer) -> str { if w.vertex { "vertex" } else { "shade" } }
 priv fn side_type(w: Writer) -> str { if w.vertex { "Vertex" } else { "Shade" } }
 
 /// The uniforms, inputs and outputs that a shader declares, so that a host can tell what it needs.
-pub fn declares(parts: [(str, str)]) -> Vec<str> fails { kiln.base.Invalid } {
+priv fn declares(parts: [(str, str)]) -> Vec<str> fails { kiln.base.Invalid } {
     let r = read(parts)?
     [v.name.clone() for v in r.vars if v.host && v.name != "gl_FragCoord"]
 }
