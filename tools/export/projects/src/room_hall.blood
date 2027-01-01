@@ -6,14 +6,14 @@ priv const HALL: str = "platform/net/hall"
 priv const HALL_PATCH: str = "platform/net/hall/webtransport.patch"
 priv const QUIC_PATCH: str = "platform/net/quic.patch"
 
-priv fn hall_key(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    let rows = kept_code(root, ["room_hall"])?
+priv fn hall_key(root: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    let rows: Vec<str> = [package_code(root, "projects")?]
     for path in [HALL_PATCH, "$HALL/deps/package.blood", "$HALL/deps/package.lock", "$HALL/deps/workspace.blood"] { rows.push(path_read("$root/$path")?) }
     kept_hash(rows)
 }
 
-priv fn quic_key(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    let rows = kept_code(root, ["room_hall"])?
+priv fn quic_key(root: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    let rows: Vec<str> = [package_code(root, "projects")?]
     for path in [QUIC_PATCH, "$HALL/deps/package.blood", "$HALL/deps/package.lock", "$HALL/deps/workspace.blood"] { rows.push(path_read("$root/$path")?) }
     kept_hash(rows)
 }

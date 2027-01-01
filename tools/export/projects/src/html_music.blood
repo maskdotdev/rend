@@ -25,7 +25,7 @@ priv fn music_track(root: str, project: std.json.Value, track: std.json.Value) -
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let file = "$root/${explain_text(track, "file")}"
     let settings: Vec<str> = [field(track, "loopStart").encode(), field(track, "loopEnd").encode()]
-    settings.append_move(kept_code(root, ["html_music"])?)
+    settings.push(package_code(root, "projects")?)
     let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/music", explain_text(project, "title"),
         || kept_hash([kept_hash(settings), kept_contents([file.clone()])? ?? ""]), { dir => music_cut(root, file, track, dir)? })?
     let list = std.json.Value.parse(path_read("$dir/track.json")?) ?? fail Invalid { message: "Cannot read $dir/track.json. Delete its folder." }

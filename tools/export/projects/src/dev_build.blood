@@ -41,7 +41,7 @@ priv fn dev_marked(root: str, project: std.json.Value, part: str, files: Vec<str
 
 /// Adds what a page has to know about its other files. It can follow the rules, the shaders and the pictures, but its
 /// sounds, its adapter, its painter and its library are part of the player.
-priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let project = given.clone()
     let sounds = field(project, "sounds").clone()
     if draw_truthy(sounds) {

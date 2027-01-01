@@ -30,7 +30,7 @@ priv fn html_library(root: str, plan: HtmlPlan, strips: str, beside: str) -> Htm
 priv fn library_table(root: str, project: std.json.Value, pictures: [LibraryPicture]) -> Vec<u8>
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let files = ["$root/${one.file}" for one in pictures]
-    let code = kept_hash(kept_code(root, ["html_library.", "library."])?)
+    let code = package_code(root, "projects")?
     let folder = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/library", explain_text(project, "title"),
         || kept_hash([code.clone(), kept_contents(files)? ?? ""]),
         { dir =>

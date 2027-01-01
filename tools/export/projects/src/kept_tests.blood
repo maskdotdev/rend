@@ -1,34 +1,96 @@
 namespace projects
 
-/// Writes files of the tool into a checkout that has nothing else.
-priv fn kept_checkout(files: [str]) needs { std.sys.Fs } fails { Invalid } {
-    build_make("/rend/$STREAM_CODE")?
-    for file in files { build_write("/rend/$STREAM_CODE/$file.blood", "// $file\n")? }
+/// A checkout with this tool in two packages: `low`, and `high`, which uses it.
+priv fn kept_checkout() needs { std.sys.Fs } fails { Invalid } {
+    for (path, text) in [
+        ("tools/export/projects/package.blood", "Package { name: \"high\", caps: [], deps: [Dep { name: \"low\" }, Dep { name: \"brotli\", source: .Blood }] }\n"),
+        ("tools/export/projects/src/high.blood", "// high\n"),
+        ("tools/export/projects/entry.blood.in", "// entry\n"),
+        ("tools/kiln/low/package.blood", "Package {\n    name: \"low\"\n    caps: []\n}\n"),
+        ("tools/kiln/low/src/low.blood", "// low\n"),
+        ("tools/kiln/low/src/low_tests.blood", "// tests\n"),
+    ] {
+        build_make(std.path.parent("/rend/$path") ?? "/")?
+        build_write("/rend/$path", text)?
+    }
 }
 
-test "kept: every build names code that exists" {
+priv fn kept_keys() -> (str, str) needs { std.sys.Fs } fails { Invalid } {
+    let all = code_read("/rend")?
+    (code_hash(all, "low")?, code_hash(all, "high")?)
+}
+
+test "kept: an edit changes the key of its package and of those that use it, and no other" {
+    provide { std.sys.MemFs } {
+        kept_checkout()?
+        let was = kept_keys()?
+        for (file, both) in [("kiln/low/src/low", true), ("kiln/low/package", true), ("export/projects/src/high", false), ("export/projects/package", false)] {
+            let path = "/rend/tools/$file.blood"
+            let text = path_read(path)?
+            build_write(path, "$text\n")?
+            let (other, all) = kept_keys()?
+            assert (other != was.0) == both && all != was.1
+            build_write(path, text)?
+            assert kept_keys()? == was
+        }
+        build_write("/rend/tools/kiln/low/src/new.blood", "// new\n")?
+        let (more, _) = kept_keys()?
+        assert more != was.0
+        std.sys.Fs.remove("/rend/tools/kiln/low/src/new.blood") ?? fail Invalid { message: "Cannot remove the new file" }
+        build_write("/rend/tools/kiln/low/src/low_tests.blood", "// other tests\n")?
+        assert kept_keys()? == was
+    }
+}
+
+test "kept: a list beside the program says the same as the checkout that it was built from" {
+    provide { std.sys.MemFs } {
+        kept_checkout()?
+        let read = code_read("/rend")?
+        let list = ""
+        for one in read {
+            list.push("${one.name} ${one.hash}")
+            for used in one.uses { list.push(" $used") }
+            list.push("\n")
+        }
+        let parsed = code_parsed(list)
+        assert code_hash(parsed, "high")? == code_hash(read, "high")? && code_hash(parsed, "low")? == code_hash(read, "low")?
+        let message = try { let _ = code_hash(parsed, "gone")?; "" } catch { Invalid { message } => message.clone() }
+        assert message == "This program has no package called 'gone'"
+    }
+}
+
+/// A program that stands in /tool. Nothing else of a process is asked for.
+priv layer KeptProcess: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.io(.NotFound, cmd.program) }
+    fn self_path() -> str fails { std.sys.IoError } { "/tool/projects" }
+    fn pid() -> u32 { 1 }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } { }
+    fn ignore_sigpipe() { }
+    fn exit(code: u8) { }
+}
+
+test "kept: a program that is older than the checkout never names its work like the next one" {
+    provide { std.sys.MemFs, KeptProcess } {
+        kept_checkout()?
+        let fresh = package_code("/rend", "high")?
+        build_make("/tool")?
+        let list = ""
+        for one in code_read("/rend")? { list.push("${one.name} ${one.hash} ${std.text.join(one.uses, " ")}\n") }
+        build_write("/tool/packages", list)?
+        assert package_code("/rend", "high")? == fresh
+        build_write("/rend/tools/kiln/low/src/low.blood", "// edited while it runs\n")?
+        assert package_code("/rend", "high")? == fresh && code_hash(code_read("/rend")?, "high")? != fresh
+    }
+}
+
+@timeout(ms: 120000)
+test "kept: the launcher describes the checkout as this tool reads it" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        for code in [APP_CODE[..], ART_CODE[..], HTML_CODE[..], PAGES_CODE[..], SIEGE_CODE[..]] { let _ = kept_code(root, code)? }
-    }
-}
-
-test "kept: a Mac app is built again after an edit of what reads its shaders" {
-    provide { std.sys.MemFs } {
-        let files: Vec<str> = ["shade_read", "shade_scan"]
-        for part in APP_CODE { files.push("$part$part") }
-        kept_checkout(files)?
-        let before = kept_hash(kept_code("/rend", APP_CODE)?)
-        build_write("/rend/$STREAM_CODE/shade_scan.blood", "// edited\n")?
-        assert kept_hash(kept_code("/rend", APP_CODE)?) != before
-    }
-}
-
-test "kept: a name without a file is an error and never an empty key" {
-    provide { std.sys.MemFs } {
-        kept_checkout(["one_build", "one_build_tests", "two"])?
-        assert kept_code("/rend", ["one_", "two"])? == ["// one_build\n", "one_build.blood", "// two\n", "two.blood"]
-        let message = try { let _ = kept_code("/rend", ["one_", "three_"])?; "" } catch { Invalid { message } => message.clone() }
-        assert message == "No code of this tool is called 'three_'"
+        let tool = player_ask("$root/rend", ["projects-path"], root, [])?.trim().clone()
+        let listed = code_parsed(path_read("${std.path.parent(tool) ?? "."}/packages")?)
+        let read = code_read(root)?
+        assert listed.len() == read.len()
+        for one in read { assert std.slice.any(listed, { other => other.name == one.name && other.hash == one.hash && other.uses == one.uses }) }
     }
 }

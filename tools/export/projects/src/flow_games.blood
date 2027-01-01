@@ -22,7 +22,7 @@ priv const FLOW_PAINT: str = r#"(async (shrine, coast, atlas) => {
 /// The folder with six pages: two opaque scenes, a real atlas, text, a mirrored scene and one that is tiny.
 priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let from: Vec<str> = ["$root/$file" for file in ["examples/foxfire/assets/shrine.webp", "tests/fixtures/stage/coast.webp", "examples/foxfire/assets/atlas.png"]]
-    kept_folder("$root/.rend/qa/flow-art", "The artwork", || kept_hash([kept_contents(from)? ?? "", kept_hash(kept_code(root, ["flow_games"])?)]), { dir =>
+    kept_folder("$root/.rend/qa/flow-art", "The artwork", || kept_hash([kept_contents(from)? ?? "", package_code(root, "projects")?]), { dir =>
         let sources: Vec<str> = ["\"${html_base64(player_bytes(file)?)}\"" for file in from]
         let c = chrome_open("chromium")?
         let painted = try {

@@ -367,8 +367,7 @@ priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str n
     let project = without_keys(job.project, ["patch", "edits", "numbered"])
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), player_cache_settings(project, job.target == "web")]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
-    rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)
-    if player_compact_web(job) { rows.push(path_read("${job.root}/tools/export/projects/entry.blood.in")?) }
+    rows.push(package_code(job.root, "projects")?)
     rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
     for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
     kept_hash(rows)

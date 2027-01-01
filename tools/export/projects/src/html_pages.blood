@@ -1,9 +1,6 @@
 // Pages of artwork as each player reads them. An encoder takes seconds, so .rend/pages keeps every result.
 namespace projects
 
-/// The code that decides what a converted page contains.
-priv const PAGES_CODE: [str; 15] = ["bake", "blocks", "html_dense", "packet_bytes", "packet_empty", "packet_filter", "packet_levels", "packet_mask",
-    "packet_page", "packet_recipe", "packet_rows", "packet_stream", "packet_vp", "packet_webp", "texture"]
 
 /// What a page becomes.
 /// Smaller: a lossless WebP, or the same PNG if that is no smaller.
@@ -17,8 +14,8 @@ priv enum PageKind { Smaller, Mask, Packed, Library, Native { mask: bool }, Gpu 
 /// The converted pages that this code has made.
 priv struct Pages { folder: str, code: str }
 
-priv fn pages_open(root: str) -> Pages needs { std.sys.Fs } fails { Invalid } {
-    Pages { folder: "$root/.rend/pages", code: kept_hash(kept_code(root, PAGES_CODE)?) }
+priv fn pages_open(root: str) -> Pages needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    Pages { folder: "$root/.rend/pages", code: package_code(root, "projects")? }
 }
 
 priv fn pages_named(kind: PageKind) -> str {
@@ -57,7 +54,7 @@ priv fn pages_get(pages: Pages, kind: PageKind, page: [u8]) -> Vec<u8> needs { s
 
 /// The command behind tools/pixels/lossless.mjs, with which independent checks read the pages of a player. `what` names
 /// one of the kinds above, with a format and a layout for the graphics card.
-priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn pages_convert(root: str, what: [str], page: [u8]) -> Vec<u8> needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let pages = pages_open(root)?
     match what[0] {
         "native" => pages_get(pages, .Native { mask: false }, page)?, "native-mask" => pages_get(pages, .Native { mask: true }, page)?,
