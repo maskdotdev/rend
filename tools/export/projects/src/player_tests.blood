@@ -89,7 +89,8 @@ test "the iPhone and simulator libraries link with the native player" {
                 continue
             }
             let lib = player_built(player_sample(root, "particles", target, "")?)?
-            let dir = export_scratch(root, "link-$sdk")?
+            let dir = "$root/.rend/export/link-$sdk-${std.sys.Process.pid()}"
+            kiln.host.make_folder(dir)?
             let done = kiln.host.run("/usr/bin/xcrun", ["--sdk", sdk.clone(), "clang", "-target", "arm64-apple-ios$minimum$suffix",
                 "-Wl,-fatal_warnings", "-dynamiclib", "-DREND_NATIVE", "-I", lib.clone(), "-I", "platform/desktop",
                 "platform/portable/native.c", "$lib/game.a", "-o", "$dir/player.dylib"], root)?
@@ -106,7 +107,7 @@ priv fn player_told(job: PlayerJob) -> str needs { std.sys.Fs } {
 
 /// A header as the compiler writes it for a typed game.
 priv fn player_sample_header() -> str {
-    "#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n${typed_header()}\nextern uint32_t rend_agent(const g_World *r_ptr, size_t r_len, uint32_t *h_ptr);\nextern uint32_t rend_list(const g_World *r_ptr, rend_Canvas *p_ptr, my_World_Tour *t_ptr);\nextern void other(g_World *r_ptr);\n"
+    "#include <stdint.h>\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n${kiln.fixtures.typed_header()}\nextern uint32_t rend_agent(const g_World *r_ptr, size_t r_len, uint32_t *h_ptr);\nextern uint32_t rend_list(const g_World *r_ptr, rend_Canvas *p_ptr, my_World_Tour *t_ptr);\nextern void other(g_World *r_ptr);\n"
 }
 
 test "a player's header has words in place of worlds and pictures" {
@@ -131,7 +132,7 @@ test "a host learns the fields of a world and which layout they belong to" {
     let moved = std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), player_sample_header().replace("uint32_t tick", "uint32_t tock")))?
     assert kiln.base.text(moved, "layout") != layout
     // What a page needs beside the world does not count.
-    let more = player_sample_header().replace("\nextern uint32_t rend_agent", "typedef struct rend_Line {\n    uint32_t id;\n} rend_Line;\n${typed_guard("rend_Line", 4, 4)}\nextern uint32_t rend_agent")
+    let more = player_sample_header().replace("\nextern uint32_t rend_agent", "typedef struct rend_Line {\n    uint32_t id;\n} rend_Line;\n${kiln.fixtures.type_guard("rend_Line", 4, 4)}\nextern uint32_t rend_agent")
     assert more.contains("rend_Line") && kiln.base.text(std.json.Value.parse(player_describe(player_job("", layout_of, "web", ""), more))?, "layout") == layout
     // A field inside a struct does.
     let inner = player_sample_header().replace("int32_t x;", "int32_t z;")
@@ -155,11 +156,11 @@ test "a game below a folder called tests is built under another name" {
 
 test "a failed build names the author's files" {
     provide { std.sys.MemFs } {
-        path_fixture()?
-        path_put("/games/Über mine/src/nest.blood", "")?
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/games/Über mine/src/nest.blood", "")?
         for (home, at, own) in [("../games/Über mine", "games/nest", "/games/Über mine"), ("tests/games/nest", "checks/games/nest", "tests/games/nest"),
             ("examples/nest", "examples/nest", "examples/nest")] {
-            let job = player_job("/repo", html_json("{\"name\":\"nest\",\"home\":\"$home\"}"), "web", "")
+            let job = player_job("/repo", kiln.fixtures.json("{\"name\":\"nest\",\"home\":\"$home\"}"), "web", "")
             let stage = PlayerStage { files: Map.new<str, str>(), members: [], at: at.clone(), deps: [] }
             assert player_own(job, stage, "--> $at/src/nest.blood:3:20") == "--> $own/src/nest.blood:3:20"
         }

@@ -18,7 +18,7 @@ struct FlowPage { tab: str, name: str, budget: u64, meter: FlowMeter = FlowMeter
 priv fn flow_visit(mut c: kiln.host.Chrome, file: str, name: str, budget: u64, more: str = "") -> FlowPage needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = c.open(flow_view(budget), FLOW_PAGE)?
     c.go(tab, "file://$file?test$more")?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     FlowPage { tab, name: name.clone(), budget }
 }
 
@@ -174,7 +174,7 @@ priv fn flow_faults(mut c: kiln.host.Chrome, file: str, name: str, budget: u64) 
     p.end(mut c, .Moves)?
     // Nothing can be shown while the card is away. Both places have to come back by themselves.
     p.begin(mut c, "context lost")?
-    let _ = c.ask(p.tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
+    let _ = c.ask(p.tab, "(window.lost = ${kiln.fixtures.PAGE_CARD}.getExtension(\"WEBGL_lose_context\")).loseContext()")?
     flow_sleep(150)
     let _ = c.ask(p.tab, "flow.say(\"returned\"), lost.restoreContext()")?
     p.end(mut c, .Blank)?
@@ -336,7 +336,7 @@ priv fn flow_follow(mut w: FlowWorld, bytes: [u8]) -> FlowRun fails { kiln.base.
 /// 540 ticks in which a slow and a fast server take turns. Every arrival shares its tick with a new fact.
 priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
     let format = tape_format(w.project)
-    let tape = FlowTape {}
+    let tape = kiln.base.tape_note(format, [])
     let asked = Map.new<str, u64>()
     w.reset(1)?
     for tick in 0..540u64 {
@@ -351,9 +351,9 @@ priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
         }
         let batch = if !ready.is_empty() || tick % 11 == 0 { w.told(tick.to_u32().wrapping_mul(2654435761), ready)? } else { [] }
         w.step(keys, batch)?
-        tape.add(keys, batch, 1u32 << (32 - format.run))
+        tape.add(kiln.base.Press { keys }, batch)?
     }
-    tape.file(format, 1, runs_hash(w.seat))
+    tape.file(format.newest(), 1, 0, runs_hash(w.seat))
 }
 
 /// Watches the recording under one budget and schedule of uploads. The page itself compares its last world and stops when it
@@ -393,7 +393,7 @@ priv fn flow_browsers(run: |str, mut kiln.host.Chrome| -> Result<(), kiln.base.I
             .Err(kiln.base.Invalid { message }) => wrong.push(message.clone()),
             .Ok(c) => {
                 let done = run(engine, mut c)
-                let said = "${pond_said(done)}${kiln.host.chrome_close(move c)}"
+                let said = "${kiln.fixtures.said(done)}${kiln.host.chrome_close(move c)}"
                 if said != "" { wrong.push(said) }
             },
         }
@@ -450,7 +450,7 @@ priv fn flow_presses(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 test "streaming: the game hears every press of a walk, also when a picture takes long" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert pond_said(try { flow_presses(root)? }) == ""
+        assert kiln.fixtures.said(try { flow_presses(root)? }) == ""
     }
 }
 
@@ -458,7 +458,7 @@ test "streaming: the game hears every press of a walk, also when a picture takes
 test "streaming: faults leave the picture and the budget of 4 MiB alone" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert pond_said(try { flow_walked(root, "flowfour", 4, false)? }) == ""
+        assert kiln.fixtures.said(try { flow_walked(root, "flowfour", 4, false)? }) == ""
     }
 }
 
@@ -466,7 +466,7 @@ test "streaming: faults leave the picture and the budget of 4 MiB alone" {
 test "streaming: faults leave the picture and the budget of 8 MiB alone" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert pond_said(try { flow_walked(root, "floweight", 8, false)? }) == ""
+        assert kiln.fixtures.said(try { flow_walked(root, "floweight", 8, false)? }) == ""
     }
 }
 
@@ -474,7 +474,7 @@ test "streaming: faults leave the picture and the budget of 8 MiB alone" {
 test "streaming: the same room holds the same textures after every lap" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert pond_said(try { flow_walked(root, "flowlaps", 8, true)? }) == ""
+        assert kiln.fixtures.said(try { flow_walked(root, "flowlaps", 8, true)? }) == ""
     }
 }
 
@@ -482,7 +482,7 @@ test "streaming: the same room holds the same textures after every lap" {
 test "streaming: a recording ends in the same world under every budget and schedule" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert pond_said(try { flow_replayed(root)? }) == ""
+        assert kiln.fixtures.said(try { flow_replayed(root)? }) == ""
     }
 }
 

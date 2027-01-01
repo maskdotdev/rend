@@ -5,37 +5,7 @@
 // A page only understands JavaScript, so a question to one is a line of it. What an answer means is decided here.
 namespace projects
 
-/// A clock of our own in place of the one of the screen.
-priv const PAGE_CLOCK: str = r#"{ let next, now = 100
-window.requestAnimationFrame = call => { next = call; return 1 }
-window.cancelAnimationFrame = () => { next = null }
-window.advance = (ticks, ms = 1000 / 60) => { for (; ticks > 0; ticks--) next(now += ms) } }"#
-
 priv const PAGE_CHOSEN: str = r#"[...settings.querySelectorAll("label")].map(one => { const input = one.querySelector("input"); return one.textContent + "=" + (input.type === "checkbox" ? input.checked : input.value) + ";" }).join("")"#
-priv const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : document.getElementById("failure")?.hidden === false ? document.getElementById("failure").textContent : "" "#
-priv const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
-
-/// Opens an address as somebody who was never there, and waits until its game can start.
-priv fn chrome_visit(mut c: kiln.host.Chrome, url: str, size: [u64], clock: bool, still: bool = false, sharp: u64 = 1) -> str needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
-    if sharp != 1 { c.size(tab, size, sharp)? }
-    c.go(tab, url)?
-    c.until(tab, PAGE_READY, "ready")?
-    tab
-}
-
-priv fn chrome_hold(mut c: kiln.host.Chrome, tab: str, code: str) needs { std.sys.Process } fails { kiln.base.Invalid } { chrome_key(mut c, tab, code, if c.kit { "keyDown" } else { "rawKeyDown" })? }
-priv fn chrome_release(mut c: kiln.host.Chrome, tab: str, code: str) needs { std.sys.Process } fails { kiln.base.Invalid } { chrome_key(mut c, tab, code, "keyUp")? }
-
-priv fn chrome_key(mut c: kiln.host.Chrome, tab: str, code: str, kind: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
-    let more = if c.kit { ",\"modifiers\":0,\"windowsVirtualKeyCode\":0" } else { "" }
-    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"$code\",\"key\":\"$code\"$more}")?
-}
-
-/// The picture that the page shows, in RGBA.
-priv fn chrome_look(mut c: kiln.host.Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { kiln.base.Invalid } {
-    kiln.base.unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail kiln.base.Invalid { message: "The page shows nothing" }
-}
 
 // ---- The settings of a game with detail ----
 
@@ -71,21 +41,21 @@ priv fn chrome_settings(mut c: kiln.host.Chrome, tab: str, wanted: [str], what: 
 
 /// Loses the graphics card and gives it back.
 priv fn chrome_lose(mut c: kiln.host.Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let _ = c.ask(tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
-    c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+    let _ = c.ask(tab, "(window.lost = ${kiln.fixtures.PAGE_CARD}.getExtension(\"WEBGL_lose_context\")).loseContext()")?
+    c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "true")?
     std.sys.Clock.sleep(std.time.millis(100))
     let _ = c.ask(tab, "window.lost.restoreContext()")?
-    c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+    c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "false")?
 }
 
 /// Plays the pier on one tier, chosen in the middle of the run, and returns what it shows in the end.
 priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let name = POND_TIERS[tier]
-    let tab = chrome_visit(mut c, url, PAGE_WIDE, true)?
+    let tab = kiln.fixtures.visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     chrome_settings(mut c, tab, ["Detail=100", "Less motion=false"], "the settings of a new player")?
     if c.ask(tab, "document.getElementById(\"settings\").checkVisibility()")?.as_bool() != .Some(true) { fail kiln.base.Invalid { message: "The settings are out of sight before a run" } }
-    chrome_hold(mut c, tab, "Space")?
+    kiln.fixtures.hold(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(100)")?
     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
     let _ = c.ask(tab, "advance(100)")?
@@ -95,9 +65,9 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
     for kind in pond_kinds(chrome_words(mut c, tab, "rendTest.packets()")?) { if kind >= 128 { own = true } }
     if own != (tier == 0) { fail kiln.base.Invalid { message: "$name has the wrong materials" } }
     // Losing the graphics card loses the shaders and the pictures. The same moment has to come back, byte for byte.
-    chrome_hold(mut c, tab, "KeyP")?
+    kiln.fixtures.hold(mut c, tab, "KeyP")?
     let _ = c.ask(tab, "advance(2)")?
-    let before = chrome_look(mut c, tab)?
+    let before = kiln.fixtures.look(mut c, tab)?
     let light = 0u64
     for i in 0..before.len() { if i % 4 < 3 && before[i] > 200 { light += 1 } }
     if light == 0 { fail kiln.base.Invalid { message: "$name drew nothing" } }
@@ -105,7 +75,7 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
     let end = std.sys.Clock.now() + 10 * kiln.host.SERVE_SECOND
     loop {
         let _ = c.ask(tab, "advance(1, 0)")?
-        if chrome_look(mut c, tab)? == before { break }
+        if kiln.fixtures.look(mut c, tab)? == before { break }
         if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$name came back changed" } }
         std.sys.Clock.sleep(std.time.millis(100))
     }
@@ -113,7 +83,7 @@ priv fn page_tier(mut c: kiln.host.Chrome, url: str, tier: u64, world: u32) -> V
         chrome_choose(mut c, tab, "Less motion", "true")?
         let _ = c.ask(tab, "window.old = true")?
         let _ = c.order(tab, "Page.reload")?
-        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
         chrome_settings(mut c, tab, ["Detail=0", "Less motion=true"], "a refresh forgot the settings")?
     }
     before
@@ -130,7 +100,7 @@ priv fn page_detail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.
         std.sys.Stdio.eprintln("${POND_TIERS[tier]} and ${POND_TIERS[tier + 1]} differ in ${by.off} pixels")
         if by.off == 0 { fail kiln.base.Invalid { message: "Two tiers drew the same picture" } }
     }
-    let calm = chrome_visit(mut c, url, PAGE_WIDE, true, true)?
+    let calm = kiln.fixtures.visit(mut c, url, PAGE_WIDE, true, true)?
     chrome_settings(mut c, calm, ["Less motion=true"], "the page ignores what the system says about motion")?
 }
 
@@ -141,7 +111,7 @@ test "page: detail and calm change the picture at once, survive a refresh and ne
         let c = kiln.host.chrome_open()?
         let done = try { page_detail(root, mut c)? }
         let thrown = kiln.host.chrome_close(move c)
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -157,9 +127,9 @@ priv fn chrome_pictures(mut c: kiln.host.Chrome, tab: str, count: u64, gap: str)
 priv fn page_eases(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let p = pond_build(root)?
     let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
-    let tab = chrome_visit(mut c, url, PAGE_WIDE, true)?
+    let tab = kiln.fixtures.visit(mut c, url, PAGE_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
-    chrome_hold(mut c, tab, "Space")?
+    kiln.fixtures.hold(mut c, tab, "Space")?
     chrome_pictures(mut c, tab, 200, "1000 / 60")?
     chrome_settings(mut c, tab, ["Detail=100"], "a device that keeps up lost detail")?
     chrome_pictures(mut c, tab, 70, "40")?
@@ -175,22 +145,22 @@ priv fn page_eases(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
     // Nothing was stored, so the next visit judges anew. From then on the player's word counts.
     let _ = c.ask(tab, "window.old = true")?
     let _ = c.order(tab, "Page.reload")?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     chrome_settings(mut c, tab, ["Detail=100"], "a late visit was remembered")?
     chrome_choose(mut c, tab, "Detail", "100")?
-    chrome_hold(mut c, tab, "Space")?
+    kiln.fixtures.hold(mut c, tab, "Space")?
     chrome_pictures(mut c, tab, 300, "40")?
     chrome_settings(mut c, tab, ["Detail=100"], "the page overruled its player")?
 
-    let phone = c.open(PAGE_WIDE, PAGE_CLOCK, false)?
+    let phone = c.open(PAGE_WIDE, kiln.fixtures.PAGE_CLOCK, false)?
     let _ = c.order(phone, "Emulation.setTouchEmulationEnabled", "{\"enabled\":true}")?
     c.go(phone, url)?
-    c.until(phone, PAGE_READY, "ready")?
+    c.until(phone, kiln.fixtures.PAGE_READY, "ready")?
     chrome_settings(mut c, phone, ["Detail=50"], "a phone starts with")?
     chrome_choose(mut c, phone, "Detail", "100")?
     let _ = c.ask(phone, "window.old = true")?
     let _ = c.order(phone, "Page.reload")?
-    c.until(phone, PAGE_READY, "ready")?
+    c.until(phone, kiln.fixtures.PAGE_READY, "ready")?
     chrome_settings(mut c, phone, ["Detail=100"], "a phone forgot what was chosen")?
 }
 
@@ -201,7 +171,7 @@ test "page: a late device gets less detail, a player who chose does not and a ph
         let c = kiln.host.chrome_open()?
         let done = try { page_eases(root, mut c)? }
         let thrown = kiln.host.chrome_close(move c)
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -219,25 +189,11 @@ test "page: only a game with detail ships its settings" {
 
 // ---- Water while somebody edits its shader ----
 
-/// The next line that `./rend dev` prints.
-priv fn page_line(mut h: kiln.host.Talk) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    loop {
-        let rest = h.got.view_of()[h.cursor..]
-        for i in 0..rest.len() {
-            if rest[i] != 10 { continue }
-            let line = std.text.from_utf8_lossy(rest[..i]).clone()
-            h.cursor += i + 1
-            return line
-        }
-        if (h.child.read_stdout_some(mut h.got) ?? 0) == 0 { fail kiln.base.Invalid { message: "./rend dev ended by itself" } }
-    }
-}
-
 /// Saves a shader and returns what the page said about it, or nothing if it took it.
 priv fn page_edit(mut h: kiln.host.Talk, file: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     kiln.host.write_text(file, text)?
     loop {
-        let line = page_line(mut h)?
+        let line = kiln.fixtures.next_line(mut h)?
         if line.ends_with(" running") { return "" }
         if line.contains("kept the running game. ") { return line.split("kept the running game. ")[1].clone() }
     }
@@ -248,7 +204,7 @@ priv fn page_pond(mut c: kiln.host.Chrome, tab: str, size: [u64], what: str) nee
     let end = std.sys.Clock.now() + 10 * kiln.host.SERVE_SECOND
     loop {
         let now = c.say(tab, "[game.width, game.height].join(' ')")?
-        let wrong = if now != "${size[0]} ${size[1]}" { "the canvas has $now pixels" } else { pond_wrong(chrome_look(mut c, tab)?, size) }
+        let wrong = if now != "${size[0]} ${size[1]}" { "the canvas has $now pixels" } else { pond_wrong(kiln.fixtures.look(mut c, tab)?, size) }
         if wrong == "" { return }
         if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$what: $wrong" } }
         std.sys.Clock.sleep(std.time.millis(100))
@@ -256,9 +212,9 @@ priv fn page_pond(mut c: kiln.host.Chrome, tab: str, size: [u64], what: str) nee
 }
 
 priv fn page_water(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let url = page_line(mut dev)?
-    while !url.starts_with("http://") { url = page_line(mut dev)? }
-    let tab = chrome_visit(mut c, "$url&test", POND_WIDE, false)?
+    let url = kiln.fixtures.next_line(mut dev)?
+    while !url.starts_with("http://") { url = kiln.fixtures.next_line(mut dev)? }
+    let tab = kiln.fixtures.visit(mut c, "$url&test", POND_WIDE, false)?
     page_pond(mut c, tab, POND_WIDE, "at first")?
     for size in [POND_TALL, [900u64, 500], POND_WIDE] {
         c.size(tab, size)?
@@ -297,7 +253,7 @@ test "page: water keeps its reflections through new sizes, a broken shader and a
             .Ok(c) => {
                 let done = try { page_water(mut c, mut dev, "$root/$home/planks.frag")? }
                 let thrown = kiln.host.chrome_close(move c)
-                "${pond_said(done)}$thrown"
+                "${kiln.fixtures.said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
@@ -309,56 +265,50 @@ test "page: water keeps its reflections through new sizes, a broken shader and a
 
 // ---- The driver ----
 
-priv const PAGE_SMALL: str = r#"<!doctype html><title>x</title><body style="margin:0;background:#1a3c5e"><canvas id="game"></canvas><script>window.seen = [window.early, innerWidth, innerHeight, !!document.getElementById("game").getContext("webgl2")].join()
-addEventListener("keydown", event => { window.key = [event.code, event.key, event.isTrusted].join(); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["saved"])); a.download = "x.txt"; a.click() })
-if (location.search) setTimeout(() => { throw Error("on purpose") })</script>"#
-
-priv fn page_want(what: str, got: str, good: str) fails { kiln.base.Invalid } { if got != good { fail kiln.base.Invalid { message: "$what is $got and not $good" } } }
-
 /// Everything that chrome.blood in tools/kiln/host can do with one browser.
 priv fn page_driven(mut c: kiln.host.Chrome, url: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let tab = c.open([320, 200], "window.early = 7")?
     for address in [url.clone(), ""] {
         c.go(tab, address)?
         c.until(tab, "document.readyState", "complete")?
-        page_want("the page", c.say(tab, "seen")?, "7,320,200,true")?
+        kiln.fixtures.want("the page", c.say(tab, "seen")?, "7,320,200,true")?
     }
-    page_want("a list", c.ask(tab, "[1, {a: 2}]")?.encode(), "[1,{\"a\":2}]")?
-    page_want("a promise", c.ask(tab, "new Promise(done => setTimeout(() => done({b: 3}), 20))")?.encode(), "{\"b\":3}")?
-    page_want("nothing", c.say(tab, "undefined")?, "")?
+    kiln.fixtures.want("a list", c.ask(tab, "[1, {a: 2}]")?.encode(), "[1,{\"a\":2}]")?
+    kiln.fixtures.want("a promise", c.ask(tab, "new Promise(done => setTimeout(() => done({b: 3}), 20))")?.encode(), "{\"b\":3}")?
+    kiln.fixtures.want("nothing", c.say(tab, "undefined")?, "")?
     if (try { c.ask(tab, "missing()")? }) is .Ok(_) { fail kiln.base.Invalid { message: "An error went unheard" } }
     if (try { c.ask(tab, "new Promise((_, no) => setTimeout(() => no(Error('no')), 50))")? }) is .Ok(_) { fail kiln.base.Invalid { message: "A broken promise went unheard" } }
     c.press(tab, "v")?
-    page_want("the key", c.say(tab, "key")?, "KeyV,v,true")?
-    page_want("the file", std.text.from_utf8_lossy(c.save()?).clone(), "saved")?
+    kiln.fixtures.want("the key", c.say(tab, "key")?, "KeyV,v,true")?
+    kiln.fixtures.want("the file", std.text.from_utf8_lossy(c.save()?).clone(), "saved")?
     let shown = kiln.art.texture_png(c.shot(tab, [320, 200])?, "the page")?
-    page_want("the picture", "${shown.width} ${shown.height} ${shown.pixels[0] & 0xffffff}", "320 200 ${0x5e3c1au32}")?
+    kiln.fixtures.want("the picture", "${shown.width} ${shown.height} ${shown.pixels[0] & 0xffffff}", "320 200 ${0x5e3c1au32}")?
     c.size(tab, [200, 100])?
     c.until(tab, "[innerWidth, innerHeight].join()", "200,100")?
     // Another page of the same browser keeps its own script.
     let other = c.open([100, 100])?
     c.go(other, "$url?wrong")?
     c.until(other, "document.readyState", "complete")?
-    page_want("the other page", c.say(other, "seen")?, ",100,100,true")?
+    kiln.fixtures.want("the other page", c.say(other, "seen")?, ",100,100,true")?
     let _ = c.ask(other, "new Promise(done => setTimeout(done, 50))")?
-    page_want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
+    kiln.fixtures.want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
     // Nobody waits for an answer of a page that is gone. Only Chromium can be told to do that.
     if c.kit { return }
     let gone = match try { c.order(other, "Page.crash")? } { .Ok(_) => "nothing", .Err(kiln.base.Invalid { message }) => message.clone() }
-    page_want("a crash", gone, "The browser's page crashed")?
+    kiln.fixtures.want("a crash", gone, "The browser's page crashed")?
 }
 
 @tag("browser") @timeout(ms: 60000)
 test "page: both browsers take orders and tell what went wrong" {
     provide { std.sys.Host } {
         let file = std.path.join(std.sys.temp_dir(), "rend-drive-${std.sys.Process.pid()}.html")
-        kiln.host.write_text(file, PAGE_SMALL)?
+        kiln.host.write_text(file, kiln.fixtures.PAGE_SMALL)?
         for kind in ["chromium", "webkit"] {
             let c = kiln.host.chrome_open(kind)?
             let done = try { page_driven(mut c, "file://$file")? }
             let errors = c.wrong.len()
             let thrown = kiln.host.chrome_close(move c)
-            assert "$kind ${pond_said(done)}" == "$kind "
+            assert "$kind ${kiln.fixtures.said(done)}" == "$kind "
             assert errors == 1 && thrown.contains("on purpose")
         }
         std.sys.Fs.remove(file) ?? ()

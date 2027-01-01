@@ -99,8 +99,8 @@ test "dev: whoever waits gets the last page that worked, or the reason" {
 
 test "dev: every line can be JSON, and a failed build names the author's line" {
     provide { std.sys.MemFs } {
-        path_fixture()?
-        path_put("/repo/examples/moth/src/moth.blood", "")?
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/examples/moth/src/moth.blood", "")?
         let wrong = "Blood build failed\n[load] rejected unbound_name: speed at examples/moth/src/moth.blood:3:20\n  --> examples/moth/src/moth.blood:3:20"
         let s = dev_example()
         s.root = "/repo"
@@ -112,7 +112,7 @@ test "dev: every line can be JSON, and a failed build names the author's line" {
         s.said = []
         s.json = true
         dev_wrong(mut s, "build", DEV_FIRST, wrong)
-        let reply = html_json(s.said[0])
+        let reply = kiln.fixtures.json(s.said[0])
         assert kiln.base.keys(reply) == ["target", "revision", "ok", "error", "cause", "file", "line", "column", "next"]
         assert kiln.base.field(reply, "ok").as_bool() == .Some(false) && kiln.base.text(reply, "cause") == "unbound_name: speed"
         assert kiln.base.text(reply, "file") == "/repo/examples/moth/src/moth.blood" && kiln.base.whole(reply, "line") == 3

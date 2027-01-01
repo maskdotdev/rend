@@ -8,8 +8,8 @@ priv fn pieces_asked(more: str, pages: u64 = 1) -> str needs { std.sys.Fs } {
 
 test "pieces: the settings have limits and usual values" {
     provide { std.sys.MemFs } {
-        path_put("/work/games/x/painter/package.blood", "Package { name: \"x_painter\" }")?
-        path_put("/work/games/x/paper.bin", "paper")?
+        kiln.fixtures.put_file("/work/games/x/painter/package.blood", "Package { name: \"x_painter\" }")?
+        kiln.fixtures.put_file("/work/games/x/paper.bin", "paper")?
         assert pieces_asked(r#""painter":"painter","files":["paper.bin"]"#) ==
             r#"{"painter":"games/x/painter","side":512,"painters":2,"memoryMiB":64,"filesMiB":16,"stateMiB":16,"files":["games/x/paper.bin"]}"#
         assert pieces_asked(r#""painter":"other""#).contains("needs pieces.painter to name a folder")
@@ -50,9 +50,9 @@ test "pieces: only a game that asks has the call that leaves out what stands in,
 
 test "pieces: a player maps the files of a painter as one" {
     provide { std.sys.MemFs } {
-        path_put("/work/a.bin", "paper")?
-        path_put("/work/b.bin", "")?
-        path_put("/work/c.bin", "seventeen letters")?
+        kiln.fixtures.put_file("/work/a.bin", "paper")?
+        kiln.fixtures.put_file("/work/b.bin", "")?
+        kiln.fixtures.put_file("/work/c.bin", "seventeen letters")?
         let packed = pieces_packed("/work", std.json.Value.parse(r#"{"pieces":{"files":["a.bin","b.bin","c.bin","a.bin"]}}"#)?)?
         let words: Vec<u32> = [std.bytes.load_u32_le(packed, 4 * i) for i in 0..9]
         assert words == [4, 0, 5, 16, 0, 16, 17, 48, 5]
@@ -67,56 +67,10 @@ test "pieces: a player maps the files of a painter as one" {
 }
 
 // The compiled painter with memory laid out as a page does it.
-priv struct PieceBench { box: u64, order: u64, table: u64, given: u64, room: u64, shelf: u64, sizes: u64, asked: u64, out: u64, beside: u64 }
-priv const PIECE_ROOM: u64 = 16384
-
-priv fn piece_bench(m: kiln.wasm.Module, bytes: [u8], order: [(u64, u32)], sizes: [u32]) -> (kiln.wasm.Machine, PieceBench) fails { kiln.base.Invalid } {
-    let machine = kiln.wasm.open(m, bytes)?
-    let _ = kiln.wasm.call(m, mut machine, "__wasm_call_ctors", [])?
-    let box = kiln.wasm.call(m, mut machine, "rend_painter_new", [])?
-    let spots: Vec<u64> = []
-    for size in [kiln.wasm.call(m, mut machine, "rend_order_size", [])?, 192u64, PIECE_ROOM, kiln.wasm.call(m, mut machine, "rend_shelf_size", [])?, 64, 128, 128 * 128 * 4, 128 * 128] {
-        let at = kiln.wasm.call(m, mut machine, "blood_alloc", [size, 16])? & 0xffff_ffff
-        std.slice.fill(mut machine.memory[at..at + size], 0)
-        spots.push(at)
-    }
-    for (at, word) in order { std.bytes.store_u32_le_slice(mut machine.memory, spots[0] + 4 * at, word) }
-    for i in 0..sizes.len() { std.bytes.store_u32_le_slice(mut machine.memory, spots[4] + 4 * i, sizes[i]) }
-    (move machine, PieceBench { box, order: spots[0], table: spots[1], given: 0, room: spots[2], shelf: spots[3], sizes: spots[4], asked: spots[5], out: spots[6], beside: spots[7] })
-}
-
-/// Asks the painter what it needs until that is nothing and brings it. Returns the numbers in the order in which it asked.
-priv fn piece_gather(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, mut e: PieceBench, stage: u64, files: Vec<Vec<u8>>) -> Vec<u32> fails { kiln.base.Invalid } {
-    e.given = 0
-    let all: Vec<u32> = []
-    loop {
-        let more = kiln.wasm.call(m, mut machine, "rend_more", [e.box, e.order, 1, stage, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.asked + 4 * e.given, 16 - e.given])? & 0xffff_ffff
-        if more == 0 { return move all }
-        if more > 16 || all.len() > 16 { fail kiln.base.Invalid { message: "The painter asked for $more files" } }
-        for i in 0..more { all.push(std.bytes.load_u32_le(machine.memory, e.asked + 4 * (e.given + i))) }
-        e.given += more
-        let missing = kiln.wasm.call(m, mut machine, "rend_shelf_place", [e.shelf, 1, e.asked, e.given, e.sizes, files.len(), e.room, PIECE_ROOM, e.table, 3 * e.given])? & 0xffff_ffff
-        for i in 0..e.given {
-            if missing >> i.to_u32() & 1 == 0 { continue }
-            let file = files[all[i].to_u64() - 1].view_of()
-            machine.memory.copy_from_slice(e.room + std.bytes.load_u32_le(machine.memory, e.table + 12 * i + 4).to_u64(), file, 0, file.len())
-        }
-    }
-}
-
-priv fn piece_paint(m: kiln.wasm.Module, mut machine: kiln.wasm.Machine, e: PieceBench, stage: u64, from: u64, to: u64, width: u64) -> Vec<u8> fails { kiln.base.Invalid } {
-    let size = (to - from) * width
-    std.slice.fill(mut machine.memory[e.out..e.out + 4 * size], 9)
-    let got = kiln.wasm.call(m, mut machine, "rend_paint", [e.box, e.order, 1, stage, from, to, e.table, 3 * e.given, e.room, PIECE_ROOM, e.table, 0, e.room, 0, e.out, size, e.beside, size])?
-    if got & 0xff != 2 { fail kiln.base.Invalid { message: "The painter answered $got" } }
-    let out: Vec<u8> = []
-    for b in machine.memory[e.out..e.out + 4 * size] { out.push(b) }
-    out
-}
 
 test "pieces: a painter's name can stand behind its packages and a comment with another" {
     provide { std.sys.MemFs } {
-        path_put("/repo/game/painter/package.blood", "// name: \"old\"\nPackage { caps: [], deps: [Dep { name: \"rend\" }], name: \"brushes\" }")?
+        kiln.fixtures.put_file("/repo/game/painter/package.blood", "// name: \"old\"\nPackage { caps: [], deps: [Dep { name: \"rend\" }], name: \"brushes\" }")?
         let project = std.json.Value.parse(r#"{"pieces":{"painter":"game/painter"}}"#)?
         let painter = pieces_painter("/repo", project)?
         assert painter.name == "brushes" && painter.home == "game/painter"
@@ -125,9 +79,9 @@ test "pieces: a painter's name can stand behind its packages and a comment with 
 
 test "pieces: a painter is read only inside the folder of its game" {
     provide { std.sys.MemFs } {
-        path_put("/work/games/x/painter/src/painter.blood", "paint")?
-        path_put("/work/games/kit/package.blood", "Package { name: \"kit\", caps: [] }")?
-        path_put("/away/package.blood", "Package { caps: [] }")?
+        kiln.fixtures.put_file("/work/games/x/painter/src/painter.blood", "paint")?
+        kiln.fixtures.put_file("/work/games/kit/package.blood", "Package { name: \"kit\", caps: [] }")?
+        kiln.fixtures.put_file("/away/package.blood", "Package { caps: [] }")?
         for painter in ["../kit", "../../../away", ".."] {
             assert pieces_asked("\"painter\":\"$painter\"") == "game needs pieces.painter to name a folder of the game with a package.blood"
         }
@@ -158,16 +112,16 @@ test "pieces: a compiled painter gives the same pixels in any bands and on any i
         let second = [(0u64, 1u32), (1, 5), (3, 128), (4, 128), (6, 1), (7, 2), (290, 3), (291, 1), (292, 77), (293, 0x203040)]
         let wholes: Vec<Vec<u8>> = []
         for run in 0..3u64 {
-            let (machine, e) = piece_bench(m, bytes, if run == 2 { second[..] } else { first[..] }, sizes)?
+            let (machine, e) = kiln.fixtures.painter_bench(m, bytes, if run == 2 { second[..] } else { first[..] }, sizes)?
             // Only the first file says which paper it is, and what is unpacked is not asked for again.
-            assert piece_gather(m, mut machine, mut e, 0, files)? == [1, if run == 2 { 3u32 } else { 2 }]
+            assert kiln.fixtures.painter_gather(m, mut machine, mut e, 0, files)? == [1, if run == 2 { 3u32 } else { 2 }]
             // One of them paints the draft before.
-            if run == 1 { let _ = piece_paint(m, mut machine, e, 0, 0, 32, 32)? }
-            else { let _ = piece_paint(m, mut machine, e, 1, 0, 8, 128)? }
-            assert piece_gather(m, mut machine, mut e, 1, files)?.len() == 0
-            let whole = piece_paint(m, mut machine, e, 1, 0, 128, 128)?
-            let parts = piece_paint(m, mut machine, e, 1, 0, 40, 128)?
-            parts.append_move(piece_paint(m, mut machine, e, 1, 40, 128, 128)?)
+            if run == 1 { let _ = kiln.fixtures.painter_paint(m, mut machine, e, 0, 0, 32, 32)? }
+            else { let _ = kiln.fixtures.painter_paint(m, mut machine, e, 1, 0, 8, 128)? }
+            assert kiln.fixtures.painter_gather(m, mut machine, mut e, 1, files)?.len() == 0
+            let whole = kiln.fixtures.painter_paint(m, mut machine, e, 1, 0, 128, 128)?
+            let parts = kiln.fixtures.painter_paint(m, mut machine, e, 1, 0, 40, 128)?
+            parts.append_move(kiln.fixtures.painter_paint(m, mut machine, e, 1, 40, 128, 128)?)
             assert whole == parts && whole[3] == 255
             wholes.push(whole)
         }

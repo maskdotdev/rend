@@ -43,19 +43,7 @@ fn packet_seed() needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
         std.sys.Fs.write("/r/g/${picture.0}.png", kiln.art.empty(picture.1, picture.2))?
     }
     std.sys.Fs.write("/r/.rend/made.png", kiln.art.empty(24, 24))?
-    std.sys.Fs.write("/r/g/lake.webp", packet_webp(960, 540))?
-}
-
-fn packet_webp(width: u64, height: u64) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_str("RIFF")
-    b.push_u32_le(32)
-    b.push_str("WEBPVP8 ")
-    b.push_bytes([20, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a])
-    // The two highest bits of a side ask for a scale.
-    b.push_bytes([(width & 255).to_u8(), (width >> 8 | 64).to_u8(), (height & 255).to_u8(), (height >> 8 | 128).to_u8()])
-    b.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-    b.view_of().to_vec()
+    std.sys.Fs.write("/r/g/lake.webp", kiln.fixtures.webp_head(960, 540))?
 }
 
 /// What packing answers, "packed" for a package.
@@ -169,7 +157,7 @@ test "each renderer packs its own shaders pictures and material" {
 
         let own = packet_packed("stage", r#"{"vertex":"own.vert","fragment":["@engine/shaders/stage.frag","a.frag","b.frag"],"material":[0,1.5,0.1,-2],"largeAtlas":true,"atlas":"large.png","background":"lake.webp"}"#, "")?
         assert own.kind == 2 && own.vertex == "ov" && own.fragment == "tf\n\n#line 4\n\na\n#line 4\nb"
-        assert own.atlas == kiln.art.empty(2048, 1024) && own.lake == packet_webp(960, 540)
+        assert own.atlas == kiln.art.empty(2048, 1024) && own.lake == kiln.fixtures.webp_head(960, 540)
         assert own.material == [0, 0x3fc00000, 0x3dcccccd, 0xc0000000]
 
         let quads = packet_packed("quads", r#"{"quads":16}"#, "")?
@@ -305,10 +293,10 @@ test "pictures and shaders that no player takes are refused" {
         let short = kiln.art.empty(8, 8)
         std.sys.Fs.write("/r/g/short.png", short.slice(0, 31))?
         std.sys.Fs.write("/r/g/text.png", std.bytes.of_str("x".repeat(40)))?
-        let cut = packet_webp(8, 8)
+        let cut = kiln.fixtures.webp_head(8, 8)
         cut.push(0)
         std.sys.Fs.write("/r/g/cut.webp", cut)?
-        std.sys.Fs.write("/r/g/none.webp", packet_webp(0, 8))?
+        std.sys.Fs.write("/r/g/none.webp", kiln.fixtures.webp_head(0, 8))?
         let heavy = kiln.art.empty(1024, 512)
         let heavier = kiln.art.empty(8, 8)
         while heavy.len() <= 4 << 20 { heavy.push(0) }

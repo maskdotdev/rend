@@ -7,9 +7,9 @@ test "opening: refresh only the picture still on the same live surface, once" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let walk = resolve_game(root, Found { name: "walk", home: "tests/games/walk" }, .None, false, true)?.project
-        let pictures = pond_with(kiln.base.field(walk, "pictures"), "residencyMiB", std.json.Value.from_u64(4))
-        for key in ["blocks", "bake", "mipFirst"] { pictures = pond_with(pictures, key, .Bool { value: true }) }
-        let dir = player_checked(root, pond_with(walk, "pictures", pictures), "web", "")?
+        let pictures = kiln.base.with_field(kiln.base.field(walk, "pictures"), "residencyMiB", std.json.Value.from_u64(4))
+        for key in ["blocks", "bake", "mipFirst"] { pictures = kiln.base.with_field(pictures, key, .Bool { value: true }) }
+        let dir = player_checked(root, kiln.base.with_field(walk, "pictures", pictures), "web", "")?
         let bytes = kiln.host.read_bytes("$dir/game.wasm")?
         let m = kiln.wasm.read(bytes)?
         let machine = kiln.wasm.open(m, bytes)?

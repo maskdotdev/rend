@@ -95,13 +95,13 @@ priv fn lagoon_atlas(root: str, project: std.json.Value) -> kiln.art.Texture nee
     // As `World.piece` orders it. 48 pixels of the world are as many texels.
     // The optional tile list ends and its presence mask precede the file count and the first file.
     let order = [(0u64, 1u32), (3, side), (4, side), (6, 1), (7, 2), (17, 1), (18, 1), (290, 1), (291, 48 * 256)]
-    let (machine, bench) = piece_bench(m, bytes, order, [tile.len().to_u32()])?
+    let (machine, bench) = kiln.fixtures.painter_bench(m, bytes, order, [tile.len().to_u32()])?
     let files: Vec<Vec<u8>> = [move tile]
-    let _ = piece_gather(m, mut machine, mut bench, 1, files)?
+    let _ = kiln.fixtures.painter_gather(m, mut machine, mut bench, 1, files)?
     let out = kiln.art.Texture { width: 16 * LAGOON_SIDE, height: 2 * LAGOON_SIDE, pixels: Vec.filled(32 * LAGOON_SIDE * LAGOON_SIDE, 0u32) }
     for place in 0..16u64 {
         std.bytes.store_u32_le_slice(mut machine.memory, bench.order + 4, place.to_u32())
-        let color = piece_paint(m, mut machine, bench, 1, 0, LAGOON_SIDE, LAGOON_SIDE)?
+        let color = kiln.fixtures.painter_paint(m, mut machine, bench, 1, 0, LAGOON_SIDE, LAGOON_SIDE)?
         for y in 0..LAGOON_SIDE { for x in 0..LAGOON_SIDE {
             let at = y * LAGOON_SIDE + x
             let to = (place / 8 * LAGOON_SIDE + y) * out.width + place % 8 * 2 * LAGOON_SIDE + x
@@ -142,16 +142,16 @@ priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs
     let wanted = std.json.Value.parse(asked.replace("\"reach\": 48", "\"reach\": 48, \"look\": \"night.frag\"").replace("\"atlas\":", "\"values\": true, \"atlas\":")) ?? .Null
     let given = presentations(wanted, "g.json", Location { root: root.clone(), home: home.clone() }, "quads")?.selected.clone()
     let out = project.clone()
-    for key in kiln.base.keys(given) { out = pond_with(out, key, kiln.base.field(given, key)) }
+    for key in kiln.base.keys(given) { out = kiln.base.with_field(out, key, kiln.base.field(given, key)) }
     let pictures = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#) ?? .Null
-    out = pond_with(out, "presentation", pond_with(kiln.base.field(out, "presentation"), "repeats", pictures))
+    out = kiln.base.with_field(out, "presentation", kiln.base.with_field(kiln.base.field(out, "presentation"), "repeats", pictures))
     let file = "$home/src/lagoon.blood"
     let text = kiln.host.read_text("$root/$file")?
     let mark = "        // The boat, from above.\n"
     if text.split(mark).len() != 2 { fail kiln.base.Invalid { message: "$file has no '$mark' any more" } }
     let edits = std.json.object()
     edits.push(file, kiln.base.string_value(text.replace(mark, "        c.value(0, 240 | 185 << 16)\n        c.value(1, 110 - w.tick % 32 | 40 << 16)\n        c.value(5, 0xffb84860)\n$mark")))
-    pond_with(out, "edits", edits.finish())
+    kiln.base.with_field(out, "edits", edits.finish())
 }
 
 /// With `night` the game has a look of its own, pictures that repeat and numbers for each picture.
@@ -166,8 +166,8 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?
     if night { flat = Pond { project: kiln.base.without(project, ["pieces"]), ..move flat } }
-    let shown = pond_with(kiln.base.field(flat.project, "presentation"), "atlas", kiln.base.string_value("@${kiln.base.path_relative(root, "$dir/atlas.png")}"))
-    Lagoon { game: move game, flat: Pond { project: pond_with(flat.project, "presentation", shown), ..move flat }, url }
+    let shown = kiln.base.with_field(kiln.base.field(flat.project, "presentation"), "atlas", kiln.base.string_value("@${kiln.base.path_relative(root, "$dir/atlas.png")}"))
+    Lagoon { game: move game, flat: Pond { project: kiln.base.with_field(flat.project, "presentation", shown), ..move flat }, url }
 }
 
 /// What a page with this world has to show, painted without a page, a card or a painted piece. `seen` is its list. It may stand
@@ -229,23 +229,23 @@ priv fn lagoon_rest(mut c: kiln.host.Chrome, tab: str) needs { std.sys.Process, 
 
 priv fn lagoon_play(root: str, dir: str, mut c: kiln.host.Chrome, night: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let l = lagoon_build(root, dir, night)?
-    let tab = chrome_visit(mut c, l.url, [480, 320], true)?
+    let tab = kiln.fixtures.visit(mut c, l.url, [480, 320], true)?
     for (round, code, ticks) in [(1u64, "ArrowRight", 40u64), (2, "", 90), (3, "ArrowRight", 151)] {
-        if code != "" { chrome_hold(mut c, tab, code)? }
+        if code != "" { kiln.fixtures.hold(mut c, tab, code)? }
         let _ = c.ask(tab, "advance($ticks)")?
-        if code != "" { chrome_release(mut c, tab, code)? }
+        if code != "" { kiln.fixtures.release(mut c, tab, code)? }
         for tier in 0..3u64 {
             chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
             lagoon_rest(mut c, tab)?
             let wanted = lagoon_wanted(l, chrome_words(mut c, tab, "rendTest.snapshot()")?, tier, chrome_words(mut c, tab, "rendTest.packets()")?)?
-            let look = chrome_look(mut c, tab)?
+            let look = kiln.fixtures.look(mut c, tab)?
             pond_agrees("lagoon, ${POND_TIERS[tier]}, ${round}", wanted, look, 480)?
         }
     }
     chrome_lose(mut c, tab)?
     lagoon_rest(mut c, tab)?
     let again = lagoon_wanted(l, chrome_words(mut c, tab, "rendTest.snapshot()")?, 2, chrome_words(mut c, tab, "rendTest.packets()")?)?
-    pond_agrees("lagoon with a new card", again, chrome_look(mut c, tab)?, 480)?
+    pond_agrees("lagoon with a new card", again, kiln.fixtures.look(mut c, tab)?, 480)?
     std.sys.Stdio.eprintln("pieces: ${c.say(tab, "JSON.stringify(rendPieces())")?}")
 }
 
@@ -257,7 +257,7 @@ priv fn lagoon_shown(night: bool, kind: str = "chromium") -> (str, str) needs { 
     let done = try { lagoon_play(root, dir, mut c, night)? }
     let thrown = kiln.host.chrome_close(move c)
     kiln.host.remove(dir)?
-    let said = pond_said(done)
+    let said = kiln.fixtures.said(done)
     if "$said$thrown" != "" { std.sys.Stdio.eprintln("$said $thrown") }
     (said, thrown)
 }

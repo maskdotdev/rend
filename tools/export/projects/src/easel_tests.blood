@@ -1,0 +1,148 @@
+// Pictures of whole recordings of games with painted pieces, drawn on the processor.
+namespace projects
+
+priv fn easel_pond(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = kiln.host.read_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes }
+}
+
+/// The list after these keys, each for so many ticks, with the orders of its pieces.
+priv fn easel_list(p: Pond, keys: [(u32, u64)]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let tape = pond_tape(PIECES_WIDE)
+    tape.data = []
+    tape.until = 0
+    let reel = picture_reel(p.module, p.bytes, p.project, [], tape, true)?
+    for (held, ticks) in keys { for _ in 0..ticks { p.tick(mut reel, held)? } }
+    picture_drawn(p.module, mut reel.seat, reel.view, 256)?
+}
+
+priv fn easel_only(p: Pond, list: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    p.paint([list.to_vec()], .None)?[0].clone()
+}
+
+/// The pieces of a list and the words that they take.
+priv fn easel_rows(list: [u8], project: std.json.Value) -> (Vec<[u32; 4]>, u64) fails { kiln.base.Invalid } {
+    let keys: Vec<[u32; 4]> = []
+    let words = 0u64
+    for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { keys.push(row.key); words += piece_words(project, row.key) }
+    (keys, words)
+}
+
+/// The same list with this word of every order changed.
+priv fn easel_ordered(list: [u8], word: u64, value: u32) -> Vec<u8> fails { kiln.base.Invalid } {
+    let out = list.to_vec()
+    for row in piece_listed(list, 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 }))? { std.bytes.store_u32_le_slice(mut out, row.from + 4 * word, value) }
+    out
+}
+
+@timeout(ms: 180000)
+test "pieces: a picture of a recording has every piece whole, however few the painter may keep" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "museum")?
+        let dark = easel_list(p, [(1, 40)])?
+        let far = easel_list(p, [(1, 300)])?
+        let lit = easel_list(p, [(1, 40), (4, 1)])?
+        // Another build can order the same version in other colors.
+        let red = easel_ordered(dark, 293, 0x2020f0)?
+        let alone = [easel_only(p, dark)?, easel_only(p, far)?, easel_only(p, lit)?, easel_only(p, red)?]
+        for i in 0..4u64 { for j in 0..i { assert pond_apart(alone[i], alone[j], PIECES_WIDE[0]).off > 2000 } }
+        assert pieces_bare(alone[0]) < 11_000
+        for room in [1u64, PIECE_TEXELS] {
+            let lists: Vec<Vec<u8>> = [dark.clone(), far.clone(), dark.clone(), red.clone(), dark.clone(), far.clone(), lit.clone()]
+            let e = easel_new(root, p.project, .None)
+            e.room = room
+            let made = try { easel_develop(mut e, move lists)? }
+            let kept = e.pieces.len()
+            easel_leave(move e, made is .Ok(_))
+            let seen = made?
+            for (at, from) in [(0u64, 0u64), (1, 1), (2, 0), (3, 3), (4, 0), (5, 1), (6, 2)] { assert seen[at] == alone[from] }
+            assert kept == (if room == 1 { 1 } else { 3 }) * module_word(lit, 0, 39)
+        }
+    }
+}
+
+@timeout(ms: 180000)
+test "pieces: the material of a piece looks the same in a game that also has pictures that repeat or a library" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "museum")?
+        let list = easel_list(p, [(1, 40)])?
+        let alone = easel_only(p, list)?
+        let repeats = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#)?
+        let library = std.json.Value.parse("{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
+        for i in 1..4u64 {
+            let project = p.project.clone()
+            if i & 1 != 0 { project = kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "repeats", repeats)) }
+            if i & 2 != 0 { project = kiln.base.with_field(project, "library", library) }
+            assert easel_only(Pond { root: root.clone(), project, module: p.module.clone(), bytes: p.bytes.clone() }, list)? == alone
+        }
+    }
+}
+
+@timeout(ms: 180000)
+test "pieces: the pieces that no list named for longest go first, and a painter that keeps too much begins again" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "museum")?
+        // This painter keeps nothing that needs more memory than it began with.
+        p.project = kiln.base.with_field(p.project, "pieces", kiln.base.with_field(kiln.base.field(p.project, "pieces"), "stateMiB", std.json.Value.from_u64(0)))
+        let dark = easel_list(p, [(1, 40)])?
+        let far = easel_list(p, [(1, 300)])?
+        let lit = easel_list(p, [(1, 40), (4, 1)])?
+        // Two of the three lists fit.
+        let room = easel_rows(dark, p.project)?.1 + easel_rows(far, p.project)?.1
+        let e = easel_new(root, p.project, .None)
+        e.room = room
+        let kept: Vec<[u32; 4]> = []
+        let began = 0u64
+        let made = try {
+            let first = easel_develop(mut e, [dark.clone(), far.clone(), dark.clone(), lit.clone()])?
+            for one in e.pieces { kept.push(one.key) }
+            // As if all of its memory had come since it began.
+            e.artists[0].least = 0
+            let second = easel_develop(mut e, [far.clone(), dark.clone()])?
+            began = e.artists[0].least
+            assert second[0] == first[1] && second[1] == first[0]
+        }
+        easel_leave(move e, made is .Ok(_))
+        made?
+        for (keys, stays) in [(easel_rows(dark, p.project)?.0, true), (easel_rows(far, p.project)?.0, false), (easel_rows(lit, p.project)?.0, true)] {
+            for key in keys { assert kept.contains(key) == stays }
+        }
+        // The one that kept too much ended, and the pieces after it have a new one.
+        assert began != 0
+    }
+}
+
+@timeout(ms: 180000)
+test "pieces: a picture says when a painter fails and what a recording cannot have" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = easel_pond(root, "mosaic")?
+        assert piece_bare(p.project).contains("as if none had ever arrived") && !single_draws(p.project)
+        assert piece_bare(kiln.base.field(easel_pond(root, "museum")?.project, "none")) == ""
+        let list = easel_list(p, [(5, 50)])?
+        // Every tile is missing, so the whole wall is plaster between joints.
+        let seen = easel_only(p, list)?
+        for y in 0..PIECES_WIDE[1] { for x in 0..PIECES_WIDE[0] {
+            let at = 4 * (y * PIECES_WIDE[0] + x)
+            let joint = (x + 300) % 32 == 0 || (y + 300) % 32 == 0
+            assert seen[at..at + 4] == (if joint { [16u8, 20, 24, 255] } else { [216u8, 210, 200, 255] })
+        } }
+        let used = 4 * module_used(list, ModulePart { at: 0, words: list.len() / 4 })
+        let long = list[..used + 4 * module_word(list, 0, 39)].to_vec()
+        std.slice.fill(mut long[used..], 0)
+        // A whole order that the painter itself refuses because its finished wall needs at least one tile.
+        let bare = easel_ordered(easel_ordered(list, 14, 0)?, 15, 0)?
+        for (wrong, why) in [(bare, "The painter failed for painter 1, place 9"), (easel_ordered(list, 290, 1)?, "Invalid order length"),
+            (list[..list.len() - 4].to_vec(), "Incomplete order"), (long, "World.piece ordered more than fits"),
+            (list[..used].to_vec(), "Only a recording says")] {
+            let said = match (try { easel_only(p, wrong)? }) { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() }
+            std.sys.Stdio.eprintln(said)
+            assert said.contains(why)
+        }
+    }
+}

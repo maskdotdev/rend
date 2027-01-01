@@ -232,3 +232,35 @@ test "a broken material is called by its file" {
         assert draw_named(text, two) == text && draw_named(text, .Null) == text
     }
 }
+
+test "values: a game asks for them with a shader that reads them" {
+    provide { std.sys.MemFs } {
+        draw_seed()?
+        assert draw_settings("quads", r#"{"fragment":["a.frag"],"values":true}"#)?.contains(r#""values":true"#)
+        for plain in [r#"{"fragment":["a.frag"]}"#, r#"{"fragment":["a.frag"],"values":false}"#] { assert !draw_settings("quads", plain)?.contains("values") }
+        for (renderer, settings, message) in [
+            ("quads", r#"{"values":true}"#, "has values, but no shader that could read them"),
+            ("quads", r#"{"fragment":["a.frag"],"values":8}"#, "needs true or false for presentation.values"),
+            ("stage", r#"{"values":true}"#, "has an unsupported presentation setting 'values'"),
+        ] { assert draw_settings(renderer, settings)? == "g.json $message" }
+    }
+}
+
+test "repeats: a game names them with a shader that reads them" {
+    provide { std.sys.MemFs } {
+        draw_seed()?
+        let good = draw_settings("quads", r#"{"fragment":["a.frag"],"repeats":["a.png","b/c.png"]}"#)?
+        assert good.contains(r#""repeats":["a.png","b/c.png"]"#)
+        assert !draw_settings("quads", r#"{"fragment":["a.frag"]}"#)?.contains("repeats")
+        let nine = "\"a.png\",".repeat(8)
+        for (renderer, settings, message) in [
+            ("quads", r#"{"fragment":["a.frag"],"repeats":[]}"#, "needs 1 to 8 PNG files for repeats"),
+            ("quads", r#"{"fragment":["a.frag"],"repeats":"a.png"}"#, "needs 1 to 8 PNG files for repeats"),
+            ("quads", "{\"fragment\":[\"a.frag\"],\"repeats\":[${nine}\"b.png\"]}", "needs 1 to 8 PNG files for repeats"),
+            ("quads", r#"{"fragment":["a.frag"],"repeats":["a.webp"]}"#, "needs a project-relative repeats file"),
+            ("quads", r#"{"fragment":["a.frag"],"repeats":["../a.png"]}"#, "needs a project-relative repeats file"),
+            ("quads", r#"{"repeats":["a.png"]}"#, "has repeats, but no shader that could read them"),
+            ("stage", r#"{"repeats":["a.png"]}"#, "has an unsupported presentation setting 'repeats'"),
+        ] { assert draw_settings(renderer, settings)? == "g.json $message" }
+    }
+}

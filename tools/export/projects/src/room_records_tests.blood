@@ -1,15 +1,9 @@
 namespace projects
 
-const ROOM_EXAMPLE: str = r#"{ "title": "Pond", "version": 3, "room": "Pond", "bot": "Duck", "seats": 4, "body": 10, "keys": ["quack", "dive_down"],
-  "shows": { "Swims": { "as": "newest", "key": 1, "fields": { "seat": [0, 3], "x": [-1000, 1000] } },
-             "Ripple": { "as": "newest", "decoration": true, "key": 1, "fields": { "x": [5, 9] } },
-             "Quack": { "as": "once", "fields": { "seat": [0, 3] } } },
-  "asks": { "Hungry": { "slices": [1, 9] } }, "orders": { "Bake": { "who": [0, 4294967294] } }, "answers": { "Baked": { "slices": [0, 9] } } }"#
-
 fn room_of(text: str) -> Result<RoomSettings, kiln.base.Invalid> { try { .Ok(room_settings(kiln.base.parse_settings(text)?, "pond")?) } catch { kiln.base.Invalid { message } => .Err(kiln.base.Invalid { message }) } }
 
 test "a room's description becomes structs, keys and a table" {
-    let r = room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?
+    let r = room_settings(kiln.base.parse_settings(kiln.fixtures.ROOM)?, "pond")?
     assert r.seats == 4 && r.ticks == 60 && r.body == 10 && r.shop == "rooms.Shut"
     for part in ["pub const QUACK: u16 = 1", "pub const DIVE_DOWN: u16 = 2", "namespace pond\n",
         "pub struct Swims { pub seat: u32 = 0, pub x: i32 = 0 }", "pub struct Ripple { pub x: u32 = 5 }",
@@ -35,21 +29,21 @@ test "a description that makes no sense is refused with the word that is wrong" 
         ("\"bot\": \"Duck\", ", "", "needs 'bot'"),
         ("\"quack\"", "\"Quack!\"", "The key 'Quack!'")
     ] {
-        assert ROOM_EXAMPLE.contains(from)
-        match room_of(ROOM_EXAMPLE.replace(from, to)) {
+        assert kiln.fixtures.ROOM.contains(from)
+        match room_of(kiln.fixtures.ROOM.replace(from, to)) {
             .Ok(_) => assert to == "refused",
             .Err(kiln.base.Invalid { message }) => { if !message.contains(said) { assert message == said } }
         }
     }
 }
 
-fn room_window_example() -> str { ROOM_EXAMPLE.replace("\"seats\": 4", "\"me\": \"Swims\", \"seats\": 4").replace("\"as\": \"newest\", \"key\": 1, \"fields\": { \"seat\"", "\"as\": \"newest\", \"key\": 1, \"smooth\": [\"x\"], \"fields\": { \"seat\"") }
+fn room_window_example() -> str { kiln.fixtures.ROOM.replace("\"seats\": 4", "\"me\": \"Swims\", \"seats\": 4").replace("\"as\": \"newest\", \"key\": 1, \"fields\": { \"seat\"", "\"as\": \"newest\", \"key\": 1, \"smooth\": [\"x\"], \"fields\": { \"seat\"") }
 
 test "a window is written only for a room that says what a player's body is" {
-    assert room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?.window == ""
+    assert room_settings(kiln.base.parse_settings(kiln.fixtures.ROOM)?, "pond")?.window == ""
     let r = room_settings(kiln.base.parse_settings(room_window_example())?, "pond")?
     // The records stay as they are, so a recording of the room does not notice.
-    assert r.text == room_settings(kiln.base.parse_settings(ROOM_EXAMPLE)?, "pond")?.text
+    assert r.text == room_settings(kiln.base.parse_settings(kiln.fixtures.ROOM)?, "pond")?.text
     for part in ["namespace pond\n",
         "rooms.Slots { way: .Newest, keys: 1, fields: 2, slots: 4, direct: true, smooth: 2, at: 0, spans: 0 },",
         "rooms.Slots { way: .Newest, keys: 1, fields: 1, slots: 5, direct: true, smooth: 0, at: 12, spans: 2 },",
@@ -104,9 +98,18 @@ test "what the build and packages/rooms both know is the same" {
     }
 }
 
-test "room: two checkouts never play in each other's lab" {
-    let mine = room_image_name("FROM ubuntu", "0.0.26")
-    assert mine == room_image_name("FROM ubuntu", "0.0.26")
-    assert mine != room_image_name("FROM ubuntu\nRUN more", "0.0.26")
-    assert mine != room_image_name("FROM ubuntu", "0.0.27")
+test "room matches: glances are optional and leave the default records alone" {
+    let p = kiln.fixtures.ROOM.replace("\"seats\": 4", "\"seats\": 4, \"glances\": 1, \"tells\": { \"tick\": \"tick\" }")
+    let before = room_settings(kiln.base.parse_settings(kiln.fixtures.ROOM)?, "pond")?
+    assert room_settings(kiln.base.parse_settings(p)?, "pond")?.text == before.text
+    assert room_settings(kiln.base.parse_settings(p.replace("\"glances\": 1", "\"glances\": 5"))?, "pond")?.text.contains("glances: 5")
+    assert room_of(p.replace("\"glances\": 1", "\"glances\": 0")) is .Err(_)
+    assert room_of(p.replace("{ \"tick\": \"tick\" }", "[]")) is .Err(_)
+}
+
+test "room matches: skills are names of their own, and the default records do not know them" {
+    let p = kiln.fixtures.ROOM.replace("\"seats\": 4", "\"seats\": 4, \"skills\": [\"new\", \"good\"]")
+    let s = room_settings(kiln.base.parse_settings(p)?, "pond")?
+    assert s.skills == ["new", "good"] && s.text == room_settings(kiln.base.parse_settings(kiln.fixtures.ROOM)?, "pond")?.text
+    for bad in ["[]", "\"new\"", "[\"new\", \"new\"]", "[\"New\"]", "[\"a,b\"]", "[1]"] { assert room_of(p.replace("[\"new\", \"good\"]", bad)) is .Err(_) }
 }

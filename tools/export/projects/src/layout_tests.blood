@@ -18,23 +18,23 @@ priv fn layout_fields(header: str, facts: std.json.Value, asked: str, compact: b
 
 test "layout: a number deep in an array has the byte and the type that the compiler gave it" {
     // The places are counted by hand. A foe has 4 bytes and foes[1][2] is the sixth, behind tick and debt.
-    assert layout_fields(lens_header(), .Null, "foes[1][2],heat,tiny[3],far", false)
+    assert layout_fields(kiln.fixtures.lens_header(), .Null, "foes[1][2],heat,tiny[3],far", false)
         == r#"[{"path":"foes[1][2].x","at":28,"kind":"int16_t"},{"path":"foes[1][2].kind","at":30,"kind":"uint8_t"},{"path":"foes[1][2].on","at":31,"kind":"bool"},{"path":"heat","at":48,"kind":"float"},{"path":"tiny[3]","at":55,"kind":"int8_t"},{"path":"far","at":56,"kind":"double"}]"#
-    assert layout_fields(lens_header(), .Null, "foes[*][*].on,tiny,heat", true)
+    assert layout_fields(kiln.fixtures.lens_header(), .Null, "foes[*][*].on,tiny,heat", true)
         == r#"[{"path":"foes[*][*].on","at":11,"kind":"bool","counts":[2,3],"steps":[12,4]},{"path":"heat","at":48,"kind":"float"},{"path":"tiny[*]","at":52,"kind":"int8_t","counts":[4],"steps":[1]}]"#
-    let whole = std.json.Value.parse(layout_told(lens_header(), .Null, .None, false))?
+    let whole = std.json.Value.parse(layout_told(kiln.fixtures.lens_header(), .Null, .None, false))?
     assert kiln.base.keys(whole) == ["game", "words", "layout", "fields"] && kiln.base.whole(whole, "words") == 16 && kiln.base.field(whole, "fields").len() == 28
 }
 
 test "layout: a row of a server says where its count and its place in the order are" {
-    assert layout_fields(served_header(), served_facts(), "server.tide,server.ships.count,server.ships[1][2]", false)
+    assert layout_fields(kiln.fixtures.served_header(), kiln.fixtures.served_facts(), "server.tide,server.ships.count,server.ships[1][2]", false)
         == r#"[{"path":"server.tide.count","at":24,"kind":"uint32_t"},{"path":"server.tide[0]","at":48,"kind":"uint32_t"},{"path":"server.tide[1]","at":52,"kind":"uint32_t"},{"path":"server.ships.count","at":28,"kind":"uint32_t"},{"path":"server.ships[1][2]","at":64,"kind":"uint32_t","row":{"index":1,"count":28,"order":106,"wide":12,"room":4}}]"#
-    assert layout_fields(served_header(), served_facts(), "server.ships[*],server.tide[*]", true)
+    assert layout_fields(kiln.fixtures.served_header(), kiln.fixtures.served_facts(), "server.ships[*],server.tide[*]", true)
         == r#"[{"path":"server.tide[*]","at":48,"kind":"uint32_t","counts":[2],"steps":[4]},{"path":"server.ships[*][*]","at":56,"kind":"uint32_t","counts":[4,3],"steps":[0,4],"row":{"count":28,"order":104,"wide":12,"room":4}}]"#
 }
 
 test "layout: the compact form stands for the same numbers as the long one" {
-    for (header, facts) in [(lens_header(), std.json.Value.Null), (served_header(), served_facts())] {
+    for (header, facts) in [(kiln.fixtures.lens_header(), std.json.Value.Null), (kiln.fixtures.served_header(), kiln.fixtures.served_facts())] {
         let types = typed_layouts(header)
         let known = Map.new<str, Lens>()
         for f in read_lenses(types, "g_World", 0, facts)?.fields { known.insert(f.path.clone(), f.clone()) }
@@ -67,9 +67,9 @@ test "layout: the compact form stands for the same numbers as the long one" {
 }
 
 test "layout: a question that has no answer is refused" {
-    assert layout_told(lens_header(), .Null, .Some("foe"), false).contains("World has no field 'foe'. Did you mean foes?")
-    assert layout_told(lens_header(), .Null, .Some("foes[2][0]"), false).contains("World has no foes[2][0]. The names run from foes[0][0].x to foes[1][2].on")
-    assert layout_told(typed_header(), .Null, .None, false).contains("World has padding after foes[0][0].on")
+    assert layout_told(kiln.fixtures.lens_header(), .Null, .Some("foe"), false).contains("World has no field 'foe'. Did you mean foes?")
+    assert layout_told(kiln.fixtures.lens_header(), .Null, .Some("foes[2][0]"), false).contains("World has no foes[2][0]. The names run from foes[0][0].x to foes[1][2].on")
+    assert layout_told(kiln.fixtures.typed_header(), .Null, .None, false).contains("World has padding after foes[0][0].on")
     let game = Map.new<str, str>()
     game.insert("layout", "")
     assert layout_refusal(game, ["moth"]) == "" && layout_refusal(game, []).contains("Name a game") && layout_refusal(game, ["moth", "one.moth"]).contains("Leave out one.moth")

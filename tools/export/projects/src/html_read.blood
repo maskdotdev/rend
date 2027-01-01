@@ -1,0 +1,91 @@
+// Reads a finished page as text, without running anything.
+namespace projects
+
+/// A script element whose text has no tag in it, with the places of the text and of the whole element.
+priv struct ExportElement { tag: str, at: u64, from: u64, to: u64, end: u64 }
+
+priv struct ExportStream { bytes: Vec<u8>, used: u64 }
+
+/// Unpacks one zlib stream and says where it ended.
+priv fn export_inflate(packed: [u8], most: u64) -> ExportStream fails { kiln.base.Invalid } {
+    let bytes: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: most, max_blocks: 1048576 }
+    let done = try { std.compress.deflate.inflate_zlib_consumed_into(packed, options, mut bytes)? } catch {
+        std.compress.deflate.Error.OutputTooLarge => fail kiln.base.Invalid { message: "a part of the download is too large" },
+        _ => fail kiln.base.Invalid { message: "a part of the download does not unpack" },
+    }
+    ExportStream { bytes, used: done.consumed }
+}
+
+/// The place of `needle` at or after `from`, or the end of the text.
+priv fn export_find(text: str, needle: str, from: u64) -> u64 { std.text.find_from(text, needle, from) ?? text.len() }
+
+priv fn export_word(byte: u8) -> bool { byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95 }
+
+priv fn export_count(text: str, needle: str) -> u64 {
+    let count = 0u64
+    let at = export_find(text, needle, 0)
+    while at < text.len() {
+        count += 1
+        at = export_find(text, needle, at + needle.len())
+    }
+    count
+}
+
+priv fn export_elements(page: str) -> Vec<ExportElement> {
+    let out: Vec<ExportElement> = []
+    let at = export_find(page, "<script ", 0)
+    while at < page.len() {
+        let next = at + 8
+        let from = export_find(page, ">", next) + 1
+        if from > page.len() { break }
+        let to = export_find(page, "<", from)
+        if page[to..].starts_with("</script>") {
+            next = to + 9
+            out.push(ExportElement { tag: page[at..from].clone(), at, from, to, end: next })
+        }
+        at = export_find(page, "<script ", next)
+    }
+    out
+}
+
+/// Whether a tag has an attribute, as text.
+priv fn export_has(tag: str, attribute: str) -> bool {
+    let at = export_find(tag, attribute, 0)
+    while at < tag.len() {
+        if at > 0 && !export_word(tag.byte(at - 1)) { return true }
+        at = export_find(tag, attribute, at + 1)
+    }
+    false
+}
+
+/// The number between two parts of a tag.
+priv fn export_number(tag: str, before: str, after: str) -> Option<u64> {
+    if !tag.starts_with(before) || !tag.ends_with(after) || tag.len() <= before.len() + after.len() { return .None }
+    let digits = tag[before.len()..tag.len() - after.len()].clone()
+    for i in 0..digits.len() { if digits.byte(i) < 48 || digits.byte(i) > 57 { return .None } }
+    let number = std.num.parse_u64(digits) ?? return .None
+    if "$number" == digits { .Some(number) } else { .None }
+}
+
+/// The program of a finished page, for tests outside of this package.
+pub fn page_host(page: str) -> str fails { kiln.base.Invalid } { export_host(page)? }
+
+/// The program of a page, read without running anything. Pages from before 29 December 2026 have it as base64.
+priv fn export_host(page: str) -> str fails { kiln.base.Invalid } {
+    let packed: Option<Vec<u8>> = .None
+    let at = export_find(page, "id=\"host\">", 0) + 10
+    if at < page.len() {
+        let end = export_find(page, "<", at)
+        if end > at && end < page.len() { packed = html_unembed(page[at..end]) }
+    }
+    if packed.is_none() {
+        for mark in ["atob(\"", "const encodedHost=\""] {
+            let from = export_find(page, mark, 0) + mark.len()
+            if from >= page.len() || packed.is_some() { continue }
+            packed = kiln.base.unbase64(page[from..export_find(page, "\"", from)])
+        }
+    }
+    let bytes = packed ?? fail kiln.base.Invalid { message: "This page has no Rend web player." }
+    std.text.from_utf8_lossy(export_inflate(bytes, EXPORT_ART)?.bytes)
+}

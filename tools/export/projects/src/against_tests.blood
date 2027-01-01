@@ -168,11 +168,11 @@ test "against: a side carries the end of its run" {
 }
 
 test "against: a row that left the list still tells two worlds apart" {
-    let fields = served_fields()?
-    let memory = read_lenses(served_types(), "g_World", 0)?.fields
+    let fields = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
+    let memory = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0)?.fields
     let s = against_start(fields, fields, .None, true, memory)?
     assert s.named == fields.len() && s.pairs.len() == s.named + memory.len()
-    let a = served_words(2, 2, 0)
+    let a = kiln.fixtures.served_words(2, 2, 0)
     let b = a.clone()
     b[20] = 99
     let gone = a.clone()

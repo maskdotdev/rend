@@ -132,7 +132,7 @@ priv fn pieces_mac_lagoon(root: str, dir: str, kind: str, blocks: bool = false) 
     kiln.host.make_folder(dir)?
     let l = lagoon_build(root, dir)?
     let project = l.game.project.clone()
-    if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if blocks { project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
     pieces_made(root, dir, kind, project)?
     let told = pieces_mac_play(root, dir, kind, [(1, 40, 0, "rest"), (0, 90, 4, "rest"), (1, 151, 4, "rest")])?
     for i in 0..told.len() {

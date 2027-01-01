@@ -83,11 +83,11 @@ test "pace: a different, damaged or short measurement and a claimed physical sim
 }
 
 test "pace: a Mac receipt keeps every graphics time and pending Metal result for proof" {
-    let raw = html_json(r#"{"rows":[[16,1,2,3,4,5,1,2,0,0,0,0],[17,1,2,3,4,5,1,2,0,0,0,0]],
+    let raw = kiln.fixtures.json(r#"{"rows":[[16,1,2,3,4,5,1,2,0,0,0,0],[17,1,2,3,4,5,1,2,0,0,0,0]],
         "size":[1600,900],"gpu":"Metal","refresh":120,"ticks":2,"hidden":false,"samples":[],"card":[1.25,1.5],"receipts":[[0,10],[16,null]]}"#)
     pace_mac_rows(raw)?
-    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", html_json("[[0,10]]")))) is .Err(_)
-    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", html_json("[[0,-2],[16,20]]")))) is .Err(_)
+    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", kiln.fixtures.json("[[0,10]]")))) is .Err(_)
+    assert (try pace_mac_rows(kiln.base.with_field(raw, "receipts", kiln.fixtures.json("[[0,-2],[16,20]]")))) is .Err(_)
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture, EvidenceMac } {
         let result = pace_report("/r", "coin", "mac", "2026-12-29T10:00:00.123Z", .Null, PACE_BOT, false, raw, raw, .Null, true)?
         assert !kiln.base.has(result, "rows") && !kiln.base.has(result, "receipts") && report_number(kiln.base.field(result, "card"), "mean") == 1.375
@@ -108,7 +108,7 @@ test "pace: the clock alone is no movement between two ticks" {
     assert !pace_moves(frame, changed)
     changed[8] = 1
     assert pace_moves(frame, changed)
-    let paint = html_json(r#"{"times":2.125,"parts":[["solids",2],["glows",0.125]],"rests":0.75,"jumps":0,"plain":true}"#)
+    let paint = kiln.fixtures.json(r#"{"times":2.125,"parts":[["solids",2],["glows",0.125]],"rests":0.75,"jumps":0,"plain":true}"#)
     let said = pace_paint_text(paint)
     assert said.contains("2.1 times over: solids 2.00, glows 0.13") && said.contains("75%") && said.contains("No sprite had an outline")
 }

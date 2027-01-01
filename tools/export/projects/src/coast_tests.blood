@@ -57,7 +57,7 @@ priv fn cove_build(root: str, look: str = "") -> Pond needs { std.sys.Fs, std.sy
         // As if the game named the file in its export.json.
         let wanted = std.json.Value.parse("{\"renderer\":\"quads\",\"presentation\":{\"atlas\":\"atlas.png\",\"packages\":{\"coast\":{\"reach\":48,\"look\":\"$look\"}}}}") ?? .Null
         let shown = presentations(wanted, "g.json", Location { root: root.clone(), home: "tests/games/cove" }, "quads")?.selected.clone()
-        project = pond_with(project, "presentation", kiln.base.field(shown, "presentation"))
+        project = kiln.base.with_field(project, "presentation", kiln.base.field(shown, "presentation"))
     }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
@@ -244,24 +244,24 @@ test "coast: a page draws the water like the painter" {
         let c = kiln.host.chrome_open()?
         let done = try {
             for (name, p) in builds {
-                let tab = chrome_visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
+                let tab = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=3&test", [480, 320], true)?
                 for tier in 0..2u64 { for ticks in [40u64, 131] {
                     chrome_choose(mut c, tab, "Detail", ["100", "50", "0"][tier])?
                     let _ = c.ask(tab, "advance($ticks)")?
-                    let (list, shown) = (chrome_words(mut c, tab, "rendTest.packets()")?, chrome_look(mut c, tab)?)
+                    let (list, shown) = (chrome_words(mut c, tab, "rendTest.packets()")?, kiln.fixtures.look(mut c, tab)?)
                     if !pond_kinds(list).contains(254 + tier) { fail kiln.base.Invalid { message: "$name has the wrong material" } }
                     let painted = p.paint([list.clone(), cove_with(list, ~2047u32, 1500)], pond_view([480, 320]))?
                     pond_agrees("$name, ${POND_TIERS[tier]}, $ticks more ticks", painted[0], shown, 480)?
                     if pond_apart(painted[1], shown, 480).same { fail kiln.base.Invalid { message: "The limits missed another moment" } }
                 } }
-                let dark = chrome_visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
+                let dark = kiln.fixtures.visit(mut c, "file://${html_build(root, p.project, std.json.object().finish())?}?seed=4&test", [480, 320], true)?
                 let _ = c.ask(dark, "advance(100)")?
                 let list = chrome_words(mut c, dark, "rendTest.packets()")?
-                pond_agrees("$name at night", p.paint([list], pond_view([480, 320]))?[0], chrome_look(mut c, dark)?, 480)?
+                pond_agrees("$name at night", p.paint([list], pond_view([480, 320]))?[0], kiln.fixtures.look(mut c, dark)?, 480)?
             }
         }
         let thrown = kiln.host.chrome_close(move c)
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -282,7 +282,7 @@ test "coast: the renderer of the Mac player draws the water like the painter" {
                 } }
             }
             kiln.host.remove(dir)?
-            assert pond_said(done) == ""
+            assert kiln.fixtures.said(done) == ""
         }
     }
 }
@@ -308,7 +308,7 @@ test "coast: the renderer of the portable player draws the water like the painte
                 }
             }
             kiln.host.remove(dir)?
-            assert pond_said(done) == ""
+            assert kiln.fixtures.said(done) == ""
         }
     }
 }

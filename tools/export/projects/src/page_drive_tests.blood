@@ -140,7 +140,7 @@ test "drive: both browsers are missed at once when they quit in the middle" {
         for kind in ["chromium", "webkit"] {
             let c = kiln.host.chrome_open(kind)?
             let dir = c.dir.clone()
-            let opened = pond_said(try { let _ = c.open([320, 200])?; let _ = c.open([400, 300])? })
+            let opened = kiln.fixtures.said(try { let _ = c.open([320, 200])?; let _ = c.open([400, 300])? })
             let _ = try c.order("", if c.kit { "Playwright.close" } else { "Browser.close" })
             // While it quits it may still answer.
             let why = ""

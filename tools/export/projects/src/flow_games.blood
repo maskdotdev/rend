@@ -203,41 +203,17 @@ pub fn FlowWorld.heard(w: FlowWorld, batch: [u32]) -> (Vec<FlowPicture>, u64) {
     (out, many)
 }
 
-/// A recording in the making. `runs` are keys and how many ticks they were down.
-pub struct FlowTape { runs: Vec<(u32, u32)> = [], heard: Vec<u32> = [], length: u32 = 0 }
-
-pub fn FlowTape.add(mut t: FlowTape, keys: u32, batch: [u32], most: u32) {
-    let last = t.runs.len()
-    if last > 0 && t.runs[last - 1].0 == keys && t.runs[last - 1].1 < most { t.runs[last - 1].1 += 1 } else { t.runs.push((keys, 1)) }
-    if !batch.is_empty() { t.heard.push(t.length); t.heard.push(batch.len().to_u32()); t.heard.append_copy(batch.to_vec()) }
-    t.length += 1
-}
-
-/// The file of a recording that ends with this hash.
-pub fn FlowTape.file(t: FlowTape, format: kiln.base.TapeFormat, seed: u32, hash: u32) -> Vec<u8> {
-    let heard = !t.heard.is_empty()
-    let words: Vec<u32> = [format.magics[format.magics.len() - 1], seed, 0, t.length | (if heard { kiln.base.TAPE_FLAG } else { 0u32 }), hash, 0]
-    for run in t.runs { words.push(run.0); words.push((run.1 - 1) << format.run) }
-    if heard { words.append_copy(t.heard); words.push(t.heard.len().to_u32()) }
-    let sum: u32 = 2166136261
-    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
-    words[5] = sum
-    let out = std.Vec.zeroed_u8(words.len() * 4)
-    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut out, 4 * i, words[i]) }
-    out
-}
-
 /// The first twenty seconds of the pilot, with every arrival as soon as a world without a page can take it.
 priv fn flow_pilot(mut w: FlowWorld) -> Vec<u8> fails { kiln.base.Invalid } {
     let format = tape_format(w.project)
-    let tape = FlowTape {}
+    let tape = kiln.base.tape_note(format, [])
     w.reset(3)?
     for _ in 0..1200 {
         let r = w.seat.room
         let keys = (kiln.wasm.call(w.module, mut w.seat.machine, "rend_agent", [r.world.at, w.seat.game.span, 0, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
         let batch = w.arrived(w.open(true))
         w.step(keys, batch)?
-        tape.add(keys, batch, 1u32 << (32 - format.run))
+        tape.add(kiln.base.Press { keys }, batch)?
     }
-    tape.file(format, 3, runs_hash(w.seat))
+    tape.file(format.newest(), 3, 0, runs_hash(w.seat))
 }

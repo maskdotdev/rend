@@ -11,7 +11,7 @@ priv fn evidence_files() needs { std.sys.Fs } fails { kiln.base.Invalid } {
 }
 
 priv fn evidence_digest(game: str, module: str, art: Option<Vec<u8>>) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    content_hash("/r", html_json(game), std.bytes.of_str(module), art)?
+    content_hash("/r", kiln.fixtures.json(game), std.bytes.of_str(module), art)?
 }
 
 // The digest comes from Node, by the definition that receipts had before this moved to Blood.
@@ -103,15 +103,15 @@ test "settings are read from their own line" {
 
 priv fn evidence_check() -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { kiln.base.Invalid } {
     let options = export_options("/r", "/r", ["check", "coin", "--version", "3"], ExportHost { system: "darwin", arch: "arm64" })? ?? fail kiln.base.Invalid { message: "help" }
-    let project = html_json(r#"{"name":"coin","title":"Coin"}"#)
+    let project = kiln.fixtures.json(r#"{"name":"coin","title":"Coin"}"#)
     let job = ExportJob { root: "/r", project: project.clone(), source: project, called: "coin", options, release: "/r/.rend/exports/coin/v3", bundle: "" }
     let own = kiln.host.read_text("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?
-    let sha = html_json("[{\"target\":\"macos-arm64\",\"sha256\":\"${kiln.base.text(html_json(own), "sha256")}\"}]")
-    export_replayed(job, "2026-12-29T10:00:00.123Z", html_json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
+    let sha = kiln.fixtures.json("[{\"target\":\"macos-arm64\",\"sha256\":\"${kiln.base.text(kiln.fixtures.json(own), "sha256")}\"}]")
+    export_replayed(job, "2026-12-29T10:00:00.123Z", kiln.fixtures.json(r#"{"runs":2,"ticks":7200,"rules":1,"hash":"37a6059bda710618"}"#), sha)
 }
 
 test "a check proves the replay of exactly the packages it played" {
-    provide { std.sys.MemFs, PlayEnv, EvidenceMac } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer, EvidenceMac } {
         proof_test_release()?
         let kept = kiln.host.computer_keep("/r", "coin", "2026-12-29T10:00:00.123Z", evidence_check()?, [])?
         assert kept.starts_with(".rend/proof/coin/2026-12-29T10-00-00-123Z-") && !kiln.host.exists("/r/$kept.tape")
@@ -151,7 +151,7 @@ test "a site is intact as long as all of its files are" {
 }
 
 priv fn evidence_timed(project: str) -> str {
-    try { export_timed(html_json(project))?.encode() } catch { kiln.base.Invalid { message } => message }
+    try { export_timed(kiln.fixtures.json(project))?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a package with a stopwatch installs beside the game" {

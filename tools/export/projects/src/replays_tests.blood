@@ -5,7 +5,7 @@ priv fn replays_told(mut all: Replays, out: str, first: u64, asked: u64, ended: 
 }
 
 priv fn replays_allowed(words: [str]) -> str {
-    try { replays_options(pictures_options(words))?; "verifies" } catch { kiln.base.Invalid { message } => message.clone() }
+    try { replays_options(kiln.fixtures.option_map(words))?; "verifies" } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "replays: many recordings never open a player" {

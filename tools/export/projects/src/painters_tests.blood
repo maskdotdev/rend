@@ -35,8 +35,8 @@ priv fn painters_play(root: str, dir: str, project: std.json.Value, jobs: u64, p
 priv fn painters_museum(root: str, before: str, mark: str = "", edits: [(str, str)] = []) -> std.json.Value
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "museum", home: "tests/games/museum" }, .None, false, true)?.project.clone()
-    let pieces = pond_with(kiln.base.field(project, "pieces"), "stateMiB", std.json.Value.from_u64(4))
-    project = pond_with(project, "pieces", pieces)
+    let pieces = kiln.base.with_field(kiln.base.field(project, "pieces"), "stateMiB", std.json.Value.from_u64(4))
+    project = kiln.base.with_field(project, "pieces", pieces)
     let path = "tests/games/museum/painter/src/painter.blood"
     let text = kiln.host.read_text("$root/$path")?
     let end = "        if beside.len() != 0 { .Both } else { .Color }"
@@ -50,7 +50,7 @@ priv fn painters_museum(root: str, before: str, mark: str = "", edits: [(str, st
     }
     let changed = std.json.object()
     changed.push(path, kiln.base.string_value(text))
-    pond_with(project, "edits", changed.finish())
+    kiln.base.with_field(project, "edits", changed.finish())
 }
 
 /// Room 0 with its paper, as the game orders it.
@@ -105,9 +105,9 @@ priv fn painters_traps(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std
     let project = painters_museum(root, "if job.piece.place == 4 { return .Failed }\n        if job.piece.place == 6 { p.papers.push(Paper { number: 1001, grain: Vec.filled(1 << 62, 1u8) }) }\n        if job.piece.place == 2 && p.papers[99].number == 7 { return .Failed }", "", [
         (PAINTERS_MORE, "$PAINTERS_WARM\n        if job.piece.place == 1 && p.papers[99].number == 7 { return }\n        $PAINTERS_MORE"),
         ("    fn paint(", "    fn misses(mut p: Painter, job: rend.Job, given: rend.Given, key: rend.TileKey) -> bool { job.piece.place != 3 || p.papers[99].number == 7 }\n    fn paint(")])?
-    let pieces = pond_with(pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true }), "tiles", std.json.Value.parse(r#"[{"address":"https://example.com/{z}/{x}/{y}","mostKiB":1}]"#) ?? .Null)
+    let pieces = kiln.base.with_field(kiln.base.with_field(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true }), "tiles", std.json.Value.parse(r#"[{"address":"https://example.com/{z}/{x}/{y}","mostKiB":1}]"#) ?? .Null)
     // Nine places and two painters, so each piece comes to both.
-    let (rows, all) = painters_play(root, dir, pond_with(project, "pieces", pieces), 90, 9, [PAINTERS_ORDER], 2)?
+    let (rows, all) = painters_play(root, dir, kiln.base.with_field(project, "pieces", pieces), 90, 9, [PAINTERS_ORDER], 2)?
     std.sys.Stdio.eprintln("traps: $all")
     for i in 0..90u64 {
         let place = i % 9
@@ -157,7 +157,7 @@ priv fn painters_files(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std
     kiln.host.publish("$dir/large.bin", Vec.filled(700_000, 7u8))?
     let large = kiln.base.string_value(kiln.base.path_relative(root, "$dir/large.bin"))
     let files = kiln.base.field(project, "pieces").encode().replace("\"tests/games/museum/art/woven.bin\"", "\"tests/games/museum/art/woven.bin\",${large.encode()},${large.encode()}")
-    project = pond_with(project, "pieces", std.json.Value.parse(files) ?? .Null)
+    project = kiln.base.with_field(project, "pieces", std.json.Value.parse(files) ?? .Null)
     let data = PAINTERS_ORDER.1
     let (rows, _) = painters_play(root, dir, project, 8, 8, [("1,2,4", data.clone()), ("1,2,4,5", data.clone()), ("1,2,4,4", data.clone()), ("1,2,6", data.clone())])?
     for i in 0..8u64 {

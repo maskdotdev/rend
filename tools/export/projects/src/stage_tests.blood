@@ -1,12 +1,12 @@
 namespace projects
 
 priv fn stage_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
-    path_fixture()?
-    path_put("/repo/tools/pixels/worker/package.blood", "Package { name: \"trials\" }\n")?
-    path_put("/repo/tools/pixels/worker/src/run.blood", "run")?
-    path_put("/repo/tools/pixels/worker/typed.blood.in", "@derive(Copy) @GAME@ @ROOM@@PLACES@ @PLAY@\n")?
-    path_put("/repo/tools/pixels/worker/entry.blood.in", "@GAME@ words\n")?
-    path_put("/repo/tools/pixels/worker/main.blood.in", "@GUARD@@WORDS@ @KEYS@ @WIDTH@x@HEIGHT@ @TICKS@ [@POLICIES@] [@FIELDS@] [@ROW@]")?
+    kiln.fixtures.put_games()?
+    kiln.fixtures.put_file("/repo/tools/pixels/worker/package.blood", "Package { name: \"trials\" }\n")?
+    kiln.fixtures.put_file("/repo/tools/pixels/worker/src/run.blood", "run")?
+    kiln.fixtures.put_file("/repo/tools/pixels/worker/typed.blood.in", "@derive(Copy) @GAME@ @ROOM@@PLACES@ @PLAY@\n")?
+    kiln.fixtures.put_file("/repo/tools/pixels/worker/entry.blood.in", "@GAME@ words\n")?
+    kiln.fixtures.put_file("/repo/tools/pixels/worker/main.blood.in", "@GUARD@@WORDS@ @KEYS@ @WIDTH@x@HEIGHT@ @TICKS@ [@POLICIES@] [@FIELDS@] [@ROW@]")?
 }
 
 priv fn stage_project(more: str) -> std.json.Value {
@@ -17,7 +17,7 @@ priv fn stage_project(more: str) -> std.json.Value {
 test "stage: a worker gets its own workspace and entry" {
     provide { std.sys.MemFs } {
         stage_fixture()?
-        path_put("/repo/examples/ant/session.blood", "adapter")?
+        kiln.fixtures.put_file("/repo/examples/ant/session.blood", "adapter")?
         let files = worker_files("/repo", stage_project(r#","words":9"#), 1024)?
         assert files.lookup("examples/ant/src/session.blood") == .Some("adapter")
         assert files.lookup("tools/pixels/worker/src/run.blood") == .Some("run")
@@ -39,11 +39,11 @@ test "stage: a worker gets its own workspace and entry" {
 test "stage: files keep the order of the packages, also for a game outside the repository" {
     provide { std.sys.MemFs } {
         stage_fixture()?
-        path_put("/away/ant/package.blood", "Package { name: \"ant\", caps: [], deps: [Dep { name: \"rend\" }, Dep { name: \"glow\", source: .Path { path: \"glow\" } }] }")?
-        path_put("/away/ant/src/ant.blood", "namespace ant\n")?
-        path_put("/away/ant/session.blood", "adapter")?
-        path_put("/away/ant/glow/package.blood", "Package { name: \"glow\", caps: [] }")?
-        path_put("/away/ant/glow/src/glow.blood", "namespace glow\n")?
+        kiln.fixtures.put_file("/away/ant/package.blood", "Package { name: \"ant\", caps: [], deps: [Dep { name: \"rend\" }, Dep { name: \"glow\", source: .Path { path: \"glow\" } }] }")?
+        kiln.fixtures.put_file("/away/ant/src/ant.blood", "namespace ant\n")?
+        kiln.fixtures.put_file("/away/ant/session.blood", "adapter")?
+        kiln.fixtures.put_file("/away/ant/glow/package.blood", "Package { name: \"glow\", caps: [] }")?
+        kiln.fixtures.put_file("/away/ant/glow/src/glow.blood", "namespace glow\n")?
         let project = std.json.Value.parse(r#"{"name":"ant","home":"../away/ant","words":9,"policies":["calm"],"metrics":{}}"#) ?? .Null
         let files = worker_files("/repo", project, 1024)?
         let paths: Vec<str> = []
@@ -108,8 +108,8 @@ test "stage: a template value is not filled again" {
 test "stage: a host gets packages, files in their order and edited text" {
     provide { std.sys.MemFs } {
         stage_fixture()?
-        path_put("/away/ant/package.blood", "Package { name: \"ant\", caps: [], deps: [Dep { name: \"rend\" }] }")?
-        path_put("/away/ant/src/ant.blood", "namespace ant\n")?
+        kiln.fixtures.put_file("/away/ant/package.blood", "Package { name: \"ant\", caps: [], deps: [Dep { name: \"rend\" }] }")?
+        kiln.fixtures.put_file("/away/ant/src/ant.blood", "namespace ant\n")?
         let project = std.json.Value.parse(r#"{"name":"ant","home":"../away/ant","edits":{"games/ant/src/ant.blood":"edited"}}"#) ?? .Null
         let made = std.json.Value.parse(stage_answer("/repo", project, "worker")?) ?? .Null
         let homes: Vec<str> = []
@@ -132,7 +132,7 @@ test "stage: a game without detail compiles the engine as if there were none" {
         let whole = Map.new<str, str>()
         let _ = stage_game(root, pier, plan, false, mut whole)?
         let left = Map.new<str, str>()
-        let _ = stage_game(root, pond_with(pier, "presentation", kiln.base.without(shown, ["detail"])), plan, false, mut left)?
+        let _ = stage_game(root, kiln.base.with_field(pier, "presentation", kiln.base.without(shown, ["detail"])), plan, false, mut left)?
         let play = "engine/src/play.blood"
         let detail = "engine/src/detail.blood"
         assert whole.lookup(detail) == .Some(kiln.host.read_text("$root/$detail")?) && !left.contains(detail)
@@ -149,8 +149,6 @@ test "stage: a game without detail compiles the engine as if there were none" {
     }
 }
 
-priv fn stage_room(list: str) -> u64 { std.num.parse_u64((list.split("quads: [Quad; ")[1]).split("]")[0]) ?? 0 }
-
 test "stage: a game without painted pieces has none of their file, lines or room" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
@@ -159,7 +157,7 @@ test "stage: a game without painted pieces has none of their file, lines or room
         let left = Map.new<str, str>()
         let _ = stage_game(root, pier, plan, false, mut left)?
         let whole = Map.new<str, str>()
-        let _ = stage_game(root, pond_with(pier, "pieces", std.json.Value.parse(r#"{"painter":"painter"}"#) ?? .Null), plan, false, mut whole)?
+        let _ = stage_game(root, kiln.base.with_field(pier, "pieces", std.json.Value.parse(r#"{"painter":"painter"}"#) ?? .Null), plan, false, mut whole)?
         assert whole.contains("engine/src/pieces.blood") && !left.contains("engine/src/pieces.blood")
         for (name, marked) in [("play", 4u64), ("canvas", 2), ("clips", 1)] {
             let path = "engine/src/$name.blood"
@@ -167,6 +165,6 @@ test "stage: a game without painted pieces has none of their file, lines or room
             assert !(left.lookup(path) ?? "").contains("with pieces")
         }
         let list = "engine/src/canvas.blood"
-        assert stage_room(whole.lookup(list) ?? "") == stage_room(left.lookup(list) ?? "") + STAGE_PIECES
+        assert kiln.fixtures.list_room(whole.lookup(list) ?? "") == kiln.fixtures.list_room(left.lookup(list) ?? "") + STAGE_PIECES
     }
 }

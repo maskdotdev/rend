@@ -19,7 +19,7 @@ test "launch: a target names a player" {
 /// What a replay with these options does, or why it is refused. `project` is what the game says about itself.
 priv fn launch_said(project: str, words: [str]) -> str needs { std.sys.Fs } {
     let game = std.json.Value.parse("{\"title\":\"Moth\",$project}") ?? return "no project"
-    try { if launch_asked(pictures_options(words), game)? { "opens" } else { "reports" } } catch { kiln.base.Invalid { message } => message.clone() }
+    try { if launch_asked(kiln.fixtures.option_map(words), game)? { "opens" } else { "reports" } } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
 test "launch: a replay opens a player only when it is asked to" {
@@ -59,7 +59,7 @@ test "launch: evidence needs players and a folder of its own" {
         let folder = "--evidence needs a folder separate from the frame file"
         assert launch_said(typed, ["evidence", "/proof", "target", "web", "frame", "/proof"]) == folder
         assert launch_said(typed, ["evidence", "/proof", "target", "web", "frame", "/proof.png"]) == "opens"
-        try { path_put("/taken", "x")? } catch { _ => assert false }
+        try { kiln.fixtures.put_file("/taken", "x")? } catch { _ => assert false }
         assert launch_said(typed, ["evidence", "/taken", "target", "web"]) == folder
         let browser = "--browser goes with --evidence and --target web or both"
         assert launch_said(typed, ["browser", "webkit"]) == browser
@@ -113,4 +113,8 @@ test "launch: Mac evidence orders all surfaces by input and requires the last" {
     for bad in ["x.bgra", "1-2-3.bgra", "2-257.bgra", "13-0.bgra", "02-0.bgra"] {
         assert (try replay_surfaces([bad.clone(), "12-256.bgra"], 12)).is_err()
     }
+}
+
+test "launch: only a replay draws, and no branch or answer does" {
+    for op in ["fork", "inspect"] { for key in LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
 }

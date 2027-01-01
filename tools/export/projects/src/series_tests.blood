@@ -80,7 +80,7 @@ test "ranges compare large integers exactly" {
 }
 
 test "a row of a list needs every place where it can stand" {
-    let fields = served_fields()?
+    let fields = read_lenses(typed_layouts(kiln.fixtures.served_header()), "g_World", 0, kiln.fixtures.served_facts())?.fields
     // The count, the order and the column of all four places, each once.
     let found = select_lenses(fields, "server.tide[1], server.ships[1][2], server.ships[0][2]")?
     assert series_words(found) == [13, 7, 26, 16, 19, 22, 25]
@@ -88,9 +88,9 @@ test "a row of a list needs every place where it can stand" {
     assert packed[0].value([7, 1, 12]).encode() == "7"
     assert packed[1].value([7, 1, 12]).encode() == "12" && packed[1].value([7, 0, 0]).is_null()
     let range = series_range(found[2])
-    series_see(mut range, served_words(1, 2, 0))
+    series_see(mut range, kiln.fixtures.served_words(1, 2, 0))
     assert !range.seen
-    for words in [served_words(2, 0, 2), served_words(2, 0, 1), served_words(0, 0, 0)] { series_see(mut range, words) }
+    for words in [kiln.fixtures.served_words(2, 0, 2), kiln.fixtures.served_words(2, 0, 1), kiln.fixtures.served_words(0, 0, 0)] { series_see(mut range, words) }
     assert range.seen && range.low == [22] && range.high == [32]
 }
 

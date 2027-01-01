@@ -42,7 +42,7 @@ test "pace: only plain names below the folder are served, and each is counted" {
     for path in ["", "/", "//a", "/a/", "/../a", "/a/../b", "/.git/config", "/a/.b", "/a%2fb", "/a\\b", "/a b", "a"] { assert pace_beside_path(path).is_none() }
     assert pace_beside_path("/ground/16/3/12.mvt") == .Some("ground/16/3/12.mvt")
     provide { std.sys.MemFs } {
-        path_put("/tiles/a/1", "four")?
+        kiln.fixtures.put_file("/tiles/a/1", "four")?
         let seen = PaceBeside {}
         let reply = pace_beside("/tiles", "/a/1", mut seen)
         assert reply.status == 200 && reply.body.len() == 4 && reply.headers[0].1 == "no-store"

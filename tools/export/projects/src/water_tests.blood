@@ -17,14 +17,6 @@ priv const POND_WHOLE: u64 = 40 // words of a list before its quads
 /// A build of the fixture. `project` knows the size of its world.
 struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: kiln.wasm.Module }
 
-/// A copy of an object in which this name has another value.
-priv fn pond_with(from: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
-    let out = std.json.object()
-    for key in kiln.base.keys(from) { if key != name { out.push(key, kiln.base.field(from, key).clone()) } }
-    out.push(name, value.clone())
-    out.finish()
-}
-
 /// Builds the pier, optionally omitting a drawing call or extending a run for replay.
 priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let file = "tests/games/pier/src/pier.blood"
@@ -40,7 +32,7 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
         }
         let edits = std.json.object()
         edits.push(file, .Str { value: rules })
-        project = pond_with(project, "edits", edits.finish())
+        project = kiln.base.with_field(project, "edits", edits.finish())
     }
     let dir = player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
@@ -71,9 +63,6 @@ fn Pond.press(p: Pond, mut reel: PictureReel, bot: u64 = 0) -> u32 fails { kiln.
 
 /// The kinds of the quads in a list.
 priv fn pond_kinds(list: [u8]) -> Vec<u64> { [module_word(list, 0, 47 + 8 * i) & 255 for i in 0..module_word(list, 0, 32)] }
-
-/// Why something failed, so that a test can show it.
-priv fn pond_said(done: Result<(), kiln.base.Invalid>) -> str { match done { .Ok(_) => "", .Err(kiln.base.Invalid { message }) => message.clone() } }
 
 priv fn pond_rules(p: Pond) fails { kiln.base.Invalid } {
     let plain = 1u64 << 40
@@ -115,7 +104,7 @@ test "pond: no tier changes the run, and only high draws materials" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let done = try { pond_rules(pond_build(root)?)? }
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
     }
 }
 
@@ -228,7 +217,7 @@ priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
 /// Plays the pier in a page until the middle of a tick, while the float dips.
 priv fn chrome_pond(mut c: kiln.host.Chrome, p: Pond, size: [u64], zoom: u64 = 1) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let tab = chrome_visit(mut c, "file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
+    let tab = kiln.fixtures.visit(mut c, "file://${html_build(p.root, p.project, std.json.object().finish())?}?seed=3&test", size, true, false, zoom)?
     let _ = c.ask(tab, "(advance(102), advance(1, 1000 / 120))")?
     // Advancing the test clock does not deliver the browser's first ResizeObserver
     // callback. Present its size without advancing the float or the water.
@@ -244,7 +233,7 @@ priv fn chrome_shows(mut c: kiln.host.Chrome, tab: str, tier: u64) -> (Vec<u8>, 
     let own = false
     for kind in pond_kinds(list) { if kind >= 128 { own = true } }
     if own != (tier == 0) { fail kiln.base.Invalid { message: "${POND_TIERS[tier]} has the wrong materials" } }
-    (list, chrome_look(mut c, tab)?)
+    (list, kiln.fixtures.look(mut c, tab)?)
 }
 
 /// Compares what a page shows with what the painter makes of its list.
@@ -288,7 +277,7 @@ test "pond: a page shows on every tier what the painter draws" {
         let c = kiln.host.chrome_open()?
         let done = try { pond_browse(p, dry, mut c)? }
         let thrown = kiln.host.chrome_close(move c)
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -308,7 +297,7 @@ fn Pond.played(p: Pond, bot: u64, size: [u64]) -> (Vec<u8>, u64) fails { kiln.ba
         note.add(kiln.base.Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
         p.tick(mut reel, keys)?
     }
-    (note.file(format.magics[format.magics.len() - 1], seed.to_u32(), 0, runs_hash(reel.seat)), reel.tick)
+    (note.file(format.newest(), seed.to_u32(), 0, runs_hash(reel.seat)), reel.tick)
 }
 
 /// Plays the run of a bot in a page and compares twelve moments all over it with the painter, in turn on every tier.
@@ -319,7 +308,7 @@ priv fn pond_course(p: Pond, bot: u64, mut c: kiln.host.Chrome)
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
     let width = kiln.base.whole(p.project, "width")
-    let tab = chrome_visit(mut c, "file://${html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
+    let tab = kiln.fixtures.visit(mut c, "file://${html_build(p.root, p.project, options.finish())?}?test", [width, kiln.base.whole(p.project, "height")], true)?
     let at = 0u64
     let ticks: Vec<u64> = []
     let lists: Vec<Vec<u8>> = []
@@ -351,7 +340,7 @@ test "pond: two recorded runs agree with the painter across changes of tier" {
         let c = kiln.host.chrome_open()?
         let done = try { for bot in 0..2u64 { pond_course(p, bot, mut c)? } }
         let thrown = kiln.host.chrome_close(move c)
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -434,7 +423,7 @@ test "pond: the renderer of the Mac player draws the water of a browser" {
         let done = try { pond_compare(p, dir, mut c)? }
         let thrown = kiln.host.chrome_close(move c)
         kiln.host.remove(dir)?
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }

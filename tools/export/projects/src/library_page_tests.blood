@@ -10,8 +10,8 @@ priv const ALBUM_STAMP: str = "document.getElementById('art@')"
 
 priv fn album_game(root: str, options: str = "{}", memory: u64 = 0, blocks: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "album", home: ALBUM.clone() }, .None, false, true)?.project.clone()
-    if memory != 0 { project = pond_with(project, "library", pond_with(kiln.base.field(project, "library"), "memoryMiB", std.json.Value.from_u64(memory))) }
-    if blocks { project = pond_with(project, "library", pond_with(kiln.base.field(project, "library"), "blocks", .Bool { value: true })) }
+    if memory != 0 { project = kiln.base.with_field(project, "library", kiln.base.with_field(kiln.base.field(project, "library"), "memoryMiB", std.json.Value.from_u64(memory))) }
+    if blocks { project = kiln.base.with_field(project, "library", kiln.base.with_field(kiln.base.field(project, "library"), "blocks", .Bool { value: true })) }
     let url = html_build(root, project, std.json.Value.parse(options) ?? .Null)?
     let dir = player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
@@ -52,14 +52,14 @@ priv fn album_covers(root: str, g: PieceGame, mut c: kiln.host.Chrome, tab: str,
     let waited = 0u64
     for i in 1..=6u64 {
         let n = (at + i) % 6
-        chrome_hold(mut c, tab, "Space")?
+        kiln.fixtures.hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         let mean = album_mean(n)
         let cover = album_color(AlbumPicture { name: "", width: 1280, height: 720, kind: 0, number: n }, 20, 20)
         let own = [(cover & 255).to_u64(), (cover >> 8 & 255).to_u64(), (cover >> 16 & 255).to_u64()]
         let end = std.sys.Clock.now() + 20 * kiln.host.SERVE_SECOND
         loop {
-            let now = chrome_look(mut c, tab)?
+            let now = kiln.fixtures.look(mut c, tab)?
             if album_near(now, 10, 10, own) { break }
             if !album_near(now, 10, 10, mean) || !album_near(now, 630, 350, mean) {
                 let color = std.text.join(["${now[4 * (10 * PIECES_WIDE[0] + 10) + k]}" for k in 0..3u64], ",")
@@ -71,7 +71,7 @@ priv fn album_covers(root: str, g: PieceGame, mut c: kiln.host.Chrome, tab: str,
         }
         album_rest(mut c, tab, "Cover $n")?
         g.agrees(root, mut c, tab, "cover $n")?
-        chrome_release(mut c, tab, "Space")?
+        kiln.fixtures.release(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
     }
     if waited == 0 { fail kiln.base.Invalid { message: "Every cover was there at once" } }
@@ -79,23 +79,23 @@ priv fn album_covers(root: str, g: PieceGame, mut c: kiln.host.Chrome, tab: str,
 
 priv fn album_walk(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
-    let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
+    let tab = kiln.fixtures.visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     // Some may have come by now. A stamp has holes, so while it is missing its place shows what is behind it.
     let _ = c.ask(tab, "advance(1)")?
-    let first = chrome_look(mut c, tab)?
+    let first = kiln.fixtures.look(mut c, tab)?
     album_rest(mut c, tab, "the start")?
     g.agrees(root, mut c, tab, "the start")?
-    let start = chrome_look(mut c, tab)?
+    let start = kiln.fixtures.look(mut c, tab)?
     for i in 0..first.len() { if first[i] != ALBUM_GROUND[i % 4] && first[i] != start[i] { fail kiln.base.Invalid { message: "Something wrong shows at first at pixel ${i / 4}" } } }
 
     // The game says which stamps come next, so none is missing on the way.
-    chrome_hold(mut c, tab, "ArrowRight")?
+    kiln.fixtures.hold(mut c, tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..200u64 {
         if c.ask(tab, "advance(1); rendLibrary().missing")?.as_u64() != .Some(0) { late += 1 }
         std.sys.Clock.sleep(std.time.millis(8))
     }
-    chrome_release(mut c, tab, "ArrowRight")?
+    kiln.fixtures.release(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
     if late != 0 { fail kiln.base.Invalid { message: "$late of 200 pictures of a walk lacked something" } }
     album_rest(mut c, tab, "the walk")?
@@ -109,29 +109,29 @@ priv fn album_walk(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
     album_covers(root, g, mut c, tab, 6)?
     album_rest(mut c, tab, "the stamps after the covers")?
     g.agrees(root, mut c, tab, "the stamps after the covers")?
-    let before = chrome_look(mut c, tab)?
+    let before = kiln.fixtures.look(mut c, tab)?
     chrome_lose(mut c, tab)?
     album_rest(mut c, tab, "the graphics card that came back")?
     g.agrees(root, mut c, tab, "the new card")?
     // They may lie elsewhere now, where the filter of the card rounds differently.
-    let after = chrome_look(mut c, tab)?
+    let after = kiln.fixtures.look(mut c, tab)?
     for i in 0..after.len() { if after[i] > before[i].saturating_add(1) || before[i] > after[i].saturating_add(1) { fail kiln.base.Invalid { message: "The pictures came back changed at pixel ${i / 4}" } } }
-    std.sys.Stdio.eprintln(c.say(tab, "JSON.stringify(rendLibrary()) + ' ' + $PAGE_CARD.getError()")?)
+    std.sys.Stdio.eprintln(c.say(tab, "JSON.stringify(rendLibrary()) + ' ' + ${kiln.fixtures.PAGE_CARD}.getError()")?)
 }
 
 /// Together the covers fit only without their largest copies, and nobody sees that these are missing.
 priv fn album_all(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
     for size in [PIECES_WIDE, [480u64, 270]] {
-        let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", size, true)?
+        let tab = kiln.fixtures.visit(mut c, "file://${g.url}?seed=5&test", size, true)?
         let _ = c.ask(tab, "advance(1)")?
-        chrome_hold(mut c, tab, "ArrowUp")?
+        kiln.fixtures.hold(mut c, tab, "ArrowUp")?
         let _ = c.ask(tab, "advance(1)")?
         let name = "all covers at ${size[0]} x ${size[1]}"
         album_rest(mut c, tab, name)?
         g.agrees(root, mut c, tab, name, size)?
-        chrome_release(mut c, tab, "ArrowUp")?
-        chrome_hold(mut c, tab, "Space")?
+        kiln.fixtures.release(mut c, tab, "ArrowUp")?
+        kiln.fixtures.hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "one cover after them")?
         g.agrees(root, mut c, tab, "one cover after them", size)?
@@ -147,15 +147,15 @@ priv fn album_place(all: [LibraryPicture], name: str) -> u64 {
 /// Files that are damaged, missing or another picture leave only their own place empty, and show once they are right.
 priv fn album_fail(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
-    let tab = chrome_visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
+    let tab = kiln.fixtures.visit(mut c, "file://${g.url}?seed=5&test", PIECES_WIDE, true)?
     let project = g.project.clone()
     let all = library_pictures(root, project)?
     all.sort_by_key(|one| one.id)
     let hurt = [ALBUM_STAMP.replace("@", "${album_place(all, "stamps/plain_$name")}") for name in ["08", "09", "11"]]
     let _ = c.ask(tab, "window.whole = [${std.text.join(hurt, ",")}].map(e => e.textContent); ${hurt[0]}.textContent = ''; ${hurt[1]}.textContent = 'AAAA'; ${hurt[2]}.textContent = ${ALBUM_STAMP.replace("@", "${album_place(all, "covers/book-1")}")}.textContent")?
-    chrome_hold(mut c, tab, "ArrowRight")?
+    kiln.fixtures.hold(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(60)")?
-    chrome_release(mut c, tab, "ArrowRight")?
+    kiln.fixtures.release(mut c, tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
     c.until(tab, "advance(1, 0); String(rendLibrary().missing)", "3")?
     std.sys.Clock.sleep(std.time.millis(600))
@@ -204,13 +204,13 @@ priv fn album_served(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
         defer stop.store(true, .Relaxed)
         let port = news.recv() ?? 0
         if port == 0 { fail kiln.base.Invalid { message: "The test's server did not start" } }
-        let tab = chrome_visit(mut c, "http://127.0.0.1:$port${g.url[cut..]}?seed=5&test", PIECES_WIDE, true)?
+        let tab = kiln.fixtures.visit(mut c, "http://127.0.0.1:$port${g.url[cut..]}?seed=5&test", PIECES_WIDE, true)?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "the served page")?
         g.agrees(root, mut c, tab, "the served page")?
-        chrome_hold(mut c, tab, "ArrowRight")?
+        kiln.fixtures.hold(mut c, tab, "ArrowRight")?
         let _ = c.ask(tab, "advance(56)")?
-        chrome_release(mut c, tab, "ArrowRight")?
+        kiln.fixtures.release(mut c, tab, "ArrowRight")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "two rows on")?
         g.agrees(root, mut c, tab, "two rows on")?
@@ -240,23 +240,23 @@ priv fn album_museum(root: str, more: [(str, str, str)] = []) -> PieceGame needs
 /// Painted pieces and pictures by name on one page, which share the time of a frame.
 priv fn album_both(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_museum(root)?
-    let tab = chrome_visit(mut c, g.url, PIECES_WIDE, true)?
+    let tab = kiln.fixtures.visit(mut c, g.url, PIECES_WIDE, true)?
     let _ = c.ask(tab, "advance(1)")?
     pieces_rest(mut c, tab, "the start")?
     album_rest(mut c, tab, "the start")?
     g.agrees(root, mut c, tab, "the start")?
-    chrome_hold(mut c, tab, "ArrowRight")?
+    kiln.fixtures.hold(mut c, tab, "ArrowRight")?
     let late = 0u64
     for _ in 0..100u64 {
         if c.ask(tab, "advance(1); rendPieces().empty")?.as_u64() != .Some(0) { late += 1 }
         std.sys.Clock.sleep(std.time.millis(16))
     }
-    chrome_release(mut c, tab, "ArrowRight")?
+    kiln.fixtures.release(mut c, tab, "ArrowRight")?
     if late != 0 { fail kiln.base.Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
     // The lamp asks for every piece in view again, and for a cover.
-    chrome_hold(mut c, tab, "Space")?
+    kiln.fixtures.hold(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
-    chrome_release(mut c, tab, "Space")?
+    kiln.fixtures.release(mut c, tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
     for what in ["the lamp", "the new card"] {
         pieces_rest(mut c, tab, what)?
@@ -270,11 +270,11 @@ priv fn album_both(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.s
 priv fn album_views(mut c: kiln.host.Chrome, tab: str, what: str) -> (Vec<Vec<u8>>, std.json.Value) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let out: Vec<Vec<u8>> = []
     for key in ["", "ArrowUp", "Space"] {
-        if key != "" { chrome_hold(mut c, tab, key)? }
+        if key != "" { kiln.fixtures.hold(mut c, tab, key)? }
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "$what with '$key'")?
-        out.push(chrome_look(mut c, tab)?)
-        if key != "" { chrome_release(mut c, tab, key)? }
+        out.push(kiln.fixtures.look(mut c, tab)?)
+        if key != "" { kiln.fixtures.release(mut c, tab, key)? }
     }
     (out, c.ask(tab, "rendLibrary()")?)
 }
@@ -296,23 +296,23 @@ priv fn album_room(now: std.json.Value) -> u64 {
 
 /// Blocks of every kind look like the files and take a quarter of the card, also when the browser gives another card back.
 priv fn album_blocks(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let (exact, plain) = album_views(mut c, kiln.fixtures.visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     // In thousandths of a level. BC7 and ASTC have finer colors than BC3 and ETC2.
     // The names that the card does not know, and those of the card that comes after it.
     for (hidden, card) in [("", ""), ("bptc", "bptc"), ("bptc|astc", "bptc|astc"), ("bptc|astc|s3tc", "bptc|astc|s3tc"), ("compress", "compress"), ("", "compress"), ("compress", "bptc")] {
         let tab = pieces_card(mut c, url, hidden)?
         if card != hidden {
-            let _ = c.ask(tab, "advance(1); hidden = '$card'; (window.lost = $PAGE_CARD.getExtension('WEBGL_lose_context')).loseContext()")?
-            c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+            let _ = c.ask(tab, "advance(1); hidden = '$card'; (window.lost = ${kiln.fixtures.PAGE_CARD}.getExtension('WEBGL_lose_context')).loseContext()")?
+            c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "true")?
             std.sys.Clock.sleep(std.time.millis(100))
             let _ = c.ask(tab, "window.lost.restoreContext()")?
-            c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+            c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "false")?
         }
         let what = "without '$card' after '$hidden'"
         let packed = card != "compress"
         let (shown, now) = album_views(mut c, tab, what)?
-        let error = c.say(tab, "String($PAGE_CARD.getError())")?
+        let error = c.say(tab, "String(${kiln.fixtures.PAGE_CARD}.getError())")?
         if error != "0" { fail kiln.base.Invalid { message: "WebGL refused a call $what: $error" } }
         for i in 0..3u64 {
             let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
@@ -327,10 +327,10 @@ priv fn album_blocks(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
         let sent = 0u64
         for round in 0..3u64 {
             for _ in 0..6u64 {
-                chrome_hold(mut c, tab, "Space")?
+                kiln.fixtures.hold(mut c, tab, "Space")?
                 let _ = c.ask(tab, "advance(1)")?
                 album_rest(mut c, tab, "a cover $what")?
-                chrome_release(mut c, tab, "Space")?
+                kiln.fixtures.release(mut c, tab, "Space")?
                 let _ = c.ask(tab, "advance(1)")?
             }
             let all = c.ask(tab, "rendLibrary().sent")?.as_u64() ?? 0
@@ -342,15 +342,15 @@ priv fn album_blocks(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
 
 /// Blocks that a driver names and then refuses give way to the next kind, after one try each.
 priv fn album_refused(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let (exact, plain) = album_views(mut c, kiln.fixtures.visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
     let url = "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test"
     for (formats, loses, tries) in [("0x8e8c", false, 1u64), ("0x8e8c", true, 1), ("0x8e8c, 0x93b0, 0x83f3, 0x9278", false, 4)] {
         let what = "with a driver that refuses $formats${if loses { " and loses the card" } else { "" }}"
-        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${pieces_refuse(formats, loses)}")?
+        let tab = c.open(PIECES_WIDE, "${kiln.fixtures.PAGE_CLOCK}\n${pieces_refuse(formats, loses)}")?
         c.go(tab, url)?
-        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
         c.until(tab, "advance(1, 0); String(tried.length)", "$tries")?
-        c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+        c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "false")?
         let (shown, now) = album_views(mut c, tab, what)?
         for i in 0..3u64 {
             let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
@@ -363,10 +363,10 @@ priv fn album_refused(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, st
 
 /// A driver that loses without a word all blocks of an array that do not begin at the top of a layer. The library has none.
 priv fn album_dropped(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let (exact, plain) = album_views(mut c, chrome_visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
-    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n$PIECES_DROPS")?
+    let (exact, plain) = album_views(mut c, kiln.fixtures.visit(mut c, "file://${album_game(root)?.url}?seed=5&test", PIECES_WIDE, true)?, "pixels")?
+    let tab = c.open(PIECES_WIDE, "${kiln.fixtures.PAGE_CLOCK}\n$PIECES_DROPS")?
     c.go(tab, "file://${album_game(root, "{}", 0, true)?.url}?seed=5&test")?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     let (shown, now) = album_views(mut c, tab, "with a driver that drops blocks")?
     for i in 0..3u64 {
         let by = pond_apart(exact[i], shown[i], PIECES_WIDE[0])
@@ -378,17 +378,17 @@ priv fn album_dropped(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, st
 /// A card whose textures end at 4,096 texels. Its three layers lie below each other, so covers are read from far down.
 priv fn album_narrow(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root)?
-    let tab = c.open([1280, 720], "$PAGE_CLOCK\n$ALBUM_NARROW")?
+    let tab = c.open([1280, 720], "${kiln.fixtures.PAGE_CLOCK}\n$ALBUM_NARROW")?
     c.go(tab, "file://${g.url}?seed=5&test")?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     let _ = c.ask(tab, "advance(1)")?
     album_rest(mut c, tab, "the start")?
     for i in 1..5u64 {
-        chrome_hold(mut c, tab, "Space")?
+        kiln.fixtures.hold(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "cover $i")?
         g.agrees(root, mut c, tab, "cover $i of a narrow card", [1280, 720])?
-        chrome_release(mut c, tab, "Space")?
+        kiln.fixtures.release(mut c, tab, "Space")?
         let _ = c.ask(tab, "advance(1)")?
     }
     let lowest = c.ask(tab, "lowest")?.as_u64() ?? 0
@@ -407,9 +407,9 @@ window.lowest = 0
 priv fn album_short(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     for blocks in [false, true] {
         let g = album_game(root, "{}", 512, blocks)?
-        let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${ALBUM_NARROW.replace("4096", "2048")}")?
+        let tab = c.open(PIECES_WIDE, "${kiln.fixtures.PAGE_CLOCK}\n${ALBUM_NARROW.replace("4096", "2048")}")?
         c.go(tab, "file://${g.url}?seed=5&test")?
-        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
         let _ = c.ask(tab, "advance(1)")?
         album_rest(mut c, tab, "the start")?
         let now = c.ask(tab, "rendLibrary()")?
@@ -435,17 +435,17 @@ window.waiting = []; window.holding = false; window.warnings = 0
 /// A picture that the page opened for one card never reaches the decoder of the next, where its ticket means another picture.
 priv fn album_late(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let g = album_game(root, "{}", 0, true)?
-    let tab = c.open(PIECES_WIDE, "$PAGE_CLOCK\n${PIECES_CARD.replace("@", "")}\n$ALBUM_HOLD")?
+    let tab = c.open(PIECES_WIDE, "${kiln.fixtures.PAGE_CLOCK}\n${PIECES_CARD.replace("@", "")}\n$ALBUM_HOLD")?
     c.go(tab, "file://${g.url}?seed=5&test")?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     let _ = c.ask(tab, "holding = true; advance(1)")?
     c.until(tab, "advance(1, 0); String(waiting.length)", "1")?
-    chrome_hold(mut c, tab, "ArrowUp")?
-    let _ = c.ask(tab, "hidden = 'compress'; (window.lost = $PAGE_CARD.getExtension('WEBGL_lose_context')).loseContext()")?
-    c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+    kiln.fixtures.hold(mut c, tab, "ArrowUp")?
+    let _ = c.ask(tab, "hidden = 'compress'; (window.lost = ${kiln.fixtures.PAGE_CARD}.getExtension('WEBGL_lose_context')).loseContext()")?
+    c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "true")?
     std.sys.Clock.sleep(std.time.millis(100))
     let _ = c.ask(tab, "window.lost.restoreContext()")?
-    c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+    c.until(tab, "String(${kiln.fixtures.PAGE_CARD}.isContextLost())", "false")?
     c.until(tab, "advance(1, 0); String(waiting.length)", "2")?
     let _ = c.ask(tab, "waiting[0]()")?
     for _ in 0..30u64 { let _ = c.ask(tab, "advance(1, 0)")?; std.sys.Clock.sleep(std.time.millis(10)) }
@@ -475,7 +475,7 @@ priv fn album_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.
             _ => album_served(root, mut c)?,
         } }
         let thrown = kiln.host.chrome_close(move c)
-        "${pond_said(done)}$thrown"
+        "${kiln.fixtures.said(done)}$thrown"
     }
     let said = match done { .Ok(thrown) => thrown.clone(), .Err(kiln.base.Invalid { message }) => message.clone() }
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }

@@ -10,10 +10,10 @@ const DIAGNOSE_BUILD: str = r#"Blood build failed
 [check] rejected x at games/nest/src/rend_session.blood:4:1"#
 
 priv fn diagnose_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
-    path_fixture()?
-    path_put("/games/Über mine/src/nest.blood", "")?
-    path_put("/games/kit/src/kit.blood", "")?
-    path_put("/games/Über mine/export.json", "{\n  \"width\": \"wide\",\n  \"keys\": 7,\n  \"odd\": { \"keys\": 1 }\n}\n")?
+    kiln.fixtures.put_games()?
+    kiln.fixtures.put_file("/games/Über mine/src/nest.blood", "")?
+    kiln.fixtures.put_file("/games/kit/src/kit.blood", "")?
+    kiln.fixtures.put_file("/games/Über mine/export.json", "{\n  \"width\": \"wide\",\n  \"keys\": 7,\n  \"odd\": { \"keys\": 1 }\n}\n")?
 }
 
 test "diagnose: compiler errors name the author's files, line and next step" {
@@ -43,8 +43,8 @@ test "diagnose: compiler errors name the author's files, line and next step" {
 test "diagnose: a message about a line of the rules names the author's file" {
     provide { std.sys.MemFs } {
         diagnose_fixture()?
-        path_put("/games/Über mine/package.blood", "Package { name: \"nest\" }\n")?
-        path_put("/games/Über mine/export.json", "{}")?
+        kiln.fixtures.put_file("/games/Über mine/package.blood", "Package { name: \"nest\" }\n")?
+        kiln.fixtures.put_file("/games/Über mine/export.json", "{}")?
         let found = diagnose("/repo", "/games", "tune", "./Über mine", "'GLIDE' in games/nest/src/nest.blood:17 is not a number")
         let .Some(place) = found.place else { assert false; return }
         assert place.file == "/games/Über mine/src/nest.blood" && place.line == 17

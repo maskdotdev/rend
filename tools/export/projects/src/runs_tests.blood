@@ -1,28 +1,5 @@
 namespace projects
 
-/// Plays rounds without a module. `went` has one letter for how the game stands after each tick.
-priv fn runs_told(went: str, keys: [u32]) -> str {
-    let t = RunsTurns {}
-    for i in 0..went.len() {
-        runs_press(mut t, i, if i < keys.len() { keys[i] } else { 0 }, 2)
-        let _ = runs_turn(mut t, i, match went.byte(i) { 'w' => "win", 'l' => "loss", _ => "running" })
-    }
-    let ends = std.text.join(["${end.outcome} ${end.from}-${end.at}" for end in t.ends], ", ")
-    "$ends; ${t.before}; ${t.idle ?? 99}"
-}
-
-test "a round begins with a key and ends once" {
-    // A pointer that moves, which has the key 2, begins nothing.
-    assert runs_told("rrrrl", [0, 2, 1]) == "loss 2-5; loss; 2"
-    // A win that turns into a loss is one end. A key held through it begins the next round.
-    assert runs_told("rwwllrrl", [1, 0, 0, 0, 0, 1]) == "loss 0-4, loss 5-8; loss; 0"
-    assert runs_told("rlrl", [1, 1, 0, 1]) == "loss 0-2, loss 3-4; loss; 0"
-    assert runs_told("rlrl", [1, 1, 1, 0]) == "loss 0-2, loss 2-4; loss; 0"
-    // One that ends with nobody at the keys has only its last tick.
-    assert runs_told("rrw", []) == "win 2-3; win; 99"
-    assert runs_told("rrr", []) == "; running; 99"
-}
-
 test "visits sort by the time at which they opened" {
     assert runs_visit(1500000000001, "ffffffff") < runs_visit(1500000000002, "00000000")
     assert runs_visit(1500000000123, "0a1b2c3d") == "20170714-024000123-0a1b2c3d"
@@ -40,7 +17,7 @@ priv const RUNS_SENT: str = r#"{"visit":"20170714-024000123-0a1b2c3d","run":2,"c
 
 /// A game whose stage always has one size.
 priv fn runs_moth() -> std.json.Value {
-    std.json.Value.parse(SINGLE_TYPED.replace("\"screen\":{\"min\":[300,200],\"max\":[1920,1080],\"kind\":1},", "")) ?? .Null
+    std.json.Value.parse(kiln.fixtures.TYPED.replace("\"screen\":{\"min\":[300,200],\"max\":[1920,1080],\"kind\":1},", "")) ?? .Null
 }
 
 priv fn runs_example() -> str {

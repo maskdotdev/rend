@@ -1,7 +1,7 @@
 namespace projects
 
 priv fn portable_said(changes: str, areas: [u64]) -> str {
-    try { portable_header(app_changed(changes), areas)? } catch { kiln.base.Invalid { message } => message }
+    try { portable_header(kiln.fixtures.moth(changes), areas)? } catch { kiln.base.Invalid { message } => message }
 }
 
 test "portable: SDL has its own names for the keys" {
@@ -37,27 +37,27 @@ test "portable: a module is known by its length and its bytes" {
 }
 
 test "portable: only what a game uses is compiled" {
-    let plain = portable_cmake(app_changed("{}"), false, "", "")
+    let plain = portable_cmake(kiln.fixtures.moth("{}"), false, "", "")
     assert plain == "set(REND_SESSION ON)\nset(REND_PACKED ON)\nset(REND_QUADS ON)\nset(REND_STREAM OFF)\nset(REND_OPENING OFF)\nset(REND_BLOCKS OFF)\nset(REND_ATLAS_BLOCKS OFF)\nset(REND_BAKED OFF)\nset(REND_AUDIO OFF)\nset(REND_LARGE_ATLAS OFF)\n"
-    let much = portable_cmake(app_changed(r#"{"pictures":{"blocks":true,"bake":true,"residencyMiB":8},"audio":{"count":1},"messages":{"server":{"facts":[{}]}}}"#), true, "/a b", "game.dll")
+    let much = portable_cmake(kiln.fixtures.moth(r#"{"pictures":{"blocks":true,"bake":true,"residencyMiB":8},"audio":{"count":1},"messages":{"server":{"facts":[{}]}}}"#), true, "/a b", "game.dll")
     for line in ["REND_STREAM ON", "REND_OPENING ON", "REND_BLOCKS ON", "REND_ATLAS_BLOCKS ON", "REND_BAKED ON", "REND_AUDIO ON", "REND_FACTS ON",
         "REND_COMPILED \"/a b\"", "REND_COMPILED_FILE game.dll"] { assert much.contains("set($line)\n") }
 }
 
 test "portable: only a large enough quad player can opt into the Android stencil" {
-    let large = app_changed(r#"{"presentation":{"quads":1024}}"#)
-    let small = app_changed(r#"{"presentation":{"quads":1023,"clips":true}}"#)
+    let large = kiln.fixtures.moth(r#"{"presentation":{"quads":1024}}"#)
+    let small = kiln.fixtures.moth(r#"{"presentation":{"quads":1023,"clips":true}}"#)
     assert (portable_stencil(large, "ON") ?? "invalid") == "ON"
     assert (portable_stencil(large, "OFF") ?? "invalid") == "OFF"
     assert (portable_stencil(small, "ON") ?? "invalid") == "OFF"
-    assert (portable_stencil(html_json("{}"), "ON") ?? "invalid") == "OFF"
+    assert (portable_stencil(kiln.fixtures.json("{}"), "ON") ?? "invalid") == "OFF"
     assert (portable_stencil(large, "no") ?? "invalid") == "invalid"
 }
 
 test "portable: only a package with a stopwatch gets one" {
     let plain = portable_timed(.None)
     assert plain.0 == "" && plain.1 == ""
-    let timed = portable_timed(.Some(html_json(r#"{"id":"0123456789abcdef0123456789abcdef","seconds":1200,"content":"c0de"}"#)))
+    let timed = portable_timed(.Some(kiln.fixtures.json(r#"{"id":"0123456789abcdef0123456789abcdef","seconds":1200,"content":"c0de"}"#)))
     assert timed.0 == "#define PACE_ID \"0123456789abcdef0123456789abcdef\"\n#define PACE_CONTENT \"c0de\"\n#define PACE_SECONDS 1200.0\n"
     assert timed.1 == "set(REND_PACE ON)\n"
 }
@@ -74,7 +74,7 @@ priv fn portable_block(back: [u8]) -> Vec<u8> {
 }
 
 priv fn portable_arted(project: str, move block: Vec<u8>) -> str {
-    try { "${portable_art(html_json(project), block)?.len()} bytes" } catch { kiln.base.Invalid { message } => message }
+    try { "${portable_art(kiln.fixtures.json(project), block)?.len()} bytes" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "portable: only backdrops that SDL cannot read change" {
@@ -83,19 +83,19 @@ test "portable: only backdrops that SDL cannot read change" {
     let backs: Vec<Vec<u8>> = [[], png.clone()]
     for back in backs {
         let block = portable_block(back)
-        assert (portable_art(html_json(game), block.clone()) ?? []) == block
+        assert (portable_art(kiln.fixtures.json(game), block.clone()) ?? []) == block
     }
     let bank = packet_backgrounds([png.clone(), kiln.art.empty(2, 2)]) ?? []
     let block = portable_block(bank)
-    assert (portable_art(html_json(game), block.clone()) ?? []) == block
+    assert (portable_art(kiln.fixtures.json(game), block.clone()) ?? []) == block
     assert portable_arted("{}", [1, 2, 3]) == "3 bytes"
     assert portable_arted(game, []) == "0 bytes"
     assert portable_arted(game, [1, 2, 3]) == "Invalid packet artwork"
     let short = block.clone()
     short[short.len() - 20] = 255
     assert portable_arted(game, short) == "Truncated packet artwork"
-    assert portable_arted(game, portable_block(packet_webp(4097, 8))) == "Invalid portable backdrop"
-    assert portable_arted(game, portable_block(packet_webp(8, 8))) != "0 bytes"
+    assert portable_arted(game, portable_block(kiln.fixtures.webp_head(4097, 8))) == "Invalid portable backdrop"
+    assert portable_arted(game, portable_block(kiln.fixtures.webp_head(8, 8))) != "0 bytes"
 }
 
 test "portable: an app takes the largest picture of an icon" {
@@ -117,4 +117,20 @@ test "portable: an app takes the largest picture of an icon" {
     assert portable_largest([]).is_empty()
     assert portable_largest(second).is_empty()
     assert portable_largest(whole[0..whole.len() - 1]).is_empty()
+}
+
+test "portable: pictures that repeat are compiled only for a game that has some" {
+    let unused = portable_cmake(kiln.fixtures.moth(r#"{"presentation":{"quads":64}}"#), false, "", "")
+    let used = portable_cmake(kiln.fixtures.moth(r#"{"presentation":{"quads":64,"repeats":["a.png"]}}"#), false, "", "")
+    assert used.replace("set(REND_REPEATS ON)\n", "") == unused && used != unused
+}
+
+test "portable: Shift and V reach only a game that binds them" {
+    let plain = portable_said("{}", [])
+    assert !plain.contains("_SHIFT") && !plain.contains("_SAVER")
+    let sdl = portable_said(r#"{"bindings":{"Space":1,"ShiftLeft":2,"ShiftRight":4,"KeyV":8}}"#, [])
+    for line in ["SESSION_KEYS {[SDL_SCANCODE_SPACE] = 1u, [SDL_SCANCODE_LSHIFT] = 2u, [SDL_SCANCODE_RSHIFT] = 4u, [SDL_SCANCODE_V] = 8u}\n",
+        "SESSION_SHIFT 1\n", "SESSION_SAVER 1\n"] { assert sdl.contains(line) }
+    let one = portable_said(r#"{"bindings":{"ShiftRight":1}}"#, [])
+    assert one.contains("SESSION_SHIFT 1\n") && !one.contains("SESSION_SAVER")
 }

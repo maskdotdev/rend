@@ -29,6 +29,9 @@ pub struct TapeFormat {
     first: u32 = 0,
 }
 
+/// The magic of a recording made now.
+pub fn TapeFormat.newest(f: TapeFormat) -> u32 { f.magics[f.magics.len() - 1] }
+
 pub struct TapeRetired { magic: u32, why: str }
 
 pub struct Recording {
@@ -57,7 +60,7 @@ pub struct Recording {
 
 /// One tick. Its messages are data[start..end], including the first screen.
 @derive(Copy)
-pub struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
+pub struct Press { keys: u32, x: u32 = 0, y: u32 = 0, start: u64 = 0, end: u64 = 0 }
 
 /// Checks the size of the header and the runs, in bytes.
 priv fn tape_size(size: u64) fails { Invalid } {

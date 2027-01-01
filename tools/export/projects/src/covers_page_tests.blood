@@ -23,8 +23,8 @@ priv struct CoversFrame { list: Vec<u8>, empty: u64, unfinished: u64, busy: bool
 
 priv fn covers_game(root: str, whole: bool, blocks: bool, ordered: bool = false) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = covers_project(root)?
-    if blocks { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
-    if ordered { project = pond_with(project, "pieces", pond_with(kiln.base.field(project, "pieces"), "painters", std.json.Value.from_u64(1))) }
+    if blocks { project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "blocks", .Bool { value: true })) }
+    if ordered { project = kiln.base.with_field(project, "pieces", kiln.base.with_field(kiln.base.field(project, "pieces"), "painters", std.json.Value.from_u64(1))) }
     let changes: Vec<(str, str, str)> = [("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_FAILS$COVERS_LATE")]
     if whole { changes.push(("src/atrium.blood", COVERS_MARK.clone(), "")) }
     if ordered { for (from, to) in [("sample(i)", "sample(i, w.seed)"), (COVERS_SAMPLE, COVERS_SMALL)] { changes.push(("src/atrium.blood", from.clone(), to.clone())) } }
@@ -49,21 +49,21 @@ priv fn covers_edited(root: str, project: std.json.Value, changes: [(str, str, s
     }
     let edits = std.json.object()
     for file in texts.keys() { edits.push("$home/$file", kiln.base.string_value(texts.lookup(file) ?? "")) }
-    pond_with(project, "edits", edits.finish())
+    kiln.base.with_field(project, "edits", edits.finish())
 }
 
 priv fn covers_open(mut c: kiln.host.Chrome, page: PieceGame, all: PieceGame, seed: u64) -> CoversPair needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let first = chrome_visit(mut c, page.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)?
-    CoversPair { page: first, all: chrome_visit(mut c, all.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)? }
+    let first = kiln.fixtures.visit(mut c, page.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)?
+    CoversPair { page: first, all: kiln.fixtures.visit(mut c, all.url.replace("seed=5", "seed=$seed"), PIECES_WIDE, true)? }
 }
 
 fn CoversPair.close(p: CoversPair, mut c: kiln.host.Chrome) needs { std.sys.Process } fails { kiln.base.Invalid } { c.close_tab(p.page)?; c.close_tab(p.all)? }
 
 /// Holds a key for so many ticks and plays one without it.
 priv fn covers_press(mut c: kiln.host.Chrome, tab: str, key: str, ticks: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
-    chrome_hold(mut c, tab, key)?
+    kiln.fixtures.hold(mut c, tab, key)?
     let _ = c.ask(tab, "advance($ticks)")?
-    chrome_release(mut c, tab, key)?
+    kiln.fixtures.release(mut c, tab, key)?
     let _ = c.ask(tab, "advance(1)")?
 }
 fn CoversPair.press(p: CoversPair, mut c: kiln.host.Chrome, key: str, ticks: u64) needs { std.sys.Process } fails { kiln.base.Invalid } { for tab in p.tabs() { covers_press(mut c, tab, key, ticks)? } }
@@ -116,7 +116,7 @@ priv fn covers_rest(mut c: kiln.host.Chrome, tab: str, what: str, open: u64, who
         if gone.is_empty() { way.kept += 1 }
         let done = now.unfinished == open
         if done || gone.len() != 0 {
-            let picture = chrome_look(mut c, tab)?
+            let picture = kiln.fixtures.look(mut c, tab)?
             let same = seen.len() != 0 && seen[seen.len() - 1].0 == gone && seen[seen.len() - 1].1 == done && seen[seen.len() - 1].2 == picture
             if !same { seen.push((move gone, done, move picture)) }
         }
@@ -124,7 +124,7 @@ priv fn covers_rest(mut c: kiln.host.Chrome, tab: str, what: str, open: u64, who
         if std.sys.Clock.now() > end { fail kiln.base.Invalid { message: "$what never came to rest with ${now.unfinished} unfinished pieces" } }
         std.sys.Clock.sleep(std.time.millis(4))
     }
-    let last = chrome_look(mut c, tab)?
+    let last = kiln.fixtures.look(mut c, tab)?
     for (gone, done, picture) in seen {
         if picture == last { continue }
         if done { fail kiln.base.Invalid { message: "$what: a picture with all of its pieces changed" } }
@@ -200,7 +200,7 @@ priv fn covers_apart(a: [u8], b: [u8], box: [u64; 4], size: [u8]) -> u64 fails {
 /// paint less by exactly what it left out. Returns how many quads those are.
 fn CoversPair.same(p: CoversPair, mut c: kiln.host.Chrome, what: str, under: u64 = 2) -> u64 needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
     if chrome_words(mut c, p.page, "rendTest.snapshot()")? != chrome_words(mut c, p.all, "rendTest.snapshot()")? { fail kiln.base.Invalid { message: "$what: the pages play different worlds" } }
-    let (page, all) = (chrome_look(mut c, p.page)?, chrome_look(mut c, p.all)?)
+    let (page, all) = (kiln.fixtures.look(mut c, p.page)?, kiln.fixtures.look(mut c, p.all)?)
     if page.is_empty() || page != all { fail kiln.base.Invalid { message: "$what: the pictures differ without what stands in" } }
     covers_lists(what, chrome_words(mut c, p.page, "rendTest.packets()")?, chrome_words(mut c, p.all, "rendTest.packets()")?, under)?
 }
@@ -257,7 +257,7 @@ fn CoversPair.lose(p: CoversPair, mut c: kiln.host.Chrome) needs { std.sys.Proce
 fn CoversPair.size(p: CoversPair, mut c: kiln.host.Chrome, size: [u64]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     for tab in p.tabs() {
         let _ = c.ask(tab, "game.width = ${size[0]}, game.height = ${size[1]}, advance(1)")?
-        if chrome_look(mut c, tab)?.len() != 4 * size[0] * size[1] { fail kiln.base.Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
+        if kiln.fixtures.look(mut c, tab)?.len() != 4 * size[0] * size[1] { fail kiln.base.Invalid { message: "A picture does not have ${size[0]} x ${size[1]} pixels" } }
     }
 }
 
@@ -285,11 +285,11 @@ fn CoversPair.time(p: CoversPair, mut c: kiln.host.Chrome, kind: str) needs { st
         let key = if round % 2 == 0 { "ArrowRight" } else { "ArrowLeft" }
         for i in 0..2u64 {
             let tab = if i == 0 { p.page } else { p.all }
-            chrome_hold(mut c, tab, key)?
+            kiln.fixtures.hold(mut c, tab, key)?
             let from = std.sys.Clock.now()
             let _ = c.ask(tab, "advance(20); rendTest.pixels().length")?
             times[i].push((std.sys.Clock.now() - from) / 20_000)
-            chrome_release(mut c, tab, key)?
+            kiln.fixtures.release(mut c, tab, key)?
             let _ = c.ask(tab, "advance(1)")?
         }
     }
@@ -393,7 +393,7 @@ priv fn covers_in(kind: str, order: bool = false) needs { std.sys.Fs, std.sys.En
         let root = std.sys.Fs.resolve(".") ?? "."
         let c = kiln.host.chrome_open(kind)?
         let done = try { if order { covers_order(root, mut c, kind)? } else { covers_play(root, mut c, kind)? } }
-        "${pond_said(done)}${kiln.host.chrome_close(move c)}"
+        "${kiln.fixtures.said(done)}${kiln.host.chrome_close(move c)}"
     }
     let said = match done { .Ok(thrown) => thrown.clone(), .Err(kiln.base.Invalid { message }) => message.clone() }
     if said != "" { std.sys.Stdio.eprintln("$kind: $said") }

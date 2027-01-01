@@ -210,7 +210,7 @@ test "dev room: the windows lie beside each other" {
         assert orders.len() == n + 1 && orders[n] == ""
         let places: Set<str> = Set.new()
         for i in 0..n {
-            let order = html_json(orders[i])
+            let order = kiln.fixtures.json(orders[i])
             let at = kiln.base.field(order, "params")
             assert kiln.base.text(order, "method") == "Target.createTarget" && kiln.base.text(at, "url") == "http://127.0.0.1:1/${i + 1}/"
             assert kiln.base.whole(at, "width") == wide && kiln.base.whole(at, "height") == high
@@ -345,7 +345,7 @@ test "dev room: the app before ends first, and the next one is the same player" 
         let told = "720 430 720 430 --seed 7 --room http://127.0.0.1:1/4/room"
         let wrote = kiln.host.read_text(log) ?? ""
         kiln.host.remove(dir)?
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert wrote == "begin one $told\nhere one\nend one\nbegin two $told\nend two\n"
         // The one before did not close, it was replaced.
         assert said == ["native $DEV_FIRST running"]
@@ -362,13 +362,13 @@ priv const DEV_STATE: str = "window.rendTest ? [...rendTest.snapshot().slice(0, 
 /// Leaves the title of the game, and waits for a place in the room.
 priv fn dev_enters(mut c: kiln.host.Chrome, tab: str, seat: str) needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     c.until(tab, DEV_STATE, "0,0")?
-    chrome_hold(mut c, tab, "Space")?
+    kiln.fixtures.hold(mut c, tab, "Space")?
     c.until(tab, DEV_STATE, "2,$seat")?
 }
 
 /// Waits until the terminal says something with these words, and returns that line.
 priv fn dev_says(mut dev: kiln.host.Talk, words: str) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    loop { let line = page_line(mut dev)?; if line.contains(words) { return line } }
+    loop { let line = kiln.fixtures.next_line(mut dev)?; if line.contains(words) { return line } }
 }
 
 /// Waits until the preview listens. Its launcher would miss a signal that comes earlier, and nobody would end it.
@@ -415,7 +415,7 @@ priv fn dev_picks(mut c: kiln.host.Chrome, tab: str, other: str) needs { std.sys
     }
     dev_finger(mut c, tab, "touchEnd", 0, 0)?
     if dev_numbers(mut c, tab)?[DEV_APPLES] == 0 { fail kiln.base.Invalid { message: "Whoever walks with a finger never came to a tree" } }
-    page_want("what was thrown before the tap", c.say(tab, "'' + rendTest.snapshot().at(-4)")?, "0")?
+    kiln.fixtures.want("what was thrown before the tap", c.say(tab, "'' + rendTest.snapshot().at(-4)")?, "0")?
     std.sys.Clock.sleep(std.time.millis(100))
     let (px, py) = dev_place(mut c, tab, 320, 60)?
     dev_finger(mut c, tab, "touchStart", px, py)?
@@ -430,24 +430,24 @@ priv fn dev_picks(mut c: kiln.host.Chrome, tab: str, other: str) needs { std.sys
 }
 
 priv fn dev_meeting(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, home: str, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let first = kiln.fixtures.json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
-    page_want("the number of windows", "${urls.len()}", "3")?
+    kiln.fixtures.want("the number of windows", "${urls.len()}", "3")?
     let tabs: Vec<str> = []
     for i in 0..3u64 {
-        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(kiln.fixtures.visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         dev_enters(mut c, tabs[i], "$i")?
     }
     dev_picks(mut c, tabs[1], tabs[0])?
     // The first one walks, and every page shows it somewhere else afterwards.
-    let before = chrome_look(mut c, tabs[1])?
-    chrome_hold(mut c, tabs[0], "ArrowRight")?
+    let before = kiln.fixtures.look(mut c, tabs[1])?
+    kiln.fixtures.hold(mut c, tabs[0], "ArrowRight")?
     std.sys.Clock.sleep(std.time.millis(1200))
     for i in 0..3u64 { build_save("$pictures/${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
-    if chrome_look(mut c, tabs[1])? == before { fail kiln.base.Invalid { message: "Nobody moved in the second window" } }
+    if kiln.fixtures.look(mut c, tabs[1])? == before { fail kiln.base.Invalid { message: "Nobody moved in the second window" } }
     // Someone who loads the page again has the same seat.
     c.go(tabs[2], "")?
-    c.until(tabs[2], PAGE_READY, "ready")?
+    c.until(tabs[2], kiln.fixtures.PAGE_READY, "ready")?
     dev_enters(mut c, tabs[2], "2")?
     // An edit of the rules opens a room with them, and the pages come to it by themselves.
     let rules = "$home/room/src/orchard.blood"
@@ -458,7 +458,7 @@ priv fn dev_meeting(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, home: str,
     let _ = dev_says(mut dev, "has new rules")?
     let _ = dev_says(mut dev, "\"target\":\"web\"")?
     for i in 0..3u64 { dev_enters(mut c, tabs[2 - i], "$i")? } // whoever comes first has the first seat
-    kiln.host.write_text("$pictures/recording", kiln.base.text(html_json(recorded), "recording"))?
+    kiln.host.write_text("$pictures/recording", kiln.base.text(kiln.fixtures.json(recorded), "recording"))?
 }
 
 priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { kiln.base.Invalid } { std.sys.Fs.write(file, bytes) ?? fail kiln.base.Invalid { message: "Cannot write $file" } }
@@ -491,7 +491,7 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
             .Ok(c) => {
                 let done = try { dev_meeting(mut c, mut dev, "$root/$home", pictures)? }
                 let thrown = kiln.host.chrome_close(move c)
-                "${pond_said(done)}$thrown"
+                "${kiln.fixtures.said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
@@ -509,14 +509,14 @@ test "dev room: three windows meet, an edit starts a new match and nothing is le
 
 /// The second player has the Mac app, and ./rend live presses the key. Its window comes back where it was after an edit.
 priv fn dev_mixed(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, name: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let first = kiln.fixtures.json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
-    page_want("the pages and the seat of the app", "${urls.len()} ${kiln.base.whole(first, "app")}", "1 2")?
+    kiln.fixtures.want("the pages and the seat of the app", "${urls.len()} ${kiln.base.whole(first, "app")}", "1 2")?
     let shared = ""
     for entry in kiln.host.list("$root/.rend/pixels")? {
         if (kiln.host.read_text("$root/.rend/pixels/${entry.name}/$DEV_LAUNCHED") ?? "").contains(name) { shared = "$root/.rend/pixels/${entry.name}" }
     }
-    let tab = chrome_visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
+    let tab = kiln.fixtures.visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
     for turn in 0..2u64 {
         dev_enters(mut c, tab, "0")?
         for words in ["pause", "step 3 --keys Space", "resume"] {
@@ -528,9 +528,9 @@ priv fn dev_mixed(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, n
         kiln.host.write_text("$shared/place", "{{40, 90}, {480, 270}}")?
         let rules = "$root/$home/room/src/orchard.blood"
         kiln.host.write_text(rules, single_change(kiln.host.read_text(rules)?, "const COOL: u32 = 30", "const COOL: u32 = 31")?)?
-        let told = html_json(dev_says(mut dev, "\"target\":\"native\"")?)
-        page_want("the next app", "${kiln.base.flag(told, "ok")} ${kiln.base.flag(told, "closed")}", "true false")?
-        page_want("its place", kiln.host.read_text("$shared/place")?, "{{40, 90}, {480, 270}}")?
+        let told = kiln.fixtures.json(dev_says(mut dev, "\"target\":\"native\"")?)
+        kiln.fixtures.want("the next app", "${kiln.base.flag(told, "ok")} ${kiln.base.flag(told, "closed")}", "true false")?
+        kiln.fixtures.want("its place", kiln.host.read_text("$shared/place")?, "{{40, 90}, {480, 270}}")?
     }
 }
 
@@ -547,7 +547,7 @@ test "dev room: a page and the Mac app meet, and an edit brings both into the ne
             .Ok(c) => {
                 let done = try { dev_mixed(mut c, mut dev, root, name, home)? }
                 let thrown = kiln.host.chrome_close(move c)
-                "${pond_said(done)}$thrown"
+                "${kiln.fixtures.said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
@@ -578,10 +578,10 @@ priv fn dev_near(who: str, at: (i64, i64), x: i64, y: i64) fails { kiln.base.Inv
 }
 
 priv fn dev_ring(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let urls = kiln.base.strings(kiln.base.field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
+    let urls = kiln.base.strings(kiln.base.field(kiln.fixtures.json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..4u64 {
-        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(kiln.fixtures.visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         if i != 1 { dev_enters(mut c, tabs[i], "$i")?; continue }
         // The second one has no keys.
         c.until(tabs[1], DEV_STATE, "0,0")?
@@ -590,8 +590,8 @@ priv fn dev_ring(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, pictures: str
         dev_finger(mut c, tabs[1], "touchEnd", 0, 0)?
     }
     // One runs into the lower right corner, one follows a finger, and somebody else sees both of them there.
-    chrome_hold(mut c, tabs[0], "ArrowRight")?
-    chrome_hold(mut c, tabs[0], "ArrowDown")?
+    kiln.fixtures.hold(mut c, tabs[0], "ArrowRight")?
+    kiln.fixtures.hold(mut c, tabs[0], "ArrowDown")?
     dev_finger(mut c, tabs[1], "touchStart", 100, 60)?
     std.sys.Clock.sleep(std.time.millis(4500))
     for i in 0..4u64 { build_save("$pictures/ring-${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
@@ -613,7 +613,7 @@ test "dev room: a second game takes the same way, with keys and with a finger" {
             .Ok(c) => {
                 let done = try { dev_ring(mut c, mut dev, pictures)? }
                 let thrown = kiln.host.chrome_close(move c)
-                "${pond_said(done)}$thrown"
+                "${kiln.fixtures.said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
@@ -624,14 +624,14 @@ test "dev room: a second game takes the same way, with keys and with a finger" {
 
 /// Somebody plays for longer than two pieces and saves. The recording is all that is used afterwards.
 priv fn dev_reels(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let urls = kiln.base.strings(kiln.base.field(html_json(dev_says(mut dev, "\"urls\"")?), "urls"))
+    let urls = kiln.base.strings(kiln.base.field(kiln.fixtures.json(dev_says(mut dev, "\"urls\"")?), "urls"))
     let tabs: Vec<str> = []
     for i in 0..2u64 {
-        tabs.push(chrome_visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
+        tabs.push(kiln.fixtures.visit(mut c, "${urls[i]}&test", DEV_MEETS, false)?)
         dev_enters(mut c, tabs[i], "$i")?
     }
     for (code, ticks) in [("ArrowRight", 500u64), ("ArrowDown", 900), ("ArrowLeft", 1310)] {
-        chrome_hold(mut c, tabs[0], code)?
+        kiln.fixtures.hold(mut c, tabs[0], code)?
         c.until(tabs[0], "'' + (rendTest.stats().recorded > $ticks)", "true")?
     }
     c.press(tabs[0], "V")?
@@ -652,7 +652,7 @@ test "dev room: what a page recorded in a room plays without it, from every piec
             .Ok(c) => {
                 let done = try { dev_reels(mut c, mut dev, root, home)? }
                 let thrown = kiln.host.chrome_close(move c)
-                "${pond_said(done)}$thrown"
+                "${kiln.fixtures.said(done)}$thrown"
             },
         }
         std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
@@ -663,7 +663,7 @@ test "dev room: what a page recorded in a room plays without it, from every piec
                 let args: Vec<str> = ["replay", "./$home", "$root/$home/one.orc"]
                 if part != "" { for word in part.split(" ") { args.push(word.clone()) } }
                 let done = kiln.host.run("$root/rend", args, root)?
-                let (r, reel) = (html_json(done.out), kiln.base.field(html_json(done.out), "pieces"))
+                let (r, reel) = (kiln.fixtures.json(done.out), kiln.base.field(kiln.fixtures.json(done.out), "pieces"))
                 shown.push(if done.status == 0 { "${kiln.base.whole(reel, "from")}-${kiln.base.whole(reel, "to")} ${kiln.base.flag(r, "verified")}" } else { done.err })
             }
         }
@@ -728,27 +728,27 @@ test "dev room: the bots and server end when the command closes its pipe" {
 /// A person sees the bot in the next seat move. A restored player has the same place after a restart and an edit.
 priv fn dev_with_bots(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: str, home: str, name: str, bots: u64, from: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let first = kiln.fixtures.json(dev_says(mut dev, "\"urls\"")?)
     let urls = kiln.base.strings(kiln.base.field(first, "urls"))
-    page_want("the number of windows", "${urls.len()}", "1")?
+    kiln.fixtures.want("the number of windows", "${urls.len()}", "1")?
     let parent = "$root/.rend/pixels/rooms/grove$name"
     let dir = ""
     for e in std.sys.Fs.list(parent) ?? [] { if e.name.starts_with("dev-${kiln.base.whole(first, "pid")}-") { dir = "$parent/${e.name}" } }
-    let tab = chrome_visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
+    let tab = kiln.fixtures.visit(mut c, "${urls[0]}&test", DEV_MEETS, false)?
     let seat = if from { 1u64 } else { 0u64 }
     let own = 5 + 5 * seat
     let place = ""
     for turn in 0..(if from { 4u64 } else { 1u64 }) {
         if turn == 1 || turn == 3 {
             c.until(tab, DEV_STATE, "5,$seat")?
-            chrome_hold(mut c, tab, "Space")?
+            kiln.fixtures.hold(mut c, tab, "Space")?
             c.until(tab, DEV_STATE, "2,$seat")?
         } else { dev_enters(mut c, tab, "$seat")? }
-        chrome_release(mut c, tab, "Space")?
+        kiln.fixtures.release(mut c, tab, "Space")?
         let start = dev_numbers(mut c, tab)?
         if from && (start[2] < 300 || start[2] > 450) { fail kiln.base.Invalid { message: "Expected tick 300, saw ${start[2]}" } }
         let here = "${start[own]} ${start[own + 1]}"
-        if turn == 0 { place = here } else { page_want("the place after starting again", here, place)? }
+        if turn == 0 { place = here } else { kiln.fixtures.want("the place after starting again", here, place)? }
         let moved = false
         for _ in 0..150 {
             std.sys.Clock.sleep(std.time.millis(30))
@@ -777,10 +777,10 @@ priv fn dev_with_bots(mut c: kiln.host.Chrome, mut dev: kiln.host.Talk, root: st
                 std.sys.Clock.sleep(std.time.millis(30))
             }
         }
-        let counts = html_json(kiln.host.read_text("$dir/server-${turn + 1}.json")?)
-        page_want("tickets", "${kiln.base.whole(counts, "tickets")}", "${bots + 1}")?
-        page_want("connections", "${kiln.base.whole(counts, "cutOff")}", "${bots + 1}")?
-        page_want("newcomers", "${kiln.base.whole(counts, "joined")}", if from { "0" } else { "${bots + 1}" })?
+        let counts = kiln.fixtures.json(kiln.host.read_text("$dir/server-${turn + 1}.json")?)
+        kiln.fixtures.want("tickets", "${kiln.base.whole(counts, "tickets")}", "${bots + 1}")?
+        kiln.fixtures.want("connections", "${kiln.base.whole(counts, "cutOff")}", "${bots + 1}")?
+        kiln.fixtures.want("newcomers", "${kiln.base.whole(counts, "joined")}", if from { "0" } else { "${bots + 1}" })?
         if !from { break }
     }
     c.close_tab(tab)?
@@ -824,7 +824,7 @@ test "dev room: bots play beside one window, come back after an edit and end wit
                 let done = try { dev_with_bots(mut c, mut dev, root, home, name, bots, from)? }
                 std.sys.Process.kill(pid, if from { 9 } else { std.os.SIGINT }) ?? ()
                 kiln.host.talk_end(move dev)
-                said = pond_said(done)
+                said = kiln.fixtures.said(done)
                 if !dev_gone(root, name, pid)? { said = "A room with bots stayed behind. $said" }
                 if said != "" { break }
             }

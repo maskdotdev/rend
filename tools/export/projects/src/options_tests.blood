@@ -1,21 +1,5 @@
 namespace projects
 
-/// Someone chose a second renderer for wasp and for no other game.
-priv layer PlayEnv: std.sys.Env {
-    fn var(name: str) -> std.Option<str> {
-        if name == "REND_RENDERER_GAME" { return .Some("wasp") }
-        if name == "REND_RENDERER" { return .Some("pixels") }
-        if name == "PATH" { return .Some(":bin:/none:/folder:/shims:/usual") }
-        .None
-    }
-    fn var_bytes(name: str) -> std.Option<std.bytes.Bytes> { .None }
-    fn vars_bytes() -> std.Vec<std.sys.EnvEntryBytes> { [] }
-    fn arg(i: u64) -> std.Option<str> { .None }
-    fn arg0_bytes() -> std.Option<std.bytes.Bytes> { .None }
-    fn arg_bytes(i: u64) -> std.Option<std.bytes.Bytes> { .None }
-    fn hostname() -> str fails { std.sys.IoError } { "test" }
-}
-
 priv fn play_manifest(more: str) -> str {
     let base = r#""id":"org.example.moth","title":"Moth","display":"Moth","description":"Fly.","renderer":"quads","width":640,"height":360,"presentation":{"quads":2048},"keys":7,"bindings":{"Space":4},"controls":{"primary":4},"save":{"mac":"Moth","web":"org.example.moth.best"},"metrics":{"score":"sum"},"tape":{"magic":["MOT1"],"extension":"moth","profile":15}"#
     "{${base}${more}}"
@@ -23,23 +7,17 @@ priv fn play_manifest(more: str) -> str {
 
 /// Moth has two agents and fits the screen. Ant has one agent, elf none. Bee lives elsewhere.
 priv fn play_fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
-    path_put("/repo/examples/moth/export.json", play_manifest(r#","policies":["pilot","still"],"screen":{"min":[320,200],"max":[1440,900]}"#))?
-    path_put("/repo/examples/ant/export.json", play_manifest(r#","policies":["solo"]"#))?
-    path_put("/repo/examples/elf/export.json", play_manifest(r#","policies":[]"#))?
-    path_put("/repo/examples/wasp/export.json", play_manifest(r#","policies":["solo"]"#))?
-    path_put("/games/bee/export.json", play_manifest(r#","policies":["solo"]"#))?
-    path_put("/games/bee/package.blood", "Package { name: \"bee\", caps: [] }")?
-    path_put("/games/old.moth", "taken")?
-}
-
-priv fn play_split(line: str) -> Vec<str> {
-    let args: Vec<str> = []
-    if line != "" { for arg in line.split(" ") { args.push(arg.clone()) } }
-    args
+    kiln.fixtures.put_file("/repo/examples/moth/export.json", play_manifest(r#","policies":["pilot","still"],"screen":{"min":[320,200],"max":[1440,900]}"#))?
+    kiln.fixtures.put_file("/repo/examples/ant/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/repo/examples/elf/export.json", play_manifest(r#","policies":[]"#))?
+    kiln.fixtures.put_file("/repo/examples/wasp/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/games/bee/export.json", play_manifest(r#","policies":["solo"]"#))?
+    kiln.fixtures.put_file("/games/bee/package.blood", "Package { name: \"bee\", caps: [] }")?
+    kiln.fixtures.put_file("/games/old.moth", "taken")?
 }
 
 priv fn play_ask(line: str) -> PlayOptions needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    play_options("/repo", "/games", play_split(line), 10)?
+    play_options("/repo", "/games", kiln.fixtures.split_args(line), 10)?
 }
 
 priv fn play_said(line: str) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -58,7 +36,7 @@ priv fn play_expect(rows: [(str, str)]) needs { std.sys.Fs, std.sys.Env } {
 }
 
 test "play: runs, scripts and batches with their defaults" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
         play_expect([
             ("ant", "seed 1 policy 0 ticks 14400 count 0 jobs 1 inputs [] save [] against [] false false"),
@@ -78,7 +56,7 @@ test "play: runs, scripts and batches with their defaults" {
 }
 
 test "play: a mistake in the arguments is named" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
         let check = "Check the arguments with ./rend playtest"
         play_expect([
@@ -105,7 +83,7 @@ test "play: a mistake in the arguments is named" {
 }
 
 test "play: values that cannot go together or are out of range" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
         let script = "--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials"
         play_expect([
@@ -138,7 +116,7 @@ test "play: values that cannot go together or are out of range" {
 }
 
 test "play: the screen sets the stage and its first message" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
         let project = play_ask("moth --policy pilot --screen 390x844")?.project
         assert kiln.base.field(project, "width").as_u64() == .Some(390)
@@ -161,7 +139,7 @@ test "play: the screen sets the stage and its first message" {
 }
 
 test "play: paths, folders and renderers reach the project" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
         let bee = play_ask("./bee --patch ../fix.patch")?.project
         assert kiln.base.field(bee, "name").as_str() == .Some("bee")
@@ -201,9 +179,9 @@ test "play: help wins unless a mistake comes first" {
 }
 
 test "play: a bug report is one file of a single run of a game with a recorder" {
-    provide { std.sys.MemFs, PlayEnv } {
+    provide { std.sys.MemFs, kiln.fixtures.NoPlayer } {
         play_fixture()?
-        path_put("/repo/examples/fox/export.json", play_manifest(r#","policies":["solo"],"recorder":{}"#))?
+        kiln.fixtures.put_file("/repo/examples/fox/export.json", play_manifest(r#","policies":["solo"],"recorder":{}"#))?
         let made = play_ask("fox --report a.report --save b.fox")?
         assert made.report == "/games/a.report" && made.save == "/games/b.fox" && made.game == "fox"
         assert play_ask("fox --inputs s --report a.report")?.report == "/games/a.report" && play_ask("fox")?.report == ""

@@ -47,7 +47,7 @@ priv fn covers_native(root: str, dir: str, kind: str) needs { std.sys.Fs, std.sy
     let stuck = ("painter/src/painter.blood", COVERS_KEYS.clone(), "$COVERS_KEYS$COVERS_STUCK")
     let page = covers_edited(root, covers_project(root)?, [stuck.clone()])?
     let plain = covers_project(root)?
-    plain = pond_with(plain, "pieces", pond_with(kiln.base.field(plain, "pieces"), "covers", .Bool { value: false }))
+    plain = kiln.base.with_field(plain, "pieces", kiln.base.with_field(kiln.base.field(plain, "pieces"), "covers", .Bool { value: false }))
     plain = covers_edited(root, plain, [stuck.clone(), ("src/atrium.blood", COVERS_MARK.clone(), ""), ("src/atrium.blood", "c.opaque(slabs)", "")])?
     pieces_made(root, "$dir/page", kind, page)?
     pieces_made(root, "$dir/plain", kind, plain)?

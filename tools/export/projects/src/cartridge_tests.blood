@@ -656,7 +656,7 @@ priv fn cart_android(main: [u8], sdl: [u8]) -> str {
     if !main.is_empty() { files.push(inside_made(INSIDE_MAIN, main)) }
     if !sdl.is_empty() { files.push(inside_made(INSIDE_SDL, sdl)) }
     let one = ExportTarget { name: "android", arch: "arm64", player: "", key: "android-arm64" }
-    try { let _ = cart_archive(html_json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = cart_archive(kiln.fixtures.json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "cartridge: SDL for Android is in the player or beside it" {

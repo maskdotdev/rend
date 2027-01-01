@@ -1,15 +1,5 @@
 namespace projects
 
-priv fn html_noise(size: u64) -> Vec<u8> {
-    let out = std.Vec.zeroed_u8(size)
-    let x = 0x5f56799u32
-    for i in 0..size {
-        x = x.wrapping_mul(1664525).wrapping_add(1013904223)
-        out[i] = (x >> 24).to_u8()
-    }
-    out
-}
-
 // What these answer, or why they refuse.
 priv fn html_filled(text: str, values: Map<str, str>) -> str { try { html_fill("a.html", text, values)? } catch { kiln.base.Invalid { message } => message } }
 priv fn html_exported(module: str, name: str) -> str { try { html_export("m.mjs", module, name)? } catch { kiln.base.Invalid { message } => message } }
@@ -18,7 +8,7 @@ priv fn html_taped(project: std.json.Value, source: str) -> str { try { html_tap
 // The two sums come from the reference writer in tests/riftfall/embed.mjs and from Node's own base64. That file checks
 // that both readers of a page open the first text.
 test "a page can hold any bytes as text" {
-    let data = html_noise(65539)
+    let data = kiln.fixtures.noise(65539)
     let packed = std.crypto.Sha256.new()
     let usual = std.crypto.Sha256.new()
     let sizes = [n for n in 0..257u64]
@@ -36,7 +26,7 @@ test "a page can hold any bytes as text" {
 
 test "deflated bytes come back" {
     for size in [0u64, 1, 70000] {
-        let raw = html_noise(size)
+        let raw = kiln.fixtures.noise(size)
         assert html_inflated(kiln.base.deflated(raw), size) == raw
     }
 }
@@ -116,10 +106,9 @@ test "messages of the engine have a kind and a length each" {
     assert kiln.base.whole(format, "first") == 7
 }
 
-priv fn html_json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
 priv fn html_told(project: str, options: str) -> str {
     try {
-        let ask = html_asked(html_json(project), html_json(options))?
+        let ask = html_asked(kiln.fixtures.json(project), kiln.fixtures.json(options))?
         "${ask.demo} ${ask.practice} ${ask.at} ${match ask.tape { .Some(tape) => tape.len(), .None => 0 }}"
     } catch { kiln.base.Invalid { message } => message }
 }
@@ -141,8 +130,8 @@ test "a page refuses options that make no sense together" {
 }
 
 test "the order of its options does not make another page" {
-    let game = html_json(r#"{"title":"Moth","demo":"pilot","typed":true}"#)
-    let asked = [html_question(html_asked(game, html_json(options))?) for options in [r#"{"tape":"AAAA","rematch":true,"at":7}"#,
+    let game = kiln.fixtures.json(r#"{"title":"Moth","demo":"pilot","typed":true}"#)
+    let asked = [html_question(html_asked(game, kiln.fixtures.json(options))?) for options in [r#"{"tape":"AAAA","rematch":true,"at":7}"#,
         r#"{"at":7,"online":false,"rematch":true,"tape":"AAAA"}"#, r#"{"tape":"AAAB","rematch":true,"at":7}"#, r#"{"tape":"AAAA","rematch":true}"#, "{}"]]
     assert asked[0] == asked[1]
     for i in 2..asked.len() { assert asked[i] != asked[i - 1] }
@@ -150,8 +139,8 @@ test "the order of its options does not make another page" {
 
 /// The plan of a page for a game with these settings, without a file to read.
 priv fn html_planned(project: str, options: str) -> HtmlPlan needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let game = html_json(project)
-    html_plan("/work", game, html_asked(game, html_json(options))?)?
+    let game = kiln.fixtures.json(project)
+    html_plan("/work", game, html_asked(game, kiln.fixtures.json(options))?)?
 }
 
 priv fn html_needed(plan: HtmlPlan) -> str {
@@ -224,8 +213,8 @@ test "only the predicted preview of an adaptive page stands before its start" {
     provide { std.sys.MemFs } {
         let pages = Pages { folder: "/work/.rend/pages", code: "one" }
         kiln.host.make_folder("/work")?
-        std.sys.Fs.write("/work/a.png", export_noise(256, 256, 9))?
-        std.sys.Fs.write("/work/b.png", export_noise(256, 256, 90))?
+        std.sys.Fs.write("/work/a.png", kiln.fixtures.noise_png(256, 256, 9))?
+        std.sys.Fs.write("/work/b.png", kiln.fixtures.noise_png(256, 256, 90))?
         for (more, first, late) in [("", "mip1 picture1 mip2 picture2", ""), (",\"residencyMiB\":64", "", "mip1 picture1 mip2 picture2"),
             (",\"residencyMiB\":64,\"forecast\":[2,1,0]", "mip2", "mip1 picture1 picture2")] {
             let plan = html_planned("{\"presentation\":{\"quads\":64},\"pictures\":{\"files\":[\"a.png\",\"b.png\"],\"bake\":true,\"mipFirst\":true$more}}", "{}")?
@@ -273,7 +262,7 @@ test "a file of a game for the look of a package is no shader beside it" {
 
 test "a page hears nothing of the settings for developers" {
     let out = std.json.object()
-    html_client(mut out, html_json(r#"{"title":"Moth","name":"moth","home":"/secret","words":9,"width":4,"height":5,"history":7,"typed":true,"keys":3,
+    html_client(mut out, kiln.fixtures.json(r#"{"title":"Moth","name":"moth","home":"/secret","words":9,"width":4,"height":5,"history":7,"typed":true,"keys":3,
         "tape":{"magic":["A","B"],"extension":"moth","profile":4},"id":"org.example.moth","pad":true,"demo":"pilot","save":{"web":"k","words":5,"schema":2,"profile":1},
         "presentation":{"atlas":"a.png"},"messages":{"words":8,"queue":4,"adapter":"net.mjs","server":{"asks":1,"facts":2,"part":3,"message":4}}}"#))
     assert (move out).finish().encode() == std.text.join([r#"{"name":"moth","title":"Moth","width":4,"height":5,"words":9,"span":1,"history":7,"keys":3,"#,
@@ -293,11 +282,11 @@ test "sounds without an end name the fields that they follow" {
     for source in ["export const reads = names\n", "export const reads = [speed]", "export const reads = [1]", "const reads = []\nexport { reads }\n",
         "export let reads = [\"speed\"]"] { assert html_listed(source) == unread }
     let out = std.json.object()
-    let refused = try { html_extras(mut out, html_json(r#"{"sounds":{"table":"a/sound.mjs"},"fields":{"x":1}}"#), ["x", "y"])?; "" } catch { kiln.base.Invalid { message } => message }
+    let refused = try { html_extras(mut out, kiln.fixtures.json(r#"{"sounds":{"table":"a/sound.mjs"},"fields":{"x":1}}"#), ["x", "y"])?; "" } catch { kiln.base.Invalid { message } => message }
     assert refused == "a/sound.mjs reads 'y', which is no u32, i32 or f32 at the top of a typed World"
 }
 
-priv fn html_told_of(project: str, preview: bool) -> str { std.text.join(kiln.base.keys(html_draw_errors(html_json(project), preview)), "") }
+priv fn html_told_of(project: str, preview: bool) -> str { std.text.join(kiln.base.keys(html_draw_errors(kiln.fixtures.json(project), preview)), "") }
 
 test "a page explains the refusals that its game can meet" {
     assert html_told_of("{}", false) == "12347"
@@ -315,7 +304,7 @@ test "a page explains the refusals that its game can meet" {
 test "recordings travel behind a list of their names and sizes" {
     provide { std.sys.MemFs } {
         media_put("/work/a", r#"{"b.mp3":"four","c.mp3":"xyz"}"#)?
-        let raw = html_recorded("/work", html_json(r#"{"hit":"a/b.mp3","fall":"a/c.mp3"}"#))?
+        let raw = html_recorded("/work", kiln.fixtures.json(r#"{"hit":"a/b.mp3","fall":"a/c.mp3"}"#))?
         let list = r#"[["hit",4],["fall",3]]"#
         assert raw.len() == 4 + list.len() + 7
         assert kiln.base.u32_at(raw, 0) == list.len()

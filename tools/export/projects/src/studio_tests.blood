@@ -62,8 +62,8 @@ test "studio: the lowest macOS comes from the executable" {
 
 test "studio: packages are copied with their folders and a wrong file is not a download" {
     provide { std.sys.MemFs } {
-        path_put("/deps/pkgs/aa/src/one.blood", "one")?
-        path_put("/deps/pkgs/aa/mac/host/two.m", "two")?
+        kiln.fixtures.put_file("/deps/pkgs/aa/src/one.blood", "one")?
+        kiln.fixtures.put_file("/deps/pkgs/aa/mac/host/two.m", "two")?
         kiln.host.copy_folder("/deps/pkgs/aa", "/build/pkg/ui")?
         assert kiln.host.read_text("/build/pkg/ui/src/one.blood")? == "one"
         assert kiln.host.read_text("/build/pkg/ui/mac/host/two.m")? == "two"

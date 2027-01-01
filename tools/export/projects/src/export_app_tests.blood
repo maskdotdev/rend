@@ -91,7 +91,7 @@ test "a Mac download holds one app and nothing else" {
 
 priv fn app_said(project: str, plist: str) -> str {
     try {
-        export_app_named(html_json(project), 3, html_json(plist))?
+        export_app_named(kiln.fixtures.json(project), 3, kiln.fixtures.json(plist))?
         ""
     } catch { kiln.base.Invalid { message } => message }
 }

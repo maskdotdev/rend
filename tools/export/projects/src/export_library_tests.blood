@@ -31,16 +31,16 @@ priv fn named_seen(project: std.json.Value, code: str, size: u64, program: str) 
 
 test "named site: every row of the table fits its file, and every file has a row" {
     provide { std.sys.MemFs } {
-        let module = kiln.base.deflated(html_noise(130))
+        let module = kiln.base.deflated(kiln.fixtures.noise(130))
         let code = export_beside_page(module, "bin")?
         let red = export_beside_page(named_plain(20, 10, [200, 10, 30]), "png")?
         let blue = export_beside_page(named_plain(20, 10, [1, 2, 250]), "png")?
-        let holes = export_beside_page(export_noise(32, 32, 9), "png")?
-        let webp = export_beside_page(kiln.art.page_smaller(export_noise(32, 32, 9))?, "webp")?
+        let holes = export_beside_page(kiln.fixtures.noise_png(32, 32, 9), "png")?
+        let webp = export_beside_page(kiln.art.page_smaller(kiln.fixtures.noise_png(32, 32, 9))?, "webp")?
         // Two names can have the same picture.
         let rows = [(7u32, 20u32, 10u32, 0xc80a1effu32), (9, 20, 10, 0x0102faff), (300, 32, 32, 0), (4000000000, 32, 32, 0), (4000000001, 20, 10, 0xc80a1eff)]
         let paths = "\"$red\",\"$blue\",\"$holes\",\"$webp\",\"$red\""
-        let strips = kiln.base.base64(kiln.base.deflated(html_noise(40)))
+        let strips = kiln.base.base64(kiln.base.deflated(kiln.fixtures.noise(40)))
         let table = named_table(rows)
         let library = "{memoryMiB:16,table:\"$table\",strips:\"$strips\",paths:[$paths]}"
         let project = named_moth("")
@@ -81,7 +81,7 @@ test "named site: every row of the table fits its file, and every file has a row
             ("memoryMiB:16", "memoryMiB:17", "the page has another library.memoryMiB than the project"),
             ("memoryMiB:16", "memoryMiB:16,blocks:!0", "the page has another library.blocks than the project"),
             (strips.clone(), "", "the page has no decoder for its library"),
-            (strips.clone(), kiln.base.base64(html_noise(40)), "a part of the download does not unpack"),
+            (strips.clone(), kiln.base.base64(kiln.fixtures.noise(40)), "a part of the download does not unpack"),
             (",library:", ",librarian:", "the page has no library"),
             // Settings that no bundle has.
             ("name:\"moth\"", "name:\"mole\"", unread.clone()),
@@ -118,10 +118,10 @@ test "named site: every row of the table fits its file, and every file has a row
 
 test "named site: a picture is opened to its last pixel" {
     provide { std.sys.MemFs } {
-        let module = kiln.base.deflated(html_noise(130))
+        let module = kiln.base.deflated(kiln.fixtures.noise(130))
         let code = export_beside_page(module, "bin")?
-        let strips = kiln.base.base64(kiln.base.deflated(html_noise(40)))
-        let whole = export_noise(64, 64, 9)
+        let strips = kiln.base.base64(kiln.base.deflated(kiln.fixtures.noise(40)))
+        let whole = kiln.fixtures.noise_png(64, 64, 9)
         // Every damaged one has a name that fits its bytes, a sound header and a sound end.
         let torn = export_together([whole[..whole.len() / 2].to_vec(), whole[whole.len() - 12..].to_vec()])
         let spoiled = whole.clone()
@@ -143,7 +143,7 @@ test "named site: a picture is opened to its last pixel" {
 
 test "named site: pictures by number and by name, music and a painter share a page" {
     provide { std.sys.MemFs } {
-        let module = kiln.base.deflated(html_noise(130))
+        let module = kiln.base.deflated(kiln.fixtures.noise(130))
         let code = export_beside_page(module, "bin")?
         let red = export_beside_page(named_plain(16, 8, [200, 10, 30]), "png")?
         let sky = export_beside_page(named_plain(64, 32, [1, 2, 250]), "png")?
@@ -151,7 +151,7 @@ test "named site: pictures by number and by name, music and a painter share a pa
         let tool = export_test_painter()
         let paint = export_beside_page(kiln.base.deflated(tool), "bin")?
         let project = named_moth(r#","pictures":{"files":["sky.png","red.png"]},"pieces":{"painter":"painter","files":[]},"music":{"tracks":["a"]}"#)
-        let strips = kiln.base.base64(kiln.base.deflated(html_noise(40)))
+        let strips = kiln.base.base64(kiln.base.deflated(kiln.fixtures.noise(40)))
         // Both kinds use the file of red, and the decoder comes with the pictures by number.
         let library = ",library:{memoryMiB:16,table:\"${named_table([(7, 16, 8, 0xc80a1eff)])}\",paths:[\"$red\"]}"
         let program = named_program(",pictures:{strips:\"$strips\",paths:[\"$sky\",\"$red\"]},pieces:{files:[[${tool.len()},\"$paint\"]]}$library,music:{tracks:[\"$tune\"]}")

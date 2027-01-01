@@ -3,10 +3,10 @@ namespace projects
 priv const KNOB_COIN: str = "namespace coin\n\nconst EASY: u32 = 900 // not a second \"const EASY: u32\"\nconst HARD: u32 = 50 * 2\nconst LUCK: u32 =\n    EASY - HARD\nconst TINT: u32 = 0x14_1832\nconst NAME: str = \"const HARD: u32 = 1\"\nconst DEBT: i32 = -(7 / 2) * 3 % 5\n\nfn odds(seed: u32) -> u32 { if seed > EASY { coin.EASY } else { LUCK } }\nfn other(s: Rules) -> u32 { s.EASY + rend.EASY + set(EASY: 3) }\n"
 
 priv fn knob_fixture(home: str, more: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    path_put("/repo/workspace.blood", "Workspace { members: [\"engine\"] }")?
-    path_put("$home/package.blood", "Package { name: \"coin\", caps: [] }")?
-    path_put("$home/src/coin.blood", KNOB_COIN)?
-    for (file, text) in more { path_put("$home/$file", text)? }
+    kiln.fixtures.put_file("/repo/workspace.blood", "Workspace { members: [\"engine\"] }")?
+    kiln.fixtures.put_file("$home/package.blood", "Package { name: \"coin\", caps: [] }")?
+    kiln.fixtures.put_file("$home/src/coin.blood", KNOB_COIN)?
+    for (file, text) in more { kiln.fixtures.put_file("$home/$file", text)? }
 }
 
 priv fn knob_project(home: str) -> std.json.Value {
@@ -101,8 +101,8 @@ test "knobs: a doubtful constant made from a knob, or one the adapter reads, get
         let refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { kiln.base.Invalid { message } => message }
         assert refused == "'LUCK' depends on a knob and is declared in examples/coin/src/a.blood:2 and examples/coin/src/coin.blood:5. Rename one"
         assert tune_patch("/repo", project, knobs, [2], false)?.contains("+const EASY: u32 = 2 //")
-        path_put("/repo/examples/coin/src/a.blood", "namespace coin.a\n")?
-        path_put("/repo/examples/coin/session.blood", "namespace coin\nfn luck() -> u32 { LUCK }\n")?
+        kiln.fixtures.put_file("/repo/examples/coin/src/a.blood", "namespace coin.a\n")?
+        kiln.fixtures.put_file("/repo/examples/coin/session.blood", "namespace coin\nfn luck() -> u32 { LUCK }\n")?
         refused = try { tune_patch("/repo", project, knobs, [], true)? } catch { kiln.base.Invalid { message } => message }
         assert refused == "examples/coin/session.blood uses LUCK, which depends on a knob. Only files in src can"
     }
@@ -135,7 +135,7 @@ test "knobs: the patch of a game elsewhere counts from its folder and keeps the 
         assert knobs[0].file == "games/coin/src/end.blood" && knobs[0].line == 4 && knobs[0].now == -5
         let patch = tune_patch("/repo", project, knobs, [-7], false)?
         assert patch == "--- a/src/end.blood\n+++ b/src/end.blood\n@@ -1,4 +1,4 @@\n namespace coin\n \n // é\r\n-const LAST: i32 = 0 - 5\n\\ No newline at end of file\n+const LAST: i32 = -7\n\\ No newline at end of file\n"
-        path_put("/p.patch", patch)?
+        kiln.fixtures.put_file("/p.patch", patch)?
         // The same way that a worker gets it.
         let more = std.json.object()
         for key in ["name", "home"] { more.push(key, kiln.base.field(project, key)) }

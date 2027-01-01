@@ -65,7 +65,7 @@ test "repeats: they stand before the backgrounds, which stay as they are" {
     bad[2][4] = 0
     bad[3][4] = 9
     bad[4][11] = 255
-    for one in bad { assert pond_said(try { let _ = packet_repeats(one)? }) == "Invalid list of pictures that repeat" }
+    for one in bad { assert kiln.fixtures.said(try { let _ = packet_repeats(one)? }) == "Invalid list of pictures that repeat" }
 }
 
 test "repeats: only squares of one size with four plain channels are taken" {
@@ -96,32 +96,10 @@ test "repeats: only squares of one size with four plain channels are taken" {
     for cut in [12u64, 11, 1] { assert quilt_told([quilt_png(64), whole[..whole.len() - cut].to_vec()]) == "A picture that repeats is cut short. Save it again." }
 }
 
-test "repeats: a game names them with a shader that reads them" {
-    provide { std.sys.MemFs } {
-        draw_seed()?
-        let good = draw_settings("quads", r#"{"fragment":["a.frag"],"repeats":["a.png","b/c.png"]}"#)?
-        assert good.contains(r#""repeats":["a.png","b/c.png"]"#)
-        assert !draw_settings("quads", r#"{"fragment":["a.frag"]}"#)?.contains("repeats")
-        let nine = "\"a.png\",".repeat(8)
-        for (renderer, settings, message) in [
-            ("quads", r#"{"fragment":["a.frag"],"repeats":[]}"#, "needs 1 to 8 PNG files for repeats"),
-            ("quads", r#"{"fragment":["a.frag"],"repeats":"a.png"}"#, "needs 1 to 8 PNG files for repeats"),
-            ("quads", "{\"fragment\":[\"a.frag\"],\"repeats\":[${nine}\"b.png\"]}", "needs 1 to 8 PNG files for repeats"),
-            ("quads", r#"{"fragment":["a.frag"],"repeats":["a.webp"]}"#, "needs a project-relative repeats file"),
-            ("quads", r#"{"fragment":["a.frag"],"repeats":["../a.png"]}"#, "needs a project-relative repeats file"),
-            ("quads", r#"{"repeats":["a.png"]}"#, "has repeats, but no shader that could read them"),
-            ("stage", r#"{"repeats":["a.png"]}"#, "has an unsupported presentation setting 'repeats'"),
-        ] { assert draw_settings(renderer, settings)? == "g.json $message" }
-    }
-}
-
 test "repeats: the shader has them only when a game does" {
     let text = "a\n// @REPEATS@ stack\nb\n"
     assert packet_pages(text, 1, false, false, 0, false) == "a\nb\n"
     assert packet_pages(text, 1, false, false, 0, true) == "a\nstack\nb\n"
-    let unused = portable_cmake(app_changed(r#"{"presentation":{"quads":64}}"#), false, "", "")
-    let used = portable_cmake(app_changed(r#"{"presentation":{"quads":64,"repeats":["a.png"]}}"#), false, "", "")
-    assert used.replace("set(REND_REPEATS ON)\n", "") == unused && used != unused
 }
 
 test "repeats: a damaged file ends the build and never reaches a page" {
@@ -134,11 +112,11 @@ test "repeats: a damaged file ends the build and never reaches a page" {
         let bent = whole.clone()
         bent[bent.len() / 2] ^= 255
         let pictures: Vec<std.json.Value> = [kiln.base.string_value("@${kiln.base.path_relative(root, "$dir/grain.png")}")]
-        let broken = pond_with(project, "presentation", pond_with(kiln.base.field(project, "presentation"), "repeats", kiln.base.list_value(pictures)))
+        let broken = kiln.base.with_field(project, "presentation", kiln.base.with_field(kiln.base.field(project, "presentation"), "repeats", kiln.base.list_value(pictures)))
         let said: Vec<str> = []
         for bytes in [bent, whole[..whole.len() - 12].to_vec(), whole] {
             kiln.host.publish("$dir/grain.png", bytes)?
-            said.push(pond_said(try { let _ = art_build(root, broken)? }))
+            said.push(kiln.fixtures.said(try { let _ = art_build(root, broken)? }))
         }
         kiln.host.remove(dir)?
         assert said[0].ends_with("grain.png is damaged")
@@ -257,7 +235,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
     let page = html_build(p.root, p.project, options.finish())?
-    let tab = chrome_visit(mut c, "file://$page?test", [480, 320], true)?
+    let tab = kiln.fixtures.visit(mut c, "file://$page?test", [480, 320], true)?
     let at = 0u64
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
     let far = 0.0f64
@@ -268,7 +246,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
         let _ = c.ask(tab, "advance(${tick - at})")?
         at = tick
         lists.push(chrome_words(mut c, tab, "rendTest.packets()")?)
-        shown.push(chrome_look(mut c, tab)?)
+        shown.push(kiln.fixtures.look(mut c, tab)?)
         far = std.num.max(far, quilt_apart(shown[i], stacks, tick, (tick * 5 % 1536).to_f64() / 256.0))
     }
     std.sys.Stdio.eprintln("quilt in a page: at most $far levels apart")
@@ -281,7 +259,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
         loop {
             // It draws again without letting time pass for the game.
             let _ = c.ask(tab, "advance(1, 0)")?
-            if chrome_look(mut c, tab)? == shown[3] { break }
+            if kiln.fixtures.look(mut c, tab)? == shown[3] { break }
             tries += 1
             if tries > 100 { fail kiln.base.Invalid { message: "Card $card shows another picture than the first one" } }
             std.sys.Clock.sleep(std.time.millis(50))
@@ -304,7 +282,7 @@ priv fn quilt_page(kind: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std
     let c = kiln.host.chrome_open(kind)?
     let done = try { quilt_compare(p, "", mut c)? }
     let thrown = kiln.host.chrome_close(move c)
-    (pond_said(done), thrown)
+    (kiln.fixtures.said(done), thrown)
 }
 
 @tag("browser") @timeout(ms: 180000)
@@ -325,7 +303,7 @@ priv const QUILT_ANON: str = r#"Object.defineProperty(Navigator.prototype, "vend
 priv const QUILT_STOPPED: str = r#"document.getElementById("failure").hidden ? "" : document.getElementById("failure").textContent"#
 
 priv fn quilt_opened(mut c: kiln.host.Chrome, url: str, starts: str) -> str needs { std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
-    let tab = c.open([480, 320], "$PAGE_CLOCK;$QUILT_HELD;$QUILT_BREAK;$starts")?
+    let tab = c.open([480, 320], "${kiln.fixtures.PAGE_CLOCK};$QUILT_HELD;$QUILT_BREAK;$starts")?
     c.go(tab, url)?
     tab
 }
@@ -341,7 +319,7 @@ priv fn quilt_shows(mut c: kiln.host.Chrome, tab: str, stacks: [QuiltStack], nam
     let tries = 0u64
     loop {
         let _ = c.ask(tab, "advance(1, 0)")?
-        let far = quilt_apart(chrome_look(mut c, tab)?, stacks, 40, 200.0 / 256.0)
+        let far = quilt_apart(kiln.fixtures.look(mut c, tab)?, stacks, 40, 200.0 / 256.0)
         if far <= 2.0 { break }
         tries += 1
         if tries > 100 { fail kiln.base.Invalid { message: "$name: $far levels apart" } }
@@ -358,16 +336,16 @@ priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
     // Without a name and without the options the numbers stay the same, also on a new card.
     for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#] {
         let tab = quilt_opened(mut c, url, starts)?
-        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
         let _ = c.ask(tab, "advance(40)")?
-        let first = chrome_look(mut c, tab)?
+        let first = kiln.fixtures.look(mut c, tab)?
         let far = quilt_apart(first, stacks, 40, 200.0 / 256.0)
         if far > 2.0 { fail kiln.base.Invalid { message: "$starts: $far levels apart" } }
         c.until(tab, "[held.size, seen > 1].join()", "0,true")?
         chrome_lose(mut c, tab)?
         c.until(tab, "advance(1, 0); [held.size, seen > 3].join()", "0,true")?
         let tries = 0u64
-        while chrome_look(mut c, tab)? != first {
+        while kiln.fixtures.look(mut c, tab)? != first {
             tries += 1
             if tries > 100 { fail kiln.base.Invalid { message: "$starts: a new card shows another picture" } }
             let _ = c.ask(tab, "advance(1, 0)")?
@@ -382,7 +360,7 @@ priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
     // A card that is gone when the page asks says nothing about the browser, so Chromium still needs no element.
     for soon in ["false", "true"] {
         let tab = quilt_opened(mut c, url, QUILT_GONE.replace("AT_ONCE", soon))?
-        c.until(tab, PAGE_READY, "ready")?
+        c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
         let _ = c.ask(tab, "advance(40)")?
         if soon == "false" { let _ = c.ask(tab, "bring()")? }
         quilt_shows(mut c, tab, stacks, "a card that went at the start, $soon")?
@@ -390,7 +368,7 @@ priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
         c.close_tab(tab)?
     }
     let tab = quilt_opened(mut c, url, QUILT_MUTE)?
-    c.until(tab, PAGE_READY, "ready")?
+    c.until(tab, kiln.fixtures.PAGE_READY, "ready")?
     let _ = c.ask(tab, "advance(40)")?
     quilt_shows(mut c, tab, stacks, "a card that nobody may read")?
     c.until(tab, "[elements > 0, card.isTexture(left[0]), card.isFramebuffer(left[1])].join()", "true,false,false")?
@@ -415,7 +393,7 @@ priv fn quilt_trouble(kind: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys
     let c = kiln.host.chrome_open(kind)?
     let done = try { quilt_troubles(p, mut c)? }
     let _ = kiln.host.chrome_close(move c)
-    let said = pond_said(done)
+    let said = kiln.fixtures.said(done)
     if said != "" { std.sys.Stdio.eprintln(said) }
     said
 }
@@ -437,7 +415,7 @@ test "repeats: the renderer of the Mac player draws a recorded run like the pain
         let done = try { pond_metal(p, dir)?; quilt_compare(p, dir, mut c)? }
         let thrown = kiln.host.chrome_close(move c)
         kiln.host.remove(dir)?
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
         assert thrown == ""
     }
 }
@@ -467,6 +445,6 @@ test "repeats: the renderer of the portable player draws the lists of a run like
             }
         }
         kiln.host.remove(dir)?
-        assert pond_said(done) == ""
+        assert kiln.fixtures.said(done) == ""
     }
 }

@@ -2,7 +2,6 @@ namespace projects
 
 // The generated program itself is compared with worked examples and the campaign worker by whoever builds it. These
 // tests hold what it is generated from.
-priv const SINGLE_TYPED: str = r#"{"name":"moth","home":"examples/moth","typed":true,"width":800,"height":600,"history":49,"keys":7,"policies":["fly","rest"],"metrics":{"hits":"sum","far":"max"},"tape":{"magic":["MTH1"],"extension":"moth","profile":255},"screen":{"min":[300,200],"max":[1920,1080],"kind":1},"pictures":{"places":3,"kind":4},"messages":{"words":4,"queue":2,"engineWords":16},"observations":1,"initial":[1,6,800,600,0,0,0,0]}"#
 priv const SINGLE_WORDED: str = r#"{"name":"old","home":"../far/old","typed":false,"width":320,"height":200,"words":64,"history":9,"keys":3,"policies":["go"],"metrics":{"best":"max"},"tape":{"magic":["OLD1","OLD2"],"extension":"old","profile":7},"observations":2}"#
 priv const SINGLE_BARE: str = r#"{"name":"bare","home":"examples/bare","typed":false,"width":1025,"height":2049,"words":8,"keys":1,"policies":[],"metrics":{},"tape":{"magic":["RND1"],"extension":"tape","profile":0},"observations":1}"#
 
@@ -50,7 +49,7 @@ test "single run fills tokens once and keeps attributes" {
 }
 
 test "single run knows a typed game's messages, stage and pictures" {
-    let project = std.json.Value.parse(SINGLE_TYPED)?
+    let project = std.json.Value.parse(kiln.fixtures.TYPED)?
     let values = single_values(Map.new<str, str>(), project, "moth", "examples/moth", true)?
     single_expect(values, [
         ("INBOXAT", "38"), ("INBOXROOM", "8"), ("PLACES", "3"), ("PICTURES", "4"),
@@ -60,7 +59,7 @@ test "single run knows a typed game's messages, stage and pictures" {
         ("REASON", "\"\""),
     ])
     // With a server the last words before the places are its own, and the first after its head says why a tick was refused.
-    let served = std.json.Value.parse(SINGLE_TYPED.replace("\"history\":49", "\"history\":70").replace("\"engineWords\":16", "\"engineWords\":21,\"server\":{\"requests\":2,\"part\":16,\"message\":3}"))?
+    let served = std.json.Value.parse(kiln.fixtures.TYPED.replace("\"history\":49", "\"history\":70").replace("\"engineWords\":16", "\"engineWords\":21,\"server\":{\"requests\":2,\"part\":16,\"message\":3}"))?
     let told = single_values(Map.new<str, str>(), served, "moth", "examples/moth", true)?
     single_expect(told, [("INBOXAT", "38"), ("INBOXROOM", "13"), ("PLACES", "3")])
     let why = told.lookup("REASON") ?? ""
@@ -102,21 +101,21 @@ test "single run finds tick_version only in the game's own namespace" {
 test "single run replaces the campaign's entry" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        for sample in [(SINGLE_TYPED, "examples/moth", "moth"), (SINGLE_WORDED, "games/old", "old"), (SINGLE_BARE, "examples/bare", "bare")] {
+        for sample in [(kiln.fixtures.TYPED, "examples/moth", "moth"), (SINGLE_WORDED, "games/old", "old"), (SINGLE_BARE, "examples/bare", "bare")] {
             let files = single_game(sample.1)
             single_files(mut files, root, std.json.Value.parse(sample.0)?)?
             for file in ["decode", "replay", "branch", "trace"] {
                 let body = files.lookup("worker_entry/src/${file}.blood") ?? ""
                 assert body.starts_with("namespace worker_entry") && !single_left(body)
             }
-            assert files.contains("worker_entry/src/why.blood") == (sample.0 == SINGLE_TYPED)
+            assert files.contains("worker_entry/src/why.blood") == (sample.0 == kiln.fixtures.TYPED)
             // Only this game hears messages that ./rend check can move. Nothing else pays for that.
-            assert files.contains("worker_entry/src/order.blood") == (sample.0 == SINGLE_TYPED)
+            assert files.contains("worker_entry/src/order.blood") == (sample.0 == kiln.fixtures.TYPED)
             let main = files.lookup("worker_entry/src/main.blood") ?? ""
             let package = files.lookup("worker_entry/package.blood") ?? ""
             assert main.starts_with("namespace worker_entry\n") && !single_left(main)
             assert package.contains("Dep { name: \"${sample.2}\" }")
-            if sample.0 == SINGLE_TYPED {
+            if sample.0 == kiln.fixtures.TYPED {
                 let session = files.lookup("worker_entry/src/session.blood") ?? ""
                 assert session.contains("const HISTORY: u64 = 49") && !single_left(session)
                 assert session.contains("words: 4, queue: 2, continuous: false, engine: 16, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080")
@@ -137,12 +136,12 @@ test "single run replaces the campaign's entry" {
 test "single run refuses what it cannot build" {
     provide { std.sys.Host } {
         let files = single_game("examples/moth")
-        assert single_try(files, SINGLE_TYPED) == "generated"
-        assert single_try(files, SINGLE_TYPED.replace("\"MTH1\"", "\"MTH\"")).starts_with("Recordings need a different magic")
-        assert single_try(files, SINGLE_TYPED.replace("\"history\":49", "\"history\":40")) == "moth has no room for its messages"
-        assert single_try(single_game("examples/other"), SINGLE_TYPED) == "examples/moth/package.blood needs Dep { name: \"rend\" }"
+        assert single_try(files, kiln.fixtures.TYPED) == "generated"
+        assert single_try(files, kiln.fixtures.TYPED.replace("\"MTH1\"", "\"MTH\"")).starts_with("Recordings need a different magic")
+        assert single_try(files, kiln.fixtures.TYPED.replace("\"history\":49", "\"history\":40")) == "moth has no room for its messages"
+        assert single_try(single_game("examples/other"), kiln.fixtures.TYPED) == "examples/moth/package.blood needs Dep { name: \"rend\" }"
         files.insert("examples/moth/src/rend_session.blood", "namespace moth")
-        assert single_try(files, SINGLE_TYPED) == "rend_session.blood is reserved for the generated session"
+        assert single_try(files, kiln.fixtures.TYPED) == "rend_session.blood is reserved for the generated session"
     }
 }
 
@@ -150,9 +149,9 @@ test "single run contains the bug recorder only for a game that asks" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
         let plain = single_game("examples/moth")
-        single_files(mut plain, root, std.json.Value.parse(SINGLE_TYPED)?)?
+        single_files(mut plain, root, std.json.Value.parse(kiln.fixtures.TYPED)?)?
         let asked = single_game("examples/moth")
-        single_files(mut asked, root, std.json.Value.parse(SINGLE_TYPED.replace("\"observations\":1", "\"recorder\":{\"minutes\":2,\"memoryKiB\":64},\"observations\":1"))?)?
+        single_files(mut asked, root, std.json.Value.parse(kiln.fixtures.TYPED.replace("\"observations\":1", "\"recorder\":{\"minutes\":2,\"memoryKiB\":64},\"observations\":1"))?)?
         let body = asked.lookup("worker_entry/src/report.blood") ?? ""
         assert body.starts_with("namespace worker_entry") && !single_left(body)
         assert body.contains("REPORT_BYTES: u64 = 65536") && body.contains("REPORT_TICKS: u64 = 7200") && body.contains("REPORT_REST: u64 = 3 ")

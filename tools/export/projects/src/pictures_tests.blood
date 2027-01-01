@@ -3,15 +3,8 @@ namespace projects
 /// Why this text names no moments of a recording with 10 inputs.
 priv fn pictures_unnamed(text: str) -> str { try { "${sheet_moments(text, 10)?.len()} moments" } catch { kiln.base.Invalid { message } => message.clone() } }
 
-/// Options as name, value, name, value.
-priv fn pictures_options(words: [str]) -> Map<str, str> {
-    let out = Map.new<str, str>()
-    for i in 0..words.len() / 2 { out.insert(words[2 * i].clone(), words[2 * i + 1].clone()) }
-    out
-}
-
 priv fn pictures_close(words: [str]) -> str {
-    let made = try { shots_close(pictures_options(words))? } catch { kiln.base.Invalid { message } => return message.clone() }
+    let made = try { shots_close(kiln.fixtures.option_map(words))? } catch { kiln.base.Invalid { message } => return message.clone() }
     let close = made ?? return "the usual sheet"
     let view = if close.view is .Some(v) { "${v.x},${v.y},${v.w},${v.h} x${v.zoom}" } else { "all" }
     "${if close.video { "video" } else { "sheet" }} between ${close.between} slow ${close.slow} of $view"
@@ -99,7 +92,7 @@ test "pictures: options that do nothing here are refused" {
 /// The bits for a device, or why there are none.
 priv fn pictures_look(words: [str], shown: str) -> str {
     let project = std.json.Value.parse("{\"title\":\"Moth\",\"presentation\":$shown}") ?? .Null
-    let given = pictures_options(words)
+    let given = kiln.fixtures.option_map(words)
     try { shots_offered(given, project)?; "${shots_look(given)?}" } catch { kiln.base.Invalid { message } => message.clone() }
 }
 
@@ -130,7 +123,6 @@ test "pictures: a device draws only what its game offers" {
     for shown in ["null", "{}", r#"{"detail":false}"#] {
         assert pictures_look(["frame", "a.png", "calm", ""], shown) == "Moth draws the same everywhere. Set presentation.detail in its export.json to offer a choice"
     }
-    for op in ["fork", "inspect"] { for key in LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
 }
 
 test "pictures: a video is one stretch without gaps and has an end" {

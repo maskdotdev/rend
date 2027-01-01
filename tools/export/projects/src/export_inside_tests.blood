@@ -111,7 +111,7 @@ priv fn inside_told(files: [InsideMade], target: str, project: str) -> str {
     let one = ExportTarget { name, arch, player: "portable", key: target.clone() }
     let compiled = target == "windows-x64" || target == "android-arm64"
     let zip = inside_zip(files)
-    try { let _ = inside_read(html_json(project), one, zip, kiln.host.zip_open(zip)?, "", compiled, false)?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = inside_read(kiln.fixtures.json(project), one, zip, kiln.host.zip_open(zip)?, "", compiled, false)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 priv const INSIDE_TARGETS: [str; 9] = ["macos-arm64", "macos-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"]
@@ -124,7 +124,7 @@ test "inside: a package of every device names its files and sizes" {
     }
     let zip = inside_zip(inside_good("android-arm64"))
     let one = ExportTarget { name: "android", arch: "arm64", player: "portable", key: "android-arm64" }
-    let opened = inside_read(html_json(INSIDE_GAME), one, zip, kiln.host.zip_open(zip)?, "abc", true, false)?
+    let opened = inside_read(kiln.fixtures.json(INSIDE_GAME), one, zip, kiln.host.zip_open(zip)?, "abc", true, false)?
     assert kiln.base.keys(opened.sizes) == ["sha256", "downloadBytes", "installedBytes", "compressedBytes", "shellBytes", "contentBytes", "expandedBytes", "files"]
     let art = portable_block([])
     assert kiln.base.whole(opened.sizes, "contentBytes") == 4 + art.len()
@@ -315,7 +315,7 @@ test "inside: a player over its limit is refused with its largest parts, whateve
 /// What is said about a package on the disk, or "" when nothing is wrong with it.
 priv fn inside_sent(name: str, arch: str, artifact: str, compiled: bool, outgoing: bool) -> str needs { std.sys.Fs } {
     let one = ExportTarget { name: name.clone(), arch: arch.clone(), player: "portable", key: "$name-$arch" }
-    try { let _ = export_inside(html_json(INSIDE_GAME), one, artifact, "", compiled, false, outgoing)?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = export_inside(kiln.fixtures.json(INSIDE_GAME), one, artifact, "", compiled, false, outgoing)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "inside: only an Android package on its way out has to keep to the limit" {

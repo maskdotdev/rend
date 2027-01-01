@@ -2,7 +2,7 @@ namespace projects
 
 test "new: reject invalid options and incomplete templates before writing anything" {
     provide { std.sys.MemFs } {
-        path_fixture()?
+        kiln.fixtures.put_games()?
         for value in ["fn", "mut", "rend", "std", "moth", "1moth", "space here", ""] {
             let reply = starter("/repo", "/", ["nest", "--name", value.clone(), "--json"])?
             assert reply.1 == 1 && reply.0.contains(r#""ok":false"#)
@@ -10,7 +10,7 @@ test "new: reject invalid options and incomplete templates before writing anythi
         }
         let repeated = starter("/repo", "/", ["nest", "--quality", "shader", "--quality", "light", "--json"])?
         assert repeated.1 == 1 && repeated.0.contains("Usage")
-        path_put("/repo/templates/lantern/export.json", "{}")?
+        kiln.fixtures.put_file("/repo/templates/lantern/export.json", "{}")?
         let absent = starter("/repo", "/", ["nest", "--json"])?
         assert absent.1 == 1 && absent.0.contains("sound.json")
         assert !kiln.host.exists("/nest")
@@ -26,12 +26,12 @@ test "new: a folder in any language gets a name or a command that works" {
     assert starter_title("夜の庭") == "夜の庭"
     assert starter_title(".hidden") == ""
     provide { std.sys.MemFs } {
-        path_fixture()?
-        path_put("/repo/templates/lantern/export.json", r#"{"title": "Lantern", "display": "Lantern", "id": "org.example.lantern", "save": {"mac": "Lantern"}}"#)?
-        path_put("/repo/templates/lantern/sound.json", "{}")?
-        path_put("/repo/templates/lantern/package.blood", "Package { name: \"lantern\", caps: [] }")?
+        kiln.fixtures.put_games()?
+        kiln.fixtures.put_file("/repo/templates/lantern/export.json", r#"{"title": "Lantern", "display": "Lantern", "id": "org.example.lantern", "save": {"mac": "Lantern"}}"#)?
+        kiln.fixtures.put_file("/repo/templates/lantern/sound.json", "{}")?
+        kiln.fixtures.put_file("/repo/templates/lantern/package.blood", "Package { name: \"lantern\", caps: [] }")?
         for file in ["lantern", "lantern_tests", "lettering", "scene"] {
-            path_put("/repo/templates/lantern/src/$file.blood", "namespace lantern\n")?
+            kiln.fixtures.put_file("/repo/templates/lantern/src/$file.blood", "namespace lantern\n")?
         }
         let made = starter("/repo", "/", ["Mina's Lantern Fjörd", "--json"])?
         assert made.1 == 0 && made.0.contains(r#""name":"minaslanternfjoerd""#)

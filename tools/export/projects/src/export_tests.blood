@@ -4,7 +4,7 @@ namespace projects
 
 priv fn export_told(line: str, system: str, arch: str) -> str {
     try {
-        let read = export_options("/repo", "/games", play_split(line), ExportHost { system: system.clone(), arch: arch.clone() })?
+        let read = export_options("/repo", "/games", kiln.fixtures.split_args(line), ExportHost { system: system.clone(), arch: arch.clone() })?
         let .Some(o) = read else { return "help" }
         let keys = std.text.join([one.key.clone() for one in o.targets], " ")
         let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.pace > 0, "pace ${o.pace}"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
@@ -89,9 +89,9 @@ priv const EXPORT_ROWS: str = r#"[{"target":"web","arch":"wasm32","player":"web"
 
 priv fn export_accepted(line: str) -> str {
     try {
-        let read = export_options("/repo", "/games", play_split(line), ExportHost { system: "darwin", arch: "arm64" })?
+        let read = export_options("/repo", "/games", kiln.fixtures.split_args(line), ExportHost { system: "darwin", arch: "arm64" })?
         let .Some(options) = read else { return "help" }
-        let out = export_accept(html_json(r#"{"title":"Moth"}"#), options, html_json(EXPORT_ROWS))?
+        let out = export_accept(kiln.fixtures.json(r#"{"title":"Moth"}"#), options, kiln.fixtures.json(EXPORT_ROWS))?
         std.text.join(["${one.key} ${one.player}" for one in out], ", ")
     } catch { kiln.base.Invalid { message } => message }
 }
@@ -105,7 +105,7 @@ test "export: a session names its second Mac player" {
 }
 
 test "a page's bytes are read back only as an export writes them" {
-    let data = html_noise(4099)
+    let data = kiln.fixtures.noise(4099)
     for n in [1u64, 2, 3, 4, 5, 6, 7, 255, 4096, 4099] {
         let back = html_unembed(html_embed(data[0..n])) ?? []
         assert back.len() >= n && back.len() < n + 6 && back[0..n] == data[0..n]
@@ -132,7 +132,7 @@ test "only scripts without a tag in them count as elements" {
 
 priv fn export_moth(more: str) -> std.json.Value {
     let base = r#""id":"org.example.moth","title":"Moth","display":"Moth & Co","downloadLimit":400000"#
-    html_json("{${base}${more}}")
+    kiln.fixtures.json("{${base}${more}}")
 }
 
 priv fn export_head(title: str, version: str) -> str { "<html><meta name=\"rend-export\" content=\"org.example.moth $version\">\n<title>$title</title>" }
@@ -159,7 +159,7 @@ priv fn export_together(parts: [Vec<u8>]) -> Vec<u8> {
 priv fn export_seen(project: std.json.Value, target: str, page: str, hash: str) -> str needs { std.sys.Fs } {
     try {
         let file = if target == "online" { "/out/site" } else { "/out/index.html" }
-        path_put(if target == "online" { "$file/index.html" } else { file.clone() }, page)?
+        kiln.fixtures.put_file(if target == "online" { "$file/index.html" } else { file.clone() }, page)?
         let parts = export_open(project, target, 3, file, hash)?
         "${parts.module.len()} ${parts.art.len()} ${kiln.base.field(parts.sizes, "files").len()} ${kiln.base.whole(parts.sizes, "downloadBytes")}"
     } catch {
@@ -170,10 +170,10 @@ priv fn export_seen(project: std.json.Value, target: str, page: str, hash: str) 
 
 test "a page opens to its game, and no damage goes unseen" {
     provide { std.sys.MemFs } {
-        let module = kiln.base.deflated(html_noise(3000))
-        let art = export_sized(html_noise(500), true)
+        let module = kiln.base.deflated(kiln.fixtures.noise(3000))
+        let art = export_sized(kiln.fixtures.noise(500), true)
         let list = r#"[["hit",4],["fall",3]]"#
-        let sounds = kiln.base.deflated(export_together([export_sized(std.bytes.of_str(list), false), html_noise(7)]))
+        let sounds = kiln.base.deflated(export_together([export_sized(std.bytes.of_str(list), false), kiln.fixtures.noise(7)]))
         let whole = export_together([module.clone(), art.clone(), sounds.clone()])
         let project = export_moth(r#","art":"a.mjs","sounds":{"recordings":{"hit":"a.mp3","fall":"b.mp3"}}"#)
         let page = export_wrap(whole, "")
@@ -210,36 +210,12 @@ test "a page opens to its game, and no damage goes unseen" {
     }
 }
 
-/// A picture of noise in four channels. Every fourth pixel is clear, where `hidden` is the color that nobody sees.
-priv fn export_noise(width: u64, height: u64, hidden: u8) -> Vec<u8> {
-    let rows = html_noise((width * 4 + 1) * height)
-    for y in 0..height {
-        let row = y * (width * 4 + 1)
-        rows[row] = 0
-        for x in 0..width {
-            if x % 4 != 0 { rows[row + 4 + x * 4] = 255; continue }
-            for i in 1..4u64 { rows[row + i + x * 4] = hidden }
-            rows[row + 4 + x * 4] = 0
-        }
-    }
-    let head = std.bytes.Bytes.new()
-    head.push_u32_be(width.to_u32())
-    head.push_u32_be(height.to_u32())
-    head.push_bytes([8, 6, 0, 0, 0])
-    let out = std.bytes.Bytes.new()
-    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    kiln.art.chunk("IHDR", head.view_of(), mut out)
-    kiln.art.chunk("IDAT", kiln.base.deflated(rows), mut out)
-    kiln.art.chunk("IEND", [], mut out)
-    std.bytes.Bytes.into_vec(move out)
-}
-
 priv fn export_judged(pictures: str, name: str, bytes: [u8], preview: Option<Vec<u8>>) -> str {
-    try { export_picture(html_json(pictures), name, bytes, preview)?; "fine" } catch { kiln.base.Invalid { message } => message }
+    try { export_picture(kiln.fixtures.json(pictures), name, bytes, preview)?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "every record of a picture is read" {
-    let png = export_noise(256, 256, 9)
+    let png = kiln.fixtures.noise_png(256, 256, 9)
     let baked = r#"{"files":["a.png"],"bake":true}"#
     let early = r#"{"files":["a.png"],"bake":true,"mipFirst":true}"#
     let plain = bake_gpu(png, 1, 1, false)?
@@ -277,47 +253,37 @@ test "every record of a picture is read" {
     assert export_judged(r#"{"files":["a.png"]}"#, "a.png", png[0..png.len() - 1], .None) == "Supply a valid still PNG or WebP at a.png."
 }
 
-/// An unpacked block of artwork: what comes before the atlas, the atlas, the backdrops and eleven words about them.
-priv fn export_block(before: str, atlas: [u8], backdrop: [u8], sharp: u32) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    out.push_str(before)
-    out.push_bytes(atlas)
-    out.push_bytes(backdrop)
-    for word in [0u32, before.len().to_u32(), 0, 0, 0, atlas.len().to_u32(), backdrop.len().to_u32(), sharp, 0, 0, 0] { out.push_u32_le(word) }
-    std.bytes.Bytes.into_vec(move out)
-}
-
 test "artwork is the same when it shows the same" {
-    let png = export_noise(32, 32, 9)
+    let png = kiln.fixtures.noise_png(32, 32, 9)
     let webp = kiln.art.page_smaller(png)?
     assert kiln.base.has_text(webp, 0, "RIFF")
-    let other = export_noise(32, 32, 9)
+    let other = kiln.fixtures.noise_png(32, 32, 9)
     other = kiln.art.empty(32, 32)
-    let block = export_block("rows", png, png, 0)
+    let block = kiln.fixtures.sheet_block("rows", png, png, 0)
     assert export_alike(block, block, false)
     // A backdrop may come in another format, an atlas only in a list of quads.
-    assert export_alike(block, export_block("rows", png, webp, 0), false)
-    assert export_alike(block, export_block("rows", webp, png, 0), true)
-    assert !export_alike(block, export_block("rows", webp, png, 0), false)
+    assert export_alike(block, kiln.fixtures.sheet_block("rows", png, webp, 0), false)
+    assert export_alike(block, kiln.fixtures.sheet_block("rows", webp, png, 0), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rows", webp, png, 0), false)
     // Nobody sees the color of a clear pixel.
-    assert export_alike(block, export_block("rows", export_noise(32, 32, 200), png, 0), true)
-    assert !export_alike(block, export_block("rows", other, png, 0), true)
-    assert !export_alike(block, export_block("rows", png, other, 0), true)
-    assert !export_alike(block, export_block("rowz", png, png, 0), true)
-    assert !export_alike(block, export_block("rows", png, png, 1), true)
-    assert !export_alike(block, export_block("rows", png, [], 0), true)
+    assert export_alike(block, kiln.fixtures.sheet_block("rows", kiln.fixtures.noise_png(32, 32, 200), png, 0), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rows", other, png, 0), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rows", png, other, 0), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rowz", png, png, 0), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rows", png, png, 1), true)
+    assert !export_alike(block, kiln.fixtures.sheet_block("rows", png, [], 0), true)
     assert !export_alike(block, [], true)
 
     // A native package has its rooms without the alpha that nothing uses.
-    let dots = html_noise(32 * 32 * 3)
+    let dots = kiln.fixtures.noise(32 * 32 * 3)
     let full: Vec<u8> = []
     for i in 0..dots.len() { full.push(dots[i]); if i % 3 == 2 { full.push(255) } }
     let bare = sheet_png(32, 32, dots, 3)
-    let room = export_block("rows", png, sheet_png(32, 32, full, 4), 0)
+    let room = kiln.fixtures.sheet_block("rows", png, sheet_png(32, 32, full, 4), 0)
     assert bare[25] == 2
-    assert export_alike(room, export_block("rows", png, bare, 0), true)
+    assert export_alike(room, kiln.fixtures.sheet_block("rows", png, bare, 0), true)
     dots[700] = dots[700] ^ 1
-    assert !export_alike(room, export_block("rows", png, sheet_png(32, 32, dots, 3), 0), true)
+    assert !export_alike(room, kiln.fixtures.sheet_block("rows", png, sheet_png(32, 32, dots, 3), 0), true)
 
     let several = std.bytes.Bytes.new()
     several.push_str("RBG1")
@@ -338,10 +304,10 @@ priv fn export_copied(id: str, size: u64, bytes: [u8]) -> str {
 
 test "the copies of an atlas for a graphics card belong to it" {
     provide { std.sys.MemFs } {
-        let png = export_noise(32, 32, 9)
+        let png = kiln.fixtures.noise_png(32, 32, 9)
         let raw = bake_gpu(png, 1, 0, false)?
         let project = export_moth(r#","presentation":{"blocks":true}"#)
-        let bundle = export_together([kiln.base.deflated(html_noise(100)), export_sized(export_block("rows", png, [], 0), true)])
+        let bundle = export_together([kiln.base.deflated(kiln.fixtures.noise(100)), export_sized(kiln.fixtures.sheet_block("rows", png, [], 0), true)])
         let one = export_copied("0", raw.len(), raw)
         let page = export_wrap(bundle, one)
         assert export_seen(project, "web", page, "").starts_with("100 ")
@@ -354,7 +320,7 @@ test "the copies of an atlas for a graphics card belong to it" {
         assert export_seen(project, "web", export_wrap(bundle, "$one$one"), "") == "invalid GPU atlas"
         assert export_seen(project, "web", export_wrap(bundle, export_copied("1", raw.len(), raw)), "") == "invalid GPU atlas"
         assert export_seen(project, "web", export_wrap(bundle, export_copied("0", raw.len() + 1, raw)), "") == "invalid GPU atlas"
-        let strange = bake_gpu(export_noise(32, 32, 200), 1, 0, false)?
+        let strange = bake_gpu(kiln.fixtures.noise_png(32, 32, 200), 1, 0, false)?
         assert export_seen(project, "web", export_wrap(bundle, export_copied("0", strange.len(), strange)), "") == "damaged GPU atlas"
         let spoiled = raw.clone()
         spoiled[100] = spoiled[100] ^ 1
@@ -373,10 +339,10 @@ priv fn export_drawn(project: std.json.Value, module: [u8], more: str) -> str ne
 
 test "an adaptive page holds every picture once, in the order of its download" {
     provide { std.sys.MemFs } {
-        let module = kiln.base.deflated(html_noise(3000))
+        let module = kiln.base.deflated(kiln.fixtures.noise(3000))
         let halves: Vec<(str, str)> = []
         for (i, high) in [(1u64, 256u64), (2, 320)] {
-            let both = bake_gpu(export_noise(256, high, 9), 1, 1, true)?
+            let both = bake_gpu(kiln.fixtures.noise_png(256, high, 9), 1, 1, true)?
             let cut = 24 + kiln.base.u32_at(both, 16)
             halves.push((export_shown("mip$i", both[0..cut]), export_shown("picture$i", both[cut..])))
         }
@@ -435,12 +401,12 @@ priv fn export_test_painter() -> Vec<u8> {
 
 test "export: the painter and its inputs belong to the page, online and embedded" {
     provide { std.sys.MemFs } {
-        let game = kiln.base.deflated(html_noise(130))
+        let game = kiln.base.deflated(kiln.fixtures.noise(130))
         let code = export_beside_page(game, "bin")?
         let module = export_test_painter()
         let worker = kiln.base.deflated(module)
         let paint = export_beside_page(worker, "bin")?
-        let file = kiln.base.deflated(html_noise(3000))
+        let file = kiln.base.deflated(kiln.fixtures.noise(3000))
         let input = export_beside_page(file, "bin")?
         let project = export_moth(r#","pieces":{"painter":"painter","files":["book","copy"]}"#)
         let rows = "pieces:{files:[[${module.len()},\"$paint\"],[3e3,\"$input\"],[3e3,\"$input\"]]}"
@@ -468,10 +434,10 @@ test "export: the painter and its inputs belong to the page, online and embedded
 
 test "a site and its page name the same files" {
     provide { std.sys.MemFs } {
-        let png = export_noise(256, 256, 9)
+        let png = kiln.fixtures.noise_png(256, 256, 9)
         let both = bake_gpu(png, 1, 1, true)?
         let cut = 24 + kiln.base.u32_at(both, 16)
-        let module = kiln.base.deflated(html_noise(3000))
+        let module = kiln.base.deflated(kiln.fixtures.noise(3000))
         let code = export_beside_page(module, "bin")?
         let small = export_beside_page(both[0..cut], "mip")?
         let detail = export_beside_page(both[cut..], "rpi")?
@@ -495,16 +461,16 @@ test "a site and its page name the same files" {
         assert export_seen(export_moth(r#","music":{"tracks":["a"]}"#), "online", page, "") == "the page is missing pictures"
 
         // Anything that the page did not bring stops the check, and so does a file with another content.
-        let odd = export_beside_page(html_noise(9), "png")?
+        let odd = export_beside_page(kiln.fixtures.noise(9), "png")?
         assert export_seen(project, "online", page, "") == apart
         std.sys.Fs.remove("/out/site/$odd")?
-        path_put("/out/site/files/notes.txt", "x")?
+        kiln.fixtures.put_file("/out/site/files/notes.txt", "x")?
         assert export_seen(project, "online", page, "") == "Unexpected file or wrong hash at /out/site/files/notes.txt"
         std.sys.Fs.remove("/out/site/files/notes.txt")?
-        path_put("/out/site/more", "x")?
+        kiln.fixtures.put_file("/out/site/more", "x")?
         assert export_seen(project, "online", page, "") == "Expected only index.html and files/ in /out/site"
         std.sys.Fs.remove("/out/site/more")?
-        path_put("/out/site/$tune", "x")?
+        kiln.fixtures.put_file("/out/site/$tune", "x")?
         assert export_seen(project, "online", page, "") == "Unexpected file or wrong hash at /out/site/$tune"
         std.sys.Fs.remove("/out/site/$tune")?
         std.sys.Fs.symlink("/out/site/$detail", "/out/site/$tune")?
@@ -523,7 +489,7 @@ test "the compressor behind a receipt is the one that it names" {
 priv fn export_compared(target: str, info: str, sizes: str) -> str {
     let arch = if target == "web" { "wasm32" } else { "arm64" }
     let place = ExportTarget { name: target.clone(), arch, player: "", key: target.clone() }
-    try { export_measured(target, place, html_json(info), html_json(sizes))?; "fine" } catch { kiln.base.Invalid { message } => message }
+    try { export_measured(target, place, kiln.fixtures.json(info), kiln.fixtures.json(sizes))?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a package measures as its receipt says" {
@@ -548,11 +514,11 @@ test "a package measures as its receipt says" {
 
 priv fn export_written(target: str, more: str) -> std.json.Value {
     let base = r#""format":"rend.export.1","id":"org.example.moth","version":3,"renderer":"quads","controls":{"primary":4}"#
-    html_json("{$base,\"target\":\"$target\",\"file\":\"${export_named("Moth", target)}\",\"sha256\":\"${kiln.base.sha256_hex([])}\",$more}")
+    kiln.fixtures.json("{$base,\"target\":\"$target\",\"file\":\"${export_named("Moth", target)}\",\"sha256\":\"${kiln.base.sha256_hex([])}\",$more}")
 }
 
 priv fn export_fits(name: str, version: u64, info: std.json.Value) -> str {
-    let project = html_json(r#"{"id":"org.example.moth","title":"Moth","renderer":"quads","controls":{"primary":4}}"#)
+    let project = kiln.fixtures.json(r#"{"id":"org.example.moth","title":"Moth","renderer":"quads","controls":{"primary":4}}"#)
     match export_receipted(project, version, name, info) { .Some(one) => "${one.name} ${one.arch} ${one.player} ${one.key}", .None => "none" }
 }
 
@@ -567,31 +533,31 @@ test "a receipt fits its folder, its game and its version" {
     assert export_fits("macos-arm64", 3, export_written("macos", r#""arch":"arm64","player":"blood""#)) == "none"
     assert export_fits("web", 4, web) == "none"
     for (from, to) in [("moth", "mole"), ("quads", "stage"), (":4", ":5"), ("export.1", "export.2"), (kiln.base.sha256_hex([])[0..9].clone(), "nothexatx"), ("index.html", "../x")] {
-        assert export_fits("web", 3, html_json(web.encode().replace(from, to))) == "none"
+        assert export_fits("web", 3, kiln.fixtures.json(web.encode().replace(from, to))) == "none"
     }
 }
 
 priv fn export_owned(target: str) -> str needs { std.sys.Fs } {
     let artifact = "/out/v1/$target/${export_named("Moth", target)}"
-    try { if export_ours(html_json(r#"{"id":"moth"}"#), target, artifact, "/out/v1/$target/receipt.json")? { "ours" } else { "not ours" } }
+    try { if export_ours(kiln.fixtures.json(r#"{"id":"moth"}"#), target, artifact, "/out/v1/$target/receipt.json")? { "ours" } else { "not ours" } }
         catch { kiln.base.Invalid { message } => message }
 }
 
 test "an export replaces only its own untouched work" {
     provide { std.sys.MemFs } {
         assert export_owned("web") == "ours"
-        path_put("/out/v1/web/index.html", "page")?
+        kiln.fixtures.put_file("/out/v1/web/index.html", "page")?
         assert export_owned("web") == "not ours"
         let hash = kiln.base.sha256_hex(std.bytes.of_str("page"))
-        path_put("/out/v1/web/receipt.json", "{\"format\":\"rend.export.1\",\"id\":\"moth\",\"sha256\":\"$hash\"}")?
+        kiln.fixtures.put_file("/out/v1/web/receipt.json", "{\"format\":\"rend.export.1\",\"id\":\"moth\",\"sha256\":\"$hash\"}")?
         assert export_owned("web") == "ours"
-        path_put("/out/v1/web/index.html", "page!")?
+        kiln.fixtures.put_file("/out/v1/web/index.html", "page!")?
         assert export_owned("web") == "not ours"
         std.sys.Fs.remove("/out/v1/web/index.html")?
         assert export_owned("web") == "ours"
-        path_put("/out/v1/web/receipt.json", r#"{"format":"rend.export.1","id":"mole"}"#)?
+        kiln.fixtures.put_file("/out/v1/web/receipt.json", r#"{"format":"rend.export.1","id":"mole"}"#)?
         assert export_owned("web") == "not ours"
-        path_put("/out/v1/web/receipt.json", "{")?
+        kiln.fixtures.put_file("/out/v1/web/receipt.json", "{")?
         assert export_owned("web") == "not ours"
     }
 }
@@ -601,26 +567,26 @@ priv fn export_release() -> str needs { std.sys.Fs } { try { export_kind("/out/v
 test "a release holds sessions or compact cartridges" {
     provide { std.sys.MemFs } {
         assert export_release() == ""
-        path_put("/out/v1/web/receipt.json", r#"{"controls":{"primary":4}}"#)?
-        path_put("/out/v1/.stage-1/receipt.json", r#"{"controls":"tap"}"#)?
-        path_put("/out/v1/notes.txt", "x")?
+        kiln.fixtures.put_file("/out/v1/web/receipt.json", r#"{"controls":{"primary":4}}"#)?
+        kiln.fixtures.put_file("/out/v1/.stage-1/receipt.json", r#"{"controls":"tap"}"#)?
+        kiln.fixtures.put_file("/out/v1/notes.txt", "x")?
         std.sys.Fs.make_dir_all("/out/v1/online")?
         assert export_release() == "session"
         assert export_folders("/out/v1")? == ["online", "web"]
-        path_put("/out/v1/online/receipt.json", r#"{"controls":"tap"}"#)?
+        kiln.fixtures.put_file("/out/v1/online/receipt.json", r#"{"controls":"tap"}"#)?
         assert export_release() == "A release cannot mix sessions with compact cartridges"
-        path_put("/out/v1/online/receipt.json", "{")?
+        kiln.fixtures.put_file("/out/v1/online/receipt.json", "{")?
         assert export_release() == "/out/v1/online/receipt.json is not JSON"
     }
 }
 
 priv fn export_parted(known: ExportFirst, play: [str]) -> str {
-    try { export_agrees(html_json(r#"{"policies":["pilot","still"]}"#), known, play)?; "fine" } catch { kiln.base.Invalid { message } => message }
+    try { export_agrees(kiln.fixtures.json(r#"{"policies":["pilot","still"]}"#), known, play)?; "fine" } catch { kiln.base.Invalid { message } => message }
 }
 
 test "a check says where two packages part" {
     let known = ExportFirst { name: "web", art: [], play: ["rules 7", "0 1 600 aa", "2 1 600 bb"] }
-    let project = html_json(r#"{"policies":["pilot","still"]}"#)
+    let project = kiln.fixtures.json(r#"{"policies":["pilot","still"]}"#)
     assert export_parted(known, known.play) == "fine"
     assert export_parted(known, ["rules 8", "0 1 600 aa", "2 1 600 bb"]) == "diverged from web, which plays by other rules"
     assert export_parted(known, ["rules 7", "0 1 600 ab", "2 1 600 bb"]) == "diverged from web by tick 600 of seed 1, ${typed_policy(project, 0)}"
@@ -633,23 +599,23 @@ test "a check says where two packages part" {
 test "an export says how large it is and what it opens with" {
     let web = ExportTarget { name: "web", arch: "wasm32", player: "", key: "web" }
     let base = r#""artifact":"/out/index.html","downloadBytes":1234567,"compressedBytes":9000,"shellBytes":800"#
-    assert export_words(.Null, web, html_json("{$base}")) ==
+    assert export_words(.Null, web, kiln.fixtures.json("{$base}")) ==
         "/out/index.html\n  1,234,567 bytes, 9,000 with gzip, including 800 for the player\n"
     let online = ExportTarget { name: "online", arch: "wasm32", player: "", key: "online" }
     let opened = r#""initialBytes":1500,"opening":{"page":1000,"code":500}"#
     let first = "  1,500 bytes to open the game, page 1,000, code 500\n"
     let head = "/out/index.html\n  1,234,567 bytes, including 800 for the player\n"
-    assert export_words(.Null, online, html_json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000}}")) ==
+    assert export_words(.Null, online, kiln.fixtures.json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000}}")) ==
         "$head$first  4,000 bytes more for the 3 pictures that the game asks for in its first second\n"
-    assert export_words(html_json(r#"{"messages":{"adapter":"a.mjs"}}"#), online, html_json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000}}")) ==
+    assert export_words(kiln.fixtures.json(r#"{"messages":{"adapter":"a.mjs"}}"#), online, kiln.fixtures.json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000}}")) ==
         "$head$first  4,000 bytes more for the 3 pictures that the game asks for in its first second, before its server has said anything\n"
-    assert export_words(.Null, online, html_json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000,\"prefetchBytes\":50}}")) ==
+    assert export_words(.Null, online, kiln.fixtures.json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000,\"prefetchBytes\":50}}")) ==
         "$head$first  Up to 4,000 more bytes in the first second for 3 requested pictures and 50 bytes of predicted previews\n"
 }
 
 test "a failed export knows the game whatever else was typed" {
     for (line, game) in [("moth", "moth"), ("check ../moth --runs 3", "../moth"), ("--targets web,online ./moth --json", "./moth"), ("--out=/x moth", "moth"),
         ("check", ""), ("--json", ""), ("moth --wrong", "moth"), ("--version", ""), ("check check", "check")] {
-        assert export_named_game(play_split(line)) == game
+        assert export_named_game(kiln.fixtures.split_args(line)) == game
     }
 }
