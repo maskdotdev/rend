@@ -7,7 +7,7 @@ namespace kiln.riftfall
 priv fn rift_said(args: [str]) -> str {
     let ask = try { rift_asked(args)? } catch { kiln.base.Invalid { message } => { return message } }
     let out: Vec<str> = [word.clone() for word in ask.words]
-    for name in ask.given { out.push("$name=${ask.text(name)}") }
+    for name in ask.given { out.push("$name=${rift_text(ask, name)}") }
     if ask.help { out.push("help") }
     std.text.join(out, " ")
 }
@@ -33,9 +33,9 @@ test "riftfall: an option that it does not know or cannot read is refused" {
 
 test "riftfall: numbers name their range" {
     let ask = rift_asked(["fork", "a.rfr", "--draft", "8", "--card", "x"])?
-    let draft = try { "${ask.number("draft", "1", 1, 7)?}" } catch { kiln.base.Invalid { message } => message }
-    let card = try { "${ask.number("card", "", 1, 3)?}" } catch { kiln.base.Invalid { message } => message }
-    let ticks = try { "${ask.number("ticks", "300", 8, 3600)?}" } catch { kiln.base.Invalid { message } => message }
+    let draft = try { "${rift_number(ask, "draft", "1", 1, 7)?}" } catch { kiln.base.Invalid { message } => message }
+    let card = try { "${rift_number(ask, "card", "", 1, 3)?}" } catch { kiln.base.Invalid { message } => message }
+    let ticks = try { "${rift_number(ask, "ticks", "300", 8, 3600)?}" } catch { kiln.base.Invalid { message } => message }
     assert draft == "--draft must be a whole number from 1 to 7"
     assert card == "--card must be a whole number from 1 to 3"
     assert ticks == "300"

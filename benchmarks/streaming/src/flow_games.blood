@@ -22,7 +22,10 @@ priv const FLOW_PAINT: str = r#"(async (shrine, coast, atlas) => {
 /// The folder with six pages: two opaque scenes, a real atlas, text, a mirrored scene and one that is tiny.
 priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let from: Vec<str> = ["$root/$file" for file in ["examples/foxfire/assets/shrine.webp", "tests/fixtures/stage/coast.webp", "examples/foxfire/assets/atlas.png"]]
-    kiln.host.kept_folder("$root/.rend/qa/flow-art", "The artwork", || kiln.host.kept_hash([kiln.host.kept_contents(from)? ?? "", FLOW_PAINT.clone()]), { dir =>
+    let dot = std.Vec.zeroed_u8(256)
+    for i in 0..64u64 { std.bytes.store_u32_le_slice(mut dot, 4 * i, 0xff1018e0) }
+    let tiny = kiln.play.sheet_png(8, 8, dot, 4)
+    kiln.host.kept_folder("$root/.rend/qa/flow-art", "The artwork", || kiln.host.kept_hash([kiln.host.kept_contents(from)? ?? "", FLOW_PAINT.clone(), kiln.base.sha256_hex(tiny)]), { dir =>
         let sources: Vec<str> = ["\"${kiln.base.base64(kiln.host.read_bytes(file)?)}\"" for file in from]
         let c = kiln.host.chrome_open("chromium")?
         let painted = try {
@@ -33,9 +36,7 @@ priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         let pages = match painted { .Ok(pages) => pages.split(","), .Err(kiln.base.Invalid { message }) => fail flow_wrong("$message$left") }
         if pages.len() != 5 { fail flow_wrong("Chromium painted ${pages.len()} pages") }
         for i in 0..5u64 { kiln.host.publish("$dir/${FLOW_FILES[i]}", kiln.base.unbase64(pages[i]) ?? fail flow_wrong("Chromium painted no picture"))? }
-        let dot = std.Vec.zeroed_u8(256)
-        for i in 0..64u64 { std.bytes.store_u32_le_slice(mut dot, 4 * i, 0xff1018e0) }
-        kiln.host.publish("$dir/6.png", kiln.play.sheet_png(8, 8, dot, 4))?
+        kiln.host.publish("$dir/6.png", tiny)?
     })?
 }
 

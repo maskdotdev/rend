@@ -38,7 +38,7 @@ priv const RIFT_HELP: str = "Check the arguments with ./rend riftfall --help"
 /// An hour of inputs and their header.
 priv const RIFT_LONGEST: u64 = 24 + 216000 * 8
 
-pub struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str, str>, help: bool = false }
+priv struct RiftAsk { words: Vec<str> = [], given: Vec<str> = [], values: Map<str, str>, help: bool = false }
 
 pub fn command(root: str, cwd: str, args: [str])
     -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
@@ -73,9 +73,9 @@ priv fn rift_asked(args: [str]) -> RiftAsk fails { kiln.base.Invalid } {
     ask
 }
 
-pub fn RiftAsk.text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
+priv fn rift_text(ask: RiftAsk, name: str) -> str { ask.values.lookup(name) ?? "" }
 
-pub fn RiftAsk.number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
+priv fn rift_number(ask: RiftAsk, name: str, usual: str, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {
     kiln.play.play_whole(ask.values.lookup(name) ?? usual, name, min, max)?
 }
 
@@ -98,11 +98,11 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     if !kiln.base.among(["web", "native", "both"], target) && !(command == "replay" && target == "headless") {
         fail kiln.base.Invalid { message: "Invalid --target" }
     }
-    let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
-    let save = kiln.host.new_place(cwd, ask.text("save"))?
+    let seed: Option<u64> = if ask.values.contains("seed") { .Some(rift_number(ask, "seed", "", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
+    let save = kiln.host.new_place(cwd, rift_text(ask, "save"))?
     let game = kiln.deliver.launch_game(root, "riftfall")?
 
-    if command == "build" { return rift_build(root, cwd, game, target, ask.text("out"))? }
+    if command == "build" { return rift_build(root, cwd, game, target, rift_text(ask, "out"))? }
     if command == "native" || command == "web" { return kiln.deliver.launch_start(root, game, command, kiln.deliver.Launch { seed })? }
     if command == "demo" {
         if save == "" { return kiln.deliver.launch_start(root, game, target, kiln.deliver.Launch { seed, demo: true })? }
@@ -119,11 +119,11 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     let policy: Option<u64> = .None
     for i in 0..names.len() { if names[i] == (ask.values.lookup("policy") ?? "scout") { policy = .Some(i) } }
     let chosen = policy ?? fail kiln.base.Invalid { message: "Unknown policy. Choose ${std.text.join(names, ", ")}" }
-    let ticks = if command == "rescue" { ask.number("ticks", "300", 8, 3600)? } else { ask.number("ticks", "14400", 1, 36000)? }
+    let ticks = if command == "rescue" { rift_number(ask, "ticks", "300", 8, 3600)? } else { rift_number(ask, "ticks", "14400", 1, 36000)? }
     if command == "playtest" {
-        let count = ask.number("trials", "1", 1, 100000)?
+        let count = rift_number(ask, "trials", "1", 1, 100000)?
         let cores = std.num.max(1u64, kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1"))
-        let jobs = ask.number("jobs", "${std.num.min(count, std.num.min(8u64, cores))}", 1, std.num.min(64u64, count))?
+        let jobs = rift_number(ask, "jobs", "${std.num.min(count, std.num.min(8u64, cores))}", 1, std.num.min(64u64, count))?
         if save != "" && count != 1 { fail kiln.base.Invalid { message: "Save a single run by seed." } }
         let first = seed ?? 1
         if first + count - 1 > kiln.play.PLAY_SEEDS { fail kiln.base.Invalid { message: "Seed range overflows u32." } }
@@ -133,9 +133,9 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     }
 
     if ask.words.len() < 2 { fail kiln.base.Invalid { message: RIFT_HELP } }
-    let draft = if command == "fork" { ask.number("draft", "", 1, 7)? } else { ask.number("draft", "1", 1, 7)? }
-    let card = if command == "fork" { ask.number("card", "", 1, 3)? } else { 0u64 }
-    if rematch && ask.text("target") == "headless" { fail kiln.base.Invalid { message: "Choose web or native for interactive practice." } }
+    let draft = if command == "fork" { rift_number(ask, "draft", "", 1, 7)? } else { rift_number(ask, "draft", "1", 1, 7)? }
+    let card = if command == "fork" { rift_number(ask, "card", "", 1, 3)? } else { 0u64 }
+    if rematch && rift_text(ask, "target") == "headless" { fail kiln.base.Invalid { message: "Choose web or native for interactive practice." } }
     if command == "replay" && save != "" && ask.values.contains("target") {
         fail kiln.base.Invalid { message: "Use --save alone to export a playable HTML replay." }
     }
