@@ -20,7 +20,7 @@ priv fn paint_of(quads: Vec<Vec<u64>>, boxes: Vec<u64>) -> Vec<f64> {
     for edge in boxes { words.push(edge * 256) }
     let bytes: Vec<u8> = []
     for word in words { for n in 0..4u64 { bytes.push((word >> 8 * n & 255).to_u8()) } }
-    let sums = Vec.filled(256, 0.0)
+    let sums: Vec<f64> = Vec.filled(256, 0.0)
     paint_add(bytes, mut sums)
     sums
 }
@@ -42,8 +42,8 @@ test "paint: a clip box cuts, and what is turned counts whole" {
 }
 
 test "paint: letters and round boxes each have their own name" {
-    let sums = Vec.filled(256, 0.0)
-    for (kind, share) in [(0u64, 1.0), (6, 2.0), (7, 4.0), (128, 8.0)] { sums[kind] = share }
+    let sums: Vec<f64> = Vec.filled(256, 0.0)
+    for (kind, share) in [(0u64, 1.0f64), (6, 2.0), (7, 4.0), (128, 8.0)] { sums[kind] = share }
     let told = paint_told(sums, 1).encode()
     for name in ["solids", "letters", "round boxes", "material 0"] { assert told.split("\"$name\"").len() == 2 }
 }
