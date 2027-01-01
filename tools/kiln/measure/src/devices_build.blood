@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // Builds what `./rend devices` sends to a device: one folder with the course, and a small C program or library around the
 // machine code of the game. devices_apps.blood packs some of them into apps.
@@ -82,7 +82,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     let sources: Vec<str> = ["$root/$file" for file in DEVICE_SOURCES]
     let dir = kiln.host.kept_folder("$root/.rend/pixels/$name/devices", title, || {
         let rows: Vec<str> = [header.clone(), kiln.base.short_hex(std.crypto.sha256(bytes)), kiln.base.short_hex(std.crypto.sha256(painted)), kiln.host.kept_contents(sources)? ?? ""]
-        rows.push(kiln.host.package_code(root, "kiln.deliver")?)
+        rows.push(kiln.host.package_code(root, "kiln.measure")?)
         kiln.host.kept_hash(rows)[..24].clone()
     }, { stage =>
         kiln.host.write_text("$stage/project.h", header)?

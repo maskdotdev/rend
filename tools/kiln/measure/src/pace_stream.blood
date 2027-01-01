@@ -1,7 +1,7 @@
 // What a measured page reports about painted pieces and a library: how often something was missing, what lies on the card and what was
 // sent there. And the files beside the page, which this computer counts itself. A page cannot see the memory of a graphics card, so
 // the bytes on it are those of the textures that the player asked for.
-namespace kiln.deliver
+namespace kiln.measure
 
 // A row of the page: the picture it belongs to from 1, or 0 before measuring, then milliseconds since the page opened. Empty and
 // missing places have nothing to show, unfinished and unsharp ones something coarser.

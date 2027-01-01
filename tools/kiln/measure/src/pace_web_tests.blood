@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 test "pace: browser rows survive intact but host fields cannot come from the page" {
     let text = r#"{"rows":[[17.125,1,2,3,4]],"card":[0.25],"gpu":"test\nGPU","size":[640,480],"quick":true,"hidden":false,"pictured":true,"ticks":60,"screen":[1280,960],"ratio":2,"build":"wrong","on":"mac","host":{"physical":true},"replay":{"hash":7,"ticks":64},"startup":{"firstPicture":54,"clock":"\tstart","other":2}}"#

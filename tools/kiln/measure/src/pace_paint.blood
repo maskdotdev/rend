@@ -1,6 +1,6 @@
 // How many times the game paints its screen and whether a fast display gets pictures between ticks.
 // Record the first policy once, then ask the full session for both pictures at each sampled tick.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn pace_bot(job: PaceJob) -> kiln.base.Recording
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {

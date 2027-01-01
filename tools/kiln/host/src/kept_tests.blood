@@ -64,3 +64,29 @@ test "kept: the launcher sees every edit of a source and none of a test" {
         assert (package_code(root, "low")?, package_code(root, "high")?) == was
     }
 }
+
+/// The lines of a package that name a finished build after another package alone.
+priv fn kept_strays(name: str, text: str) -> Vec<str> {
+    [line.trim().clone() for line in text.split("\n") if line.contains("package_code(") && line.contains("\"kiln.") && !line.contains("\"$name\"")]
+}
+
+// The name stands in text, so the compiler does not notice when a file moves. Its builds would then outlive an edit of it.
+test "kept: each package names its builds after itself" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let seen = 0u64
+        for home in code_homes(root)? {
+            let name = "kiln.${home[home.rfind("/")? + 1..]}"
+            for entry in list("$root/$home/src")? {
+                if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
+                let text = read_text("$root/$home/src/${entry.name}")?
+                if text.contains("package_code(root, \"") { seen += 1 }
+                let strays = kept_strays(name, text)
+                if !strays.is_empty() { std.sys.Stdio.eprintln("$home/src/${entry.name}: ${strays[0]}") }
+                assert strays.is_empty()
+            }
+        }
+        assert seen > 4
+        assert kept_strays("kiln.measure", "rows.push(kiln.host.package_code(root, \"kiln.deliver\")?)").len() == 1
+    }
+}

@@ -1,11 +1,11 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // Small programs stand in for a browser here, so these run on computers without one.
 
 /// Writes such a program into the folder. It hears orders on its third pipe and answers on its fourth.
 priv fn drive_planted(folder: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.path.join(folder, "browser")
-    probe_program(file, "#!/bin/sh\n$text\n")?
+    kiln.fixtures.program(file, "#!/bin/sh\n$text\n")?
     file
 }
 

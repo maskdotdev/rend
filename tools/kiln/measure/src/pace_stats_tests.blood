@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn pace_test_result(text: str) -> std.json.Value fails { std.json.Bad } {
     let found = std.json.Value.parse(text)?

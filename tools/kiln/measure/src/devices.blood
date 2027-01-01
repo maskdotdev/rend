@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // ./rend devices: plays one fixed course of a game on many devices and compares what became of it: the world after every tick,
 // the state of the session after every tick and every tenth picture. Nothing here is close enough. A device agrees when every
@@ -108,7 +108,7 @@ priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { kiln.base.Inva
 
 /// The settings of the games and what commands call them.
 priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value, str)> needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
-    let found = share_games(root, cwd, asked)?
+    let found = kiln.deliver.share_games(root, cwd, asked)?
     let out: Vec<(std.json.Value, str)> = []
     for one in found {
         let game = kiln.build.Found { name: one.name.clone(), home: one.home.clone() }
@@ -412,7 +412,7 @@ priv fn devices_run(root: str, jobs: Vec<DeviceJob>, on: Vec<str>, asked: Device
 }
 
 priv fn devices_keep(mut results: Vec<DeviceEntry>, entry: DeviceEntry, quiet: bool) needs { std.sys.Stdio } {
-    if !quiet { share_print(devices_line(entry)) }
+    if !quiet { kiln.deliver.share_print(devices_line(entry)) }
     results.push(entry.clone())
 }
 

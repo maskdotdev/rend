@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 priv fn devices_told(args: [str]) -> str {
     try {

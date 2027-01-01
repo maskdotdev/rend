@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // The identity of a complete run. `more` can repeat a field, and the last one counts.
 priv fn proof_test_pace(gaps: [f64], ticks: u64, more: str) -> str {

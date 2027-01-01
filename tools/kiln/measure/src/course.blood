@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // Makes the course of `./rend devices` and plays it in the module of the game, by the WebAssembly machine of this package. No
 // device decides anything after that, so a bot may use floating point and a clock may run as it likes.

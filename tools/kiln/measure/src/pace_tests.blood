@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 test "pace: a window needs an installed browser, and seconds and ports have bounds" {
     let usual = pace_options(["coin"])?

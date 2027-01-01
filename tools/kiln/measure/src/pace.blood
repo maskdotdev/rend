@@ -1,6 +1,6 @@
 // ./rend pace. One player at a time gets the whole computer. A device that opens the page itself
 // reports what it saw, never the load or identity of the computer serving that page.
-namespace kiln.deliver
+namespace kiln.measure
 
 priv const PACE_USAGE: str = "Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--touch] [--files FOLDER] [--json]
        ./rend pace GAME --from FILE --hardware physical|simulator [--device MODEL] [--os VERSION] [--power MODE] [--json]

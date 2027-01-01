@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.measure
 
 // The devices of `./rend devices` that a program on this computer starts and that print what they played: machine code here, on
 // Windows and on phones, and the interpreter.

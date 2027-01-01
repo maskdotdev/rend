@@ -123,7 +123,7 @@ priv fn run(args: [str]) -> u8
     if args.len() >= 3 && args[2] == "riftfall" { return kiln.riftfall.command(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "siege" { return kiln.siege.command(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "ota" { return kiln.deliver.ota_command(args[0], args[1], args[3..]) }
-    if args.len() >= 3 && args[2] == "pace" { return kiln.deliver.pace_command(args[0], args[1], args[3..]) }
+    if args.len() >= 3 && args[2] == "pace" { return kiln.measure.pace_command(args[0], args[1], args[3..]) }
     try {
         if args.len() == 3 && args[2] == "wasm-calls" {
             let input = std.sys.Stdio.read_all_bytes(256 << 20)?
@@ -176,7 +176,7 @@ priv fn run(args: [str]) -> u8
         if args.len() >= 3 && kiln.base.among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
                 else if kiln.base.among(["fork", "replay", "inspect"], args[2]) { kiln.deliver.recording_command(args[0], args[1], args[2], kiln.build.diagnose_args(args)[3..])? }
-                else if args[2] == "proof" { kiln.deliver.proof_command(args[0], args[1], args[3..])? }
+                else if args[2] == "proof" { kiln.measure.proof_command(args[0], args[1], args[3..])? }
                 else { kiln.play.assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
@@ -186,7 +186,7 @@ priv fn run(args: [str]) -> u8
             return 0
         }
         if args.len() >= 3 && args[2] == "devices" {
-            let result = provide { std.sys.Env.Snapshot } { kiln.deliver.devices_command(args[0], args[1], args[3..])? }
+            let result = provide { std.sys.Env.Snapshot } { kiln.measure.devices_command(args[0], args[1], args[3..])? }
             std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
             return result.1
         }
