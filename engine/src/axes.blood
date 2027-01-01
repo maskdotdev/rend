@@ -66,6 +66,7 @@ fn axes_pair(x: i32, y: i32) -> u32 {
 
 /// Leaves a message from word 5 when the world knows something else, and returns its length or 0.
 pub fn axes_take(mut a: [u32]) -> u32 {
+    if (a[0] | a[1] | a[2] | a[3] | a[4]) == 0 { return 0 } // at rest, and the world knows
     let sticks = axes_steps(a[0], a[3]) | axes_steps(a[1], a[3] >> 16) << 16
     let triggers = axes_steps(a[2], a[4])
     if sticks == a[3] && triggers == a[4] { return 0 }
@@ -97,6 +98,7 @@ pub fn axes_heard(batch: [u32], mut a: [u32]) {
         if batch[at] == AXES {
             a[3] = batch[at + 2]
             a[4] = batch[at + 3]
+            return // a batch has at most one
         }
         at += 2 + batch[at + 1].to_u64()
     }

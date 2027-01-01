@@ -12,10 +12,9 @@ static void axes_look(void) {
 #ifdef REND_TYPING
     if (editing) return;
 #endif
-    int32_t now[PADS][6];
-    pixel_pad_axes(now);
-    for (unsigned i = 0; i < PADS; i++)
-        rend_axes_pad(now[i][0], now[i][1], now[i][2], now[i][3], now[i][4], now[i][5], axes, AXES);
+    int32_t now[6];
+    for (int i = 0; i < PADS; i++)
+        if (pixel_pad_axes(i, now)) rend_axes_pad(now[0], now[1], now[2], now[3], now[4], now[5], axes, AXES);
 }
 
 // Puts what changed behind the messages of a tick.
@@ -27,7 +26,7 @@ static uint32_t axes_take(void) {
 }
 
 // This tick counted, also one of a recording.
-static void axes_heard(uint32_t n) { rend_axes_heard(history + INBOX, n, axes, AXES); }
+static void axes_heard(uint32_t n) { if (n) rend_axes_heard(history + INBOX, n, axes, AXES); }
 
 // A new world knows of none.
 static void axes_open(void) { memset(axes + AXES_KNOWN, 0, (AXES_MESSAGE - AXES_KNOWN) * sizeof *axes); }

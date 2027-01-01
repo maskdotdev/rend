@@ -27,6 +27,7 @@ uint32_t pixel_pad(void);
 static inline uint32_t pixel_pad(void) { return 0; }
 #endif
 #ifdef REND_AXES
-// Each pad's left and right stick, to the right and down from -32767 to 32767, then both triggers from 0. A free slot has zeros.
-void pixel_pad_axes(int32_t axes[PADS][6]);
+// A pad's left and right stick, to the right and down from -32767 to 32767, then both triggers from 0. False while all of them rest,
+// as in a free slot.
+bool pixel_pad_axes(int slot, int32_t axes[6]);
 #endif

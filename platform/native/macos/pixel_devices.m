@@ -218,7 +218,8 @@ static uint32_t pad_held[PADS];
 static _Atomic uint64_t pad_sticks[PADS];
 static _Atomic uint32_t pad_triggers[PADS];
 
-static uint64_t pad_half(float value) { return (uint16_t)(int16_t)(fminf(fmaxf(value, -1), 1) * 32767); }
+// What is no number rests, as in a page.
+static uint64_t pad_half(float value) { return isfinite(value) ? (uint16_t)(int16_t)(fminf(fmaxf(value, -1), 1) * 32767) : 0; }
 
 // On pad_queue. GameController counts up, and the game down. Pass nil for a pad that is gone.
 static void update_axes(int slot, GCExtendedGamepad *g) {
@@ -229,13 +230,12 @@ static void update_axes(int slot, GCExtendedGamepad *g) {
                           memory_order_relaxed);
 }
 
-void pixel_pad_axes(int32_t axes[PADS][6]) {
-    for (int i = 0; i < PADS; i++) {
-        const uint64_t sticks = atomic_load_explicit(&pad_sticks[i], memory_order_relaxed);
-        const uint32_t triggers = atomic_load_explicit(&pad_triggers[i], memory_order_relaxed);
-        for (int j = 0; j < 4; j++) axes[i][j] = (int16_t)(sticks >> 16 * j);
-        for (int j = 0; j < 2; j++) axes[i][4 + j] = (int16_t)(triggers >> 16 * j);
-    }
+bool pixel_pad_axes(int slot, int32_t axes[6]) {
+    const uint64_t sticks = atomic_load_explicit(&pad_sticks[slot], memory_order_relaxed);
+    const uint32_t triggers = atomic_load_explicit(&pad_triggers[slot], memory_order_relaxed);
+    for (int i = 0; i < 4; i++) axes[i] = (int16_t)(sticks >> 16 * i);
+    for (int i = 0; i < 2; i++) axes[4 + i] = (int16_t)(triggers >> 16 * i);
+    return sticks | triggers;
 }
 #else
 static inline void update_axes(int slot, GCExtendedGamepad *g) { (void)slot; (void)g; }
@@ -295,7 +295,8 @@ static void attach_pad(GCController *pad) {
         pads[slot] = pad;
         g.valueChangedHandler = ^(GCExtendedGamepad *changed, GCControllerElement *element) {
             (void)element;
-            if (!pads[slot]) return;
+            // A block of the pad before can still wait here when another one has its slot.
+            if (!pads[slot] || changed.controller != pads[slot]) return;
             update_axes(slot, changed);
             update_pad(slot, pad_bits(changed));
         };

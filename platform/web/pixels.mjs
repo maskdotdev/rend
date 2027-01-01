@@ -63,7 +63,7 @@ const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
-let axesAt, axes; // the controllers as engine/src/axes.blood keeps them for a host
+let axesAt, axes, axesNews; // the controllers and a message, as engine/src/axes.blood keeps them for a host
 let reelAt, reelWords; // where the game writes the newest piece of a recording in pieces
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
@@ -90,7 +90,7 @@ function look() {
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
-  if (@AXES@) axes = new Uint32Array(buffer, axesAt, 9);
+  if (@AXES@) axes = new Uint32Array(buffer, axesAt, 9), axesNews = axes.subarray(5);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
@@ -266,12 +266,14 @@ function readPads() {
   let pads, pressed = 0, keys = 0;
   try { pads = navigator.getGamepads?.(); } catch { return 0; }
   if (!pads) return 0;
+  // Whoever types does not steer.
+  const steers = @AXES@ && !(@TYPING@ && document.activeElement?.closest("#fields"));
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
-    // Whoever types does not steer. WebAssembly takes anything that is no number as 0.
-    if (@AXES@ && !(@TYPING@ && document.activeElement?.closest("#fields"))) {
+    // None of these calls allocates, so no view is lost. WebAssembly takes anything that is no number as 0.
+    if (@AXES@ && steers) {
       const [a, b, c, d] = pad.axes, { 6: left, 7: right } = pad.buttons, full = 32767;
-      ask("rend_axes_pad", a * full, b * full, c * full, d * full, left?.value * full, right?.value * full, axesAt, 9);
+      game.rend_axes_pad(a * full, b * full, c * full, d * full, left?.value * full, right?.value * full, axesAt, 9);
     }
     for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) {
       pressed |= 1 << i;
@@ -528,7 +530,7 @@ function step(delay, input, restoring) {
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
-    if (@AXES@ && !demo && !input && ask("rend_axes_take", axesAt, 9)) messages.add(axes.subarray(5), 4);
+    if (@AXES@ && !demo && !input && game.rend_axes_take(axesAt, 9)) messages.add(axesNews, 4);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
@@ -557,7 +559,7 @@ function step(delay, input, restoring) {
     else fingers.interrupt();
   }
   if (@AXES@ && flags & RECORD && messages.length) {
-    ask("rend_axes_heard", historyAt + 4 * (34 + project.messages.words), messages.length, axesAt, 9);
+    game.rend_axes_heard(historyAt + 4 * (34 + project.messages.words), messages.length, axesAt, 9);
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();

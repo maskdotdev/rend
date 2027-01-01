@@ -590,6 +590,22 @@ static uint32_t queue_wheel(Player *p, uint32_t *data) {
 }
 #endif
 
+#ifdef REND_AXES
+// Looks at the controller right before a live tick. While it rests and the world knows so, this never enters the game.
+static uint32_t queue_axes(Player *p, uint32_t at) {
+    uint32_t now[6] = {0}, pushed = 0;
+    if (p->controller && !p->away) for (int i = 0; i < 6; ++i) // Sticks, then triggers.
+        pushed |= now[i] = (uint32_t)(int32_t)SDL_GetGamepadAxis(p->controller, (SDL_GamepadAxis)i);
+    uint32_t *a = vm_view(p->game, p->axes);
+    memset(a, 0, AXES_KNOWN * sizeof *a);
+    if (!(pushed | a[AXES_KNOWN] | a[AXES_KNOWN + 1])) return 0;
+    if (pushed) CALL(VM_AXES_PAD, now[0], now[1], now[2], now[3], now[4], now[5], PART(p->axes));
+    const uint32_t news = CALL(VM_AXES_TAKE, PART(p->axes));
+    memcpy(vm_view(p->game, p->history) + at, vm_view(p->game, p->axes) + AXES_MESSAGE, news * sizeof *a);
+    return news;
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
     if (p->source == RECORDING) {
@@ -619,10 +635,8 @@ static bool step(Player *p) {
 #endif
 #ifdef REND_AXES
     if (p->source == PLAYER) {
-        const uint32_t news = CALL(VM_AXES_TAKE, PART(p->axes));
+        n += queue_axes(p, INBOX + n);
         h = vm_view(p->game, p->history);
-        memcpy(h + INBOX + n, vm_view(p->game, p->axes) + AXES_MESSAGE, news * sizeof *h);
-        n += news;
     }
 #endif
 #ifdef REND_STREAM
@@ -738,14 +752,6 @@ static uint32_t heading(float x, float y, float dead) {
 
 static void pads(Player *p) {
     SDL_Gamepad *pad = p->controller;
-#ifdef REND_AXES
-    memset(vm_view(p->game, p->axes), 0, AXES_KNOWN * sizeof(uint32_t));
-    if (pad && !p->away) {
-        uint32_t now[6];
-        for (int i = 0; i < 6; ++i) now[i] = (uint32_t)(int32_t)SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i); // Sticks, then triggers.
-        CALL(VM_AXES_PAD, now[0], now[1], now[2], now[3], now[4], now[5], PART(p->axes));
-    }
-#endif
     if (!pad || p->source != PLAYER) return;
     static const SDL_GamepadButton buttons[] = {
         SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
