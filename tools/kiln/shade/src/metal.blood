@@ -22,7 +22,7 @@ template <typename T, int N> matrix<T, N, N> rend_over(matrix<T, N, N> m, matrix
 /// Follows the prelude only where a shader reads a stack of pictures.
 priv const METAL_STACK: str = r#"struct Pictures { texture2d_array<float> pixels; sampler how; };
 // GL takes the nearest picture and Metal cuts the number off.
-static float4 rend_layer(Pictures from, float3 at, float copy) { return from.pixels.sample(from.how, at.xy, uint(max(floor(at.z + 0.5f), 0.0f)), level_of(copy)); }
+static float4 rend_layer(Pictures from, float3 at, float copy) { return from.pixels.sample(from.how, at.xy, uint(max(floor(at.z + 0.5f), 0.0f)), level(copy)); }
 "#
 
 /// Both shaders as pairs of a file name and its text, and what their host supplies: `attributes` and `uniforms` as pairs
