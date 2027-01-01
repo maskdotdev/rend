@@ -381,12 +381,12 @@ function touch(event, point) {
 
 // A complete tap, released before the next tick. It goes through the ordinary route and pacing.
 function activate(stagePoint) {
-  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
+  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held) || (@PRACTICE@ && practice.seeking)) return;
+  if (demo || watch) { takeOver(); if (!@TOUCH@) return; }
   const before = pace[TAPS];
   iconPressed = 0;
-  if (!@TOUCH@ && (demo || watch)) return takeOver();
-  // The list has the places after the tick, and the picture may be on its way there.
-  draw(256);
+  // The list has the places after the tick, and the picture may be on its way there or wait for its shader.
+  if (@VARIANTS@ || dirty || shownAlpha !== 256) draw(256);
   const shown = screen;
   screen = packed;
   if (@TOUCH@) touch({ stagePoint }, stagePoint);
