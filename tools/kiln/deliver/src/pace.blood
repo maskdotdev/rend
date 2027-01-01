@@ -142,7 +142,7 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
         let file = kiln.base.path_resolve(cwd, ask.from)
         let data = pace_stopwatch(kiln.host.read_bytes(file)?, "$root/.rend/measure/${game.name}", ask)?
         let stamp = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(file))?.modified
-        let at = "${runs_stamp(stamp.ns / 1000000, "-", ":", "T", ".")}Z"
+        let at = "${kiln.base.time_stamp(stamp.ns / 1000000, "-", ":", "T", ".")}Z"
         let result = pace_report(root, game.name, kiln.base.text(data, "target"), at, kiln.host.computer_revision(root), PACE_BOT, false, data, data, .Null, ask.json)?
         results.push(result)
         if kiln.base.text(data, "content") != kiln.build.content_digest(root, project)? { std.sys.Stdio.eprintln("The game has changed since. This measurement belongs to other content.") }
@@ -171,7 +171,7 @@ priv fn pace_load(mut watch: PaceWatch) needs { std.sys.Process } {
 }
 
 priv fn pace_begin() -> PaceWatch needs { std.sys.Clock, std.sys.Process } {
-    let watch = PaceWatch { at: "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z", next: std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND }
+    let watch = PaceWatch { at: "${kiln.base.time_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z", next: std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND }
     pace_load(mut watch)
     watch
 }
@@ -186,7 +186,7 @@ priv fn pace_take(job: PaceJob, on: str, found: std.json.Value, watch: PaceWatch
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let page = on == "page"
     let seen = watch.clone()
-    if page { seen.at = "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z"; seen.loads = [] }
+    if page { seen.at = "${kiln.base.time_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z"; seen.loads = [] }
     else { pace_load(mut seen) }
     let about = std.json.object()
     about.push("target", kiln.base.string_value(if on == "mac" { "macos" } else { "web" }))

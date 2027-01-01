@@ -1,0 +1,17 @@
+// Reads the lock file that Blood writes for the packages of a workspace.
+namespace kiln.base
+
+/// The hash and the folder of each package in a lock file.
+pub fn locked_packages(lock: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let hash = ""
+    for row in lock.split("\n") {
+        let line = row.trim()
+        if line.starts_with("hash: \"blake3:") { hash = line.split(":")[2].replace("\"", "") }
+        if line.starts_with("path: \"pkg/") && hash != "" {
+            out.push((hash, line.split("\"")[1].clone()))
+            hash = ""
+        }
+    }
+    out
+}

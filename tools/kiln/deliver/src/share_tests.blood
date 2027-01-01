@@ -126,8 +126,8 @@ test "share: a page can only send runs of its own visit" {
 }
 
 test "share: what a stranger wrote cannot steer a terminal" {
-    assert share_line("a\u{1b}[31mb\r\nü🎈c") == "a [31mb    c"
-    assert share_line(std.text.repeat("é", 300)).len() == 200
+    assert kiln.base.one_line("a\u{1b}[31mb\r\nü🎈c") == "a [31mb    c"
+    assert kiln.base.one_line(std.text.repeat("é", 300)).len() == 200
     assert share_same("", "") && share_same("ab", "ab") && !share_same("ab", "ac") && !share_same("ab", "abc") && !share_same("ab", "Ab")
 }
 

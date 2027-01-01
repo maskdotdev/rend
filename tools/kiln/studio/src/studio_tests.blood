@@ -18,11 +18,11 @@ test "studio: embedded text keeps its quotes, line breaks and dollar signs" {
 
 test "studio: a lock file names each package once by hash and folder" {
     let lock = "Lock {\n  deps: [\n    LockedDep {\n      name: \"abi\"\n      hash: \"blake3:aa11\"\n      path: \"pkg/abi\"\n    }\n    LockedDep {\n      name: \"ui.app\"\n      ref: \"refs/tags/v0.0.19\"\n      hash: \"blake3:bb22\"\n      path: \"pkg/ui/app\"\n    }\n  ]\n}\n"
-    let found = kiln.deliver.locked_packages(lock)
+    let found = kiln.base.locked_packages(lock)
     assert found.len() == 2
     assert found[0].0 == "aa11" && found[0].1 == "pkg/abi"
     assert found[1].0 == "bb22" && found[1].1 == "pkg/ui/app"
-    assert kiln.deliver.locked_packages("Lock { deps: [] }").len() == 0
+    assert kiln.base.locked_packages("Lock { deps: [] }").len() == 0
 }
 
 test "studio: the app options are read before anything is built" {

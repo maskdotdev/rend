@@ -149,3 +149,41 @@ pub fn u32_at(bytes: [u8], at: u64) -> u64 {
 }
 
 pub fn invalid(message: str) -> Invalid { Invalid { message: message.clone() } }
+
+/// A text with spaces behind it, for a column of a table.
+pub fn pad_end(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+/// Sorts from the smallest.
+pub fn sort_numbers(mut values: Vec<f64>) {
+    values.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+}
+
+/// What a stranger wrote, for a terminal.
+pub fn one_line(text: str, most: u64 = 200) -> str {
+    let out = ""
+    let letters = 0u64
+    for c in text.chars() {
+        if letters == most { break }
+        letters += 1
+        if c >= 0x20 && c <= 0x7e { out.push_char(c) } else { out.push(" ") }
+    }
+    out
+}
+
+/// The time as year, month, day, hour, minute, second and thousandth with these signs between them.
+pub fn time_stamp(ms: i64, day: str, hour: str, gap: str, dot: str) -> str {
+    let rest = std.i64.rem_floor(ms, 86400000).to_u64()
+    let date = std.time.civil_from_days((ms - rest.to_i64()) / 86400000)
+    let clock = "${pad_number(rest / 3600000, 2)}$hour${pad_number(rest / 60000 % 60, 2)}$hour${pad_number(rest / 1000 % 60, 2)}$dot${pad_number(rest % 1000, 3)}"
+    "${pad_number(date.year.to_u64(), 4)}$day${pad_number(date.month.to_u64(), 2)}$day${pad_number(date.day.to_u64(), 2)}$gap$clock"
+}
+
+/// A whole number with zeros in front.
+pub fn pad_number(n: u64, width: u64) -> str {
+    let text = "$n"
+    if text.len() >= width { text } else { "${std.text.repeat("0", width - text.len())}$text" }
+}

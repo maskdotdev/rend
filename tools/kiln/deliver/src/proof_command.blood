@@ -350,19 +350,19 @@ priv fn proof_rejected_value(one: ProofRejected) -> std.json.Value {
 priv fn proof_print(report: std.json.Value) -> str {
     let content = proof_text(report, "content")
     let lines: Vec<str> = ["${proof_text(report, "game")} version ${kiln.base.field(report, "version").as_u64() ?? 0}, ${if content == "" { "with no exported content" } else { "content ${content[..12]}" }}", ""]
-    let head = proof_pad("", 9)
-    for stage in PROOF_STAGES { head.push(proof_pad(stage, 13)) }
+    let head = kiln.base.pad_end("", 9)
+    for stage in PROOF_STAGES { head.push(kiln.base.pad_end(stage, 13)) }
     lines.push(proof_trim(head))
     let targets = kiln.base.field(report, "targets")
     let next: Vec<str> = []
     for i in 0..targets.len() {
         let row = targets.at(i) ?? .Null
-        let line = proof_pad(proof_text(row, "target"), 9)
+        let line = kiln.base.pad_end(proof_text(row, "target"), 9)
         let asked = false
         for stage in PROOF_STAGES {
             let cell = kiln.base.field(row, stage)
             let state = proof_text(cell, "state")
-            line.push(proof_pad(if state == "missing" { "-" } else { state }, 13))
+            line.push(kiln.base.pad_end(if state == "missing" { "-" } else { state }, 13))
             // One step at a time. A later one needs the package that an earlier one makes.
             if !asked && stage != "sustained30" && state != "proven" {
                 asked = true
@@ -418,12 +418,6 @@ priv fn proof_print(report: std.json.Value) -> str {
 }
 
 priv fn proof_number(span: std.json.Value, name: str) -> str { kiln.base.field(span, name).encode() }
-
-priv fn proof_pad(text: str, width: u64) -> str {
-    let out = text.clone()
-    while out.len() < width { out.push(" ") }
-    out
-}
 
 priv fn proof_trim(text: str) -> str {
     let end = text.len()

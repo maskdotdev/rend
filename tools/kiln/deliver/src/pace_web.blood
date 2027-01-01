@@ -10,7 +10,7 @@ priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: 
 /// The command accepts one address of this machine, never all interfaces.
 priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { kiln.base.Invalid } {
     if host == "127.0.0.1" { return std.sys.SocketAddr.localhost(port.to_u16()) }
-    let own = share_addresses()
+    let own = kiln.host.own_addresses()
     own.push("127.0.0.1")
     if kiln.base.among(own, host) {
         if (try std.sys.SocketAddr.parse_ip(host, port.to_u16())) is .Ok(at) { return at }
