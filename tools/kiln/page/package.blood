@@ -1,0 +1,1 @@
+Package { name: "kiln.page", caps: [], test_caps: [.Fs, .Process, .Clock, .Env, .Stdio, .Scheduler], deps: [Dep { name: "kiln.build" }, Dep { name: "kiln.host" }, Dep { name: "kiln.art" }, Dep { name: "kiln.base" }], test_deps: [Dep { name: "kiln.fixtures" }] }

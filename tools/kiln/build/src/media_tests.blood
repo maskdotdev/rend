@@ -12,22 +12,10 @@ priv fn media_answer_in(root: str, manifest: str, home: str) -> str needs { std.
     try { media(project, "export.json", root, home)?.encode() } catch { kiln.base.Invalid { message } => message }
 }
 
-/// Writes a file whose JSON value is its text, or a string that is its text as it stands.
-priv fn media_put(folder: str, files: str) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
-    let listed = std.json.Value.parse(files)?
-    std.sys.Fs.make_dir_all(folder)?
-    for name in kiln.base.keys(listed) {
-        let content = listed.get(name) ?? .Null
-        let path = std.path.join(folder, name)
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
-        std.sys.Fs.write(path, std.bytes.of_str(content.as_str() ?? content.encode()))?
-    }
-}
-
 priv fn media_expect(rows: [(str, str, str)]) needs { std.test.Asserts } fails { std.json.Bad, std.sys.IoError } {
     for (manifest, files, wanted) in rows {
         provide { std.sys.MemFs } {
-            media_put("/work/examples/case", files)?
+            kiln.fixtures.tree("/work/examples/case", files)?
             let whole = if wanted.starts_with("{") || wanted.starts_with("/") || wanted.starts_with("project.home") {
                 wanted.clone()
             } else { "export.json ${wanted}" }
@@ -167,7 +155,7 @@ test "audio counts the sounds of the recipe" {
 
 test "damaged JSON names its file" {
     provide { std.sys.MemFs } {
-        media_put("/work/examples/case", r#"{"s.json":"{","assets/pack.json":"{\"sounds\":"}"#)?
+        kiln.fixtures.tree("/work/examples/case", r#"{"s.json":"{","assets/pack.json":"{\"sounds\":"}"#)?
         let table = media_answer(r#"{"sounds":{"table":"s.json"}}"#, "examples/case")?
         assert table.starts_with("/work/examples/case/s.json — ")
         let recipe = media_answer(r#"{"audio":{"rate":44100},"art":true}"#, "examples/case")?
@@ -177,7 +165,7 @@ test "damaged JSON names its file" {
 
 test "a game outside the repository keeps its own paths" {
     provide { std.sys.MemFs } {
-        media_put("/games/moth", r#"{"s.json":{"cues":{}},"assets/pack.json":{"sounds":["a.wav"]}}"#)?
+        kiln.fixtures.tree("/games/moth", r#"{"s.json":{"cues":{}},"assets/pack.json":{"sounds":["a.wav"]}}"#)?
         let wanted = r#"{"sounds":{"table":"../games/moth/s.json","recordings":{}},"audio":{"rate":8000,"count":1,"table":24},"music":{"fade":1,"tracks":[{"file":"../games/moth/a.mp3","volume":1,"loopStart":0}]}}"#
         assert media_answer(r#"{"sounds":{"table":"s.json"},"audio":{"rate":8000},"art":true,"music":{"tracks":[{"file":"a.mp3"}]}}"#, "../games/moth")? == wanted
         assert media_answer(r#"{"audio":{"rate":8000},"art":true}"#, "../games/gone")? == "project.home cannot be found: /games/gone"
@@ -185,10 +173,10 @@ test "a game outside the repository keeps its own paths" {
 }
 
 priv fn media_linked(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
-    media_put("${root}/shared", r#"{"package.blood":"","pack.json":{"sounds":["a.wav"]}}"#)?
-    media_put("${root}/case", r#"{"host/other.blood":"","assets/a.wav":""}"#)?
-    media_put("${root}/linked", "{}")?
-    media_put("${root}/broken", "{}")?
+    kiln.fixtures.tree("${root}/shared", r#"{"package.blood":"","pack.json":{"sounds":["a.wav"]}}"#)?
+    kiln.fixtures.tree("${root}/case", r#"{"host/other.blood":"","assets/a.wav":""}"#)?
+    kiln.fixtures.tree("${root}/linked", "{}")?
+    kiln.fixtures.tree("${root}/broken", "{}")?
     std.sys.Fs.symlink("${root}/shared/package.blood", "${root}/case/host/package.blood")?
     std.sys.Fs.symlink("${root}/shared/pack.json", "${root}/case/assets/pack.json")?
     std.sys.Fs.symlink("${root}/shared", "${root}/linked/assets")?

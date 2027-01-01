@@ -151,3 +151,35 @@ priv fn library_stage(root: str, project: std.json.Value, mut files: Map<str, st
     if !library_of(project) || !files.contains(LIBRARY_NAMES) { return }
     files.insert(LIBRARY_NAMES.clone(), library_constants(library_pictures(root, project)?)?)
 }
+
+/// Opening every picture for its color takes a while, so the table is kept until one of them changes.
+pub fn library_table(root: str, project: std.json.Value, pictures: [LibraryPicture]) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let files = ["$root/${one.file}" for one in pictures]
+    let code = kiln.host.package_code(root, "kiln.build")?
+    let folder = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/library", kiln.base.text(project, "title"),
+        || kiln.host.kept_hash([code.clone(), kiln.host.kept_contents(files)? ?? ""]),
+        { dir =>
+            let out = std.bytes.Bytes.with_capacity(12 * pictures.len())
+            for one in pictures {
+                out.push_u32_le(one.id)
+                out.push_u32_le((one.height << 16 | one.width).to_u32())
+                out.push_u32_le(library_average(kiln.art.atlas_page(kiln.host.read_bytes("$root/${one.file}")?)?.pixels))
+            }
+            kiln.host.publish("$dir/table.bin", out.view_of())?
+        })?
+    kiln.host.read_bytes("$folder/table.bin")?
+}
+
+/// The color that a page shows until the picture is there, as 0xRRGGBBff, or 0 for one with holes, which shows nothing.
+pub fn library_average(pixels: [u32]) -> u32 {
+    let sum = [0u64; 3]
+    for pixel in pixels {
+        if pixel >> 24 != 255 { return 0 }
+        for i in 0..3u64 { sum[i] += (pixel >> (8 * i).to_u32() & 255).to_u64() }
+    }
+    let n = std.num.max(pixels.len(), 1)
+    let out = 255u32
+    for i in 0..3u64 { out |= ((sum[i] + n / 2) / n).to_u32() << (24 - 8 * i).to_u32() }
+    out
+}

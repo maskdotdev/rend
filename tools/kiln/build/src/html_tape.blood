@@ -23,7 +23,7 @@ pub fn html_tape(project: std.json.Value, source: str) -> str fails { kiln.base.
 
 /// The settings of the format by the names that pixel-tape.mjs reads. tapeFormat in tools/pixels/tape.mjs lists the same
 /// ones for the tools and the C players.
-priv fn html_format(project: std.json.Value) -> std.json.Value {
+pub fn html_format(project: std.json.Value) -> std.json.Value {
     let magics = kiln.base.strings(kiln.base.field(kiln.base.field(project, "tape"), "magic"))
     let messages = kiln.base.field(project, "messages")
     let screen = kiln.base.field(project, "screen")

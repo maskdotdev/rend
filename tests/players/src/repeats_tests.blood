@@ -234,7 +234,7 @@ priv fn quilt_compare(p: Pond, dir: str, mut c: kiln.host.Chrome)
     let (tape, length) = p.played(0, [])?
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(tape)))
-    let page = kiln.build.html_build(p.root, p.project, options.finish())?
+    let page = kiln.page.html_build(p.root, p.project, options.finish())?
     let tab = kiln.fixtures.visit(mut c, "file://$page?test", [480, 320], true)?
     let at = 0u64
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
@@ -331,7 +331,7 @@ priv fn quilt_shows(mut c: kiln.host.Chrome, tab: str, stacks: [QuiltStack], nam
 priv fn quilt_troubles(p: Pond, mut c: kiln.host.Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
     options.push("tape", kiln.base.string_value(kiln.base.base64(p.played(0, [])?.0)))
-    let url = "file://${kiln.build.html_build(p.root, p.project, options.finish())?}?test"
+    let url = "file://${kiln.page.html_build(p.root, p.project, options.finish())?}?test"
     let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
     // Without a name and without the options the numbers stay the same, also on a new card.
     for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none"; window.dirty = () => card.pixelStorei(card.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)"#] {

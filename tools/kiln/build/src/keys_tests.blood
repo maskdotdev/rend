@@ -22,45 +22,6 @@ test "keys: a native player learns of them only from a game that binds them" {
     for line in ["REND_KEYS {[49] = 1u, [56] = 2u, [60] = 4u, [9] = 8u}\n", "REND_SHIFT 1\n", "REND_SAVER 1\n"] { assert mac.contains(line) }
 }
 
-priv fn keys_game(root: str, bindings: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let game = resolve_game(root, Found { name: "guestbook", home: "tests/games/guestbook" }, .None, false, true)?.project.clone()
-    kiln.base.with_field(kiln.base.with_field(game, "keys", std.json.Value.from_u64(15)), "bindings", kiln.fixtures.json(bindings))
-}
-
-@timeout(ms: 180000)
-test "keys: only a page that needs them ships the button and the code" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        for (bindings, shift, saver) in [(r#"{"KeyA":1,"Space":2}"#, false, false), (r#"{"ShiftLeft":1,"Space":2}"#, true, false),
-            (r#"{"KeyV":1,"Space":2}"#, false, true)] {
-            let page = kiln.host.read_text(html_build(root, keys_game(root, bindings)?, std.json.object().finish())?)?
-            let host = html_host(page)?
-            // The settings name what is bound, so ask for the side that is not.
-            assert host.contains("ShiftRight") == shift
-            assert page.contains("<button id=\"save\">Save replay</button>") == saver && page.contains("#save {") == saver
-        }
-    }
-}
-
-@timeout(ms: 180000)
-test "keys: only a page that follows the screen and binds V keeps a row for the button" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        assert !kiln.host.read_text(html_build(root, keys_game(root, r#"{"KeyV":1,"Space":2}"#)?, std.json.object().finish())?)?.contains("--save")
-        let compass = resolve_game(root, Found { name: "compass", home: "tests/games/compass" }, .None, false, true)?.project.clone()
-        for (bindings, row) in [(r#"{"Space":1}"#, false), (r#"{"Space":1,"KeyV":2}"#, true)] {
-            let page = kiln.host.read_text(html_build(root, kiln.base.with_field(compass, "bindings", kiln.fixtures.json(bindings)), std.json.object().finish())?)?
-            assert page.contains("--bar:((100cqh - 100cqw * 1440 / 300) / 2)") == row && page.contains("--save") == row
-            assert !page.contains("#app #mark") && !page.contains("#app #practice")
-        }
-        // What only a playtest shows stays out of every other page.
-        let bound = kiln.base.with_field(compass, "bindings", kiln.fixtures.json(r#"{"Space":1,"KeyV":2}"#))
-        let shared = kiln.host.read_text(html_build(root, bound, kiln.fixtures.json(r#"{"playtest":true}"#))?)?
-        assert shared.contains("#app #mark") && !shared.contains("#app #practice")
-    }
-}
-
 /// Builds tests/pixels/keys.m with the view of the Mac player.
 priv fn keys_mac(root: str, bindings: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let project = resolve_game(root, Found { name: "relay", home: "tests/games/relay" }, .None, false, true)?.project.clone()

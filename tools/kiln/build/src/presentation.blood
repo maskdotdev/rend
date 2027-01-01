@@ -17,7 +17,7 @@ priv struct DrawShown { words: Option<u64>, span: bool, settings: Option<std.jso
 priv struct DrawFile { role: str, path: std.json.Value }
 
 /// A path in a manifest starts at the game's folder, or with @ at the repository. Returns it from the repository.
-priv fn source_path(home: str, file: str) -> str {
+pub fn source_path(home: str, file: str) -> str {
     if file.starts_with("@") { return file[1..file.len()].clone() }
     std.path.normalize(if home.is_empty() { file.clone() } else { "${home}/${file}" })
 }

@@ -45,7 +45,7 @@ pub fn share_page(root: str, name: str, home: str) -> str
     let rules = kiln.play.runs_last(kiln.build.player_checked(root, project, "web", "press")?)
     let options = std.json.object()
     options.push("playtest", .Bool { value: true })
-    let page = kiln.build.html_build(root, project, (move options).finish())?
+    let page = kiln.page.html_build(root, project, (move options).finish())?
     if kiln.play.runs_last(kiln.build.player_checked(root, project, "web", "press")?) != rules { fail kiln.base.Invalid { message: "$name changed during the build. Open the page again" } }
     let out = std.json.object()
     out.push("project", project)

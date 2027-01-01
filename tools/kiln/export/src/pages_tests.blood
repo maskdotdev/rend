@@ -33,7 +33,7 @@ priv fn pages_said(bytes: [u8]) -> str {
 
 /// The bytes that a stream from the library's own inflater holds. Our writers share no code with it.
 priv fn pages_opened(packed: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
-    let stream = kiln.build.html_inflate(packed, 1 << 24)?
+    let stream = kiln.page.html_inflate(packed, 1 << 24)?
     if stream.used != packed.len() { fail kiln.base.Invalid { message: "${packed.len() - stream.used} bytes too many" } }
     stream.bytes
 }

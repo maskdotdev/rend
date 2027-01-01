@@ -23,7 +23,7 @@ priv fn export_baked(bytes: [u8], preview: bool) fails { kiln.base.Invalid } {
             export_need(size > 0 && size <= 70000 && at + 8 + size <= bytes.len(), "damaged GPU strip")?
             let band = bytes[at + 8..at + 8 + size]
             export_need(std.hash.crc32(band).to_u64() == kiln.base.u32_at(bytes, at + 4), "damaged GPU strip")?
-            let strip = kiln.build.html_inflate(band, 65536)?
+            let strip = kiln.page.html_inflate(band, 65536)?
             export_need(strip.bytes.len() == width * std.num.min(step, height - y) && strip.used == size, "invalid GPU strip length")?
             at += size + 8
             y += step
@@ -38,12 +38,12 @@ priv fn export_sides(w: u64, h: u64) -> bool { w > 0 && h > 0 && w <= 4096 && h 
 /// The page of the atlas and the size in the tag of a copy for the graphics card.
 priv fn export_atlas_tag(tag: str) -> Option<(u64, u64)> {
     let middle = tag.find("\" data-bytes=\"") ?? return .None
-    let page = kiln.build.html_number(tag[0..middle + 1], "<script type=\"application/octet-stream\" id=\"atlas", "\"") ?? return .None
-    let size = kiln.build.html_number(tag[middle..], "\" data-bytes=\"", "\">") ?? return .None
+    let page = kiln.page.html_number(tag[0..middle + 1], "<script type=\"application/octet-stream\" id=\"atlas", "\"") ?? return .None
+    let size = kiln.page.html_number(tag[middle..], "\" data-bytes=\"", "\">") ?? return .None
     .Some((page, size))
 }
 
-priv fn export_atlases(page: str, elements: [kiln.build.HtmlElement], art: [u8]) fails { kiln.base.Invalid } {
+priv fn export_atlases(page: str, elements: [kiln.page.HtmlElement], art: [u8]) fails { kiln.base.Invalid } {
     let place = kiln.build.pages_atlas(art)?
     let pages = kiln.build.pages_list(art[place.from..place.to])?
     let levels = if kiln.base.u32_at(art, place.info + 28) != 0 { 1u64 } else { 4 }
@@ -51,7 +51,7 @@ priv fn export_atlases(page: str, elements: [kiln.build.HtmlElement], art: [u8])
     for one in elements {
         let named = export_atlas_tag(one.tag) ?? continue
         let packed = kiln.base.unbase64(page[one.from..one.to]) ?? fail kiln.base.Invalid { message: "invalid GPU atlas" }
-        let stream = kiln.build.html_inflate(packed, 4096 * 4096 / 64 * 85 + 28)?
+        let stream = kiln.page.html_inflate(packed, 4096 * 4096 / 64 * 85 + 28)?
         export_need(stream.used == packed.len(), "unexpected data after GPU atlas")?
         let raw = stream.bytes
         export_need(named.0 < pages.len() && raw.len() == named.1 && raw.len() >= 28, "invalid GPU atlas")?
@@ -77,7 +77,7 @@ priv fn export_picture(pictures: std.json.Value, name: str, bytes: [u8], preview
     } else if blocks { export_need(bytes.len() >= 16 && kiln.base.u32_at(bytes, 12) != 33, "missing mip preview")? }
     if kiln.base.truthy(kiln.base.field(pictures, "bake")) && blocks { export_baked(bytes, false)?; return }
     if !kiln.base.truthy(kiln.base.field(pictures, "fonts")) { let _ = kiln.build.pages_sides(name, bytes)?; return }
-    let page = kiln.build.html_inflate(bytes, 8 + 4096 * 4096)?
+    let page = kiln.page.html_inflate(bytes, 8 + 4096 * 4096)?
     export_need(page.used == bytes.len() && page.bytes.len() >= 8 && kiln.base.has_text(page.bytes, 0, "R8D1"), "invalid font page stream")?
     let sides = kiln.base.u32_at(page.bytes, 4)
     let w = sides & 65535

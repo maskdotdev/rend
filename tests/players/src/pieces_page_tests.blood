@@ -26,7 +26,7 @@ priv fn pieces_game(root: str, changes: [(str, str, str)] = [], server: str = ""
     let edits = std.json.object()
     for path in texts.keys() { edits.push(path, kiln.base.string_value(texts.lookup(path) ?? "")) }
     if changes.len() != 0 { project = kiln.base.with_field(project, "edits", edits.finish()) }
-    let url = "file://${kiln.build.html_build(root, project, std.json.object().finish())?}?seed=5&test"
+    let url = "file://${kiln.page.html_build(root, project, std.json.object().finish())?}?seed=5&test"
     let dir = kiln.build.player_checked(root, project, "web", "press")?
     let bytes = kiln.host.read_bytes("$dir/game.wasm")?
     PieceGame { project: kiln.build.html_sized(project, dir)?, module: kiln.wasm.read(bytes)?, bytes, url }

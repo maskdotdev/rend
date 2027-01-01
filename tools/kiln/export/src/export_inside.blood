@@ -351,7 +351,7 @@ priv fn inside_level(data: [u8], mut at: u64, width: u64, height: u64, level: u6
     while y < h {
         let from = inside_strip(data, mut at, 70000, name)?
         let size = w * std.num.min(step, h - y)
-        let done = try { kiln.build.html_inflate(data[from..at], size)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "invalid GPU strip in $name" } }
+        let done = try { kiln.page.html_inflate(data[from..at], size)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "invalid GPU strip in $name" } }
         export_need(done.bytes.len() == size && done.used == at - from, "invalid GPU strip in $name")?
         y += step
     }

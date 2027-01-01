@@ -1,5 +1,5 @@
 // What a page has to know about its game. Everything else about it stays in Blood.
-namespace kiln.build
+namespace kiln.page
 
 /// Copies the settings with these names, where the project has them.
 pub fn html_pick(mut out: std.json.ObjectBuilder, from: std.json.Value, names: [str]) {
@@ -88,10 +88,10 @@ priv fn html_unread(file: str) -> kiln.base.Invalid {
 /// Why a picture was refused, by word 2 of the list, for what this page can still draw. A `preview` can gain anything.
 priv fn html_draw_errors(project: std.json.Value, preview: bool) -> std.json.Value {
     let out = std.json.object()
-    for i in 0..TYPED_DRAW.len() {
+    for i in 0..kiln.build.TYPED_DRAW.len() {
         let clips = i + 1 != 5 || kiln.base.truthy(kiln.base.field(kiln.base.field(project, "presentation"), "clips"))
         let pictures = i + 1 != 6 || kiln.base.truthy(kiln.base.field(project, "pictures"))
-        if preview || clips && pictures { out.push("${i + 1}", kiln.base.string_value(TYPED_DRAW[i])) }
+        if preview || clips && pictures { out.push("${i + 1}", kiln.base.string_value(kiln.build.TYPED_DRAW[i])) }
     }
     (move out).finish()
 }
@@ -99,7 +99,7 @@ priv fn html_draw_errors(project: std.json.Value, preview: bool) -> std.json.Val
 /// Why a world with a rend.Server refused a tick, by the word that it leaves in place of its requests.
 priv fn html_ask_errors() -> std.json.Value {
     let out = std.json.object()
-    out.push("4294967294", kiln.base.string_value(TYPED_ASKS_LONG))
-    out.push("4294967295", kiln.base.string_value(TYPED_ASKS_MORE))
+    out.push("4294967294", kiln.base.string_value(kiln.build.TYPED_ASKS_LONG))
+    out.push("4294967295", kiln.base.string_value(kiln.build.TYPED_ASKS_MORE))
     (move out).finish()
 }

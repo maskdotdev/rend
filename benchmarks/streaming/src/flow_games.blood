@@ -130,7 +130,7 @@ priv fn flow_foxfire(root: str, name: str, budget: u64) -> std.json.Value needs 
 priv fn flow_built(root: str, project: std.json.Value, to: str, tape: [u8] = []) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let options = std.json.object()
     if !tape.is_empty() { options.push("tape", kiln.base.string_value(kiln.base.base64(tape))) }
-    kiln.host.publish(to, kiln.host.read_bytes(kiln.build.html_build(root, project, (move options).finish())?)?)?
+    kiln.host.publish(to, kiln.host.read_bytes(kiln.page.html_build(root, project, (move options).finish())?)?)?
 }
 
 // ---- Runs without a page ----

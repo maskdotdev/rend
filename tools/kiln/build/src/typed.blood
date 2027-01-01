@@ -17,7 +17,7 @@ priv const TYPED_PADDING: str = "Padding can hold anything and is part of the ha
 pub const TYPED_ASKS_MORE: str = "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less."
 pub const TYPED_ASKS_LONG: str = "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024."
 /// What word 2 of a refused list of quads means, from 1, as drawErrors in tools/pixels/machine.mjs.
-priv const TYPED_DRAW: [str; 7] = [
+pub const TYPED_DRAW: [str; 7] = [
     "Raise presentation.quads.",
     "World.draw drew a side below 0 or an effect over 1000.",
     "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",

@@ -1,6 +1,6 @@
 // Cuts the music of a page into short files. decodeAudioData takes whole files, so only this build ever holds a whole
 // track as samples. The work on the sound itself is ffmpeg's.
-namespace kiln.build
+namespace kiln.page
 
 priv const MUSIC_RATE: u64 = 48000
 priv const MUSIC_STRIDE: u64 = 4 // stereo, signed 16-bit samples
@@ -25,14 +25,14 @@ priv fn music_track(root: str, project: std.json.Value, track: std.json.Value) -
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let file = "$root/${kiln.base.text(track, "file")}"
     let settings: Vec<str> = [kiln.base.field(track, "loopStart").encode(), kiln.base.field(track, "loopEnd").encode()]
-    settings.push(kiln.host.package_code(root, "kiln.build")?)
+    settings.push(kiln.host.package_code(root, "kiln.page")?)
     let dir = kiln.host.kept_folder("$root/.rend/pixels/${kiln.base.text(project, "name")}/music", kiln.base.text(project, "title"),
         || kiln.host.kept_hash([kiln.host.kept_hash(settings), kiln.host.kept_contents([file.clone()])? ?? ""]), { dir => music_cut(root, file, track, dir)? })?
     let list = std.json.Value.parse(kiln.host.read_text("$dir/track.json")?) ?? fail kiln.base.Invalid { message: "Cannot read $dir/track.json. Delete its folder." }
     let lengths = kiln.base.field(list, "lengths")
     MusicTrack {
         volume: kiln.base.field(track, "volume"), repeat: kiln.base.whole(list, "repeat"), pulse: "$dir/pulse.mp3",
-        parts: [MusicPart { path: "$dir/$i.mp3", frames: typed_at(lengths, i) } for i in 0..lengths.len()],
+        parts: [MusicPart { path: "$dir/$i.mp3", frames: kiln.build.typed_at(lengths, i) } for i in 0..lengths.len()],
     }
 }
 

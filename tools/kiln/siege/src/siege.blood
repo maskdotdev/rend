@@ -350,7 +350,7 @@ priv fn siege_build(root: str, ask: SiegeAsk, args: [str])
         let game = kiln.deliver.launch_game(root, "emberfall")?
         let plain = std.json.object().finish()
         if native { out.push("native", kiln.base.string_value(kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
-        if web { out.push("web", kiln.base.string_value(kiln.base.path_resolve(root, kiln.build.html_build(root, game, plain)?))) }
+        if web { out.push("web", kiln.base.string_value(kiln.base.path_resolve(root, kiln.page.html_build(root, game, plain)?))) }
         return kiln.host.report(out.finish())?
     }
     if native || proof { out.push("native", kiln.base.string_value(siege_app(root, size, proof)?)) }
