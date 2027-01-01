@@ -140,6 +140,12 @@ priv fn diagnose_settings(root: str, text: str) -> Option<Place> needs { std.sys
 
 // What it means
 
+/// Only the checker itself runs the world. Both builds name the entry they compile.
+priv fn diagnose_typed_timeout(build: str) -> str {
+    if build == "" { return "Checking the world took longer than five minutes.\nTry looking for a loop in World that never ends." }
+    "Blood took longer than five minutes to compile $build. The game never started.\nTry running the command again after other builds finish."
+}
+
 /// How the native worker and the Node hosts say that a recording ended in another world.
 priv const DIAGNOSE_STALE: str = "Replay diverged from the recorded state."
 /// How parted_picture says that only the build that draws went wrong. The command that compares the builds follows.

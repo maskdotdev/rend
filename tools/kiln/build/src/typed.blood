@@ -162,13 +162,13 @@ pub fn typed_shape(project: std.json.Value, header: str) -> (Map<str, TypedLayou
 priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let all: Vec<str> = ["build"]
     for arg in args { all.push(arg.clone()) }
-    let built = typed_run(compiler, kiln.host.cached(all), source)?
+    let built = typed_run(compiler, kiln.host.cached(all), source, args[0])?
     if built.status != .Code(0) {
         fail kiln.base.Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
     }
 }
 
-priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
+priv fn typed_run(program: str, args: [str], cwd: str, build: str = "") -> std.sys.Output
     needs { std.sys.Process } fails { kiln.base.Invalid } {
     let command = std.sys.command(program)
     for arg in args { std.sys.arg(mut command, arg) }
@@ -176,7 +176,7 @@ priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
     std.sys.timeout(mut command, TYPED_LIMIT)
     try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, path } => fail kiln.base.Invalid { message: if kind == .TimedOut {
-            "Checking the world took longer than five minutes. Look for a loop in World that never ends"
+            diagnose_typed_timeout(build)
         } else { "Could not run $path: ${kind.message()}" } },
     }
 }
