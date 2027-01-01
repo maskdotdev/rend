@@ -20,7 +20,7 @@ run_check contract "$@"
 run_check describe
 run_check elsewhere
 run_check bell
-for test in messages screen fingers wheel axes keyboard keys facts; do
+for test in messages screen fingers wheel axes keyboard hover keys facts; do
     if "$live"; then run_check "$test" --browser --portable
     else run_check "$test"
     fi

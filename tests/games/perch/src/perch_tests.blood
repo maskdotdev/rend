@@ -1,0 +1,37 @@
+namespace perch.verification
+
+// Plays the session of this game as a host does, with the numbers that its settings give the engine.
+
+const AWAY: u32 = 4
+const RULES: rend.play.Rules = rend.play.Rules { width: 320, height: 180, keys: 31, quiet: 6 }
+const INBOX: rend.play.Inbox = rend.play.Inbox { engine: 5 } // the keyboard and how it is
+
+struct Table {
+    r: [perch.World; 1] = [perch.World {}], p: [perch.World; 1] = [perch.World {}], h: [u32; 39] = [0; 39], o: [u32; 16] = [0; 16]
+}
+
+fn Table.open(mut t: Table) { assert rend.play.open<perch.World>(RULES, 1, 0, 1, 0, mut t.r, mut t.h, mut t.p, mut t.o, INBOX) == 1 }
+
+/// One live tick. Says whether it counted.
+fn Table.tick(mut t: Table, keys: u32, x: u32) -> bool {
+    assert rend.play.advance<perch.World>(RULES, keys, x, 9, 0, mut t.r, mut t.h, mut t.p, mut t.o, INBOX) == 1
+    t.o[0] & rend.pixels.RECORD != 0
+}
+
+test "perch: a mouse that leaves or comes back starts nothing and goes on with nothing" {
+    let t = Table {}
+    t.open()
+    assert !t.tick(AWAY, 0) && !t.tick(2, 7) && !t.tick(0, 7) && !t.tick(AWAY, 7) && t.r[0].tick == 0
+    assert t.tick(AWAY | 1, 7) && t.r[0].tick == 1 && t.r[0].hover == 0 && t.r[0].clicks == 1
+    rend.play.rest<perch.World>(RULES, mut t.o)
+    assert !t.tick(0, 7) && !t.tick(AWAY, 7)
+    assert t.tick(1, 7) && t.r[0].hover == 1
+}
+
+test "perch: a mouse that leaves asks for no other run" {
+    let t = Table {}
+    t.open()
+    assert t.tick(1, 7) && t.tick(8, 7)
+    for i in 0..80u32 { assert !t.tick(if i & 1 == 0 { AWAY } else { 0 }, 7) && t.o[0] & rend.pixels.RESTART == 0 }
+    assert !t.tick(AWAY | 1, 7) && t.o[0] & rend.pixels.RESTART != 0
+}

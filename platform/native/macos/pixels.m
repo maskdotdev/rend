@@ -162,6 +162,7 @@ static const uint32_t key_masks[HARDWARE_KEYS] = REND_KEYS; // By position, so c
 static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.
 static uint32_t pointer_x, pointer_y;
 static bool mouse_held;
+static bool pointed; // The mouse is known to be at pointer_x and pointer_y.
 // Where the last event was, for the window's buttons. A click that takes over a replay moves only these.
 static uint32_t cursor_x, cursor_y, view_x, view_y; // In the picture and in points from the view's top left.
 static bool in_picture, in_view;
@@ -472,7 +473,7 @@ static void set_pace(void) {
 
 // The window moved or the pointer did. The next event finds it again.
 static void pointer_left(void) {
-    in_picture = in_view = false;
+    in_picture = in_view = pointed = false;
     if (hovered) dirty = true;
 }
 
@@ -846,6 +847,7 @@ static void practice_start(void) {
     PixelTape input = checkpoint_input;
     uint32_t keys;
     if (!tape_next(&input, &keys, &pointer_x, &pointer_y)) die(@"Missing practice input.");
+    pointed = false;
     at_loss = false;
     forget_inputs();
     read_flags();
@@ -968,6 +970,7 @@ static void tick(void) {
     } else {
         for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];
         if (mouse_held) keys |= REND_PRIMARY;
+        else if (!pointed) keys |= REND_AWAY;
         if (window.keyWindow) keys |= pad_keys();
         keys = rend_keys(keys, out[HELD], REND_POINT, pace, PACE);
     }
@@ -1011,7 +1014,7 @@ static void tick(void) {
 #else
     const bool live = source == PLAYER;
 #endif
-    if (live) n = messages_take(keys);
+    if (live) n = messages_take(keys & ~REND_AWAY);
 #endif
 #ifdef REND_HANDS
     n = hands_take(own);
@@ -1044,7 +1047,7 @@ static void tick(void) {
         // Only a typed world restarts at a press. It gets a new course, and the press begins it.
         if (source == PLAYER && !fixed_seed) seed = arc4random();
         reset_game();
-        if (source == PLAYER) pace[TAPS] |= keys;
+        if (source == PLAYER) pace[TAPS] |= keys & ~REND_AWAY;
 #ifdef REND_KEYBOARD
         if (source == PLAYER) board[TAPS] |= board[BOARD_KEYS];
 #endif
@@ -1161,6 +1164,7 @@ static void follow_window(void) {
         reset_game();
         resizing = false;
     }
+    pointed = false;
     pointer_x = pointer_y = 0;
     dirty = true;
 }
@@ -1524,7 +1528,8 @@ enum { SHIFT_PLAYS = 0 };
     const bool inside = [self hover:event];
     const NSPoint at = [self spot:event];
     const double x = at.x, y = at.y;
-    const bool moved = x != pointer_x || y != pointer_y;
+    const bool moved = x != pointer_x || y != pointer_y || (REND_AWAY && !pointed);
+    pointed = inside;
     if (inside || mouse_held) {
         pointer_x = (uint32_t)MIN(MAX(x, 0.0), stage_width - 1.0);
         pointer_y = (uint32_t)MIN(MAX(y, 0.0), stage_height - 1.0);

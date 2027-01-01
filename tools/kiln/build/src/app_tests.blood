@@ -73,6 +73,12 @@ test "only a game that asks for them has the sticks of a controller" {
     assert steered == "$plain#define REND_AXES 1\n" && !plain.contains("AXES")
 }
 
+test "only a game that asks for it hears that the mouse left" {
+    let plain = try { app_header(kiln.fixtures.moth("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
+    let told = try { app_header(kiln.fixtures.moth(r#"{"controls":{"primary":1,"point":2,"away":4}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }
+    assert plain.contains("#define REND_AWAY 0u\n") && told.contains("#define REND_AWAY 4u\n")
+}
+
 test "only a game that asks for them has keys in a word of their own" {
     let plain = try { app_header(kiln.fixtures.moth("{}"))? } catch { kiln.base.Invalid { message } => message.clone() }
     let apart = try { app_header(kiln.fixtures.moth(r#"{"keyboard":{"KeyQ":1,"ShiftLeft":1073741824}}"#))? } catch { kiln.base.Invalid { message } => message.clone() }

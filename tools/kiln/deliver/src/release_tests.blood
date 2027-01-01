@@ -146,6 +146,9 @@ test "release: only what an installation keeps for life is in the contract" {
     let apart = release_contract(kiln.base.with_field(release_lamp(), "keyboard", kiln.fixtures.json(r#"{"KeyW":2,"KeyB":1}"#)))
     assert kiln.base.field(apart, "bindings").encode() == r#"{"Enter":2,"KeyA":1,"Space":1,"KeyB":{"keyboard":1},"KeyW":{"keyboard":2}}"#
     assert kiln.base.keys(apart) == RELEASE_CONTRACT
+    // Another meaning of a bit needs a new installation too. Without it the contract is the one of earlier releases.
+    let away = release_contract(kiln.base.with_field(release_lamp(), "controls", kiln.fixtures.json(r#"{"primary":1,"point":2,"away":4}"#)))
+    assert kiln.base.whole(kiln.base.field(away, "controls"), "away") == 4 && !kiln.base.has(kiln.base.field(contract, "controls"), "away")
     // A game without a save says so, and one that keeps it elsewhere names no slot.
     assert kiln.base.field(release_contract(kiln.base.with_field(release_lamp(), "save", .Null)), "save").is_null()
     assert kiln.base.field(release_contract(kiln.base.with_field(release_lamp(), "save", .Bool { value: true })), "save").encode() == "{}"

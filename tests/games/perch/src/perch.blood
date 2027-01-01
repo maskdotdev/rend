@@ -1,0 +1,64 @@
+namespace perch
+
+const PRIMARY: u32 = 1
+const POINT: u32 = 2
+const AWAY: u32 = 4
+const END: u32 = 8
+const KEY_E: u32 = 4 // in the word of the keyboard, where this number has nothing to do with AWAY
+
+/// KeyE puts a mark where the mouse is, or counts a miss. A click marks its own place. KeyX ends the run.
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, keys: u32 = 0, x: u32 = 0, y: u32 = 0,
+    hover: u32 = 0, marks: u32 = 0, misses: u32 = 0, clicks: u32 = 0, came: u32 = 0,
+    down: u32 = 0, before: u32 = 0, over: u32 = 0, mark_x: u32 = 0, mark_y: u32 = 0
+}
+
+priv fn World.mark(mut w: World) {
+    w.mark_x = w.x
+    w.mark_y = w.y
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { w.over }
+    fn keyboard(mut w: Self, keys: u32) { w.down = keys }
+    /// A finger is a mouse here and no button.
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 { 0 }
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over != 0 { return }
+        w.tick += 1
+        w.x = input.x
+        w.y = input.y
+        // The press comes first. The mouse can have left since, in the same tick.
+        if input.keys & ~w.keys & PRIMARY != 0 {
+            w.clicks += 1
+            w.mark()
+        }
+        w.hover = if input.keys & AWAY == 0 { 1 } else { 0 }
+        if input.keys & POINT != 0 { w.came += 1 }
+        if w.down & ~w.before & KEY_E != 0 {
+            if w.hover == 1 {
+                w.marks += 1
+                w.mark()
+            } else { w.misses += 1 }
+        }
+        if input.keys & END != 0 { w.over = 2 }
+        w.before = w.down
+        w.keys = input.keys
+    }
+    /// A control under (160, 90), for a variant of this game with a reader.
+    fn read(w: Self, mut page: rend.Reader) { page.add(rend.Control { id: 1, role: .Button, area: rend.area(140, 80, 40, 20) }, "Mark") }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.marks
+        fields[1] = w.misses
+        fields[2] = w.clicks
+        3
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 320, 180), 0x203040ff)
+        if w.marks + w.clicks > 0 { c.solid(rend.area(w.mark_x.to_i32() - 4, w.mark_y.to_i32() - 4, 8, 8), 0xffc060ff) }
+        if w.hover == 1 { c.solid(rend.area(w.x.to_i32() - 2, w.y.to_i32() - 2, 4, 4), 0xffffffff) }
+    }
+}

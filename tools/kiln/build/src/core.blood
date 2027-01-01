@@ -54,6 +54,7 @@ priv fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.ba
         core_mask(kiln.base.field(bindings, key), "a mask for $key", 1, keys, config)?
     }
     let controls = core_controls(core_or_empty(raw, "controls"), keys, config)?
+    let controls = core_away(raw, typed, controls, keys, config)?
     let buttons = core_buttons(raw, typed, controls, config)?
 
     let out = std.json.object()
@@ -130,7 +131,9 @@ priv fn core(raw: std.json.Value, config: str) -> std.json.Value fails { kiln.ba
 }
 
 priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json.Value fails { kiln.base.Invalid } {
-    core_record(named, "control", CORE_ACTIONS, config)?
+    let allowed: Vec<str> = [name.clone() for name in CORE_ACTIONS]
+    allowed.push("away")
+    core_record(named, "control", allowed, config)?
     let out = std.json.object()
     for name in CORE_ACTIONS {
         let value = kiln.base.field(named, name)
@@ -138,6 +141,23 @@ priv fn core_controls(named: std.json.Value, keys: u64, config: str) -> std.json
         out.push(name, std.json.Value.from_u64(bits))
     }
     out.finish()
+}
+
+// Says in every tick that nothing points at the picture. Other projects do not get the setting, so what is built of them stays
+// the same. No other key may say it too, or the players could not tell them apart.
+priv fn core_away(raw: std.json.Value, typed: bool, controls: std.json.Value, keys: u64, config: str) -> std.json.Value fails { kiln.base.Invalid } {
+    let given = kiln.base.field(core_or_empty(raw, "controls"), "away")
+    if given.is_null() { return controls.clone() }
+    require_typed(typed, "controls.away", config)?
+    let bit = core_mask(given, "one bit for away", 1, keys, config)?
+    if bit & (bit - 1) != 0 { fail kiln.base.Invalid { message: "$config needs one bit for away in controls, such as 1, 2 or 4" } }
+    if !core_pressed(controls, "point") { fail kiln.base.Invalid { message: "$config has away in controls, which needs point there too" } }
+    for (group, masks) in [("controls", controls.clone()), ("bindings", kiln.base.field(raw, "bindings"))] {
+        for name in kiln.base.keys(masks) {
+            if (kiln.base.field(masks, name).as_u64() ?? 0) & bit != 0 { fail kiln.base.Invalid { message: "$config has the bit of away in $group for $name too. Give away a bit of its own" } }
+        }
+    }
+    kiln.base.with_field(controls, "away", given)
 }
 
 // A world of words without buttons keeps whatever empty value it wrote, and `.None` when it wrote nothing.
