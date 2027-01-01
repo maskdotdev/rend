@@ -115,6 +115,18 @@ priv fn ShotSeats.row(mut s: ShotSeats, tape: kiln.base.Recording, moments: [u64
     row
 }
 
+/// Plays the builds from `first` on to the end, which has to be that of the recording.
+priv fn ShotSeats.agree(mut s: ShotSeats, project: std.json.Value, builds: [ShotBuild], first: u64, tape: kiln.base.Recording) fails { kiln.base.Invalid } {
+    for i in first..builds.len() {
+        let name = builds[i].name
+        let _ = try { picture_end(s.modules[i], mut s.reels[i], tape)? } catch {
+            kiln.base.Invalid { message } => fail kiln.base.Invalid { message: if message != PICTURE_DIVERGED { message } else {
+                "Build $name ends this recording differently, so the two show other runs. ./rend inspect --against RULES finds the first difference, with the name of a build in .rend/recorders/${kiln.base.text(project, "name")}"
+            } }
+        }
+    }
+}
+
 /// Plays a recording in one build or in two and gives `take` the pictures of one moment at a time, one for each build.
 pub fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape: kiln.base.Recording, moments: [u64], pace: PicturePace, live: bool,
     take: |move Vec<PictureShot>| -> () from { take }) -> PictureEnd
@@ -137,15 +149,31 @@ pub fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape:
         }
         picture_end(s.modules[0], mut s.reels[0], tape)?
     }
-    for i in (if native { 0u64 } else { 1u64 })..others.len() {
-        let name = others[i].name
-        let _ = try { picture_end(s.modules[i], mut s.reels[i], tape)? } catch {
-            kiln.base.Invalid { message } => fail kiln.base.Invalid { message: if message != PICTURE_DIVERGED { message } else {
-                "Build $name ends this recording differently, so the two show other runs. ./rend inspect --against RULES finds the first difference, with the name of a build in .rend/recorders/${kiln.base.text(project, "name")}"
-            } }
-        }
-    }
+    s.agree(project, others, if native { 0 } else { 1 }, tape)?
     end
+}
+
+/// Plays a recording for a desk that measures. The builds come back as they were before the first list without room, so
+/// that they can go on from there, or without any player if all had room.
+priv fn shots_measure(root: str, project: std.json.Value, builds: [ShotBuild], tape: kiln.base.Recording, moments: [u64], pace: PicturePace, live: bool,
+    mut desk: ShotDesk) -> (PictureEnd, ShotSeats)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let s = shots_seats(project, builds, picture_art(root, project)?, tape, live)?
+    let back: Vec<PictureReel> = []
+    loop {
+        let at = [(reel.next, reel.part) for reel in s.reels]
+        let row = s.row(tape, moments, pace)?
+        if row.is_empty() { break }
+        shots_take(mut desk, move row)
+        if !desk.large || !back.is_empty() { continue }
+        // The world is still that of this picture. Only which one comes next has changed.
+        back = s.reels.clone()
+        for i in 0..back.len() { back[i].next = at[i].0; back[i].part = at[i].1 }
+    }
+    let end = picture_end(s.modules[0], mut s.reels[0], tape)?
+    s.agree(project, builds, 1, tape)?
+    s.reels = back
+    (end, s)
 }
 
 // ---- Drawing ----
@@ -197,13 +225,7 @@ priv fn ShotDesk.measure(mut d: ShotDesk, move row: Vec<PictureShot>) {
         d.height = std.num.max(d.height, size.1)
         d.held += shot.frame.len()
     }
-    if d.held <= SHOTS_BYTES { d.waiting.push(move row); return }
-    if d.large { return }
-    // The rest is played again from the next moment on, so no moment stays here in part.
-    d.large = true
-    let whole = d.waiting.len()
-    while whole > 0 && d.waiting[whole - 1][0].part > 0 { whole -= 1 }
-    d.waiting.truncate(whole)
+    if d.held <= SHOTS_BYTES { d.waiting.push(move row) } else { d.large = true }
 }
 
 /// Once all pictures were measured, this gives them their cells. The lists that waited come back for drawing.
@@ -415,22 +437,20 @@ pub fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
         room: if known && pictures > room { 0 } else { room }, frames: [[] for _ in builds], pictures: [[] for _ in builds] }
     let made = try {
         if close.video { desk.films.push_linear(film_open("${60 * close.between}/${close.slow}", still.0, still.1)?) }
-        let end = shots_play(root, project, builds, tape, moments, pace, asked.is_some(), { move row => shots_take(mut desk, move row) })?
-        if actual && desk.count <= room && desk.trouble == "" {
-            let rows = shots_settle(mut desk)
-            let next = if rows.is_empty() { 0 } else { rows[rows.len() - 1][0].tick + 1 }
-            for row in move rows { shots_take(mut desk, move row) }
-            if desk.large {
+        let end = if actual {
+            let (end, seats) = shots_measure(root, project, builds, tape, moments, pace, asked.is_some(), mut desk)?
+            if desk.count <= room && desk.trouble == "" {
+                let rows = shots_settle(mut desk)
+                for row in move rows { shots_take(mut desk, move row) }
                 // The recording has already ended well, so this stops at the last picture or the first that nobody can draw.
-                let rest = [one for one in moments if one >= next]
-                let s = shots_seats(project, builds, picture_art(root, project)?, tape, asked.is_some())?
-                while desk.trouble == "" {
-                    let row = s.row(tape, rest, pace)?
+                while desk.large && desk.trouble == "" {
+                    let row = seats.row(tape, moments, pace)?
                     if row.is_empty() { break }
                     shots_take(mut desk, move row)
                 }
             }
-        }
+            end
+        } else { shots_play(root, project, builds, tape, moments, pace, asked.is_some(), { move row => shots_take(mut desk, move row) })? }
         desk.flush()
         if desk.count > room { fail shots_crowded(close, desk.count, room, width, height, builds.len()) }
         if desk.trouble != "" { fail kiln.base.Invalid { message: desk.trouble.clone() } }

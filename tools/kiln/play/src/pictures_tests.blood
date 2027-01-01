@@ -319,7 +319,7 @@ test "pictures: large ones are drawn a few at a time, and one of any size alone"
     }
 }
 
-test "pictures: lists that do not fit together stay up to a whole moment" {
+test "pictures: lists wait as long as they fit together" {
     provide { std.sys.Host } {
         let d = pictures_desk()?
         let long = pictures_list(20, 40)
@@ -327,9 +327,9 @@ test "pictures: lists that do not fit together stay up to a whole moment" {
         // Two pictures for each tick. The fifth is half way to a third tick, and the sixth has no room.
         for i in 0..8u64 { shots_take(mut d, pictures_shot(1 + i / 2, 1 - i % 2, if i < 7 { long.clone() } else { pictures_list(16, 4096) })) }
         assert d.large && d.trouble == "" && d.count == 8
-        assert [row[0].tick for row in d.waiting] == [1, 1, 2, 2] && (d.width, d.height) == (20, 4096)
+        assert [row[0].tick for row in d.waiting] == [1, 1, 2, 2, 3] && (d.width, d.height) == (20, 4096)
         let rows = shots_settle(mut d)
-        assert rows.len() == 4 && d.count == 0 && d.held == 0
+        assert rows.len() == 5 && d.count == 0 && d.held == 0
         // A narrow stage is not enlarged beyond the highest picture and has room for a label.
         let .Some(cell) = d.cell else { assert false; return }
         assert cell.width == SHEET_NARROW && cell.height == PAINT_DRAWN

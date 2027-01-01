@@ -171,7 +171,17 @@ test "stage: a picture has the size that was recorded and a sheet keeps the shap
         } }
         edit(source, "0x405060ff", "0x203040ff")?
 
-        // Lists that are too large together to wait for their sizes are played again. These 24 have 77 MB.
+        // One whose rules part from these after 30 inputs cannot stand beside them, however alike the first moments are.
+        let brief = "${g.dir}/brief.win"
+        write(brief, turning(TURNS[..1], 20))?
+        edit(source, "w.tick += 1", "w.tick += if w.tick == 30 { 2 } else { 1 }")?
+        let parts = report(root, ["replay", g.home.clone(), brief.clone(), "--count", "1", "--sheet", "${g.dir}/brief.png"])?
+        edit(source, "w.tick += if w.tick == 30 { 2 } else { 1 }", "w.tick += 1")?
+        let apart = "${g.dir}/apart.png"
+        let why = refused(root, joined(replay, ["--at", "5,15", "--against", text(parts, "build"), "--sheet", apart.clone()]))?
+        assert why.contains("Build ${text(parts, "build")} ends this recording differently") && !(std.sys.Fs.exists(apart) ?? true)
+
+        // Lists that are too large together to wait for their sizes are drawn in two parts. These 24 have 77 MB.
         let many = "${g.dir}/many.png"
         let _ = report(root, joined(replay, ["--count", "24", "--sheet", many.clone()]))?
         edit(source, "CROWD: i32 = 0", "CROWD: i32 = 100000")?
