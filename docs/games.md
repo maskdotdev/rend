@@ -466,9 +466,11 @@ This applies to web modules, including previews and both `web` and `online` expo
 | `"size"` | `--opt s` | the module is too large |
 | `"smallest"` | `--opt z` | `"size"` is not enough |
 
-**Smaller code can be slower.** The compiler copies less code into hot loops, which costs time in every tick and picture. How much depends on the game. `"smallest"` has the smaller module, yet its compressed download can be a little larger than that of `"size"`. Build each choice, compare the exports and time the game on your slowest device before you keep one. Worlds, recordings and pictures stay the same.
+**Smaller code can be slower.** Blood can put less code in a hot loop at the cost of extra calls on each tick or picture. Even `"smallest"` can produce a larger module or download than `"size"`. Build each choice, compare both the module and the compressed download, and time the game on your slowest device before you keep one. Worlds, recordings and pictures stay the same.
 
 The choice covers the game's own module wherever a web module is built: previews, `web` and `online` exports, and the replays and checks that play this module. The painter of [painted pieces](drawing.md#paint-parts-of-the-picture) is a module of its own and keeps its speed, as do native and portable players. Nothing switches it on by itself, and a module above 8 MiB is still refused.
+
+Every player uses the web module to identify the game in its [release evidence](#prove-it-on-real-devices). If a change of setting changes the module, export all targets again and collect fresh evidence. This includes native and portable targets even when their own code stayed the same.
 
 ### Put a game on a site
 
