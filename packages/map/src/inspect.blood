@@ -63,7 +63,7 @@ pub fn FeatureView.part(f: FeatureView, i: u64) -> [Point] from { f } {
 
 pub fn FeatureView.tags(f: FeatureView) -> u64 { f.feature.tags.to_u64() / 2 }
 
-/// Pair `i` in file order. A missing pair or a reference outside the layer gives `.None`.
+/// Pair `i` in file order. An invalid index, an absent value or a reference outside the layer gives `.None`.
 pub fn FeatureView.tag(f: FeatureView, i: u64) -> Option<Tag> from { f } {
     if i >= f.tags() { return .None }
     let pair = f.feature.tag.to_u64() + 2 * i
@@ -71,10 +71,9 @@ pub fn FeatureView.tag(f: FeatureView, i: u64) -> Option<Tag> from { f } {
     let v = f.layer.values + f.tile.tags[pair + 1].to_u64()
     if k >= f.layer.keys_end || v >= f.layer.values_end { return .None }
     let key = f.tile.keys[k].bytes(f.bytes) ?? return .None
-    let value = f.tile.values[v]
-    if value.is_text {
-        let text = value.text.bytes(f.bytes) ?? return .None
-        return .Some(Tag { key, value: .Text(text) })
+    match f.tile.values[v] {
+        .Missing => .None,
+        .Text(t) => .Some(Tag { key, value: .Text(t.bytes(f.bytes) ?? return .None) }),
+        .Number(n) => .Some(Tag { key, value: .Number(n) }),
     }
-    .Some(Tag { key, value: .Number(value.number) })
 }

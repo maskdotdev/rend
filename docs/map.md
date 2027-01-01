@@ -86,12 +86,17 @@ for i in 0..ground.layers() {
 }
 ```
 
-**Keep the tile and its unpacked bytes unchanged** until done with all views and slices. Pass `layer` the same bytes as `read`. Names, keys and text borrow ranges of those bytes without UTF-8 validation. An out-of-bounds range gives `.None`. A different tile that fits cannot be detected. Reading again reuses the storage, and a failed read leaves the tile empty.
+**Keep the tile and its unpacked bytes unchanged** until done with all views and slices. Pass `layer` the same bytes as `read`. Names, keys and text borrow ranges of those bytes without UTF-8 validation. An out-of-bounds range gives `.None`. A different tile that fits cannot be detected. Every `read` replaces the previous contents and reuses the storage. On `map.Damaged` there are zero layers and features, even if the reader had finished some layers.
 
 - **Count from zero** within each parent, using `u64`. `ground.features()` counts the whole tile. An invalid part gives an empty slice. Other invalid indices give `.None`.
-- A **`map.LayerView`** has a `name` of type `[u8]` and a `u32` `extent` in units per side, 4096 by default. The `x` and `y` of a `map.Point` are signed `i32`, right and down from the top left, and can lie outside the tile.
-- A **`map.FeatureView`** has inclusive bounds `left`, `top`, `right`, `bottom`. Its `shape` determines what each `part(k)` slice holds — one point (`map.POINTS`), one line (`map.LINES`) or one ring (`map.AREAS`). Rings keep their order and winding, including holes. Closing a ring adds no point. Empty drawings are skipped.
-- **Tags stay in order**, including duplicates. A reference outside the layer gives `.None` at that index. Each `map.Tag` has a byte slice `key` and a `value` of type `map.TagValue`, either `.Text([u8])` or `.Number(f64)`. Numbers follow the painter, including 1 and 0 for true and false. Large integers can lose precision. Empty text and numeric zero are both present values.
+- A **`map.LayerView`** has a byte slice `name` (empty if omitted) and a `u32` `extent` in units per side, 4096 by default. The `x` and `y` of a `map.Point` are signed `i32`, right and down from the top left, and can lie outside the tile.
+- A **`map.FeatureView`** has inclusive bounds `left`, `top`, `right`, `bottom`. Its `shape` determines what each `part(k)` slice holds — one point (`map.POINTS`), one line (`map.LINES`) or one ring (`map.AREAS`). Rings keep their order and winding, including holes. Closing a ring adds no point.
+- **Tags stay in order**, including duplicates. Each `map.Tag` has a byte slice `key` and a `value` of type `map.TagValue`, either `.Text([u8])` or `.Number(f64)`. The last recognized field of a value wins. Booleans give 0 for zero and 1 otherwise. Unsigned integers stay nonnegative. Large integers can lose precision.
+- **A missing pair still counts** in `tags()`. An index outside the layer's dictionary or a value with no recognized field gives `.None` for that pair. Empty text and zero are present. For each demand in `only`, the painter takes the last matching key in the layer's dictionary, then the first pair with that key index. A missing value there counts as absent, even if a later pair has a value.
+
+The reader checks each layer's extent (1 to 65,536) and skips features in unselected layers. For selected features it joins packed and unpacked tag and geometry fields in order, even across a split coordinate pair. Each feature needs exactly one supported shape and an even number of tag indices. Indices and geometry words must fit in 32 bits. Invalid commands, unsupported wire types for these fields and unfinished parts fail with `map.Damaged`. Features with no geometry words are skipped.
+
+Points accept only `MoveTo`. A line or ring starts with one point from `MoveTo`. Then `LineTo` must add at least one point for a line or two for a ring. Each ring needs one `ClosePath`. The reader checks the commands, leaving coincident vertices, zero area, intersections and the interpretation of holes to the caller.
 
 ### Let grounds run into each other
 

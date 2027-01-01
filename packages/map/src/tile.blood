@@ -16,9 +16,9 @@ const FARTHEST: i64 = 64 // a tile whose shapes reach out further than this many
 @derive(Copy)
 struct Text { at: u32, len: u32 }
 
-/// What a feature says of itself: a text, or a number for everything else. True is 1.
+/// Keep the slot of a value with no known field, so later references still name the right value.
 @derive(Copy)
-struct Value { text: Text, number: f64, is_text: bool }
+priv enum Value { Missing, Text(Text), Number(f64) }
 
 /// In units of the layer, to the right and down from its upper left corner.
 @derive(Copy, Eq)
@@ -115,69 +115,133 @@ priv fn Tile.read_layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: s
     t.layers.push(layer)
 }
 
-fn Tile.feature(mut t: Tile, bytes: [u8], from: u64, end: u64, extent: u32) fails { Damaged } {
+@inline
+priv fn tag_index(bytes: [u8], mut at: u64, end: u64) -> u32 fails { Damaged } {
+    let n = next(bytes, mut at, end)?
+    if n > 0xffff_ffff { fail Damaged { at } }
+    n.to_u32()
+}
+
+priv fn Tile.feature(mut t: Tile, bytes: [u8], from: u64, end: u64, extent: u32) fails { Damaged } {
     let f = Feature { shape: 0, turned: false, ring: t.ends.len().to_u32(), rings: 0, tag: t.tags.len().to_u32(), tags: 0,
         left: std.i32.MAX, top: std.i32.MAX, right: std.i32.MIN, bottom: std.i32.MIN }
-    let shape = 0u64
-    let drawn = (0u64, 0u64)
+    let drawn = Geometry {}
     let at = from
     while at < end {
         let field = next(bytes, mut at, end)?
         if field == 18 {
             let to = span(bytes, mut at, end)?
-            while at < to { t.tags.push(next(bytes, mut at, to)?.to_u32()) }
+            while at < to { t.tags.push(tag_index(bytes, mut at, to)?) }
+        } else if field == 16 {
+            t.tags.push(tag_index(bytes, mut at, end)?)
         } else if field == 24 {
-            shape = next(bytes, mut at, end)?
-        } else if field == 34 {
-            let to = span(bytes, mut at, end)?
-            drawn = (at, to)
-            at = to
+            let shape = next(bytes, mut at, end)?
+            if f.shape != 0 || shape == 0 || shape > 3 { fail Damaged { at: from } }
+            f.shape = shape.to_u32()
+        } else if field == 34 || field == 32 {
+            // The type can follow the drawing. Remember the first nonempty field and how far the drawing goes.
+            let start = at
+            if field == 34 {
+                let to = span(bytes, mut at, end)?
+                if at == to { continue }
+                start = at
+                at = to
+            } else { let _ = next(bytes, mut at, end)? }
+            if drawn.last == 0 { drawn.at = start; drawn.end = at }
+            drawn.last = at
+        } else if field >= 16 && field < 40 {
+            fail Damaged { at } // a known tag, type or geometry field with the wrong wire type
         } else { skip(bytes, mut at, end, field)? }
     }
     f.tags = t.tags.len().to_u32() - f.tag
-    if shape == 0 || shape > 3 || f.tags % 2 != 0 { fail Damaged { at: from } }
-    f.shape = shape.to_u32()
+    if f.shape == 0 || f.tags % 2 != 0 { fail Damaged { at: from } }
     let first = t.points.len()
-    t.drawing(bytes, drawn.0, drawn.1, extent.to_i64() * FARTHEST)?
+    t.drawing(bytes, drawn, mut f, extent.to_i64() * FARTHEST)?
     f.rings = t.ends.len().to_u32() - f.ring
     if f.rings == 0 { return }
-    for p in t.points.view_of()[first..] {
-        f.left = std.num.min(f.left, p.x)
-        f.top = std.num.min(f.top, p.y)
-        f.right = std.num.max(f.right, p.x)
-        f.bottom = std.num.max(f.bottom, p.y)
-    }
     // An area begins with an outer ring. Older tiles do not say which way that one runs, so it decides.
     if f.shape == AREAS { f.turned = leans(t.points.view_of()[first..t.ends[f.ring.to_u64()].to_u64()]) < 0 }
     t.features.push(f)
 }
 
+// Usually all words are packed together. Only a split drawing needs to find another field, even between x and y.
+@derive(Copy)
+priv struct Geometry { at: u64 = 0, end: u64 = 0, last: u64 = 0 }
+
+@inline
+priv fn Geometry.word(mut g: Geometry, bytes: [u8]) -> u64 fails { Damaged } {
+    if g.at < g.end { return next(bytes, mut g.at, g.end)? }
+    g.resume(bytes)?
+}
+
+@inline(never)
+priv fn Geometry.resume(mut g: Geometry, bytes: [u8]) -> u64 fails { Damaged } {
+    while g.at < g.last {
+        let field = next(bytes, mut g.at, g.last)?
+        if field == 34 {
+            g.end = span(bytes, mut g.at, g.last)?
+            if g.at < g.end { return next(bytes, mut g.at, g.end)? }
+        } else if field == 32 {
+            let n = next(bytes, mut g.at, g.last)?
+            g.end = g.at
+            return n
+        } else { skip(bytes, mut g.at, g.last, field)? }
+    }
+    fail Damaged { at: g.at }
+}
+
 /// Follows the pen: 1 lifts it to a place, 2 draws to the next and 7 closes the ring.
-fn Tile.drawing(mut t: Tile, bytes: [u8], from: u64, end: u64, far: i64) fails { Damaged } {
-    let at = from
+@overflow(wrap)
+priv fn Tile.drawing(mut t: Tile, bytes: [u8], drawn: Geometry, mut f: Feature, far: i64) fails { Damaged } {
+    let g = drawn
+    let shape = f.shape
     let x = 0i64
     let y = 0i64
-    let down = false
-    while at < end {
-        let word = next(bytes, mut at, end)?
+    let start = t.points.len()
+    while g.at < g.last {
+        let word = g.word(bytes)?
         let act = word & 7
-        if act == 7 { continue }
-        if act != 1 && act != 2 || act == 2 && !down { fail Damaged { at } }
-        // Each step takes two bytes or more, so a count that is too large ends at the end of the bytes.
-        for _ in 0..word >> 3 {
-            let dx = signed(next(bytes, mut at, end)?)
-            let dy = signed(next(bytes, mut at, end)?)
-            if dx < 0 - far - x || dx > far - x || dy < 0 - far - y || dy > far - y { fail Damaged { at } }
-            x += dx
-            y += dy
-            if act == 1 {
-                if down { t.ends.push(t.points.len().to_u32()) }
-                down = true
+        let count = word >> 3
+        let size = t.points.len() - start
+        if count == 0 || word > 0xffff_ffff { fail Damaged { at: g.at } }
+        if act == 7 {
+            if shape != AREAS || count != 1 || size < 3 { fail Damaged { at: g.at } }
+            start = t.points.len()
+            t.ends.push(start.to_u32())
+            continue
+        }
+        if act == 1 {
+            if shape != POINTS && count != 1 { fail Damaged { at: g.at } }
+            if size != 0 {
+                if shape != LINES || size < 2 { fail Damaged { at: g.at } }
+                start = t.points.len()
+                t.ends.push(start.to_u32())
             }
-            t.points.push(Point { x: x.to_i32(), y: y.to_i32() })
+        } else if act != 2 || shape == POINTS || size == 0 { fail Damaged { at: g.at } }
+        for _ in 0..count {
+            let dx = g.word(bytes)?
+            let dy = g.word(bytes)?
+            // Geometry words are uint32. From an in-range point either signed step then fits easily in i64.
+            if (dx | dy) > 0xffff_ffff { fail Damaged { at: g.at } }
+            x += signed(dx)
+            y += signed(dy)
+            if x < -far || x > far || y < -far || y > far { fail Damaged { at: g.at } }
+            let p = Point { x: x.to_i32(), y: y.to_i32() }
+            t.points.push(p)
+            f.left = std.num.min(f.left, p.x)
+            f.top = std.num.min(f.top, p.y)
+            f.right = std.num.max(f.right, p.x)
+            f.bottom = std.num.max(f.bottom, p.y)
+            if shape == POINTS {
+                start = t.points.len()
+                t.ends.push(start.to_u32())
+            }
         }
     }
-    if down { t.ends.push(t.points.len().to_u32()) }
+    if t.points.len() != start {
+        if shape != LINES || t.points.len() - start < 2 { fail Damaged { at: g.at } }
+        t.ends.push(t.points.len().to_u32())
+    }
 }
 
 /// Twice the area of a ring. It is positive if the ring runs clockwise as one sees it.
@@ -192,22 +256,26 @@ fn leans(ring: [Point]) -> i64 {
     sum
 }
 
-fn value(bytes: [u8], from: u64, end: u64) -> Value fails { Damaged } {
-    let out = Value { text: Text { at: 0, len: 0 }, number: 0.0, is_text: false }
+// If a producer gives several values, the last recognized field replaces the whole previous value.
+priv fn value(bytes: [u8], from: u64, end: u64) -> Value fails { Damaged } {
+    let out: Value = .Missing
     let at = from
     while at < end {
         let field = next(bytes, mut at, end)?
         if field == 10 {
-            out.text = text(bytes, mut at, end)?
-            out.is_text = true
+            out = .Text(text(bytes, mut at, end)?)
         } else if field == 21 {
-            out.number = std.f32.from_bits(fixed(bytes, mut at, end, 4)?.to_u32()).to_f64()
+            out = .Number(std.f32.from_bits(fixed(bytes, mut at, end, 4)?.to_u32()).to_f64())
         } else if field == 25 {
-            out.number = std.f64.from_bits(fixed(bytes, mut at, end, 8)?)
-        } else if field == 32 || field == 40 || field == 56 {
-            out.number = next(bytes, mut at, end)?.to_i64().to_f64()
-        } else if field == 48 {
-            out.number = signed(next(bytes, mut at, end)?).to_f64()
+            out = .Number(std.f64.from_bits(fixed(bytes, mut at, end, 8)?))
+        } else if field == 32 || field == 40 || field == 48 || field == 56 {
+            let n = next(bytes, mut at, end)?
+            out = .Number(match field {
+                32 => n.to_i64().to_f64(),
+                40 => n.to_f64(),
+                48 => signed(n).to_f64(),
+                _ => if n == 0 { 0.0 } else { 1.0 },
+            })
         } else { skip(bytes, mut at, end, field)? }
     }
     out
@@ -228,7 +296,7 @@ fn next(bytes: [u8], mut at: u64, end: u64) -> u64 fails { Damaged } {
 fn longer(bytes: [u8], mut at: u64, end: u64, low: u64) -> u64 fails { Damaged } {
     let out = low
     let shift = 7u64
-    while shift < 64 {
+    while shift < 63 {
         if at >= end { fail Damaged { at } }
         let byte = bytes[at].to_u64()
         at += 1
@@ -236,7 +304,10 @@ fn longer(bytes: [u8], mut at: u64, end: u64, low: u64) -> u64 fails { Damaged }
         if byte < 128 { return out }
         shift += 7
     }
-    fail Damaged { at }
+    // Only one bit fits in a tenth byte. Dropping the rest would let even a huge index name entry zero.
+    if at >= end || bytes[at] > 1 { fail Damaged { at } }
+    at += 1
+    out | bytes[at - 1].to_u64() << 63
 }
 
 @inline
