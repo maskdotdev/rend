@@ -1,7 +1,7 @@
 // ./rend export check: opens every package of a release, compares it with its receipt and plays them all. It never
 // compiles a game. The packages of one version must reach the same states and pixels. A check that passed leaves a receipt
 // for ./rend proof, which binds the replay to the exact packages by their digests.
-namespace kiln.deliver
+namespace kiln.export
 
 /// The package that the others have to agree with.
 priv struct ExportFirst { name: str, art: Vec<u8>, play: Vec<str> }
@@ -77,7 +77,7 @@ priv fn export_verify(job: ExportJob)
 }
 
 /// What ./rend proof reads about this replay.
-priv fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages: std.json.Value) -> std.json.Value
+pub fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages: std.json.Value) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let out = std.json.object()
     out.push("schema", kiln.base.string_value("rend.replay.1"))

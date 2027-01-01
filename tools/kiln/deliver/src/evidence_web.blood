@@ -168,7 +168,7 @@ priv fn replay_web(root: str, project: std.json.Value, engine: str, page: str, f
         let commands: Vec<u8> = if packets { evidence_data(shown, "packets")? } else { [] }
         let delta = kiln.play.witness_check(mut w, tape, tick, 256, world, pixels, commands, "$engine at input $tick", false)?
         mean = std.f64.max(mean, delta)
-        if packets { kiln.play.shots_write("$folder/${runs_pad(tick, 6)}.png", page_screenshot(mut p)?)? }
+        if packets { kiln.play.shots_write("$folder/${kiln.base.pad_number(tick, 6)}.png", page_screenshot(mut p)?)? }
         at = tick
     }
     let ended = page_look(mut p, "function () { return window.rendTest.stats() }", PAGE_ANSWER)?

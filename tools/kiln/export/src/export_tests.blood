@@ -1,6 +1,6 @@
 // The packages in here are put together by hand, so that a mistake in what writes them cannot hide one in what opens
 // them. tools/checks/src/portable.blood and tools/checks/src/describe.blood run the whole command.
-namespace kiln.deliver
+namespace kiln.export
 
 priv fn export_told(line: str, system: str, arch: str) -> str {
     try {

@@ -154,9 +154,9 @@ priv fn visit_block(job: DeviceJob) -> Vec<u8> {
 priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: DeviceJob, request: kiln.host.ServeRequest) -> kiln.host.ServeReply fails { kiln.base.Invalid } {
     let said = std.json.Value.parse_bytes(request.body.view_of()) ?? fail kiln.base.Invalid { message: "" }
     let device = host.visits[at].device.clone()
-    let entry = if kiln.base.field(said, "error").as_str() is .Some(why) { DeviceEntry { game: job.name.clone(), device: device.clone(), error: if why == "" { "it gave no reason" } else { share_line(why, 400) } } }
+    let entry = if kiln.base.field(said, "error").as_str() is .Some(why) { DeviceEntry { game: job.name.clone(), device: device.clone(), error: if why == "" { "it gave no reason" } else { kiln.base.one_line(why, 400) } } }
         else { devices_entry(job, desk.draw, device, course_said(said.encode())?, .None) }
-    entry.agent = share_line(request.agent)
+    entry.agent = kiln.base.one_line(request.agent)
     entry.physical = host.visits[at].physical
     let verdict = if entry.error != "" { "it stopped. ${entry.error}" } else if entry.differs.is_some() { "not the same" } else { "the same in every tick" }
     let person = kiln.base.field(said, "visit").as_str() ?? ""

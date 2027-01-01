@@ -1,7 +1,7 @@
 // Builds and packs the compact cartridges, one-button and two-button games from before sessions: a module, its atlas and
 // two shaders in one page or in a native player. The list of files is the same for every target. Sources, fixtures and
 // private preview files never enter a package.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const CART_SHADER: u64 = 262144
 priv const CART_ENTRY: str = "platform/export/boot.mjs"

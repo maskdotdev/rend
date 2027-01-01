@@ -38,7 +38,7 @@ pub fn room_quic(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proc
     let title = "The QUIC for rooms"
     kiln.host.kept_folder("$root/.rend/pixels/rooms/quic", title, || quic_key(root)?, { dir =>
         let cache = hall_fetch(root, dir, title)?
-        for (hash, path) in locked_packages(kiln.host.read_text("$dir/deps/package.lock")?) {
+        for (hash, path) in kiln.base.locked_packages(kiln.host.read_text("$dir/deps/package.lock")?) {
             if path != "pkg/quic" { continue }
             for entry in kiln.host.list("$cache/$hash")? {
                 if entry.name.ends_with(".blood") || entry.name.ends_with(".c") { kiln.host.write_text("$dir/${entry.name}", kiln.host.read_text("$cache/$hash/${entry.name}")?)? }
@@ -59,7 +59,7 @@ pub fn hall_h3(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     let title = "The HTTP/3 for browsers"
     kiln.host.kept_folder("$root/.rend/pixels/rooms/h3", title, || hall_key(root)?, { dir =>
         let cache = hall_fetch(root, dir, title)?
-        for (hash, path) in locked_packages(kiln.host.read_text("$dir/deps/package.lock")?) {
+        for (hash, path) in kiln.base.locked_packages(kiln.host.read_text("$dir/deps/package.lock")?) {
             if path != "pkg/http/h3" { continue }
             for entry in kiln.host.list("$cache/$hash")? { if entry.name.ends_with(".blood") { kiln.host.write_text("$dir/${entry.name}", kiln.host.read_text("$cache/$hash/${entry.name}")?)? } }
         }
@@ -90,19 +90,4 @@ priv fn hall_files(root: str, to: str, mut files: Map<str, str>) needs { std.sys
 priv fn quic_files(root: str, mut files: Map<str, str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let from = room_quic(root)?
     for entry in kiln.host.list(from)? { if !entry.name.ends_with("_tests.blood") { files.insert("quic/${entry.name}", kiln.host.read_text("$from/${entry.name}")?) } }
-}
-
-/// The hash and the folder of each package in a lock file.
-pub fn locked_packages(lock: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    let hash = ""
-    for row in lock.split("\n") {
-        let line = row.trim()
-        if line.starts_with("hash: \"blake3:") { hash = line.split(":")[2].replace("\"", "") }
-        if line.starts_with("path: \"pkg/") && hash != "" {
-            out.push((hash, line.split("\"")[1].clone()))
-            hash = ""
-        }
-    }
-    out
 }

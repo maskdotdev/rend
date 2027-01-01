@@ -154,7 +154,7 @@ priv fn share_run(mut s: Share, game: u64, body: [u8]) -> kiln.host.ServeReply n
         kiln.host.serve_plain(200, "")
     } catch {
         kiln.base.Invalid { message } => {
-            s.said.push("$name refused a run. ${share_line(message)}")
+            s.said.push("$name refused a run. ${kiln.base.one_line(message)}")
             kiln.host.serve_plain(400, "Refused.")
         }
     }
@@ -165,18 +165,6 @@ priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs,
     // A page that stayed open while the server started again can be first.
     let found = kiln.build.Found { name: s.games[game].name.clone(), home: s.games[game].home.clone() }
     kiln.build.resolve_game(s.root, found, kiln.build.renderer_for(s.root, found), false, true)?.project.clone()
-}
-
-/// What a stranger wrote, for a terminal.
-priv fn share_line(text: str, most: u64 = 200) -> str {
-    let out = ""
-    let letters = 0u64
-    for c in text.chars() {
-        if letters == most { break }
-        letters += 1
-        if c >= 0x20 && c <= 0x7e { out.push_char(c) } else { out.push(" ") }
-    }
-    out
 }
 
 /// Says in one line how a run went, if there is something to say.
@@ -217,12 +205,6 @@ priv fn share_args(args: [str]) -> ShareArgs fails { kiln.base.Invalid } {
     }
     if !kiln.base.among(SHARE_PLACES, out.flag) { fail kiln.base.Invalid { message: "--flag needs a place from top-left, top, bottom-left, bottom-right" } }
     out
-}
-
-/// The addresses at which another device can find this computer.
-priv fn share_addresses() -> Vec<str> needs { std.sys.Net } {
-    let all = std.sys.Net.local_addrs() ?? []
-    [std.sys.SocketAddr.v4(one, 80).text().strip_suffix(":80") ?? "" for one in all if one.octets()[0] != 127]
 }
 
 priv fn share_address(asked: ShareArgs, own: Vec<str>) -> std.sys.SocketAddr fails { kiln.base.Invalid } {
@@ -273,7 +255,7 @@ pub fn share_command(root: str, cwd: str, args: [str])
     let asked = share_args(args)?
     if asked.help { std.sys.Stdio.write_out(SHARE_USAGE) ?? (); return }
     let games = share_games(root, cwd, asked.words)?
-    let own = share_addresses()
+    let own = kiln.host.own_addresses()
     let at = share_address(asked, own)?
     let home = runs_home(root)
     let key = share_secret(home)?

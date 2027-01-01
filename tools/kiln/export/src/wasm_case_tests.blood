@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.export
 
 test "cartridge: preview hashes only used words and keeps its shorter budget after a trap" {
     let guest = cartridge_open(cart_plain())?

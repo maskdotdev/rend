@@ -1,7 +1,7 @@
 // Packs a session with the portable player for Windows, Linux, phones and Macs: the game as a module with its artwork,
 // the same game in machine code where this computer can make it, and what the C code of the player includes. The scripts
 // in tools/export compile and sign the player. export_inside.blood opens the finished package again.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const PORTABLE_LIMIT: u64 = 16777216
 priv const PORTABLE_NATIVE: str = "./tools/export/native"

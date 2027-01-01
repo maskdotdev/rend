@@ -7,7 +7,7 @@ test "visits sort by the time at which they opened" {
         let visit = runs_visit(ms, "0a1b2c3d")
         assert runs_is_visit(visit) && runs_opened(visit) == ms
     }
-    assert runs_stamp(951782399999, "-", ":", "T", ".") == "2000-02-28T23:59:59.999"
+    assert kiln.base.time_stamp(951782399999, "-", ":", "T", ".") == "2000-02-28T23:59:59.999"
     for text in ["", "20170714-024000123-0a1b2c3", "20170714-024000123-0a1b2c3D", "2017071x-024000123-0a1b2c3d", "20170714 024000123-0a1b2c3d", "20170714-024000123-../../x"] {
         assert !runs_is_visit(text)
     }

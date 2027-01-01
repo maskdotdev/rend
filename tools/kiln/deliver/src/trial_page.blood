@@ -530,7 +530,7 @@ priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
     let start = 0u64
     let at = kiln.build.html_find(host, key, 0)
     while at < host.len() {
-        let (_, after) = export_quoted(host, at + key.len()) ?? ("", at + key.len())
+        let (_, after) = kiln.export.export_quoted(host, at + key.len()) ?? ("", at + key.len())
         if host[after..].starts_with(title) {
             if start != 0 { return [] }
             start = at + 1
@@ -538,7 +538,7 @@ priv fn page_tiles(host: str, contract: std.json.Value) -> Vec<str> {
         at = kiln.build.html_find(host, key, after)
     }
     if start == 0 { return [] }
-    let settings = (export_settings_at(host, start) ?? return []).all
+    let settings = (kiln.export.export_settings_at(host, start) ?? return []).all
     for name in ["width", "height"] {
         if kiln.build.core_integer(kiln.base.field(settings, name)) != kiln.build.core_integer(kiln.base.field(contract, name)) { return [] }
     }

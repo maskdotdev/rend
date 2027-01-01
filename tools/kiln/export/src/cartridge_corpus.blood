@@ -1,7 +1,7 @@
 // One fixed play per cartridge game, for the module inside a finished export. rend_frame and rend_step run in separate
 // copies and must agree on every word before the draws. The expected numbers follow from the rules, not from a
 // recording, so a deliberate change to the rules has to change them here.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const CART_NAMES: [str; 8] = ["render", "down", "up", "cancel", "new game", "help", "suspend", "resume"]
 priv const CART_RENDER: u32 = 0

@@ -312,7 +312,7 @@ priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str]
     }
     let seed: Option<u64> = .None
     if given.values.lookup("--seed") is .Some(text) {
-        seed = .Some(kiln.deliver.export_whole(text, kiln.play.PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
+        seed = .Some(kiln.export.export_whole(text, kiln.play.PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
     }
     // The tour belongs to the larger battles.
     let at = if demo && ask.size == 0 { 1u64 } else { ask.size }

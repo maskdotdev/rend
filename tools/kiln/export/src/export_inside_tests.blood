@@ -1,5 +1,5 @@
 // Small packages with only the bytes that a check reads. tools/checks/src/portable.blood opens and plays real ones.
-namespace kiln.deliver
+namespace kiln.export
 
 priv const INSIDE_GAME: str = r#"{"title":"Moth","presentation":{"quads":1024}}"#
 

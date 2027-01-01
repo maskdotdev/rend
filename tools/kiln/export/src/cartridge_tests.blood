@@ -1,4 +1,4 @@
-namespace kiln.deliver
+namespace kiln.export
 
 // The host of the cartridges plays a game that answers what a test wrote into its memory. Whether the two real games
 // follow their rules is checked by ./tools/check-blood, also with rules that it breaks on purpose.

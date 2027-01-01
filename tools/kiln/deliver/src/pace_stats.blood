@@ -7,10 +7,6 @@ priv fn pace_cell(row: std.json.Value, index: u64) -> f64 {
     cell.as_f64() ?? 0.0
 }
 
-priv fn pace_sort(mut values: Vec<f64>) {
-    values.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
-}
-
 /// The sample at the requested fraction, without interpolation. The list is sorted and nonempty.
 priv fn pace_rank(sorted: [f64], part: f64) -> f64 {
     sorted[std.num.min((part * sorted.len().to_f64()).floor().to_u64(), sorted.len() - 1)]
@@ -20,7 +16,7 @@ priv fn pace_distribution(mut values: Vec<f64>) -> std.json.Value {
     if values.is_empty() { return .Null }
     let sum = 0.0
     for value in values { sum += value }
-    pace_sort(mut values)
+    kiln.base.sort_numbers(mut values)
     let out = std.json.object()
     out.push("mean", kiln.base.number_value(sum / values.len().to_f64()))
     out.push("p50", kiln.base.number_value(pace_rank(values, 0.5)))
@@ -218,7 +214,7 @@ priv fn pace_summary(found: std.json.Value) -> std.json.Value {
     }
     if found.get_view("card") is .Some(times) { for i in 0..times.len() { card.push(pace_cell(times, i)) } }
     let rhythms = pace_rhythms(gaps)
-    pace_sort(mut gaps)
+    kiln.base.sort_numbers(mut gaps)
     let beat = pace_rank(gaps, 0.5)
     let out = std.json.object()
     out.push("pictures", std.json.Value.from_u64(rows.len()))

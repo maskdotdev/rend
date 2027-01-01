@@ -1,6 +1,6 @@
 // What becomes of the pages of a game's artwork: smaller files for a browser, letters with their alpha alone and blocks for
 // a graphics card. The decoders of the players and the encoder in the worker of a page say whether each is right.
-namespace kiln.deliver
+namespace kiln.export
 
 priv fn pages_paint(width: u64, height: u64, color: |u64, u64| -> u32) -> kiln.art.Texture {
     let pixels = Vec.with_capacity<u32>(width * height)
