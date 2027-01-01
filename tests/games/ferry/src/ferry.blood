@@ -1,0 +1,59 @@
+namespace ferry
+
+// A ferry carries the button for the full screen. Whoever holds the quay pushes it on by one berth every eight ticks.
+
+const PUSH: u32 = 1
+const DOCK: u32 = 2
+const BERTH: i32 = 60
+const SIZE: i32 = 24
+const QUAY: rend.Area = rend.Area { x: 0, y: 100, w: 640, h: 60 }
+
+@derive(Copy) @repr(C)
+pub struct World { tick: u32 = 0, x: i32 = 20, docked: u32 = 0, held: u32 = 0, pushes: u32 = 0, keys: u32 = 0 }
+
+/// Where a picture shows the button. Drawing and hits share it.
+fn place(w: World, before: World, blend: u32) -> i32 {
+    if w.docked != before.docked { w.x } else { before.x + (w.x - before.x) * blend.to_i32() / 256 }
+}
+
+fn button(x: i32, docked: u32) -> rend.Area { rend.area(x, if docked != 0 { 180 } else { 20 }, SIZE, SIZE) }
+
+fn inside(a: rend.Area, x: u32, y: u32) -> bool {
+    x.to_i32() >= a.x && x.to_i32() < a.x + a.w && y.to_i32() >= a.y && y.to_i32() < a.y + a.h
+}
+
+fn on_button(screen: u32, x: u32, y: u32) -> bool { inside(button((screen & 0xffff).to_i32(), screen >> 16), x, y) }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        if input.keys & DOCK != 0 && w.keys & DOCK == 0 { w.docked = 1 - w.docked }
+        if input.keys & PUSH == 0 { w.held = 0 } else {
+            if w.held % 8 == 0 {
+                w.pushes += 1
+                w.x = std.num.min(w.x + BERTH, 20 + 9 * BERTH)
+            }
+            w.held += 1
+        }
+        w.keys = input.keys
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .Some(rend.pixels.Scene { id: 1 + w.docked, clock: w.tick }) }
+    fn layout(w: Self, before: Self, blend: u32) -> Option<u32> { .Some(place(w, before, blend).to_u32() | w.docked << 16) }
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 { if on_button(screen, x, y) { rend.pixels.FULLSCREEN } else { 0 } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if !on_button(screen, x, y) && inside(QUAY, x, y) { PUSH } else { 0 }
+    }
+    fn fields(w: Self, mut form: rend.Form) { form.add(rend.Field { id: 1, area: rend.area(40, 60, 200, 24), size: 16 }, "Name", []) }
+    fn read(w: Self, mut page: rend.Reader) {
+        page.add(rend.Control { id: 1, role: .Button, area: button(w.x, w.docked) }, "Full screen")
+        page.add(rend.Control { id: 2, role: .Button, area: QUAY, focus: true }, "Push")
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.pushes; 1 }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 640, 240), 0x102235ff)
+        c.solid(QUAY, 0x316561ff)
+        c.solid(button(place(w, before, blend), w.docked), 0xffbf62ff)
+    }
+}

@@ -22,6 +22,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
                          one stage on phones and desks, turned and resized
+  layout [--browser]     a button that moves while something is held, and what goes wrong without a name for its place
   messages [--browser] [--portable] [--mac]
                          a server on the page of the game, with every word of it recorded. --mac plays in the Mac player,
                          as it is and without each safeguard
@@ -104,6 +105,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "saves" if parts => saves(root, options)?,
         "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,
+        "layout" if known => layout(root, browser)?,
         "messages" if anywhere => messages(root, browser, portable, mac)?,
         "facts" if anywhere => facts(root, browser, portable, mac, false)?,
         "facts" if costs => facts(root, true, false, false, true)?,

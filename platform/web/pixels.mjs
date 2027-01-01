@@ -73,6 +73,7 @@ let reelAt, reelWords; // where the game writes the newest piece of a recording 
 let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
+let packed = 0; // the same for the last list, which may still wait for its shader
 
 function allocate(words) {
   const at = game.blood_alloc(words * 4, 16) >>> 0;
@@ -408,15 +409,20 @@ function touch(event, point) {
 
 // A complete tap, released before the next tick. It goes through the ordinary route and pacing.
 function activate(stagePoint) {
-  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
+  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held) || (@PRACTICE@ && practice.seeking)) return;
+  if (demo || watch) { takeOver(); if (!@TOUCH@) return; }
   const before = pace[TAPS];
   iconPressed = 0;
+  // The list has the places after the tick, and the picture may be on its way there or wait for its shader.
+  if (@VARIANTS@ || dirty || shownAlpha !== 256) draw(256);
+  const shown = screen;
+  screen = packed;
   if (@TOUCH@) touch({ stagePoint }, stagePoint);
-  else if (demo || watch) return takeOver();
   else {
     if (@AWAY@) away = true;
     click(stagePoint);
   }
+  screen = shown;
   pressIcon();
   // A second tap on a held key waits one tick for its release. The menu can change in that tick.
   const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
@@ -652,8 +658,14 @@ function judge(gap) {
 }
 
 function packFrame(alpha) {
+  // A list names its layout where a tick names the screen, which the reader and the form compare. Keep them apart.
+  const scene = (@READER@ || @TYPING@) && out[ROUTE];
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+  if (@READER@ || @TYPING@) {
+    packed = out[ROUTE];
+    out[ROUTE] = scene;
+  }
   if (@PIECES@) pieces.settle(pixelsAt, @FRAME@);
   if (@LIBRARY@) library.settle(pixelsAt, @FRAME@, surface.width, surface.height);
   if (@PACE@) stopwatch.mark("draw");
@@ -673,7 +685,7 @@ function showFrame(alpha) {
     return;
   }
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
-  screen = out[ROUTE];
+  screen = @READER@ || @TYPING@ ? packed : out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
   if (@QUADS@) { if (!@VARIANTS@) drew = presenter.draw(picture); }
