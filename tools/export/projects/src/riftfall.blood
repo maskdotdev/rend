@@ -83,7 +83,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let ask = rift_asked(args)?
     if ask.help || !ask.words.is_empty() && ask.words[0] == "help" { rift_print(RIFT_USAGE)?; return }
-    let player = if launch_usual(root)? == "macos" { "native" } else { "web" }
+    let player = if kiln.deliver.launch_usual(root)? == "macos" { "native" } else { "web" }
     let command = if ask.words.is_empty() { player } else { ask.words[0].clone() }
     let takes = ""
     let files: u64 = 0
@@ -100,12 +100,12 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     }
     let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, kiln.play.PLAY_SEEDS)?) } else { .None }
     let save = rift_free(cwd, ask.text("save"))?
-    let game = launch_game(root, "riftfall")?
+    let game = kiln.deliver.launch_game(root, "riftfall")?
 
     if command == "build" { return rift_build(root, cwd, game, target, ask.text("out"))? }
-    if command == "native" || command == "web" { return rift_start(root, game, command, Launch { seed })? }
+    if command == "native" || command == "web" { return rift_start(root, game, command, kiln.deliver.Launch { seed })? }
     if command == "demo" {
-        if save == "" { return rift_start(root, game, target, Launch { seed, demo: true })? }
+        if save == "" { return rift_start(root, game, target, kiln.deliver.Launch { seed, demo: true })? }
         if ask.values.contains("seed") || ask.values.contains("target") { fail kiln.base.Invalid { message: "Use --save alone for an offline demo." } }
         let options = std.json.object()
         options.push("demo", .Bool { value: true })
@@ -144,7 +144,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     if kiln.build.player_size(file) > RIFT_LONGEST { fail kiln.base.Invalid { message: "Replay file is too long." } }
     let exe = rift_searcher(root, game)?
     if command == "rescue" { return rift_report(kiln.play.run_recording(root, exe, ["search", "rescue", file, "$ticks"])?)? }
-    if command == "replay" { return rift_replay(root, game, exe, Launch { file, rematch }, target, save)? }
+    if command == "replay" { return rift_replay(root, game, exe, kiln.deliver.Launch { file, rematch }, target, save)? }
     let search: Vec<str> = ["search", command.clone(), file, "$draft"]
     if command == "fork" { search.push("$card") }
     search.push("$chosen")
@@ -216,9 +216,9 @@ priv fn rift_page(root: str, game: std.json.Value, options: std.json.Value, save
 
 // ---- Players ----
 
-priv fn rift_start(root: str, game: std.json.Value, target: str, ask: Launch)
+priv fn rift_start(root: str, game: std.json.Value, target: str, ask: kiln.deliver.Launch)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let opened = launch_players(root, game, if target == "native" { "macos" } else { target.clone() }, ask)?
+    let opened = kiln.deliver.launch_players(root, game, if target == "native" { "macos" } else { target.clone() }, ask)?
     for name in ["web", "macos"] { if kiln.base.has(opened, name) { rift_print("${kiln.base.text(opened, name)}\n")? } }
 }
 
@@ -284,7 +284,7 @@ priv fn rift_playtest(root: str, options: kiln.play.PlayOptions) -> std.json.Val
 }
 
 /// Verifies the whole recording, says so and then opens it.
-priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: Launch, target: str, save: str)
+priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: kiln.deliver.Launch, target: str, save: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let run = kiln.play.run_recording(root, exe, ["search", "replay", ask.file.clone()])?
     if ask.rematch && kiln.base.text(run, "mode") != "loss" { fail kiln.base.Invalid { message: "Last Light requires a replay that ends in defeat." } }
@@ -297,5 +297,5 @@ priv fn rift_replay(root: str, game: std.json.Value, exe: str, ask: Launch, targ
         run = kiln.base.with_field(run, "saved", kiln.base.string_value(save))
     }
     rift_report(kiln.base.with_field(run, "verified", .Bool { value: true }))?
-    if save == "" && target != "headless" { rift_start(root, game, target, Launch { file: ask.file.clone(), tape, rematch: ask.rematch })? }
+    if save == "" && target != "headless" { rift_start(root, game, target, kiln.deliver.Launch { file: ask.file.clone(), tape, rematch: ask.rematch })? }
 }

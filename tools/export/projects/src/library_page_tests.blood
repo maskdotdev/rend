@@ -226,13 +226,7 @@ priv fn album_served(root: str, mut c: kiln.host.Chrome) needs { std.sys.Fs, std
 
 /// The museum with pictures of the album in front of its drawers.
 priv fn album_museum(root: str, more: [(str, str, str)] = []) -> PieceGame needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    let bell = "        c.put(BELL,"
-    let shown = """
-        if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
-        for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
-
-        """
-    let changes: Vec<(str, str, str)> = [("src/museum.blood", bell, "$shown$bell")]
+    let changes: Vec<(str, str, str)> = [("src/museum.blood", kiln.fixtures.MUSEUM_BELL, "${kiln.fixtures.MUSEUM_ALBUM}${kiln.fixtures.MUSEUM_BELL}")]
     for one in more { changes.push(one.clone()) }
     pieces_game(root, changes, "", false, "{\"folder\":\"$ALBUM/pictures\",\"memoryMiB\":32}")?
 }

@@ -1,0 +1,160 @@
+// Foxfire uses exactly the same feed, installation, trials and save as ./rend ota game.
+namespace kiln.deliver
+
+priv const OTA_HELP: str = r#"Usage  ./rend ota game COMMAND GAME [options]
+       ./rend ota COMMAND [options]
+
+See ./rend ota game help for signed updates of any game on this computer.
+Nothing here publishes to players or stores.
+
+Shortcuts for Foxfire
+  init             create the key and sign the first release, once
+  publish          sign this checkout as the next release
+  rollback N       offer release N again under a new sequence
+  status           show the installed and offered releases
+  report           also list the sizes of the signed builds and check expiry
+  start            initialize if needed, try the offer and play in the foreground
+  stop             ask the selected Foxfire player to close and save
+  help             show this help
+
+  --targets LIST   web (default), macos or web,macos for init and publish
+  --target NAME    web (default) or macos for start, stop, status and report
+  --browser NAME   chromium (default) or webkit for a web start
+  --no-open        start only runs the activation trial, then exits
+  --dir DIR        project folder (default .rend/updates/foxfire)
+  --json           print one JSON object per line
+
+Run ./rend ota start and then ./rend ota publish in another terminal.
+Only a successful trial changes the installation. Close the window or press
+Ctrl-C to finish. status and report with --dir .rend/ota read the signed offer
+of an old two-server lab without changing it.
+"#
+
+priv fn ota_asked(args: [str]) -> UpdatesAsk fails { kiln.base.Invalid } {
+    let given = kiln.base.given("ota", args, ["--dir", "--targets", "--target", "--browser", "--port", "--feed-port", "--example"], ["--json", "--no-open"])?
+    let name = if given.words.is_empty() { "" } else { given.words[0].clone() }
+    if given.values.contains("--help") || name == "help" { return UpdatesAsk {} }
+    let command = match name {
+        "init" => "sign"
+        "publish" => "sign"
+        "start" => "play"
+        "stop" => "status"
+        "status" => "status"
+        "report" => "status"
+        "rollback" => "rollback"
+        _ => fail kiln.base.Invalid { message: "Choose a command from init, publish, rollback, start, stop, status, report or game" }
+    }
+    for option in ["--port", "--feed-port"] {
+        if given.values.contains(option) { fail kiln.base.Invalid { message: "Updates now use a local folder. Omit $option and use --dir to select a feed" } }
+    }
+    if given.values.contains("--example") {
+        if name != "publish" { fail kiln.base.Invalid { message: "$name does not accept --example" } }
+        if given.values.lookup("--example") != .Some("source") {
+            fail kiln.base.Invalid { message: "The prepared lab examples are retired. Edit Foxfire and run ./rend ota publish to sign this checkout" }
+        }
+    }
+    if given.values.contains("--no-open") && name != "start" { fail kiln.base.Invalid { message: "$name does not accept --no-open" } }
+    if given.values.lookup("--dir") is .Some(dir) {
+        if dir == "" || dir.starts_with("-") { fail kiln.base.Invalid { message: "--dir needs a folder. For a name starting with a dash, use ./ before it" } }
+    }
+    let words: Vec<str> = [command, "foxfire"]
+    for word in given.words[1..] { words.push(word.clone()) }
+    given.words = words
+    let ask = updates_parsed(given, name)?
+    ask.command = if name == "publish" { "sign" } else if name == "start" && given.values.contains("--no-open") { "trial" } else { name.clone() }
+    if name == "start" { ask.targets = [ask.target.clone()] }
+    if name == "init" && !given.values.contains("--targets") { ask.targets = [] }
+    ask
+}
+
+pub fn ota_command(root: str, cwd: str, args: [str])
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
+    if !args.is_empty() && kiln.base.among(["game", "pixels"], args[0]) { return updates_command(root, cwd, args[1..]) }
+    let json = kiln.base.among(args, "--json")
+    let ask = try { ota_asked(args)? } catch { kiln.base.Invalid { message } => {
+        updates_failed(message, json)
+        if !json { std.sys.Stdio.eprintln("Run ./rend ota help for usage.") }
+        return 2
+    } }
+    if ask.command == "help" {
+        if json { updates_print(updates_object([("ok", .Bool { value: true }), ("help", kiln.base.string_value(OTA_HELP))]), true) }
+        else { std.sys.Stdio.write_out(OTA_HELP) ?? () }
+        return 0
+    }
+    updates_execute(root, cwd, ask)
+}
+
+/// An old project also has publisher/public.key and publisher/private.pem. Never sign under
+/// that key or open its installation as a new store. Only the old signed offer can be read.
+priv fn ota_archive(dir: str, ask: UpdatesAsk) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let publisher = "$dir/publisher"
+    if !kiln.host.exists("$dir/origins.json") && !kiln.host.exists("$publisher/public") && !kiln.host.exists("$publisher/history") { return false }
+    if !kiln.base.among(["wispwake", "foxfire"], ask.game) || !kiln.base.among(["status", "report"], ask.command) {
+        fail kiln.base.Invalid { message: "$dir is a read-only Wispwake lab. Use ./rend ota init with a different --dir" }
+    }
+    let head = store_read_file("$publisher/public/head.json", RELEASE_HEAD)? ?? fail kiln.base.Invalid { message: "The lab has no signed offer" }
+    let key = store_read_file("$publisher/public.key", 32)? ?? fail kiln.base.Invalid { message: "The lab has no public key" }
+    let (_, manifest, said) = release_signed(head, key)?
+    if manifest.encode() != said || !release_plain(manifest) || kiln.base.field(manifest, "format").encode() != "1" ||
+        kiln.base.text(manifest, "title") != "wispwake" || kiln.base.text(manifest, "channel") != "internal" {
+        fail kiln.base.Invalid { message: "This is not a Wispwake lab offer" }
+    }
+    let number = release_positive("sequence", kiln.base.field(manifest, "sequence"))?
+    if store_read_file("$publisher/history/$number.json", RELEASE_HEAD)? != .Some(head) {
+        fail kiln.base.Invalid { message: "The signed offer does not match history/$number.json" }
+    }
+    let out = updates_said("read-only lab offer")
+    out.push("offered", manifest)
+    updates_print((move out).finish(), ask.json)
+    true
+}
+
+/// Inspect a complete, atomically replaced record even while the player owns the writer lock.
+priv fn ota_status(ask: UpdatesAsk, publisher: str, installed: str, key: [u8], name: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Clock } fails { kiln.base.Invalid } {
+    let bytes = store_read_file("$installed/$STORE_STATE", STORE_STATE_LIMIT)?
+    let out = updates_said(if bytes.is_some() { "installed" } else { "not installed" })
+    if bytes is .Some(data) {
+        let record = record_open(store_document(data) ?? fail kiln.base.Invalid { message: "The installation record is damaged" }, key, name)?
+        let known = Outcome { outcome: "", sequence: .Some(record.active.build.sequence), high: .Some(record.highest.sequence),
+            revision: record.active.build.revision.clone(), save: record.active.save }
+        out.push("installed", updates_object(updates_known(known)))
+    }
+    if kiln.host.exists("$publisher/feed/$STORE_STATE") {
+        let release = release_open(feed_head(publisher)?, key)?
+        if release.title != name { fail kiln.base.Invalid { message: "This feed is for ${release.title}, expected $name" } }
+        out.push("offered", updates_object(updates_offer(release)))
+        if ask.command == "report" {
+            out.push("expired", .Bool { value: publisher_now() >= release.expires })
+            let sizes = std.json.object()
+            for (target, files) in release.targets {
+                let size = 0u64
+                for file in files { size += file.size }
+                sizes.push(target, std.json.Value.from_u64(size))
+            }
+            out.push("bytes", (move sizes).finish())
+        }
+    } else { out.push("offered", .Null) }
+    (move out).finish()
+}
+
+// A start owns the installation lock. It watches this file until stopped and
+// saves through the normal play loop. No process id or network service is needed.
+priv const OTA_WATCH: str = "foxfire.playing"
+priv const OTA_MARK: str = "rend ota start\n"
+
+priv fn ota_watching(file: str) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let mark = store_read_file(file, OTA_MARK.len())? ?? return false
+    if mark != std.bytes.of_str(OTA_MARK) { fail kiln.base.Invalid { message: "$file is not a Foxfire player marker" } }
+    true
+}
+
+priv fn ota_stop(installed: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let file = "$installed/$OTA_WATCH"
+    if !ota_watching(file)? { return "not running" }
+    try { std.sys.Fs.remove(file)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return "not running"
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "remove", file)
+    }
+    "stop requested"
+}

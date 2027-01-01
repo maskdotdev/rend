@@ -185,6 +185,6 @@ priv fn opening_pixi(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, std
             "<script>window.meter??={};($OPENING_CLIENT)($refine,$sizes,window.pressDelay??0)</script>\n", if refine { opening_tag("detail", detail) } else { "" }, "</html>"], "")
         let file = "${kiln.base.path_resolve(cwd, args[2])}-${if refine { "refine" } else { "preview" }}.html"
         kiln.host.write_text(file, html)?
-        share_print("$file ${html.len()} bytes $sizes, ${(if refine { detail.len() } else { preview.len() }) + small[0].levels[0].len()} bytes of textures")
+        kiln.deliver.share_print("$file ${html.len()} bytes $sizes, ${(if refine { detail.len() } else { preview.len() }) + small[0].levels[0].len()} bytes of textures")
     }
 }

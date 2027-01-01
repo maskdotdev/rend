@@ -1,0 +1,255 @@
+// EXPERIMENTAL. Keeps generations of a game's save in a store of its own. No player or installer uses it yet. docs/save-trial.md
+// explains the prototype and what it does not cover, and ./tools/checks/run saves tries it.
+//
+// A save is a list of words whose first is the game's own schema. Nothing here interprets the others. Each generation is one object
+// that names its game, slot and number. state.json lists their hashes, so replacing that file is the moment a save counts:
+//
+//   {"format":1,"game":"org.example.lamp","slots":{"one":[{"generation":6,"schema":2,"hash":"..."}, ...]}}
+namespace kiln.deliver
+
+priv const SAVES_FORMAT: u64 = 1
+/// The longest message, less the word before a save in a request.
+pub const SAVES_WORDS: u64 = 1023
+/// The line before the words has at most 204 bytes.
+priv const SAVES_BYTES: u64 = SAVES_WORDS * 4 + 256
+priv const SAVES_ROWS: u64 = 8
+/// The greatest number that every reader of JSON counts exactly.
+priv const SAVES_LAST: u64 = 9007199254740991
+/// Words of the messages between a build and whoever starts it.
+priv const SAVES_START: u32 = 16
+priv const SAVES_SAVED: u32 = 1
+priv const SAVES_STARTED: u32 = 2
+priv const SAVES_REFUSED: u32 = 3
+
+/// Somebody saved since this generation was loaded.
+pub struct Stale { pub message: str }
+
+/// Why a generation cannot be used. A damaged one never becomes readable again, but a read that failed may work later.
+priv struct Unusable { message: str, damaged: bool }
+
+@derive(Eq) priv struct SaveRow { generation: u64, schema: u32, hash: str }
+priv struct SaveSlot { name: str, rows: Vec<SaveRow> }
+
+/// The saves of one game. A copied folder cannot feed another one.
+pub struct Saves { priv store: Store, priv game: str }
+
+/// `head` is what the next commit must name, and `skipped` says why newer generations were passed over.
+pub struct SaveFound { pub head: u64, pub generation: u64, pub words: Vec<u32>, pub skipped: Vec<str> }
+
+pub fn saves_open(dir: str, game: str) -> Saves needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    saves_name("game", game)?
+    Saves { store: store_open(dir)?, game: game.clone() }
+}
+
+pub fn saves_close(move s: Saves) needs { std.sys.Fs } {
+    let Saves { store, .. } = move s
+    store_close(move store)
+}
+
+/// The newest readable save, or nothing for a slot never written. `through` is the newest schema that a build can read.
+pub fn saves_load(s: Saves, slot: str, through: u32 = 0xffffffff) -> Option<SaveFound> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    saves_name("slot", slot)?
+    let slots = saves_state(s)?
+    let rows = saves_rows(slots, slot)
+    if rows.is_empty() { return .None }
+    let skipped: Vec<str> = []
+    for row in rows {
+        if row.schema > through {
+            skipped.push("Generation ${row.generation} has the newer schema ${row.schema}.")
+            continue
+        }
+        let words = try { saves_read(s, slot, row)? } catch { Unusable { message, .. } => { skipped.push(message); continue } }
+        return .Some(SaveFound { head: rows[0].generation, generation: row.generation, words, skipped })
+    }
+    fail saves_lost(slot, skipped)
+}
+
+/// Adds a generation after `head`, 0 for a new slot, and returns its number. After a failure load again to learn whether it counts.
+pub fn saves_commit(s: Saves, slot: str, head: u64, words: [u32]) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid, Stale } {
+    saves_name("slot", slot)?
+    if words.is_empty() || words.len() > SAVES_WORDS { fail kiln.base.Invalid { message: "A save needs 1 to $SAVES_WORDS words." } }
+    let slots = saves_state(s)?
+    let rows = saves_rows(slots, slot)
+    let found = if rows.is_empty() { 0 } else { rows[0].generation }
+    if found != head { fail Stale { message: "The slot is at generation $found, not $head. Load it before saving again." } }
+    if found == SAVES_LAST { fail kiln.base.Invalid { message: "There is no number left for a save in $slot. Nothing was changed." } }
+    // Only a save that can still be read is one to fall back on, so damaged ones make no other one surplus.
+    let readable: Vec<SaveRow> = []
+    let failures: Vec<str> = []
+    let unsure = false
+    for row in rows {
+        try { let _ = saves_read(s, slot, row)?; readable.push(row.clone()) } catch {
+            Unusable { message, damaged } => { failures.push(message); if !damaged { unsure = true } }
+        }
+    }
+    if !rows.is_empty() && readable.is_empty() { fail saves_lost(slot, failures) }
+    let bytes = saves_encode(s.game, slot, found + 1, words)
+    let hash = kiln.base.sha256_hex(bytes)
+    let all: Vec<SaveRow> = [SaveRow { generation: found + 1, schema: words[0], hash: hash.clone() }]
+    for row in if unsure { rows } else { readable } { all.push(row.clone()) }
+    // Two generations, and the newest of every other schema so that an older build has something to return to. While a read fails
+    // for a reason that may pass, everything stays.
+    let kept: Vec<SaveRow> = []
+    for i in 0..all.len() { if unsure || i < 2 || !all[..i].any({ one => one.schema == all[i].schema }) { kept.push(all[i].clone()) } }
+    if kept.len() > SAVES_ROWS { fail kiln.base.Invalid { message: "A slot keeps at most $SAVES_ROWS generations. The last save still counts." } }
+    store_put(s.store, hash, bytes)?
+    if (store_get(s.store, hash)? ?? []) != bytes { fail kiln.base.Invalid { message: "The save read back differently. The last one still counts." } }
+    let next: Vec<SaveSlot> = [SaveSlot { name: slot.clone(), rows: kept }]
+    for one in slots { if one.name != slot { next.push(one.clone()) } }
+    store_commit(s.store, saves_document(s.game, next))?
+    // The save counts already. After a failure here the next commit removes the rest.
+    if !unsure { saves_prune(s.store, next) ?? () }
+    found + 1
+}
+
+// ---- What a build says about a save ----
+
+/// The batch that carries a save into the first tick. A recording keeps it like any other message.
+pub fn saves_starting(words: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = [SAVES_START, words.len().to_u32()]
+    for word in words { out.push(word) }
+    out
+}
+
+/// The save in a request, or nothing for a tick that is no save point.
+pub fn saves_saved(request: [u32]) -> Option<Vec<u32>> {
+    if request.is_empty() || request[0] != SAVES_SAVED { return .None }
+    .Some(request[1..].to_vec())
+}
+
+/// Lets a build read, check and upgrade a copy. `ask` starts it with a batch and returns its request. Returns the words in that
+/// build's schema, which it has to read back unchanged.
+pub fn saves_upgrade(words: [u32], ask: Vec<u32> -> Vec<u32> from { ask } fails E) -> Vec<u32> fails { kiln.base.Invalid, E } {
+    let result = saves_answer(ask(saves_starting(words))?)?
+    if saves_answer(ask(saves_starting(result))?)? != result { fail kiln.base.Invalid { message: "The upgraded save changes when it is read again." } }
+    result
+}
+
+priv fn saves_answer(answer: [u32]) -> Vec<u32> fails { kiln.base.Invalid } {
+    if answer.len() > 1 && answer[0] == SAVES_STARTED { return answer[1..].to_vec() }
+    if answer.len() > 1 && answer[0] == SAVES_REFUSED {
+        fail kiln.base.Invalid { message: if answer[1] == 1 { "This save comes from a newer version of the game." } else { "The game cannot read this save." } }
+    }
+    fail kiln.base.Invalid { message: "The game did not answer its starting save." }
+}
+
+// ---- The files ----
+
+priv fn saves_lost(slot: str, reasons: Vec<str>) -> kiln.base.Invalid {
+    kiln.base.Invalid { message: "No save in $slot can be used. Recovery is needed. Nothing was changed. ${std.text.join(reasons.clone(), " ")}" }
+}
+
+/// A short lowercase name.
+priv fn saves_named(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    let first = true
+    for c in std.bytes.of_str(name) {
+        let plain = c >= 97 && c <= 122 || c >= 48 && c <= 57
+        if !plain && (first || !(c == 45 || c == 46 || c == 95)) { return false }
+        first = false
+    }
+    true
+}
+
+priv fn saves_name(what: str, name: str) fails { kiln.base.Invalid } {
+    if !saves_named(name) { fail kiln.base.Invalid { message: "The $what needs a short lowercase name." } }
+}
+
+priv fn saves_rows(slots: [SaveSlot], slot: str) -> Vec<SaveRow> {
+    for one in slots { if one.name == slot { return one.rows.clone() } }
+    []
+}
+
+priv fn saves_state(s: Saves) -> Vec<SaveSlot> needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let doc = store_read(s.store)? ?? return []
+    if kiln.base.field(doc, "format").as_u64() != .Some(SAVES_FORMAT) {
+        fail kiln.base.Invalid { message: "These saves have format ${kiln.base.field(doc, "format").encode()}, expected $SAVES_FORMAT. Nothing was changed." }
+    }
+    let game = kiln.base.field(doc, "game").as_str() ?? "nobody"
+    if game != s.game { fail kiln.base.Invalid { message: "These saves belong to $game, not ${s.game}. Nothing was changed." } }
+    saves_listed(kiln.base.field(doc, "slots")) ?? fail kiln.base.Invalid { message: "The list of saves is damaged. Recovery is needed. Nothing was changed." }
+}
+
+/// The slots of the document. Nothing when any of them is not exactly what a commit writes.
+priv fn saves_listed(value: std.json.Value) -> Option<Vec<SaveSlot>> {
+    let out: Vec<SaveSlot> = []
+    let .Object { keys, values } = value else { return .None }
+    for i in 0..keys.len() {
+        if !saves_named(keys[i]) || !saves_rows(out, keys[i]).is_empty() { return .None }
+        let .List { items } = values[i] else { return .None }
+        if items.len() == 0 || items.len() > SAVES_ROWS { return .None }
+        let rows: Vec<SaveRow> = []
+        for item in items.view_of() {
+            let generation = kiln.base.field(item, "generation").as_u64() ?? return .None
+            let schema = kiln.base.field(item, "schema").as_u64() ?? return .None
+            let hash = kiln.base.field(item, "hash").as_str() ?? return .None
+            if generation == 0 || generation > SAVES_LAST || schema > 0xffffffff || !release_hash(hash) { return .None }
+            if !rows.is_empty() && generation >= rows[rows.len() - 1].generation { return .None }
+            rows.push(SaveRow { generation, schema: schema.to_u32(), hash })
+        }
+        out.push(SaveSlot { name: keys[i].clone(), rows })
+    }
+    .Some(out)
+}
+
+priv fn saves_document(game: str, slots: [SaveSlot]) -> std.json.Value {
+    let all = std.json.object()
+    for slot in slots {
+        let rows: Vec<std.json.Value> = []
+        for row in slot.rows {
+            let one = std.json.object()
+            one.push("generation", std.json.Value.from_u64(row.generation))
+            one.push("schema", std.json.Value.from_u64(row.schema.to_u64()))
+            one.push("hash", std.json.Value.Str { value: row.hash.clone() })
+            rows.push((move one).finish())
+        }
+        all.push(slot.name, kiln.base.list_value(move rows))
+    }
+    let out = std.json.object()
+    out.push("format", std.json.Value.from_u64(SAVES_FORMAT))
+    out.push("game", std.json.Value.Str { value: game.clone() })
+    out.push("slots", (move all).finish())
+    (move out).finish()
+}
+
+/// A line of text, then the words in little endian.
+priv fn saves_encode(game: str, slot: str, generation: u64, words: [u32]) -> Vec<u8> {
+    let line = "{\"format\":$SAVES_FORMAT,\"game\":\"$game\",\"slot\":\"$slot\",\"generation\":$generation,\"words\":${words.len()}}\n"
+    let out = std.bytes.of_str(line)
+    let at = out.len()
+    out.append_move(Vec.filled(4 * words.len(), 0u8))
+    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut out, at + 4 * i, words[i]) }
+    out
+}
+
+priv fn saves_read(s: Saves, slot: str, row: SaveRow) -> Vec<u32> needs { std.sys.Fs } fails { Unusable } {
+    let what = "Generation ${row.generation}"
+    let bad = Unusable { message: "$what is damaged.", damaged: true }
+    // Look before reading, because a file of any size can have this name.
+    let size = try { std.sys.Fs.lstat("${s.store.dir}/${row.hash}")?.len } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Unusable { message: "$what is missing.", damaged: true }
+        std.sys.IoError { kind, .. } => fail Unusable { message: kiln.base.path_failure(kind, "open", row.hash).message, damaged: false }
+    }
+    if size > SAVES_BYTES { fail Unusable { message: "$what is too long.", damaged: true } }
+    let bytes = try { store_get(s.store, row.hash)? } catch { kiln.base.Invalid { message } => fail Unusable { message, damaged: false } } ??
+        fail Unusable { message: "$what is missing.", damaged: true }
+    if kiln.base.sha256_hex(bytes) != row.hash { fail bad }
+    let at = 0u64
+    while at < bytes.len() && bytes[at] != 10 { at += 1 }
+    let words = [std.bytes.load_u32_le(bytes, at + 1 + 4 * i) for i in 0..(bytes.len() - std.num.min(at + 1, bytes.len())) / 4]
+    // A new encoding of the same words has to be this very object.
+    if words.is_empty() || words.len() > SAVES_WORDS || words[0] != row.schema || saves_encode(s.game, slot, row.generation, words) != bytes {
+        fail Unusable { message: "$what is not a save of ${s.game} in $slot.", damaged: true }
+    }
+    words
+}
+
+/// Removes every object that no slot names.
+priv fn saves_prune(store: Store, slots: [SaveSlot]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    for entry in kiln.host.list(store.dir)? {
+        if !release_hash(entry.name) || slots.any({ slot => slot.rows.any({ row => row.hash == entry.name }) }) { continue }
+        let path = "${store.dir}/${entry.name}"
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "unlink", path) }
+    }
+    store_sync(store.dir)?
+}

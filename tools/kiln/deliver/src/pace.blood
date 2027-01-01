@@ -1,0 +1,252 @@
+// ./rend pace. One player at a time gets the whole computer. A device that opens the page itself
+// reports what it saw, never the load or identity of the computer serving that page.
+namespace kiln.deliver
+
+priv const PACE_USAGE: str = "Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--touch] [--files FOLDER] [--json]
+       ./rend pace GAME --from FILE --hardware physical|simulator [--device MODEL] [--os VERSION] [--power MODE] [--json]
+
+Let a device play GAME by itself at the full resolution of its screen and say how many pictures came late.
+
+  --replay FILE   play this recording instead of the game's own bot, so every device draws the same run
+  --on NAMES      chromium, firefox, webkit   browsers installed for testing
+                  chrome, edge  browsers installed on this computer (default chrome)
+                  mac           the Mac player over the whole screen, for a game with the quads renderer
+                  page          any browser that opens the address printed here, such as one on a phone. Ctrl-C stops
+  --seconds N     how long to measure, after 3 seconds of warming up (default 20). ./rend proof needs 1200
+  --window        with chrome or edge, a window over the whole screen, which follows the display
+  --host ADDRESS  with page, an address of this computer that the device can reach
+  --port N        with page, a port that stays the same
+  --touch         with page, ask the player to keep a finger moving. The game does not feel it, but many phones show more
+                  pictures while they are touched
+  --files FOLDER  in a browser, also serve these files beside the page, such as the tiles that painted pieces need, and
+                  count them
+  --device MODEL, --os VERSION, --power MODE, --hardware physical|simulator
+                  with page, what the answers come from. A page cannot know, and ./rend proof counts none without it
+  --from FILE     check pace.json of a package that ./rend export GAME --pace made, instead of measuring. --hardware is
+                  required, and --device and --os only where the device could not name itself
+  --json          print one JSON report
+
+A browser without a window has no display to keep up with, so its lateness says little and its milliseconds more.
+"
+
+priv const PACE_TARGETS: [str; 7] = ["chromium", "firefox", "webkit", "chrome", "edge", "mac", "page"]
+priv const PACE_RAW: [str; 5] = ["rows", "card", "receipts", "samples", "stock"]
+priv const PACE_BOT: str = "its bot from seed 1"
+
+priv struct PaceOptions {
+    game: str = "", replay: str = "", from: str = "", on: Vec<str> = ["chrome"], seconds: u64 = 20,
+    host: str = "127.0.0.1", port: u64 = 0, device: str = "", os: str = "", power: str = "", hardware: str = "", files: str = "",
+    json: bool = false, window: bool = false, touch: bool = false, help: bool = false,
+}
+
+priv struct PaceJob {
+    root: str, project: std.json.Value, options: PaceOptions, tape: Vec<u8>,
+    here: std.json.Value, content: str, revision: std.json.Value, paint: std.json.Value,
+}
+
+priv fn pace_options(args: [str]) -> PaceOptions fails { kiln.base.Invalid } {
+    let ask = PaceOptions {}
+    let words: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" { for word in args[i..] { words.push(word.clone()) }; break }
+        if !arg.starts_with("-") { words.push(arg); continue }
+        if arg == "-h" || arg == "--help" { ask.help = true; return ask }
+        if arg == "--json" { ask.json = true; continue }
+        if arg == "--window" { ask.window = true; continue }
+        if arg == "--touch" { ask.touch = true; continue }
+        let at = arg.find("=") ?? arg.len()
+        let name = arg[..at].clone()
+        if !kiln.base.among(["--on", "--seconds", "--port", "--host", "--replay", "--from", "--os", "--power", "--device", "--hardware", "--files"], name) {
+            fail kiln.base.Invalid { message: "pace has no $name option. See ./rend pace --help" }
+        }
+        let value = ""
+        if at < arg.len() { value = arg[at + 1..].clone() }
+        else {
+            if i == args.len() || args[i].starts_with("--") { fail kiln.base.Invalid { message: "$name needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        if value == "" && !kiln.base.among(["--os", "--power", "--device"], name) { fail kiln.base.Invalid { message: "$name needs a value" } }
+        match name {
+            "--on" => ask.on = [one.clone() for one in value.split(",")],
+            "--port" => ask.port = kiln.play.play_whole(value, "port", 0, 65535)?,
+            "--seconds" => ask.seconds = kiln.play.play_whole(value, "seconds", 1, 1800)?,
+            "--host" => ask.host = value,
+            "--replay" => ask.replay = value,
+            "--from" => ask.from = value,
+            "--os" => ask.os = value,
+            "--power" => ask.power = value,
+            "--device" => ask.device = value,
+            "--files" => ask.files = value,
+            _ => ask.hardware = value,
+        }
+    }
+    if words.len() != 1 { fail kiln.base.Invalid { message: "Name one game" } }
+    ask.game = words[0].clone()
+    for name in ask.on {
+        if !kiln.base.among(PACE_TARGETS, name) { fail kiln.base.Invalid { message: "--on takes ${std.text.join(PACE_TARGETS.to_vec(), ", ")}" } }
+    }
+    if !kiln.base.among(["", "physical", "simulator"], ask.hardware) { fail kiln.base.Invalid { message: "--hardware takes physical or simulator" } }
+    if ask.window && !kiln.base.among(ask.on, "chrome") && !kiln.base.among(ask.on, "edge") { fail kiln.base.Invalid { message: "--window goes with chrome or edge" } }
+    if ask.touch && !kiln.base.among(ask.on, "page") { fail kiln.base.Invalid { message: "--touch goes with page" } }
+    ask
+}
+
+pub fn pace_command(root: str, cwd: str, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let game = ""
+    try {
+        let ask = pace_options(args)?
+        if ask.help { std.sys.Stdio.write_out(PACE_USAGE)?; return 0 }
+        game = ask.game.clone()
+        pace_run(root, cwd, ask)?
+    } catch {
+        kiln.base.Invalid { message } => {
+            let found = kiln.build.diagnose(root, cwd, "pace", game, message)
+            if kiln.base.among(args, "--json") { std.sys.Stdio.write_out("${kiln.build.diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend: ${kiln.build.diagnose_text(found)}")
+            1
+        },
+        std.sys.IoError { kind, path } => kiln.build.path_stopped(kind, path),
+    }
+}
+
+priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid, std.sys.IoError } {
+    let ask = options.clone()
+    let game = kiln.build.find_game(root, cwd, ask.game)?
+    let project = kiln.build.resolve_game(root, game, kiln.build.renderer_for(root, game), false, true)?.project
+    let _ = pace_address(ask.host, ask.port)?
+    if ask.files != "" {
+        ask.files = kiln.base.path_resolve(cwd, ask.files)
+        if !kiln.build.path_is_dir(ask.files) { fail kiln.base.Invalid { message: "There is no folder ${ask.files}" } }
+    }
+    let tape: Vec<u8> = []
+    if ask.replay != "" {
+        tape = kiln.base.tape_whole(kiln.build.tape_format(project), kiln.host.read_bytes(kiln.base.path_resolve(cwd, ask.replay))?)?
+        let ticks = kiln.base.tape_open(kiln.build.tape_format(project), tape)?.length.to_u64()
+        // Three seconds to warm up and one left before the controls go back to the player.
+        if ticks < 300 { fail kiln.base.Invalid { message: "${ask.replay} is ${kiln.play.report_fixed(ticks.to_f64() / 60.0, 1)} seconds long, and measuring takes at least 5" } }
+        if ask.seconds > ticks / 60 - 4 {
+            ask.seconds = ticks / 60 - 4
+            std.sys.Stdio.eprintln("The recording is short, so this measures ${ask.seconds} seconds.")
+        }
+    } else if !kiln.base.truthy(kiln.base.field(project, "demo")) { fail kiln.base.Invalid { message: "${kiln.base.text(project, "title")} has no bot that plays it. Pass a recording with --replay" } }
+
+    let results: Vec<std.json.Value> = []
+    let passed = true
+    if ask.from != "" {
+        let file = kiln.base.path_resolve(cwd, ask.from)
+        let data = pace_stopwatch(kiln.host.read_bytes(file)?, "$root/.rend/measure/${game.name}", ask)?
+        let stamp = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(file))?.modified
+        let at = "${runs_stamp(stamp.ns / 1000000, "-", ":", "T", ".")}Z"
+        let result = pace_report(root, game.name, kiln.base.text(data, "target"), at, kiln.host.computer_revision(root), PACE_BOT, false, data, data, .Null, ask.json)?
+        results.push(result)
+        if kiln.base.text(data, "content") != kiln.build.content_digest(root, project)? { std.sys.Stdio.eprintln("The game has changed since. This measurement belongs to other content.") }
+    } else {
+        let job = PaceJob { root: root.clone(), project: project.clone(), options: ask.clone(), tape: move tape, here: kiln.host.computer_here(),
+            content: kiln.build.content_digest(root, project)?, revision: kiln.host.computer_revision(root), paint: .Null }
+        job.paint = pace_survey(job)?
+        if !ask.json && !job.paint.is_null() { std.sys.Stdio.write_out("${pace_paint_text(job.paint)}\n")? }
+        if kiln.base.among(ask.on, "mac") { results.push(pace_mac(job)?) }
+        for name in ask.on { if name != "mac" { passed = pace_web(job, mut results)?; break } }
+    }
+    if ask.json { std.sys.Stdio.write_out("${kiln.base.list_value(move results).encode()}\n")? }
+    if passed { 0 } else { 1 }
+}
+
+priv struct PaceWatch { at: str, next: u64, loads: Vec<std.json.Value> = [] }
+
+/// The first load average, just before the run, every fifteen seconds during it and once more when it ends.
+priv fn pace_load(mut watch: PaceWatch) needs { std.sys.Process } {
+    let line = if kiln.build.player_mac() { kiln.host.computer_told("sysctl", ["-n", "vm.loadavg"]) } else { kiln.host.computer_line("/proc/loadavg") }
+    for part in line.split(" ") {
+        let load = std.num.parse_f64(part) ?? continue
+        watch.loads.push(kiln.play.report_round(load, 2))
+        return
+    }
+}
+
+priv fn pace_begin() -> PaceWatch needs { std.sys.Clock, std.sys.Process } {
+    let watch = PaceWatch { at: "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z", next: std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND }
+    pace_load(mut watch)
+    watch
+}
+
+priv fn pace_sample(mut watch: PaceWatch) needs { std.sys.Clock, std.sys.Process } {
+    if std.sys.Clock.now() < watch.next { return }
+    watch.next = std.sys.Clock.now() + 15 * kiln.host.SERVE_SECOND
+    pace_load(mut watch)
+}
+
+priv fn pace_take(job: PaceJob, on: str, found: std.json.Value, watch: PaceWatch) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let page = on == "page"
+    let seen = watch.clone()
+    if page { seen.at = "${runs_stamp(std.sys.Clock.wall().ns / 1000000, "-", ":", "T", ".")}Z"; seen.loads = [] }
+    else { pace_load(mut seen) }
+    let about = std.json.object()
+    about.push("target", kiln.base.string_value(if on == "mac" { "macos" } else { "web" }))
+    about.push("content", kiln.base.string_value(job.content))
+    about.push("loads", kiln.base.list_value(seen.loads.clone()))
+    let host = std.json.object()
+    if page {
+        host.push("local", .Bool { value: false })
+        host.push("model", kiln.base.string_value(job.options.device))
+        host.push("os", kiln.base.string_value(job.options.os))
+        host.push("physical", .Bool { value: job.options.hardware == "physical" })
+        about.push("power", pace_power(job.options.power))
+    } else {
+        for key in kiln.base.keys(job.here) { if key != "power" { kiln.build.copy_field(mut host, job.here, key) } }
+        kiln.build.copy_field(mut about, job.here, "power")
+    }
+    about.push("host", host.finish())
+    let plays = PACE_BOT
+    if !job.tape.is_empty() {
+        let tape = kiln.base.tape_open(kiln.build.tape_format(job.project), job.tape)?
+        about.push("replay", kiln.play.witness_replay(job.root, job.project, tape, kiln.base.field(found, "replay"), if on == "mac" { "Mac" } else { "browser" })?)
+        plays = "recording ${kiln.base.sha256_hex(job.tape)}"
+    }
+    if !kiln.base.has(found, "refresh") { about.push("refresh", std.json.Value.from_u64(0)) }
+    for key in kiln.base.keys(found) { if !kiln.base.among(PACE_RAW, key) && key != "replay" { kiln.build.copy_field(mut about, found, key) } }
+    let headless = !page && on != "mac" && !(job.options.window && kiln.base.among(["chrome", "edge"], on))
+    pace_report(job.root, kiln.base.text(job.project, "name"), on, seen.at, job.revision, plays, headless, about.finish(), found, job.paint, job.options.json)?
+}
+
+priv fn pace_power(source: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("source", kiln.base.string_value(source))
+    out.finish()
+}
+
+/// The terminal gets only the summary. The file alongside other measurements also holds every raw observation,
+/// so that proof can judge the run without relying on this command's arithmetic.
+priv fn pace_report(root: str, game: str, on: str, at: str, revision: std.json.Value, plays: str, headless: bool,
+    about: std.json.Value, raw: std.json.Value, paint: std.json.Value, json: bool) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { kiln.base.Invalid } {
+    let out = std.json.object()
+    out.push("schema", kiln.base.string_value("rend.pace.1"))
+    out.push("game", kiln.base.string_value(game))
+    out.push("on", kiln.base.string_value(on))
+    out.push("at", kiln.base.string_value(at))
+    out.push("revision", revision)
+    out.push("plays", kiln.base.string_value(plays))
+    out.push("headless", .Bool { value: headless })
+    for key in kiln.base.keys(about) { if !kiln.base.among(PACE_RAW, key) { kiln.build.copy_field(mut out, about, key) } }
+    let summary = pace_summary(raw)
+    for key in kiln.base.keys(summary) { kiln.build.copy_field(mut out, summary, key) }
+    if !paint.is_null() { out.push("paint", paint) }
+    let report = out.finish()
+    let receipt = std.json.object()
+    for key in kiln.base.keys(report) { if key != "card" || !kiln.base.has(raw, "card") { kiln.build.copy_field(mut receipt, report, key) } }
+    for key in PACE_RAW { kiln.build.copy_field(mut receipt, raw, key) }
+    let folder = "$root/.rend/pace/$game"
+    let name = "${at.replace(":", "-").replace(".", "-")}-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    kiln.host.make_folder(folder)?
+    kiln.host.write_new("$folder/$name.json", std.bytes.of_str("${receipt.finish().encode()}\n"))?
+    if !json { std.sys.Stdio.write_out("${pace_explain(report)}\n") ?? fail kiln.base.Invalid { message: "Could not print the measurement" } }
+    report
+}

@@ -1,0 +1,184 @@
+namespace kiln.deliver
+
+// Use the same names and number reader as inspect. The worker only needs the word offsets, and sends back just those
+// words for each seed. A large room with one score costs one word per match.
+priv struct Tells { names: Vec<str>, fields: Vec<kiln.build.Lens> = [], offsets: Vec<u64> = [] }
+
+priv fn room_tells(g: RoomGame, types: Map<str, kiln.build.TypedLayout>) -> Tells fails { kiln.base.Invalid } {
+    let tells = kiln.base.field(g.raw, "tells")
+    let out = Tells { names: kiln.base.keys(tells) }
+    if out.names.is_empty() { return out }
+    let all = kiln.build.read_lenses(types, room_world(g), 0, .Null)?.fields
+    for name in out.names {
+        let path = kiln.base.text(tells, name)
+        let why = "room.json tells.$name needs the name of one number in ${g.settings.room}"
+        if name.trim() == "" || kiln.base.field(tells, name).as_str().is_none() || path == "" { fail kiln.base.Invalid { message: why } }
+        let found = kiln.build.select_lenses(all, path) catch { kiln.base.Invalid { message } => fail kiln.base.Invalid { message: "$why. $message" } }
+        if found.len() != 1 || found[0].path != path { fail kiln.base.Invalid { message: "$why. '$path' is not one field" } }
+        let f = found[0]
+        out.fields.push(kiln.build.Lens { at: out.offsets.len() * 4 + f.at % 4, ..f.clone() })
+        out.offsets.push(f.at / 4)
+        if kiln.build.lens_size(f.kind) == 8 { out.offsets.push(f.at / 4 + 1) }
+    }
+    out
+}
+
+priv fn room_matches(root: str, g: RoomGame, o: RoomAsked) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let counts: Vec<u64> = if o.counts.is_empty() { [g.settings.seats] } else { o.counts.clone() }
+    for n in counts { if n > g.settings.seats { fail kiln.base.Invalid { message: "${g.settings.title} has ${g.settings.seats} seats" } } }
+    for name in o.skills {
+        if !kiln.base.among(g.settings.skills, name) { fail kiln.base.Invalid { message: if g.settings.skills.is_empty() { "The bots of ${g.settings.title} have no skills. Name them in room.json, such as \"skills\": [\"new\", \"good\"]" } else { "The bots of ${g.settings.title} know ${std.text.join(g.settings.skills, ", ")}, and not '$name'" } } }
+    }
+    // Without a choice there is one lot, in which the seeds decide how well each bot plays.
+    let ways: Vec<str> = if o.skills.is_empty() { [""] } else { o.skills.clone() }
+    let tells = room_tells(g, room_layout(root, g)?)?
+    let exe = room_program(root, g)?
+    let size = o.numbers.lookup("matches") ?? 1
+    let seed = o.numbers.lookup("seed") ?? 1
+    let delay = o.numbers.lookup("delay") ?? 0
+    let seconds = o.numbers.lookup("seconds") ?? 1800
+    let rows = std.buf.new<std.json.Value>()
+    let groups: Vec<std.json.Value> = []
+    let lots: Vec<(u64, str)> = []
+    for n in counts { for w in ways { lots.push((n, w.clone())) } }
+    for (players, way) in lots {
+        let wish = std.json.object()
+        for (key, n) in [("seed", seed), ("matches", size), ("players", players), ("delay", delay), ("seconds", seconds)] { wish.push(key, std.json.Value.from_u64(n)) }
+        for key in ["piece", "jobs"] { if o.numbers.lookup(key) is .Some(n) { wish.push(key, std.json.Value.from_u64(n)) } }
+        for i in 0..g.settings.skills.len() { if g.settings.skills[i] == way { wish.push("skill", std.json.Value.from_u64(i)) } }
+        wish.push("save", kiln.base.string_value(o.save))
+        let offsets = std.buf.new<std.json.Value>()
+        for at in tells.offsets { offsets.push(std.json.Value.from_u64(at)) }
+        wish.push("offsets", .List { items: move offsets })
+        let raw = kiln.play.run_recording(root, exe, ["matches", wish.finish().encode()])?
+        let bad = kiln.base.Invalid { message: "Incomplete match results for $players players" }
+        let list = raw.get_view("rows") ?? fail bad
+        if list.len() != size { fail bad }
+        let ticks = 0u64
+        let lengths: Vec<f64> = []
+        let columns: Vec<Vec<f64>> = [[] for _ in tells.names]
+        for i in 0..size {
+            let row = list.at_view(i) ?? fail bad
+            let time = kiln.play.explain_count(row, "ticks")
+            let values = kiln.base.field(row, "values")
+            if kiln.base.field(row, "seed").as_u64() != .Some(seed + i) || time == 0 || values.len() != tells.offsets.len() { fail bad }
+            ticks += time
+            let duration = time.to_f64() / g.settings.ticks.to_f64()
+            lengths.push(duration)
+            let words: Vec<u32> = []
+            for k in 0..values.len() { words.push(((values.at(k) ?? .Null).as_u64() ?? fail bad).to_u32()) }
+            let told = std.json.object()
+            for k in 0..tells.fields.len() {
+                columns[k].push(tells.fields[k].number(words))
+                if o.json { told.push(tells.names[k], tells.fields[k].value(words)) }
+            }
+            if o.json {
+                let one = std.json.object()
+                one.push("players", std.json.Value.from_u64(players))
+                if way != "" { one.push("skill", kiln.base.string_value(way)) }
+                one.push("seed", std.json.Value.from_u64(seed + i))
+                one.push("ticks", std.json.Value.from_u64(time))
+                one.push("seconds", kiln.base.number_value(duration))
+                one.push("over", kiln.base.field(row, "over"))
+                one.push("tells", told.finish())
+                rows.push(one.finish())
+            }
+        }
+        let wall = kiln.play.explain_count(raw, "ns").to_f64() / 1e9
+        if wall <= 0.0 { fail bad }
+        let group = std.json.object()
+        group.push("players", std.json.Value.from_u64(players))
+        if way != "" { group.push("skill", kiln.base.string_value(way)) }
+        group.push("jobs", kiln.base.field(raw, "jobs"))
+        group.push("ticks", std.json.Value.from_u64(ticks))
+        group.push("wallSeconds", kiln.base.number_value(wall))
+        group.push("matchesPerSecond", kiln.base.number_value(size.to_f64() / wall))
+        group.push("ticksPerSecond", kiln.base.number_value(ticks.to_f64() / wall))
+        group.push("timesRealTime", kiln.base.number_value(ticks.to_f64() / wall / g.settings.ticks.to_f64()))
+        group.push("seconds", room_distribution(mut lengths, seed, false))
+        let stats = std.json.object()
+        for k in 0..tells.names.len() { stats.push(tells.names[k], room_distribution(mut columns[k], seed, true)) }
+        group.push("tells", stats.finish())
+        groups.push(group.finish())
+    }
+    if !o.json {
+        let lines: Vec<str> = ["${g.settings.title}   $size matches per count   seeds $seed to ${seed + size - 1}   $delay ms round trip   up to $seconds s"]
+        room_columns(groups, tells.names, mut lines)
+        if o.save != "" { lines.push("Replay with ./rend replay ${g.called} ${kiln.base.shell_word(o.save)}") }
+        return std.text.join(lines, "\n")
+    }
+    let report = std.json.object()
+    report.push("game", kiln.base.string_value(g.settings.title))
+    report.push("matches", std.json.Value.from_u64(size))
+    report.push("seed", std.json.Value.from_u64(seed))
+    report.push("delayMs", std.json.Value.from_u64(delay))
+    report.push("limitSeconds", std.json.Value.from_u64(seconds))
+    if o.save != "" { report.push("recording", kiln.base.string_value(o.save)) }
+    let items = std.buf.new<std.json.Value>()
+    for group in move groups { items.push(move group) }
+    report.push("groups", .List { items: move items })
+    report.push("rows", .List { items: move rows })
+    report.finish().encode()
+}
+
+/// Interpolate between neighbouring observations, so the median of two is halfway between them.
+priv fn room_rank(sorted: [f64], tenth: u64) -> f64 {
+    let at = (sorted.len() - 1) * tenth
+    let i = at / 10
+    if at % 10 == 0 { return sorted[i] }
+    sorted[i] + (sorted[i + 1] - sorted[i]) * (at % 10).to_f64() / 10.0
+}
+
+priv fn room_distribution(mut v: Vec<f64>, seed: u64, share: bool) -> std.json.Value {
+    let (low, high, sum, binary) = (0u64, 0u64, 0.0f64, share)
+    for i in 0..v.len() {
+        if v[i] < v[low] { low = i }
+        if v[i] > v[high] { high = i }
+        if v[i] != 0.0 && v[i] != 1.0 { binary = false }
+        sum += v[i]
+    }
+    let mean = sum / v.len().to_f64()
+    let out = std.json.object()
+    out.push("mean", kiln.base.number_value(mean))
+    out.push("least", kiln.base.number_value(v[low]))
+    out.push("leastSeed", std.json.Value.from_u64(seed + low))
+    out.push("most", kiln.base.number_value(v[high]))
+    out.push("mostSeed", std.json.Value.from_u64(seed + high))
+    pace_sort(mut v)
+    out.push("p10", kiln.base.number_value(room_rank(v, 1)))
+    out.push("median", kiln.base.number_value(room_rank(v, 5)))
+    out.push("p90", kiln.base.number_value(room_rank(v, 9)))
+    if binary { out.push("percent", kiln.base.number_value(mean * 100.0)) }
+    out.finish()
+}
+
+priv fn room_columns(groups: [std.json.Value], names: [str], mut lines: Vec<str>) {
+    if groups.len() > 0 && kiln.base.has(groups[0], "skill") {
+        let cells = proof_pad("Skill", 20)
+        for g in groups { cells.push(proof_pad(kiln.base.text(g, "skill"), 16)) }
+        lines.push(cells.trim_end().clone())
+    }
+    for (label, key) in [("Players", "players"), ("Workers", "jobs"), ("Matches/s", "matchesPerSecond"), ("Ticks/s", "ticksPerSecond"), ("Times real time", "timesRealTime")] {
+        room_line(groups, label, key, mut lines)
+    }
+    for i in 0..names.len() + 1 {
+        lines.push(if i == 0 { "Duration (s)" } else { names[i - 1].clone() })
+        let stats = [if i == 0 { kiln.base.field(g, "seconds") } else { kiln.base.field(kiln.base.field(g, "tells"), names[i - 1]) } for g in groups]
+        for (label, key) in [("Mean", "mean"), ("Least", "least"), ("10th percentile", "p10"), ("Median", "median"), ("90th percentile", "p90"), ("Most", "most"), ("Share (%)", "percent"), ("Seed of least", "leastSeed"), ("Seed of most", "mostSeed")] {
+            room_line(stats, "  $label", key, mut lines)
+        }
+    }
+}
+
+priv fn room_line(groups: [std.json.Value], label: str, key: str, mut lines: Vec<str>) {
+    let cells = proof_pad(label, 20)
+    let any = false
+    for g in groups {
+        let n = kiln.base.field(g, key).as_f64()
+        if n.is_some() { any = true }
+        let text = if n is .Some(x) { if x == x.round() || key == "ticksPerSecond" { kiln.play.report_fixed(x, 0) } else { kiln.play.report_fixed(x, 2) } } else { "-" }
+        cells.push(proof_pad(text, 16))
+    }
+    if any { lines.push(cells.trim_end().clone()) }
+}

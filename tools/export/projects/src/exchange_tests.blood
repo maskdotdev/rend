@@ -5,8 +5,8 @@ namespace projects
 
 /// Puts a build of this game where the player looks for the revision `name`.
 priv fn exchange_revision(root: str, dir: str, name: str, project: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
-    dev_link(root, "${kiln.build.player_checked(root, project, "native", "")?}/game.a", "$dir/$name.dylib")?
-    kiln.host.publish("$dir/$name.art", dev_art(kiln.build.art_build(root, project)?)?)?
+    kiln.deliver.dev_link(root, "${kiln.build.player_checked(root, project, "native", "")?}/game.a", "$dir/$name.dylib")?
+    kiln.host.publish("$dir/$name.art", kiln.deliver.dev_art(kiln.build.art_build(root, project)?)?)?
 }
 
 priv fn exchange_museum(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {

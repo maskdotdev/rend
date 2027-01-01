@@ -442,7 +442,7 @@ done
     )
     # Historical cartridges still have to reject malformed modules, actions,
     # pictures, budgets and receipts even without a game from that era.
-    ./rend blood test tools/export/projects/src/cartridge_tests.blood --format=compact > tested
+    ./rend blood test tools/kiln/deliver/src/cartridge_tests.blood --format=compact > tested
     grep -qF 'executed=24 passed=24 failed=0 skipped=0 refused=0' tested
     ./rend blood test tools/bundle --format=compact > tested
     grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested

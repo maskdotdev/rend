@@ -101,7 +101,7 @@ priv fn opening_page(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Process,
     }
     kiln.host.remove(dir)?
     match made {
-        .Ok(size) => share_print("$out $size bytes"),
+        .Ok(size) => kiln.deliver.share_print("$out $size bytes"),
         .Err(kiln.base.Invalid { message }) => fail kiln.base.Invalid { message },
     }
 }

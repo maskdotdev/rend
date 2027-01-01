@@ -16,7 +16,7 @@ priv fn proof_compare(what: str, actual: CaseFrame, expected: CaseFrame) fails {
     }
 }
 
-priv fn proof_play(mut game: projects.Cartridge, before: std.json.Value, call: std.json.Value, after: std.json.Value)
+priv fn proof_play(mut game: kiln.deliver.Cartridge, before: std.json.Value, call: std.json.Value, after: std.json.Value)
     -> std.json.Value fails { kiln.base.Invalid } {
     let first = proof_frame(before, "before")?
     let last = proof_frame(after, "after")?
@@ -55,7 +55,7 @@ fn verify_frame(dir: str, manifest: std.json.Value, before: std.json.Value, call
     let bytes = case_read("$dir/$game.wasm", CASE_MODULE)?
     let module = case_module(bytes)
     let recorded = case_without(after, "file")
-    let guest = projects.cartridge_open(move bytes)?
+    let guest = kiln.deliver.cartridge_open(move bytes)?
     let proof = proof_play(mut guest, before, call, recorded)?
     let screenshot = case_asset(case_read(image, CASE_IMAGE)?)
     let v = obj([("version", number(1)), ("before", before.clone()), ("call", call.clone()), ("after", recorded),
@@ -69,14 +69,14 @@ fn replay_evidence(path: str) -> std.json.Value needs { std.sys.Fs } fails { kil
     frame
 }
 
-priv fn proof_open(path: str) -> (std.json.Value, projects.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn proof_open(path: str) -> (std.json.Value, kiln.deliver.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let image = case_absolute(if path.ends_with(".json") { path[..path.len() - 5].clone() } else { path.clone() })?
     try { proof_read(image)? } catch {
         kiln.base.Invalid { message } => fail invalid("Could not replay $image: $message")
     }
 }
 
-priv fn proof_read(image: str) -> (std.json.Value, projects.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn proof_read(image: str) -> (std.json.Value, kiln.deliver.Cartridge) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let v = case_document("$image.json", PROOF_LIMIT)?
     if num(v, "version") != 1 { fail invalid("the recording is not version 1. Save a new one with ./rend live verify") }
     let screenshot = field(v, "screenshot")
@@ -90,7 +90,7 @@ priv fn proof_read(image: str) -> (std.json.Value, projects.Cartridge) needs { s
         let c = name.byte(i)
         if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { fail bad }
     }
-    let game = projects.cartridge_open(move bytes)?
+    let game = kiln.deliver.cartridge_open(move bytes)?
     let proof = proof_play(mut game, field(v, "before"), field(v, "call"), after)?
     let stored = field(v, "proof")
     for key in ["ok", "revision", "tick", "hash", "draws", "width", "height"] {

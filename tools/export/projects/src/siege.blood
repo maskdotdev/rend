@@ -206,7 +206,7 @@ priv fn siege_tape(root: str, cwd: str, size: SiegeSize, file: str, drill: bool)
 priv fn siege_import(root: str, cwd: str, file: str) -> (Vec<u8>, std.json.Value)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
     let told = siege_told(root, cwd, SIEGE_SIZES[0], ["script", file.clone()])?
-    let exe = kiln.build.build_worker(root, launch_game(root, "emberfall")?, rift_compiler()?, true)?
+    let exe = kiln.build.build_worker(root, kiln.deliver.launch_game(root, "emberfall")?, rift_compiler()?, true)?
     kiln.host.make_folder("$root/.rend/siege")?
     let dir = rift_draft("$root/.rend/siege/recording")?
     defer { kiln.host.remove(dir) ?? () }
@@ -253,8 +253,8 @@ priv fn siege_save(save: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, 
 /// Opens Emberfall, or saves a page that plays a case.
 priv fn siege_original(root: str, cwd: str, target: str, seed: u64, file: str, name: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid, SiegeStop } {
-    let game = launch_game(root, "emberfall")?
-    if file == "" { return rift_start(root, game, target, Launch { seed: .Some(seed) })? }
+    let game = kiln.deliver.launch_game(root, "emberfall")?
+    if file == "" { return rift_start(root, game, target, kiln.deliver.Launch { seed: .Some(seed) })? }
     let save = rift_free(cwd, name)?
     let (tape, _) = siege_import(root, cwd, file)?
     if save != "" {
@@ -268,7 +268,7 @@ priv fn siege_original(root: str, cwd: str, target: str, seed: u64, file: str, n
     kiln.host.make_folder(folder)?
     let kept = "$folder/${kiln.base.short_hex(std.crypto.sha256(tape))}.emb"
     kiln.host.publish(kept, tape)?
-    rift_start(root, game, target, Launch { file: kept, tape })?
+    rift_start(root, game, target, kiln.deliver.Launch { file: kept, tape })?
 }
 
 priv fn siege_saved(name: str, bytes: u64) needs { std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -283,7 +283,7 @@ priv fn siege_saved(name: str, bytes: u64) needs { std.sys.Stdio } fails { kiln.
 
 /// What opens when nobody chose a player.
 priv fn siege_usual(root: str, ask: SiegeAsk) -> str needs { std.sys.Process } fails { kiln.base.Invalid } {
-    if if ask.chosen { kiln.build.player_mac() } else { launch_usual(root)? == "macos" } { "both" } else { "web" }
+    if if ask.chosen { kiln.build.player_mac() } else { kiln.deliver.launch_usual(root)? == "macos" } { "both" } else { "web" }
 }
 
 /// Opens or saves the game, its tour or a recording.
@@ -312,7 +312,7 @@ priv fn siege_play(root: str, cwd: str, ask: SiegeAsk, command: str, args: [str]
     }
     let seed: Option<u64> = .None
     if given.values.lookup("--seed") is .Some(text) {
-        seed = .Some(export_whole(text, kiln.play.PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
+        seed = .Some(kiln.deliver.export_whole(text, kiln.play.PLAY_SEEDS) ?? fail kiln.base.Invalid { message: "--seed must be an integer in 0..4294967295" })
     }
     // The tour belongs to the larger battles.
     let at = if demo && ask.size == 0 { 1u64 } else { ask.size }
@@ -347,7 +347,7 @@ priv fn siege_build(root: str, ask: SiegeAsk, args: [str])
     let web = target == "web" || target == "both"
     let native = target == "native" || target == "both"
     if ask.size == 0 && (web || native) {
-        let game = launch_game(root, "emberfall")?
+        let game = kiln.deliver.launch_game(root, "emberfall")?
         let plain = std.json.object().finish()
         if native { out.push("native", kiln.base.string_value(kiln.base.path_resolve(root, kiln.build.app_build(root, game, plain)?))) }
         if web { out.push("web", kiln.base.string_value(kiln.base.path_resolve(root, kiln.build.html_build(root, game, plain)?))) }

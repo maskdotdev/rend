@@ -162,7 +162,7 @@ priv fn opening_visits(mut run: OpeningRun, kind: str, from: str, base: str) -> 
                 kiln.base.Invalid { message } => { let _ = kiln.host.chrome_close(move c); fail kiln.base.Invalid { message } }
             }
             rows.push(OpeningRow { page, round, again, idle, times })
-            if failed != "" { share_print("FAILED $kind $from $name $pass $failed"); break }
+            if failed != "" { kiln.deliver.share_print("FAILED $kind $from $name $pass $failed"); break }
         }
         let _ = kiln.host.chrome_close(move c)
     } }
@@ -221,7 +221,7 @@ priv fn opening_table(rows: [OpeningRow], o: OpeningOptions) -> Vec<Vec<str>> {
 priv fn opening_show(head: str, table: Vec<Vec<str>>) needs { std.sys.Stdio } {
     let lines: Vec<str> = ["", head.clone()]
     kiln.play.explain_table(table, mut lines)
-    share_print(std.text.join(lines, "\n"))
+    kiln.deliver.share_print(std.text.join(lines, "\n"))
 }
 
 priv fn opening_time(mut run: OpeningRun, kind: str, from: str, base: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
@@ -309,7 +309,7 @@ priv fn opening_compare(cwd: str, args: [str]) needs { std.sys.Fs, std.sys.Env, 
     // A browser that leaves must not end this program.
     std.sys.Process.ignore_sigpipe()
     let sizes: Vec<Vec<str>> = [["bytes", "page", "gzip"].to_vec()]
-    for page in run.o.pages { sizes.push([page.name.clone(), "${page.html.len()}", "${export_gzip(std.bytes.of_str(page.html))}"]) }
+    for page in run.o.pages { sizes.push([page.name.clone(), "${page.html.len()}", "${kiln.deliver.export_gzip(std.bytes.of_str(page.html))}"]) }
     opening_show("Sizes", sizes)
     for kind in run.o.browsers.clone() { for from in run.o.from.clone() {
         if from == "file" { opening_measured(mut run, kind, from, "")?; continue }

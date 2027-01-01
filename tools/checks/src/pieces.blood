@@ -43,7 +43,7 @@ priv const PLAYED_GUARDS: [Guard; 7] = [
     Guard { name: "a later piece brings what a server was asked", file: "tools/pixels/worker/replay.blood.in", from: "    for i in 0..REPLAY_REST { run.notes[kept + i] = reel.state[world + i] }\n", to: "", finds: "what a server was asked" },
     Guard { name: "a branch is saved in pieces again", file: "tools/pixels/worker/branch.blood.in", from: "    if t.reel.number != 0 { bytes = reel_write(bytes, t.reel)? }\n", to: "", finds: "a branch of any piece" },
     Guard { name: "the picture of a later piece is drawn in its own world", file: "tools/kiln/play/src/runs_play.blood", from: "    if tape.reel.number > 1 { runs_adopt(mut s, tape.reel)? }\n", to: "", finds: "every piece plays alone" },
-    Guard { name: "a player is told why it cannot begin there", file: "tools/export/projects/src/launch.blood", from: "    if kiln.base.tape_pieced(tape) {", to: "    if false {", finds: "damage, a gap and another build" },
+    Guard { name: "a player is told why it cannot begin there", file: "tools/kiln/deliver/src/launch.blood", from: "    if kiln.base.tape_pieced(tape) {", to: "    if false {", finds: "damage, a gap and another build" },
 ]
 
 priv fn piece_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {

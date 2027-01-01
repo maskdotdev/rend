@@ -1,5 +1,5 @@
 // Confirms one launch of an updater build for ./rend ota game. The other side is
-// tools/export/projects/src/trial_app.blood. Exported games are compiled without this file, and
+// tools/kiln/deliver/src/trial_app.blood. Exported games are compiled without this file, and
 // updater builds have a bundle id of their own.
 //
 //   REND_TRIAL_FILE   where to write {path, presented, save}. Every hook is idle without it.

@@ -85,3 +85,11 @@ pub fn served_words(count: u32, first: u32, second: u32) -> Vec<u32> {
 
 /// How many quads a list has room for, from its source.
 pub fn list_room(list: str) -> u64 { std.num.parse_u64((list.split("quads: [Quad; ")[1]).split("]")[0]) ?? 0 }
+
+/// The line of the museum that draws its bell, and pictures of the album that stand in front of it in a game with both.
+pub const MUSEUM_BELL: str = "        c.put(BELL,"
+pub const MUSEUM_ALBUM: str = """
+        if w.lamp != 0 { c.art(rend.art.COVERS_BOOK[(w.x / 400 % 6).to_u64()], rend.Put { x: 320, y: 180, scale: 60 }) }
+        for i in 0..6i32 { c.art(rend.art.STAMPS_PLAIN[((w.x / STEP + i) % 36).to_u64()], rend.Put { x: 60 + i * 104, y: 180, turn: (i * 900).to_u32(), scale: 128 }) }
+
+        """

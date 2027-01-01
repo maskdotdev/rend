@@ -23,7 +23,7 @@ priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { kiln.bas
 priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { kiln.base.Invalid } {
     let lock = kiln.host.read_text("${s.root}/studio/deps/package.lock")?
-    let locked = studio_locked(lock)
+    let locked = kiln.deliver.locked_packages(lock)
     let paths: Vec<str> = []
     for (_, path) in locked { paths.push(path.clone()) }
     let deps = "${s.home}/deps"

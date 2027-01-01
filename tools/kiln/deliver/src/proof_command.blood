@@ -1,0 +1,523 @@
+namespace kiln.deliver
+
+// ./rend proof gathers what .rend and the exports hold about one candidate, prints it for a person or a program and
+// answers for a release gate. `note` adds what somebody saw on a device. Nothing here starts a game or a phone.
+
+priv const PROOF_VALUES: [str; 5] = ["version", "out", "require", "waivers", "today"]
+priv const PROOF_NOTES: [str; 15] = ["version", "out", "target", "recording", "saw", "failed", "by", "input", "hardware", "device", "os", "renderer", "screen", "power", "note"]
+
+priv fn proof_help() -> str {
+    r#"Usage
+  ./rend proof GAME [--version N] [--require TARGET:STAGE,...] [--waivers FILE] [--json]
+  ./rend proof note GAME --target PACKAGE --hardware physical --input person --device MODEL --os VERSION
+                         --renderer NAME --screen WxH@HZ --power MODE --by NAME --saw ITEM,... [--failed ITEM,...]
+                         [--recording FILE] [--note TEXT] [--version N]
+
+Says what one exported version of GAME has shown on real devices, and what is still open with the next command for it.
+
+  built        the package on the disk matches its receipt and has the same content as the others
+  replayed     a course or recording ended in the same world on the target or from its package
+  launched     the package opened on physical hardware
+  played       a person finished a round with the real controls, heard it, and its recording replays here
+  sustained    20 minutes at 60 Hz with less than 1% missed intervals and no wait over 100 ms
+  sustained30  the same at a steady 30 pictures a second with 60 ticks. It never counts as 60 Hz
+  recovered    focus, interruption, background, termination and save
+  updated      a signed test update and its rollback
+
+  --version N       the exported version, the newest if you leave it out
+  --out DIR         where the exports are, .rend/exports if you leave it out
+  --require LIST    fail unless each of these is proven or waived, such as macos:sustained,ios:played
+  --waivers FILE    a JSON list of rend.waiver.1 with game, version, content, target, stage, scope, reason, owner,
+                    risk, until and next. It bypasses a missing check until that day and shows as waived. It cannot
+                    cover a failure, a package or a replay
+  --json            print the machine-readable report
+
+  --saw, --failed   launched, controls, audio, round, focus, interruption, resume, reopen, save, update, rollback
+  --input           person for real controls, automated for a script. A script never proves play
+  --hardware        physical or simulator. Install only on a test device with a disposable save
+
+Evidence comes from ./rend export, export check, devices, pace and proof note. It stays in .rend."#
+}
+
+priv struct ProofArgs { words: Vec<str>, given: Map<str, str>, json: bool }
+
+priv struct ProofFound {
+    candidate: ProofCandidate, evidence: Vec<ProofEvidence>, rejected: Vec<ProofRejected>, runs: Vec<(ProofEvidence, ProofRun, std.json.Value)>,
+}
+
+priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { kiln.base.Invalid } {
+    let asked = ProofArgs { words: [], given: Map.new<str, str>(), json: false }
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("--") { asked.words.push(arg); continue }
+        if arg == "--json" { asked.json = true; continue }
+        let at = arg.find("=") ?? arg.len()
+        let name = arg[2..at].clone()
+        if !kiln.base.among(allowed, name) { fail kiln.base.Invalid { message: "proof has no --$name option here. See ./rend proof --help" } }
+        if at < arg.len() { asked.given.insert(name, arg[at + 1..].clone()); continue }
+        if i == args.len() || args[i].starts_with("--") { fail kiln.base.Invalid { message: "--$name needs a value" } }
+        asked.given.insert(name, args[i].clone())
+        i += 1
+    }
+    asked
+}
+
+// ---- The candidate ----
+
+/// Whether a package is still the one that its receipt describes. An online one is a folder.
+priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if !kiln.build.path_is_dir(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
+    let files = try { export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
+    files[0].sha256 == sha256 && export_same(site, export_files(files))
+}
+
+priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let newest = 0u64
+    if kiln.build.path_is_dir(folder) {
+        for entry in kiln.host.list(folder)? {
+            if !entry.name.starts_with("v") { continue }
+            let n = std.num.parse_u64(entry.name[1..].clone()) ?? 0
+            if n > newest { newest = n }
+        }
+    }
+    newest
+}
+
+priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) -> ProofCandidate needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let asked = if version is .Some(text) { std.num.parse_u64(text) ?? 0 } else { proof_newest("$out/$game")? }
+    if version.is_some() && asked == 0 { fail kiln.base.Invalid { message: "--version takes a positive number" } }
+    let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", quads: true, packages: [] }
+    let folder = "$out/$game/v${candidate.version}"
+    if !kiln.build.path_is_dir(folder) { return candidate }
+    for entry in kiln.host.list(folder)? {
+        let receipt = "$folder/${entry.name}/receipt.json"
+        if entry.name.starts_with(".") || !kiln.host.exists(receipt) { continue }
+        let info = kiln.base.parse_settings(kiln.host.read_text(receipt)?)?
+        let file = proof_text(info, "file")
+        let sha256 = proof_text(info, "sha256")
+        // The name comes from the file, so it may not lead anywhere else.
+        if file == "" || file.contains("/") || !proof_digest(sha256) { fail kiln.base.Invalid { message: "$receipt is no receipt of an export" } }
+        let path = "$folder/${entry.name}/$file"
+        let intact = kiln.host.exists(path) && proof_intact(path, sha256, kiln.base.field(info, "site"))?
+        let content = proof_text(info, "content")
+        let renderer = proof_text(info, "renderer")
+        if renderer != "" && renderer != "quads" { candidate.quads = false }
+        if candidate.content == "" && proof_digest(content) { candidate.content = content.clone() }
+        candidate.packages.push(ProofPackage { key: entry.name.clone(), target: proof_target(entry.name), sha256, intact, content })
+    }
+    candidate
+}
+
+// ---- The evidence ----
+
+/// Reads every receipt. One that cannot be used is named with the reason and never skipped in silence.
+priv fn proof_gather(root: str, candidate: ProofCandidate) -> ProofFound needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let found = ProofFound { candidate: candidate.clone(), evidence: proof_built(candidate), rejected: [], runs: [] }
+    let sessions: Vec<ProofSession> = []
+    for part in ["pace", "devices", "proof"] {
+        let folder = "$root/.rend/$part/${candidate.game}"
+        if !kiln.build.path_is_dir(folder) { continue }
+        for entry in kiln.host.list(folder)? {
+            if entry.name.starts_with(".") || !entry.name.ends_with(".json") { continue }
+            let file = ".rend/$part/${candidate.game}/${entry.name}"
+            try {
+                let bytes = kiln.host.read_bytes("$folder/${entry.name}")?
+                if part == "pace" {
+                    let pace = proof_pace_read(bytes)?
+                    if proof_text(pace.about, "schema") == "rend.pace.1" && proof_text(pace.about, "game") != candidate.game { fail kiln.base.Invalid { message: "it measured another game" } }
+                    let run = proof_pace_judge(pace, candidate.content)
+                    let rows = proof_paced(pace, candidate, file)
+                    if proof_text(pace.about, "schema") != "rend.pace.1" { fail kiln.base.Invalid { message: std.text.join(run.why, ", ") } }
+                    found.runs.push((rows[0].clone(), run, pace.about.clone()))
+                    for row in rows { found.evidence.push(row.clone()) }
+                    continue
+                }
+                let report = std.json.Value.parse_bytes(bytes) ?? fail kiln.base.Invalid { message: "it is no JSON" }
+                if proof_text(report, "game") != candidate.game { fail kiln.base.Invalid { message: "it belongs to another game" } }
+                let schema = proof_text(report, "schema")
+                if schema == "rend.devices.1" { for row in proof_courses(report, candidate, file)? { found.evidence.push(row.clone()) } }
+                else if schema == "rend.replay.1" { for row in proof_checked(report, candidate, file)? { found.evidence.push(row.clone()) } }
+                else if schema == "rend.session.1" { sessions.push(proof_session(report, candidate, file)?) }
+                else { fail kiln.base.Invalid { message: "it has an unknown format" } }
+            } catch { kiln.base.Invalid { message } => found.rejected.push(ProofRejected { file, why: message }) }
+        }
+    }
+    // The name of a file starts with its time, but only the time inside it counts.
+    sessions.sort_by_key(|session| session.at.clone())
+    for row in proof_sessions(sessions) { found.evidence.push(row.clone()) }
+    found
+}
+
+// ---- The next step ----
+
+/// What closes this cell. Only a person with the device can run some of these.
+priv fn proof_next(candidate: ProofCandidate, target: str, stage: str) -> str {
+    let game = candidate.called.clone()
+    let version = "--version ${candidate.version}"
+    let key = "$target-arm64"
+    if target == "windows" || target == "linux" { key = "$target-x64" }
+    if target == "web" { key = "web" }
+    for package in candidate.packages { if package.target == target { key = package.key.clone() } }
+    let where = if target == "linux" { " # on a Linux computer" } else { "" }
+    if stage == "built" { return "./rend export $game --target $target $version$where" }
+    if stage == "replayed" {
+        return match target {
+            "ios" => "REND_IOS_IDENTITY=NAME REND_IOS_PROFILE=FILE ./rend devices $game --on ios",
+            "web" => "./rend devices $game --on page --host ADDRESS",
+            "windows" | "android" => "./rend devices $game --on $target",
+            _ => "./rend devices $game --on native",
+        }
+    }
+    if stage == "sustained" || stage == "sustained30" {
+        return match target {
+            // The Mac player times only games that draw quads. The portable one times all of them.
+            "macos" if candidate.quads => "./rend pace $game --on mac --seconds 1200",
+            "web" => "./rend pace $game --on page --host ADDRESS --device MODEL --os VERSION --power MODE --seconds 1200",
+            _ => "./rend export $game --target $target --pace $version$where", // It prints how to hand in what the device measured.
+        }
+    }
+    let saw = match stage {
+        "launched" => "launched",
+        "played" => "launched,controls,audio,round --recording FILE",
+        "recovered" => "focus,interruption,resume,reopen,save",
+        _ => "update,rollback",
+    }
+    "./rend proof note $game $version --target $key --hardware physical --input person --device MODEL --os VERSION --renderer NAME --screen WxH@HZ --power MODE --by NAME --saw $saw"
+}
+
+// ---- The report ----
+
+priv fn proof_words(list: [str]) -> str {
+    let out: Vec<str> = []
+    for one in list { out.push(one.clone()) }
+    std.text.join(out, ", ")
+}
+
+priv fn proof_required(text: str) -> Vec<(str, str)> fails { kiln.base.Invalid } {
+    let out: Vec<(str, str)> = []
+    for part in std.text.split(text, ",") {
+        let at = part.find(":") ?? 0
+        let target = part[..at].clone()
+        let stage = if at < part.len() { part[at + 1..].clone() } else { "" }
+        if !kiln.base.among(PROOF_TARGETS, target) || !kiln.base.among(PROOF_STAGES, stage) {
+            fail kiln.base.Invalid { message: "--require takes TARGET:STAGE such as macos:sustained, not '$part'. Targets are ${proof_words(PROOF_TARGETS)} and stages ${proof_words(PROOF_STAGES)}" }
+        }
+        out.push((target, stage))
+    }
+    out
+}
+
+/// The physical device that came through the sustained run with the least room. Its p95 decides, then what it missed.
+priv fn proof_weakest(found: ProofFound) -> Option<(ProofEvidence, ProofRun)> {
+    let worst: Option<(ProofEvidence, ProofRun)> = .None
+    for run in found.runs {
+        if run.1.state != .Proven { continue }
+        let slower = if worst is .Some(known) {
+            run.1.all.p95 > known.1.all.p95 || (run.1.all.p95 == known.1.all.p95 && proof_share(run.1.all) > proof_share(known.1.all))
+        } else { true }
+        if slower { worst = .Some((run.0.clone(), run.1.clone())) }
+    }
+    worst
+}
+
+priv fn proof_span_value(span: ProofSpan) -> std.json.Value {
+    let out = std.json.object()
+    out.push("pictures", .from_u64(span.count))
+    for (name, value) in [("seconds", span.ms / 1000.0), ("p50", span.p50), ("p95", span.p95), ("worst", span.worst), ("missedPercent", proof_share(span) * 100.0)] {
+        out.push(name.clone(), kiln.play.report_round(value, 2))
+    }
+    out.push("missed", .from_u64(span.missed))
+    out.push("over100ms", .from_u64(span.stalls))
+    out.finish()
+}
+
+priv fn proof_evidence_value(row: ProofEvidence) -> std.json.Value {
+    let out = std.json.object()
+    for (name, value) in [("target", row.target.clone()), ("stage", row.stage.clone()), ("state", proof_state_name(row.state)), ("device", row.device.clone()),
+        ("at", row.at.clone()), ("file", row.file.clone()), ("text", row.text.clone())] { out.push(name.clone(), kiln.base.string_value(value)) }
+    out.finish()
+}
+
+/// The report as JSON, and whether the gate is open.
+priv fn proof_report(found: ProofFound, required: [(str, str)], asked: [ProofWaiver], refused: [ProofRejected], today: str) -> (std.json.Value, bool) {
+    let waivers: Vec<ProofWaiver> = []
+    for one in asked { waivers.push(one.clone()) }
+    let candidate = found.candidate
+    let out = std.json.object()
+    out.push("schema", kiln.base.string_value("rend.proof.1"))
+    out.push("game", kiln.base.string_value(candidate.game))
+    out.push("version", .from_u64(candidate.version))
+    out.push("content", if candidate.content == "" { .Null } else { kiln.base.string_value(candidate.content) })
+    out.push("day", kiln.base.string_value(today))
+    let open = true
+    let rows = std.buf.new<std.json.Value>()
+    let gate = std.buf.new<std.json.Value>()
+    for target in PROOF_TARGETS {
+        let row = std.json.object()
+        row.push("target", kiln.base.string_value(target))
+        for stage in PROOF_STAGES {
+            let cell = proof_cell(found.evidence, target, stage)
+            for i in 0..waivers.len() {
+                let waiver = waivers[i].clone()
+                if waiver.target == target && waiver.stage == stage && proof_waive(mut cell, waiver) { waivers[i].used = true }
+            }
+            let value = std.json.object()
+            value.push("state", kiln.base.string_value(proof_state_name(cell.state)))
+            if cell.text != "" { value.push("text", kiln.base.string_value(cell.text)) }
+            if cell.devices.len() > 0 && stage != "built" { value.push("devices", kiln.build.core_list(cell.devices)) }
+            if cell.state != .Proven {
+                let next = proof_next(candidate, target, stage)
+                value.push("next", if next == "" { .Null } else { kiln.base.string_value(next) })
+            }
+            row.push(stage.clone(), value.finish())
+            for need in required {
+                if need.0 != target || need.1 != stage { continue }
+                let passed = cell.state == .Proven || cell.state == .Waived
+                if !passed { open = false }
+                let line = std.json.object()
+                line.push("target", kiln.base.string_value(target))
+                line.push("stage", kiln.base.string_value(stage))
+                line.push("state", kiln.base.string_value(proof_state_name(cell.state)))
+                line.push("passed", .Bool { value: passed })
+                gate.push(line.finish())
+            }
+        }
+        rows.push(row.finish())
+    }
+    out.push("targets", .List { items: move rows })
+    let consoles = std.json.object()
+    consoles.push("state", kiln.base.string_value("blocked"))
+    consoles.push("text", kiln.base.string_value("Each console needs approved access and its own proof on approved hardware. Nothing here supports a claim"))
+    out.push("consoles", consoles.finish())
+    if proof_weakest(found) is .Some(weakest) {
+        let line = std.json.object()
+        line.push("device", kiln.base.string_value(weakest.0.device))
+        line.push("target", kiln.base.string_value(weakest.0.target))
+        line.push("text", kiln.base.string_value(weakest.0.text))
+        out.push("weakest", line.finish())
+    } else { out.push("weakest", .Null) }
+    let runs = std.buf.new<std.json.Value>()
+    for (evidence, run, about) in found.runs {
+        let line = std.json.object()
+        for (name, value) in [("target", evidence.target.clone()), ("device", evidence.device.clone()), ("state", proof_state_name(run.state)), ("at", evidence.at.clone()), ("file", evidence.file.clone()),
+            ("clock", if run.estimate { "callbacks, an estimate" } else { "presentation" })] { line.push(name.clone(), kiln.base.string_value(value)) }
+        line.push("steady30", .Bool { value: run.steady30 })
+        line.push("why", kiln.build.core_list(run.why))
+        line.push("all", proof_span_value(run.all))
+        line.push("firstTwoMinutes", proof_span_value(run.first))
+        line.push("lastTwoMinutes", proof_span_value(run.last))
+        // These come from the measuring program. The file has the raw rows behind them.
+        for name in ["size", "refresh", "gpu", "power", "host", "loads", "startup", "resources"] { if kiln.base.has(about, name) { line.push(name.clone(), kiln.base.field(about, name)) } }
+        runs.push(line.finish())
+    }
+    out.push("measurements", .List { items: move runs })
+    let evidence = std.buf.new<std.json.Value>()
+    for row in found.evidence { evidence.push(proof_evidence_value(row)) }
+    out.push("evidence", .List { items: move evidence })
+    let unusable = std.buf.new<std.json.Value>()
+    for one in found.rejected { unusable.push(proof_rejected_value(one)) }
+    out.push("rejected", .List { items: move unusable })
+    let given = std.buf.new<std.json.Value>()
+    for waiver in waivers {
+        let line = std.json.object()
+        for (name, value) in [("target", waiver.target.clone()), ("stage", waiver.stage.clone()), ("scope", waiver.scope.clone()), ("reason", waiver.reason.clone()),
+            ("owner", waiver.owner.clone()), ("risk", waiver.risk.clone()), ("until", waiver.until.clone()), ("next", waiver.next.clone())] { line.push(name.clone(), kiln.base.string_value(value)) }
+        line.push("used", .Bool { value: waiver.used })
+        given.push(line.finish())
+    }
+    out.push("waivers", .List { items: move given })
+    // A waiver that does not count closes the gate, so nobody mistakes it for one that does.
+    let bad = std.buf.new<std.json.Value>()
+    for one in refused { bad.push(proof_rejected_value(one)); open = false }
+    out.push("refusedWaivers", .List { items: move bad })
+    let answer = std.json.object()
+    answer.push("required", .List { items: move gate })
+    answer.push("open", if required.len() == 0 { .Null } else { .Bool { value: open } })
+    out.push("gate", answer.finish())
+    (out.finish(), open)
+}
+
+priv fn proof_rejected_value(one: ProofRejected) -> std.json.Value {
+    let line = std.json.object()
+    line.push("file", kiln.base.string_value(one.file))
+    line.push("why", kiln.base.string_value(one.why))
+    line.finish()
+}
+
+/// The same report for a person. It adds nothing and leaves out only what is in the files it names.
+priv fn proof_print(report: std.json.Value) -> str {
+    let content = proof_text(report, "content")
+    let lines: Vec<str> = ["${proof_text(report, "game")} version ${kiln.base.field(report, "version").as_u64() ?? 0}, ${if content == "" { "with no exported content" } else { "content ${content[..12]}" }}", ""]
+    let head = proof_pad("", 9)
+    for stage in PROOF_STAGES { head.push(proof_pad(stage, 13)) }
+    lines.push(proof_trim(head))
+    let targets = kiln.base.field(report, "targets")
+    let next: Vec<str> = []
+    for i in 0..targets.len() {
+        let row = targets.at(i) ?? .Null
+        let line = proof_pad(proof_text(row, "target"), 9)
+        let asked = false
+        for stage in PROOF_STAGES {
+            let cell = kiln.base.field(row, stage)
+            let state = proof_text(cell, "state")
+            line.push(proof_pad(if state == "missing" { "-" } else { state }, 13))
+            // One step at a time. A later one needs the package that an earlier one makes.
+            if !asked && stage != "sustained30" && state != "proven" {
+                asked = true
+                let command = proof_text(cell, "next")
+                let why = proof_text(cell, "text")
+                next.push("  ${proof_text(row, "target")} $stage${if why == "" { "" } else { " ($why)" }}\n    $command")
+            }
+        }
+        lines.push(proof_trim(line))
+    }
+    lines.push("\nConsoles: blocked. ${proof_text(kiln.base.field(report, "consoles"), "text")}.")
+    let runs = kiln.base.field(report, "measurements")
+    if runs.len() > 0 { lines.push("\nMeasurements") }
+    for i in 0..runs.len() {
+        let run = runs.at(i) ?? .Null
+        lines.push("  ${proof_text(run, "target")} on ${proof_text(run, "device")}: ${proof_text(run, "state")}, ${proof_text(run, "file")}")
+        let why = kiln.base.field(run, "why")
+        for j in 0..why.len() { lines.push("    ${(why.at(j) ?? .Null).as_str() ?? ""}") }
+        for (name, key) in [("all", "all"), ("first two minutes", "firstTwoMinutes"), ("last two minutes", "lastTwoMinutes")] {
+            let span = kiln.base.field(run, key)
+            lines.push("    $name: p50 ${proof_number(span, "p50")}, p95 ${proof_number(span, "p95")}, worst ${proof_number(span, "worst")} ms, ${proof_number(span, "missedPercent")}% missed at 60 Hz, ${proof_number(span, "over100ms")} over 100 ms")
+        }
+        lines.push("    timed by ${proof_text(run, "clock")}")
+    }
+    let weakest = kiln.base.field(report, "weakest")
+    lines.push("\nWeakest device with a sustained proof: ${if weakest.is_null() { "none yet" } else { "${proof_text(weakest, "device")} (${proof_text(weakest, "target")})" }}")
+    for (name, title) in [("rejected", "Unusable evidence"), ("refusedWaivers", "Refused waivers")] {
+        let list = kiln.base.field(report, name)
+        if list.len() > 0 { lines.push("\n$title") }
+        for i in 0..list.len() {
+            let one = list.at(i) ?? .Null
+            lines.push("  ${proof_text(one, "file")}: ${proof_text(one, "why")}")
+        }
+    }
+    let waivers = kiln.base.field(report, "waivers")
+    if waivers.len() > 0 { lines.push("\nWaived, unverified") }
+    for i in 0..waivers.len() {
+        let one = waivers.at(i) ?? .Null
+        let unused = if kiln.base.field(one, "used").as_bool() == .Some(true) { "" } else { " (not used)" }
+        lines.push("  ${proof_text(one, "target")} ${proof_text(one, "stage")} until ${proof_text(one, "until")}$unused: ${proof_text(one, "scope")}. ${proof_text(one, "reason")}. Risk: ${proof_text(one, "risk")}. Owner: ${proof_text(one, "owner")}. Next: ${proof_text(one, "next")}")
+    }
+    if next.len() > 0 { lines.push("\nNext"); for line in next { lines.push(line.clone()) } }
+    let gate = kiln.base.field(report, "gate")
+    let required = kiln.base.field(gate, "required")
+    if required.len() > 0 {
+        lines.push("\nGate: ${if kiln.base.field(gate, "open").as_bool() == .Some(true) { "open" } else { "CLOSED" }}")
+        for i in 0..required.len() {
+            let one = required.at(i) ?? .Null
+            lines.push("  ${proof_text(one, "target")}:${proof_text(one, "stage")} ${proof_text(one, "state")}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn proof_number(span: std.json.Value, name: str) -> str { kiln.base.field(span, name).encode() }
+
+priv fn proof_pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out.push(" ") }
+    out
+}
+
+priv fn proof_trim(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == ' ' { end -= 1 }
+    text[..end].clone()
+}
+
+// ---- The command ----
+
+priv fn proof_out(root: str, cwd: str, given: Map<str, str>) -> str {
+    if given.lookup("out") is .Some(dir) { kiln.base.path_resolve(cwd, dir) } else { "$root/.rend/exports" }
+}
+
+/// A name without a game would only look unproven.
+priv fn proof_game(root: str, cwd: str, asked: str) -> kiln.build.Found needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let found = kiln.build.find_game(root, cwd, asked)?
+    kiln.build.resolve_game(root, found, .None, false, false)?
+    found
+}
+
+pub fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    if args.len() == 0 || kiln.base.among(args, "--help") || kiln.base.among(args, "-h") { return (proof_help(), 0) }
+    if args[0] == "note" { return (proof_note(root, cwd, args[1..])?, 0) }
+    let asked = proof_args(args, PROOF_VALUES)?
+    if asked.words.len() != 1 { fail kiln.base.Invalid { message: "Name one game. See ./rend proof --help" } }
+    let found = proof_game(root, cwd, asked.words[0])?
+    let now = std.time.format_date(std.time.utc(std.sys.Clock.wall()).date)
+    let today = asked.given.lookup("today") ?? now.clone()
+    // Tomorrow's gate can be tried today. Yesterday's would revive a waiver that has ended.
+    if today < now { fail kiln.base.Invalid { message: "--today cannot lie in the past" } }
+    let candidate = proof_candidate(found.name, kiln.build.called(root, found)?, proof_out(root, cwd, asked.given), asked.given.lookup("version"))?
+    let required = if asked.given.lookup("require") is .Some(list) { proof_required(list)? } else { [] }
+    let waivers: Vec<ProofWaiver> = []
+    let refused: Vec<ProofRejected> = []
+    if asked.given.lookup("waivers") is .Some(file) {
+        let list = kiln.base.parse_settings(kiln.host.read_text(kiln.base.path_resolve(cwd, file))?)?
+        if !(list is .List { .. }) { fail kiln.base.Invalid { message: "$file needs a JSON list of waivers" } }
+        for i in 0..list.len() {
+            try { waivers.push(proof_waiver(list.at(i) ?? .Null, candidate, today)?) } catch {
+                kiln.base.Invalid { message } => refused.push(ProofRejected { file: "$file entry ${i + 1}", why: message }),
+            }
+        }
+    }
+    let (report, open) = proof_report(proof_gather(root, candidate)?, required, waivers, refused, today)
+    let text = if asked.json { report.encode() } else { proof_print(report) }
+    (text, if open { 0 } else { 1 })
+}
+
+/// Keeps what somebody saw on a device. The package has to lie here unchanged and the recording has to replay here.
+priv fn proof_note(root: str, cwd: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
+    let asked = proof_args(args, PROOF_NOTES)?
+    if asked.words.len() != 1 { fail kiln.base.Invalid { message: "Name one game. See ./rend proof --help" } }
+    let given = asked.given
+    let found = proof_game(root, cwd, asked.words[0])?
+    let candidate = proof_candidate(found.name, kiln.build.called(root, found)?, proof_out(root, cwd, given), given.lookup("version"))?
+    let key = given.lookup("target") ?? ""
+    let package: Option<ProofPackage> = .None
+    for one in candidate.packages { if one.key == key || one.target == key { package = .Some(one.clone()) } }
+    let .Some(own) = package else { fail kiln.base.Invalid { message: "Version ${candidate.version} has no '$key' package. Export it first" } }
+    if !own.intact { fail kiln.base.Invalid { message: "The ${own.key} package differs from its receipt. Export it again" } }
+    let at = std.time.format_rfc3339(std.sys.Clock.wall())
+    let device = std.json.object()
+    for (name, option) in [("model", "device"), ("os", "os"), ("renderer", "renderer"), ("screen", "screen"), ("power", "power")] {
+        device.push(name.clone(), kiln.base.string_value(given.lookup(option) ?? ""))
+    }
+    let out = std.json.object()
+    for (name, value) in [("schema", "rend.session.1"), ("game", candidate.game.clone()), ("target", own.key.clone()), ("artifact", own.sha256.clone()), ("content", own.content.clone()), ("at", at.clone()),
+        ("by", given.lookup("by") ?? ""), ("input", given.lookup("input") ?? ""), ("hardware", given.lookup("hardware") ?? "")] { out.push(name.clone(), kiln.base.string_value(value)) }
+    out.push("version", .from_u64(candidate.version))
+    out.push("device", device.finish())
+    let all = 0u64
+    for name in ["saw", "failed"] {
+        let items = if given.lookup(name) is .Some(list) { std.text.split(list, ",") } else { [] }
+        all += items.len()
+        out.push(name.clone(), kiln.build.core_list(items))
+    }
+    if all == 0 { fail kiln.base.Invalid { message: "Say what happened with --saw or --failed" } }
+    if given.lookup("note") is .Some(text) { out.push("note", kiln.base.string_value(text)) }
+    let tape: Vec<u8> = []
+    if given.lookup("recording") is .Some(file) {
+        let path = kiln.base.path_resolve(cwd, file)
+        tape = kiln.host.read_bytes(path)?
+        // The replay runs in another process and another runtime than the one that recorded it.
+        let replay = kiln.base.parse_settings(recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?.0)?
+        let row = std.json.object()
+        row.push("sha256", kiln.base.string_value(kiln.base.sha256_hex(tape)))
+        for name in ["hash", "outcome", "inputs", "seed"] { row.push(name.clone(), kiln.base.field(replay, name)) }
+        out.push("recording", row.finish())
+    } else { out.push("recording", .Null) }
+    let note = out.finish()
+    // Refuse now what the report would refuse later.
+    let session = proof_session(note, candidate, "note")?
+    let kept = kiln.host.computer_keep(root, candidate.game, at, note, tape)?
+    "Kept $kept.json for ${own.key} on ${session.device}. ./rend proof ${candidate.called} --version ${candidate.version} shows where it stands."
+}
