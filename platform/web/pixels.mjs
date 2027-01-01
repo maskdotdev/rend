@@ -512,6 +512,7 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    if (@PLAYTEST@ && @TYPING@ && form.keys) witness.private(); // before the first touch on them
     if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     // A run that is over takes nothing, and one that waits goes on only with a new press.
     if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&

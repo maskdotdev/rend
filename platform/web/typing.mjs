@@ -1,5 +1,5 @@
 // The layout of rend.Form. Only this page owns focus, selection and uncommitted text.
-const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2, FOCUSED = 3, MIDDLE = 256, BOLD = 512, FRAMED = 1024
+const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2, FOCUSED = 3, MIDDLE = 256, BOLD = 512, FRAMED = 1024, KEYS = 2048
 const keyboards = ["text", "numeric", "search", "email"]
 const color = word => "#" + word.toString(16).padStart(8, "0")
 
@@ -14,7 +14,7 @@ export function createForm(project, stage, canvas, listen, release) {
   canvas.after(root) // Tab reaches these in order, then the reader's controls.
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }), encoder = new TextEncoder()
   const lines = new Map(), pending = []
-  let address, list, text, scene, changed, generation = 0, active, across, down
+  let address, list, text, scene, changed, generation = 0, active, across, down, keys = 0
 
   // The keyboard may cover a fixed stage. Lift the whole picture so taps still line up.
   const view = window.visualViewport, app = canvas.parentElement
@@ -104,8 +104,11 @@ export function createForm(project, stage, canvas, listen, release) {
 
   return {
     size,
+    /** The game draws keys for one of its fields, so touches are text as well. */
+    get keys() { return keys },
     reset(at, buffer) {
       address = at
+      keys = 0
       new Uint32Array(buffer, at, size).fill(0)
       scene = undefined
     },
@@ -141,6 +144,10 @@ export function createForm(project, stage, canvas, listen, release) {
       if (list?.buffer !== buffer || list.byteOffset !== address) {
         list = new Uint32Array(buffer, address, words)
         text = new Uint8Array(buffer, address + 4 * words, fields * (bytes + 256))
+      }
+      if (status) {
+        keys = 0
+        for (let i = 0; i < list[0]; i++) keys |= list[HEADER + i * LINE + 8] & KEYS
       }
       return changed
     },

@@ -10,10 +10,11 @@ pub struct Line { used: u32 = 0, caret: u32 = 0, text: [u8; 200] = [0; 200] }
 
 pub fn Line.view(l: Line) -> [u8] { l.text[..l.used.to_u64()] }
 
-/// Takes a whole line, such as one from the phone's own keyboard. The next letter goes to its end.
+/// Takes a whole line, such as one from the phone's own keyboard. The next letter goes to its end. Bytes that are no UTF-8 leave it empty.
 pub fn Line.set(mut l: Line, text: [u8]) {
     let n = std.num.min(text.len(), LONGEST)
     while n > 0 && n < text.len() && (text[n] & 192 == 128 || !starts(text, n)) { n -= 1 }
+    if !std.bytes.is_valid_utf8(text[..n]) { n = 0 }
     l = Line { used: n.to_u32(), caret: n.to_u32() }
     for i in 0..n { l.text[i] = text[i] }
 }
@@ -174,5 +175,8 @@ pub fn Amount.take(mut a: Amount, press: Press, most: u32) -> bool {
     a.value != old
 }
 
-/// Puts a number there, such as half of what somebody has. The next digit begins anew.
-pub fn Amount.set(mut a: Amount, value: u64, most: u32) { a = Amount { value: std.num.min(value, most.to_u64()).to_u32() } }
+/// Puts a number there, such as half of what somebody has. The next digit begins anew. With `typed` it goes on behind the number, as
+/// after the phone's own keyboard.
+pub fn Amount.set(mut a: Amount, value: u64, most: u32, typed: bool = false) {
+    a = Amount { value: std.num.min(value, most.to_u64()).to_u32(), typed: if typed { 1 } else { 0 } }
+}

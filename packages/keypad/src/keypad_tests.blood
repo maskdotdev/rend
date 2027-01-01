@@ -84,12 +84,19 @@ test "two taps on shift lock it, and the third opens it" {
     tap(mut p, plan, 'd')
     tap(mut p, plan, SHIFT)
     tap(mut p, plan, 'e')
+    // The capital at the start of a sentence came by itself, so two taps lock it as well.
+    wait(mut p, plan, 40)
+    p.capital(true)
+    for i in 0..2 { tap(mut p, plan, SHIFT) }
+    for c in "xy".chars() { tap(mut p, plan, c) }
+    tap(mut p, plan, SHIFT)
+    wait(mut p, plan, 40)
     // Two slow taps only take it back.
     tap(mut p, plan, SHIFT)
     wait(mut p, plan, 40)
     tap(mut p, plan, SHIFT)
     tap(mut p, plan, 'f')
-    assert heard(mut p) == "ABCDef"
+    assert heard(mut p) == "ABCDeXYf"
 }
 
 test "a finger that stays on shift makes capitals until it leaves" {
@@ -109,6 +116,12 @@ test "a finger that stays on shift makes capitals until it leaves" {
     p.fingers(plan, [rend.play.Finger { id: 3, x: a.0, y: a.1, phase: .Left }, rend.play.Finger { id: 1, x: b.0, y: b.1, phase: .Left }])
     tap(mut p, plan, 'c')
     assert heard(mut p) == "ABc"
+    // The phone can take the finger away, and the next letter is small all the same.
+    finger(mut p, plan, .Landed, SHIFT, 3)
+    tap(mut p, plan, 'a')
+    finger(mut p, plan, .Canceled, SHIFT, 3)
+    tap(mut p, plan, 'b')
+    assert heard(mut p) == "Ab"
     // The signs have no shift, so a finger that held it has let go.
     finger(mut p, plan, .Landed, SHIFT, 3)
     for i in 0..2 { tap(mut p, plan, OTHER) }
@@ -163,6 +176,16 @@ test "holding shows the digit first and then the accents" {
     wait(mut p, plan, 90)
     finger(mut p, plan, .Left, 'b')
     assert heard(mut p) == "Úb"
+    // Wide keys have room for all of their letters too, and every one is within reach of a finger.
+    let wide = letters(Layout { top: "abc", home: "def", low: "ghi" })
+    for c in "aceoi".chars() {
+        let m = wide.menu(false, c)
+        let seen: Vec<u32> = []
+        for x in 0..360i32 { let i = m.choice(x); if !seen.contains(i) { seen.push(i) } }
+        assert seen.len() == std.num.max(m.more.count, 1)
+        let end = m.x + m.step * (m.more.count.to_i32() - 1)
+        assert m.more.count == 0 || (end - m.step.abs() / 2 >= 0 && end + m.step.abs() / 2 <= 360)
+    }
     // Another layout has other letters under a key that is already held.
     for (from, steps) in [(99u32, 0i32), (97, 6)] {
         finger(mut p, plan, .Landed, from)
@@ -214,6 +237,17 @@ test "a finger that slides corrects itself, and one that leaves the keys types n
         finger(mut p, plan, .Left, 'a')
         assert heard(mut p) == "a"
     }
+    // Nothing is sent before its finger leaves, whatever another one types meanwhile.
+    finger(mut p, plan, .Landed, SEND, 0)
+    finger(mut p, plan, .Landed, 'q', 1)
+    finger(mut p, plan, .Left, 'q', 1)
+    assert heard(mut p) == "q"
+    finger(mut p, plan, .Left, SEND, 0)
+    assert heard(mut p) == "!"
+    // After a message with signs the next one begins with letters.
+    tap(mut p, plan, OTHER)
+    tap(mut p, plan, SEND)
+    assert heard(mut p) == "!" && p.signs == 0
     // Somebody who slides off the key that sends does not send.
     finger(mut p, plan, .Landed, SEND)
     p.fingers(plan, [rend.play.Finger { x: 10, y: 10, phase: .Down }])
@@ -276,6 +310,11 @@ test "a mouse types too, and a touch does not type twice" {
     let (x, y) = middle(p, plan, 'm')
     for held in [true, true, false, false] { p.mouse(plan, x, y, held); p.tick(plan) }
     assert heard(mut p) == "m"
+    // Somebody who lets go elsewhere meant no key, also when nothing came between.
+    let (sx, sy) = middle(p, plan, SEND)
+    p.mouse(plan, sx, sy, true); p.tick(plan)
+    p.mouse(plan, 105, 475, false); p.tick(plan)
+    assert heard(mut p) == ""
     // A press that began beside the keys stays there.
     for (down, held) in [(0i32, true), (y, true), (y, false)] { p.mouse(plan, x, down, held); p.tick(plan) }
     assert heard(mut p) == ""
@@ -391,6 +430,7 @@ test "a whole line is cut between letters" {
     let broken = Line {}
     broken.set([0x80u8; 201])
     assert broken == Line {}
+    for bytes in [[0x80u8, 65], [0xc3, 65], [65, 0xff]] { broken.set(bytes); assert broken == Line {} }
     let flags = line("🇩🇪".repeat(26))
     assert flags.used == 200
     let odd = line("${"x".repeat(5)}${"🇩🇪".repeat(26)}")
@@ -436,6 +476,8 @@ test "amounts stop at the most, and the first digit begins anew" {
     assert a.take(.Erase, 900) && a.value == 90 && !a.take(.Letter('x'), 900)
     a.set(5000, 900)
     assert a.value == 900 && a.take(.Letter('7'), 900) && a.value == 7
+    a.set(25, 900, true)
+    assert a.take(.Letter('0'), 900) && a.value == 250
     a.set(4294967295, 4294967295)
     a.typed = 1
     assert !a.take(.Letter('9'), 4294967295)

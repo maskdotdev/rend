@@ -2,7 +2,7 @@
   "id": "games.test.telegraph", "title": "Telegraph", "display": "Telegraph",
   "description": "Send ten messages with the keys of the game and with those of your phone, and see which is faster.",
   "renderer": "quads", "width": 390, "height": 844,
-  "screen": { "min": [300, 300], "max": [1400, 1400] },
+  "screen": { "min": [300, 360], "max": [1400, 1400] },
   "presentation": { "atlas": "atlas.png", "sharp": true },
   "keys": 7, "bindings": { "Space": 4 }, "controls": { "primary": 1, "point": 2 }, "buttons": {},
   "fingers": 10, "typing": { "fields": 1, "bytes": 200 }, "reader": { "entries": 16, "bytes": 1024 },

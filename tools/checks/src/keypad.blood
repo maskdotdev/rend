@@ -5,9 +5,10 @@ namespace checks
 
 /// Where things are in the world of tests/games/telegraph.
 priv const KEYPAD_PHONE: u64 = 5
-priv const KEYPAD_SENT: u64 = 10
-priv const KEYPAD_WRONG: u64 = 13
-priv const KEYPAD_LINE: u64 = 24
+priv const KEYPAD_SENT: u64 = 11
+priv const KEYPAD_COUNTED: u64 = 12
+priv const KEYPAD_WRONG: u64 = 15
+priv const KEYPAD_LINE: u64 = 27
 priv const KEYPAD_FIELD: str = "input[aria-label=\"Message\"]"
 /// The rows of keys on a screen of 390 by 844 and the middle of each letter.
 priv const KEYPAD_ROWS: [(str, u64, u64); 3] = [("qwertyuiop", 19, 675), ("asdfghjkl", 39, 721), ("zxcvbnm", 78, 767)]
@@ -35,7 +36,12 @@ priv fn keypad(root: str, browser: bool)
     let game = b.with(place, [])?
     keypad_script(b, place, game)?
     say("A script with fingers, its recording and the replay passed.")
-    if browser { keypad_page(b, game)?; say("Touches, two thumbs, a held key, the phone's keyboard and the recording passed in Chromium.") }
+    if browser {
+        keypad_page(b, game)?
+        keypad_hasty(b, game)?
+        keypad_shared(b, place, game)?
+        say("Touches, two thumbs, a held key, the phone's keyboard, hasty hands and the recording passed in Chromium, and a shared page kept the text to itself.")
+    }
 }
 
 /// The first message with one finger, without a window.
@@ -52,7 +58,7 @@ priv fn keypad_script(b: Bench, place: str, game: std.json.Value) needs { std.sy
     same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
     let world = b.machine(game)?
     world.replay(tape_read(game, bytes_of(b.kept("run"))?)?)?
-    same(picked(world.state(), [KEYPAD_SENT, KEYPAD_WRONG]), [1, 0], "The sent message in the module of the page")?
+    same(picked(world.state(), [KEYPAD_SENT, KEYPAD_COUNTED, KEYPAD_WRONG]), [1, 1, 0], "The sent message in the module of the page")?
 }
 
 /// Taps a key. It lands in one tick and leaves in the next.
@@ -109,7 +115,7 @@ priv fn keypad_page(b: Bench, game: std.json.Value)
     for letter in ["w", "a", "y"] { let _ = c.key_of_game(letter)? }
     same(keypad_line(c.advance(1)?), "On my way", "The line of both")?
     let last = c.key_of_game("send")?
-    same(picked(last, [KEYPAD_SENT, KEYPAD_WRONG, KEYPAD_LINE]), [1, 0, 0], "The sent message")?
+    same(picked(last, [KEYPAD_SENT, KEYPAD_COUNTED, KEYPAD_LINE]), [1, 0, 0], "The sent message, which two keyboards wrote")?
     // A computer has a mouse. It types when its button goes down and up, and a move alone does nothing.
     c.pass(200)
     let _ = c.advance(40)?
@@ -128,4 +134,88 @@ priv fn keypad_page(b: Bench, game: std.json.Value)
     let world = b.machine(game)?
     world.replay(tape_read(game, c.saved()?)?)?
     same(world.state(), last, "The world of the page")?
+}
+
+/// Hands that are faster than the game: several things happen between two ticks.
+priv fn keypad_hasty(b: Bench, game: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 390, 844)?
+    defer browser_close(move c)
+    c.touches()?
+    let page = b.page(game, "")?
+    c.play(page, "test&seed=7")?
+    c.tap(195, 130)?
+    let _ = c.advance(4)?
+    // A letter is finished and the line is tapped before the next tick. The letter is in the line that opens.
+    let (q, send) = (keypad_key("q")?, keypad_key("send")?)
+    c.fingers("Start", [(1, q.0, q.1)])?
+    let _ = c.advance(1)?
+    c.fingers("End", [])?
+    c.tap(360, 582)?
+    let state = c.advance(2)?
+    same((state[KEYPAD_PHONE], keypad_line(state), c.value(KEYPAD_FIELD)?), (1, "Q", "Q"), "A letter just before the phone's keyboard")?
+    // A full line stays as it is when somebody adds a phrase.
+    c.edit("KeyA")?
+    c.insert("x".repeat(120))?
+    c.press("Escape")?
+    let _ = c.advance(3)?
+    c.tap(195, 628)?
+    same(c.advance(3)?[KEYPAD_LINE], 120, "A full line after a phrase")?
+    // Nothing is sent while the finger is still on the key, whatever the other hand does.
+    c.fingers("Start", [(1, send.0, send.1)])?
+    let _ = c.advance(1)?
+    c.fingers("Start", [(1, send.0, send.1), (2, q.0, q.1)])?
+    same(c.advance(3)?[KEYPAD_SENT], 0, "Sent messages while a finger is on the key")?
+    c.fingers("End", [])?
+    same(c.advance(3)?[KEYPAD_SENT], 1, "Sent messages after it left")?
+    // Enter, a tap on the line and Enter once more send one message, and the keys come back.
+    c.pass(200)
+    let _ = c.advance(40)?
+    c.tap(360, 582)?
+    let _ = c.advance(2)?
+    c.edit("KeyA")?
+    c.types("test")?
+    c.press("Enter")?
+    let _ = c.look("document.querySelector(${quoted(KEYPAD_FIELD)}).focus(),0")?
+    c.press("Enter")?
+    state = c.advance(6)?
+    same(picked(state, [KEYPAD_SENT, KEYPAD_PHONE]), [2, 0], "Messages and keys after Enter twice")?
+    // The smallest stage, with a bar at its foot, has room for everything that the reader names.
+    c.insets(0, 0, 21, 0)?
+    c.size(300, 360)?
+    c.pass(240)
+    let _ = c.advance(40)?
+    need(c.holds("failure.hidden")?, "The smallest stage stopped the game")?
+}
+
+/// A page of ./rend share sends nothing that somebody typed with the keys of the game, although that is only touches.
+priv fn keypad_shared(b: Bench, place: str, game: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let s = b.serve(["share", place.clone(), "--port", "0"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    let _ = s.starts("Ready: ")?
+    let c = stage_open(b, "chromium", 390, 844)?
+    defer browser_close(move c)
+    c.touch = true
+    c.reach(true)?
+    c.first("$PAGE_CLOCK;(()=>{const real=window.fetch.bind(window);window.posts=[];window.fetch=async(url,o)=>{const r=await real(url,o);if(o?.method==='POST')posts.push({status:r.status,body:JSON.parse(o.body)});return r}})()")?
+    c.tab(390, 844)?
+    c.visit("$url/${text(game, "name")?}/?test&seed=7")?
+    c.begun()?
+    c.tap(195, 130)?
+    let opened = c.advance(4)?
+    for letter in ["o", "n", "m", "y"] { let _ = c.key_of_game(letter)? }
+    same(keypad_line(c.advance(1)?), "Onmy", "The line on the shared page")?
+    let _ = c.look("(dispatchEvent(new Event('pagehide')),0)")?
+    c.until("posts.length>0")?
+    c.pass(150)
+    let posts = c.look("posts")?
+    same(posts.len(), 1, "The runs that the page sent")?
+    let sent = std.enc.base64_decode_vec(std.bytes.of_str(text(posts, "0.body.tape")?), .Standard) ?? fail Wrong { message: "The sent recording is damaged" }
+    let tape = tape_read(game, sent)?
+    need(tape.ticks.len() <= opened[0].to_u64(), "The sent run goes on for ${tape.ticks.len()} ticks, and the keys were there after ${opened[0]}")?
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same(picked(world.state(), [2, KEYPAD_LINE]), [1, 0], "The keys and the line at the end of the sent run")?
 }

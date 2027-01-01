@@ -11,7 +11,7 @@ priv fn start(mode: i32) -> World {
 }
 priv fn click(mut w: World, x: i32, y: i32) {
     World.step(mut w, rend.play.Input { keys: PRESS | 2, x: x.to_u32(), y: y.to_u32() })
-    for i in 0..3 { World.step(mut w, rend.play.Input {}) }
+    for i in 0..3 { World.step(mut w, rend.play.Input { x: x.to_u32(), y: y.to_u32() }) }
 }
 /// A finger on a place, and the click that a page makes of it.
 priv fn tap(mut w: World, x: i32, y: i32) {
@@ -60,7 +60,10 @@ test "ten messages through the keys of the game arrive without a mistake" {
             key(mut w, 3, 900)
         }
     }
-    assert w.mode == PICK && w.scores[0].sent == 10 && w.scores[0].wrong == 0 && w.scores[1].sent == 0
+    let s = w.scores[0]
+    assert w.mode == PICK && s.sent == 10 && s.counted == 10 && s.wrong == 0 && w.scores[1].sent == 0
+    // 183 letters were asked for, and they are what somebody typed.
+    assert s.letters == 183 && s.ticks > 2 * 183
 }
 
 test "ten messages through the keyboard of the phone" {
@@ -71,8 +74,99 @@ test "ten messages through the keyboard of the phone" {
         else { World.typed(mut w, LINE, wire.text[..3], .Editing); World.typed(mut w, LINE, wire.text[1..], .Finished) }
         World.step(mut w, rend.play.Input {})
     }
-    assert w.mode == PICK && w.scores[1].sent == 10 && w.scores[1].wrong == 7
+    // The clock began with the tap on the line and no thumb is so fast, so none of them counts.
+    assert w.mode == PICK && w.scores[1].sent == 10 && w.scores[1].counted == 0 && w.scores[1].wrong == 0
+    for round in 0..2 {
+        w = start(2)
+        for wire in WIRES {
+            World.focused(mut w, if wire.price != 0 { PRICE } else { LINE })
+            for i in 0..100 { World.step(mut w, rend.play.Input {}) }
+            if wire.price != 0 { World.typed(mut w, PRICE, "${wire.price}", .Finished) }
+            else { World.typed(mut w, LINE, if round == 0 { wire.text } else { wire.text[1..] }, .Finished) }
+        }
+        let s = w.scores[1]
+        assert s.counted == 10 && s.wrong == (if round == 0 { 0 } else { 7 }) && s.letters == 183 - (if round == 0 { 0 } else { 7 }) && s.ticks == 1000
+    }
 }
+
+test "a message counts only for the keyboard that wrote all of it" {
+    // A phrase, both keyboards, and one that is right.
+    let w = start(1)
+    click(mut w, w.chip(2).x + 5, w.chip(2).y + 5)
+    for i in 0..60 { World.step(mut w, rend.play.Input {}) }
+    key(mut w, 3, 900)
+    letter(mut w, 'W')
+    World.focused(mut w, LINE)
+    for i in 0..60 { World.step(mut w, rend.play.Input {}) }
+    World.typed(mut w, LINE, "Where are you?", .Finished)
+    for c in "ok".chars() { letter(mut w, c) }
+    key(mut w, 3, 900)
+    let s = w.scores[0]
+    assert s.sent == 3 && s.counted == 1 && s.letters == 2 && s.wrong > 20
+}
+
+test "what a page still has for the last line does nothing to the next" {
+    let w = start(2)
+    for i in 0..2 {
+        World.focused(mut w, LINE)
+        World.typed(mut w, LINE, "Test", .Finished)
+    }
+    // The page drops what waits when the scene changes, and a field that is gone opens nothing.
+    assert w.at == 2 && w.scene == 4
+    World.focused(mut w, LINE)
+    World.typed(mut w, LINE, "x", .Finished)
+    let keys = start(1)
+    for i in 0..3 { letter(mut keys, 'a'); key(mut keys, 3, 900) }
+    assert keys.priced()
+    World.focused(mut keys, LINE)
+    assert keys.open()
+}
+
+test "letters that fingers typed come before a phrase and before the phone's keyboard" {
+    let w = start(1)
+    let (x, y) = (20i32, 675i32)
+    let chip = w.chip(1)
+    // Q is down, leaves, and the other finger is on the phrase in the very same tick.
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Landed }])
+    World.step(mut w, rend.play.Input {})
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Left }, rend.play.Finger { id: 1, x: chip.x + 5, y: chip.y + 5, phase: .Landed }])
+    World.step(mut w, rend.play.Input { keys: PRESS, x: chip.x.to_u32() + 5, y: chip.y.to_u32() + 5 })
+    assert w.line.view() == std.bytes.of_str("Q Help!")
+    // The same with a finger that is still down.
+    w = start(1)
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Landed }])
+    World.step(mut w, rend.play.Input {})
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Down }, rend.play.Finger { id: 1, x: chip.x + 5, y: chip.y + 5, phase: .Landed }])
+    World.step(mut w, rend.play.Input { keys: PRESS, x: chip.x.to_u32() + 5, y: chip.y.to_u32() + 5 })
+    assert w.line.view() == std.bytes.of_str("Q Help!")
+    w = start(1)
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Landed }])
+    World.step(mut w, rend.play.Input {})
+    World.fingers(mut w, [rend.play.Finger { x, y, phase: .Left }])
+    World.focused(mut w, LINE)
+    assert w.line.view() == std.bytes.of_str("Q") && !w.open()
+}
+
+test "a price goes on behind what the phone typed" {
+    let w = start(1)
+    for i in 0..3 { letter(mut w, 'a'); key(mut w, 3, 900) }
+    World.focused(mut w, PRICE)
+    World.typed(mut w, PRICE, "25", .Left)
+    key(mut w, 3, 375)
+    assert w.price.value == 250
+}
+
+test "no line gets longer than its field" {
+    let w = start(1)
+    World.focused(mut w, LINE)
+    World.typed(mut w, LINE, "x".repeat(120), .Left)
+    click(mut w, w.chip(1).x + 5, w.chip(1).y + 5)
+    click(mut w, w.chip(0).x + 5, w.chip(0).y + 5)
+    key(mut w, 0, 250)
+    World.typed(mut w, LINE, "y".repeat(121), .Editing)
+    assert w.line.used == 120
+}
+
 
 test "the keys make room for the phone's and go on where it stopped" {
     let w = start(1)
@@ -98,15 +192,25 @@ test "phrases fill the line, and every screen has room for all of it" {
     assert w.phrases == 1
     key(mut w, 0, 750)
     assert w.line.view() == std.bytes.of_str("On my way")
-    for (width, height) in [(300i32, 300i32), (320, 568), (390, 844), (844, 390), (1400, 1400)] {
-        World.resize(mut w, rend.play.Screen { width, height, bottom: 21 })
-        let (pad, line) = (w.plan().area, w.box())
-        assert pad.x >= 0 && pad.x + pad.w <= width && pad.y + pad.h <= height - 21 && line.y > 0 && line.y + line.h < pad.y
-    }
+    for (width, height) in [(300i32, 360i32), (320, 568), (390, 844), (844, 390), (1400, 1400)] { for top in [0i32, 47] { for mode in [KEYS, PHONE] {
+        World.resize(mut w, rend.play.Screen { width, height, top, bottom: 21 })
+        w.mode = mode
+        for at in 0..WIRES.len() {
+            w.at = at.to_u32()
+            let (pad, line, prompt) = (w.plan().area, w.box(), w.prompt().0)
+            assert pad.x >= 0 && pad.x + pad.w <= width && pad.y + pad.h <= height - 21
+            assert line.y > 0 && line.y + line.h < (if w.open() { pad.y } else { height - 21 })
+            assert prompt.y >= top && prompt.y + prompt.h < line.y && prompt.x >= 0 && prompt.x + prompt.w <= width
+        }
+        for i in 0..3i32 { let a = w.choice(i); assert a.h >= 30 && a.y + a.h <= height - 21 }
+        if top == 0 { assert w.choice(3).y + 8 + 64 <= height - 21 }
+    } } }
 }
 
-test "mistakes are counted in letters" {
-    for (sent, wrong) in [("On my way", 0u32), ("on my WAY  ", 0), ("On y way", 1), ("Onn my wya", 3), ("", 9)] { assert apart("On my way", sent) == wrong }
+test "mistakes are counted in letters, for a price as for a text" {
+    let pairs: Vec<(str, str, u32)> = [("On my way", "On my way", 0), ("On my way", "on my WAY  ", 0), ("On my way", "On y way", 1), ("On my way", "Onn my wya", 3),
+        ("On my way", "", 9), ("On my way", "On my wáy", 1), ("Été", "éTÉ", 0), ("36500", "36500", 0), ("36500", "3650", 1), ("36500", "99999", 5)]
+    for (want, sent, wrong) in pairs { assert apart(letters(want), letters(sent)) == wrong }
 }
 
 test "a mouse that only moves presses nothing" {

@@ -752,7 +752,7 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 
 ### Draw the keys yourself
 
-A phone's keyboard can take half of the screen. The optional package [`keypad`](../packages/keypad) draws smaller keys inside the game, for letters, amounts or phrases. Its four rows take 184 stage pixels. It works beside the phone's keyboard and does not replace it: with these keys nobody has autocorrection, dictation or a way to write Japanese. [Telegraph](../tests/games/telegraph/src/telegraph.blood) uses all of it and measures how fast somebody is with each of the two.
+A phone's keyboard can take half of the screen. The optional package [`keypad`](../packages/keypad) draws smaller keys inside the game, for letters, amounts or phrases. Its four rows take 184 stage pixels. It works beside the phone's keyboard and does not replace it: with these keys nobody has autocorrection, dictation or a way to write Japanese. [Telegraph](../tests/games/telegraph/src/telegraph.blood) uses all of it and measures how fast somebody is with each of the two. Only messages that one keyboard wrote from start to end count there.
 
 Name the package in `package.blood` with `Dep { name: "keypad" }`. In `export.json` ask for `"fingers": 10` and for `typing`. Then keep the keys and the line in the world.
 
@@ -763,32 +763,51 @@ pad: keypad.Pad = keypad.Pad {}, line: keypad.Line = keypad.Line {}, phone: u32 
 ```blood
 fn plan(w: World) -> keypad.Plan { keypad.Plan { area: rend.area(0, w.screen.height - w.screen.bottom - 184, w.screen.width, 184) } }
 
-fn fingers(mut w: Self, list: [rend.play.Finger]) { if w.phone == 0 { w.pad.fingers(plan(w), list) } }
-
-fn step(mut w: Self, input: rend.play.Input) {
-    w.pad.tick(plan(w))
+/// What the keys have done so far.
+fn World.write(mut w: World) {
     while w.pad.next() is .Some(press) {
         if press == .Send { w.send() }
         if w.line.take(press, 120) { w.pad.capital(w.line.begins()) }
     }
 }
+```
 
-fn focused(mut w: Self, field: u32) { w.phone = 1; w.pad.rest() }
+```blood
+fn fingers(mut w: Self, list: [rend.play.Finger]) { if w.phone == 0 { w.pad.fingers(plan(w), list) } }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    w.write() // the letters before whatever else a tap does in this tick
+    w.pad.tick(plan(w))
+    w.write()
+}
+
+fn fields(w: Self, mut form: rend.Form) {
+    form.add(rend.Field { id: 1, area: rend.area(12, 400, 300, 40), size: 16, bytes: 120, keys: true }, "Message", w.line.view())
+}
+fn focused(mut w: Self, field: u32) {
+    w.write() // a letter that is already typed belongs to the line that opens
+    w.phone = 1
+    w.pad.rest()
+}
 fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
     w.line.set(text)
     if state != .Editing { w.phone = 0 }
+    if state == .Finished { w.send() }
 }
 ```
 
 In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). Its `keypad.Look` has the colors, and `keypad.plate` draws a box with the same round corners for what stands beside the keys. A game with artwork of its own goes through `w.pad.each` and draws every key itself.
 
+- **Say `keys: true` for a field that has keys of yours.** A touch on them is text, and a recording of touches can be read. A [playtest page](games.md#let-people-play) stops sending the run as soon as such a field is there, as it does before its first text message. Without it the page sends what people write to each other.
 - **Keep the line in `fields` while the keys show.** A tap on the line then opens the phone's keyboard, with paste, selection and every language, and `focused` tells you to make room. Somebody with a screen reader or a real keyboard finds the same field. Show a small keyboard at the end of the line, so that people know.
 - **Leave the keys out of `read`.** A control of the reader takes the touches on its place, and then two thumbs are no longer two fingers.
 - Return 0 from `touch`, and let `step` ignore a press inside `plan.holds(x, y)`. For a computer without a touch screen also call `w.pad.mouse(plan, x, y, held)` in `step`, with the key of `primary` for `held`. The key of `point` comes also when a mouse only moves. It leaves out the click that a page makes of every touch.
 - `kind: .Amount` has digits, `00`, delete, a key that finishes and three more that reach you as `.Word(0)` to `.Word(2)`, such as the most or half of it. `keypad.Amount` keeps the number. `kind: .Words` has up to eight phrases. `w.line.say` puts one into the line. Send it in the same step for players who want a phrase to go at once.
 - `layout` is `keypad.QWERTY`, `QWERTZ`, `AZERTY`, `SPANISH`, `PORTUGUESE` or three rows of your own.
-- A letter counts when its finger leaves or the next one lands, so quick thumbs never swap letters. A held letter shows its digit and accents, a held delete goes on, two taps lock shift, and a finger that slides along the space bar moves the place of the next letter.
-- A recording holds the touches and types the same again. It contains what somebody wrote, as with text fields.
+- Give `take` and `say` the same limit as `bytes` of the field. A longer line stops the page.
+- Enter can be on its way twice before the game clears the line. Give each message a scene id of its own in `describe` if it must never be sent again. The page then drops what it still has for the old line, and the field closes.
+- A letter counts when its finger leaves or the next one lands, so quick thumbs never swap letters. The key that sends waits until its own finger leaves, and a finger that slides off it sends nothing. A held letter shows its digit and accents, a held delete goes on, two taps lock shift, and a finger that slides along the space bar moves the place of the next letter.
+- A recording holds the touches and types the same again. It contains what somebody wrote, as with text fields, also one saved with **V**.
 
 ## Let someone read the screen
 
