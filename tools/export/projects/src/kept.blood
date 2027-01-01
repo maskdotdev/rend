@@ -42,8 +42,11 @@ priv struct CodePackage { name: str, hash: str, uses: Vec<str> }
 priv fn package_code(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let exe = std.sys.Process.self_path() ?? ""
     let list = "${std.path.parent(exe) ?? "."}/packages"
+    if path_exists(list) { return code_hash(code_parsed(path_read(list)?), name)? }
     // Only the launcher writes that list. A test, or a check that uses this code, was compiled from the checkout just now.
-    code_hash(if path_exists(list) { code_parsed(path_read(list)?) } else { code_read(root)? }, name)?
+    let said = build_run("/bin/sh", ["$root/rend", "projects-list"], root, .None)?
+    if said.killed || said.status != 0 { fail Invalid { message: "${said.err}${said.out}".trim().clone() } }
+    code_hash(code_parsed(said.out), name)?
 }
 
 /// What describe_packages in the launcher writes: a line for each package with its name, its hash and the names it uses.
@@ -52,30 +55,6 @@ priv fn code_parsed(text: str) -> Vec<CodePackage> {
     for line in text.trim().split("\n") {
         let words = line.split(" ")
         if words.len() > 1 { out.push(CodePackage { name: words[0].clone(), hash: words[1].clone(), uses: words[2..].to_vec() }) }
-    }
-    out
-}
-
-/// The same from the checkout. hash_sources in the launcher writes the lines that are hashed here.
-priv fn code_read(root: str) -> Vec<CodePackage> needs { std.sys.Fs } fails { Invalid } {
-    let homes: Vec<str> = ["tools/export/projects"]
-    if path_exists("$root/tools/kiln") { for entry in path_list("$root/tools/kiln")? { homes.push("tools/kiln/${entry.name}") } }
-    homes.sort()
-    let out: Vec<CodePackage> = []
-    for home in homes {
-        if !path_exists("$root/$home/package.blood") { continue }
-        let names: Vec<str> = []
-        for entry in path_list("$root/$home/src")? {
-            if entry.name.ends_with(".blood") && !entry.name.ends_with("_tests.blood") { names.push("src/${entry.name}") }
-        }
-        names.sort()
-        let files: Vec<str> = ["package.blood"]
-        files.append_move(names)
-        if path_exists("$root/$home/entry.blood.in") { files.push("entry.blood.in") }
-        let lines = ""
-        for file in files { lines.push("${export_sha(player_bytes("$root/$home/$file")?)}  $home/$file\n") }
-        let named: Vec<str> = [part.split("\"")[0].clone() for part in path_read("$root/$home/package.blood")?.split("name: \"")[1..]]
-        out.push(CodePackage { name: named[0].clone(), hash: export_sha(std.bytes.of_str(lines)), uses: named[1..].to_vec() })
     }
     out
 }
