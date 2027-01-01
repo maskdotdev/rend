@@ -159,13 +159,13 @@ shareable extern service Memory {
     fn copy(@ptr mut to: [u32], from: $state, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = \"memcpy\";
     fn back(mut to: $state, @ptr from: [u32], bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = \"memcpy\";
 }
-priv const SIZE: u64 = std.mem.size_of<$state>()
-priv fn words(z: $state) -> Vec<u32> needs { Memory } {
+const SIZE: u64 = std.mem.size_of<$state>()
+fn words(z: $state) -> Vec<u32> needs { Memory } {
     let out = Vec.filled(SIZE / 4, 0u32)
     let _ = Memory.copy(mut out.view_of_mut(), z, std.ffi.CSize.from_u64(SIZE))
     out
 }
-priv fn load(from: [u32]) -> $state needs { Memory } {
+fn load(from: [u32]) -> $state needs { Memory } {
     let z = $state {}
     if from.len() * 4 == SIZE { let _ = Memory.back(mut z, from, std.ffi.CSize.from_u64(SIZE)) }
     z

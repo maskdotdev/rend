@@ -140,31 +140,31 @@ priv fn entry(r: Reader) -> str {
     "
 /// What the shader reads, in each of four pixels.
 @derive(Copy)
-priv struct ShadeLanes {
+struct ShadeLanes {
 ${fields.into_str_lossy()}}
 
 /// `x` and `y` are the middle of each pixel, with y growing downward.
 @inline
-priv fn shade_lanes(p: ShadeInputs, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeLanes {
+fn shade_lanes(p: ShadeInputs, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeLanes {
 $far    ShadeLanes {
 ${fill.into_str_lossy()}    }
 }
 
 @inline
-priv fn shade_column(p: ShadeInputs) -> u32 { p.gl_FragCoord[0].to_u32() }
+fn shade_column(p: ShadeInputs) -> u32 { p.gl_FragCoord[0].to_u32() }
 @inline
-priv fn shade_row(p: ShadeInputs) -> u32 { (p.frame_height - p.gl_FragCoord[1]).to_u32() }
+fn shade_row(p: ShadeInputs) -> u32 { (p.frame_height - p.gl_FragCoord[1]).to_u32() }
 
 /// Runs the shader on the square around a pixel, which starts at an even column and an even row from the top.
 @inline
-priv fn shade_around(p: ShadeInputs) -> ShadeMain {
+fn shade_around(p: ShadeInputs) -> ShadeMain {
     let x = shade_f((shade_column(p) & 0xfffffffeu32).to_f32()) + std.simd.f32x4.from_array([0.5, 1.5, 0.5, 1.5])
     let y = shade_f((shade_row(p) & 0xfffffffeu32).to_f32()) + std.simd.f32x4.from_array([0.5, 0.5, 1.5, 1.5])
     shade_main(shade_lanes(p, x, y))
 }
 
 @inline
-priv fn shade_lane(c: ShadeMain, i: u64) -> [f32; 4] {
+fn shade_lane(c: ShadeMain, i: u64) -> [f32; 4] {
     let r = c.r
     let g = c.g
     let b = c.b
@@ -173,12 +173,12 @@ ${clear.replace("        ", "    ")}    [shade_unit(r.lane(i)), shade_unit(g.lan
 }
 
 /// The color of one pixel from 0 to 1 with straight alpha, before it is rounded.
-priv fn shade_color(p: ShadeInputs) -> [f32; 4] {
+fn shade_color(p: ShadeInputs) -> [f32; 4] {
 $one}
 
 /// The colors of the square around a pixel for the price of one: top left, top right, bottom left and bottom right.
 /// The caller leaves out those that the packet does not cover.
-priv fn shade_square(p: ShadeInputs) -> [[f32; 4]; 4] {
+fn shade_square(p: ShadeInputs) -> [[f32; 4]; 4] {
     let c = shade_around(p)
     [shade_lane(c, 0), shade_lane(c, 1), shade_lane(c, 2), shade_lane(c, 3)]
 }

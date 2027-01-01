@@ -164,3 +164,14 @@ test "devices: the newest installation is found by its numbers" {
         provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert kiln.build.native_ndk()? == "/sdk/ndk/29.0.14206865" }
     }
 }
+
+@tag("browser") @timeout(ms: 180000)
+test "devices: Chromium plays the same course as this computer" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let said = kiln.host.run("$root/rend", ["devices", "tests/fixtures/counter", "--on", "chromium", "--ticks", "1000", "--json"], root)?
+        let report = std.json.Value.parse(said.out) ?? fail kiln.base.Invalid { message: "${said.out}${said.err}" }
+        let results = kiln.base.field(report, "results")
+        assert said.status == 0 && results.len() == 1 && kiln.base.flag(kiln.base.item(results, 0), "same")
+    }
+}

@@ -194,7 +194,7 @@ priv const VISIT_STYLE: str = r#"<!doctype html>
 /// A page can only start WebAssembly from JavaScript. This starts one worker for each game and sends what it says.
 priv const VISIT_START: str = r#"<ul id="list" aria-live="polite"></ul>
 <script type="module">
-priv const list = document.getElementById("list"), visit = Math.random().toString(36).slice(2)
+const list = document.getElementById("list"), visit = Math.random().toString(36).slice(2)
 for (const [name, title] of GAMES) {
   const line = document.createElement("li")
   line.textContent = title + " is loading"

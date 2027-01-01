@@ -8,13 +8,13 @@ namespace projects
 /// the computer took. Only a page can do this, so it is JavaScript.
 priv const FLOW_PAGE: str = r#"{ const gl = WebGL2RenderingContext.prototype, units = new Map(), shown = new WeakMap(), sent = new WeakMap(), jobs = new Map()
 let unit = 0, count = 0, error = 0, program
-priv const now = () => Math.round(performance.now() * 1000), world = () => window.rendTest ? [...window.rendTest.snapshot().subarray(0, 5)] : []
-priv const fault = { memory: 0, upload: 0, reply: 0, late: null, pace: 0 }, say = (...row) => { flow.log.push([now(), ...row]) }
-priv const flow = window.flow = { log: [], moved: 0, fault, say, take: () => [now(), flow.log.splice(0)], press: async (code, times, ms) => {
+const now = () => Math.round(performance.now() * 1000), world = () => window.rendTest ? [...window.rendTest.snapshot().subarray(0, 5)] : []
+const fault = { memory: 0, upload: 0, reply: 0, late: null, pace: 0 }, say = (...row) => { flow.log.push([now(), ...row]) }
+const flow = window.flow = { log: [], moved: 0, fault, say, take: () => [now(), flow.log.splice(0)], press: async (code, times, ms) => {
   for (; times > 0; times--) { for (const type of ["keydown", "keyup"]) dispatchEvent(new KeyboardEvent(type, { code })); await new Promise(done => setTimeout(done, ms)) } } }
-priv const hit = name => { if (!fault[name]) return false; fault[name]--; say("hit", name); return true }
-priv const wrap = (name, make) => { const old = gl[name]; gl[name] = function(...all) { return make(this, all, () => old.apply(this, all)) } }
-priv const put = (level, bytes) => { const id = units.get(unit)?.flow; if (id) { flow.moved += bytes; say("put", id, level, bytes) } }
+const hit = name => { if (!fault[name]) return false; fault[name]--; say("hit", name); return true }
+const wrap = (name, make) => { const old = gl[name]; gl[name] = function(...all) { return make(this, all, () => old.apply(this, all)) } }
+const put = (level, bytes) => { const id = units.get(unit)?.flow; if (id) { flow.moved += bytes; say("put", id, level, bytes) } }
 wrap("activeTexture", (g, [u], go) => { unit = u - g.TEXTURE0; return go() })
 wrap("bindTexture", (g, [target, texture], go) => { if (target === g.TEXTURE_2D) units.set(unit, texture); return go() })
 wrap("texStorage2D", (g, [, levels, format, wide, high], go) => {
@@ -38,7 +38,7 @@ wrap("getError", (g, all, go) => { const own = error; error = 0; return own || g
 wrap("getExtension", (g, [name], go) => /compressed/.test(name) && /[?&]plain/.test(location.search) ? null : go())
 addEventListener("webglcontextlost", () => { say("lost"); units.clear() }, true)
 requestAnimationFrame(function frame(at) { if (window.rendTest) say("frame", Math.round(at * 1000), ...world()); requestAnimationFrame(frame) })
-priv const arrived = data => {
+const arrived = data => {
   if (data.place < 0 || !data.levels) return
   const key = data.place + ":" + data.ticket, { port } = data
   if (port) {

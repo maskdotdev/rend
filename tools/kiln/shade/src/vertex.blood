@@ -54,12 +54,12 @@ priv const SHADE_VERTEX: str = r#"
 // ---- The corners of a packet ----
 
 @derive(Copy)
-priv struct VertexLanes {
+struct VertexLanes {
     // FIELDS
 }
 
 /// The first pixel of a packet and the one after its last, across and down, as [left, right, top, bottom].
-priv fn vertex_place(packet: [u32], mut p: ShadeInputs) -> [i64; 4] fails { Refused } {
+fn vertex_place(packet: [u32], mut p: ShadeInputs) -> [i64; 4] fails { Refused } {
     let c = vertex_main(VertexLanes {
         // FILLED
     })
@@ -90,14 +90,14 @@ priv fn vertex_place(packet: [u32], mut p: ShadeInputs) -> [i64; 4] fails { Refu
 
 /// A graphics card keeps an edge in 256ths of a pixel.
 @inline
-priv fn vertex_cut(at: f32) -> i64 { (at * 256.0).round_ties_even().to_i64() }
+fn vertex_cut(at: f32) -> i64 { (at * 256.0).round_ties_even().to_i64() }
 
 /// The first pixel whose middle is not before an edge.
 @inline
-priv fn vertex_first(edge: i64) -> i64 { (edge + 127) >> 8 }
+fn vertex_first(edge: i64) -> i64 { (edge + 127) >> 8 }
 
 /// A value at the first corner and how much it grows for each pixel to the right and down.
-priv fn vertex_smooth(at: simd<f32, 4>, wide: f32, high: f32) -> (f32, f32, f32) fails { Refused } {
+fn vertex_smooth(at: simd<f32, 4>, wide: f32, high: f32) -> (f32, f32, f32) fails { Refused } {
     let across = at.lane(1) - at.lane(0)
     let down = at.lane(2) - at.lane(0)
     let bent = at.lane(3) - at.lane(2) - across
@@ -108,7 +108,7 @@ priv fn vertex_smooth(at: simd<f32, 4>, wide: f32, high: f32) -> (f32, f32, f32)
 }
 
 /// The two halves of a packet take a flat value from their last corners.
-priv fn vertex_flat(same: bool) fails { Refused } {
+fn vertex_flat(same: bool) fails { Refused } {
     if !same { fail Refused { message: "The vertex shader gives the halves of a packet different flat values" } }
 }
 "#

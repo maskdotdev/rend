@@ -116,33 +116,33 @@ priv fn single_players(root: str) -> str needs { std.sys.Fs } fails { kiln.base.
 priv const SINGLE_TRAPS: str = r#"
 extern service ProbeTrap { fn message() -> std.ffi.CStr = "rend_check_last_trap_msg" }
 
-priv fn probe_trapped() -> bool needs { Session } { Session.trapped() != 0 }
+fn probe_trapped() -> bool needs { Session } { Session.trapped() != 0 }
 
-priv fn probe_reason() -> str needs { ProbeTrap } { (ProbeTrap.message().to_str() ?? "unknown trap").replace("trap: ", "") }
+fn probe_reason() -> str needs { ProbeTrap } { (ProbeTrap.message().to_str() ?? "unknown trap").replace("trap: ", "") }
 "#
 priv const SINGLE_NO_TRAPS: str = r#"
-priv fn probe_trapped() -> bool { false }
+fn probe_trapped() -> bool { false }
 
-priv fn probe_reason() -> str { "unknown trap" }
+fn probe_reason() -> str { "unknown trap" }
 "#
 
 // The private setting `measure` adds the mode `probe-paint` to a recorder. Without it nothing can draw, and this empty
 // meter never asks for a picture.
 priv const SINGLE_NO_METER: str = r#"
-priv struct ProbeMeter { frames: u32 = 0, flash: str = "" }
+struct ProbeMeter { frames: u32 = 0, flash: str = "" }
 
-priv fn probe_meter(order: ProbeOrder) -> ProbeMeter { ProbeMeter {} }
+fn probe_meter(order: ProbeOrder) -> ProbeMeter { ProbeMeter {} }
 
-priv fn ProbeMeter.wants(m: ProbeMeter, length: u32) -> bool { false }
+fn ProbeMeter.wants(m: ProbeMeter, length: u32) -> bool { false }
 
-priv fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {}
+fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {}
 
-priv fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBroken } {}
+fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBroken } {}
 "#
 /// A game whose players record in one piece has nothing to write pieces with.
 priv const SINGLE_NO_REEL: str = r#"namespace worker_entry
 
-priv fn reel_write(bytes: [u8], reel: kiln.base.TapeReel) -> Vec<u8> fails { Refused } {
+fn reel_write(bytes: [u8], reel: kiln.base.TapeReel) -> Vec<u8> fails { Refused } {
     fail Refused { message: "This recording is in pieces, and the game no longer records that way. Set tape.pieces in its export.json to save a branch of it." }
 }
 "#
