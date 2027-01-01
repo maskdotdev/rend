@@ -1,0 +1,143 @@
+namespace keypad
+
+// How the pad looks unless a game draws its own. A game with plates and seams goes through `each` instead.
+
+/// The colors of the keys. `strong` is for the key that sends and for what is pressed.
+@derive(Copy)
+pub struct Look {
+    bed: u32 = 0x050a18ff, rim: u32 = 0x33446aff, key: u32 = 0x18223cff, side: u32 = 0x0d1529ff,
+    ink: u32 = 0xeef2f8ff, quiet: u32 = 0x8ba1c5ff, strong: u32 = 0xc5a059ff, strong_ink: u32 = 0x1b1408ff, over: u32 = 0x24345cff
+}
+
+/// What a key shows. `Text` is one of the words that the game gave.
+@derive(Copy, Eq)
+pub enum Face { Letter(u32), Space, Zeros, Shift, Erase, Signs, Letters, Send, Text(u32) }
+
+/// One key as it stands now. `small` is the digit in its corner, or 0. `lit` is for a shift that counts.
+@derive(Copy, Eq)
+pub struct Key { face: Face, area: rend.Area, small: u32, pressed: bool, lit: bool }
+
+/// Every key of the page that shows, for a game that draws them itself.
+@inline
+pub fn Pad.each(p: Pad, plan: Plan, show: Key -> ()) {
+    let signs = p.signs != 0 && plan.kind == .Letters
+    for row in 0..ROWS {
+        let r = plan.row(signs, row)
+        let small: u32 = 0
+        for c in r.cells[..r.count] {
+            small += 1
+            let face: Face = match c.code {
+                SPACE => .Space, ZEROS => .Zeros, SHIFT => .Shift, ERASE => .Erase, SEND => .Send,
+                OTHER => if signs { .Letters } else { .Signs },
+                _ => if is_word(c.code) { .Text(c.code - WORD) } else { .Letter(if p.shift != 0 { capital(c.code) } else { c.code }) }
+            }
+            let digit = row == 0 && plan.kind == .Letters && !signs && small <= 10
+            show(Key { face, area: plan.cell(row, c), small: if digit { '0' + small % 10 } else { 0 },
+                       pressed: p.presses(c.code), lit: c.code == SHIFT && p.shift != 0 })
+        }
+    }
+}
+
+fn Pad.presses(p: Pad, code: u32) -> bool {
+    for t in p.touches { if t.code == code { return true } }
+    false
+}
+
+/// Draws the pad and what stands over a pressed key. `words` are the phrases, or for an amount the three keys beside the
+/// digits and then the one that finishes. Draw it last, since a letter over the first row stands outside its area.
+pub fn Pad.draw(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: Look, words: [str]) {
+    let high = plan.area.h / ROWS
+    let gap = std.num.max(high / 23, 1)
+    c.solid(plan.area, look.bed)
+    let last = if words.len() > 3 { words[3] } else { "" }
+    p.each(plan) { k =>
+        let a = rend.area(k.area.x + gap, k.area.y + gap, k.area.w - 2 * gap, k.area.h - 2 * gap)
+        let strong = k.pressed || k.face == .Send
+        let plain = k.face is .Letter(_) | .Space | .Zeros || (plan.kind == .Words)
+        c.solid(a, if k.lit { look.strong } else if strong { look.strong } else { look.rim })
+        c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), if strong { look.strong } else if plain { look.key } else { look.side })
+        let ink = if strong { look.strong_ink } else if k.lit { look.strong } else if plain { look.ink } else { look.quiet }
+        let (x, y) = (a.x + a.w / 2, a.y + a.h / 2)
+        match k.face {
+            .Letter(code) => letter(mut c, face, code, x, y, high * 21 / 46, ink),
+            .Zeros => label(mut c, face, "00", x, y, high * 21 / 46, a.w, ink),
+            .Text(i) => if i.to_u64() < words.len() { label(mut c, face, words[i.to_u64()], x, y, high * 15 / 46, a.w, ink) },
+            .Signs => label(mut c, face, "!#1", x, y, high * 15 / 46, a.w, ink),
+            .Letters => label(mut c, face, "ABC", x, y, high * 15 / 46, a.w, ink),
+            .Space => c.solid(rend.area(x - a.w / 8, y + high / 8, a.w / 4, std.num.max(high / 23, 1)), look.quiet),
+            .Shift => arrow(mut c, x, y, high, ink, p.shift == 2),
+            .Erase => cross(mut c, x, y, high, ink),
+            .Send => if last.len() > 0 && plan.kind == .Amount { label(mut c, face, last, x, y, high * 16 / 46, a.w, ink) } else { plane(mut c, x, y, high, ink) }
+        }
+        if k.small != 0 { letter(mut c, face, k.small, a.x + a.w - high / 7, a.y + high / 7, high * 11 / 46, if strong { look.strong_ink } else { look.quiet }) }
+    }
+    for t in p.touches { if is_letter(t.code) && plan.kind == .Letters { p.over(mut c, plan, face, look, t) } }
+}
+
+// The finger hides its key, so the letter stands over it once more.
+fn Pad.over(p: Pad, mut c: rend.Canvas, plan: Plan, face: rend.Font, look: Look, t: Touch) {
+    let m = plan.menu(p.signs != 0, t.code)
+    let (wide, count) = (m.step.abs(), if t.menu == 0 { 1u64 } else { m.more.count })
+    for i in 0..count {
+        let x = m.x + m.step * i.to_i32()
+        let chosen = t.menu != 0 && t.menu == i.to_u32() + 1
+        let code = if t.menu == 0 { t.code } else { m.more.codes[i] }
+        c.solid(rend.area(x - wide / 2, m.y, wide, m.high), look.strong)
+        c.solid(rend.area(x - wide / 2 + 1, m.y + 1, wide - 2, m.high - 2), if chosen { look.strong } else { look.over })
+        letter(mut c, face, if p.shift != 0 { capital(code) } else { code }, x, m.y + m.high / 2, m.high * 26 / 46, if chosen { look.strong_ink } else { look.ink })
+    }
+}
+
+/// Draws the line in one row and the place of the next letter in it, or `empty` while there is no text. `blink` turns that
+/// place on and off. A line that is too long shows the part around it.
+pub fn Line.draw(l: Line, mut c: rend.Canvas, face: rend.Font, to: rend.Area, look: Look, empty: str, blink: bool) {
+    let size = to.h * 2 / 5
+    let y = to.y + to.h / 2 - size * CAPITALS / 1000
+    let (first, end) = l.window(face, to.w - 2, size)
+    if l.used == 0 { let _ = c.words(face, empty, rend.Words { x: to.x, y, size, color: look.quiet }) }
+    let _ = c.words(face, l.text[first..end], rend.Words { x: to.x, y, size, color: look.ink })
+    if blink { c.solid(rend.area(to.x + face.measure(l.text[first..l.caret.to_u64()], size), to.y + to.h / 4, 2, to.h / 2), look.strong) }
+}
+
+const CAPITALS: i32 = 434 // the middle of a capital, in thousandths of the size below the top of its line
+
+priv fn letter(mut c: rend.Canvas, face: rend.Font, code: u32, x: i32, y: i32, size: i32, ink: u32) {
+    let (bytes, n) = utf8(code)
+    let _ = c.words(face, bytes[..n], rend.Words { x, y: y - size * CAPITALS / 1000, size, color: ink, side: .Middle })
+}
+
+// A long word gets smaller rather than leave its key.
+priv fn label(mut c: rend.Canvas, face: rend.Font, text: str, x: i32, y: i32, size: i32, wide: i32, ink: u32) {
+    let long = std.num.max(face.measure(text, size), 1)
+    let fit = if long > wide * 9 / 10 { std.num.max(size * (wide * 9 / 10) / long, 1) } else { size }
+    let _ = c.words(face, text, rend.Words { x, y: y - fit * CAPITALS / 1000, size: fit, color: ink, side: .Middle })
+}
+
+priv fn stroke(high: i32) -> u32 { std.num.max(high / 21, 1).to_u32() }
+
+priv fn arrow(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32, locked: bool) {
+    let (w, r) = (stroke(high), high / 6)
+    c.line(x - r, y, x, y - r, w, ink)
+    c.line(x, y - r, x + r, y, w, ink)
+    c.line(x, y - r, x, y + r, w, ink)
+    if locked { c.line(x - r, y + r + 3, x + r, y + r + 3, w, ink) }
+}
+
+priv fn cross(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32) {
+    let (w, r, s) = (stroke(high), high / 7, high / 13)
+    c.line(x - 2 * r, y, x - r, y - r, w, ink)
+    c.line(x - 2 * r, y, x - r, y + r, w, ink)
+    c.line(x - r, y - r, x + 2 * r, y - r, w, ink)
+    c.line(x - r, y + r, x + 2 * r, y + r, w, ink)
+    c.line(x + 2 * r, y - r, x + 2 * r, y + r, w, ink)
+    c.line(x + r / 2 - s, y - s, x + r / 2 + s, y + s, w, ink)
+    c.line(x + r / 2 - s, y + s, x + r / 2 + s, y - s, w, ink)
+}
+
+priv fn plane(mut c: rend.Canvas, x: i32, y: i32, high: i32, ink: u32) {
+    let (w, r) = (stroke(high), high / 6)
+    c.line(x - r, y, x + r, y - r, w, ink)
+    c.line(x + r, y - r, x, y + r, w, ink)
+    c.line(x - r, y, x, y + r, w, ink)
+    c.line(x - r / 3, y + r / 3, x + r, y - r, w, ink)
+}

@@ -1,0 +1,180 @@
+namespace keypad
+
+// Which keys there are and where. Nothing here knows who presses them or how they look.
+//
+// Every page has four rows. A key is a number: a letter is its Unicode code and everything else lies above those.
+
+/// Three rows of letters. The longest of the first two sets how wide a key is.
+pub struct Layout { top: str, home: str, low: str }
+
+pub const QWERTY: Layout = Layout { top: "qwertyuiop", home: "asdfghjkl", low: "zxcvbnm" }
+pub const QWERTZ: Layout = Layout { top: "qwertzuiopü", home: "asdfghjklöä", low: "yxcvbnm" }
+pub const AZERTY: Layout = Layout { top: "azertyuiop", home: "qsdfghjklm", low: "wxcvbn'" }
+pub const SPANISH: Layout = Layout { top: "qwertyuiop", home: "asdfghjklñ", low: "zxcvbnm" }
+pub const PORTUGUESE: Layout = Layout { top: "qwertyuiop", home: "asdfghjklç", low: "zxcvbnm" }
+priv const SIGNS: Layout = Layout { top: "1234567890", home: "@#&*()'\"/", low: "-_+=:;!?" }
+
+/// `Letters` types text, `Amount` types a number with three more keys beside the digits, and `Words` has a tile for each phrase.
+@derive(Copy, Eq)
+pub enum Kind { Letters, Amount, Words }
+
+/// What the pad shows and where. Make it anew for each call from what the world says. Four rows share the height, so 184 stage
+/// pixels give keys of 46. `words` counts the phrases, up to 8.
+pub struct Plan { area: rend.Area, kind: Kind = .Letters, layout: Layout = QWERTY, words: u32 = 8 }
+
+pub const ROWS: i32 = 4
+const WIDE: i32 = 10000 // parts of the width that a cell counts in
+const MOST_CELLS: u64 = 12
+
+const NOTHING: u32 = 0x200000 // a finger slid off the letters and may come back
+const SHIFT: u32 = 0x200001
+const ERASE: u32 = 0x200002
+const OTHER: u32 = 0x200003 // from letters to signs and back
+const SEND: u32 = 0x200004
+const ZEROS: u32 = 0x200005
+const WORD: u32 = 0x200100
+const SPACE: u32 = 32
+
+fn is_letter(code: u32) -> bool { code > SPACE && code < NOTHING }
+fn is_word(code: u32) -> bool { code >= WORD && code < WORD + 8 }
+/// A finger may slide from one of these to another before it decides.
+fn slides(code: u32) -> bool { is_letter(code) || is_word(code) || code == NOTHING }
+
+@derive(Copy)
+struct Cell { code: u32 = 0, from: i32 = 0, to: i32 = 0 }
+
+@derive(Copy)
+struct Row { count: u64 = 0, cells: [Cell; 12] = [Cell {}; 12] }
+
+fn Row.add(mut r: Row, code: u32, from: i32, to: i32) {
+    if r.count < MOST_CELLS { r.cells[r.count] = Cell { code, from, to }; r.count += 1 }
+}
+
+fn Row.letters(mut r: Row, text: str, from: i32, step: i32) {
+    let at = from
+    for c in text.chars() { r.add(c, at, at + step); at += step }
+}
+
+fn long(text: str) -> i32 {
+    let n: i32 = 0
+    for c in text.chars() { n += 1 }
+    n
+}
+
+fn Plan.row(plan: Plan, signs: bool, row: i32) -> Row {
+    match plan.kind {
+        .Letters => if signs { letter_row(SIGNS, false, row) } else { letter_row(plan.layout, true, row) },
+        .Amount => amount_row(row),
+        .Words => word_row(plan.words, row)
+    }
+}
+
+fn letter_row(layout: Layout, shift: bool, row: i32) -> Row {
+    let r = Row {}
+    let step = WIDE / std.num.clamp(std.num.max(long(layout.top), long(layout.home)), 1, MOST_CELLS.to_i32())
+    match row {
+        0 => r.letters(layout.top, (WIDE - step * long(layout.top)) / 2, step),
+        1 => r.letters(layout.home, (WIDE - step * long(layout.home)) / 2, step),
+        2 => {
+            let from: i32 = if shift { 1500 } else { 0 }
+            if shift { r.add(SHIFT, 0, from) }
+            r.letters(layout.low, from, (8500 - from) / std.num.clamp(long(layout.low), 1, 10))
+            r.add(ERASE, 8500, WIDE)
+        },
+        _ => {
+            r.add(OTHER, 0, 1500)
+            r.add(',', 1500, 2500)
+            r.add(SPACE, 2500, 7000)
+            r.add('.', 7000, 8000)
+            r.add(SEND, 8000, WIDE)
+        }
+    }
+    r
+}
+
+fn amount_row(row: i32) -> Row {
+    let r = Row {}
+    let quarter = WIDE / 4
+    if row < 3 {
+        for i in 0..3i32 { r.add((49 + row * 3 + i).to_u32(), i * quarter, (i + 1) * quarter) }
+        r.add(WORD + row.to_u32(), 3 * quarter, WIDE)
+        return r
+    }
+    r.add(ZEROS, 0, quarter)
+    r.add('0', quarter, 2 * quarter)
+    r.add(ERASE, 2 * quarter, 3 * quarter)
+    r.add(SEND, 3 * quarter, WIDE)
+    r
+}
+
+fn word_row(words: u32, row: i32) -> Row {
+    let r = Row {}
+    for side in 0..2i32 {
+        let i = (row * 2 + side).to_u32()
+        if i < words { r.add(WORD + i, side * WIDE / 2, (side + 1) * WIDE / 2) }
+    }
+    r
+}
+
+/// Whether the pad has this place. A tap there is not for what lies under it.
+pub fn Plan.holds(plan: Plan, x: i32, y: i32) -> bool {
+    let a = plan.area
+    x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h
+}
+
+/// The key at this place, or 0. There are no gaps: a finger beside the first or last key of a row still finds it.
+fn Plan.at(plan: Plan, signs: bool, x: i32, y: i32) -> u32 {
+    if !plan.holds(x, y) { return 0 }
+    let r = plan.row(signs, (y - plan.area.y) * ROWS / plan.area.h)
+    if r.count == 0 { return 0 }
+    let across = ((x - plan.area.x).to_i64() * WIDE.to_i64() / plan.area.w.to_i64()).to_i32()
+    let found = r.cells[0].code
+    for cell in r.cells[..r.count] { if across >= cell.from { found = cell.code } }
+    found
+}
+
+fn Plan.cell(plan: Plan, row: i32, c: Cell) -> rend.Area {
+    let a = plan.area
+    let (left, right) = (part(a.w, c.from), part(a.w, c.to))
+    let (top, bottom) = (a.h * row / ROWS, a.h * (row + 1) / ROWS)
+    rend.area(a.x + left, a.y + top, right - left, bottom - top)
+}
+
+priv fn part(wide: i32, of: i32) -> i32 { (wide.to_i64() * of.to_i64() / WIDE.to_i64()).to_i32() }
+
+/// Where the key with this number is.
+fn Plan.find(plan: Plan, signs: bool, code: u32) -> Option<rend.Area> {
+    for row in 0..ROWS {
+        let r = plan.row(signs, row)
+        for c in r.cells[..r.count] { if c.code == code { return .Some(plan.cell(row, c)) } }
+    }
+    .None
+}
+
+/// What else a letter has when it is held: the digit over the first ten keys, then its accents.
+@derive(Copy)
+struct More { count: u64 = 0, codes: [u32; 8] = [0; 8] }
+
+fn More.add(mut m: More, code: u32) { if m.count < 8 { m.codes[m.count] = code; m.count += 1 } }
+
+fn Plan.more(plan: Plan, signs: bool, code: u32) -> More {
+    let m = More {}
+    if plan.kind != .Letters || signs { return m }
+    let i: u32 = 0
+    for c in plan.layout.top.chars() {
+        if c == code && i < 10 { m.add('0' + (i + 1) % 10) }
+        i += 1
+    }
+    let others = match code {
+        'a' => "àáâäãåæ", 'c' => "ç", 'e' => "éèêë", 'i' => "íìîï", 'n' => "ñ", 'o' => "óòôöõø", 's' => "ß",
+        'u' => "úùûü", 'y' => "ýÿ", '.' => "?!:;-", ',' => "'\"()/", _ => ""
+    }
+    // A letter that has its own key needs no second place.
+    for c in others.chars() { if plan.find(false, c) is .None { m.add(c) } }
+    m
+}
+
+/// The capital of a letter in Latin-1. ß and ÿ have none there.
+fn capital(code: u32) -> u32 {
+    if (code >= 'a' && code <= 'z') || (code >= 0xe0 && code <= 0xfe && code != 0xf7) { code - 32 } else { code }
+}

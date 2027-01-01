@@ -11,6 +11,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          touches from a browser or SDL to the rules
   keys [--browser] [--portable]
                          both Shift keys and V as keys of a game, in a page or in the SDL player
+  keypad [--browser]     keys that a game draws itself, touched, held and changed for those of the phone
   bounded [--browser] [--mac]
                          larger saves in the slots of a page and of a Mac window, with killed writers
   portable [GAME...] [--packages TARGETS]
@@ -91,6 +92,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "prepared" if options.is_empty() => prepared(root)?,
         "fingers" if players => fingers(root, browser, portable)?,
         "keys" if players => keys(root, browser, portable)?,
+        "keypad" if known => keypad(root, browser)?,
         "bounded" if slots => bounded(root, browser, mac)?,
         "portable" => return portables(root, options)?,
         "live" => return live_all(root, options)?,

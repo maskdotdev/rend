@@ -1,0 +1,216 @@
+namespace keypad
+
+// What fingers do with the keys. The pad stands in the world, so a recording of the fingers types the same again.
+//
+// A letter counts when its finger leaves, or when the next one lands before that. So two quick thumbs never swap letters.
+
+const HOLD: u32 = 20 // ticks until a held letter shows what else it has
+const REPEAT: u32 = 24 // ticks until a held delete goes on
+const EACH: u32 = 4 // and how many pass between two of its strokes
+const TWICE: u32 = 20 // within so many ticks a second tap on shift locks it
+const CALM: u32 = 30 // ticks after a touch in which the page still sends the same touch as a mouse
+const MOUSE: u64 = 10 // the place behind the ten fingers
+const QUEUE: u64 = 32
+
+/// What a key did. `Caret` moves by so many letters. `Word` is a phrase or a key beside the digits, counted from 0.
+@derive(Copy, Eq)
+pub enum Press { Letter(u32), Erase, Caret(i32), Word(u32), Send }
+
+const CARET: u32 = 0x300000 // in the queue, plus or minus the steps
+
+/// A finger and its key. `menu` is 0 or one more than the letter it chose from those that came with holding.
+@derive(Copy, Eq) @repr(C)
+struct Touch { code: u32 = 0, began: u32 = 0, turn: u32 = 0, menu: u32 = 0, used: u32 = 0, x: i32 = 0, y: i32 = 0 }
+
+/// Keep one in the world. All zeros is a pad that nobody touches, with small letters.
+@derive(Copy, Eq) @repr(C)
+pub struct Pad {
+    clock: u32 = 0, turn: u32 = 0, kind: u32 = 0, signs: u32 = 0, shift: u32 = 0, tapped: u32 = 0,
+    down: u32 = 0, touched: u32 = 0, count: u32 = 0,
+    touches: [Touch; 11] = [Touch {}; 11], heard: [u32; 32] = [0; 32]
+}
+
+/// Call it from `fingers` with the whole list, also for fingers that are elsewhere.
+pub fn Pad.fingers(mut p: Pad, plan: Plan, list: [rend.play.Finger]) {
+    p.follow(plan)
+    // Who leaves comes before who lands, and who landed first leaves first.
+    for f in list {
+        if f.phase == .Left || f.phase == .Down { p.slide(plan, f.id.to_u64(), f.x, f.y) }
+        if f.phase == .Canceled { p.touches[f.id.to_u64()] = Touch {} }
+    }
+    for round in 0..list.len() {
+        let first = MOUSE
+        for f in list {
+            let at = f.id.to_u64()
+            if f.phase == .Left && p.touches[at].code != 0 && (first == MOUSE || p.touches[at].turn < p.touches[first].turn) { first = at }
+        }
+        if first != MOUSE { p.leave(plan, first) }
+    }
+    p.down = 0
+    for f in list {
+        if f.phase == .Landed { p.land(plan, f.id.to_u64(), f.x, f.y) }
+        if f.phase == .Landed || f.phase == .Down { p.down += 1 }
+    }
+    p.touched = p.clock + 1
+}
+
+/// Call it from `step` with the pointer, for a computer without a touch screen. A page reports a touch here once more, and
+/// that one does not count.
+pub fn Pad.mouse(mut p: Pad, plan: Plan, x: i32, y: i32, held: bool) {
+    p.follow(plan)
+    let has = p.touches[MOUSE].code != 0 || p.touches[MOUSE].used != 0
+    if p.down != 0 || (p.touched != 0 && p.clock + 1 - p.touched < CALM) { p.touches[MOUSE] = Touch {}; return }
+    if held && !has {
+        p.land(plan, MOUSE, x, y)
+        p.touches[MOUSE].used |= 2 // a press that began elsewhere stays there
+    } else if held { p.slide(plan, MOUSE, x, y) } else if has {
+        if p.touches[MOUSE].code != 0 { p.leave(plan, MOUSE) }
+        p.touches[MOUSE] = Touch {}
+    }
+}
+
+/// Once in every tick, before `next`.
+pub fn Pad.tick(mut p: Pad, plan: Plan) {
+    p.follow(plan)
+    p.clock += 1
+    for i in 0..p.touches.len() {
+        let t = p.touches[i]
+        let long = p.clock - t.began
+        if is_letter(t.code) && t.menu == 0 && long == HOLD && plan.more(p.signs != 0, t.code).count != 0 { p.touches[i].menu = 1 }
+        if t.code == ERASE && long >= REPEAT && (long - REPEAT) % EACH == 0 { p.hear(ERASE) }
+    }
+}
+
+/// What the keys did, one after the other. Ask until nothing is left.
+pub fn Pad.next(mut p: Pad) -> Option<Press> {
+    if p.count == 0 { return .None }
+    let code = p.heard[0]
+    p.count -= 1
+    for i in 0..p.count.to_u64() { p.heard[i] = p.heard[i + 1] }
+    p.heard[p.count.to_u64()] = 0
+    if code == ERASE { return .Some(.Erase) }
+    if code == SEND { return .Some(.Send) }
+    if is_word(code) { return .Some(.Word(code - WORD)) }
+    if code > CARET - 0x10000 { return .Some(.Caret(code.to_i32() - CARET.to_i32())) }
+    .Some(.Letter(code))
+}
+
+/// The next letter begins a sentence, or does not. A locked shift and one that somebody holds stay.
+pub fn Pad.capital(mut p: Pad, begins: bool) {
+    if p.shift == 2 { return }
+    for t in p.touches { if t.code == SHIFT { return } }
+    p.shift = if begins { 1 } else { 0 }
+}
+
+/// Forgets every finger and what it did, for a pad that opens or closes.
+pub fn Pad.rest(mut p: Pad) {
+    p.touches = [Touch {}; 11]
+    p.heard = [0; 32]
+    p.count = 0
+    p.signs = 0
+    p.shift = 0
+}
+
+// Another kind of pad has other keys under the same fingers.
+priv fn Pad.follow(mut p: Pad, plan: Plan) {
+    let kind: u32 = match plan.kind { .Letters => 1, .Amount => 2, .Words => 3 }
+    if p.kind != kind { p.kind = kind; p.touches = [Touch {}; 11]; p.signs = 0 }
+}
+
+priv fn Pad.hear(mut p: Pad, code: u32) {
+    if p.count.to_u64() < QUEUE { p.heard[p.count.to_u64()] = code; p.count += 1 }
+}
+
+priv fn Pad.land(mut p: Pad, plan: Plan, at: u64, x: i32, y: i32) {
+    p.touches[at] = Touch {}
+    let code = plan.at(p.signs != 0, x, y)
+    if code == 0 { return }
+    p.settle(plan)
+    p.turn += 1
+    p.touches[at] = Touch { code, began: p.clock, turn: p.turn, x, y }
+    if code == ERASE { p.hear(ERASE) }
+    if code == OTHER {
+        p.signs = 1 - p.signs
+        p.shift = 0
+    }
+    if code == SHIFT {
+        let again = p.tapped != 0 && p.clock + 1 - p.tapped < TWICE
+        p.shift = if p.shift == 0 { 1 } else if p.shift == 1 && again { 2 } else { 0 }
+        p.tapped = if p.shift == 1 { p.clock + 1 } else { 0 }
+    }
+}
+
+// The next finger landed, so every letter that is still held counts now, in the order of the landings.
+priv fn Pad.settle(mut p: Pad, plan: Plan) {
+    for round in 0..p.touches.len() {
+        let first: Option<u64> = .None
+        let turn: u32 = 0xffffffff
+        for i in 0..p.touches.len() {
+            let t = p.touches[i]
+            if t.code != 0 && t.code != SHIFT && t.code != ERASE && t.turn < turn { first = .Some(i); turn = t.turn }
+        }
+        let .Some(i) = first else { return }
+        p.leave(plan, i)
+    }
+}
+
+priv fn Pad.slide(mut p: Pad, plan: Plan, at: u64, x: i32, y: i32) {
+    let t = p.touches[at]
+    let high = std.num.max(plan.area.h / ROWS, 5)
+    if t.code == SPACE {
+        // The first step takes a longer way, so that a tap stays a tap.
+        let way = x - t.x
+        if t.used & 1 == 0 && way.abs() < high / 3 { return }
+        let steps = way / (high / 5)
+        if steps == 0 { return }
+        p.touches[at].used |= 1
+        p.touches[at].x += steps * (high / 5)
+        p.hear((CARET.to_i32() + steps).to_u32())
+        return
+    }
+    if t.menu != 0 {
+        let m = plan.menu(p.signs != 0, t.code)
+        p.touches[at].menu = m.choice(x) + 1
+        return
+    }
+    if !slides(t.code) || (x - t.x).abs() + (y - t.y).abs() < high / 3 { return }
+    let code = plan.at(p.signs != 0, x, y)
+    let now = if slides(code) { code } else { NOTHING }
+    if now != t.code {
+        p.touches[at].code = now
+        p.touches[at].began = p.clock
+    }
+}
+
+priv fn Pad.leave(mut p: Pad, plan: Plan, at: u64) {
+    let t = p.touches[at]
+    p.touches[at] = Touch { used: t.used & 2 }
+    if t.code == SPACE { if t.used & 1 == 0 { p.hear(SPACE) } }
+    else if t.code == ZEROS { p.hear('0'); p.hear('0') }
+    else if t.code == SEND || is_word(t.code) { p.hear(t.code) }
+    else if t.code == SHIFT { if t.used & 1 != 0 && p.shift == 1 { p.shift = 0 } }
+    else if is_letter(t.code) {
+        let code = if t.menu == 0 { t.code } else { plan.more(p.signs != 0, t.code).codes[(t.menu - 1).to_u64()] }
+        p.hear(if p.shift != 0 { capital(code) } else { code })
+        if p.shift == 1 {
+            let held = false
+            for i in 0..p.touches.len() { if p.touches[i].code == SHIFT { p.touches[i].used |= 1; held = true } }
+            if !held { p.shift = 0 }
+        }
+    }
+}
+
+/// The letters that came with holding a key. They go on from it towards the middle of the pad.
+@derive(Copy)
+struct Menu { more: More, x: i32, y: i32, step: i32, high: i32 }
+
+fn Plan.menu(plan: Plan, signs: bool, code: u32) -> Menu {
+    let a = plan.find(signs, code) ?? plan.area
+    let left = 2 * (a.x - plan.area.x) + a.w <= plan.area.w
+    Menu { more: plan.more(signs, code), x: a.x + a.w / 2, y: a.y - a.h, step: if left { a.w } else { -a.w }, high: a.h }
+}
+
+fn Menu.choice(m: Menu, x: i32) -> u32 {
+    let way = (x - m.x) * (if m.step < 0 { -1i32 } else { 1i32 }) + m.step.abs() / 2
+    std.num.clamp(way / std.num.max(m.step.abs(), 1), 0, m.more.count.to_i32() - 1).to_u32()
+}

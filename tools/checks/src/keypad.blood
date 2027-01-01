@@ -1,0 +1,116 @@
+// ./tools/checks/run keypad [--browser]
+// The keys that a game draws itself, from the package keypad. Somebody types a message with them, changes to the keyboard of the
+// phone in the middle and comes back. Every touch is part of the recording, so a replay types the same.
+namespace checks
+
+/// Where things are in the world of tests/games/telegraph.
+priv const KEYPAD_PHONE: u64 = 5
+priv const KEYPAD_SENT: u64 = 10
+priv const KEYPAD_WRONG: u64 = 13
+priv const KEYPAD_LINE: u64 = 24
+priv const KEYPAD_FIELD: str = "input[aria-label=\"Message\"]"
+/// The rows of keys on a screen of 390 by 844 and the middle of each letter.
+priv const KEYPAD_ROWS: [(str, u64, u64); 3] = [("qwertyuiop", 19, 675), ("asdfghjkl", 39, 721), ("zxcvbnm", 78, 767)]
+
+priv fn keypad_line(world: [u32]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for word in world[KEYPAD_LINE + 2..KEYPAD_LINE + 52] { bytes.push_u32_le(word) }
+    std.text.from_utf8_lossy(bytes.view_of()[..world[KEYPAD_LINE].to_u64()])
+}
+
+/// The middle of a key as somebody sees it.
+priv fn keypad_key(letter: str) -> (u64, u64) fails { Wrong } {
+    if letter == " " { return (185, 813) }
+    if letter == "send" { return (351, 813) }
+    for (row, first, y) in KEYPAD_ROWS { if row.contains(letter) { return (first + 39 * row.split(letter)[0].len(), y) } }
+    fail Wrong { message: "There is no key $letter" }
+}
+
+priv fn keypad(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "keypad", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("telegraph")?
+    let game = b.with(place, [])?
+    keypad_script(b, place, game)?
+    say("A script with fingers, its recording and the replay passed.")
+    if browser { keypad_page(b, game)?; say("Touches, two thumbs, a held key, the phone's keyboard and the recording passed in Chromium.") }
+}
+
+/// The first message with one finger, without a window.
+priv fn keypad_script(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let steps: Vec<str> = [r#"{"keys":"3","point":"195,130","ticks":2}"#, r#"{"keys":"none","ticks":2}"#]
+    for letter in ["o", "n", " ", "m", "y", " ", "w", "a", "y", "send"] {
+        let (x, y) = keypad_key(letter)?
+        steps.push("{\"keys\":\"none\",\"fingers\":[[0,$x,$y]],\"ticks\":2}")
+        steps.push(r#"{"keys":"none","fingers":[],"ticks":2}"#)
+    }
+    write(b.kept("steps"), "[${std.text.join(steps, ",")}]")?
+    let run = b.report(["playtest", place.clone(), "--screen", "390x844", "--inputs", "steps", "--save", "run"])?
+    same(metrics_of(run)?, "sent 1 letters 9 wrong 0 calls 20", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, bytes_of(b.kept("run"))?)?)?
+    same(picked(world.state(), [KEYPAD_SENT, KEYPAD_WRONG]), [1, 0], "The sent message in the module of the page")?
+}
+
+/// Taps a key. It lands in one tick and leaves in the next.
+priv fn Browser.key_of_game(mut c: Browser, letter: str) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    let (x, y) = keypad_key(letter)?
+    c.tap(x, y)?
+    c.advance(3)?
+}
+
+priv fn keypad_page(b: Bench, game: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, "chromium", 390, 844)?
+    defer browser_close(move c)
+    c.touches()?
+    c.play(b.page(game, "")?, "test&seed=7")?
+    c.tap(195, 130)?
+    let _ = c.advance(4)?
+    for letter in ["o", "n", " "] { let _ = c.key_of_game(letter)? }
+    // The page makes a click of every touch as well. It must not type a second letter.
+    same(keypad_line(c.advance(40)?), "On ", "The line after three taps")?
+    need(c.holds("!(document.activeElement instanceof HTMLInputElement)")?, "A key of the game opens the keyboard of the phone")?
+    // The second thumb lands before the first one leaves, and the first one leaves last.
+    let (m, y) = (keypad_key("m")?, keypad_key("y")?)
+    c.fingers("Start", [(1, m.0, m.1)])?
+    let _ = c.advance(1)?
+    c.fingers("Start", [(1, m.0, m.1), (2, y.0, y.1)])?
+    let _ = c.advance(1)?
+    c.fingers("End", [(2, y.0, y.1)])?
+    let _ = c.advance(1)?
+    c.fingers("End", [])?
+    same(keypad_line(c.advance(2)?), "On my", "The line after two thumbs")?
+    same(c.value(KEYPAD_FIELD)?, "On my", "The field of the page")?
+    // Held letters have a digit first. A browser sends no click after so long a touch.
+    let w = keypad_key("w")?
+    c.fingers("Start", [(1, w.0, w.1)])?
+    let _ = c.advance(30)?
+    c.pass(700)
+    c.fingers("End", [])?
+    same(keypad_line(c.advance(2)?), "On my2", "The line after a held key")?
+    // A tap on the line brings the keyboard of the phone. It can write what the game has no keys for.
+    c.tap(360, 582)?
+    need(c.focused(KEYPAD_FIELD)?, "A tap on the line does not open the field")?
+    same(c.advance(2)?[KEYPAD_PHONE], 1, "The keys after a tap on the line")?
+    c.edit("KeyA")?
+    c.insert("On my é火")?
+    same(keypad_line(c.advance(2)?), "On my é火", "The line of the phone")?
+    c.press("Escape")?
+    let back = c.advance(3)?
+    same((back[KEYPAD_PHONE], keypad_line(back)), (0, "On my é火"), "The keys after the phone's keyboard")?
+    c.pass(200) // a window that changed its size
+    let _ = c.advance(40)?
+    // The keys go on in the same line: two strokes of delete, then the rest and the key that sends.
+    for i in 0..2 { c.tap(361, 767)?; let _ = c.advance(3)? }
+    for letter in ["w", "a", "y"] { let _ = c.key_of_game(letter)? }
+    same(keypad_line(c.advance(1)?), "On my way", "The line of both")?
+    let last = c.key_of_game("send")?
+    same(picked(last, [KEYPAD_SENT, KEYPAD_WRONG, KEYPAD_LINE]), [1, 0, 0], "The sent message")?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, c.saved()?)?)?
+    same(world.state(), last, "The world of the page")?
+}

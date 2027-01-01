@@ -1,0 +1,171 @@
+namespace keypad
+
+// What the keys edit: a line of text with a place for the next letter, and an amount.
+
+pub const LONGEST: u64 = 200
+
+/// A line of UTF-8 in the world. The bytes behind it are 0.
+@derive(Copy, Eq) @repr(C)
+pub struct Line { used: u32 = 0, caret: u32 = 0, text: [u8; 200] = [0; 200] }
+
+pub fn Line.view(l: Line) -> [u8] { l.text[..l.used.to_u64()] }
+
+/// Takes a whole line, such as one from the phone's own keyboard. The next letter goes to its end.
+pub fn Line.set(mut l: Line, text: [u8]) {
+    let n = std.num.min(text.len(), LONGEST)
+    while n < text.len() && n > 0 && text[n] & 192 == 128 { n -= 1 }
+    l = Line { used: n.to_u32(), caret: n.to_u32() }
+    for i in 0..n { l.text[i] = text[i] }
+}
+
+/// Does what a key asked for and says whether the text changed. `most` is how many bytes may be in the line. A phrase and
+/// `.Send` mean something only to the game.
+pub fn Line.take(mut l: Line, press: Press, most: u64 = 200) -> bool {
+    match press {
+        .Letter(code) => {
+            let (bytes, n) = utf8(code)
+            l.put(bytes[..n], most)
+        },
+        .Erase => {
+            let to = l.caret.to_u64()
+            let from = before(l.view(), to)
+            l.cut(from, to)
+            from != to
+        },
+        .Caret(steps) => {
+            let at = l.caret.to_u64()
+            for i in 0..steps.abs() { at = if steps < 0 { before(l.view(), at) } else { after(l.view(), at) } }
+            l.caret = at.to_u32()
+            false
+        },
+        .Word(_) | .Send => false
+    }
+}
+
+/// Puts a phrase where the next letter would go, apart from its neighbors.
+pub fn Line.say(mut l: Line, words: [u8], most: u64 = 200) -> bool {
+    let at = l.caret.to_u64()
+    let first = at > 0 && l.text[at - 1] != ' '
+    let last = at < l.used.to_u64() && l.text[at] != ' '
+    let more: u64 = words.len() + (if first { 1 } else { 0 }) + (if last { 1 } else { 0 })
+    if l.used.to_u64() + more > std.num.min(most, LONGEST) { return false }
+    if first { let _ = l.put(" ", most) }
+    let _ = l.put(words, most)
+    if last { let _ = l.put(" ", most) }
+    true
+}
+
+/// Whether the next letter begins the line or a sentence.
+pub fn Line.begins(l: Line) -> bool {
+    let at = l.caret.to_u64()
+    let end = at
+    while end > 0 && l.text[end - 1] == ' ' { end -= 1 }
+    end == 0 || (end < at && (l.text[end - 1] == '.' || l.text[end - 1] == '!' || l.text[end - 1] == '?'))
+}
+
+/// The part of the line that fits into a width and has the place of the next letter in it, as the first byte and the one behind it.
+pub fn Line.window(l: Line, face: rend.Font, wide: i32, size: i32) -> (u64, u64) {
+    let (from, caret, used) = (0u64, l.caret.to_u64(), l.used.to_u64())
+    while from < caret && face.measure(l.text[from..caret], size) > wide { from = after(l.view(), from) }
+    let to = caret
+    while to < used {
+        let next = after(l.view(), to)
+        if face.measure(l.text[from..next], size) > wide { break }
+        to = next
+    }
+    (from, to)
+}
+
+priv fn Line.put(mut l: Line, bytes: [u8], most: u64) -> bool {
+    let (at, used, n) = (l.caret.to_u64(), l.used.to_u64(), bytes.len())
+    if n == 0 || used + n > std.num.min(most, LONGEST) { return false }
+    for i in 0..used - at { l.text[used + n - 1 - i] = l.text[used - 1 - i] }
+    for i in 0..n { l.text[at + i] = bytes[i] }
+    l.used += n.to_u32()
+    l.caret += n.to_u32()
+    true
+}
+
+priv fn Line.cut(mut l: Line, from: u64, to: u64) {
+    let (used, n) = (l.used.to_u64(), to - from)
+    for i in from..used - n { l.text[i] = l.text[i + n] }
+    for i in used - n..used { l.text[i] = 0 }
+    l.used -= n.to_u32()
+    l.caret = from.to_u32()
+}
+
+fn utf8(code: u32) -> ([u8; 4], u64) {
+    if code < 0x80 { return ([code.to_u8(), 0, 0, 0], 1) }
+    if code < 0x800 { return ([(0xc0 | code >> 6).to_u8(), (0x80 | code & 63).to_u8(), 0, 0], 2) }
+    if code < 0x10000 { return ([(0xe0 | code >> 12).to_u8(), (0x80 | code >> 6 & 63).to_u8(), (0x80 | code & 63).to_u8(), 0], 3) }
+    ([(0xf0 | code >> 18 & 7).to_u8(), (0x80 | code >> 12 & 63).to_u8(), (0x80 | code >> 6 & 63).to_u8(), (0x80 | code & 63).to_u8()], 4)
+}
+
+// The phone's keyboard leaves letters in a line that are several codes: an accent of its own, a family, a flag. One stroke
+// of delete takes what looks like one letter.
+priv fn code_at(text: [u8], at: u64) -> u32 {
+    if at >= text.len() { return 0 }
+    (std.bytes.decode_utf8_at(text, at) ?? std.text.Decoded { c: std.text.Char(0xfffd), len: 1 }).c
+}
+priv fn back(text: [u8], at: u64) -> u64 {
+    if at == 0 { return 0 }
+    let i = at - 1
+    while i > 0 && text[i] & 192 == 128 { i -= 1 }
+    i
+}
+priv fn joins(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) || c == 0x200d || c == 0x20e3
+}
+priv fn is_flag(c: u32) -> bool { c >= 0x1f1e6 && c <= 0x1f1ff }
+
+/// Where the letter before byte `at` begins.
+fn before(text: [u8], at: u64) -> u64 {
+    let i = back(text, at)
+    while i > 0 && (joins(code_at(text, i)) || code_at(text, back(text, i)) == 0x200d) { i = back(text, i) }
+    if is_flag(code_at(text, i)) {
+        // Flags are pairs, counted from the first of a run.
+        let (run, j) = (0u64, i)
+        while j > 0 && is_flag(code_at(text, back(text, j))) { j = back(text, j); run += 1 }
+        if run % 2 == 1 { i = back(text, i) }
+    }
+    i
+}
+
+/// Where the letter that begins at byte `at` ends.
+fn after(text: [u8], at: u64) -> u64 {
+    let i = at
+    while i < text.len() {
+        i += 1
+        while i < text.len() && text[i] & 192 == 128 { i += 1 }
+        // The next code belongs to this letter when going back over it ends where this one began.
+        let next = i
+        if next == text.len() { break }
+        next += 1
+        while next < text.len() && text[next] & 192 == 128 { next += 1 }
+        if before(text, next) > at { break }
+    }
+    i
+}
+
+/// A number that somebody types. The first digit replaces what was there.
+@derive(Copy, Eq) @repr(C)
+pub struct Amount { value: u32 = 0, typed: u32 = 0 }
+
+/// Does what a key asked for, up to `most`, and says whether that was a change.
+pub fn Amount.take(mut a: Amount, press: Press, most: u32) -> bool {
+    let old = a.value
+    match press {
+        .Letter(code) => {
+            if code < '0' || code > '9' { return false }
+            let from: u64 = if a.typed == 0 { 0 } else { a.value.to_u64() }
+            a.value = std.num.min(from * 10 + (code - '0').to_u64(), most.to_u64()).to_u32()
+            a.typed = 1
+        },
+        .Erase => { a.value /= 10; a.typed = 1 },
+        .Caret(_) | .Word(_) | .Send => {}
+    }
+    a.value != old
+}
+
+/// Puts a number there, such as half of what somebody has. The next digit begins anew.
+pub fn Amount.set(mut a: Amount, value: u64, most: u32) { a = Amount { value: std.num.min(value, most.to_u64()).to_u32() } }

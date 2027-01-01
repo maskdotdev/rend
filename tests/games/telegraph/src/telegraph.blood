@@ -1,0 +1,296 @@
+namespace telegraph
+
+// Ten messages to send, once with the keys of the package keypad and once with the keyboard of the phone. The clock of a
+// message runs from its first letter until it is sent.
+//
+// The line is a real text field of the page all the time. A tap on it brings the keyboard of the phone, and the keys of the
+// game make room until the field is left.
+
+const PRESS: u32 = 1
+const POINT: u32 = 2
+const LINE: u32 = 7
+const PRICE: u32 = 8
+const PICK: u32 = 0
+const KEYS: u32 = 1
+const PHONE: u32 = 2
+const MOST: u32 = 99999
+const INK: u32 = 0xeef2f8ff
+const QUIET: u32 = 0x8ba1c5ff
+const GOLD: u32 = 0xe8cf8fff
+const PAPER: u32 = 0x060c1bff
+const LOOK: keypad.Look = keypad.Look {}
+
+/// A message, or an amount where there is no text.
+struct Wire { text: str, price: u32 = 0 }
+const WIRES: [Wire; 10] = [
+    Wire { text: "On my way" }, Wire { text: "Where are you?" }, Wire { text: "Need help at the north gate!" }, Wire { text: "", price: 250 },
+    Wire { text: "Anyone selling 20 oak planks?" }, Wire { text: "I can craft that, give me a minute." }, Wire { text: "", price: 1480 },
+    Wire { text: "Good fight. Again tomorrow?" }, Wire { text: "", price: 36500 }, Wire { text: "See you at the tavern, thanks" }
+]
+const PHRASES: [str; 8] = ["Help!", "On my way", "Where are you?", "Wait for me", "Ready", "Follow me", "No, thanks", "Thanks!"]
+const SIDES: [str; 4] = ["Clear", "+10", "+100", "Send"]
+const NAMES: [str; 5] = ["QWERTY", "QWERTZ", "AZERTY", "Español", "Português"]
+
+fn Wire.wanted(wire: Wire) -> str { if wire.price != 0 { "Ask for ${wire.price} gold" } else { wire.text.clone() } }
+
+/// What one keyboard took for the messages it has sent.
+@derive(Copy) @repr(C)
+pub struct Score { sent: u32 = 0, letters: u32 = 0, ticks: u32 = 0, wrong: u32 = 0 }
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, held: u32 = 0, mode: u32 = 0, at: u32 = 0, began: u32 = 0, phone: u32 = 0, phrases: u32 = 0, layout: u32 = 0, calls: u32 = 0,
+    scene: u32 = 1, scores: [Score; 2] = [Score {}; 2], stage: rend.play.Screen = rend.play.Screen {},
+    line: keypad.Line = keypad.Line {}, price: keypad.Amount = keypad.Amount {}, pad: keypad.Pad = keypad.Pad {}
+}
+
+fn World.priced(w: World) -> bool { WIRES[w.at.to_u64()].price != 0 }
+/// Whether the keys of the game show. They make room for those of the phone.
+fn World.open(w: World) -> bool { w.mode == KEYS && w.phone == 0 }
+
+fn World.plan(w: World) -> keypad.Plan {
+    let s = w.stage
+    let wide = std.num.min(s.width - s.left - s.right, 520)
+    let high = std.num.min(184, (s.height - s.bottom) / 2)
+    let kind: keypad.Kind = if w.priced() { .Amount } else if w.phrases != 0 { .Words } else { .Letters }
+    let layout = match w.layout { 0 => keypad.QWERTY, 1 => keypad.QWERTZ, 2 => keypad.AZERTY, 3 => keypad.SPANISH, _ => keypad.PORTUGUESE }
+    keypad.Plan { area: rend.area(s.left + (s.width - s.left - s.right - wide) / 2, s.height - std.num.max(s.bottom, 8) - high, wide, high), kind, layout }
+}
+
+/// Where the line stands: over the keys, or at the foot of what the phone's keyboard leaves.
+fn World.box(w: World) -> rend.Area {
+    let a = w.plan().area
+    if w.open() { return rend.area(a.x + 8, a.y - 92, a.w - 16, 44) }
+    rend.area(a.x + 8, w.stage.height - std.num.max(w.stage.bottom, 8) - 52, a.w - 16, 44)
+}
+/// Three buttons between the line and the keys.
+fn World.chip(w: World, i: i32) -> rend.Area {
+    let a = w.plan().area
+    rend.area(a.x + 8 + i * (a.w - 16) / 3, a.y - 40, (a.w - 16) / 3 - 4, 32)
+}
+/// A choice on the first screen.
+fn World.choice(w: World, i: i32) -> rend.Area {
+    let a = w.plan().area
+    rend.area(a.x + 16, w.stage.top + 112 + i * 62, a.w - 32, 52)
+}
+/// The letters stay left of the sign for a keyboard.
+fn inside(b: rend.Area) -> rend.Area { rend.area(b.x + 12, b.y + 2, b.w - 56, b.h - 4) }
+fn has(a: rend.Area, x: i32, y: i32) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+
+fn World.ready(mut w: World) {
+    w.line = keypad.Line {}
+    w.price = keypad.Amount {}
+    w.began = 0
+    w.phrases = 0
+    w.pad.rest()
+    w.pad.capital(true)
+}
+
+fn World.changed(mut w: World) {
+    if w.began == 0 { w.began = w.tick + 1 }
+    w.pad.capital(w.line.begins())
+}
+
+fn World.send(mut w: World) {
+    let wire = WIRES[w.at.to_u64()]
+    if w.mode == PICK || (if w.priced() { w.price.value == 0 } else { w.line.used == 0 }) { return }
+    let i = (w.mode - 1).to_u64()
+    w.scores[i].sent += 1
+    w.scores[i].ticks += w.tick + 1 - std.num.max(w.began, 1)
+    if w.priced() {
+        w.scores[i].letters += digits(wire.price)
+        if w.price.value != wire.price { w.scores[i].wrong += 1 }
+    } else {
+        w.scores[i].letters += wire.text.len().to_u32()
+        w.scores[i].wrong += apart(wire.text, w.line.view())
+    }
+    w.at += 1
+    w.ready()
+    if w.at.to_u64() == WIRES.len() {
+        w.at = 0
+        w.mode = PICK
+        w.scene += 1
+    }
+}
+
+fn digits(n: u32) -> u32 { if n < 10 { 1 } else { 1 + digits(n / 10) } }
+
+/// How many letters are missing, too many or others. Capitals and spaces at the end do not count.
+fn apart(a: [u8], b: [u8]) -> u32 {
+    let n = b.len()
+    while n > 0 && b[n - 1] == ' ' { n -= 1 }
+    let row: [u32; 201] = [0; 201]
+    for j in 0..n + 1 { row[j] = j.to_u32() }
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i.to_u32() + 1
+        for j in 0..n {
+            let change = corner + (if small(a[i]) == small(b[j]) { 0 } else { 1 })
+            corner = row[j + 1]
+            row[j + 1] = std.num.min(change, std.num.min(corner, row[j]) + 1)
+        }
+    }
+    row[n]
+}
+fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+fn World.press(mut w: World, x: i32, y: i32) {
+    if w.mode == PICK {
+        for i in 0..3i32 {
+            if !has(w.choice(i), x, y) { continue }
+            if i == 2 { w.layout = (w.layout + 1) % 5; return }
+            w.mode = i.to_u32() + 1
+            w.scores[i.to_u64()] = Score {}
+            w.scene += 1
+            w.ready()
+        }
+        return
+    }
+    if !w.open() || w.priced() { return }
+    if has(w.chip(0), x, y) { w.phrases = 1 - w.phrases }
+    for i in 1..3i32 { if has(w.chip(i), x, y) && w.line.say(PHRASES[i.to_u64() - 1]) { w.changed() } }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen }
+    fn fingers(mut w: Self, list: [rend.play.Finger]) { w.calls += 1; if w.open() { w.pad.fingers(w.plan(), list) } }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        let (x, y) = (input.x.to_i32(), input.y.to_i32())
+        let pressed = input.keys & ~w.held
+        w.held = input.keys
+        if pressed & POINT != 0 { w.press(x, y) }
+        if w.open() {
+            let plan = w.plan()
+            w.pad.mouse(plan, x, y, input.keys & POINT != 0)
+            w.pad.tick(plan)
+            while w.pad.next() is .Some(press) {
+                let changed = if w.priced() { w.price.take(press, MOST) } else { w.line.take(press, 120) }
+                match press {
+                    .Word(i) => if w.priced() {
+                        w.price.set(match i { 0 => 0, 1 => w.price.value.to_u64() + 10, _ => w.price.value.to_u64() + 100 }, MOST)
+                        changed = true
+                    } else { changed = w.line.say(PHRASES[i.to_u64()]) },
+                    .Send => w.send(),
+                    _ => {}
+                }
+                if changed { w.changed() }
+            }
+        }
+        w.tick += 1
+    }
+
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 { 0 }
+
+    fn fields(w: Self, mut form: rend.Form) {
+        if w.mode == PICK { return }
+        let area = w.box()
+        let area = rend.area(area.x + 8, area.y + 2, area.w - 16, area.h - 4)
+        if w.priced() {
+            let price = if w.price.value == 0 { "" } else { "${w.price.value}" }
+            form.add(rend.Field { id: PRICE, area, size: 16, color: INK, background: PAPER, kind: "number", bytes: 5, framed: true }, "Price", price)
+        } else {
+            form.add(rend.Field { id: LINE, area, size: 16, color: INK, background: PAPER, bytes: 120, framed: true }, "Message", w.line.view())
+        }
+    }
+    fn focused(mut w: Self, field: u32) { w.phone = 1; w.pad.rest() }
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
+        if w.mode == PICK || field != (if w.priced() { PRICE } else { LINE }) { return }
+        if field == PRICE {
+            let value: u64 = 0
+            for b in text { if b >= '0' && b <= '9' { value = std.num.min(value * 10 + (b - '0').to_u64(), MOST.to_u64()) } }
+            if value.to_u32() != w.price.value { w.price.set(value, MOST); w.changed() }
+        } else if w.line.view() != text { w.line.set(text); w.changed() }
+        if state != .Editing { w.phone = 0 }
+        if state == .Finished { w.send() }
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.scores[0].sent + w.scores[1].sent
+        fields[1] = w.scores[0].letters + w.scores[1].letters
+        fields[2] = w.scores[0].wrong + w.scores[1].wrong
+        fields[3] = w.calls
+        4
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .Some(rend.pixels.Scene { id: w.scene, clock: w.tick }) }
+
+    /// The keys stay out of the list. A reader has the line, which opens the keyboard that it knows.
+    fn read(w: Self, mut page: rend.Reader) {
+        if w.mode == PICK {
+            page.add(rend.Control { id: 1, role: .Heading, area: rend.area(w.choice(0).x, w.stage.top + 24, 200, 40) }, "Telegraph")
+            for i in 0..3i32 { page.add(rend.Control { id: 2 + i.to_u32(), role: .Button, area: w.choice(i) }, w.named(i)) }
+            return
+        }
+        let wire = WIRES[w.at.to_u64()]
+        page.add(rend.Control { id: 9, role: .Text, area: rend.area(w.choice(0).x, w.box().y - 50, 200, 40) }, wire.wanted())
+        if !w.open() || w.priced() { return }
+        for i in 0..3i32 { page.add(rend.Control { id: 10 + i.to_u32(), role: .Button, area: w.chip(i) }, w.chipped(i)) }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, w.stage.width, w.stage.height), 0x0a1122ff)
+        let left = w.choice(0).x
+        let wide = w.choice(0).w
+        let top = w.stage.top + 24
+        if w.mode == PICK {
+            let _ = c.words(FACE, "Telegraph", rend.Words { x: left, y: top, size: 32, color: GOLD })
+            let _ = c.words(FACE, "Ten messages with each keyboard.", rend.Words { x: left, y: top + 42, size: 16, color: QUIET })
+            for i in 0..3i32 {
+                let a = w.choice(i)
+                c.solid(a, if i == 2 { 0x2a3855ff } else { 0xc5a059ff })
+                c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), 0x16213cff)
+                c.centered(FACE, w.named(i), a.x + a.w / 2, a.y + 15, 18, if i == 2 { QUIET } else { INK })
+            }
+            for i in 0..2u64 { if w.scores[i].sent != 0 { result(mut c, w.scores[i], i == 0, left, w.choice(3).y + 8 + i.to_i32() * 74, wide) } }
+            return
+        }
+        let wire = WIRES[w.at.to_u64()]
+        let b = w.box()
+        // What to send stands over the line, where the eyes are.
+        let text = wire.wanted()
+        let over = b.y - 14 - FACE.height(text, wide, 24)
+        let _ = c.words(FACE, "${w.at + 1} of ${WIRES.len()}", rend.Words { x: left, y: over - 24, size: 14, color: QUIET })
+        let _ = c.paragraph(FACE, text, wide, rend.Words { x: left, y: over, size: 24, color: GOLD })
+        c.solid(b, 0xc5a059ff)
+        c.solid(rend.area(b.x + 1, b.y + 1, b.w - 2, b.h - 2), PAPER)
+        let blink = w.open() && w.tick % 64 < 36
+        let words = w.line
+        if w.priced() { words = keypad.Line {}; if w.price.value != 0 { words.set("${w.price.value}") } }
+        words.draw(mut c, FACE, inside(b), LOOK, if w.priced() { "Price" } else { "Message" }, blink)
+        keyboard(mut c, b.x + b.w - 34, b.y + b.h / 2 - 8)
+        if !w.open() { return }
+        if !w.priced() {
+            for i in 0..3i32 {
+                let a = w.chip(i)
+                c.solid(a, if i == 0 && w.phrases != 0 { 0xc5a059ff } else { 0x2a3855ff })
+                c.solid(rend.area(a.x + 1, a.y + 1, a.w - 2, a.h - 2), 0x16213cff)
+                c.centered(FACE, w.chipped(i), a.x + a.w / 2, a.y + 8, 14, if i == 0 { GOLD } else { INK })
+            }
+        }
+        if w.priced() { w.pad.draw(mut c, w.plan(), FACE, LOOK, SIDES) } else { w.pad.draw(mut c, w.plan(), FACE, LOOK, PHRASES) }
+    }
+}
+
+fn World.named(w: World, i: i32) -> str {
+    match i { 0 => "Use the game's keys", 1 => "Use your phone's keyboard", _ => "Layout: ${NAMES[w.layout.to_u64()]}" }
+}
+fn World.chipped(w: World, i: i32) -> str { if i == 0 { if w.phrases != 0 { "Letters" } else { "Phrases" } } else { PHRASES[i.to_u64() - 1].clone() } }
+
+/// How many letters a minute, and the mistakes that were sent.
+fn result(mut c: rend.Canvas, s: Score, keys: bool, x: i32, y: i32, wide: i32) {
+    let speed = s.letters.to_u64() * 3600 / std.num.max(s.ticks, 1).to_u64()
+    c.solid(rend.area(x, y, wide, 64), 0x111b33ff)
+    let _ = c.words(FACE, if keys { "The game's keys" } else { "Your phone's keyboard" }, rend.Words { x: x + 12, y: y + 9, size: 14, color: QUIET })
+    let _ = c.words(FACE, "$speed letters a minute", rend.Words { x: x + 12, y: y + 31, size: 18, color: INK })
+    let _ = c.words(FACE, "${s.wrong} wrong", rend.Words { x: x + wide - 12, y: y + 31, size: 18, side: .Right, color: if s.wrong == 0 { INK } else { 0xef8b7fff } })
+}
+
+/// A small keyboard at the end of the line: a tap there brings that of the phone.
+fn keyboard(mut c: rend.Canvas, x: i32, y: i32) {
+    c.solid(rend.area(x, y, 24, 16), QUIET)
+    c.solid(rend.area(x + 1, y + 1, 22, 14), PAPER)
+    for i in 0..4i32 { for j in 0..2i32 { c.solid(rend.area(x + 4 + i * 5, y + 4 + j * 4, 2, 2), QUIET) } }
+    c.solid(rend.area(x + 7, y + 11, 10, 2), QUIET)
+}

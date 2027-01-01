@@ -1,0 +1,354 @@
+namespace keypad
+
+priv const PLACE: rend.Area = rend.Area { x: 0, y: 500, w: 360, h: 184 }
+priv fn letters(layout: Layout = QWERTY) -> Plan { Plan { area: PLACE, layout: layout.clone() } }
+
+/// The middle of the key with this number on the page that shows.
+priv fn middle(p: Pad, plan: Plan, code: u32) -> (i32, i32) {
+    let a = plan.find(p.signs != 0, code) ?? rend.area(-9, -9, 0, 0)
+    (a.x + a.w / 2, a.y + a.h / 2)
+}
+priv fn finger(mut p: Pad, plan: Plan, phase: rend.play.Phase, code: u32, id: u32 = 0) {
+    let (x, y) = middle(p, plan, code)
+    p.fingers(plan, [rend.play.Finger { id, x, y, phase }])
+}
+priv fn tap(mut p: Pad, plan: Plan, code: u32) {
+    finger(mut p, plan, .Landed, code)
+    p.tick(plan)
+    finger(mut p, plan, .Left, code)
+    p.tick(plan)
+}
+priv fn wait(mut p: Pad, plan: Plan, ticks: u32) { for i in 0..ticks { p.tick(plan) } }
+
+/// Everything that the keys did as one text. Delete is <, sending is !, a phrase its number in brackets, and a move its steps.
+priv fn heard(mut p: Pad) -> str {
+    let out = ""
+    while true {
+        let .Some(press) = p.next() else { return out }
+        match press {
+            .Letter(code) => out.push_char(std.text.Char(code)),
+            .Erase => out.push("<"), .Send => out.push("!"),
+            .Word(i) => out.push("[$i]"), .Caret(n) => out.push("{$n}")
+        }
+    }
+    out
+}
+
+test "every place of every page has a key, and the middle of a key is its own" {
+    for plan in [letters(), letters(QWERTZ), letters(AZERTY), letters(SPANISH), letters(PORTUGUESE), Plan { area: PLACE, kind: .Amount }, Plan { area: PLACE, kind: .Words }] {
+        for signs in [false, true] {
+            for y in PLACE.y..PLACE.y + PLACE.h { for x in PLACE.x..PLACE.x + PLACE.w { assert plan.at(signs, x, y) != 0 } }
+            for row in 0..ROWS {
+                let r = plan.row(signs, row)
+                assert r.count > 0
+                let end: i32 = 0
+                for c in r.cells[..r.count] {
+                    let a = plan.cell(row, c)
+                    assert a.x >= end && a.w >= 30 && a.h == 46 && a.x + a.w <= 360
+                    assert plan.at(signs, a.x + a.w / 2, a.y + a.h / 2) == c.code
+                    end = a.x + a.w
+                }
+            }
+        }
+        for (x, y) in [(-1i32, 600i32), (360, 600), (20, 499), (20, 684)] { assert !plan.holds(x, y) && plan.at(false, x, y) == 0 }
+    }
+    // Two phrases leave the other tiles out.
+    assert Plan { area: PLACE, kind: .Words, words: 2 }.at(false, 20, 600) == 0
+}
+
+test "taps type, and shift counts for one letter" {
+    let p = Pad {}
+    let plan = letters()
+    p.capital(true)
+    for c in "hi, you.".chars() { tap(mut p, plan, c) }
+    assert heard(mut p) == "Hi, you."
+    tap(mut p, plan, SHIFT)
+    tap(mut p, plan, 'a')
+    tap(mut p, plan, 'b')
+    tap(mut p, plan, ERASE)
+    tap(mut p, plan, SEND)
+    assert heard(mut p) == "Ab<!"
+}
+
+test "two taps on shift lock it, and the third opens it" {
+    let p = Pad {}
+    let plan = letters()
+    tap(mut p, plan, SHIFT)
+    tap(mut p, plan, SHIFT)
+    for c in "abc".chars() { tap(mut p, plan, c) }
+    p.capital(false)
+    tap(mut p, plan, 'd')
+    tap(mut p, plan, SHIFT)
+    tap(mut p, plan, 'e')
+    // Two slow taps only take it back.
+    tap(mut p, plan, SHIFT)
+    wait(mut p, plan, 40)
+    tap(mut p, plan, SHIFT)
+    tap(mut p, plan, 'f')
+    assert heard(mut p) == "ABCDef"
+}
+
+test "a finger that stays on shift makes capitals until it leaves" {
+    let p = Pad {}
+    let plan = letters()
+    finger(mut p, plan, .Landed, SHIFT, 3)
+    for c in "ok".chars() { tap(mut p, plan, c) }
+    p.capital(false)
+    finger(mut p, plan, .Left, SHIFT, 3)
+    tap(mut p, plan, 'a')
+    assert heard(mut p) == "OKa"
+}
+
+test "letters keep the order in which their fingers landed" {
+    let p = Pad {}
+    let plan = letters()
+    finger(mut p, plan, .Landed, 't', 0)
+    finger(mut p, plan, .Landed, 'h', 1)
+    assert heard(mut p) == "t"
+    finger(mut p, plan, .Landed, 'e', 2)
+    // The last one leaves first, and nobody types twice.
+    finger(mut p, plan, .Left, 'e', 2)
+    for id in [1u32, 0] { finger(mut p, plan, .Left, 'x', id) }
+    assert heard(mut p) == "he"
+    // Two that leave at once: the one that landed first comes first, whatever their numbers are.
+    let (x, y) = middle(p, plan, 'a')
+    let (x2, y2) = middle(p, plan, 'b')
+    p.rest()
+    p.fingers(plan, [rend.play.Finger { id: 4, x, y, phase: .Landed }])
+    p.touches[1] = Touch { code: 'b', turn: p.turn + 1, x: x2, y: y2 }
+    p.fingers(plan, [rend.play.Finger { id: 1, x: x2, y: y2, phase: .Left }, rend.play.Finger { id: 4, x, y, phase: .Left }])
+    assert heard(mut p) == "ab"
+}
+
+test "holding shows the digit first and then the accents" {
+    let p = Pad {}
+    let plan = letters()
+    finger(mut p, plan, .Landed, 'e')
+    wait(mut p, plan, HOLD)
+    finger(mut p, plan, .Left, 'e')
+    assert heard(mut p) == "3"
+    // From e the accents go to the right, from o to the left, each as wide as a key.
+    for (from, steps, letter) in [(101u32, 1i32, "é"), ('e', 4, "ë"), ('e', 9, "ë"), ('o', -1, "ó"), ('o', -3, "ô"), ('o', 2, "9")] {
+        finger(mut p, plan, .Landed, from)
+        wait(mut p, plan, HOLD)
+        let (x, y) = middle(p, plan, from)
+        for phase in [rend.play.Phase.Down, .Left] { p.fingers(plan, [rend.play.Finger { x: x + steps * 36, y: y - 46, phase }]) }
+        assert heard(mut p) == letter
+    }
+    // As a capital, and nothing for a key that has nothing else.
+    p.capital(true)
+    finger(mut p, plan, .Landed, 'u')
+    wait(mut p, plan, HOLD)
+    let (x, y) = middle(p, plan, 'u')
+    p.fingers(plan, [rend.play.Finger { x: x - 36, y, phase: .Left }])
+    finger(mut p, plan, .Landed, 'b')
+    wait(mut p, plan, 90)
+    finger(mut p, plan, .Left, 'b')
+    assert heard(mut p) == "Úb"
+    // A letter with a key of its own is not offered once more.
+    for c in "aouscn".chars() {
+        for other in letters(QWERTZ).more(false, c).codes { assert other != 0xfc && other != 0xf6 && other != 0xe4 }
+        for other in letters(SPANISH).more(false, c).codes { assert other != 0xf1 }
+        for other in letters(PORTUGUESE).more(false, c).codes { assert other != 0xe7 }
+    }
+}
+
+test "delete goes on while it is held" {
+    let p = Pad {}
+    let plan = letters()
+    finger(mut p, plan, .Landed, ERASE)
+    wait(mut p, plan, REPEAT - 1)
+    assert heard(mut p) == "<"
+    wait(mut p, plan, 1 + 3 * EACH)
+    assert heard(mut p) == "<<<<"
+    finger(mut p, plan, .Left, ERASE)
+    wait(mut p, plan, 60)
+    assert heard(mut p) == ""
+}
+
+test "a finger that slides corrects itself, and one that leaves the keys types nothing" {
+    let p = Pad {}
+    let plan = letters()
+    finger(mut p, plan, .Landed, 'q')
+    finger(mut p, plan, .Down, 'w')
+    finger(mut p, plan, .Left, 'w')
+    assert heard(mut p) == "w"
+    // A tremble at the edge of a key stays with it.
+    p.fingers(plan, [rend.play.Finger { x: 35, y: 520, phase: .Landed }])
+    p.fingers(plan, [rend.play.Finger { x: 38, y: 522, phase: .Left }])
+    assert heard(mut p) == "q"
+    for (x, y) in [(100i32, 400i32), (30, 610)] {
+        finger(mut p, plan, .Landed, 'a')
+        p.fingers(plan, [rend.play.Finger { x, y, phase: .Left }])
+        assert heard(mut p) == ""
+    }
+    finger(mut p, plan, .Landed, 'a')
+    finger(mut p, plan, .Canceled, 'a')
+    // Who lands elsewhere has no key, wherever it goes.
+    p.fingers(plan, [rend.play.Finger { x: 100, y: 400, phase: .Landed }])
+    finger(mut p, plan, .Left, 'a')
+    assert heard(mut p) == "" && p.touches == [Touch {}; 11]
+}
+
+test "a finger on the space bar moves the place of the next letter" {
+    let p = Pad {}
+    let plan = letters()
+    let (x, y) = middle(p, plan, SPACE)
+    p.fingers(plan, [rend.play.Finger { x, y, phase: .Landed }])
+    p.fingers(plan, [rend.play.Finger { x: x - 14, y, phase: .Down }])
+    assert heard(mut p) == ""
+    p.fingers(plan, [rend.play.Finger { x: x - 30, y, phase: .Down }])
+    p.fingers(plan, [rend.play.Finger { x: x - 18, y, phase: .Down }])
+    p.fingers(plan, [rend.play.Finger { x: x - 18, y, phase: .Left }])
+    assert heard(mut p) == "{-3}{1}"
+    tap(mut p, plan, SPACE)
+    assert heard(mut p) == " "
+}
+
+test "signs, amounts and phrases" {
+    let p = Pad {}
+    let plan = letters()
+    tap(mut p, plan, OTHER)
+    for c in "1@_?,".chars() { tap(mut p, plan, c) }
+    tap(mut p, plan, OTHER)
+    tap(mut p, plan, 'a')
+    assert heard(mut p) == "1@_?,a"
+    // The pad changes while a finger is down, and the finger has no key of the new one.
+    finger(mut p, plan, .Landed, 'a')
+    let amount = Plan { area: PLACE, kind: .Amount }
+    p.fingers(amount, [rend.play.Finger { x: 20, y: 560, phase: .Left }])
+    for code in [55u32, ZEROS, 48, WORD, WORD + 2, ERASE, SEND] { tap(mut p, amount, code) }
+    assert heard(mut p) == "7000[0][2]<!"
+    let phrases = Plan { area: PLACE, kind: .Words }
+    for i in 0..8u32 { tap(mut p, phrases, WORD + i) }
+    assert heard(mut p) == "[0][1][2][3][4][5][6][7]"
+}
+
+test "a mouse types too, and a touch does not type twice" {
+    let p = Pad {}
+    let plan = letters()
+    let (x, y) = middle(p, plan, 'm')
+    for held in [true, true, false, false] { p.mouse(plan, x, y, held); p.tick(plan) }
+    assert heard(mut p) == "m"
+    // A press that began beside the keys stays there.
+    for (down, held) in [(0i32, true), (y, true), (y, false)] { p.mouse(plan, x, down, held); p.tick(plan) }
+    assert heard(mut p) == ""
+    // The page reports a touch as a click as well, in the same tick and for a moment after it.
+    for (phase, held) in [(rend.play.Phase.Landed, true), (.Down, true), (.Left, false)] {
+        p.fingers(plan, [rend.play.Finger { x, y, phase }])
+        p.mouse(plan, x, y, held)
+        p.tick(plan)
+    }
+    for held in [true, false] { p.mouse(plan, x, y, held); p.tick(plan) }
+    assert heard(mut p) == "m"
+    wait(mut p, plan, CALM)
+    for held in [true, false] { p.mouse(plan, x, y, held); p.tick(plan) }
+    assert heard(mut p) == "m"
+}
+
+test "whatever fingers do, no letter is stuck and nothing stops the game" (seed: u64, mut t: std.Tape) {
+    let p = Pad {}
+    let down: [bool; 10] = [false; 10]
+    let plans: Vec<Plan> = [letters(), letters(QWERTZ), Plan { area: PLACE, kind: .Amount }, Plan { area: PLACE, kind: .Words, words: 3 }]
+    let which: u64 = 0
+    for step in 0..400 {
+        if t.pick(40) == 0 { which = t.pick(4) }
+        let list: Vec<rend.play.Finger> = []
+        for id in 0..10u64 {
+            let (x, y) = (t.pick(360).to_i32(), 440 + t.pick(300).to_i32())
+            if down[id] {
+                let phase: rend.play.Phase = match t.pick(6) { 0 => .Left, 1 => .Canceled, _ => .Down }
+                if phase != .Down { down[id] = false }
+                list.push(rend.play.Finger { id: id.to_u32(), x, y, phase })
+            } else if t.pick(12) == 0 { down[id] = true; list.push(rend.play.Finger { id: id.to_u32(), x, y }) }
+        }
+        if list.len() != 0 { p.fingers(plans[which], list) }
+        p.mouse(plans[which], t.pick(360).to_i32(), t.pick(800).to_i32(), t.pick(2) == 0)
+        p.tick(plans[which])
+        let n: u64 = 0
+        while p.next() is .Some(_) { n += 1 }
+        assert n <= QUEUE
+        for id in 0..10u64 { if !down[id] { assert p.touches[id].code == 0 } }
+    }
+    for id in 0..10u32 { p.fingers(plans[which], [rend.play.Finger { id, phase: .Canceled }]) }
+    wait(mut p, plans[which], 100)
+    assert heard(mut p) == "" && p.touches[..10] == [Touch {}; 10]
+}
+
+// ---- The line ----
+
+priv fn line(text: str) -> Line { let l = Line {}; l.set(text); l }
+priv fn text_of(l: Line) -> str { std.text.from_utf8_lossy(l.view()) }
+
+test "one stroke of delete takes what looks like one letter" {
+    for (text, left) in [("Zoé", "Zo"), ("e\u{301}", ""), ("a👍🏽", "a"), ("👨‍👩‍👧!", "👨‍👩‍👧"), ("x👨‍👩‍👧", "x"), ("🇩🇪🇫🇷", "🇩🇪"), ("a🇩🇪", "a"), ("火", ""), ("❤️", ""), ("", "")] {
+        let l = line(text)
+        assert l.take(.Erase) == (text.len() != 0) && text_of(l) == left && l.caret == l.used
+        // Going over it in both directions takes the same steps.
+        let m = line(text)
+        let _ = m.take(.Caret(-1))
+        assert m.caret.to_u64() == left.len()
+        let _ = m.take(.Caret(1))
+        assert m.caret == m.used
+    }
+}
+
+test "a phrase keeps apart from the words around it" {
+    let l = line("north gate")
+    let _ = l.take(.Caret(-5))
+    assert l.say("the") && text_of(l) == "north the gate" && l.caret == 9
+    assert l.say("old") && text_of(l) == "north the old gate"
+    let empty = Line {}
+    assert empty.say("Help!") && text_of(empty) == "Help!" && !empty.say("Help!", 9) && text_of(empty) == "Help!"
+}
+
+test "a sentence begins at the start and after its end" {
+    for (text, begins) in [("", true), ("a", false), ("a.", false), ("a. ", true), ("Why?  ", true), ("a, ", false), ("   ", true)] { assert line(text).begins() == begins }
+}
+
+test "a whole line is cut between letters" {
+    let long = "x".repeat(199)
+    long.push("é")
+    let l = line(long)
+    assert l.used == 199 && l.take(.Letter('y')) && !l.take(.Letter('z')) && l.used == 200
+}
+
+test "a line follows the same edits as a list of letters" (seed: u64, mut t: std.Tape) {
+    let l = Line {}
+    let model: Vec<u32> = []
+    let at: u64 = 0
+    let some: [u32; 6] = ['a', ' ', 0xe9, 0x706b, '.', 0x1f600]
+    for step in 0..600 {
+        let used: u64 = 0
+        for c in model { used += utf8(c).1 }
+        match t.pick(5) {
+            0 => { let gone = at > 0; assert l.take(.Erase) == gone; if gone { at -= 1; let _ = model.remove(at)? } },
+            1 => { let _ = l.take(.Caret(-2)); at = at - std.num.min(at, 2) },
+            2 => { let _ = l.take(.Caret(1)); at = std.num.min(at + 1, model.len()) },
+            _ => {
+                let c = some[t.pick(6)]
+                let fits = used + utf8(c).1 <= 40
+                assert l.take(.Letter(c), 40) == fits
+                if fits { model.insert(at, c)?; at += 1 }
+            }
+        }
+        let want = ""
+        for c in model { want.push_char(std.text.Char(c)) }
+        let caret: u64 = 0
+        for c in model[..at] { caret += utf8(c).1 }
+        assert text_of(l) == want && l.caret.to_u64() == caret
+        for b in l.text[l.used.to_u64()..] { assert b == 0 }
+    }
+}
+
+test "amounts stop at the most, and the first digit begins anew" {
+    let a = Amount { value: 407 }
+    for c in "814".chars() { let _ = a.take(.Letter(c), 900) }
+    assert a.value == 814 && a.take(.Letter('0'), 900) && a.value == 900 && !a.take(.Letter('0'), 900)
+    assert a.take(.Erase, 900) && a.value == 90 && !a.take(.Letter('x'), 900)
+    a.set(5000, 900)
+    assert a.value == 900 && a.take(.Letter('7'), 900) && a.value == 7
+    a.set(4294967295, 4294967295)
+    a.typed = 1
+    assert !a.take(.Letter('9'), 4294967295)
+}

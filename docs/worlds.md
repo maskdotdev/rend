@@ -750,6 +750,46 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 - The player cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
 - If another window takes the keyboard, the game hears `.Left`. The Mac player goes on in the same field when its window is back. VoiceOver reads the label, the text and whether a field searches, in the order of the form. The keyboard kinds do nothing on a Mac.
 
+### Draw the keys yourself
+
+A phone's keyboard can take half of the screen. The optional package [`keypad`](../packages/keypad) draws smaller keys inside the game, for letters, amounts or phrases. Its four rows take 184 stage pixels. It works beside the phone's keyboard and does not replace it: with these keys nobody has autocorrection, dictation or a way to write Japanese. [Telegraph](../tests/games/telegraph/src/telegraph.blood) uses all of it and measures how fast somebody is with each of the two.
+
+Name the package in `package.blood` with `Dep { name: "keypad" }`. In `export.json` ask for `"fingers": 10` and for `typing`. Then keep the keys and the line in the world.
+
+```blood
+pad: keypad.Pad = keypad.Pad {}, line: keypad.Line = keypad.Line {}, phone: u32 = 0
+```
+
+```blood
+fn plan(w: World) -> keypad.Plan { keypad.Plan { area: rend.area(0, w.screen.height - w.screen.bottom - 184, w.screen.width, 184) } }
+
+fn fingers(mut w: Self, list: [rend.play.Finger]) { if w.phone == 0 { w.pad.fingers(plan(w), list) } }
+
+fn step(mut w: Self, input: rend.play.Input) {
+    w.pad.tick(plan(w))
+    while w.pad.next() is .Some(press) {
+        if press == .Send { w.send() }
+        if w.line.take(press, 120) { w.pad.capital(w.line.begins()) }
+    }
+}
+
+fn focused(mut w: Self, field: u32) { w.phone = 1; w.pad.rest() }
+fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
+    w.line.set(text)
+    if state != .Editing { w.phone = 0 }
+}
+```
+
+In `draw`, call `w.line.draw` for the line and then `w.pad.draw` with a font from [`./rend font latin`](drawing.md#text). A game with artwork of its own goes through `w.pad.each` and draws every key itself.
+
+- **Keep the line in `fields` while the keys show.** A tap on the line then opens the phone's keyboard, with paste, selection and every language, and `focused` tells you to make room. Somebody with a screen reader or a real keyboard finds the same field. Show a small keyboard at the end of the line, so that people know.
+- **Leave the keys out of `read`.** A control of the reader takes the touches on its place, and then two thumbs are no longer two fingers.
+- Return 0 from `touch`, and let `step` ignore a press inside `plan.holds(x, y)`. For a computer without a touch screen also call `w.pad.mouse(plan, x, y, held)` in `step`. It leaves out the click that a page makes of every touch.
+- `kind: .Amount` has digits, `00`, delete, a key that finishes and three more that reach you as `.Word(0)` to `.Word(2)`, such as the most or half of it. `keypad.Amount` keeps the number. `kind: .Words` has up to eight phrases. `w.line.say` puts one into the line.
+- `layout` is `keypad.QWERTY`, `QWERTZ`, `AZERTY`, `SPANISH`, `PORTUGUESE` or three rows of your own.
+- A letter counts when its finger leaves or the next one lands, so quick thumbs never swap letters. A held letter shows its digit and accents, a held delete goes on, two taps lock shift, and a finger that slides along the space bar moves the place of the next letter.
+- A recording holds the touches and types the same again. It contains what somebody wrote, as with text fields.
+
 ## Let someone read the screen
 
 The web player can put real controls over a canvas. Tab reaches them, a keyboard shows a focus ring and a finger still reaches the picture. On a Mac VoiceOver reads only the [text fields](#let-someone-type) of the native player, and the SDL players have no screen reader support.

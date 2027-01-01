@@ -1,0 +1,110 @@
+namespace telegraph
+
+priv const PHONE_SCREEN: rend.play.Screen = rend.play.Screen { width: 390, height: 844 }
+
+priv fn start(mode: i32) -> World {
+    let w = World {}
+    World.resize(mut w, PHONE_SCREEN)
+    let a = w.choice(mode - 1)
+    click(mut w, a.x + 9, a.y + 9)
+    w
+}
+priv fn click(mut w: World, x: i32, y: i32) {
+    World.step(mut w, rend.play.Input { keys: PRESS | POINT, x: x.to_u32(), y: y.to_u32() })
+    for i in 0..3 { World.step(mut w, rend.play.Input {}) }
+}
+/// A finger on a place, and the click that a page makes of it.
+priv fn tap(mut w: World, x: i32, y: i32) {
+    for (phase, keys) in [(rend.play.Phase.Landed, PRESS | POINT), (.Left, 0)] {
+        World.fingers(mut w, [rend.play.Finger { x, y, phase }])
+        World.step(mut w, rend.play.Input { keys, x: x.to_u32(), y: y.to_u32() })
+    }
+}
+/// Where a key is in parts of the pad, as somebody sees it: the row from the top and the place from the left in thousandths.
+priv fn key(mut w: World, row: i32, across: i32) {
+    let a = w.plan().area
+    tap(mut w, a.x + a.w * across / 1000, a.y + a.h * (2 * row + 1) / 8)
+}
+priv fn letter(mut w: World, c: u32) {
+    let rows: [str; 3] = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    let signs: [str; 3] = ["1234567890", "", "-_+=:;!?"]
+    if c == ' ' { key(mut w, 3, 500); return }
+    if c == ',' { key(mut w, 3, 200); return }
+    if c == '.' { key(mut w, 3, 750); return }
+    let small = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+    for row in 0..3i32 {
+        let i: i32 = 0
+        for each in rows[row.to_u64()].chars() {
+            if each == small { key(mut w, row, if row == 0 { 50 } else if row == 1 { 100 } else { 200 } + i * 100) }
+            i += 1
+        }
+        i = 0
+        for each in signs[row.to_u64()].chars() {
+            if each == c { key(mut w, 3, 50); key(mut w, row, if row == 0 { 50 + i * 100 } else { 53 + i * 106 }); key(mut w, 3, 50) }
+            i += 1
+        }
+    }
+}
+
+test "ten messages through the keys of the game arrive without a mistake" {
+    let w = start(1)
+    assert w.mode == KEYS && w.open()
+    for wire in WIRES {
+        if wire.price != 0 {
+            for c in "${wire.price}".chars() { let n = if c == '0' { 11i32 } else { (c - '1').to_i32() }; key(mut w, if c == '0' { 3 } else { n / 3 }, if c == '0' { 375 } else { 125 + n % 3 * 250 }) }
+            assert w.price.value == wire.price
+            key(mut w, 3, 875)
+        } else {
+            for c in wire.text.chars() { letter(mut w, c) }
+            assert w.line.view() == std.bytes.of_str(wire.text)
+            key(mut w, 3, 900)
+        }
+    }
+    assert w.mode == PICK && w.scores[0].sent == 10 && w.scores[0].wrong == 0 && w.scores[1].sent == 0
+}
+
+test "ten messages through the keyboard of the phone" {
+    let w = start(2)
+    for wire in WIRES {
+        World.focused(mut w, if wire.price != 0 { PRICE } else { LINE })
+        if wire.price != 0 { World.typed(mut w, PRICE, "${wire.price}", .Finished) }
+        else { World.typed(mut w, LINE, wire.text[..3], .Editing); World.typed(mut w, LINE, wire.text[1..], .Finished) }
+        World.step(mut w, rend.play.Input {})
+    }
+    assert w.mode == PICK && w.scores[1].sent == 10 && w.scores[1].wrong == 7
+}
+
+test "the keys make room for the phone's and go on where it stopped" {
+    let w = start(1)
+    letter(mut w, 'O')
+    let high = w.box().y
+    World.focused(mut w, LINE)
+    assert !w.open() && w.box().y > high
+    // The window gets smaller while the keyboard is up, and a finger there is no key.
+    World.resize(mut w, rend.play.Screen { width: 390, height: 430 })
+    tap(mut w, 200, 400)
+    World.typed(mut w, LINE, "On mé", .Editing)
+    World.typed(mut w, LINE, "On mé", .Left)
+    World.resize(mut w, PHONE_SCREEN)
+    assert w.open() && w.box().y == high
+    letter(mut w, 'y')
+    assert w.line.view() == std.bytes.of_str("On méy")
+}
+
+test "phrases fill the line, and every screen has room for all of it" {
+    let w = start(1)
+    let chip = w.chip(0)
+    click(mut w, chip.x + 5, chip.y + 5)
+    assert w.phrases == 1
+    key(mut w, 0, 750)
+    assert w.line.view() == std.bytes.of_str("On my way")
+    for (width, height) in [(300i32, 300i32), (320, 568), (390, 844), (844, 390), (1400, 1400)] {
+        World.resize(mut w, rend.play.Screen { width, height, bottom: 21 })
+        let (pad, line) = (w.plan().area, w.box())
+        assert pad.x >= 0 && pad.x + pad.w <= width && pad.y + pad.h <= height - 21 && line.y > 0 && line.y + line.h < pad.y
+    }
+}
+
+test "mistakes are counted in letters" {
+    for (sent, wrong) in [("On my way", 0u32), ("on my WAY  ", 0), ("On y way", 1), ("Onn my wya", 3), ("", 9)] { assert apart("On my way", sent) == wrong }
+}
