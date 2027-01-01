@@ -7,14 +7,14 @@ priv struct ArtMade { dir: str, module: str }
 /// "from" selects a recipe or a variant whose recipe.json names the common painter.
 /// Neither a game's manifest nor a link can select a program outside this checkout.
 priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if from.len() > 48 || !media_name(from, "_") { fail kiln.base.Invalid { message: "Invalid artwork recipe name" } }
+    if from.len() > 48 || !kiln.art.media_name(from, "_") { fail kiln.base.Invalid { message: "Invalid artwork recipe name" } }
     let alias = "examples/$from/recipe.json"
     let name = from.clone()
     if path_exists("$root/$alias") {
         if !art_plain(root, alias) { fail kiln.base.Invalid { message: "$alias must belong to this checkout, without links" } }
         let link = kiln.base.parse_settings(path_read("$root/$alias")?)?
         name = kiln.base.text(link, "package")
-        if link.len() != 1 || name.len() > 48 || !media_name(name, "_") { fail kiln.base.Invalid { message: "$alias needs a local recipe package" } }
+        if link.len() != 1 || name.len() > 48 || !kiln.art.media_name(name, "_") { fail kiln.base.Invalid { message: "$alias needs a local recipe package" } }
     }
     let package = "examples/$name/recipe/package.blood"
     if !path_exists("$root/$package") || !art_plain(root, package) {
@@ -22,17 +22,6 @@ priv fn art_package(root: str, from: str) -> str needs { std.sys.Fs } fails { ki
     }
     name
 }
-
-// Keep unrelated commands out of the program and its cache key. These files
-// compile together as the projects library in each recipe's private workspace.
-priv const ART_PACKER: [str; 26] = [
-    "media_recipe", "recipe_api", "texture", "packet_bytes", "packet_cells", "packet_cue", "packet_distance",
-    "packet_empty", "packet_filter", "packet_fit", "packet_fonts", "packet_glyph", "packet_kern", "packet_letters",
-    "packet_page", "packet_palette", "packet_parts", "packet_plate", "packet_rans", "packet_recipe",
-    "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_webp", "packet_woff"
-]
-
-priv const ART_MANIFEST: str = "Package { name: \"projects\", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random], deps: [Dep { name: \"kiln.base\" }, Dep { name: \"kiln.codec\" }] }\n"
 
 /// Compile only this recipe and its libraries. The game's code, renderer and
 /// local source art do not belong to the program and never invalidate it.
@@ -45,17 +34,8 @@ priv fn art_program(root: str, name: str) -> str
     if manifest.contains("\"brush\"") || manifest.contains("\"fonts\"") { packages.push("tools/art/fonts") }
     if path_exists("$root/examples/$name/art/painter/package.blood") { packages.push("examples/$name/art/painter") }
     else if path_exists("$root/examples/$name/art/package.blood") { packages.push("examples/$name/art") }
-    for package in ["tools/kiln/base", "tools/kiln/codec"] { packages.push(package.clone()) }
+    for package in ["tools/kiln/base", "tools/kiln/codec", "tools/kiln/art"] { packages.push(package.clone()) }
     let files = kernel_packages(root, packages)?
-    let tool = "tools/export/projects"
-    packages.push(tool.clone())
-    files.insert("workspace.blood", stage_workspace(packages))
-    // The packer is a part of that package and needs less than the whole.
-    files.insert("$tool/package.blood", ART_MANIFEST.clone())
-    for part in ART_PACKER {
-        let path = "$tool/src/$part.blood"
-        files.insert(path.clone(), path_read("$root/$path")?)
-    }
     kernel_built(root, Kernel { home: "$name/recipe", title: "$name artwork", files, entry: "${name}_recipe.main",
         target: "program", args: [], output: "prepare" })?
 }

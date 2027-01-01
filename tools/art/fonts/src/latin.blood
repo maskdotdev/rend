@@ -46,7 +46,7 @@ priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book ne
         let codes: Vec<u64> = []
         let rest: Vec<u64> = []
         for c in missing.view_of() {
-            if projects.tt_id(map,c)? == 0 { rest.push(c) } else { codes.push(c) }
+            if kiln.art.tt_id(map,c)? == 0 { rest.push(c) } else { codes.push(c) }
         }
         if codes.is_empty() { continue }
         missing = move rest
@@ -60,7 +60,7 @@ priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book ne
         for c in more.chars() { if missing.contains(c.to_u64()) { msg.push_char(std.text.Char(32)); msg.push_char(c) } }
         fail bad(msg)
     }
-    let data = projects.glyph_batch(batch.view_of())?
+    let data = kiln.art.glyph_batch(batch.view_of())?
     let above = word(data,4)
     let total = above+((65536-word(data,8))&65535)
     if total == 0 { fail broken() }

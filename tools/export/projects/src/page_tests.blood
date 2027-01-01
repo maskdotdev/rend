@@ -331,7 +331,7 @@ priv fn page_driven(mut c: Chrome, url: str) needs { std.sys.Fs, std.sys.Process
     c.press(tab, "v")?
     page_want("the key", c.say(tab, "key")?, "KeyV,v,true")?
     page_want("the file", std.text.from_utf8_lossy(c.save()?).clone(), "saved")?
-    let shown = texture_png(c.shot(tab, [320, 200])?, "the page")?
+    let shown = kiln.art.texture_png(c.shot(tab, [320, 200])?, "the page")?
     page_want("the picture", "${shown.width} ${shown.height} ${shown.pixels[0] & 0xffffff}", "320 200 ${0x5e3c1au32}")?
     c.size(tab, [200, 100])?
     c.until(tab, "[innerWidth, innerHeight].join()", "200,100")?

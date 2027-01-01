@@ -114,8 +114,8 @@ priv fn export_shows(one: [Vec<u8>], two: [Vec<u8>]) -> bool {
     if one.len() != two.len() { return false }
     for i in 0..one.len() {
         if one[i] == two[i] { continue }
-        let left = export_colors(one[i]) ?? return false
-        let right = export_colors(two[i]) ?? return false
+        let left = kiln.art.atlas_page(one[i]) ?? return false
+        let right = kiln.art.atlas_page(two[i]) ?? return false
         if left.width != right.width || left.height != right.height || left.pixels.len() != right.pixels.len() { return false }
         for j in 0..left.pixels.len() { if left.pixels[j] != right.pixels[j] && export_card(left.pixels[j]) != export_card(right.pixels[j]) { return false } }
     }

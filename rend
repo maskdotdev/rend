@@ -512,9 +512,7 @@ build_projects() {
 
 # Font generation alone needs the locked Blood Brotli decoder.
 select_fonts() {
-    project_homes
-    # shellcheck disable=SC2086
-    key=$(toolchain=$blood_version fingerprint tools/art/fonts $homes) || die 'could not read font sources'
+    key=$(toolchain=$blood_version fingerprint tools/art/fonts tools/kiln/base tools/kiln/codec tools/kiln/art) || die 'could not read font sources'
     fonts=$state/fonts/$key/fonts
 }
 

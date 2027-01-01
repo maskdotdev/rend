@@ -337,7 +337,7 @@ priv fn portable_backdrop(page: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
         fail kiln.base.invalid("Invalid portable backdrop")
     }
     // This kind of WebP has no alpha. A painted room needs a filter for each row to become small.
-    let picture = recipe_webp("The backdrop", page)?
+    let picture = kiln.art.recipe_webp("The backdrop", page)?
     let data = std.bytes.Bytes.with_capacity(8 + picture.pixels.len() * 3)
     data.push_u32_le(picture.width.to_u32())
     data.push_u32_le(picture.height.to_u32())
@@ -346,7 +346,7 @@ priv fn portable_backdrop(page: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
         data.push_byte((pixel >> 8 & 255).to_u8())
         data.push_byte((pixel >> 16 & 255).to_u8())
     }
-    sheet_rows(picture.width, picture.height, png_rows(data.view_of())?, 3)
+    kiln.art.sheet_rows(picture.width, picture.height, kiln.art.png_rows(data.view_of())?, 3)
 }
 
 /// Writes the icon of an app: the picture in the game's folder, the largest one in its Mac icon or one with its first letter.
@@ -356,7 +356,7 @@ priv fn portable_icon(root: str, project: std.json.Value, to: str)
     let own = "${kiln.base.path_resolve(root, kiln.base.text(project, "home"))}/assets/icon.png"
     if path_exists(own) { export_copy(own, to)?; return }
     let png: Vec<u8> = if kiln.base.truthy(kiln.base.field(project, "icon")) { portable_largest(player_bytes(art_icon(root, project)?)?) } else { [] }
-    live_write(to, sheet_png(1024, 1024, icon_rgb(png)?, 3))?
+    live_write(to, sheet_png(1024, 1024, kiln.art.icon_rgb(png)?, 3))?
 }
 
 /// The largest square PNG of up to 1024 pixels in a Mac icon, or nothing.

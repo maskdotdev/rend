@@ -1,0 +1,57 @@
+namespace kiln.art
+
+// Outlined capitals use 8x coverage. Expand each filled run by a disk,
+// including into counters, before resolving it over the dark stroke.
+priv fn letter_outline(mask: [u8], width: u64, height: u64, radius: f64, fit: f64) -> Vec<u8> {
+    let border = Vec.filled<u8>(mask.len(),0)
+    let r = radius.to_u64()
+    let reach = [std.f64.floor(std.f64.sqrt(radius*radius-(i*i).to_f64())*fit+0.5).to_u64() for i in 0..r+1]
+    for y in 0..height {
+        let x = 0u64
+        let row = y*width
+        while x < width {
+            if x%8 == 0 && mask[(row+x)/8] == 0 { x += 8; continue }
+            if mask[(row+x)/8] & (1u8<<(x%8).to_u8()) == 0 { x += 1; continue }
+            let start = x
+            while x < width && mask[(row+x)/8] & (1u8<<(x%8).to_u8()) != 0 { x += 1 }
+            for j in y.saturating_sub(r)..std.num.min(height,y+r+1) {
+                let pad = reach[if y < j { j-y } else { y-j }]
+                glyph_span(mut border,j*width+start.saturating_sub(pad),j*width+std.num.min(width,x+pad))
+            }
+        }
+    }
+    border
+}
+priv fn letter_count(byte: u8) -> u64 {
+    let n = byte.to_u64()
+    n -= (n>>1)&85
+    n = (n&51)+((n>>2)&51)
+    (n+(n>>4))&15
+}
+priv fn letter_draw(mut shape: TTShape, scale: f64, advance: u64, w: u64, h: u64, mut out: std.bytes.Bytes) fails { kiln.base.Invalid } {
+    let edge = std.num.max(2.0f64,h.to_f64()/9.0)
+    let step = advance.to_f64()*scale
+    let fit = if step > w.to_f64()-edge { (w.to_f64()-edge)/step } else { 1.0f64 }
+    let measured = std.num.max(1.0f64,std.f64.floor(step*fit+edge*0.35+0.5))
+    for v in [w,h,measured.to_u64(),0] { out.push_u32_le(v.to_u32()) }
+    for i in 0..shape.points.len() {
+        shape.points[i].x = (edge*0.5+shape.points[i].x*scale*fit)*8.0
+        shape.points[i].y = h.to_f64()*0.79-shape.points[i].y*scale
+    }
+    let fill = glyph_bits(shape,8*w,8*h)?
+    let border = letter_outline(fill,8*w,8*h,4.0*edge,fit)
+    for y in 0..h {
+        for x in 0..w {
+            let ink = 0u64
+            let alpha = 0u64
+            for dy in 0..8 {
+                let i = (y*8+dy)*w+x
+                ink += letter_count(fill[i])
+                alpha += letter_count(border[i])
+            }
+            if alpha == 0 { out.push_u32_le(0); continue }
+            for tint in [26u64,11,22] { out.push_byte(((255*ink+tint*(alpha-ink)+alpha/2)/alpha).to_u8()) }
+            out.push_byte(((alpha*255+32)/64).to_u8())
+        }
+    }
+}

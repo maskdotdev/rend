@@ -11,12 +11,12 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec
     let chunks: Vec<Vec<u8>> = []
     if format < 1 || format > 3 || (stream && (sharp || format == 2)) { fail kiln.base.invalid("Invalid GPU page format") }
     let image = if input.len() >= 4 && kiln.base.has_text(input,0,"RIFF") {
-        web_chunks("GPU picture",input,layout == 3,mut chunks)?
-    } else { texture_png(input,"GPU picture")? }
+        kiln.art.web_chunks("GPU picture",input,layout == 3,mut chunks)?
+    } else { kiln.art.texture_png(input,"GPU picture")? }
     let w = image.width
     let h = image.height
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w%32 != 0 || h%32 != 0 {
-        if stream && layout != 4 { return native_page(input,false)? }
+        if stream && layout != 4 { return kiln.art.native_page(input,false)? }
         return input.to_vec()
     }
     let step = std.num.min(h,196608/w/32*32)
@@ -67,7 +67,7 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec
     // pixels and VP8 row boundaries. Keep the original on a tie.
     let body = std.bytes.Bytes.into_vec(move out)
     if layout == 3 {
-        let plain = stream_image(image,chunks,false)?
+        let plain = kiln.art.stream_image(image,chunks,false)?
         if plain.len() <= body.len() { body = move plain }
     }
     if layout == 4 && input.len() <= body.len() { body = input.to_vec() }
@@ -91,7 +91,7 @@ priv fn pack_mip(page: [u8], width: u64, mut out: std.bytes.Bytes) {
     let start = 0u64
     while start < page.len() {
         let end = std.num.min(start+step,page.len())
-        stream_record(stream_zlib(page[start..end]),mut out)
+        kiln.art.stream_record(kiln.art.stream_zlib(page[start..end]),mut out)
         start = end
     }
 }

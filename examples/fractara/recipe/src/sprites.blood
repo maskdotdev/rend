@@ -1,12 +1,12 @@
 namespace fractara_recipe
 
-priv fn image(mut inputs: Vec<str>, path: str) -> projects.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn image(mut inputs: Vec<str>, path: str) -> kiln.art.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
     inputs.push(path.clone())
     brush.load(path)?
 }
 
 /// The item atlases are grids of square cells. Check both dimensions before taking a slice.
-priv fn cell(sheet: projects.Texture, cols: u64, rows: u64, col: u64, row: u64) -> projects.Texture fails { kiln.base.Invalid } {
+priv fn cell(sheet: kiln.art.Texture, cols: u64, rows: u64, col: u64, row: u64) -> kiln.art.Texture fails { kiln.base.Invalid } {
     let side = sheet.width / cols
     if side * cols != sheet.width || side * rows != sheet.height {
         fail kiln.base.Invalid { message: "Fractara item sheet layout changed" }
@@ -15,13 +15,13 @@ priv fn cell(sheet: projects.Texture, cols: u64, rows: u64, col: u64, row: u64) 
 }
 
 /// Paint all layers at the rig's registration size. Trimming them separately would move the sword and face.
-priv fn layer(mut dst: projects.Texture, src: projects.Texture) {
+priv fn layer(mut dst: kiln.art.Texture, src: kiln.art.Texture) {
     if src.width == 256 && src.height == 256 { brush.draw(mut dst, src, 0, 0) }
     else { brush.draw(mut dst, brush.resized(src, 0, 0, src.width, src.height, 256, 256), 0, 0) }
 }
 
-priv fn character(mut atlas: projects.Texture, mut inputs: Vec<str>, art: str, body: projects.Texture,
-    weapon: projects.Texture, briar: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn character(mut atlas: kiln.art.Texture, mut inputs: Vec<str>, art: str, body: kiln.art.Texture,
+    weapon: kiln.art.Texture, briar: bool) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let id = if briar { "female-body-4" } else { "male-body-2" }
     let rig = "$art/character-rig/otherglass-v1"
     let back = image(mut inputs, "$rig/hair-back/$id.png")?
@@ -46,7 +46,7 @@ priv fn character(mut atlas: projects.Texture, mut inputs: Vec<str>, art: str, b
     }
 }
 
-priv fn sprites(mut atlas: projects.Texture, mut inputs: Vec<str>, checkout: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+priv fn sprites(mut atlas: kiln.art.Texture, mut inputs: Vec<str>, checkout: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let art = "$checkout/assets/runtime-source"
     let public = "$checkout/packages/client/public/sprites"
     let body = image(mut inputs, "$art/character-rig/modular-v1/body.png")?

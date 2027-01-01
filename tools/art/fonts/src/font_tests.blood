@@ -24,7 +24,7 @@ test "font digits skip the escape character and never truncate a cell" {
 
 test "a stock letter grid replaces its gutters and leaves the rest of the image alone" {
     provide { std.sys.Host } {
-        let image = projects.Texture { width:364, height:114, pixels:Vec.filled<u32>(364*114,0x5d5d5d5d) }
+        let image = kiln.art.Texture { width:364, height:114, pixels:Vec.filled<u32>(364*114,0x5d5d5d5d) }
         let path = "tools/art/strikes/cinzel-latin-900-normal.woff2"
         let table = stamp_letters(mut image,path,2,3,20,27,18)?
         assert table.contains("6, 7, 9, 14, 14, 17, 18, 6, 11, 11,")

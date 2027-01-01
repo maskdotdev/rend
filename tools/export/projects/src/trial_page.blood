@@ -315,7 +315,7 @@ priv fn page_shown(mut p: TrialPage, frames: u64) -> Option<(u64, u64, Vec<u8>)>
     let shot = try { page_screenshot(mut p)? }
     page_look(mut p, alone.replace("ALONE", "false"), PAGE_ANSWER)?
     let png = shot?
-    let picture = texture_png(png, "the screenshot")?
+    let picture = kiln.art.texture_png(png, "the screenshot")?
     if picture.width != width || picture.height != height { return .None }
     let seen: Vec<u8> = Vec.with_capacity(4 * width * height)
     for word in picture.pixels { seen.push_u32_le(word) }

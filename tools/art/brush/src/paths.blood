@@ -27,7 +27,7 @@ priv fn crossings(mut hits: Vec<(f64,i64)>, points: [(f64,f64)], y: f64) {
     }
 }
 
-pub fn polygon(mut dst: projects.Texture, points: [(f64,f64)], paint: Paint) {
+pub fn polygon(mut dst: kiln.art.Texture, points: [(f64,f64)], paint: Paint) {
     if points.len() < 3 { return }
     let (left,top) = points[0]
     let (right,bottom) = (left,top)
@@ -86,7 +86,7 @@ priv fn normal(a: (f64,f64), b: (f64,f64)) -> (f64,f64) {
 
 /// Offset both sides in one outline. The two connecting edges of a
 /// closed stroke coincide in reverse order and cancel in the winding.
-pub fn stroke(mut dst: projects.Texture, points: [(f64,f64)], width: f64, closed: bool, paint: Paint) {
+pub fn stroke(mut dst: kiln.art.Texture, points: [(f64,f64)], width: f64, closed: bool, paint: Paint) {
     if points.len() < 2 || width <= 0.0 { return }
     let n = points.len()
     if closed && points[0] == points[n-1] { n -= 1 }
@@ -131,7 +131,7 @@ pub fn arc(cx: f64, cy: f64, rx: f64, ry: f64, start: f64, end: f64) -> Vec<(f64
     out
 }
 
-pub fn ellipse(mut dst: projects.Texture, cx: f64, cy: f64, rx: f64, ry: f64, angle: f64, paint: Paint) {
+pub fn ellipse(mut dst: kiln.art.Texture, cx: f64, cy: f64, rx: f64, ry: f64, angle: f64, paint: Paint) {
     let co = std.f64.cos(angle)
     let si = std.f64.sin(angle)
     let path: Vec<(f64,f64)> = []

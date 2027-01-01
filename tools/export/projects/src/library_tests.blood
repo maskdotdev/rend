@@ -43,10 +43,10 @@ priv fn album_color(p: AlbumPicture, x: u64, y: u64) -> u32 {
     ((base[0] + light) | base[1] + light << 8 | base[2] + light << 16 | alpha << 24).to_u32()
 }
 
-priv fn album_texture(p: AlbumPicture) -> Texture {
+priv fn album_texture(p: AlbumPicture) -> kiln.art.Texture {
     let pixels = Vec.with_capacity<u32>(p.width * p.height)
     for y in 0..p.height { for x in 0..p.width { pixels.push(album_color(p, x, y)) } }
-    Texture { width: p.width, height: p.height, pixels }
+    kiln.art.Texture { width: p.width, height: p.height, pixels }
 }
 
 /// The files are written from the formula. When it changes, this leaves new ones in .rend/album to copy.
@@ -57,11 +57,11 @@ test "album: every file has the colors of its formula" {
         for p in album_pictures() {
             let want = album_texture(p)
             let file = "$ALBUM/pictures/${p.name}.png"
-            let same = path_exists("$root/$file") && export_colors(player_bytes("$root/$file")?)?.pixels == want.pixels
+            let same = path_exists("$root/$file") && kiln.art.atlas_page(player_bytes("$root/$file")?)?.pixels == want.pixels
             if same { continue }
             let made = "$root/.rend/album/${p.name}.png"
             std.sys.Fs.make_dir_all(made[..made.rfind("/") ?? 0])?
-            std.sys.Fs.write_atomic(made, png_file(want)?)?
+            std.sys.Fs.write_atomic(made, kiln.art.png_file(want)?)?
             wrong.push(p.name.clone())
         }
         if !wrong.is_empty() { fail kiln.base.Invalid { message: "Copy .rend/album to $ALBUM/pictures: ${std.text.join(wrong, " ")}" } }
@@ -79,7 +79,7 @@ priv fn album_named(names: str) -> str needs { std.sys.Fs } fails { std.sys.IoEr
     for name in names.split("|") {
         let file = "/work/games/x/art/$name"
         std.sys.Fs.make_dir_all(file[..file.rfind("/") ?? 0].clone())?
-        let png = try { png_file(Texture { width: 4, height: 3, pixels: Vec.filled(12, 0xff204060u32) })? } catch { kiln.base.Invalid { .. } => [] }
+        let png = try { kiln.art.png_file(kiln.art.Texture { width: 4, height: 3, pixels: Vec.filled(12, 0xff204060u32) })? } catch { kiln.base.Invalid { .. } => [] }
         std.sys.Fs.write_atomic(file, png)?
     }
     let project = std.json.Value.parse(r#"{"library":{"folder":"games/x/art","memoryMiB":64}}"#) ?? .Null

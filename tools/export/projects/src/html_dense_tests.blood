@@ -83,7 +83,7 @@ test "artwork for a download opens to the block of a preview" {
         let atlas = export_noise(32, 32, 9)
         // A block has whole words before its footer.
         let rest = Vec.filled<u8>((4 - (letters.len() + atlas.len()) % 4) % 4, 0)
-        let packed = packet_compress(export_block(std.text.from_utf8_lossy(letters), atlas, rest, 0))
+        let packed = kiln.art.compress(export_block(std.text.from_utf8_lossy(letters), atlas, rest, 0))
         let quick = pages_lighter(pages, packed, false)?
         let dense = pages_lighter(pages, packed, true)?
         assert dense.len() < quick.len() && quick.len() <= packed.len()
@@ -97,10 +97,10 @@ test "the black picture of a game without artwork keeps the bytes that a page kn
     provide { std.sys.MemFs } {
         let pages = Pages { folder: "/work/pages", code: "1" }
         let letters = dense_words_text(3000)
-        let empty = packet_empty(8, 8)
-        assert page_smaller(empty)?.len() < empty.len()
+        let empty = kiln.art.empty(8, 8)
+        assert kiln.art.page_smaller(empty)?.len() < empty.len()
         let rest = Vec.filled<u8>((4 - (letters.len() + empty.len()) % 4) % 4, 0)
-        let packed = packet_compress(export_block(std.text.from_utf8_lossy(letters), empty, rest, 0))
+        let packed = kiln.art.compress(export_block(std.text.from_utf8_lossy(letters), empty, rest, 0))
         for dense in [false, true] {
             let block = packet_prefix(pages_lighter(pages, packed, dense)?)?
             let place = pages_atlas(block)?

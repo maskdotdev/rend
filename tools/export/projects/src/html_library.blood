@@ -38,7 +38,7 @@ priv fn library_table(root: str, project: std.json.Value, pictures: [LibraryPict
             for one in pictures {
                 out.push_u32_le(one.id)
                 out.push_u32_le((one.height << 16 | one.width).to_u32())
-                out.push_u32_le(library_average(export_colors(player_bytes("$root/${one.file}")?)?.pixels))
+                out.push_u32_le(library_average(kiln.art.atlas_page(player_bytes("$root/${one.file}")?)?.pixels))
             }
             packet_publish("$dir/table.bin", out.view_of())?
         })?

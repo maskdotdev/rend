@@ -293,10 +293,10 @@ pub fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process
 priv fn Easel.pages(mut e: Easel, block: [u8]) needs { std.sys.Process } fails { kiln.base.Invalid } {
     let at = pages_atlas(block)?
     let pages = pages_list(block[at.from..at.to])?
-    for i in 0..pages.len() { e.texture(PAINT_PAGE, i, export_colors(pages[i])?)? }
+    for i in 0..pages.len() { e.texture(PAINT_PAGE, i, kiln.art.atlas_page(pages[i])?)? }
     let repeats = packet_repeats(block[at.to..at.end])?
     for i in 0..repeats.images.len() {
-        let colors = export_colors(repeats.images[i])?
+        let colors = kiln.art.atlas_page(repeats.images[i])?
         e.say(picture_message(PAINT_REPEAT, colors.pixels.len(), [i, colors.width]))?
         e.say(kiln.base.word_bytes(colors.pixels))?
     }
@@ -308,7 +308,7 @@ priv fn Easel.pages(mut e: Easel, block: [u8]) needs { std.sys.Process } fails {
     for i in 0..e.files.len() { e.say(picture_message(PAINT_PAGE, 0, [e.first + i]))? }
 }
 
-priv fn Easel.texture(mut e: Easel, kind: u32, index: u64, colors: Texture) needs { std.sys.Process } fails { kiln.base.Invalid } {
+priv fn Easel.texture(mut e: Easel, kind: u32, index: u64, colors: kiln.art.Texture) needs { std.sys.Process } fails { kiln.base.Invalid } {
     e.say(picture_message(kind, colors.pixels.len(), [index, colors.width, colors.height]))?
     e.say(kiln.base.word_bytes(colors.pixels))?
 }
@@ -316,7 +316,7 @@ priv fn Easel.texture(mut e: Easel, kind: u32, index: u64, colors: Texture) need
 /// Gives the painter a background when a list first needs it. Most runs show one of many.
 priv fn Easel.background(mut e: Easel, index: u64) needs { std.sys.Process } fails { kiln.base.Invalid } {
     if index >= e.backs.len() || e.backs[index].is_empty() { return }
-    let colors = export_colors(e.backs[index])?
+    let colors = kiln.art.atlas_page(e.backs[index])?
     e.texture(PAINT_BACK, index, colors)?
     e.backs[index] = []
 }
@@ -338,6 +338,6 @@ priv fn Easel.fresh(mut e: Easel, list: [u8]) needs { std.sys.Fs, std.sys.Proces
         if id == 0 { e.say(picture_message(PAINT_PAGE, 0, [e.first + i]))?; continue }
         let file = kiln.base.item(kiln.base.field(kiln.base.field(e.project, "pictures"), "files"), id - 1).as_str() ?? ""
         if file == "" { fail kiln.base.Invalid { message: "Unknown picture $id. Check pictures.files." } }
-        e.texture(PAINT_PAGE, e.first + i, export_colors(player_bytes("${e.root}/$file")?)?)?
+        e.texture(PAINT_PAGE, e.first + i, kiln.art.atlas_page(player_bytes("${e.root}/$file")?)?)?
     }
 }

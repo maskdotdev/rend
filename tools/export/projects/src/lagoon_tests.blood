@@ -87,7 +87,7 @@ test "lagoon: the tile is what this file makes" {
 priv const LAGOON_SIDE: u64 = 128 // texels of a piece
 
 /// Everything the painter makes, as the atlas of a game without painted pieces: the color of a piece and then its distance.
-priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+priv fn lagoon_atlas(root: str, project: std.json.Value) -> kiln.art.Texture needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let bytes = player_bytes(kernel_built(root, kernel_pieces(root, project)?)?)?
     let m = kiln.wasm.read(bytes)?
     let tile = player_bytes("$root/$LAGOON_TILE")?
@@ -98,7 +98,7 @@ priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.
     let (machine, bench) = piece_bench(m, bytes, order, [tile.len().to_u32()])?
     let files: Vec<Vec<u8>> = [move tile]
     let _ = piece_gather(m, mut machine, mut bench, 1, files)?
-    let out = Texture { width: 16 * LAGOON_SIDE, height: 2 * LAGOON_SIDE, pixels: Vec.filled(32 * LAGOON_SIDE * LAGOON_SIDE, 0u32) }
+    let out = kiln.art.Texture { width: 16 * LAGOON_SIDE, height: 2 * LAGOON_SIDE, pixels: Vec.filled(32 * LAGOON_SIDE * LAGOON_SIDE, 0u32) }
     for place in 0..16u64 {
         std.bytes.store_u32_le_slice(mut machine.memory, bench.order + 4, place.to_u32())
         let color = piece_paint(m, mut machine, bench, 1, 0, LAGOON_SIDE, LAGOON_SIDE)?
@@ -162,7 +162,7 @@ priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs {
     let made = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$made/game.wasm")?
     let game = Pond { root: root.clone(), project: html_sized(project, made)?, module: kiln.wasm.read(bytes)?, bytes }
-    packet_publish("$dir/atlas.png", png_file(lagoon_atlas(root, project)?)?)?
+    packet_publish("$dir/atlas.png", kiln.art.png_file(lagoon_atlas(root, project)?)?)?
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?
     if night { flat = Pond { project: kiln.base.without(project, ["pieces"]), ..move flat } }

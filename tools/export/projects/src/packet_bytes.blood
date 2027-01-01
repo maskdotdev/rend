@@ -1,9 +1,0 @@
-namespace projects
-
-/// The length of `raw` in bytes, then one zlib stream. Every player unpacks its artwork from this.
-pub fn packet_compress(raw: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for shift in [0u64, 8, 16, 24] { out.push(((raw.len() >> shift) & 255).to_u8()) }
-    let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)
-    out
-}

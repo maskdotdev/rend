@@ -77,7 +77,7 @@ pub fn Easel.clear(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Process
 
 pub fn Easel.fetch(mut e: Easel, more: [LibraryPicture]) needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     for one in more {
-        let colors = export_colors(player_bytes("${e.root}/${one.file}")?)?
+        let colors = kiln.art.atlas_page(player_bytes("${e.root}/${one.file}")?)?
         if colors.width != one.width || colors.height != one.height { fail kiln.base.Invalid { message: "${one.file} changed meanwhile" } }
         e.say(picture_message(PAINT_NAMED, colors.pixels.len(), [one.id.to_u64(), one.width, one.height]))?
         e.say(kiln.base.word_bytes(colors.pixels))?

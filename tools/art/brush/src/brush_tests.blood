@@ -8,7 +8,7 @@ test "brush: straight RGBA survives clipping, layering and a PNG round trip" {
     draw(mut dst,src,-1,0)
     // Red contributes 128/255, blue 128*127/255², opacity rounds to 192.
     assert dst.pixels == [0xc05500aau32, 0, 0, 0x800000ff, 0, 0]
-    assert projects.texture_png(projects.png_file(dst)?,"example.png")?.pixels == dst.pixels
+    assert kiln.art.texture_png(kiln.art.png_file(dst)?,"example.png")?.pixels == dst.pixels
     tint(mut dst,rgb(0xff8040))
     assert dst.pixels == [0xc04080ffu32, 0, 0, 0x804080ff, 0, 0]
 }

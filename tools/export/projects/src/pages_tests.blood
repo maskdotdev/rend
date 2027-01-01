@@ -2,14 +2,14 @@
 // a graphics card. The decoders of the players and the encoder in the worker of a page say whether each is right.
 namespace projects
 
-priv fn pages_paint(width: u64, height: u64, color: |u64, u64| -> u32) -> Texture {
+priv fn pages_paint(width: u64, height: u64, color: |u64, u64| -> u32) -> kiln.art.Texture {
     let pixels = Vec.with_capacity<u32>(width * height)
     for y in 0..height { for x in 0..width { pixels.push(color(x, y)) } }
-    Texture { width, height, pixels }
+    kiln.art.Texture { width, height, pixels }
 }
 
 /// A soft disk on nothing. What is empty still has a color in the file, which no card ever sees.
-priv fn pages_disk(red: u32) -> Texture {
+priv fn pages_disk(red: u32) -> kiln.art.Texture {
     pages_paint(64, 40, { x, y =>
         let far = std.f64.sqrt(((x.to_i64() - 32) * (x.to_i64() - 32) + (y.to_i64() - 20) * (y.to_i64() - 20)).to_f64())
         let alpha = std.num.clamp((400.0 - 25.0 * far).to_i64(), 0, 255)
@@ -24,11 +24,11 @@ priv fn pages_packed(pages: [Vec<u8>]) -> Vec<u8> fails { kiln.base.Invalid } {
     for part in parts { out.push_bytes(part) }
     while out.len() % 4 != 0 { out.push_byte(0) }
     for word in [0u64, parts[0].len(), 0, parts[1].len(), parts[2].len(), parts[3].len(), parts[4].len(), 0, 0, 0, 0] { out.push_u32_le(word.to_u32()) }
-    packet_compress(out.view_of())
+    kiln.art.compress(out.view_of())
 }
 
 priv fn pages_said(bytes: [u8]) -> str {
-    try { let _ = mask_page(bytes)?; "" } catch { kiln.base.Invalid { message } => message }
+    try { let _ = kiln.art.mask_page(bytes)?; "" } catch { kiln.base.Invalid { message } => message }
 }
 
 /// The bytes that a stream from the library's own inflater holds. Our writers share no code with it.
@@ -41,13 +41,13 @@ priv fn pages_opened(packed: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
 test "pages: a download gets smaller ones that show the same" {
     provide { std.sys.MemFs } {
         let pages = Pages { folder: "/pages", code: "test" }
-        let one = png_file(pages_disk(250))?
-        let two = png_file(pages_disk(40))?
-        let small = page_smaller(one)?
+        let one = kiln.art.png_file(pages_disk(250))?
+        let two = kiln.art.png_file(pages_disk(40))?
+        let small = kiln.art.page_smaller(one)?
         assert small.len() < one.len() && kiln.base.has_text(small, 8, "WEBP")
         // One that no pipe takes at once. Browsers refuse a file that says another length than it has.
         let seed = 1u32
-        let rough = Texture { width: 256, height: 256, pixels: [] }
+        let rough = kiln.art.Texture { width: 256, height: 256, pixels: [] }
         for _ in 0..256 * 256u64 {
             let color = 0u32
             for shift in [0u32, 8, 16, 24] {
@@ -56,7 +56,7 @@ test "pages: a download gets smaller ones that show the same" {
             }
             rough.pixels.push(color)
         }
-        let large = page_smaller(png_file(rough)?)?
+        let large = kiln.art.page_smaller(kiln.art.png_file(rough)?)?
         let stream = kiln.base.u32_at(large, 16)
         assert large.len() > 100000 && kiln.base.has_text(large, 0, "RIFF") && kiln.base.u32_at(large, 4) == large.len() - 8
         assert large.len() == 20 + stream + stream % 2
@@ -74,10 +74,10 @@ test "pages: a download gets smaller ones that show the same" {
         let first = packet_prefix(pages_packed([one.clone(), two.clone()])?)?
         let other = pages_disk(250)
         other.pixels[20 * 64 + 32] -= 1 // one step of one color in the middle
-        assert !export_alike(first, packet_prefix(pages_lighter(pages, pages_packed([png_file(other)?, two.clone()])?, false)?)?, true)
+        assert !export_alike(first, packet_prefix(pages_lighter(pages, pages_packed([kiln.art.png_file(other)?, two.clone()])?, false)?)?, true)
         other = pages_disk(250)
         other.pixels[0] = 7 // a color under an alpha of 0
-        assert export_alike(first, packet_prefix(pages_lighter(pages, pages_packed([png_file(other)?, two.clone()])?, false)?)?, true)
+        assert export_alike(first, packet_prefix(pages_lighter(pages, pages_packed([kiln.art.png_file(other)?, two.clone()])?, false)?)?, true)
 
         let alone = packet_prefix(pages_packed([one.clone()])?)?
         let changed = alone.clone()
@@ -94,10 +94,10 @@ test "pages: a download gets smaller ones that show the same" {
 
 test "pages: streamed letters carry their alpha and nothing else" {
     let picture = pages_disk(250)
-    let png = png_file(picture)?
-    let mask = mask_page(png)?
-    assert mask_page(png_file(pages_disk(40))?)? == mask
-    assert mask_page(page_smaller(png)?)? == mask
+    let png = kiln.art.png_file(picture)?
+    let mask = kiln.art.mask_page(png)?
+    assert kiln.art.mask_page(kiln.art.png_file(pages_disk(40))?)? == mask
+    assert kiln.art.mask_page(kiln.art.page_smaller(png)?)? == mask
     let raw = pages_opened(mask)?
     assert kiln.base.has_text(raw, 0, "R8D1") && kiln.base.u32_at(raw, 4) == 64 + (40 << 16) && raw.len() == 8 + 64 * 40
     for i in 0..64 * 40u64 {
@@ -105,9 +105,9 @@ test "pages: streamed letters carry their alpha and nothing else" {
         assert raw[8 + i].to_u32() == picture.pixels[i] >> 24
     }
     picture.pixels[0] = picture.pixels[0] & 0xffffff | 127 << 24
-    assert mask_page(png_file(picture)?)? != mask
+    assert kiln.art.mask_page(kiln.art.png_file(picture)?)? != mask
     assert pages_said(png[..24]).contains("Font page")
-    assert pages_said(png_file(pages_paint(9, 8, { _, _ => 0u32 }))?) == "Font page dimensions must be multiples of 8 up to 4096"
+    assert pages_said(kiln.art.png_file(pages_paint(9, 8, { _, _ => 0u32 }))?) == "Font page dimensions must be multiples of 8 up to 4096"
 }
 
 // ---- Blocks for a graphics card ----
@@ -117,7 +117,7 @@ priv const PAGES_HIGH: u64 = 288
 priv const PAGES_SIZE: u64 = PAGES_WIDE * PAGES_HIGH / 64 * 85 // one byte for every pixel of four levels
 
 /// A picture that needs several bands of 64 KiB in its first level. Its first blocks are clear.
-priv fn pages_slope() -> Texture {
+priv fn pages_slope() -> kiln.art.Texture {
     pages_paint(PAGES_WIDE, PAGES_HIGH, { x, y => (x & 255).to_u32() | (y & 255).to_u32() << 8 | 127 << 16 | if x < 4 { 0 } else { 0xff000000u32 } })
 }
 
@@ -155,7 +155,7 @@ test "pages: blocks for a graphics card are those of the worker, once for each o
         let input = reader.room(70000)?
         let output = reader.room(262144)?
         let picture = pages_slope()
-        let png = png_file(picture)?
+        let png = kiln.art.png_file(picture)?
         for format in [1u64, 3] {
             let atlas = bake_gpu(png, format.to_u32(), 0, false)?
             let stream = bake_gpu(png, format.to_u32(), 1, false)?
@@ -212,8 +212,8 @@ test "pages: blocks for a graphics card are those of the worker, once for each o
 }
 
 test "pages: a stream that starts with its small levels has each block once" {
-    let png = png_file(pages_slope())?
-    let plain = native_page(png, false)?
+    let png = kiln.art.png_file(pages_slope())?
+    let plain = kiln.art.native_page(png, false)?
     for format in [1u32, 3] {
         let atlas = bake_gpu(png, format, 0, false)?
         let made = bake_gpu(png, format, 1, true)?
@@ -246,11 +246,11 @@ test "pages: a stream that starts with its small levels has each block once" {
 test "pages: blocks are a choice only where the sides allow them and they make a page smaller" {
     provide { std.sys.Host } {
         // 40 pixels are not a multiple of 32.
-        let odd = png_file(pages_disk(9))?
+        let odd = kiln.art.png_file(pages_disk(9))?
         assert bake_gpu(odd, 1, 0, false)? == odd
-        for early in [false, true] { assert bake_gpu(odd, 3, 1, early)? == native_page(odd, false)? }
+        for early in [false, true] { assert bake_gpu(odd, 3, 1, early)? == kiln.art.native_page(odd, false)? }
         let state = 42u32
-        let dense = Texture { width: 256, height: 128, pixels: [] }
+        let dense = kiln.art.Texture { width: 256, height: 128, pixels: [] }
         for _ in 0..256 * 128u64 {
             let color = 0u32
             for shift in [0u32, 8, 16, 24] {
@@ -259,10 +259,10 @@ test "pages: blocks are a choice only where the sides allow them and they make a
             }
             dense.pixels.push(color)
         }
-        let noise = png_file(dense)?
-        let solid = png_file(pages_paint(32, 32, { _, _ => 0u32 }))?
+        let noise = kiln.art.png_file(dense)?
+        let solid = kiln.art.png_file(pages_paint(32, 32, { _, _ => 0u32 }))?
         for source in [noise.clone(), solid.clone(), player_bytes("tests/games/walk/four.webp")?] {
-            let plain = native_page(source, false)?
+            let plain = kiln.art.native_page(source, false)?
             for format in [1u32, 3] {
                 let baked = bake_gpu(source, format, 1, false)?
                 assert bake_gpu(source, format, 3, false)? == if plain.len() <= baked.len() { plain } else { baked }

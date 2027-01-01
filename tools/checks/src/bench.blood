@@ -266,8 +266,8 @@ priv fn bench_close(b: Bench) needs { std.sys.Fs } {
 // ---- Pictures ----
 
 /// A picture that shows more than an empty stage.
-priv fn pictured(file: str) -> projects.Texture needs { std.sys.Fs } fails { Wrong } {
-    let picture = try { projects.texture_png(bytes_of(file)?, file)? } catch {
+priv fn pictured(file: str) -> kiln.art.Texture needs { std.sys.Fs } fails { Wrong } {
+    let picture = try { kiln.art.texture_png(bytes_of(file)?, file)? } catch {
         kiln.base.Invalid { message } => fail Wrong { message },
         Wrong { message } => fail Wrong { message },
     }

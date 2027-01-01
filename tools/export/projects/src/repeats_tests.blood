@@ -5,7 +5,7 @@
 namespace projects
 
 /// The two pictures of the quilt. They start over without a seam and hold numbers in alpha that nobody may multiply with.
-priv fn quilt_picture(which: u64) -> Texture {
+priv fn quilt_picture(which: u64) -> kiln.art.Texture {
     let pixels: Vec<u32> = []
     for y in 0..64u64 {
         for x in 0..64u64 {
@@ -18,7 +18,7 @@ priv fn quilt_picture(which: u64) -> Texture {
             pixels.push(word)
         }
     }
-    Texture { width: 64, height: 64, pixels }
+    kiln.art.Texture { width: 64, height: 64, pixels }
 }
 
 @overflow(wrap)
@@ -39,7 +39,7 @@ test "repeats: the pictures of the quilt are what this file makes" {
         let root = std.sys.Fs.resolve(".")?
         for (name, which) in [("grain", 0u64), ("weave", 1)] {
             let path = "$root/tests/games/quilt/$name.png"
-            assert texture_png(player_bytes(path)?, name)?.pixels == quilt_picture(which).pixels
+            assert kiln.art.texture_png(player_bytes(path)?, name)?.pixels == quilt_picture(which).pixels
         }
     }
 }
@@ -47,7 +47,7 @@ test "repeats: the pictures of the quilt are what this file makes" {
 // ---- Files and settings ----
 
 /// A picture whose head says this. Nothing here reads further.
-priv fn quilt_png(side: u64, kind: u8 = 6) -> Vec<u8> { let out = packet_empty(side, side); out[25] = kind; out }
+priv fn quilt_png(side: u64, kind: u8 = 6) -> Vec<u8> { let out = kiln.art.empty(side, side); out[25] = kind; out }
 
 priv fn quilt_told(images: [Vec<u8>]) -> str {
     try { let _ = packet_repeated(images, [])?; "" } catch { kiln.base.Invalid { message } => message }
@@ -60,7 +60,7 @@ test "repeats: they stand before the backgrounds, which stay as they are" {
     assert found.images == [quilt_png(64), quilt_png(64)]
     assert packed[found.end..] == back
     // A game without any keeps every byte.
-    for plain in [back.clone(), packet_empty(1, 1), []] { assert packet_repeats(plain)?.end == 0 }
+    for plain in [back.clone(), kiln.art.empty(1, 1), []] { assert packet_repeats(plain)?.end == 0 }
     let bad: Vec<Vec<u8>> = [packed[0..11].to_vec(), packed[0..found.end - 1].to_vec(), packed.clone(), packed.clone(), packed.clone()]
     bad[2][4] = 0
     bad[3][4] = 9
@@ -73,7 +73,7 @@ test "repeats: only squares of one size with four plain channels are taken" {
     assert quilt_told([quilt_png(64)]) == ""
     assert quilt_told([quilt_png(1024)]) == ""
     for side in [32u64, 96, 2048] { assert quilt_told([quilt_png(side)]) == sides }
-    let wide = packet_empty(128, 64)
+    let wide = kiln.art.empty(128, 64)
     wide[25] = 6
     assert quilt_told([wide]) == sides
     assert quilt_told([quilt_png(64), quilt_png(128)]) == "Pictures that repeat need the same size"
@@ -82,7 +82,7 @@ test "repeats: only squares of one size with four plain channels are taken" {
     let whole = quilt_png(64)
     let end = whole[whole.len() - 12..].to_vec()
     let note = std.bytes.Bytes.new()
-    packet_chunk("tEXt", [], mut note)
+    kiln.art.chunk("tEXt", [], mut note)
     note.push_bytes(end)
     for more in [end, [0u8], std.bytes.Bytes.into_vec(move note)] {
         let long = whole.clone()
@@ -91,7 +91,7 @@ test "repeats: only squares of one size with four plain channels are taken" {
     }
     let full = std.bytes.Bytes.new()
     full.push_bytes(whole[..whole.len() - 12])
-    packet_chunk("IEND", [1, 2, 3, 4], mut full)
+    kiln.art.chunk("IEND", [1, 2, 3, 4], mut full)
     assert quilt_told([std.bytes.Bytes.into_vec(move full)]) == "A picture that repeats has data in its last part, which has to be empty. Save it again."
     for cut in [12u64, 11, 1] { assert quilt_told([quilt_png(64), whole[..whole.len() - cut].to_vec()]) == "A picture that repeats is cut short. Save it again." }
 }
@@ -168,7 +168,7 @@ priv struct QuiltStack { copies: Vec<Vec<[f64; 4]>> }
 
 priv fn quilt_four(word: u32) -> [f64; 4] { [(word & 255).to_f64(), ((word >> 8) & 255).to_f64(), ((word >> 16) & 255).to_f64(), (word >> 24).to_f64()] }
 
-priv fn quilt_stack(from: Texture) -> QuiltStack {
+priv fn quilt_stack(from: kiln.art.Texture) -> QuiltStack {
     let copies: Vec<Vec<[f64; 4]>> = [[quilt_four(word) for word in from.pixels]]
     let side = 32u64
     while side > 0 {

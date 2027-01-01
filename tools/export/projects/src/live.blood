@@ -101,9 +101,9 @@ priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { kil
     head.push_bytes([8, 6, 0, 0, 0]) // 8 bits, RGBA, no interlace
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    packet_chunk("IHDR", head.view_of(), mut out)
-    packet_chunk("IDAT", kiln.base.deflated(rows), mut out)
-    packet_chunk("IEND", [], mut out)
+    kiln.art.chunk("IHDR", head.view_of(), mut out)
+    kiln.art.chunk("IDAT", kiln.base.deflated(rows), mut out)
+    kiln.art.chunk("IEND", [], mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 

@@ -24,7 +24,7 @@ test "Foxfire redraws the branch, three crow poses and capitals, leaving every p
         assert std.sys.Fs.read("/out/inputs.json")? == std.bytes.of_str(std.json.encode(inputs))
         let image = brush.load("/out/atlas.png")?
         assert image.width == 1024 && image.height == 512
-        let before = projects.texture_png(original, atlas)?.pixels
+        let before = kiln.art.texture_png(original, atlas)?.pixels
         let source = std.text.from_utf8_lossy(std.sys.Fs.read("/out/letters.blood")?)
         assert source.starts_with("rend.Letters {") && std.text.from_utf8_lossy(scene).contains(source)
         let branch = 0u64

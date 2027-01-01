@@ -1,9 +1,9 @@
 namespace brush
 
-pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let bytes = projects.recipe_read(path)?
-    if !path.ends_with(".webp") { return projects.texture_png(bytes, path)? }
-    let src = projects.recipe_webp(path, bytes)?
+pub fn load(path: str) -> kiln.art.Texture needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    let bytes = kiln.art.recipe_read(path)?
+    if !path.ends_with(".webp") { return kiln.art.texture_png(bytes, path)? }
+    let src = kiln.art.recipe_webp(path, bytes)?
     // The WebP reader used by canvas truncates premultiplied channels.
     // Normalize here so all later draws can use the same rounded filter.
     for i in 0..src.pixels.len() {
@@ -17,7 +17,7 @@ pub fn load(path: str) -> projects.Texture needs { std.sys.Fs } fails { kiln.bas
     src
 }
 
-pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { kiln.base.Invalid } {
+pub fn trim(src: kiln.art.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { kiln.base.Invalid } {
     let left = src.width
     let top = src.height
     let right = 0u64
@@ -36,7 +36,7 @@ pub fn trim(src: projects.Texture, threshold: u32) -> (u64,u64,u64,u64) fails { 
 }
 
 /// Copy a cell without filtering. Pixels beyond the sheet stay clear.
-pub fn crop(src: projects.Texture, x: u64, y: u64, w: u64, h: u64) -> projects.Texture {
+pub fn crop(src: kiln.art.Texture, x: u64, y: u64, w: u64, h: u64) -> kiln.art.Texture {
     let out = sheet(w,h)
     if x >= src.width || y >= src.height { return out }
     let length = std.num.min(w,src.width-x)
@@ -57,29 +57,29 @@ priv fn straight(p: u32) -> u32 {
     pixel
 }
 
-priv fn taps(origin: u64, size: u64, count: u64, extent: u64) -> Vec<projects.FilterTap> {
+priv fn taps(origin: u64, size: u64, count: u64, extent: u64) -> Vec<kiln.art.FilterTap> {
     let scale = count.to_f32()/size.to_f32()
     let inv = 1.0f32/scale
     let offset = origin.to_f32()*scale*inv
-    [projects.filter_sample(std.f32.fma(i.to_f32()+0.5,inv,offset),extent) for i in 0..count]
+    [kiln.art.filter_sample(std.f32.fma(i.to_f32()+0.5,inv,offset),extent) for i in 0..count]
 }
 
 /// The high quality Mitchell filter reads across a crop but clamps to
 /// the sheet. Crop into a fresh sheet first for an isolated tile.
-pub fn resized(src: projects.Texture, x: u64, y: u64, w: u64, h: u64, dw: u64, dh: u64) -> projects.Texture {
+pub fn resized(src: kiln.art.Texture, x: u64, y: u64, w: u64, h: u64, dw: u64, dh: u64) -> kiln.art.Texture {
     let out = sheet(dw,dh)
     if dw == 0 || dh == 0 || w == 0 || h == 0 || src.width == 0 || src.height == 0 { return out }
     let xs = taps(x,w,dw,src.width)
     let ys = taps(y,h,dh,src.height)
     for j in 0..dh {
         for i in 0..dw {
-            out.pixels[j*dw+i] = straight(projects.filter_cover(src,xs[i],ys[j],false,1.0))
+            out.pixels[j*dw+i] = straight(kiln.art.filter_cover(src,xs[i],ys[j],false,1.0))
         }
     }
     out
 }
 
-pub fn fit(mut dst: projects.Texture, src: projects.Texture, x: u64, y: u64, w: u64, h: u64, pad: u64, threshold: u32) fails { kiln.base.Invalid } {
+pub fn fit(mut dst: kiln.art.Texture, src: kiln.art.Texture, x: u64, y: u64, w: u64, h: u64, pad: u64, threshold: u32) fails { kiln.base.Invalid } {
     if 2*pad >= w || 2*pad >= h { fail kiln.base.Invalid { message: "No room inside the sprite padding" } }
     let (sx,sy,sw,sh) = trim(src,threshold)?
     let scale = std.f64.min((w-2*pad).to_f64()/sw.to_f64(), (h-2*pad).to_f64()/sh.to_f64())
@@ -91,7 +91,7 @@ pub fn fit(mut dst: projects.Texture, src: projects.Texture, x: u64, y: u64, w: 
 
 // Bilinear interpolation with a transparent border. A pixel whose center
 // lies just outside the turned image may still be partially covered.
-priv fn bilinear(src: projects.Texture, x: f64, y: f64) -> u32 {
+priv fn bilinear(src: kiln.art.Texture, x: f64, y: f64) -> u32 {
     let left = (x-0.5).floor().to_i64()
     let top = (y-0.5).floor().to_i64()
     let u = x-0.5-left.to_f64()
@@ -120,7 +120,7 @@ priv fn bilinear(src: projects.Texture, x: f64, y: f64) -> u32 {
 
 /// Turn an image about (cx,cy). Its origin in that local coordinate
 /// system is (x,y). Mirror the horizontal axis before rotating.
-pub fn turned(mut dst: projects.Texture, src: projects.Texture, cx: f64, cy: f64, x: f64, y: f64, radians: f64, mirror: bool) {
+pub fn turned(mut dst: kiln.art.Texture, src: kiln.art.Texture, cx: f64, cy: f64, x: f64, y: f64, radians: f64, mirror: bool) {
     if radians == 0.0 && !mirror && cx+x == (cx+x).floor() && cy+y == (cy+y).floor() {
         draw(mut dst,src,(cx+x).to_i64(),(cy+y).to_i64())
         return

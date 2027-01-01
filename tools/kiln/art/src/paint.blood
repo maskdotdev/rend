@@ -1,0 +1,29 @@
+namespace kiln.art
+
+// Icons have a fixed opaque backing and use nearest-neighbor sampling.
+// Work in premultiplied bytes so translucent PNG edges match source-over.
+pub fn icon_rgb(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
+    let out = Vec.filled<u8>(1024*1024*3,0)
+    let glyph = [30u64,17,17,30,20,18,17]
+    let icon = if png.is_empty() { Texture { width:0,height:0,pixels:[] } } else { texture_png(png,"Icon")? }
+    if icon.width != icon.height || icon.width > 1024 { fail kiln.base.invalid("Expected a square PNG icon up to 1024 pixels") }
+    for y in 0..1024 {
+        for x in 0..1024 {
+            let at = 3*(y*1024+x)
+            let p = 0u32
+            if icon.width != 0 {
+                let sx = ((2*x+1)*icon.width-1)/2048
+                let sy = ((2*y+1)*icon.height-1)/2048
+                p = icon.pixels[sy*icon.width+sx]
+            } else if y >= 176 && y < 848 && x >= 272 && x < 752 &&
+                glyph[(y-176)/96] & (16u64>>((x-272)/96)) != 0 { p = 0xff51bcff }
+            let a = p>>24
+            let bg = [25u32,24,46]
+            for c in 0..3 {
+                let v = (p>>(8*c).to_u32())&255
+                out[at+c] = ((v*a+127)/255+(bg[c]*(255-a)+127)/255).to_u8()
+            }
+        }
+    }
+    out
+}

@@ -84,7 +84,7 @@ priv fn opener_strips(root: str, file: [u8], format: u32, trap: bool = false) ->
 
 /// A strip of `rows` rows from `y` as the opener should leave it: premultiplied, filled with the last column and row, and its three
 /// smaller copies, each pixel the mean of four.
-priv fn opener_copies(p: Texture, wide: u64, y: u64, rows: u64) -> Vec<Vec<u32>> {
+priv fn opener_copies(p: kiln.art.Texture, wide: u64, y: u64, rows: u64) -> Vec<Vec<u32>> {
     let first: Vec<u32> = Vec.with_capacity(wide * rows)
     for v in y..y + rows { for u in 0..wide {
         let c = p.pixels[std.num.min(v, p.height - 1) * p.width + std.num.min(u, p.width - 1)]
@@ -112,7 +112,7 @@ priv fn opener_copies(p: Texture, wide: u64, y: u64, rows: u64) -> Vec<Vec<u32>>
 }
 
 /// Whether the opener left the copies of a picture, or with a format the blocks of them. painted_tests.blood says that those are right.
-priv fn opener_same(p: Texture, said: [u8], format: u32) -> bool {
+priv fn opener_same(p: kiln.art.Texture, said: [u8], format: u32) -> bool {
     let more = if format == 0 { 7u64 } else { 31 }
     let (wide, high) = ((p.width + more) & ~more, (p.height + more) & ~more)
     let (at, y) = (0u64, 0u64)
@@ -140,13 +140,13 @@ priv fn opener_same(p: Texture, said: [u8], format: u32) -> bool {
 }
 
 /// Colors that follow from their place, with holes and halves.
-priv fn opener_drawn(width: u64, height: u64) -> Texture {
+priv fn opener_drawn(width: u64, height: u64) -> kiln.art.Texture {
     let pixels = Vec.with_capacity<u32>(width * height)
     for y in 0..height { for x in 0..width {
         let alpha = match (x / 9 + y / 7) % 5 { 0 => 0u64, 1 => (x * 5 + y * 3) % 256, _ => 255 }
         pixels.push((x * 255 / width | y * 255 / height << 8 | (x * x + y) % 256 << 16 | alpha << 24).to_u32())
     } }
-    Texture { width, height, pixels }
+    kiln.art.Texture { width, height, pixels }
 }
 
 /// A lossy file, cropped to `width` and `height` within the last of its blocks, with alpha that is written out in front of it.
@@ -193,25 +193,25 @@ priv fn opener_padded(width: u32, empty: u64) -> Vec<u8> {
     page.push_u32_le(width)
     page.push_u32_le(1)
     page.push_u32_le(4)
-    stream_record(data.view_of(), mut page)
+    kiln.art.stream_record(data.view_of(), mut page)
     std.bytes.Bytes.into_vec(move page)
 }
 
 priv fn opener_checked() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let root = std.sys.Fs.resolve(".") ?? fail kiln.base.Invalid { message: "Run this from the repository" }
     let pages: Vec<Vec<u8>> = []
-    let all: Vec<Texture> = []
+    let all: Vec<kiln.art.Texture> = []
     // Odd sides, one pixel, and strips that end within a record of a file.
     for (w, h) in [(1u64, 1u64), (2048, 3), (3, 2048), (61, 45), (1025, 1026), (2047, 700)] {
         let one = opener_drawn(w, h)
-        pages.push(library_page(png_file(one)?)?)
+        pages.push(kiln.art.library_page(kiln.art.png_file(one)?)?)
         all.push(one)
     }
     // Lossy files, whose rows come sixteen at a time and one record late, and a lossless one with alpha.
     let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
     for bytes in [shrine.clone(), opener_lossy(shrine, 1665, 933), player_bytes("$root/examples/riftfall/assets/lord.webp")?] {
-        pages.push(library_page(bytes)?)
-        all.push(export_colors(bytes)?)
+        pages.push(kiln.art.library_page(bytes)?)
+        all.push(kiln.art.atlas_page(bytes)?)
     }
     assert module_word(pages[6], 12, 0) == 8 && module_word(pages[7], 12, 0) == 8 && module_word(pages[8], 12, 0) == 4
     let file = library_joined(Vec.filled<u8>(12 * pages.len(), 0), pages)?

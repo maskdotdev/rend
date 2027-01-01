@@ -17,13 +17,13 @@ priv fn media_number(number: f64) -> std.json.Value {
 /// `before` is the world one tick earlier, which a game may draw from. `flash` is the first finding as JSON.
 struct ProbeMeter {
     frames: u32 = 0, flash: str = "", from: u32, count: u32, seed: u32, save: str,
-    detector: FlashDetector, before: Vec<u32>, frame: Vec<u32>, lens: MeterLens
+    detector: kiln.art.FlashDetector, before: Vec<u32>, frame: Vec<u32>, lens: MeterLens
 }
 
 fn probe_meter(order: ProbeOrder) -> ProbeMeter {
     let draw = order.count != 0
-    let detector = if draw { flash_new(METER_WIDTH, METER_HEIGHT) } else { flash_new(1, 1) }
-    let lens = if draw { meter_lens(flash_xs(detector), flash_ys(detector)) } else { meter_lens([], []) }
+    let detector = if draw { kiln.art.flash_new(METER_WIDTH, METER_HEIGHT) } else { kiln.art.flash_new(1, 1) }
+    let lens = if draw { meter_lens(kiln.art.flash_xs(detector), kiln.art.flash_ys(detector)) } else { meter_lens([], []) }
     ProbeMeter {
         from: order.from, count: order.count, seed: order.seed, save: "${order.save}.flash",
         detector, before: [], frame: Vec.filled(if draw { meter_words() } else { 0 }, 0u32), lens

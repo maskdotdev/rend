@@ -40,9 +40,9 @@ fn packet_seed() needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
     std.sys.Fs.make_dir_all("/r/g/assets")?
     std.sys.Fs.make_dir_all("/r/.rend")?
     for picture in [("a", 16u64, 8u64), ("b", 8, 24), ("odd", 12, 8), ("sprites", 512, 256), ("stage", 1024, 512), ("large", 2048, 1024), ("wide", 4104, 8), ("flat", 0, 8)] {
-        std.sys.Fs.write("/r/g/${picture.0}.png", packet_empty(picture.1, picture.2))?
+        std.sys.Fs.write("/r/g/${picture.0}.png", kiln.art.empty(picture.1, picture.2))?
     }
-    std.sys.Fs.write("/r/.rend/made.png", packet_empty(24, 24))?
+    std.sys.Fs.write("/r/.rend/made.png", kiln.art.empty(24, 24))?
     std.sys.Fs.write("/r/g/lake.webp", packet_webp(960, 540))?
 }
 
@@ -109,9 +109,9 @@ test "comments go and lines stay" {
 
 test "zeros compress to the bytes of zlib" {
     // Known streams of zlib at level 9 for black RGB scanlines.
-    assert std.text.to_hex(packet_zeros(100)) == "78da6360a03d000000640001"
-    assert std.text.to_hex(packet_zeros(1000)) == "78da63601805a360140c77000003e80001"
-    assert std.text.to_hex(packet_zeros(2 + 258 * 3000 + 120)).starts_with("78daedc13101000000c2a0f54f6d0c1fa000")
+    assert std.text.to_hex(kiln.art.zeros(100)) == "78da6360a03d000000640001"
+    assert std.text.to_hex(kiln.art.zeros(1000)) == "78da63601805a360140c77000003e80001"
+    assert std.text.to_hex(kiln.art.zeros(2 + 258 * 3000 + 120)).starts_with("78daedc13101000000c2a0f54f6d0c1fa000")
 }
 
 test "every size of zeros unpacks again" {
@@ -119,7 +119,7 @@ test "every size of zeros unpacks again" {
     for size in 0..1100u64 { sizes.push(size) }
     for size in 5000..5300u64 { sizes.push(size) }
     for size in sizes {
-        let out = std.compress.deflate.inflate_zlib(packet_zeros(size), std.compress.deflate.Options { max_out: 5 << 20 })?
+        let out = std.compress.deflate.inflate_zlib(kiln.art.zeros(size), std.compress.deflate.Options { max_out: 5 << 20 })?
         let zeros = out.len() == size
         for byte in out { if byte != 0 { zeros = false } }
         assert "${size} ${zeros}" == "${size} true"
@@ -128,7 +128,7 @@ test "every size of zeros unpacks again" {
 
 test "an empty picture is a black RGB PNG" {
     for side in [(1u64, 1u64), (8, 8), (512, 256), (1024, 512)] {
-        let png = packet_empty(side.0, side.1)
+        let png = kiln.art.empty(side.0, side.1)
         assert png.view_of()[0..16] == PACKET_PNG
         assert packet_side(png, 16) == side.0 && packet_side(png, 20) == side.1
         assert std.text.to_hex(png.slice(24, 29)) == "0802000000"
@@ -149,7 +149,7 @@ test "an empty picture is a black RGB PNG" {
         assert at == png.len() && kinds == "IHDRIDATIEND"
     }
     // The checksum of an IEND chunk is the same in every PNG.
-    let small = packet_empty(1, 1)
+    let small = kiln.art.empty(1, 1)
     assert std.text.to_hex(small.slice(small.len() - 12, small.len())) == "0000000049454e44ae426082"
 }
 
@@ -158,28 +158,28 @@ test "each renderer packs its own shaders pictures and material" {
         packet_seed()?
         let sprites = packet_packed("sprites", r#"{"background":"none.png"}"#, "")?
         assert sprites.kind == 1 && sprites.vertex == "sv\n" && sprites.fragment == "sf\n"
-        assert sprites.atlas == packet_empty(512, 256) && sprites.lake.is_empty()
+        assert sprites.atlas == kiln.art.empty(512, 256) && sprites.lake.is_empty()
         assert sprites.material == [0, 0, 0, 0] && sprites.own.is_empty()
 
         // The last of two equal names counts, and a negative zero keeps its sign.
         let stage = packet_packed("stage", r#"{}"#, "")?
         assert stage.kind == 0 && stage.vertex == "tv\n" && stage.fragment == "tf\n"
-        assert stage.atlas == packet_empty(1024, 512) && stage.lake == packet_empty(1, 1)
+        assert stage.atlas == kiln.art.empty(1024, 512) && stage.lake == kiln.art.empty(1, 1)
         assert stage.material == [0x3f800000, 0x3f000000, 0x80000000, 0x40000000]
 
         let own = packet_packed("stage", r#"{"vertex":"own.vert","fragment":["@engine/shaders/stage.frag","a.frag","b.frag"],"material":[0,1.5,0.1,-2],"largeAtlas":true,"atlas":"large.png","background":"lake.webp"}"#, "")?
         assert own.kind == 2 && own.vertex == "ov" && own.fragment == "tf\n\n#line 4\n\na\n#line 4\nb"
-        assert own.atlas == packet_empty(2048, 1024) && own.lake == packet_webp(960, 540)
+        assert own.atlas == kiln.art.empty(2048, 1024) && own.lake == packet_webp(960, 540)
         assert own.material == [0, 0x3fc00000, 0x3dcccccd, 0xc0000000]
 
         let quads = packet_packed("quads", r#"{"quads":16}"#, "")?
         assert quads.kind == 3 && quads.vertex == "qv\n" && quads.fragment == "qf\n"
-        assert quads.atlas == packet_empty(8, 8) && quads.lake == packet_empty(1, 1) && quads.material == [0, 0, 0, 0]
+        assert quads.atlas == kiln.art.empty(8, 8) && quads.lake == kiln.art.empty(1, 1) && quads.material == [0, 0, 0, 0]
 
         let sharp = packet_packed("quads", r#"{"quads":16,"sharp":true,"clips":true,"atlas":["a.png","b.png","a.png"]}"#, "")?
         assert sharp.fragment == "  p1;\n  p2;\nclip\nqf\n" && sharp.material == [1, 0, 0, 0]
-        let a = packet_empty(16, 8)
-        let b = packet_empty(8, 24)
+        let a = kiln.art.empty(16, 8)
+        let b = kiln.art.empty(8, 24)
         assert kiln.base.u32_at(sharp.atlas, 0) == 3 && kiln.base.u32_at(sharp.atlas, 4) == a.len()
         assert kiln.base.u32_at(sharp.atlas, 8) == b.len() && kiln.base.u32_at(sharp.atlas, 12) == a.len()
         assert sharp.atlas.slice(16, 16 + a.len()) == a && sharp.atlas.slice(16 + a.len(), 16 + a.len() + b.len()) == b
@@ -187,7 +187,7 @@ test "each renderer packs its own shaders pictures and material" {
 
         // Only the shared shader has marks.
         let custom = packet_packed("quads", r#"{"quads":16,"fragment":["a.frag"],"background":["a.png","lake.webp"]}"#, ".rend/made.png")?
-        assert custom.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na" && custom.atlas == packet_empty(24, 24)
+        assert custom.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na" && custom.atlas == kiln.art.empty(24, 24)
         // Whoever shows what a compiler says asks for the number of each file. The shared shader has none.
         let two = std.json.Value.parse(packet_game("quads", r#"{"quads":16,"fragment":["a.frag","b.frag"]}"#))?
         assert packet_seen(packet_pack("/r", packet_numbered(two), [], "")?)?.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4 1\n\na\n#line 4 2\nb"
@@ -288,7 +288,7 @@ test "links on a real disk are refused too" {
         let root = temp.path().clone()
         let seen = try {
             media_put(root, PACKET_SHADERS)?
-            std.sys.Fs.write("${root}/g/a.png", packet_empty(8, 8))?
+            std.sys.Fs.write("${root}/g/a.png", kiln.art.empty(8, 8))?
             std.sys.Fs.symlink("${root}/g/a.png", "${root}/g/link.png")?
             let plain = packet_told(root, packet_game("quads", r#"{"quads":1,"atlas":"a.png"}"#), [], "")?
             let linked = packet_told(root, packet_game("quads", r#"{"quads":1,"atlas":"link.png"}"#), [], "")?
@@ -302,15 +302,15 @@ test "links on a real disk are refused too" {
 test "pictures and shaders that no player takes are refused" {
     provide { std.sys.MemFs } {
         packet_seed()?
-        let short = packet_empty(8, 8)
+        let short = kiln.art.empty(8, 8)
         std.sys.Fs.write("/r/g/short.png", short.slice(0, 31))?
         std.sys.Fs.write("/r/g/text.png", std.bytes.of_str("x".repeat(40)))?
         let cut = packet_webp(8, 8)
         cut.push(0)
         std.sys.Fs.write("/r/g/cut.webp", cut)?
         std.sys.Fs.write("/r/g/none.webp", packet_webp(0, 8))?
-        let heavy = packet_empty(1024, 512)
-        let heavier = packet_empty(8, 8)
+        let heavy = kiln.art.empty(1024, 512)
+        let heavier = kiln.art.empty(8, 8)
         while heavy.len() <= 4 << 20 { heavy.push(0) }
         while heavier.len() <= 12 << 20 { heavier.push(0) }
         std.sys.Fs.write("/r/g/heavy.png", heavy)?
@@ -385,13 +385,13 @@ test "the repository's own shaders and games pack" {
 test "prepared streams keep their bytes but always announce a byte length" {
     let raw = [1u8,2,3,4,5,6,7,8]
     let words = packet_wrapped(raw, 2)
-    assert packet_prepared(mut words)? == 8
+    assert kiln.art.prepared(mut words)? == 8
     assert words == packet_wrapped(raw, 8)
-    assert packet_prepared(mut words)? == 8
+    assert kiln.art.prepared(mut words)? == 8
     words.push(0)
-    assert (packet_prepared(mut words) ?? 0) == 0
+    assert (kiln.art.prepared(mut words) ?? 0) == 0
     let wrong = packet_wrapped(raw, 3)
-    assert (packet_prepared(mut wrong) ?? 0) == 0
+    assert (kiln.art.prepared(mut wrong) ?? 0) == 0
 }
 
 test "lossless browser pages preserve every channel including clear colors" {
@@ -401,21 +401,21 @@ test "lossless browser pages preserve every channel including clear colors" {
             let color = (i%41).to_u32()*0x030509
             pixels.push(if i%3 == 0 { color } else { color|0x7f000000 })
         }
-        let image = Texture { width: w, height: 23, pixels }
+        let image = kiln.art.Texture { width: w, height: 23, pixels }
         for mode in [0u32,12] {
-            let bytes = page_encode(image,mode)
-            let got = recipe_webp("page",bytes)?
+            let bytes = kiln.art.page_encode(image,mode)
+            let got = kiln.art.recipe_webp("page",bytes)?
             assert got.width == w && got.height == 23 && got.pixels == image.pixels
         }
     }
 }
 
 test "lossless decoder rejects short headers and truncated code trees" {
-    let image = Texture { width: 7, height: 12, pixels: Vec.filled(84,0x5000aacdu32) }
-    let page = page_encode(image,12)
+    let image = kiln.art.Texture { width: 7, height: 12, pixels: Vec.filled(84,0x5000aacdu32) }
+    let page = kiln.art.page_encode(image,12)
     let n = kiln.base.u32_at(page,16)
     for size in 0..n {
-        let bad = web_lossless(page.view_of()[20..20+size]) ?? Texture { width: 0, height: 0, pixels: [] }
+        let bad = kiln.art.web_lossless(page.view_of()[20..20+size]) ?? kiln.art.Texture { width: 0, height: 0, pixels: [] }
         assert bad.width == 0
     }
 }
@@ -431,11 +431,11 @@ test "single-channel font pages match the RGBA encoder through padding and palet
             let y = i/784/3*28+i/28%28
             pixels[y*88+x] = value.to_u32()<<24
         }
-        let image = Texture { width:88, height:56, pixels:move pixels }
-        let gradient = page_encode(image,12)
-        let palette = page_encode(image,0)
+        let image = kiln.art.Texture { width:88, height:56, pixels:move pixels }
+        let gradient = kiln.art.page_encode(image,12)
+        let palette = kiln.art.page_encode(image,0)
         let expected = if gradient.len() <= palette.len() { gradient } else { palette }
-        assert glyph_page(mask,28,3)? == expected
+        assert kiln.art.glyph_page(mask,28,3)? == expected
     }
 }
 

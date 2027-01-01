@@ -42,7 +42,7 @@ priv fn opened_pages(count: u64) -> Vec<Vec<u8>> fails { kiln.base.Invalid } {
     for i in 0..count {
         let one = opener_drawn(if i % 2 == 1 { 500 } else { 512 }, 512)
         one.pixels[0] = i.to_u32() | 0xff000000
-        pages.push(library_page(png_file(one)?)?)
+        pages.push(kiln.art.library_page(kiln.art.png_file(one)?)?)
         assert module_word(pages[i], 12, 0) == 4
     }
     pages
@@ -133,7 +133,7 @@ priv fn opened_early(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.s
 /// The same for lossy pictures, whose records leave more behind, and for blocks.
 priv fn opened_lossy(root: str, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let shrine = player_bytes("$root/examples/foxfire/assets/shrine.webp")?
-    let pages: Vec<Vec<u8>> = [library_page(shrine.clone())?, library_page(opener_lossy(shrine, 1665, 933))?, library_page(opener_lossy(shrine, 1670, 940))?]
+    let pages: Vec<Vec<u8>> = [kiln.art.library_page(shrine.clone())?, kiln.art.library_page(opener_lossy(shrine, 1665, 933))?, kiln.art.library_page(opener_lossy(shrine, 1670, 940))?]
     for page in pages { assert module_word(page, 12, 0) == 8 }
     let whole = opened_whole(root, "$dir/whole", pages)?
     let got = opened_play(root, "$dir/stop", opened_vp(root)?, pages, 0, 4, 3)?

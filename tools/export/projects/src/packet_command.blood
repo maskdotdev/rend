@@ -19,7 +19,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         path_inside(root, file, found.home)?
         if args[index] == "--art" && needs_art && art.is_empty() {
             art = packet_read(root, file)?
-            let _ = packet_prepared(mut art)?
+            let _ = kiln.art.prepared(mut art)?
         } else if args[index] == "--atlas" && needs_atlas && atlas == "" {
             atlas = file.clone()
         } else { fail kiln.base.invalid("Unexpected ${args[index]} for this presentation. $usage") }
@@ -27,8 +27,8 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
     }
     if needs_art && art.is_empty() {
         let folder = kiln.base.path_join(root, found.home)
-        if media_recipe(folder)?.prepared { fail kiln.base.invalid("Provide the recipe output with --art FILE.rpk") }
-        let report = recipe_pack(root, folder, game, false)?
+        if kiln.art.media_recipe(folder)?.prepared { fail kiln.base.invalid("Provide the recipe output with --art FILE.rpk") }
+        let report = kiln.art.recipe_pack(root, folder, game, false)?
         art = report.view_of()[32..].to_vec()
     }
     if needs_atlas && atlas == "" { fail kiln.base.invalid("Provide the prepared page with --atlas FILE.png") }
@@ -51,7 +51,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         let cached = std.sys.Fs.read(file) ?? []
         if (packet_prefix(cached) ?? []) == raw { return file }
     }
-    let bytes = packet_compress(raw)
+    let bytes = kiln.art.compress(raw)
     packet_publish(file, bytes)?
     file
 }
@@ -72,8 +72,8 @@ priv fn plate_command(cwd: str, args: [str]) -> str needs { std.sys.Fs } fails {
     }
     let quality = kiln.base.parsed_digits(given.values.lookup("--quality") ?? "76") ?? 0
     if quality < 7 || quality > 100 { fail kiln.base.Invalid { message: "--quality needs a whole number from 7 to 100" } }
-    let image = painting_open(player_bytes(kiln.base.path_resolve(cwd, given.words[0]))?, given.words[0])?
-    let words = painting_words(image, sides[0], sides[1], quality.to_f64())?
+    let image = kiln.art.painting_open(player_bytes(kiln.base.path_resolve(cwd, given.words[0]))?, given.words[0])?
+    let words = kiln.art.painting_words(image, sides[0], sides[1], quality.to_f64())?
     let packed: Vec<u8> = []
     std.compress.deflate.deflate_zlib_level_into(words, 9, mut packed)
     packet_publish(output, packed)?

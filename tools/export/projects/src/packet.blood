@@ -91,7 +91,7 @@ priv fn packet_read(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails 
 /// The finished game.rpk, a size and a zlib stream. `prefix` holds the bytes of the game's own packed artwork as
 /// its recipe writes them, or none. `prepared` is the atlas that a tool made, or empty.
 priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    packet_compress(packet_block(root, project, prefix, prepared)?)
+    kiln.art.compress(packet_block(root, project, prefix, prepared)?)
 }
 
 /// The project for a host that shows what a compiler said. Its package numbers the game's own shaders, and draw_named
@@ -122,13 +122,13 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
         for file in files.lake { images.push(packet_texture(root, file, true)?) }
         packet_backgrounds(images)?
     } else if files.lake.len() > 0 { packet_texture(root, files.lake[0], true)? }
-        else if sprites { [] } else { packet_empty(1, 1) }
+        else if sprites { [] } else { kiln.art.empty(1, 1) }
     if files.repeats.len() > 0 {
         let images: Vec<Vec<u8>> = []
         for file in files.repeats {
             let bytes = packet_texture(root, file, false)?
             // A browser says nothing about a damaged file, so it must not get that far.
-            let _ = texture_png(bytes, file)?
+            let _ = kiln.art.texture_png(bytes, file)?
             images.push(move bytes)
         }
         lake = packet_repeated(images, lake)?
@@ -236,7 +236,7 @@ priv fn packet_last(value: std.json.Value, name: str) -> std.json.Value {
 /// One page of the atlas. Its size has to fit the renderer.
 priv fn packet_page(root: str, file: str, quads: bool, sprites: bool, large: bool) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if file.is_empty() {
-        return if quads { packet_empty(8, 8) } else if sprites { packet_empty(512, 256) } else { packet_empty(1024, 512) }
+        return if quads { kiln.art.empty(8, 8) } else if sprites { kiln.art.empty(512, 256) } else { kiln.art.empty(1024, 512) }
     }
     let page = packet_texture(root, file, false)?
     let width = packet_side(page, 16)

@@ -17,13 +17,13 @@ priv fn base128(src: [u8], mut at: u64) -> u64 fails { kiln.base.Invalid } {
     fail broken()
 }
 priv fn unpack(src: [u8]) -> Face fails { kiln.base.Invalid } {
-    if src.len() < 48 || projects.tt_u32(src,0)? != 0x774f4632 ||
-        projects.tt_u32(src,4)? != 65536 || projects.tt_u32(src,8)? != src.len() { fail broken() }
+    if src.len() < 48 || kiln.art.tt_u32(src,0)? != 0x774f4632 ||
+        kiln.art.tt_u32(src,4)? != 65536 || kiln.art.tt_u32(src,8)? != src.len() { fail broken() }
     let face = Face { data:[], start:[0u64;63], end:[0u64;63] }
     let total = 0u64
     let seen = 0u64
     let at = 48u64
-    for _ in 0..projects.tt_u16(src,12)? {
+    for _ in 0..kiln.art.tt_u16(src,12)? {
         if at >= src.len() || src[at] >= 64 { fail broken() }
         let id = src[at].to_u64()
         at += 1
@@ -39,7 +39,7 @@ priv fn unpack(src: [u8]) -> Face fails { kiln.base.Invalid } {
         }
         total += size
     }
-    let end = at+projects.tt_u32(src,20)?
+    let end = at+kiln.art.tt_u32(src,20)?
     if total == 0 || end > src.len() || (seen&1039) != 1039 { fail broken() }
     face.data = brotli.decompress(src[at..end],total) ?? fail broken()
     if face.data.len() != total { fail broken() }
@@ -59,7 +59,7 @@ priv fn read_face(file: str) -> Face needs { std.sys.Fs } fails { kiln.base.Inva
     unpack(bytes) ?? fail bad("Invalid or unsupported WOFF2 font $file")
 }
 priv fn coverage(face: Face) -> [u8] fails { kiln.base.Invalid } {
-    projects.tt_cmap(face.data.view_of()[face.start[0]..face.end[0]])?
+    kiln.art.tt_cmap(face.data.view_of()[face.start[0]..face.end[0]])?
 }
 
 priv fn group(mut batch: std.bytes.Bytes, face: Face, codes: [u64], latin: bool) {

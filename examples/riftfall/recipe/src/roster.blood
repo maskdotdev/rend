@@ -39,12 +39,12 @@ priv fn sources(root: str, mut absent: Vec<str>) -> str needs { std.sys.Fs, std.
 }
 
 priv fn fitted(row: Row, index: u64, assets: str, sprites: std.json.Value, local: str, mut inputs: Vec<str>)
-    -> projects.RecipeRow needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    -> kiln.art.RecipeRow needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let files: Vec<str> = []
-    let fit = projects.FitRow { width: row.width, height: row.height, count: row.names.len() }
+    let fit = kiln.art.FitRow { width: row.width, height: row.height, count: row.names.len() }
     if local.is_empty() {
         let sprite = sprites.at(row.fallback) ?? .Null
-        let (path, w, h) = projects.recipe_cell(assets, sprite, "classic.json: sprites[${row.fallback}]")?
+        let (path, w, h) = kiln.art.recipe_cell(assets, sprite, "classic.json: sprites[${row.fallback}]")?
         fit.cell_w = w
         fit.cell_h = h
         fit.percent = 90
@@ -57,5 +57,5 @@ priv fn fitted(row: Row, index: u64, assets: str, sprites: std.json.Value, local
         }
     }
     inputs.append_cloned(files)
-    projects.recipe_fit("roster-$index", fit, files)?
+    kiln.art.recipe_fit("roster-$index", fit, files)?
 }

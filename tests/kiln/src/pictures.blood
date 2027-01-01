@@ -1,0 +1,42 @@
+namespace kiln.fixtures
+
+pub struct TextureChunk { kind: str, body: Vec<u8> }
+
+pub fn texture_chunk(kind: str, body: [u8]) -> TextureChunk { TextureChunk { kind: kind.clone(), body: body.to_vec() } }
+
+/// A file of these chunks with correct checksums.
+pub fn texture_wrap(chunks: [TextureChunk]) -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for chunk in chunks {
+        out.push_u32_be(chunk.body.len().to_u32())
+        let from = out.len()
+        out.push_str(chunk.kind)
+        out.push_bytes(chunk.body)
+        let sum = std.hash.crc32(out.view_of()[from..out.len()])
+        out.push_u32_be(sum)
+    }
+    out
+}
+
+pub fn texture_header(width: u64, height: u64, depth: u8, kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be(width.to_u32())
+    out.push_u32_be(height.to_u32())
+    out.push_bytes([depth, kind, 0u8, 0u8, 0u8])
+    out
+}
+
+/// A file with these unpacked rows. `extra` goes in front of the pixels.
+pub fn texture_file(width: u64, height: u64, depth: u8, kind: u8, extra: [TextureChunk], rows: [u8]) -> Vec<u8> {
+    let chunks: Vec<TextureChunk> = [texture_chunk("IHDR", texture_header(width, height, depth, kind))]
+    for chunk in extra { chunks.push(texture_chunk(chunk.kind, chunk.body)) }
+    chunks.push(texture_chunk("IDAT", std.compress.deflate.deflate_zlib(rows)))
+    chunks.push(texture_chunk("IEND", []))
+    texture_wrap(chunks)
+}
+
+pub fn texture_nearest(a: i64, b: i64, c: i64) -> i64 {
+    let p = a + b - c
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}

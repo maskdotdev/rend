@@ -66,7 +66,7 @@ priv fn media_sounds(sounds: std.json.Value, config: str, root: str, home: str) 
     if sounds.get_view("recordings") is .Some(listed) {
         core_record(listed, "recordings", [], config)?
         for name in kiln.base.keys(listed) {
-            if name.len() > 32 || !media_name(name, "-") {
+            if name.len() > 32 || !kiln.art.media_name(name, "-") {
                 fail media_invalid(config, "has an invalid recording name '${name}'")
             }
             let file = media_sound_file(listed.get(name) ?? .Null, "a recording for ${name}", ["mp3"], config, root, home)?
@@ -101,7 +101,7 @@ priv fn media_sound_file(value: std.json.Value, name: str, kinds: [str], config:
 /// Names a mistake in a table of sounds that is data, before anything is built from it.
 /// platform/web/sound.mjs plays it.
 priv fn media_cues(file: str, recordings: [str]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let table = try { media_json(file)? } catch { kiln.base.Invalid { message } => fail media_invalid(file, "— ${message}") }
+    let table = try { kiln.art.media_json(file)? } catch { kiln.base.Invalid { message } => fail media_invalid(file, "— ${message}") }
     let cues = table.get("cues") ?? .Null
     if !cues.is_object() || kiln.base.keys(table).len() > 1 {
         fail media_invalid(file, "needs { \"cues\": { ... } } and nothing else. Only a .mjs table can have a voice")
@@ -190,7 +190,7 @@ priv fn media_server(server: std.json.Value, config: str, root: str, home: str) 
     if valid {
         for i in 0..seats.len() {
             let name = (seats.at(i) ?? .Null).as_str() ?? ""
-            if name.len() > 32 || !media_name(name, "_-") || !seen.insert(name.clone()) { valid = false }
+            if name.len() > 32 || !kiln.art.media_name(name, "_-") || !seen.insert(name.clone()) { valid = false }
         }
     }
     if !valid { fail media_invalid(config, "needs 1 to 32 unique server seat names") }
@@ -249,11 +249,11 @@ priv fn media_audio(audio: std.json.Value, art: bool, config: str, root: str, ho
     core_record(audio, "audio setting", ["rate"], config)?
     let rate = core_whole(audio.get("rate") ?? .Null, "an audio rate", 8000, 48000, config)?
     if !art { fail media_invalid(config, "needs art to hold its audio") }
-    let count = media_sound_count(std.path.normalize(std.path.join(root, home)))?
+    let count = kiln.art.media_sound_count(std.path.normalize(std.path.join(root, home)))?
     if count == 0 { fail media_invalid(config, "needs a sound list when audio is enabled") }
     let out = std.json.object()
     out.push("rate", std.json.Value.from_u64(rate))
     out.push("count", std.json.Value.from_u64(count))
-    out.push("table", std.json.Value.from_u64(MEDIA_SOUND_TABLE))
+    out.push("table", std.json.Value.from_u64(kiln.art.MEDIA_SOUND_TABLE))
     (move out).finish()
 }

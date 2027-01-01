@@ -2,13 +2,13 @@ namespace foxfire_recipe
 
 // The original atlas holds the painted sprites. Replace only the hanging branch,
 // the three crow poses and the capitals, in a copy for the author to inspect.
-priv fn rgba(image: projects.Texture) -> Vec<u8> {
+priv fn rgba(image: kiln.art.Texture) -> Vec<u8> {
     let data = std.bytes.Bytes.with_capacity(4 * image.pixels.len())
     for pixel in image.pixels.view_of() { data.push_u32_le(pixel) }
     std.bytes.Bytes.into_vec(move data)
 }
 
-priv fn repaint(mut atlas: projects.Texture, bough: projects.Texture, font: str) -> str
+priv fn repaint(mut atlas: kiln.art.Texture, bough: kiln.art.Texture, font: str) -> str
     needs { std.sys.Fs } fails { kiln.base.Invalid } {
     if atlas.width != 1024 || atlas.height != 512 || bough.width != 342 || bough.height != 190 {
         fail kiln.base.Invalid { message: "Expected a 1024×512 atlas and 342×190 bough" }
@@ -27,7 +27,7 @@ priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { kiln.base.Inva
     let bough = brush.load(branch)?
     let letters = repaint(mut atlas, bough, font)?
     let inputs: Vec<str> = [base, branch, font]
-    std.sys.Fs.write("$out/atlas.png", projects.png_file(atlas)?)?
+    std.sys.Fs.write("$out/atlas.png", kiln.art.png_file(atlas)?)?
     std.sys.Fs.write("$out/letters.blood", std.bytes.of_str("$letters\n"))?
     std.sys.Fs.write("$out/inputs.json", std.bytes.of_str(std.json.encode<Vec<str>>(inputs)))?
 }

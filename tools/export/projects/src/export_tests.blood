@@ -228,9 +228,9 @@ priv fn export_noise(width: u64, height: u64, hidden: u8) -> Vec<u8> {
     head.push_bytes([8, 6, 0, 0, 0])
     let out = std.bytes.Bytes.new()
     out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    packet_chunk("IHDR", head.view_of(), mut out)
-    packet_chunk("IDAT", kiln.base.deflated(rows), mut out)
-    packet_chunk("IEND", [], mut out)
+    kiln.art.chunk("IHDR", head.view_of(), mut out)
+    kiln.art.chunk("IDAT", kiln.base.deflated(rows), mut out)
+    kiln.art.chunk("IEND", [], mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -289,10 +289,10 @@ priv fn export_block(before: str, atlas: [u8], backdrop: [u8], sharp: u32) -> Ve
 
 test "artwork is the same when it shows the same" {
     let png = export_noise(32, 32, 9)
-    let webp = page_smaller(png)?
+    let webp = kiln.art.page_smaller(png)?
     assert kiln.base.has_text(webp, 0, "RIFF")
     let other = export_noise(32, 32, 9)
-    other = packet_empty(32, 32)
+    other = kiln.art.empty(32, 32)
     let block = export_block("rows", png, png, 0)
     assert export_alike(block, block, false)
     // A backdrop may come in another format, an atlas only in a list of quads.

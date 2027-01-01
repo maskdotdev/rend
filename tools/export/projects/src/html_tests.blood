@@ -326,7 +326,7 @@ test "recordings travel behind a list of their names and sizes" {
 test "a converted page is kept, and a damaged one is made again" {
     provide { std.sys.MemFs } {
         let pages = Pages { folder: "/work/.rend/pages", code: "one" }
-        let png = packet_empty(64, 64)
+        let png = kiln.art.empty(64, 64)
         let small = pages_get(pages, .Smaller, png)?
         assert kiln.base.has_text(small, 0, "RIFF")
         let kept = path_list(pages.folder)?
@@ -361,7 +361,7 @@ test "an atlas names its pages" {
     several.push_bytes([1, 2, 3, 4])
     let bytes = several.view_of()
     assert html_paged(bytes) == "3 1"
-    assert html_paged(packet_empty(8, 8)) == "${packet_empty(8, 8).len()}"
+    assert html_paged(kiln.art.empty(8, 8)) == "${kiln.art.empty(8, 8).len()}"
     assert html_paged([]) == "Invalid atlas page count. Rebuild the artwork."
     assert html_paged([1, 0, 0, 0, 1, 0, 0, 0, 9]) == "Invalid atlas page count. Rebuild the artwork."
     assert html_paged(bytes[0..15]) == "Missing atlas page 1. Rebuild the artwork."
@@ -378,11 +378,11 @@ priv fn html_pictured(file: str, bytes: [u8]) -> str {
 
 test "a page refuses a picture that no player can show" {
     let sides = "Make both sides of a.png multiples of 8 up to 4096."
-    assert html_pictured("a.png", packet_empty(64, 32)) == "64 32 ${0x40000000 + 2048u64}"
-    assert html_pictured("a.png", packet_empty(256, 256)) == "256 256 ${0xc0000000 + 65536u64}"
-    assert html_pictured("a.png", packet_empty(40, 64)) == "40 64 2560"
-    for (wide, high) in [(12u64, 8u64), (8, 12), (4104, 8)] { assert html_pictured("a.png", packet_empty(wide, high)) == sides }
-    let png = packet_empty(8, 8)
+    assert html_pictured("a.png", kiln.art.empty(64, 32)) == "64 32 ${0x40000000 + 2048u64}"
+    assert html_pictured("a.png", kiln.art.empty(256, 256)) == "256 256 ${0xc0000000 + 65536u64}"
+    assert html_pictured("a.png", kiln.art.empty(40, 64)) == "40 64 2560"
+    for (wide, high) in [(12u64, 8u64), (8, 12), (4104, 8)] { assert html_pictured("a.png", kiln.art.empty(wide, high)) == sides }
+    let png = kiln.art.empty(8, 8)
     assert html_pictured("a.webp", png) == "Supply a valid still PNG or WebP at a.webp."
     assert html_pictured("a.png", png[0..png.len() - 1]) == "Supply a valid still PNG or WebP at a.png."
     provide { std.sys.Host } {

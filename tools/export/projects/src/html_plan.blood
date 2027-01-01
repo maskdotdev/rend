@@ -24,7 +24,7 @@ priv fn html_asked(project: std.json.Value, options: std.json.Value) -> HtmlAsk 
         tape = .Some(kiln.base.unbase64(value) ?? fail kiln.base.Invalid { message: "The recording for the page is no base64" })
     }
     let at = 0xffffffffu64
-    if kiln.base.has(options, "at") { at = media_integer(kiln.base.field(options, "at"), 0, 0xfffffffe) ?? fail kiln.base.Invalid { message: "Invalid practice index" } }
+    if kiln.base.has(options, "at") { at = kiln.art.media_integer(kiln.base.field(options, "at"), 0, 0xfffffffe) ?? fail kiln.base.Invalid { message: "Invalid practice index" } }
     let rematch = kiln.base.flag(options, "rematch")
     let ask = HtmlAsk {
         demo: kiln.base.flag(options, "demo"), tape: move tape, rematch, at,

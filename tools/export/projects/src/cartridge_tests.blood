@@ -352,7 +352,7 @@ priv fn light_shade(i: u64, count: u64) -> u32 {
 /// 256 colors without an order.
 priv fn light_mixed(i: u64) -> u32 { light_shade((i ^ i >> 7).wrapping_mul(2654435761) >> 24 & 255, 256) }
 
-priv fn light_png(rows: [u8]) -> Vec<u8> { texture_file(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6, [], rows) }
+priv fn light_png(rows: [u8]) -> Vec<u8> { kiln.fixtures.texture_file(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6, [], rows) }
 priv fn light_says(png: [u8]) -> str { try { let _ = light_atlas(png)?; "" } catch { kiln.base.Invalid { message } => message } }
 
 test "light: the atlas has colors in the order of their appearance, then one index a pixel" {
@@ -380,26 +380,26 @@ test "light: every filter gives the same pixels, 256 colors fit and 257 do not" 
         "atlas.png has more than 256 colors, counting each alpha value. Reduce its palette."
 }
 
-priv fn light_begin() -> TextureChunk { texture_chunk("IHDR", texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)) }
+priv fn light_begin() -> kiln.fixtures.TextureChunk { kiln.fixtures.texture_chunk("IHDR", kiln.fixtures.texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)) }
 priv fn light_flip(png: [u8], at: u64) -> Vec<u8> { let bytes = png.to_vec(); bytes[at] = bytes[at] ^ 1; bytes }
-priv fn light_packed(bytes: [u8]) -> Vec<u8> { texture_wrap([light_begin(), texture_chunk("IDAT", bytes), texture_chunk("IEND", [])]) }
+priv fn light_packed(bytes: [u8]) -> Vec<u8> { kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", bytes), kiln.fixtures.texture_chunk("IEND", [])]) }
 
 /// These pixels behind a header with another byte.
 priv fn light_headed(pixels: [u8], place: u64, value: u8) -> Vec<u8> {
-    let head = texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
+    let head = kiln.fixtures.texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
     head[place] = value
-    texture_wrap([texture_chunk("IHDR", head), texture_chunk("IDAT", pixels), texture_chunk("IEND", [])])
+    kiln.fixtures.texture_wrap([kiln.fixtures.texture_chunk("IHDR", head), kiln.fixtures.texture_chunk("IDAT", pixels), kiln.fixtures.texture_chunk("IEND", [])])
 }
 
 test "light: a damaged or unsupported picture is refused with its reason" {
     let rows = light_rows({ i => light_shade(i, 3) }, { _ => 0u8 })
     let data = std.compress.deflate.deflate_zlib(rows)
-    let head = texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
-    let good = texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [])])
+    let head = kiln.fixtures.texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
+    let good = kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [])])
     assert light_says(good) == ""
     // Pixels in several parts, and chunks that say nothing about them.
-    assert light_atlas(texture_wrap([light_begin(), texture_chunk("gAMA", [0u8, 1, 0, 0]), texture_chunk("PLTE", [0u8, 0, 0]), texture_chunk("IDAT", data[..1]),
-        texture_chunk("IDAT", []), texture_chunk("IDAT", data[1..40]), texture_chunk("IDAT", data[40..]), texture_chunk("tEXt", [97u8, 0, 98]), texture_chunk("IEND", [])]))? == light_atlas(good)?
+    assert light_atlas(kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("gAMA", [0u8, 1, 0, 0]), kiln.fixtures.texture_chunk("PLTE", [0u8, 0, 0]), kiln.fixtures.texture_chunk("IDAT", data[..1]),
+        kiln.fixtures.texture_chunk("IDAT", []), kiln.fixtures.texture_chunk("IDAT", data[1..40]), kiln.fixtures.texture_chunk("IDAT", data[40..]), kiln.fixtures.texture_chunk("tEXt", [97u8, 0, 98]), kiln.fixtures.texture_chunk("IEND", [])]))? == light_atlas(good)?
 
     let long = good.clone()
     for i in 33..37u64 { long[i] = 255 }
@@ -416,15 +416,15 @@ test "light: a damaged or unsupported picture is refused with its reason" {
     let cases: [(Vec<u8>, str); 33] = [
         ([], "is not a PNG"), (light_flip(good, 0), "is not a PNG"), (huge, "is over 16 MiB"),
         (good[..8].to_vec(), "is cut short. Save it again."), (good[..good.len() - 1].to_vec(), "is cut short. Save it again."),
-        (texture_wrap([light_begin(), texture_chunk("IDAT", data)]), "is cut short. Save it again."), (long, "is cut short. Save it again."),
+        (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", data)]), "is cut short. Save it again."), (long, "is cut short. Save it again."),
         (light_flip(good, 16), "has a damaged \"IHDR\" chunk at byte 8. Save it again."), (light_flip(good, 60), "has a damaged \"IDAT\" chunk at byte 33. Save it again."),
         (light_flip(good, good.len() - 1), "has a damaged \"IEND\" chunk at byte ${good.len() - 12}. Save it again."),
-        (texture_wrap([texture_chunk("IDAT", data), light_begin(), texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"), (texture_wrap([light_begin(), light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"),
-        (texture_wrap([texture_chunk("IHDR", head[..12]), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "has a 12-byte IHDR chunk, expected 13"),
-        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [0u8])]), "has an IEND chunk that is not empty"),
-        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", []), texture_chunk("IEND", [])]), "has data after its end"), (texture_wrap([light_begin(), texture_chunk("IEND", [])]), "has no pixels"),
-        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("tEXt", []), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "has other chunks between its IDAT chunks"),
-        (texture_wrap([light_begin(), texture_chunk("QUIZ", []), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "needs the unknown chunk \"QUIZ\""),
+        (kiln.fixtures.texture_wrap([kiln.fixtures.texture_chunk("IDAT", data), light_begin(), kiln.fixtures.texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"), (kiln.fixtures.texture_wrap([light_begin(), light_begin(), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"),
+        (kiln.fixtures.texture_wrap([kiln.fixtures.texture_chunk("IHDR", head[..12]), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [])]), "has a 12-byte IHDR chunk, expected 13"),
+        (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [0u8])]), "has an IEND chunk that is not empty"),
+        (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", []), kiln.fixtures.texture_chunk("IEND", [])]), "has data after its end"), (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IEND", [])]), "has no pixels"),
+        (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("tEXt", []), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [])]), "has other chunks between its IDAT chunks"),
+        (kiln.fixtures.texture_wrap([light_begin(), kiln.fixtures.texture_chunk("QUIZ", []), kiln.fixtures.texture_chunk("IDAT", data), kiln.fixtures.texture_chunk("IEND", [])]), "needs the unknown chunk \"QUIZ\""),
         (light_headed(data, 2, 1), "is 256×256, expected 512×256"), (light_headed(data, 4, 128), "is 512×2147483904, expected 512×256"),
         (light_headed(data, 9, 2), "has bit depth 8 and color type 2. Save it as 8-bit RGBA (color type 6)."),
         (light_headed(data, 8, 16), "has bit depth 16 and color type 6. Save it as 8-bit RGBA (color type 6)."),
@@ -550,7 +550,7 @@ test "light: a budget counts exactly the two measured files" {
 // Pictures, material, pages and receipts.
 
 priv fn cart_shown(png: [u8], width: u64, height: u64) -> str { try { cart_png("a.png", png, width, height)?; "" } catch { kiln.base.Invalid { message } => message } }
-priv fn cart_sized(width: u64, height: u64) -> Vec<u8> { texture_wrap([texture_chunk("IHDR", texture_header(width, height, 8, 6))]) }
+priv fn cart_sized(width: u64, height: u64) -> Vec<u8> { kiln.fixtures.texture_wrap([kiln.fixtures.texture_chunk("IHDR", kiln.fixtures.texture_header(width, height, 8, 6))]) }
 
 test "cartridge: a picture has the size of its renderer" {
     assert cart_shown(cart_sized(1024, 512), 1024, 512) == ""
@@ -558,7 +558,7 @@ test "cartridge: a picture has the size of its renderer" {
     assert cart_shown(cart_sized(4096, 1), 0, 0) == "" && cart_shown(cart_sized(4097, 1), 0, 0) == "a.png is 4097×1. Expected at most 4096×4096."
     assert cart_shown(cart_sized(0, 1), 0, 0) == "a.png is 0×1. Expected at most 4096×4096."
     let png = cart_sized(1024, 512)
-    for bytes in [png[..32].to_vec(), png[1..].to_vec(), texture_wrap([texture_chunk("IDAT", texture_header(1024, 512, 8, 6))])] {
+    for bytes in [png[..32].to_vec(), png[1..].to_vec(), kiln.fixtures.texture_wrap([kiln.fixtures.texture_chunk("IDAT", kiln.fixtures.texture_header(1024, 512, 8, 6))])] {
         assert cart_shown(bytes, 1024, 512) == "Expected a PNG of at most 16 MiB at a.png"
     }
 }

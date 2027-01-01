@@ -36,7 +36,7 @@ test "named site: every row of the table fits its file, and every file has a row
         let red = export_beside_page(named_plain(20, 10, [200, 10, 30]), "png")?
         let blue = export_beside_page(named_plain(20, 10, [1, 2, 250]), "png")?
         let holes = export_beside_page(export_noise(32, 32, 9), "png")?
-        let webp = export_beside_page(page_smaller(export_noise(32, 32, 9))?, "webp")?
+        let webp = export_beside_page(kiln.art.page_smaller(export_noise(32, 32, 9))?, "webp")?
         // Two names can have the same picture.
         let rows = [(7u32, 20u32, 10u32, 0xc80a1effu32), (9, 20, 10, 0x0102faff), (300, 32, 32, 0), (4000000000, 32, 32, 0), (4000000001, 20, 10, 0xc80a1eff)]
         let paths = "\"$red\",\"$blue\",\"$holes\",\"$webp\",\"$red\""
@@ -126,7 +126,7 @@ test "named site: a picture is opened to its last pixel" {
         let torn = export_together([whole[..whole.len() / 2].to_vec(), whole[whole.len() - 12..].to_vec()])
         let spoiled = whole.clone()
         spoiled[whole.len() / 2] = spoiled[whole.len() / 2] ^ 1
-        let webp = page_smaller(whole)?
+        let webp = kiln.art.page_smaller(whole)?
         let short = webp[..webp.len() / 2 & ~1u64].to_vec()
         let body = short.len() - 8
         for i in 0..4u64 { short[4 + i] = (body >> 8 * i & 255).to_u8(); short[16 + i] = (body - 12 >> 8 * i & 255).to_u8() }

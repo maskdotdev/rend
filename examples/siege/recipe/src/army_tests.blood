@@ -10,7 +10,7 @@ test "siege icon carries four centered PNGs with big-endian lengths" {
     for (kind, size) in [(0x69637035u32, 32u64), (0x69637036, 64), (0x69633037, 128), (0x69633038, 256)] {
         let end = at+std.bytes.load_u32_be(bytes, at+4).to_u64()
         assert std.bytes.load_u32_be(bytes, at) == kind
-        let frame = projects.texture_png(bytes[at+8..end], "Citadel.icns")?
+        let frame = kiln.art.texture_png(bytes[at+8..end], "Citadel.icns")?
         assert frame.width == size && frame.height == size
         assert brush.trim(frame, 24)? == (size/4, 0u64, size/2, size)
         at = end

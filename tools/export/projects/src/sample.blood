@@ -169,7 +169,7 @@ priv struct SampleDesk { easel: Easel, reason: str = "", native: bool }
 priv fn sample_watch(kit: SampleKit, mut desk: SampleDesk, task: SampleTask) -> SamplePlayed
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if desk.reason != "" || task.file.is_empty() || task.count == 0 { return sample_play(kit, task) }
-    let detector = flash_new(kit.width, kit.height)
+    let detector = kiln.art.flash_new(kit.width, kit.height)
     let run = try { sample_begin(kit, task, 1)? } catch {
         kiln.base.Invalid { message } => return SamplePlayed { ran: true, error: message }
     }
@@ -181,7 +181,7 @@ priv fn sample_watch(kit: SampleKit, mut desk: SampleDesk, task: SampleTask) -> 
             let drawn = try { easel_develop(mut desk.easel, move frames)? }
             match move drawn {
                 .Ok(pictures) => {
-                    for one in pictures { if flash.is_none() { flash = flash_frame(mut detector, one) } }
+                    for one in pictures { if flash.is_none() { flash = kiln.art.flash_frame(mut detector, one) } }
                     run.played.frames += pictures.len()
                 },
                 .Err(kiln.base.Invalid { message }) => { desk.reason = "Its picture could not be drawn. $message"; run.played.undrawn = desk.reason.clone() },
@@ -198,14 +198,14 @@ priv fn sample_watch(kit: SampleKit, mut desk: SampleDesk, task: SampleTask) -> 
 priv fn sample_native(kit: SampleKit, mut desk: SampleDesk, task: SampleTask, mut played: SamplePlayed)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if desk.reason != "" || task.count == 0 || !played.ran || played.error != "" { return }
-    let detector = flash_new(kit.width, kit.height)
+    let detector = kiln.art.flash_new(kit.width, kit.height)
     let flash: Option<std.json.Value> = .None
     let frames = 0u64
     let shown = try {
         let tape = kiln.base.tape_open(kit.format, played.tail)?
         let moments: Vec<u64> = [tick + 1 for tick in task.from..std.num.min(task.from + task.count, tape.length.to_u64())]
-        let _ = picture_native(kit.root, kit.project, kit.art, tape, moments, PicturePace {}, flash_xs(detector), flash_ys(detector), { move shot =>
-            if flash.is_none() { flash = flash_frame(mut detector, shot.frame) }
+        let _ = picture_native(kit.root, kit.project, kit.art, tape, moments, PicturePace {}, kiln.art.flash_xs(detector), kiln.art.flash_ys(detector), { move shot =>
+            if flash.is_none() { flash = kiln.art.flash_frame(mut detector, shot.frame) }
             frames += 1
         })?
     }
@@ -242,10 +242,10 @@ priv fn sample_kit(root: str, given: std.json.Value) -> (SampleKit, str)
 }
 
 priv fn sample_desk(kit: SampleKit) -> SampleDesk needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
-    let meter = flash_new(kit.width, kit.height)
+    let meter = kiln.art.flash_new(kit.width, kit.height)
     // Untyped rules can play in machine code, which makes their finished pictures much sooner than the module.
     let native = kit.pixels && !kiln.base.flag(kit.project, "typed") && core_empty(kiln.base.field(kit.project, "messages"))
-    let desk = SampleDesk { easel: easel_meter(kit.root, kit.project, flash_xs(meter), flash_ys(meter)), native }
+    let desk = SampleDesk { easel: easel_meter(kit.root, kit.project, kiln.art.flash_xs(meter), kiln.art.flash_ys(meter)), native }
     if !kit.pixels {
         let opened = try { desk.easel.open()? }
         if opened is .Err(problem) { desk.reason = "Its picture could not be drawn. ${problem.message.split("\n")[0]}" }

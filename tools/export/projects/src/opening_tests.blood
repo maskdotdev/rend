@@ -94,7 +94,7 @@ test "opening: a table pairs launches of one round and counts failures as misses
 
 test "opening: a picture is compared with the averaged source and with the first page" {
     let ideal = opening_ideal()
-    let shot = Texture { width: OPENING_WIDTH, height: OPENING_HEIGHT, pixels: Vec.filled(OPENING_WIDTH * OPENING_HEIGHT, 0u32) }
+    let shot = kiln.art.Texture { width: OPENING_WIDTH, height: OPENING_HEIGHT, pixels: Vec.filled(OPENING_WIDTH * OPENING_HEIGHT, 0u32) }
     for y in 0..OPENING_HEIGHT { for x in 0..OPENING_HEIGHT { for c in 0..3 {
         shot.pixels[y * OPENING_WIDTH + x] |= (ideal[3 * (y * OPENING_HEIGHT + x) + c] + 0.5).to_u32() << (8 * c).to_u32()
     } } }

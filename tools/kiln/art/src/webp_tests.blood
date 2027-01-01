@@ -1,0 +1,113 @@
+namespace kiln.art
+
+// The digests are of what dwebp shows. tests/fixtures/lossy.webps holds small files of cwebp one after another. Each size
+// comes with qualities of 0, 20 and 95 and a filtered alpha, then with an alpha that is stored as it is.
+// tests/fixtures/lossless.webps is made the same way with cwebp -lossless.
+
+priv fn webp_digest(picture: Texture) -> str {
+    let out = std.bytes.Bytes.new()
+    for pixel in picture.pixels { out.push_u32_le(pixel) }
+    std.text.to_hex(std.crypto.sha256(out.view_of()).to_vec())
+}
+
+test "lossy pictures of the games are those that dwebp shows" {
+    provide { std.sys.Host } {
+        for row in [
+            ("examples/riftfall/assets/chambers/1.webp", 480u64, 270u64, "0afb58397443d45ab88b9596cd835eabbfbd41b297fac2dea785309e302947a8"),
+            ("tests/fixtures/stage/coast.webp", 1672, 941, "56208333f61b4e57c26a9c0655aa6f762631e0d89ccff5e07f83cba74811782e"),
+            ("examples/foxfire/assets/shrine.webp", 1672, 941, "e6febc142240714fde0c915838532453819d2ce9c1e98c9e95f79cce43fa3087"),
+        ] {
+            let picture = recipe_webp(row.0, std.sys.Fs.read(std.sys.Fs.resolve(row.0)?)?)?
+            assert picture.width == row.1 && picture.height == row.2 && webp_digest(picture) == row.3
+        }
+    }
+}
+
+test "lossy colors and filtered alpha are right where the last block is cut" {
+    let files = provide { std.sys.Host } { std.sys.Fs.read(std.sys.Fs.resolve("tests/fixtures/lossy.webps")?)? }
+    let at = 0u64
+    for row in [
+        (1u64, 1u64, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"),
+        (1, 1, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"),
+        (1, 1, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"),
+        (1, 1, "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119"),
+        (3, 100, "93132233f47f5ed3de8f8f03a4ad22280534bd3e02275b496f63d991d7e16339"),
+        (3, 100, "0deb3b65065c6c7974b11bdd6ca8a81de8508fc5169fff78a6cb2b8d820d8177"),
+        (3, 100, "1c3aa84802fa8fb1f3c1f7c7735d232ffb02b09ab6bc071995b6075b2969a341"),
+        (3, 100, "0a3bcfb7ff6e4a914f43e5226b9803a7967da543c2dc3969b6f276cd5c20ca7a"),
+        (23, 19, "53b3e6a290010d8778b5cdac61e76952c6dfc91d2faf2673237d61bc05dbbb41"),
+        (23, 19, "35d9dbb9dbc9e701ca6255459feb99d2033fd5011e6a20033fe780ea291532e5"),
+        (23, 19, "44bbb7ef759c7ab3b4b78173f56778a005234075553253396f513f337bdef18e"),
+        (23, 19, "bbb47d1712437fe75c3ac4efc49c8dd5da2d1a1cbeff99b80d89dda5b8ac8adc"),
+        (111, 3, "b96f37fc0a4af76d628b80207c9caa6dee9e324c2a577abe80312904e5d5f47c"),
+        (111, 3, "8cd2aa2cfa53554bdff865435f4be7cb8903d086e65313459e9c909983f4b213"),
+        (111, 3, "7e2aa715e2b7249fa44ce76762cda423f959029decb1113f37b7228cc8a3fffb"),
+        (111, 3, "8a089614be0073e39d7119311b1601dffe24934a389d4fb2fa491f7c3ea74c1b"),
+        (128, 96, "0d87e04c0c3de3533d7db860c5a02aaa25af515f191769b3fa47e0db29d92afa"),
+        (128, 96, "1980b6ab20f55ef757342729d34331ec11488ec3599da19054817d3bdbfadb11"),
+        (51, 65, "b9e397d7cd57598055d5de16699c83ddda9382a534bf9521c893fbec24365fe6"),
+        (51, 65, "1013959c9fbed7ca7f682c2f160835e865e51a39427e2215823b01c9216e183f"),
+        (51, 65, "f9e599cf9df9c7c97c43970efa3bca194191609d9299a3fd791d636886588f17"),
+        (51, 65, "747392ebc02b53a0fbf169476cf15f6444a6b58422e15dc877fede2cdc0760ae"),
+    ] {
+        let end = at + 8 + kiln.base.u32_at(files, at + 4)
+        let picture = recipe_webp("a.webp", files[at..end])?
+        assert picture.width == row.0 && picture.height == row.1 && webp_digest(picture) == row.2
+        at = end
+    }
+    assert at == files.len()
+}
+
+test "lossless pictures are right with every way to guess and to pack a color" {
+    let files = provide { std.sys.Host } { std.sys.Fs.read(std.sys.Fs.resolve("tests/fixtures/lossless.webps")?)? }
+    let at = 0u64
+    for row in [
+        // A photo from the slowest and the quickest encoder, then with a soft edge around it and colors under an alpha of 0.
+        (72u64, 48u64, "dac719adcf6af53db4da98fe0d3beb219b90667030335f1d3e59a150d4d074be"),
+        (72, 48, "dac719adcf6af53db4da98fe0d3beb219b90667030335f1d3e59a150d4d074be"),
+        (72, 48, "209b3eb91f38632a10ebebdecc8f21156a3006c75e7c9d4c4ec6325b82a7ba63"),
+        (40, 33, "33609be060ab60a14ff9608abbebe1c63294a90f079f9b9d8f55107bd41a59f9"), // gradients
+        // 1, 2, 4, 16 and 200 colors
+        (37, 21, "b693457670fa31e7f7ed9752e36a9a799f3cfd51a5014bceb90577f886d9bd85"),
+        (37, 21, "5075c44f34420a0f592933fc83f1667ea0bc5b7713ae1241f00459a2b15273a6"),
+        (37, 21, "bd5c131c801e5e9bbea797c791dd55c2dc4041a74a351bc9f0909e78d48d9676"),
+        (37, 21, "19ace7fa81e9485325f8073a57af4046a23f8ef6393f50ce9d1ae6147bb3054f"),
+        (37, 21, "7b699652afac6196551fec1f76c944e581a8bb7552c914854749d72712286c67"),
+        (19, 23, "275aaefe26d7addc004d9e58349f43c40d835f545709eaca5c456c5ffe0a599c"), // noise
+        (40, 40, "730609c8d35ac63cb19db1c1f56bd77f18f9e3d4f66514709aa4ca09570613a8"), // each row is nearly the one above it, moved by a texel
+        (1, 1, "63d987d1c6d69751c17297f410f5b3547a65d096a8993b35bcb4f9cad054f176"),
+    ] {
+        let end = at + 8 + kiln.base.u32_at(files, at + 4)
+        let picture = recipe_webp("a.webp", files[at..end])?
+        assert picture.width == row.0 && picture.height == row.1 && webp_digest(picture) == row.2
+        at = end
+    }
+    assert at == files.len()
+}
+
+test "damaged headers, impossible sizes and cut tokens are refused" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read(std.sys.Fs.resolve("examples/riftfall/assets/chambers/1.webp")?)? }
+    let broken: Vec<Vec<u8>> = []
+    for at in [20u64, 23, 24, 25] {
+        let copy = file.clone()
+        copy[at] ^= 1
+        broken.push(copy)
+    }
+    // A side of 4097.
+    for at in [26u64, 28] {
+        let copy = file.clone()
+        copy[at] = 1
+        copy[at+1] = 16
+        broken.push(copy)
+    }
+    for end in [30u64, 128, file.len() / 4, file.len() - 120] {
+        let copy = file.slice(0, end - end % 2)
+        copy.put_u32_le(4, (copy.len() - 8).to_u32())
+        copy.put_u32_le(16, (copy.len() - 20).to_u32())
+        broken.push(copy)
+    }
+    for bytes in broken {
+        let said = try { let _ = recipe_webp("a.webp", bytes)?; "" } catch { kiln.base.Invalid { message } => message }
+        assert said.contains("VP8")
+    }
+}

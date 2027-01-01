@@ -109,8 +109,8 @@ test "the inputs of a recipe are its own files once and the letters of its famil
         for name in ["a.png", "s.wav", "unused.png", "face.ttf"] { build_write("/work/case/assets/$name", "")? }
         build_write("/work/case/assets/pack.json", r#"{"sprites":[{"file":"a.png","width":8,"height":8},{"file":"a.png","width":4,"height":4}],"sounds":["s.wav"],"fonts":[{"family":"cinzel","size":9},{"file":"face.ttf","size":9}]}"#)?
         let project = std.json.Value.parse(r#"{"width":32,"height":18,"audio":{"count":1,"table":24,"rate":11025}}"#)?
-        let parts = recipe_parts("/work/case", project)?
-        assert recipe_inputs("/work", parts) == ["/work/case/assets/a.png", "/work/case/assets/face.ttf", "/work/case/assets/s.wav", "/work/tools/art/strikes/cinzel.rfs"]
+        let parts = kiln.art.recipe_parts("/work/case", project)?
+        assert kiln.art.recipe_inputs("/work", parts) == ["/work/case/assets/a.png", "/work/case/assets/face.ttf", "/work/case/assets/s.wav", "/work/tools/art/strikes/cinzel.rfs"]
     } }
 }
 

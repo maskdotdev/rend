@@ -19,17 +19,17 @@ priv fn square(c: u64) -> bool {
     (c >= 0x30000 && c <= 0x33479)
 }
 priv fn select_map(mut s: Selection, part: u64, map: [u8]) fails { kiln.base.Invalid } {
-    let wide = projects.tt_u16(map,0)? == 12
-    let count = if wide { projects.tt_u32(map,12)? } else { projects.tt_u16(map,6)?/2 }
+    let wide = kiln.art.tt_u16(map,0)? == 12
+    let count = if wide { kiln.art.tt_u32(map,12)? } else { kiln.art.tt_u16(map,6)?/2 }
     let previous = 0u64
     for i in 0..count {
-        let start = if wide { projects.tt_u32(map,16+i*12)? } else { projects.tt_u16(map,16+2*count+2*i)? }
-        let end = if wide { projects.tt_u32(map,20+i*12)? } else { projects.tt_u16(map,14+2*i)? }
+        let start = if wide { kiln.art.tt_u32(map,16+i*12)? } else { kiln.art.tt_u16(map,16+2*count+2*i)? }
+        let end = if wide { kiln.art.tt_u32(map,20+i*12)? } else { kiln.art.tt_u16(map,14+2*i)? }
         if end > 0x10ffff || start > end || start < previous { fail broken() }
         previous = end+1
         for code in start..end+1 {
             if code >= s.flags.len() || s.flags[code] != 1 || !square(code) { continue }
-            if projects.tt_id(map,code)? == 0 { continue }
+            if kiln.art.tt_id(map,code)? == 0 { continue }
             s.flags[code] = 2
             if s.set == "" { s.left -= 1 }
             s.cells.push(Cell { code,part,index:s.cells.len() })

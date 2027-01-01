@@ -51,7 +51,7 @@ priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPack
         if kiln.shade.reserved(name) { fail draw_bad(config, "cannot have a shader, as its function would be called $name and GLSL keeps that word for itself. Choose another name for the package") }
         let path = kiln.base.path_join(home, shader)
         path_inside(root, path, own)?
-        count = media_integer(kiln.base.field(raw, "materials"), 1, MATERIAL_MOST) ?? fail draw_bad(config, "needs materials, how many its shader has, from 1 to $MATERIAL_MOST")
+        count = kiln.art.media_integer(kiln.base.field(raw, "materials"), 1, MATERIAL_MOST) ?? fail draw_bad(config, "needs materials, how many its shader has, from 1 to $MATERIAL_MOST")
         if !material_names(name, path, std.text.from_utf8_lossy(packet_read(root, path)?))? {
             fail kiln.base.Invalid { message: "$path needs the function vec4 $name(int which, vec2 uv, uint data, vec2 effects)" }
         }
@@ -61,7 +61,7 @@ priv fn material_read(root: str, own: str, name: str, home: str) -> MaterialPack
     MaterialPackage { name: name.clone(), config, file, count, needs, settings }
 }
 
-priv fn material_value(value: std.json.Value) -> bool { value is .Bool { .. } || media_integer(value, 0, 65535) is .Some(_) }
+priv fn material_value(value: std.json.Value) -> bool { value is .Bool { .. } || kiln.art.media_integer(value, 0, 65535) is .Some(_) }
 
 /// Shaders are one text in the end, so every name at the top of a package's file begins with that of the package. Says
 /// whether the function with just that name is there.

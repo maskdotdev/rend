@@ -36,7 +36,7 @@ priv fn light_atlas(png: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
         if raw[y * pitch] > 4 { fail light_wrong("has unknown filter ${raw[y * pitch]} in row $y") }
     }
     let pixels = Vec.filled<u32>(LIGHT_WIDTH * LIGHT_HEIGHT, 0u32)
-    texture_color(raw, mut pixels, LIGHT_WIDTH, LIGHT_HEIGHT, 4)
+    kiln.art.texture_color(raw, mut pixels, LIGHT_WIDTH, LIGHT_HEIGHT, 4)
 
     let out: Vec<u8> = Vec.filled(LIGHT_ATLAS, 0u8)
     let known = Map.new<u32, u8>()

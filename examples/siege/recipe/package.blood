@@ -1,6 +1,6 @@
 Package { name: "siege_recipe", entry: "siege_recipe.main", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
     deps: [
+        Dep { name: "kiln.art" }
         Dep { name: "kiln.base" }
-        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
         Dep { name: "brush", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
     ] }

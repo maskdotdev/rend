@@ -11,17 +11,17 @@ priv fn ramp(y: f64, h: f64, top: u32, middle: u32, bottom: u32) -> brush.Paint 
     brush.linear(0.0, y, 0.0, y+h, [(0.0, brush.rgb(top)), (0.5, brush.rgb(middle)), (1.0, brush.rgb(bottom))])
 }
 
-priv fn label(mut c: projects.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64,
+priv fn label(mut c: kiln.art.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64,
               ink: u32 = IVORY, center: bool = true, spacing: f64 = 0.0) {
     brush.label(mut c, face, text, x.to_f64(), y.to_f64(), size, brush.solid(brush.rgb(ink)), center, spacing, brush.rgba(0x090912, 0xb0), 1.5, 0.5)
 }
 
-priv fn title(mut c: projects.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64) {
+priv fn title(mut c: kiln.art.Texture, face: brush.Typeface, text: str, x: i64, y: i64, size: f64) {
     let paint = ramp(y.to_f64() - size/2.0, size, 0xfffbe6, 0xffe2a3, 0xd29a4d)
     brush.label(mut c, face, text, x.to_f64(), y.to_f64(), size, paint, true, 0.0, brush.rgba(0x090912, 0xb0), 1.5, 0.5)
 }
 
-priv fn jewel(mut c: projects.Texture, x: f64, y: f64, side: f64, color: u32 = GOLD) {
+priv fn jewel(mut c: kiln.art.Texture, x: f64, y: f64, side: f64, color: u32 = GOLD) {
     let r = side / 2.0f64.sqrt()
     brush.polygon(mut c, [(x, y-r), (x+r, y), (x, y+r), (x-r, y)], brush.solid(brush.rgb(color)))
 }
@@ -31,7 +31,7 @@ priv fn cut(x: f64, y: f64, w: f64, h: f64, b: f64) -> [(f64, f64); 8] {
      (x+w-b, y+h), (x+b, y+h), (x, y+h-b), (x, y+b)]
 }
 
-priv fn plate(mut c: projects.Texture, x: i64, y: i64, w: u64, h: u64,
+priv fn plate(mut c: kiln.art.Texture, x: i64, y: i64, w: u64, h: u64,
               tint: u32 = 0x253441, trim: u32 = 0xbb945b) {
     let left = x.to_f64()
     let top = y.to_f64()
@@ -52,20 +52,20 @@ priv fn plate(mut c: projects.Texture, x: i64, y: i64, w: u64, h: u64,
     for dx in [left+6.0, left+width-6.0] { jewel(mut c, dx, top+height/2.0, 4.0) }
 }
 
-priv fn draw_emblem(mut c: projects.Texture, icon: projects.Texture, x: i64, y: i64) {
+priv fn draw_emblem(mut c: kiln.art.Texture, icon: kiln.art.Texture, x: i64, y: i64) {
     // The original high-quality draw filters even a one-to-one copy.
     let stamp = brush.resized(icon, 0, 0, icon.width, icon.height, icon.width, icon.height)
     brush.draw(mut c, stamp, x-(icon.width/2).to_i64(), y-(icon.height/2).to_i64())
 }
 
-priv fn key(mut c: projects.Texture, face: brush.Typeface, name: str, x: i64, y: i64, w: f64 = 28.0) {
+priv fn key(mut c: kiln.art.Texture, face: brush.Typeface, name: str, x: i64, y: i64, w: f64 = 28.0) {
     let edge = cut(x.to_f64() - w/2.0, y.to_f64()-14.0, w, 28.0, 4.0)
     brush.polygon(mut c, edge, brush.solid(brush.rgba(0x080c14, 0xa8)))
     brush.stroke(mut c, edge, 1.0, true, brush.solid(brush.rgba(0xdbc59c, 0x7a)))
     label(mut c, face, name, x, y+1, if name.len() > 1 { 14.0 } else { 17.0 }, 0xf1ddb4)
 }
 
-priv fn wings(mut c: projects.Texture, x: f64, y: f64, gap: f64, length: f64) {
+priv fn wings(mut c: kiln.art.Texture, x: f64, y: f64, gap: f64, length: f64) {
     for sign in [-1.0f64, 1.0] {
         let a = x + sign*gap
         let b = a + sign*length
@@ -75,7 +75,7 @@ priv fn wings(mut c: projects.Texture, x: f64, y: f64, gap: f64, length: f64) {
     }
 }
 
-priv fn command(mut c: projects.Texture, images: Emblems, x: i64, y: i64, text: str) {
+priv fn command(mut c: kiln.art.Texture, images: Emblems, x: i64, y: i64, text: str) {
     plate(mut c, x+8, y+3, 380, 65, 0x19796e, 0xffd584)
     let face = cut(x.to_f64()+16.0, y.to_f64()+11.0, 364.0, 49.0, 8.0)
     brush.polygon(mut c, face, ramp(y.to_f64()+11.0, 49.0, 0x166462, 0x174744, 0x092e31))
@@ -83,13 +83,13 @@ priv fn command(mut c: projects.Texture, images: Emblems, x: i64, y: i64, text: 
     key(mut c, images.body, "SPACE", x+322, y+36, 68.0)
 }
 
-priv fn side_button(mut c: projects.Texture, face: brush.Typeface, x: i64, y: i64, text: str, hotkey: str, active: bool = false) {
+priv fn side_button(mut c: kiln.art.Texture, face: brush.Typeface, x: i64, y: i64, text: str, hotkey: str, active: bool = false) {
     plate(mut c, x+6, y+4, 258, 64, if active { 0x177062 } else { 0x232d37 })
     key(mut c, face, hotkey, x+43, y+36)
     label(mut c, face, text, x+150, y+37, 21.0, if active { 0x8ef9cc } else { IVORY })
 }
 
-priv fn edge_shade(mut c: projects.Texture, y: i64, height: u64, top: bool) {
+priv fn edge_shade(mut c: kiln.art.Texture, y: i64, height: u64, top: bool) {
     let a = y.to_f64()
     let b = a+height.to_f64()
     let paint = brush.linear(0.0, if top { a } else { b }, 0.0, if top { b } else { a },
@@ -97,7 +97,7 @@ priv fn edge_shade(mut c: projects.Texture, y: i64, height: u64, top: bool) {
     brush.fill(mut c, 0, y, 1536, height, paint)
 }
 
-priv fn briefing(mut c: projects.Texture, images: Emblems, legion: bool, grand: bool) {
+priv fn briefing(mut c: kiln.art.Texture, images: Emblems, legion: bool, grand: bool) {
     let y = 1328i64
     edge_shade(mut c, y, 112, true)
     plate(mut c, 445, y+7, 646, 94, 0x273241)
@@ -121,7 +121,7 @@ priv fn briefing(mut c: projects.Texture, images: Emblems, legion: bool, grand: 
     label(mut c, images.body, invaders, 1325, y+66, 24.0)
 }
 
-priv fn battle_header(mut c: projects.Texture, images: Emblems, legion: bool) {
+priv fn battle_header(mut c: kiln.art.Texture, images: Emblems, legion: bool) {
     let y = 1440i64
     edge_shade(mut c, y, 112, true)
     plate(mut c, 24, y+13, 370, 79, 0x164658)
@@ -152,7 +152,7 @@ priv fn battle_header(mut c: projects.Texture, images: Emblems, legion: bool) {
     label(mut c, images.body, "SLAIN", 1235, y+53, 16.0, RED, false, 1.3)
 }
 
-priv fn skill(mut c: projects.Texture, face: brush.Typeface, icon: projects.Texture, x: i64,
+priv fn skill(mut c: kiln.art.Texture, face: brush.Typeface, icon: kiln.art.Texture, x: i64,
               name: str, detail: str, tint: u32, ink: u32, hotkey: str) {
     let y = 1694i64
     plate(mut c, x+3, y+4, 242, 92, tint)
@@ -162,7 +162,7 @@ priv fn skill(mut c: projects.Texture, face: brush.Typeface, icon: projects.Text
     key(mut c, face, hotkey, x+217, y+32)
 }
 
-priv fn docks(mut c: projects.Texture, images: Emblems, legion: bool) {
+priv fn docks(mut c: kiln.art.Texture, images: Emblems, legion: bool) {
     edge_shade(mut c, 1552, 132, false)
     command(mut c, images, 570, 1582, "Begin siege")
     label(mut c, images.body, "Hold the gate for 60 seconds", 54, 1629, 22.0, IVORY, false)
@@ -188,7 +188,7 @@ priv fn docks(mut c: projects.Texture, images: Emblems, legion: bool) {
     for x in [1357i64, 1372] { brush.rect(mut c, x, 1838, 7, 28, brush.rgb(IVORY)) }
 }
 
-priv fn outcome(mut c: projects.Texture, images: Emblems, y: i64, heading: str, subtitle: str, tint: u32) {
+priv fn outcome(mut c: kiln.art.Texture, images: Emblems, y: i64, heading: str, subtitle: str, tint: u32) {
     plate(mut c, 926, y+4, 592, 91, tint)
     title(mut c, images.title, heading, 1222, y+39, 32.0)
     label(mut c, images.body, subtitle, 1222, y+71, 18.0)
@@ -196,7 +196,7 @@ priv fn outcome(mut c: projects.Texture, images: Emblems, y: i64, heading: str, 
 
 // These strips replace only the middle of an existing button, shortcut
 // included. Clip even the drop shadows before placing them beside the shots.
-priv fn replacements(mut c: projects.Texture, images: Emblems, legion: bool) {
+priv fn replacements(mut c: kiln.art.Texture, images: Emblems, legion: bool) {
     let play = brush.sheet(248, 32)
     command(mut play, images, -39, -21, "Play replay")
     brush.draw(mut c, play, 432, 992)
@@ -218,7 +218,7 @@ priv fn replacements(mut c: projects.Texture, images: Emblems, legion: bool) {
 
 // The first four rows are shared with fighter poses. Draw the counters,
 // selection border, replay state and gauges into their own right-hand strip.
-priv fn counters(mut c: projects.Texture, face: brush.Typeface) {
+priv fn counters(mut c: kiln.art.Texture, face: brush.Typeface) {
     let strip = brush.sheet(576, 160)
     for i in 0i64..11 {
         let digit = "${i}"
@@ -237,7 +237,7 @@ priv fn counters(mut c: projects.Texture, face: brush.Typeface) {
     brush.draw(mut c, strip, 960, 864)
 }
 
-fn paint_interface(mut c: projects.Texture, images: Emblems, legion: bool, grand: bool) {
+fn paint_interface(mut c: kiln.art.Texture, images: Emblems, legion: bool, grand: bool) {
     briefing(mut c, images, legion, grand)
     battle_header(mut c, images, legion)
     docks(mut c, images, legion)

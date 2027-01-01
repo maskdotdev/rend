@@ -148,7 +148,7 @@ priv fn export_library_files(library: ExportLibrary, folder: str) needs { std.sy
             let sides = pages_header(bytes, one.file.ends_with(".png")) ?? fail kiln.base.Invalid { message: "${one.file} is not a still PNG or WebP" }
             // The header says how much there is to unpack, so nothing larger than the table allows gets that far.
             export_need(sides == (one.width, one.height), "${one.file} has another size than the library says")?
-            let shown = try { export_colors(bytes)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "${one.file} is damaged" } }
+            let shown = try { kiln.art.atlas_page(bytes)? } catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "${one.file} is damaged" } }
             export_need((shown.width, shown.height) == sides, "${one.file} is damaged")?
             known.insert(one.file.clone(), (shown.width, shown.height, library_average(shown.pixels)))
         }

@@ -13,7 +13,7 @@ priv fn masks(root: str, family: str, weight: u64, page: [Cell], em: u64) -> Vec
         }
         let batch = std.bytes.Bytes.new()
         group(mut batch,face,codes,false)
-        projects.glyph_masks(batch.view_of(),em,mut out)?
+        kiln.art.glyph_masks(batch.view_of(),em,mut out)?
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -48,7 +48,7 @@ priv fn album_pages(a: Album) -> u64 { (a.cells.len()+a.columns*a.columns-1)/(a.
 priv fn album_page(a: Album, i: u64) -> Vec<u8> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let per = a.columns*a.columns
     let cells: [Cell] = a.cells.view_of()[i*per..std.num.min((i+1)*per,a.cells.len())]
-    projects.glyph_page(masks(a.folder,a.family,a.weight,cells,a.em)?,a.em+12,a.columns)?
+    kiln.art.glyph_page(masks(a.folder,a.family,a.weight,cells,a.em)?,a.em+12,a.columns)?
 }
 
 priv fn album_table(a: Album) -> str fails { kiln.base.Invalid } {

@@ -27,8 +27,8 @@ priv fn pages_named(kind: PageKind) -> str {
 
 priv fn pages_make(kind: PageKind, page: [u8]) -> Vec<u8> fails { kiln.base.Invalid } {
     match kind {
-        .Smaller => page_smaller(page)?, .Mask => mask_page(page)?, .Packed => html_dense(page)?, .Library => library_page(page)?,
-        .Native { mask } => native_page(page, mask)?,
+        .Smaller => kiln.art.page_smaller(page)?, .Mask => kiln.art.mask_page(page)?, .Packed => html_dense(page)?, .Library => kiln.art.library_page(page)?,
+        .Native { mask } => kiln.art.native_page(page, mask)?,
         .Gpu { format, layout, early } => bake_gpu(page, format, layout, early)?,
     }
 }
@@ -98,7 +98,7 @@ priv fn pages_lighter(pages: Pages, packed: [u8], dense: bool) -> Vec<u8> needs 
     let block = packet_prefix(packed)?
     let place = pages_atlas(block)?
     let list = pages_list(block[place.from..place.to])?
-    let empty = packet_empty(8, 8)
+    let empty = kiln.art.empty(8, 8)
     let made: Vec<Vec<u8>> = []
     let changed = false
     for page in list {
@@ -124,7 +124,7 @@ priv fn pages_lighter(pages: Pages, packed: [u8], dense: bool) -> Vec<u8> needs 
         for shift in [0u64, 8, 16, 24] { made.push((size >> shift & 255).to_u8()) }
         made.append_copy(pages_get(pages, .Packed, out.view_of())?)
         made
-    } else { packet_compress(out.view_of()) }
+    } else { kiln.art.compress(out.view_of()) }
     if result.len() < packed.len() { result } else { packed.to_vec() }
 }
 

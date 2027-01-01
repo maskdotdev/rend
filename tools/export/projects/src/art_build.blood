@@ -12,13 +12,13 @@ priv fn art_build(root: str, project: std.json.Value) -> str
     if !own && !shown { return "" }
     let folder = kiln.base.path_resolve(root, kiln.base.text(project, "home"))
     let files: Vec<str> = []
-    let parts: Option<RecipeParts> = .None
+    let parts: Option<kiln.art.RecipeParts> = .None
     let prepared = ""
     let atlas = ""
     let picture = kiln.base.field(presentation, "atlas")
     if own {
-        let source = media_recipe(folder)?
-        let recipe = recipe_checked(source, project)?
+        let source = kiln.art.media_recipe(folder)?
+        let recipe = kiln.art.recipe_checked(source, project)?
         if path_exists(recipe.path) { files.push(recipe.path.clone()) }
         if recipe.prepared {
             let bank = kiln.base.field(source.value, "prepared")
@@ -31,7 +31,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
             if picture.is_object() && kiln.base.text(picture, "from") == from {
                 atlas = kiln.base.path_relative(root, art_file(made, kiln.base.text(picture, "art"))?)
             }
-        } else { files.append_cloned(recipe_inputs(root, recipe)) }
+        } else { files.append_cloned(kiln.art.recipe_inputs(root, recipe)) }
         parts = .Some(recipe)
     }
     if shown {
@@ -48,9 +48,9 @@ priv fn art_build(root: str, project: std.json.Value) -> str
         { dir =>
             let bytes: Vec<u8> = []
             if prepared != "" {
-                bytes = recipe_read(prepared)?
-                let _ = try { packet_prepared(mut bytes)? } catch { kiln.base.Invalid { message } => fail kiln.base.invalid("Cannot read $prepared: $message") }
-            } else if parts is .Some(recipe) { bytes = recipe_block(root, recipe, project, false)?[32..].to_vec() }
+                bytes = kiln.art.recipe_read(prepared)?
+                let _ = try { kiln.art.prepared(mut bytes)? } catch { kiln.base.Invalid { message } => fail kiln.base.invalid("Cannot read $prepared: $message") }
+            } else if parts is .Some(recipe) { bytes = kiln.art.recipe_block(root, recipe, project, false)?[32..].to_vec() }
             if shown {
                 art_warn(root, project, atlas)?
                 bytes = packet_pack(root, project, bytes, atlas)?
@@ -66,7 +66,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
 priv fn art_icon(root: str, project: std.json.Value) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     let folder = kiln.base.path_resolve(root, kiln.base.text(project, "home"))
-    let recipe = kiln.base.field(media_recipe(folder)?.value, "prepared")
+    let recipe = kiln.base.field(kiln.art.media_recipe(folder)?.value, "prepared")
     if kiln.base.has(recipe, "icon") {
         return art_file(art_made(root, project, kiln.base.text(recipe, "from"))?, kiln.base.text(recipe, "icon"))?
     }

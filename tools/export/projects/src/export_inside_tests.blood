@@ -537,19 +537,19 @@ priv fn inside_drawn(codec: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_str("RPI2")
     for word in [32u64, 32, codec] { out.push_u32_le(word.to_u32()) }
-    if codec < 17 { stream_record([1, 2, 3], mut out) }
-    else { for side in [32u64, 16, 8, 4] { stream_record(stream_zlib(Vec.filled<u8>(side * side, 5)), mut out) } }
+    if codec < 17 { kiln.art.stream_record([1, 2, 3], mut out) }
+    else { for side in [32u64, 16, 8, 4] { kiln.art.stream_record(kiln.art.stream_zlib(Vec.filled<u8>(side * side, 5)), mut out) } }
     (move out).into_vec()
 }
 
 /// The same with its smallest size in front.
 priv fn inside_early(codec: u64) -> Vec<u8> {
     let small = std.bytes.Bytes.new()
-    stream_record(stream_zlib(Vec.filled<u8>(16, 5)), mut small)
+    kiln.art.stream_record(kiln.art.stream_zlib(Vec.filled<u8>(16, 5)), mut small)
     let rest = std.bytes.Bytes.new()
     rest.push_str("RPI2")
     for word in [32u64, 32, codec + 32] { rest.push_u32_le(word.to_u32()) }
-    for side in [8u64, 16, 32] { stream_record(stream_zlib(Vec.filled<u8>(side * side, 5)), mut rest) }
+    for side in [8u64, 16, 32] { kiln.art.stream_record(kiln.art.stream_zlib(Vec.filled<u8>(side * side, 5)), mut rest) }
     let out = std.bytes.Bytes.new()
     out.push_str("RMP1")
     for word in [32u64, 32, codec, small.len()] { out.push_u32_le(word.to_u32()) }
@@ -586,7 +586,7 @@ test "inside: no damage of a picture goes unseen" {
 }
 
 test "inside: a packed page belongs to the atlas it was made from" {
-    let page = packet_empty(32, 32)
+    let page = kiln.art.empty(32, 32)
     let block = inside_atlased(page)
     let game = r#"{"title":"Moth","presentation":{"blocks":true}}"#
     let said = inside_paged(block, inside_page(4, 1, std.hash.crc32(page)), game)

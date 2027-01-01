@@ -207,7 +207,7 @@ priv fn sheet_png(width: u64, height: u64, data: [u8], channels: u64) -> Vec<u8>
     let row = width * channels
     let rows: Vec<u8> = Vec.filled((row + 1) * height, 0u8) // no filter
     for y in 0..height { rows.copy_from_slice(y * (row + 1) + 1, data, y * row, row) }
-    sheet_rows(width, height, rows, channels)
+    kiln.art.sheet_rows(width, height, rows, channels)
 }
 
 // ---- Words ----

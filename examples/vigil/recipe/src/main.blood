@@ -24,7 +24,7 @@ priv fn red(p: u32) -> u32 {
     (far * gray / 255).to_u32()
 }
 
-fn cloak(src: projects.Texture) -> projects.Texture {
+fn cloak(src: kiln.art.Texture) -> kiln.art.Texture {
     let out = brush.sheet(src.width, src.height)
     for i in 0..src.pixels.len() {
         let p = src.pixels[i]
@@ -51,7 +51,7 @@ priv fn prepare(root: str, out: str) needs { std.sys.Fs } fails { kiln.base.Inva
     let font = "$root/tools/art/strikes/cinzel-latin-900-normal.woff2"
     let letters = fonts.stamp_letters(mut sheet, font, 592, 360, 28, 38, 12)?
     inputs.push(font)
-    std.sys.Fs.write("$out/cast.png", projects.png_file(sheet)?)?
+    std.sys.Fs.write("$out/cast.png", kiln.art.png_file(sheet)?)?
     std.sys.Fs.write("$out/letters.blood", std.bytes.of_str("$letters\n"))?
     std.sys.Fs.write("$out/inputs.json", std.bytes.of_str(std.json.encode<Vec<str>>(inputs)))?
 }

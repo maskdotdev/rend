@@ -16,7 +16,7 @@ pub fn print_face(path: str) -> Print needs { std.sys.Fs } fails { kiln.base.Inv
     let codes = [i for i in 32..127]
     codes.push(183) // middle dot
     group(mut batch,face,codes,true)
-    let data = projects.glyph_batch(batch.view_of())?
+    let data = kiln.art.glyph_batch(batch.view_of())?
     let units = word(data,0).to_f64()
     let middle = (word(data,4).to_f64()+word(data,8).to_f64()-65536.0)/(2.0*units)
     let at = 0u64

@@ -79,13 +79,13 @@ priv fn portable_arted(project: str, move block: Vec<u8>) -> str {
 
 test "portable: only backdrops that SDL cannot read change" {
     let game = r#"{"presentation":{"quads":1024}}"#
-    let png = packet_empty(1, 1)
+    let png = kiln.art.empty(1, 1)
     let backs: Vec<Vec<u8>> = [[], png.clone()]
     for back in backs {
         let block = portable_block(back)
         assert (portable_art(html_json(game), block.clone()) ?? []) == block
     }
-    let bank = packet_backgrounds([png.clone(), packet_empty(2, 2)]) ?? []
+    let bank = packet_backgrounds([png.clone(), kiln.art.empty(2, 2)]) ?? []
     let block = portable_block(bank)
     assert (portable_art(html_json(game), block.clone()) ?? []) == block
     assert portable_arted("{}", [1, 2, 3]) == "3 bytes"
@@ -99,8 +99,8 @@ test "portable: only backdrops that SDL cannot read change" {
 }
 
 test "portable: an app takes the largest picture of an icon" {
-    let first = packet_empty(16, 16)
-    let second = packet_empty(64, 64)
+    let first = kiln.art.empty(16, 16)
+    let second = kiln.art.empty(64, 64)
     let icns = std.bytes.Bytes.new()
     icns.push_str("icns")
     icns.push_u32_be((8 + 3 * 8 + 12 + first.len() + second.len()).to_u32())

@@ -14,7 +14,7 @@ priv fn letters(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fa
 }
 
 /// Replace the whole letter grid, including its empty cells and clear gutters.
-pub fn stamp_letters(mut image: projects.Texture, path: str, x: u64, y: u64, w: u64, h: u64, cols: u64) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+pub fn stamp_letters(mut image: kiln.art.Texture, path: str, x: u64, y: u64, w: u64, h: u64, cols: u64) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let patch = letter_patch(path,x,y,w,h,cols,(h*78+50)/100)?
     if x+patch.w > image.width || y+patch.h > image.height { fail bad("The letters do not fit in the atlas.") }
     for j in 0..patch.h {
@@ -36,7 +36,7 @@ priv fn letter_patch(path: str, x: u64, y: u64, w: u64, h: u64, cols: u64, size:
     let batch = std.bytes.Bytes.new()
     for n in [2u64,size,w,h] { batch.push_u32_le(n.to_u32()) }
     group(mut batch,face,codes,false)
-    let data = projects.glyph_batch(batch.view_of())?
+    let data = kiln.art.glyph_batch(batch.view_of())?
     let rgba = std.bytes.Bytes.new()
     rgba.resize(width*height*4,0)
     let table = std.bytes.Bytes.new()

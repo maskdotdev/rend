@@ -17,7 +17,7 @@ priv fn cove_far(x: f64, y: f64) -> f64 {
 priv fn cove_bridge(x: f64, y: f64) -> bool { y > 66.0 && y < 74.0 && x > 40.0 && x < 215.0 }
 
 /// The atlas: each piece with its color on the left and the distance on the right, as docs/map.md says it.
-priv fn cove_picture() -> Texture {
+priv fn cove_picture() -> kiln.art.Texture {
     let pixels: Vec<u32> = []
     for row in 0..COVE_SIDE { for column in 0..2 * COVE_SIDE {
         let half = COVE_SIDE / 2
@@ -38,13 +38,13 @@ priv fn cove_picture() -> Texture {
         for c in 0..3u64 { word |= std.num.clamp(color[c] + grain, 0.0, 255.0).to_u32() << (8 * c.to_u32()) }
         pixels.push(word)
     } }
-    Texture { width: 2 * COVE_SIDE, height: COVE_SIDE, pixels }
+    kiln.art.Texture { width: 2 * COVE_SIDE, height: COVE_SIDE, pixels }
 }
 
 test "coast: the atlas of the cove is what this file makes" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        assert texture_png(player_bytes("$root/tests/games/cove/atlas.png")?, "atlas")?.pixels == cove_picture().pixels
+        assert kiln.art.texture_png(player_bytes("$root/tests/games/cove/atlas.png")?, "atlas")?.pixels == cove_picture().pixels
     }
 }
 

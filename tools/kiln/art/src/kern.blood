@@ -1,0 +1,185 @@
+namespace kiln.art
+
+// OpenType GPOS horizontal PairPos subtables. Coverage indices and glyph
+// classes both use sorted individual values or ranges. 65536 means absent.
+priv fn wf_lookup(g: [u8], at: u64, id: u64, classes: bool) -> u64 fails { kiln.base.Invalid } {
+    let format = tt_u16(g,at)?
+    let count = tt_u16(g,at+2)?
+    if format == 1 && classes {
+        let n = tt_u16(g,at+4)?
+        if id < count || id >= count+n { return 0 }
+        return tt_u16(g,at+6+2*(id-count))?
+    }
+    if format != 1 && format != 2 { fail wf_bad() }
+    let step = if format == 1 { 2u64 } else { 6u64 }
+    let lo = 0u64
+    let hi = count
+    while lo < hi {
+        let mid = (lo+hi)/2
+        let p = at+4+step*mid
+        let first = tt_u16(g,p)?
+        if id < first { hi = mid; continue }
+        if format == 1 {
+            if id == first { return mid }
+        } else if id <= tt_u16(g,p+2)? {
+            let value = tt_u16(g,p+4)?
+            if classes { return value }
+            return value+id-first
+        }
+        lo = mid+1
+    }
+    if classes { 0 } else { 65536 }
+}
+
+priv fn wf_pair_table(g: [u8], pos: u64, ids: [u64], mut pairs: Vec<i64>, mut used: Vec<bool>) fails { kiln.base.Invalid } {
+    let format = tt_u16(g,pos)?
+    if (format != 1 && format != 2) || tt_u16(g,pos+4)? != 4 || tt_u16(g,pos+6)? != 0 {
+        fail kiln.base.invalid("Unsupported WOFF2 kerning adjustment")
+    }
+    let coverage = pos+tt_u16(g,pos+2)?
+    let left = pos+tt_u16(g,pos+8)?
+    let right = 0u64
+    let rows = 0u64
+    let columns = 0u64
+    let second: Vec<u64> = []
+    if format == 2 {
+        right = pos+tt_u16(g,pos+10)?
+        rows = tt_u16(g,pos+12)?
+        columns = tt_u16(g,pos+14)?
+        if pos+16+2*rows*columns > g.len() { fail wf_bad() }
+        for id in ids {
+            let value = wf_lookup(g,right,id,true)?
+            if value >= columns { fail wf_bad() }
+            second.push(value)
+        }
+    }
+    for i in 0..ids.len() {
+        if ids[i] == 0 { continue }
+        let index = wf_lookup(g,coverage,ids[i],false)?
+        if index == 65536 { continue }
+        let start = 0u64
+        let n = 0u64
+        if format == 2 {
+            let row = wf_lookup(g,left,ids[i],true)?
+            if row >= rows { fail wf_bad() }
+            start = pos+16+2*row*columns
+        } else {
+            if index >= tt_u16(g,pos+8)? { fail wf_bad() }
+            start = pos+tt_u16(g,pos+10+2*index)?
+            n = tt_u16(g,start)?
+            start += 2
+        }
+        for j in 0..ids.len() {
+            let at = i*ids.len()+j
+            if used[at] || ids[j] == 0 { continue }
+            let p = start
+            if format == 2 { p += second[j]*2 }
+            else {
+                let lo = 0u64
+                let hi = n
+                while lo < hi {
+                    let mid = (lo+hi)/2
+                    if tt_u16(g,start+4*mid)? < ids[j] { lo = mid+1 } else { hi = mid }
+                }
+                if lo == n || tt_u16(g,start+4*lo)? != ids[j] { continue }
+                p += 4*lo+2
+            }
+            pairs[at] += tt_signed(tt_u16(g,p)?)
+            used[at] = true
+        }
+    }
+}
+
+// How much closer each pair of letters stands, in the units of the font.
+priv fn wf_pairs(g: [u8], substitutions: [u8], ids: [u64]) -> Vec<i64> fails { kiln.base.Invalid } {
+    let pairs = Vec.filled<i64>(ids.len()*ids.len(),0)
+    if !g.is_empty() {
+        let features = tt_u16(g,6)?
+        let list = tt_u16(g,8)?
+        let seen = Vec.filled(tt_u16(g,list)?,false)
+        let work = 0u64
+        for i in 0..tt_u16(g,features)? {
+            let p = features+2+6*i
+            let table = features+tt_u16(g,p+4)?
+            if !kiln.base.has_text(g,p,"kern") { continue }
+            for k in 0..tt_u16(g,table+2)? {
+                let index = tt_u16(g,table+4+2*k)?
+                if index >= seen.len() { fail wf_bad() }
+                if seen[index] { continue }
+                seen[index] = true
+                let lookup = list+tt_u16(g,list+2+2*index)?
+                let kind = tt_u16(g,lookup)?
+                let used = Vec.filled(pairs.len(),false)
+                for j in 0..tt_u16(g,lookup+4)? {
+                    let pos = lookup+tt_u16(g,lookup+6+2*j)?
+                    if kind == 9 {
+                        if tt_u16(g,pos)? != 1 || tt_u16(g,pos+2)? != 2 { fail wf_bad() }
+                        pos += tt_u32(g,pos+4)?
+                    } else if kind != 2 { fail wf_bad() }
+                    work += pairs.len()
+                    if work > 32000000 { fail wf_bad() }
+                    wf_pair_table(g,pos,ids,mut pairs,mut used)?
+                }
+            }
+        }
+    }
+    wf_ligatures(substitutions,ids,mut pairs)?
+    pairs
+}
+
+// The same in hundredths of an em, one byte for each pair.
+priv fn wf_steps(pairs: [i64], units: u64, mut out: std.bytes.Bytes) {
+    for pair in pairs {
+        let step = std.f64.floor(pair.to_f64()*100.0/units.to_f64()+0.5)
+        out.push_byte(std.num.min(63.0f64,std.num.max(0.0f64,step+48.0)).to_u8())
+    }
+}
+
+// The old measuring host shaped each pair with and without kerning. A
+// ligature substitutes one glyph in both passes, so its adjustment is zero.
+priv fn wf_ligatures(g: [u8], ids: [u64], mut pairs: Vec<i64>) fails { kiln.base.Invalid } {
+    if g.is_empty() { return }
+    let features = tt_u16(g,6)?
+    let list = tt_u16(g,8)?
+    let seen = Vec.filled(tt_u16(g,list)?,false)
+    let work = 0u64
+    for i in 0..tt_u16(g,features)? {
+        let p = features+2+6*i
+        let table = features+tt_u16(g,p+4)?
+        if !kiln.base.has_text(g,p,"liga") && !kiln.base.has_text(g,p,"rlig") && !kiln.base.has_text(g,p,"clig") && !kiln.base.has_text(g,p,"calt") { continue }
+        for k in 0..tt_u16(g,table+2)? {
+            let index = tt_u16(g,table+4+2*k)?
+            if index >= seen.len() { fail wf_bad() }
+            if seen[index] { continue }
+            seen[index] = true
+            let lookup = list+tt_u16(g,list+2+2*index)?
+            let kind = tt_u16(g,lookup)?
+            for j in 0..tt_u16(g,lookup+4)? {
+                let pos = lookup+tt_u16(g,lookup+6+2*j)?
+                if kind == 7 && tt_u16(g,pos+2)? == 4 { pos += tt_u32(g,pos+4)? }
+                else if kind != 4 { continue }
+                if tt_u16(g,pos)? != 1 { fail wf_bad() }
+                let coverage = pos+tt_u16(g,pos+2)?
+                work += ids.len()
+                if work > 1000000 { fail wf_bad() }
+                for a in 0..ids.len() {
+                    let row = wf_lookup(g,coverage,ids[a],false)?
+                    if row == 65536 { continue }
+                    if row >= tt_u16(g,pos+4)? { fail wf_bad() }
+                    let set = pos+tt_u16(g,pos+6+2*row)?
+                    let n = tt_u16(g,set)?
+                    work += n*ids.len()
+                    if work > 1000000 { fail wf_bad() }
+                    for m in 0..n {
+                        let entry = set+tt_u16(g,set+2+2*m)?
+                        if tt_u16(g,entry+2)? != 2 { continue }
+                        let second = tt_u16(g,entry+4)?
+                        for b in 0..ids.len() {
+                            if ids[b] == second { pairs[a*ids.len()+b] = 0 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

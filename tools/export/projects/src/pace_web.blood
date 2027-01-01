@@ -70,8 +70,8 @@ priv fn pace_web_numbers(array: std.json.Value) -> bool {
 }
 
 priv fn pace_web_size(size: std.json.Value) -> bool {
-    size.is_array() && size.len() == 2 && media_integer(size.at(0) ?? .Null, 1, 0xffffffff).is_some() &&
-        media_integer(size.at(1) ?? .Null, 1, 0xffffffff).is_some()
+    size.is_array() && size.len() == 2 && kiln.art.media_integer(size.at(0) ?? .Null, 1, 0xffffffff).is_some() &&
+        kiln.art.media_integer(size.at(1) ?? .Null, 1, 0xffffffff).is_some()
 }
 
 /// Only the stopwatch fields can come from the page. In particular, the device, build and recording are ours.
