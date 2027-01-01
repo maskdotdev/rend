@@ -42,8 +42,11 @@ priv struct CodePackage { name: str, hash: str, uses: Vec<str> }
 priv fn package_code(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { kiln.base.Invalid } {
     let exe = std.sys.Process.self_path() ?? ""
     let list = "${std.path.parent(exe) ?? "."}/packages"
+    if path_exists(list) { return code_hash(code_parsed(path_read(list)?), name)? }
     // Only the launcher writes that list. A test, or a check that uses this code, was compiled from the checkout just now.
-    code_hash(if path_exists(list) { code_parsed(path_read(list)?) } else { code_read(root)? }, name)?
+    let said = build_run("/bin/sh", ["$root/rend", "projects-list"], root, .None)?
+    if said.killed || said.status != 0 { fail kiln.base.Invalid { message: "${said.err}${said.out}".trim().clone() } }
+    code_hash(code_parsed(said.out), name)?
 }
 
 /// What describe_packages in the launcher writes: a line for each package with its name, its hash and the names it uses.
@@ -71,26 +74,6 @@ priv fn code_beside(root: str, name: str, mut files: Map<str, str>) -> str needs
     files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
     for path in path_sources(root, home, home, false)? { files.insert(path.clone(), path_read("$root/$path")?) }
     home
-}
-
-/// The same from the checkout. hash_sources in the launcher writes the lines that are hashed here.
-priv fn code_read(root: str) -> Vec<CodePackage> needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    let out: Vec<CodePackage> = []
-    for home in code_homes(root)? {
-        let names: Vec<str> = []
-        for entry in path_list("$root/$home/src")? {
-            if entry.name.ends_with(".blood") && !entry.name.ends_with("_tests.blood") { names.push("src/${entry.name}") }
-        }
-        names.sort()
-        let files: Vec<str> = ["package.blood"]
-        files.append_move(names)
-        if path_exists("$root/$home/entry.blood.in") { files.push("entry.blood.in") }
-        let lines = ""
-        for file in files { lines.push("${kiln.base.sha256_hex(player_bytes("$root/$home/$file")?)}  $home/$file\n") }
-        let named: Vec<str> = [part.split("\"")[0].clone() for part in path_read("$root/$home/package.blood")?.split("name: \"")[1..]]
-        out.push(CodePackage { name: named[0].clone(), hash: kiln.base.sha256_hex(std.bytes.of_str(lines)), uses: named[1..].to_vec() })
-    }
-    out
 }
 
 priv fn code_hash(packages: [CodePackage], name: str) -> str fails { kiln.base.Invalid } {
