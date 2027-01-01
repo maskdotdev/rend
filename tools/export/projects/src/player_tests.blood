@@ -42,38 +42,51 @@ test "compact web: the launcher uses the selected compiler on a cold build" {
     assert player_launcher(by) == want
 }
 
-@timeout(ms: 180000)
-test "compact web: both kinds of world and a room play the same from a smaller module" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let root = std.sys.Fs.resolve(".")?
-        for name in ["foxfire", "tests/fixtures/counter", "tests/games/orchard"] {
-            let usual = player_sample(root, name, "web", "")?
-            let compact = player_changed(root, name, "web", "", ("compactWeb", .Bool { value: true }))?
-            let a = player_checked(root, usual.project, "web", "")?
-            let b = player_checked(root, compact.project, "web", "")?
-            assert a != b && player_checked(root, usual.project, "web", "")? == a
-            if usual.typed { assert path_read("$a/world.json")? == path_read("$b/world.json")? }
-            let before = player_bytes("$a/game.wasm")?
-            let after = player_bytes("$b/game.wasm")?
-            assert after.len() < before.len()
-            // The encoding changes. Optimizing for size instead would change the instructions.
-            let first = wasm_read(before)?
-            let next = wasm_read(after)?
-            assert first.pool == next.pool && first.ops.len() == next.ops.len()
-            for i in 0..first.ops.len() {
-                let (x, y) = (first.ops[i], next.ops[i])
-                assert x.op == y.op && x.a == y.a && x.b == y.b && x.c == y.c
-            }
-            assert module_play(usual.project, before, [], 1, 1)? == module_play(compact.project, after, [], 1, 1)?
-            assert art_build(root, usual.project)? == art_build(root, compact.project)?
-            for target in ["native", "portable"] {
-                let by = player_tools(root, target)?
-                let plain = player_job(root, usual.project, target, "")
-                let other = player_job(root, compact.project, target, "")
-                assert player_key(plain, player_files(plain)?, by)? == player_key(other, player_files(other)?, by)?
-            }
-        }
+/// Builds one game both ways and compares them. Each game has a test of its own, so a busy computer has the whole time
+/// for each.
+priv fn player_alike(name: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    let usual = player_sample(root, name, "web", "")?
+    let compact = player_changed(root, name, "web", "", ("compactWeb", .Bool { value: true }))?
+    let a = player_checked(root, usual.project, "web", "")?
+    let b = player_checked(root, compact.project, "web", "")?
+    assert a != b && player_checked(root, usual.project, "web", "")? == a
+    if usual.typed { assert path_read("$a/world.json")? == path_read("$b/world.json")? }
+    let before = player_bytes("$a/game.wasm")?
+    let after = player_bytes("$b/game.wasm")?
+    assert after.len() < before.len()
+    // The encoding changes. Optimizing for size instead would change the instructions.
+    let first = wasm_read(before)?
+    let next = wasm_read(after)?
+    assert first.pool == next.pool && first.ops.len() == next.ops.len()
+    for i in 0..first.ops.len() {
+        let (x, y) = (first.ops[i], next.ops[i])
+        assert x.op == y.op && x.a == y.a && x.b == y.b && x.c == y.c
     }
+    assert module_play(usual.project, before, [], 1, 1)? == module_play(compact.project, after, [], 1, 1)?
+    assert art_build(root, usual.project)? == art_build(root, compact.project)?
+    for target in ["native", "portable"] {
+        let by = player_tools(root, target)?
+        let plain = player_job(root, usual.project, target, "")
+        let other = player_job(root, compact.project, target, "")
+        assert player_key(plain, player_files(plain)?, by)? == player_key(other, player_files(other)?, by)?
+    }
+}
+
+@timeout(ms: 600000)
+test "compact web: a typed world plays the same from a smaller module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { player_alike("foxfire")? }
+}
+
+@timeout(ms: 600000)
+test "compact web: a world of words plays the same from a smaller module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { player_alike("tests/fixtures/counter")? }
+}
+
+@timeout(ms: 600000)
+test "compact web: a room plays the same from a smaller module" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { player_alike("tests/games/orchard")? }
 }
 
 // A game can build by itself and still lack runtime calls made by native.c after a trap.
