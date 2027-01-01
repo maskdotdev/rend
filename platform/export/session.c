@@ -401,7 +401,13 @@ static int ready(Player *p) {
 #if SESSION_AWAY
 #define POINTED(p, now) ((p)->pointed = (now))
 #define IS_AWAY(p) ((p)->pointed ? 0 : SESSION_AWAY)
+#ifdef TAPE_SCREEN // Another run begins at 0,0, where nothing points.
+#define BEGINS(keys) ((keys) & ~(SESSION_AWAY | SESSION_POINT))
 #else
+#define BEGINS(keys) ((keys) & ~SESSION_AWAY)
+#endif
+#else
+#define BEGINS(keys) (keys)
 #define POINTED(p, now) ((void)0)
 #define IS_AWAY(p) 0
 #endif
@@ -734,7 +740,7 @@ static bool step(Player *p) {
         const bool again = p->source == PLAYER;
         if (again && !p->fixed_seed) p->seed = SDL_rand_bits();
         if (!restart(p)) return false;
-        if (again) tap(p, keys & ~SESSION_AWAY);
+        if (again) tap(p, BEGINS(keys));
 #ifdef REND_KEYBOARD
         if (again) tap_apart(p, vm_view(p->game, p->board)[BOARD_KEYS]);
 #endif
@@ -1283,6 +1289,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 #ifdef SESSION_RESIDENCY
             picture_budget(p, -1);
 #endif
+            POINTED(p, false); // Under a mouse at rest lies another pixel now.
             new_surface(p); break;
         case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
@@ -1401,6 +1408,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
                                 move ? event->motion.y : event->button.y, false, &x, &y);
             if (inside && IS_AWAY(p)) tap(p, SESSION_POINT); // Back, maybe on the very same pixel.
             POINTED(p, inside);
+            // As in a page, the button is up before a release outside could aim.
+            if (SESSION_AWAY && !move && !press && event->button.button == SDL_BUTTON_LEFT) p->mouse = false;
             if (inside || p->mouse) {
                 pointer(p, x, y, press && event->button.button == SDL_BUTTON_LEFT);
                 if (press && event->button.button == SDL_BUTTON_RIGHT) tap(p, SESSION_SECONDARY);

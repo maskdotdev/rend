@@ -55,6 +55,21 @@ int main(void) {
     SDL_strlcpy(p->folder, "./", sizeof p->folder);
     assert(load_game(p) && (p->window = SDL_CreateWindow("", 640, 480, 0)));
     begin(p);
+#ifdef TAPE_SCREEN
+    // Another run begins at 0,0, and nothing came there. The press that asks for it counts.
+    move(p, 50, 50);
+    key(p, SDL_SCANCODE_X, true);
+    key(p, SDL_SCANCODE_X, false);
+    NEXT(CAME | 8, 50, 50);
+    for (int i = 0; i < 40; i++) NEXT(0, 50, 50);
+    move(p, 60, 50);
+    key(p, SDL_SCANCODE_SPACE, true);
+    assert(step(p) && !world(p, TICK));
+    NEXT(PRIMARY | AWAY, 0, 0);
+    assert(world(p, TICK) == 1 && world(p, CLICKS) == 1);
+    fwrite(file, 1, bytes, stdout);
+    exit(0);
+#endif
 
     // Without a mouse nothing is under it, and that alone starts no run.
     NEXT(AWAY, 0, 0);
@@ -108,8 +123,12 @@ int main(void) {
     NEXT(PRIMARY | CAME, 20, 20);
     window(p, SDL_EVENT_WINDOW_MOUSE_LEAVE);
     NEXT(PRIMARY, 20, 20);
-    button(p, 20, -20, SDL_BUTTON_LEFT, false); // whose place is the last one that it aims at
-    NEXT(CAME | AWAY, 20, 0);
+    button(p, 25, -20, SDL_BUTTON_LEFT, false); // where no movement was heard of, so the last place stays
+    NEXT(AWAY, 20, 20);
+    move(p, 20, 20);
+    NEXT(CAME, 20, 20);
+    window(p, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED); // another pixel lies under a mouse at rest
+    NEXT(AWAY, 20, 20);
     move(p, 30, 30);
     button(p, 30, 30, SDL_BUTTON_RIGHT, true);
     NEXT(SECOND | CAME, 30, 30);
