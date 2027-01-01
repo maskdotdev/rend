@@ -110,6 +110,8 @@ pub struct PicturePiece { x: u64, y: u64, w: u64, h: u64, zoom: u64 }
 /// Where frames of one game become pixels. What draws starts with the first of them.
 pub struct Easel {
     root: str, project: std.json.Value, view: Option<PicturePiece>, quads: bool, shown: bool,
+    /// Whether a whole picture is as large as its list says and not as the project does.
+    actual: bool = false,
     /// The painter, once it runs.
     hosts: Vec<kiln.host.Talk> = Vec.new_linear<kiln.host.Talk>(),
     /// Backgrounds that the painter lacks, the first page that changes during a run and which file each of those has.
@@ -128,6 +130,21 @@ priv struct EaselAsk { width: u64, height: u64, x: u64, y: u64, w: u64, h: u64, 
 
 pub fn easel_new(root: str, project: std.json.Value, view: Option<PicturePiece>) -> Easel {
     Easel { root: root.clone(), project: project.clone(), view, quads: kiln.build.single_quads(project), shown: !kiln.build.core_empty(kiln.base.field(project, "presentation")) }
+}
+
+/// Whether the stage of a game can have another size than its project, as in games that fit the screen.
+priv fn picture_follows(project: std.json.Value) -> bool { kiln.build.single_quads(project) && !kiln.build.core_empty(kiln.base.field(project, "screen")) }
+
+/// The size of the stage in a list. Ask here before any memory depends on it.
+priv fn picture_stage(list: [u8]) -> (u64, u64) fails { kiln.base.Invalid } {
+    if list.len() < 160 || kiln.build.module_word(list, 0, 0) != 5 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
+    let width = kiln.build.module_word(list, 0, 36)
+    let height = kiln.build.module_word(list, 0, 37)
+    if width == 0 || height == 0 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
+    if std.num.max(width, height) > PAINT_DRAWN {
+        fail kiln.base.Invalid { message: "A stage of $width x $height pixels is too large for a picture. Both sides go up to $PAINT_DRAWN" }
+    }
+    (width, height)
 }
 
 /// One whose pictures have only the pixels where these columns and rows of the stage meet, row by row.
@@ -242,7 +259,10 @@ priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fa
         if words > used / 4 { fail kiln.base.Invalid { message: "Incomplete quad list" } }
         used = 4 * words
     }
-    let .Some(v) = e.view else { return EaselAsk { width, height, x: 0, y: 0, w: width, h: height, used } }
+    let .Some(v) = e.view else {
+        let size = if e.actual { picture_stage(frame)? } else { (width, height) }
+        return EaselAsk { width: size.0, height: size.1, x: 0, y: 0, w: size.0, h: size.1, used }
+    }
     if !e.quads {
         picture_holds(v, width, height, PAINT_LARGEST)?
         return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h, used }
