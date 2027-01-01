@@ -22,7 +22,7 @@ priv const FLOW_PAINT: str = r#"(async (shrine, coast, atlas) => {
 /// The folder with six pages: two opaque scenes, a real atlas, text, a mirrored scene and one that is tiny.
 priv fn flow_art(root: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
     let from: Vec<str> = ["$root/$file" for file in ["examples/foxfire/assets/shrine.webp", "tests/fixtures/stage/coast.webp", "examples/foxfire/assets/atlas.png"]]
-    kiln.host.kept_folder("$root/.rend/qa/flow-art", "The artwork", || kiln.host.kept_hash([kiln.host.kept_contents(from)? ?? "", kiln.host.package_code(root, "projects")?]), { dir =>
+    kiln.host.kept_folder("$root/.rend/qa/flow-art", "The artwork", || kiln.host.kept_hash([kiln.host.kept_contents(from)? ?? "", FLOW_PAINT.clone()]), { dir =>
         let sources: Vec<str> = ["\"${kiln.base.base64(kiln.host.read_bytes(file)?)}\"" for file in from]
         let c = kiln.host.chrome_open("chromium")?
         let painted = try {

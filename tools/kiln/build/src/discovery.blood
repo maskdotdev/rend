@@ -104,12 +104,6 @@ pub fn path_stopped(kind: std.sys.IoKind, path: str) -> u8 needs { std.sys.Stdio
     2
 }
 
-pub fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.kind is .Dir } catch {
-        std.sys.IoError { .. } => false
-    }
-}
-
 // Blood manifests
 
 priv enum PathValue {
@@ -550,7 +544,7 @@ pub fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<
         for entry in kiln.host.list(kiln.base.path_join(root, folder))? {
             let path = kiln.base.path_join(folder, entry.name)
             // A linked folder is searched so that its files are refused below, but only once since it can lead back here.
-            let linked = entry.kind is .Symlink && path_is_dir(kiln.base.path_join(root, path))
+            let linked = entry.kind is .Symlink && kiln.host.is_folder(kiln.base.path_join(root, path))
             if entry.kind is .Dir || (linked && links.insert(std.sys.Fs.resolve(kiln.base.path_join(root, path)) ?? "")) {
                 folders.push(path.clone())
             }
@@ -563,7 +557,7 @@ pub fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<
     paths.sort()
     for path in paths {
         path_inside(root, path, own)?
-        if path_is_dir(kiln.base.path_join(root, path)) { fail kiln.base.path_failure(.IsDir, "read", path) }
+        if kiln.host.is_folder(kiln.base.path_join(root, path)) { fail kiln.base.path_failure(.IsDir, "read", path) }
     }
     paths
 }

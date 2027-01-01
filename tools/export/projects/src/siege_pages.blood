@@ -31,7 +31,7 @@ priv fn siege_filed(name: str) needs { std.sys.Stdio } fails { kiln.base.Invalid
     let out = std.json.object()
     out.push("ok", .Bool { value: true })
     out.push("file", kiln.base.string_value(name))
-    rift_report(out.finish())?
+    kiln.host.report(out.finish())?
 }
 
 /// ./rend siege drill plays one spell from the end of an unfinished battle.
@@ -40,7 +40,7 @@ priv fn siege_drill(root: str, cwd: str, args: [str])
     let given = siege_words("drill", args, ["--save"], ["--gate"], 99)?
     if given.words.len() > 1 { fail kiln.base.Invalid { message: "Usage: ./rend siege drill [FILE] [--gate] [--save PAGE]" } }
     let name = given.values.lookup("--save") ?? ""
-    let save = rift_free(cwd, name)?
+    let save = kiln.host.new_place(cwd, name)?
     // Our own example ends with the gate about to fall.
     let example = given.words.is_empty()
     let size = SIEGE_SIZES[1]
@@ -65,8 +65,8 @@ priv fn siege_showcase(root: str, cwd: str, args: [str])
     }
     let site = given.values.lookup("--site") ?? ""
     if given.values.contains("--site") && (site == "" || given.values.contains("--save")) { fail kiln.base.Invalid { message: "Choose --site DIR or --save FILE" } }
-    let save = rift_free(cwd, name)?
-    let folder = rift_free(cwd, site)?
+    let save = kiln.host.new_place(cwd, name)?
+    let folder = kiln.host.new_place(cwd, site)?
 
     let size = SIEGE_SIZES[1]
     let parts = Map.new<str, str>()
@@ -143,7 +143,7 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
     let packed = siege_squeezed(root, "brotli", body)?
     let over = small.len() + packed.len()
     if over >= SIEGE_SITE_MOST { fail kiln.base.Invalid { message: "Legions needs $over bytes over HTTP with Brotli, budget 1 MB" } }
-    let draft = rift_draft(folder)?
+    let draft = kiln.host.draft(folder)?
     defer { kiln.host.remove(draft) ?? () }
     let raw = page.len() + body.len()
     kiln.host.make_folder("$draft/site")?
@@ -157,7 +157,7 @@ priv fn siege_site(root: str, size: SiegeSize, mut parts: Map<str, str>, name: s
     out.push("asset", kiln.base.string_value(asset))
     out.push("raw_bytes", std.json.Value.from_u64(raw))
     out.push("brotli_bytes", std.json.Value.from_u64(over))
-    rift_report(out.finish())?
+    kiln.host.report(out.finish())?
 }
 
 // ---- Smaller downloads ----
@@ -168,7 +168,7 @@ priv fn siege_squeezed(root: str, kind: str, bytes: [u8]) -> Vec<u8>
     let exe = kiln.build.kernel_built(root, kiln.build.Kernel { home: "squeeze", title: "The packer", files: kiln.build.kernel_packages(root, ["tools/squeeze"])?,
         entry: "squeeze.main", target: "program", args: [], output: "squeeze" })?
     kiln.host.make_folder("$root/.rend/siege")?
-    let dir = rift_draft("$root/.rend/siege/squeeze")?
+    let dir = kiln.host.draft("$root/.rend/siege/squeeze")?
     defer { kiln.host.remove(dir) ?? () }
     kiln.host.publish("$dir/in", bytes)?
     let _ = kiln.build.app_run(exe, [kind.clone(), "$dir/in", "$dir/out"], root)?
@@ -247,7 +247,7 @@ priv fn siege_half(mut out: std.bytes.Bytes, value: u32) {
 priv fn siege_tactics(root: str, cwd: str, args: [str])
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
     if args.len() != 1 { fail kiln.base.Invalid { message: "Usage: ./rend siege tactics PAGE < TABLE" } }
-    let save = rift_free(cwd, args[0])?
+    let save = kiln.host.new_place(cwd, args[0])?
     let given = kiln.build.player_settings() catch { kiln.base.Invalid { .. } => fail kiln.base.Invalid { message: "The placement table is not JSON" } }
     let table = siege_table(given)?
     let parts = siege_parts(root, SIEGE_SIZES[2], "tactics")?

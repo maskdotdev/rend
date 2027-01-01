@@ -146,7 +146,7 @@ priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool need
     if given.contains("target") && target != "headless" && !kiln.base.among(LAUNCH_PLAYERS, target) {
         fail kiln.base.Invalid { message: "--target must be macos, web or both, or headless for the report alone" }
     }
-    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || kiln.host.exists(evidence) && !kiln.build.path_is_dir(evidence)) {
+    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || kiln.host.exists(evidence) && !kiln.host.is_folder(evidence)) {
         fail kiln.base.Invalid { message: "--evidence needs a folder separate from the frame file" }
     }
     if rematch && !kiln.base.flag(project, "typed") && !kiln.base.truthy(kiln.base.field(project, "history")) {
@@ -181,7 +181,7 @@ priv fn launch_replay(root: str, q: kiln.play.Query, report: std.json.Value) -> 
         let whole = kiln.base.with_field(report, "evidence", told)
         let text = whole.encode()
         let file = "${kiln.base.text(told, "folder")}/report.json"
-        if kiln.play.play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
+        if kiln.host.taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
         kiln.host.write_new(file, std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n"))?
         return whole
     }
@@ -199,4 +199,21 @@ priv fn launch_replay(root: str, q: kiln.play.Query, report: std.json.Value) -> 
     }
     let opened = launch_players(root, q.project, target, Launch { file, tape, rematch, at })?
     kiln.base.with_field(report, "opened", opened)
+}
+
+/// Builds a page that plays without this repository and copies it to a new file.
+pub fn launch_page(root: str, game: std.json.Value, options: std.json.Value, save: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let page = kiln.base.path_resolve(root, kiln.build.html_build(root, game, options)?)
+    let dir = kiln.host.draft(save)?
+    defer { kiln.host.remove(dir) ?? () }
+    kiln.host.copy_file(page, "$dir/new")?
+    kiln.host.keep_draft(dir, save)?
+}
+
+/// Opens a player and prints where its files are.
+pub fn launch_start(root: str, game: std.json.Value, target: str, ask: Launch)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {
+    let opened = launch_players(root, game, if target == "native" { "macos" } else { target.clone() }, ask)?
+    for name in ["web", "macos"] { if kiln.base.has(opened, name) { kiln.host.print("${kiln.base.text(opened, name)}\n")? } }
 }

@@ -91,7 +91,7 @@ priv fn diagnose_file(root: str, line: str, end: u64) -> str needs { std.sys.Fs 
     let start = 0u64
     while true {
         let path = kiln.base.path_resolve(root, line[start..end].clone())
-        if kiln.host.exists(path) && !path_is_dir(path) { return path }
+        if kiln.host.exists(path) && !kiln.host.is_folder(path) { return path }
         let .Some(space) = diagnose_at(line, " ", start) else { break }
         if space >= end { break }
         start = space + 1

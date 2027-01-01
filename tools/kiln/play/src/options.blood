@@ -118,9 +118,9 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     }
     let inputs = if given.lookup("inputs") is .Some(file) { kiln.base.path_resolve(cwd, file) } else { "" }
     let save = play_file(given, "save", cwd)?
-    if save != "" && play_taken(save) { fail kiln.base.Invalid { message: "${save} already exists. Choose a new file." } }
+    if save != "" && kiln.host.taken(save) { fail kiln.base.Invalid { message: "${save} already exists. Choose a new file." } }
     let report = play_file(given, "report", cwd)?
-    if report != "" && play_taken(report) { fail kiln.base.Invalid { message: "${report} already exists. Choose a new file." } }
+    if report != "" && kiln.host.taken(report) { fail kiln.base.Invalid { message: "${report} already exists. Choose a new file." } }
     if report != "" && report == save { fail kiln.base.Invalid { message: "--save and --report need a file each" } }
     // Both appear at once under their names, which only works within one volume.
     if report != "" && save != "" && (std.path.parent(report) ?? "") != (std.path.parent(save) ?? "") { fail kiln.base.Invalid { message: "--save and --report write into the same folder" } }
@@ -173,14 +173,6 @@ pub fn play_file(given: Map<str, str>, name: str, cwd: str) -> str fails { kiln.
     let .Some(file) = given.lookup(name) else { return "" }
     if file == "" { fail kiln.base.Invalid { message: "--${name} needs a file name" } }
     kiln.base.path_resolve(cwd, file)
-}
-
-// A link that leads nowhere is in the way of a new file too.
-pub fn play_taken(path: str) -> bool needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.stat(path)?
-        true
-    } catch { std.sys.IoError { .. } => kiln.host.exists(path) }
 }
 
 pub fn play_number(given: Map<str, str>, name: str, usual: u64, min: u64, max: u64) -> u64 fails { kiln.base.Invalid } {

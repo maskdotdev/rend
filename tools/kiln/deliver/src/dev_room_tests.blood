@@ -471,7 +471,7 @@ priv fn dev_copy(root: str, name: str, room: str = "orchard") -> str needs { std
     dev_below("$root/tests/games/orchard", mut seen, mut files)
     for file in files {
         let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
-        if kiln.build.path_is_dir(file.path) { kiln.host.make_folder(to)?; continue }
+        if kiln.host.is_folder(file.path) { kiln.host.make_folder(to)?; continue }
         kiln.host.write_text(to, kiln.host.read_text(file.path)?.replace("orchard_window", name).replace("orchard", room))?
     }
     home

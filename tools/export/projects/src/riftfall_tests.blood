@@ -43,7 +43,7 @@ test "riftfall: numbers name their range" {
 
 /// The path without the folder of the test, or why it is no place for a new file.
 priv fn rift_place(home: str, name: str) -> str needs { std.sys.Fs } {
-    (try { rift_free(home, name)? } catch { kiln.base.Invalid { message } => message }).replace(home, "HOME")
+    (try { kiln.host.new_place(home, name)? } catch { kiln.base.Invalid { message } => message }).replace(home, "HOME")
 }
 
 /// What happens to names that are free, taken, in a missing folder or taken while a run is written.
@@ -52,13 +52,13 @@ priv fn rift_places(home: str)
     fails { kiln.base.Invalid, std.sys.IoError, std.Malformed } {
     kiln.host.write_text("$home/taken", "old")?
     let out: Vec<str> = [rift_place(home, name) for name in ["", "new.rfr", "taken", "no/new.rfr"]]
-    let dir = rift_draft("$home/late")?
+    let dir = kiln.host.draft("$home/late")?
     kiln.host.write_text("$dir/new", "mine")?
     kiln.host.write_text("$home/late", "theirs")?
-    let why = try { rift_publish(dir, "$home/late")?; "" } catch { kiln.base.Invalid { message } => message }
+    let why = try { kiln.host.keep_draft(dir, "$home/late")?; "" } catch { kiln.base.Invalid { message } => message }
     out.push(if why.contains("EEXIST") { "refused" } else { "replaced" })
     out.push(std.sys.Fs.read_text("$home/late")?)
-    rift_publish(dir, "$home/mine")?
+    kiln.host.keep_draft(dir, "$home/mine")?
     kiln.host.remove(dir)?
     out.push(std.sys.Fs.read_text("$home/mine")?)
     out.push("${rift_bytes(home)?}")

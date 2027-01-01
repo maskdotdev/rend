@@ -14,7 +14,7 @@ priv struct MusicTrack { volume: std.json.Value, repeat: u64, parts: Vec<MusicPa
 /// Refuses a file that is missing or lies behind a link.
 priv fn music_file(root: str, file: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let missing = kiln.base.Invalid { message: "Supply a music file at $file without links." }
-    if !kiln.host.exists("$root/$file") || path_is_dir("$root/$file") { fail missing }
+    if !kiln.host.exists("$root/$file") || kiln.host.is_folder("$root/$file") { fail missing }
     let base = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "lstat", root) }
     let real = try { std.sys.Fs.resolve("$base/$file")? } catch { std.sys.IoError { .. } => fail missing }
     if real != kiln.base.path_join(base, file) { fail missing }

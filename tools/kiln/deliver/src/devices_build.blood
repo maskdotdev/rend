@@ -169,7 +169,7 @@ priv fn device_named(name: str) -> Option<str> needs { std.sys.Env } {
 priv fn device_ndk_tools() -> str needs { std.sys.Fs, std.sys.Env } fails { kiln.base.Invalid } {
     let ndk = kiln.build.native_ndk()?
     let home = "$ndk/toolchains/llvm/prebuilt"
-    for entry in std.sys.Fs.list(home) ?? [] { if kiln.build.path_is_dir("$home/${entry.name}/bin") { return "$home/${entry.name}/bin" } }
+    for entry in std.sys.Fs.list(home) ?? [] { if kiln.host.is_folder("$home/${entry.name}/bin") { return "$home/${entry.name}/bin" } }
     fail kiln.base.Invalid { message: "$ndk has no compilers" }
 }
 

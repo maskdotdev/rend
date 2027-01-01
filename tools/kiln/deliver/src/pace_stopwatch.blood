@@ -6,7 +6,7 @@ priv const PACE_INCOMPLETE: str = "The measurement is incomplete"
 
 priv fn pace_measured(folder: str, id: str) -> std.json.Value needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let folders: Vec<str> = []
-    if kiln.build.path_is_dir(folder) { folders.push(folder.clone()) }
+    if kiln.host.is_folder(folder) { folders.push(folder.clone()) }
     while !folders.is_empty() {
         let place = folders.pop() ?? break
         for entry in kiln.host.list(place)? {

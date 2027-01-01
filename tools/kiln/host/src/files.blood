@@ -32,6 +32,20 @@ pub fn make_folder(path: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", path) }
 }
 
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.kind is .Dir } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Whether something has this name. A link that leads nowhere is in the way of a new file too.
+pub fn taken(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?
+        true
+    } catch { std.sys.IoError { .. } => exists(path) }
+}
+
 /// Everyone may read what a build writes. `Fs.write` makes a file for its owner alone, which no web server could show.
 pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {

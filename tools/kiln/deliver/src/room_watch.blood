@@ -68,7 +68,7 @@ priv fn room_watch(root: str, cwd: str, args: [str]) -> (str, u8)
     if temporary { kiln.host.make_folder(dir)? }
     defer { if temporary { let _ = try kiln.host.remove(dir) } }
     if save == "" { save = if temporary { "$dir/watch.$ext" } else { "$file.seat-$seat.$ext" } }
-    if kiln.play.play_taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
+    if kiln.host.taken(save) { fail kiln.base.Invalid { message: "$save already exists. Choose a new file for --save." } }
     let replay: Vec<str> = [game.clone(), save.clone()]
     replay.append_cloned(pictures)
     if !pictures.is_empty() {

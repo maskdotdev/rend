@@ -182,7 +182,7 @@ priv struct RecordingBuild { name: str, exe: str, time: i64 }
 priv fn recording_cache(root: str, game: str) -> Vec<RecordingBuild> needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let dir = "$root/.rend/recorders/$game"
     let builds: Vec<RecordingBuild> = []
-    if !kiln.build.path_is_dir(dir) { return builds }
+    if !kiln.host.is_folder(dir) { return builds }
     for entry in kiln.host.list(dir)? {
         let name = entry.name
         if name.len() != 24 || !kiln.host.exists("$dir/$name/.recording") { continue }

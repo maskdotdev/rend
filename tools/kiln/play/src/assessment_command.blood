@@ -84,7 +84,7 @@ pub fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
         recording_file(project, name, path)?
         recordings.push(path)
     }
-    let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend $op to select the compiler" }
+    let compiler = kiln.build.player_compiler()?
     let seed = play_number(given, "seed", 1, 0, if check { 0xffff0000 } else { 0xff000000 })?
     let json = given.contains("json")
     if check {

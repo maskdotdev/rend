@@ -144,7 +144,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> kiln.play.
     for name in ["save", "frame", "sheet"] {
         let path = kiln.play.play_file(given, name, cwd)?
         if path == "" { continue }
-        if kiln.play.play_taken(path) { fail kiln.base.Invalid { message: "$path already exists. Choose a new file." } }
+        if kiln.host.taken(path) { fail kiln.base.Invalid { message: "$path already exists. Choose a new file." } }
         given.insert(name.clone(), path)
     }
     let save = (given.lookup("save") ?? "").clone()
@@ -201,7 +201,7 @@ pub fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8)
     needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { kiln.base.Invalid } {
     for arg in args { if arg == "--help" || arg == "-h" { return (recording_help(), 0) } }
     let q = recording_query(root, cwd, op, args)?
-    let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend $op to select the compiler" }
+    let compiler = kiln.build.player_compiler()?
     if !q.many.is_empty() { return kiln.play.replays_command(root, cwd, q, q.many, compiler)? }
     if q.mode == "layout" { return (kiln.play.layout_report(root, q, compiler)?, 0) }
     if kiln.play.bug_file(q.file)? is .Some(made) {

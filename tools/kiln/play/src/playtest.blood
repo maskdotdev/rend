@@ -7,7 +7,7 @@ pub fn playtest(root: str, cwd: str, args: [str]) -> str
     if play_wants_help(args) { return play_help() }
     let processors = kiln.base.loose_number(std.os.env("REND_PROCESSORS") ?? "1")
     let options = play_options(root, cwd, args, processors)?
-    let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend playtest to select the compiler" }
+    let compiler = kiln.build.player_compiler()?
     if options.watch { return watch_games(root, cwd, args, processors, options, compiler)? }
 
     let out = play_labels(options)

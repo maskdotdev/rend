@@ -115,13 +115,13 @@ priv fn siege_open(root: str, size: SiegeSize, target: str, show: SiegeShow)
     if !show.tape.is_empty() { args.push("--watch"); args.push(kiln.base.base64(show.tape)) }
     // An ordinary battle comes back to the window that is already open.
     if args.len() == 3 { return siege_look(root, app)? }
-    rift_print("$app\n")?
+    kiln.host.print("$app\n")?
     let _ = kiln.build.app_run("open", args, root)?
 }
 
 /// Opens a file with the program that the player chose for it.
 priv fn siege_look(root: str, file: str) needs { std.sys.Process, std.sys.Stdio } fails { kiln.base.Invalid } {
-    rift_print("$file\n")?
+    kiln.host.print("$file\n")?
     let _ = kiln.build.app_run(if kiln.build.player_mac() { "open" } else { "xdg-open" }, [file.clone()], root)?
 }
 

@@ -14,7 +14,7 @@ priv struct Replays {
 
 /// Many files, or a folder, ask for this command.
 pub fn replays_asked(op: str, cwd: str, files: [str]) -> bool needs { std.sys.Fs } {
-    op == "replay" && (files.len() > 2 || (files.len() == 2 && kiln.build.path_is_dir(kiln.base.path_resolve(cwd, files[1]))))
+    op == "replay" && (files.len() > 2 || (files.len() == 2 && kiln.host.is_folder(kiln.base.path_resolve(cwd, files[1]))))
 }
 
 /// Refuses what belongs to one recording. A player shows a single run, so the only target here is none.
@@ -31,10 +31,10 @@ priv fn replays_files(cwd: str, project: std.json.Value, asked: [str]) -> Vec<st
     let files: Vec<str> = []
     for name in asked {
         let path = kiln.base.path_resolve(cwd, name)
-        if !kiln.build.path_is_dir(path) { files.push(name.clone()); continue }
+        if !kiln.host.is_folder(path) { files.push(name.clone()); continue }
         let before = files.len()
         for entry in kiln.host.list(path)? {
-            if entry.name.ends_with(ending) && !kiln.build.path_is_dir("$path/${entry.name}") {
+            if entry.name.ends_with(ending) && !kiln.host.is_folder("$path/${entry.name}") {
                 files.push("$name${if name.ends_with("/") { "" } else { "/" }}${entry.name}")
             }
         }

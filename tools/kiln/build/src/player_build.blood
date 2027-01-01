@@ -348,6 +348,11 @@ priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std
     }
 }
 
+/// The compiler that the launcher chose.
+pub fn player_compiler() -> str needs { std.sys.Env } fails { kiln.base.Invalid } {
+    std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend to select the compiler" }
+}
+
 /// The folder of a finished build whose module is not larger than a player accepts.
 pub fn player_checked(root: str, project: std.json.Value, target: str, developer: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { kiln.base.Invalid } {

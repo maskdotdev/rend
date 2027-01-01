@@ -16,7 +16,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
         let system = match std.os.target() { .MacOs => "darwin", .Linux => "linux", _ => "" }
         let arch = match std.os.uname_arch() { .Some(.Aarch64) => "arm64", .Some(.X86_64) => "x64", _ => "" }
         if system == "" || arch == "" { fail kiln.base.Invalid { message: "Studio builds on a Mac and on Linux, for arm64 and x64." } }
-        let blood = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend studio to select the compiler." }
+        let blood = kiln.build.player_compiler()?
         let s = Studio { root: root.clone(), home: "$root/.rend/studio", blood, system, arch }
         // Refuse a wrong option before the long build and not after it.
         let app: Option<StudioApp> = if args[0] == "app" { .Some(studio_app_options(s, cwd, args[1..])?) } else { .None }

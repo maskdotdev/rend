@@ -68,14 +68,14 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { kiln.base.I
 
 /// Whether a package is still the one that its receipt describes. An online one is a folder.
 priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { kiln.base.Invalid } {
-    if !kiln.build.path_is_dir(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
+    if !kiln.host.is_folder(path) { return kiln.base.sha256_hex(kiln.host.read_bytes(path)?) == sha256 }
     let files = try { export_site(path)? } catch { kiln.base.Invalid { .. } => return false }
     files[0].sha256 == sha256 && export_same(site, export_files(files))
 }
 
 priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { kiln.base.Invalid } {
     let newest = 0u64
-    if kiln.build.path_is_dir(folder) {
+    if kiln.host.is_folder(folder) {
         for entry in kiln.host.list(folder)? {
             if !entry.name.starts_with("v") { continue }
             let n = std.num.parse_u64(entry.name[1..].clone()) ?? 0
@@ -90,7 +90,7 @@ priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) 
     if version.is_some() && asked == 0 { fail kiln.base.Invalid { message: "--version takes a positive number" } }
     let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", quads: true, packages: [] }
     let folder = "$out/$game/v${candidate.version}"
-    if !kiln.build.path_is_dir(folder) { return candidate }
+    if !kiln.host.is_folder(folder) { return candidate }
     for entry in kiln.host.list(folder)? {
         let receipt = "$folder/${entry.name}/receipt.json"
         if entry.name.starts_with(".") || !kiln.host.exists(receipt) { continue }
@@ -118,7 +118,7 @@ priv fn proof_gather(root: str, candidate: ProofCandidate) -> ProofFound needs {
     let sessions: Vec<ProofSession> = []
     for part in ["pace", "devices", "proof"] {
         let folder = "$root/.rend/$part/${candidate.game}"
-        if !kiln.build.path_is_dir(folder) { continue }
+        if !kiln.host.is_folder(folder) { continue }
         for entry in kiln.host.list(folder)? {
             if entry.name.starts_with(".") || !entry.name.ends_with(".json") { continue }
             let file = ".rend/$part/${candidate.game}/${entry.name}"

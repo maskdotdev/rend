@@ -160,8 +160,8 @@ test "play: a link that leads nowhere is not a new file" {
             true
         } catch { std.sys.IoError { .. } => false }
         let followed = kiln.host.exists("${root}/link")
-        let taken = play_taken("${root}/link")
-        let free = !play_taken("${root}/nowhere")
+        let taken = kiln.host.taken("${root}/link")
+        let free = !kiln.host.taken("${root}/nowhere")
         (move temp).close()?
         assert linked && !followed && taken && free
     }

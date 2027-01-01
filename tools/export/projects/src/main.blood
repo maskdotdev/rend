@@ -37,7 +37,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let found = kiln.build.find_game(root, cwd, args[3])?
         let game = kiln.build.resolve_game(root, found, kiln.build.renderer_for(root, found), false, true)?.project
         if !kiln.build.single_packets(game) || !kiln.build.single_draws(game) { fail kiln.base.Invalid { message: "Native frame input needs a sprite or stage presentation with optional PNG textures" } }
-        let compiler = std.os.env("REND_BLOOD") ?? fail kiln.base.Invalid { message: "Use ./rend to select the compiler" }
+        let compiler = kiln.build.player_compiler()?
         return kiln.build.build_worker(root, kiln.base.with_field(game, "measure", .Bool { value: true }), compiler, true)?
     }
     if op == "test" { return kiln.build.test_workspace(root, cwd, args[3..])? }

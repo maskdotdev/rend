@@ -93,7 +93,7 @@ priv fn lab_refused(said: str, words: str) -> bool { said.contains(words) }
 priv fn lab_copy(from: str, to: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     kiln.host.make_folder(to)?
     for entry in kiln.host.list(from)? {
-        if kiln.build.path_is_dir("$from/${entry.name}") { lab_copy("$from/${entry.name}", "$to/${entry.name}")? } else { kiln.host.publish("$to/${entry.name}", kiln.host.read_bytes("$from/${entry.name}")?)? }
+        if kiln.host.is_folder("$from/${entry.name}") { lab_copy("$from/${entry.name}", "$to/${entry.name}")? } else { kiln.host.publish("$to/${entry.name}", kiln.host.read_bytes("$from/${entry.name}")?)? }
     }
 }
 

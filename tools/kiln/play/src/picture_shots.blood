@@ -251,7 +251,7 @@ priv fn shots_report(project: std.json.Value, tape: kiln.base.Recording, end: Pi
 
 pub fn shots_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { kiln.base.Invalid } {
     // Drawing can take a while.
-    if play_taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
+    if kiln.host.taken(file) { fail kiln.base.Invalid { message: "$file already exists" } }
     kiln.host.write_new(file, bytes)?
 }
 

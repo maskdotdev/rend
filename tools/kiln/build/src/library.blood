@@ -20,7 +20,7 @@ pub fn library_settings(raw: std.json.Value, typed: bool, config: str, root: str
     core_record(p, "library setting", ["folder", "memoryMiB", "blocks"], config)?
     let asked = kiln.base.field(p, "folder").as_str() ?? ""
     let folder = source_path(home, asked)
-    if asked == "" || asked.starts_with("@") || asked.starts_with("/") || path_outside(asked) || !path_is_dir(kiln.base.path_join(root, folder)) {
+    if asked == "" || asked.starts_with("@") || asked.starts_with("/") || path_outside(asked) || !kiln.host.is_folder(kiln.base.path_join(root, folder)) {
         fail kiln.base.Invalid { message: "$config needs library.folder to name a folder of the game with pictures" }
     }
     let atlas = kiln.base.field(kiln.base.field(raw, "presentation"), "atlas")

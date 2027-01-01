@@ -257,7 +257,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
         }
         if name == "save" {
             o.save = kiln.base.path_resolve(cwd, value)
-            if value == "" || kiln.play.play_taken(o.save) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
+            if value == "" || kiln.host.taken(o.save) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
             continue
         }
         if name == "skill" {
@@ -448,7 +448,7 @@ priv fn room_fork(root: str, cwd: str, g: RoomGame, exe: str, file: str, given: 
     }
     if given.lookup("save") is .Some(text) {
         let to = kiln.base.path_resolve(cwd, text)
-        if text == "" || kiln.play.play_taken(to) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
+        if text == "" || kiln.host.taken(to) { fail kiln.base.Invalid { message: "Choose a new file for --save" } }
         wish.push("save", kiln.base.string_value(to))
     }
     kiln.play.run_recording(root, exe, ["recording", file.clone(), "fork", wish.finish().encode()])?.encode()

@@ -122,7 +122,7 @@ priv fn pace_run(root: str, cwd: str, options: PaceOptions) -> u8
     let _ = pace_address(ask.host, ask.port)?
     if ask.files != "" {
         ask.files = kiln.base.path_resolve(cwd, ask.files)
-        if !kiln.build.path_is_dir(ask.files) { fail kiln.base.Invalid { message: "There is no folder ${ask.files}" } }
+        if !kiln.host.is_folder(ask.files) { fail kiln.base.Invalid { message: "There is no folder ${ask.files}" } }
     }
     let tape: Vec<u8> = []
     if ask.replay != "" {

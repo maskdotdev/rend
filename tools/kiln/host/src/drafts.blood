@@ -1,0 +1,35 @@
+// New files. A name that is taken or a folder that is missing stops a command before it plays anything, and a file gets its
+// name once it is whole.
+namespace kiln.host
+
+/// Where a new file goes, or nothing without a name.
+pub fn new_place(cwd: str, name: str) -> str needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    if name == "" { return "" }
+    let save = kiln.base.path_resolve(cwd, name)
+    if taken(save) { fail kiln.base.path_failure(.Exists, "open", name) }
+    if !is_folder(std.path.parent(save) ?? "/") { fail kiln.base.path_failure(.NotFound, "open", name) }
+    save
+}
+
+/// A private folder beside a new file. What is written there gets its name once it is whole, and never replaces anything.
+pub fn draft(save: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { kiln.base.Invalid } {
+    let dir = "${std.path.parent(save) ?? "/"}/.rend-run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch { std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "mkdir", dir) }
+    dir
+}
+
+/// Gives the file `new` in such a folder its name.
+pub fn keep_draft(dir: str, save: str) needs { std.sys.Fs } fails { kiln.base.Invalid } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_bytes("$dir/new"), std.path.OsPath.from_bytes(save))? } catch {
+        std.sys.IoError { kind, .. } => fail kiln.base.path_failure(kind, "open", save),
+    }
+}
+
+pub fn print(text: str) needs { std.sys.Stdio } fails { kiln.base.Invalid } {
+    try { std.sys.Stdio.write_out(text)? } catch {
+        // Whoever read the output has left.
+        std.sys.IoError { kind, .. } => { if !(kind is .BrokenPipe) { fail kiln.base.path_failure(kind, "write", "the output") } },
+    }
+}
+
+pub fn report(value: std.json.Value) needs { std.sys.Stdio } fails { kiln.base.Invalid } { print("${value.encode()}\n")? }
