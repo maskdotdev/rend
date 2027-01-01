@@ -422,6 +422,33 @@ Before `step`, the session calls `wheel` once for all the scrolling since the la
 
 A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web, SDL and native Mac players record turns. In the Mac player a line of a wheel counts as 40 points of its window, as in the browsers of a Mac, and both a pinch on the trackpad and Ctrl make a pinch.
 
+## Know when the mouse has left
+
+A game that shows something under the mouse, or has a key that acts there, needs to know when nothing is there any more. Without this, `input.x` and `input.y` keep the last place in the picture, and a later key acts on it. Give away one bit of `keys` in `export.json`, in any typed world:
+
+```json
+"keys": 7, "controls": { "primary": 1, "point": 2, "away": 4 }
+```
+
+```blood
+fn step(mut w: Self, input: rend.play.Input) {
+    if input.keys & 1 != 0 { w.press(input.x, input.y) }
+    w.hover = if input.keys & 4 == 0 { 1 } else { 0 }
+}
+```
+
+`away` is set in every tick in which nothing points at the picture. It needs `point`, which says that the pointer has moved, and no other control or key in `bindings` may have its bit. The [keys with a word of their own](#bind-more-keys-than-a-mask-holds) have nothing to do with it and may use the same number.
+
+- **It is a state and no event.** There is nothing to remember and nothing to miss. It is set from the start until the mouse is first seen, so 0,0 is no place by itself. It is set in the black bars, outside the window and over anything that the page shows on top of the picture, such as a text field or a button for touch.
+- **Coming back clears it and sets `point`**, also on the very same pixel.
+- **Look at a press first.** A click and the way out can share a tick, which then has `primary`, the place of the click and `away`.
+- **A held primary button keeps aiming**, at the nearest edge. `away` is set once the button is up, so a drag that ends outside says so in the tick that lets go. Another held button aims at nothing outside.
+- **A finger points while it drags and never after it lifts.** A tap is a press with `away`, in the same tick or the next. To keep what somebody tapped, store its place. The same goes for a press of a [screen reader](#let-someone-read-the-screen).
+- **It is no press.** It starts no run, goes on with none and takes over no replay. It lets go of no key, and losing the focus does not set it. A mouse can rest over a window that has no focus. A Mac is different. There, only the active window hears the mouse, so `away` is set with the focus gone, until the mouse moves over the window again.
+- **The player may not know where the mouse is** right after somebody took over a replay, tries again from a [checkpoint](#take-over-a-loss-in-a-player) or gets another [stage](#follow-the-screen). Then `away` is set until its next event.
+
+A recording keeps the bit with the other keys, and rest costs no more with it than without. In a [script](games.md#play-inspect-and-change-one-input) write `{"keys":"away"}`. A script or a bot that never does so has its pointer in the picture all the time. A fork with `--point` and without `--keys` keeps the recorded `away`.
+
 ## Steer and aim with a controller
 
 Without this, a controller reaches a game as keys: its buttons through [`pad`](#what-each-function-does) and its left stick as up to two of four directions. Add `"axes": true` to `export.json` for a typed world with any renderer to hear how far both sticks are pushed and both triggers are pulled.

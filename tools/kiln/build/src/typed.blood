@@ -189,7 +189,7 @@ priv fn typed_rules(project: std.json.Value) -> str {
     let masks: Vec<str> = []
     for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${kiln.base.whole(controls, key)}") }
     let blur = kiln.base.whole(controls, "blur")
-    let quiet = kiln.base.whole(controls, "point") | blur
+    let quiet = kiln.base.whole(controls, "point") | kiln.base.whole(controls, "away") | blur
     std.text.join([
         "width: ${kiln.base.whole(project, "width")}, height: ${kiln.base.whole(project, "height")}",
         "keys: ${kiln.base.whole(project, "keys")}, policies: ${kiln.base.field(project, "policies").len()}",

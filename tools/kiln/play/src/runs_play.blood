@@ -54,7 +54,7 @@ pub fn runs_seat(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, name
     let game = RunsGame {
         // A struct counts as one element.
         typed, judged, words, span, version: kiln.base.field(kiln.base.field(project, "tape"), "magic").len(),
-        point: kiln.base.whole(kiln.base.field(project, "controls"), "point").to_u32(), names: [name.clone() for name in names],
+        point: (kiln.base.whole(kiln.base.field(project, "controls"), "point") | kiln.base.whole(kiln.base.field(project, "controls"), "away")).to_u32(), names: [name.clone() for name in names],
         initial: [kiln.build.typed_at(first, i).to_u32() for i in 0..first.len()],
         past, inbox: if kiln.base.truthy(messages) { RUNS_NOTES + 2 + kiln.base.whole(messages, "words") } else { 0 },
         tail: past.saturating_sub(kiln.build.history_rest(project)), server: kiln.base.truthy(server),
@@ -174,7 +174,7 @@ pub fn runs_measures(m: kiln.wasm.Module, bytes: [u8], project: std.json.Value, 
 /// The rounds of a run so far. `start` is the first key since the last end.
 priv struct RunsTurns { ends: Vec<RunsEnd> = [], before: str = "running", pressed: bool = false, idle: Option<u64> = .None, start: Option<u64> = .None }
 
-/// Takes in what the player does at a tick. A pointer that only moves starts nothing.
+/// Takes in what the player does at a tick. A pointer that only moves or leaves starts nothing.
 priv fn runs_press(mut t: RunsTurns, tick: u64, keys: u32, point: u32) {
     t.pressed = keys & (0xffffffff ^ point) != 0
     if !t.pressed { return }

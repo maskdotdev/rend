@@ -14,6 +14,7 @@ const recording = "@TAPE@";
 
 const { title, width: WIDTH, height: HEIGHT, words: WORDS, span: SPAN, history: HISTORY = 0, bindings, controls, audio: sound } = project;
 const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
+const AWAY = @AWAY@ && controls.away;
 const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : @VARIANTS@ ? 1 : 0, OUTPUTS = 16;
 const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
 const SAVE_KEY = project.save?.web;
@@ -214,6 +215,7 @@ const down = new Set(); // held key codes
 const otherShift = @SHIFT@ && { ShiftLeft: "ShiftRight", ShiftRight: "ShiftLeft" };
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
+let away = true; // nothing is known to point at px and py
 let iconPressed = 0, focused = true;
 let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until released
 
@@ -301,6 +303,7 @@ function readPads() {
 
 function nextKeys() {
   let held = padKeys | (pressing ? primary : 0);
+  if (@AWAY@ && away && !pressing) held |= AWAY;
   if (@BUTTONS@) held |= padded;
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
@@ -359,13 +362,15 @@ function mouse(event, point) {
   const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
   buttons = event.buttons;
   if (!(buttons & 1)) pressing = false;
+  if (@AWAY@ && !point.inside) away = true;
   if (!point.inside && !pressing) return;
   if (demo || watch) { if (fresh) takeOver(); return; }
-  if (point.x !== px || point.y !== py) {
+  if (@AWAY@ && away && point.inside || point.x !== px || point.y !== py) {
     px = point.x;
     py = point.y;
     pace[TAPS] |= POINT;
   }
+  if (@AWAY@ && point.inside) away = false;
   if (fresh & 2 || (fresh & 1 && event.ctrlKey)) pace[TAPS] |= secondary; // control-click on a Mac
   else if (fresh & 1) pressing = click(point);
 }
@@ -391,6 +396,7 @@ function touch(event, point) {
     if (@TYPED@ && event.button > 0) return;
     if (demo || watch) { takeOver(); if (!@TYPED@) return; }
     const action = stage.route(TOUCH, x, y), stick = action === STICK;
+    if (@AWAY@ && (!action || @SCREEN@)) away = true; // a finger does not hover
     if (!action) return click(point);
     if (@SCREEN@) { px = x; py = y; }
     const keys = stick ? 0 : action;
@@ -407,7 +413,10 @@ function activate(stagePoint) {
   iconPressed = 0;
   if (@TOUCH@) touch({ stagePoint }, stagePoint);
   else if (demo || watch) return takeOver();
-  else click(stagePoint);
+  else {
+    if (@AWAY@) away = true;
+    click(stagePoint);
+  }
   pressIcon();
   // A second tap on a held key waits one tick for its release. The menu can change in that tick.
   const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
@@ -435,6 +444,7 @@ function restart(profile, first, resizing = false) {
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
+    if (@AWAY@) away = true;
   } else if (@BOUNDED@) {
     opening = watch ? watch.first : first ?? checkpoints?.opening();
     messages.before(false, opening);
@@ -540,7 +550,7 @@ function step(delay, input, restoring) {
     if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     // A run that is over takes nothing, and one that waits goes on only with a new press.
     if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&
-        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR) || @KEYBOARD@ && board[0])) server.queue(messages);
+        (!(flags & WAIT) || (@AWAY@ ? keys & ~AWAY : keys) & ~(out[HELD] | POINT | BLUR) || @KEYBOARD@ && board[0])) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
@@ -560,7 +570,7 @@ function step(delay, input, restoring) {
   if (flags & RESTART) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
     restart(saved);
-    if (@TYPED@ && !demo) pace[TAPS] |= keys; // the press that asked for another run also begins it
+    if (@TYPED@ && !demo) pace[TAPS] |= @AWAY@ ? keys & ~AWAY : keys; // the press that asked for another run also begins it
     if (@KEYBOARD@ && !demo) board[TAPS] |= board[4];
     return;
   }
@@ -588,7 +598,7 @@ function step(delay, input, restoring) {
       if (@SERVER@) server.dispatch();
     }
   }
-  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(@KEYBOARD@ && board[4] || out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
+  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(@KEYBOARD@ && board[4] || (@AWAY@ ? out[KEYS] & ~AWAY : out[KEYS]) & ~POINT, !!(flags & (WON | LOST)));
   if (@PRACTICE@ && watch && played < watch.length) return; // skip effects while seeking or verifying
   if (@SAVES@ && flags & SAVE) save();
   if (@BOUNDED@ && checkpoints && flags & SAVE) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
@@ -777,6 +787,7 @@ const frame = guard((now) => {
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
     px = py = 0;
+    if (@AWAY@) away = true;
     dirty = true;
   }
   for (let i = 0; i < count; i++) {
@@ -883,6 +894,7 @@ function retry() {
   settle();
   px = x;
   py = y;
+  if (@AWAY@) away = true;
 }
 
 function showLoss() {
@@ -1185,6 +1197,8 @@ function attach() {
     if (@FINGERS@) fingers.point(event);
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
+  // A finger leaves when it lifts. While the page holds on to a pressed mouse, its browser sends this only after the release.
+  if (@AWAY@) listen(canvas, "pointerleave", (event) => { if (!(@TOUCH@ && isTouch(event))) away = true; });
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
     if (iconAt(stage.locate(event)) === iconPressed) pressIcon();
     iconPressed = 0;

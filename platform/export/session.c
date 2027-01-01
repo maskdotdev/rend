@@ -101,6 +101,9 @@ typedef struct {
 #endif
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done, use_timer;
+#if SESSION_AWAY
+    bool pointed; // The mouse is known to be at x and y.
+#endif
 #if defined(SDL_PLATFORM_ANDROID) && defined(REND_PACKED)
     bool repost;
 #endif
@@ -395,6 +398,14 @@ static int ready(Player *p) {
 }
 #endif
 
+#if SESSION_AWAY
+#define POINTED(p, now) ((p)->pointed = (now))
+#define IS_AWAY(p) ((p)->pointed ? 0 : SESSION_AWAY)
+#else
+#define POINTED(p, now) ((void)0)
+#define IS_AWAY(p) 0
+#endif
+
 static bool restart(Player *p) {
 #ifdef REND_AXES
     memset(vm_view(p->game, p->axes) + AXES_KNOWN, 0, (AXES_MESSAGE - AXES_KNOWN) * sizeof(uint32_t));
@@ -413,6 +424,7 @@ static bool restart(Player *p) {
     p->width = h[NOTES] ? (int)h[INBOX + 2] : WIDTH;
     p->height = h[NOTES] ? (int)h[INBOX + 3] : HEIGHT;
     p->x = p->y = 0;
+    POINTED(p, false);
 #elif defined(TAPE_MESSAGE_WORDS)
     vm_view(p->game, p->history)[NOTES] = 0;
 #endif
@@ -652,7 +664,7 @@ static bool step(Player *p) {
     if (p->source == RECORDING) {
         if (!tape_next(&p->watch, &keys, &x, &y)) return problem(p, "Incomplete recording");
     } else if (p->source == PLAYER) {
-        uint32_t held = p->pad | (p->mouse ? SESSION_PRIMARY : 0);
+        uint32_t held = p->pad | (p->mouse ? SESSION_PRIMARY : IS_AWAY(p));
 #ifdef REND_KEYBOARD
         for (size_t i = 0; i < SDL_SCANCODE_COUNT; i++) if (p->down[i]) held |= bindings[i], typed |= apart[i];
         typed = take_board(p, typed);
@@ -700,7 +712,7 @@ static bool step(Player *p) {
     enum { fresh = 0 };
 #endif
     if (p->source == PLAYER && !(p->out[FLAGS] & OVER) &&
-        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_BLUR)) || fresh)) {
+        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_AWAY | SESSION_BLUR)) || fresh)) {
         n = queue_facts(p, n);
         h = vm_view(p->game, p->history);
     }
@@ -722,7 +734,7 @@ static bool step(Player *p) {
         const bool again = p->source == PLAYER;
         if (again && !p->fixed_seed) p->seed = SDL_rand_bits();
         if (!restart(p)) return false;
-        if (again) tap(p, keys);
+        if (again) tap(p, keys & ~SESSION_AWAY);
 #ifdef REND_KEYBOARD
         if (again) tap_apart(p, vm_view(p->game, p->board)[BOARD_KEYS]);
 #endif
@@ -930,11 +942,13 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
             if (action) {
                 p->x = (uint32_t)x;
                 p->y = (uint32_t)y;
+                POINTED(p, false);
             }
 #endif
             *f = (Finger){ .id = event->fingerID, .active = true, .stick = action == UINT32_MAX, .x = x, .y = y };
             if (!action && !p->mouse) {
                 pointer(p, x, y, true);
+                POINTED(p, false); // A finger that lifts points nowhere.
                 f->pointer = p->mouse;
             } else if (!f->stick) {
                 f->keys = action;
@@ -1372,6 +1386,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             break;
         }
 #endif
+        case SDL_EVENT_WINDOW_MOUSE_LEAVE: POINTED(p, false); break;
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
@@ -1384,6 +1399,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             int x = 0, y = 0;
             bool inside = locate(p, move ? event->motion.x : event->button.x,
                                 move ? event->motion.y : event->button.y, false, &x, &y);
+            if (inside && IS_AWAY(p)) tap(p, SESSION_POINT); // Back, maybe on the very same pixel.
+            POINTED(p, inside);
             if (inside || p->mouse) {
                 pointer(p, x, y, press && event->button.button == SDL_BUTTON_LEFT);
                 if (press && event->button.button == SDL_BUTTON_RIGHT) tap(p, SESSION_SECONDARY);

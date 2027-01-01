@@ -1,0 +1,332 @@
+// ./tools/checks/run hover [--browser] [--portable]
+// Moves a mouse out of the picture and back. The rules have to hear of it in the keys that a recording keeps, whoever plays: a script,
+// a page or the portable player. Each safeguard is then taken out once, and the same gestures have to notice.
+namespace checks
+
+/// The gesture that everybody plays, with KeyE in the word of the keyboard. It ends with a click on the way out, and a drag that is let
+/// go outside.
+priv const PERCH_STEPS: str = r#"[{"keys":"away+KeyE"},{"keys":"away"},{"keys":"none","point":"0,0"},{"keys":"KeyE"},{"keys":"none","point":"100,50"},{"keys":"away"},{"keys":"away+KeyE"},{"keys":"none","point":"100,50"},{"keys":"KeyE"},{"keys":"primary+away","point":"100,50"},{"keys":"away"},{"keys":"primary","point":"100,50"},{"keys":"primary","point":"100,0"},{"keys":"primary"},{"keys":"away","ticks":4}]"#
+
+/// What may be missing in a player: the code and what stands there without it.
+priv struct Unhovered { name: str, from: str, to: str }
+
+priv const PERCH_PAGE: [Unhovered; 8] = [
+    Unhovered { name: "leaving the window", from: "if (!(@TOUCH@ && isTouch(event))) away = true;", to: "" },
+    Unhovered { name: "the bars", from: "if (@AWAY@ && !point.inside) away = true;", to: "" },
+    Unhovered { name: "coming back to the same pixel", from: "@AWAY@ && away && point.inside || ", to: "" },
+    Unhovered { name: "a held button outside", from: "away && !pressing", to: "away" },
+    Unhovered { name: "a tap", from: "if (@AWAY@ && (!action || @SCREEN@)) away = true;", to: "" },
+    Unhovered { name: "a press of a screen reader", from: "    if (@AWAY@) away = true;\n    click(stagePoint);", to: "    click(stagePoint);" },
+    Unhovered { name: "another stage", from: "px = py = 0;\n    if (@AWAY@) away = true;\n    dirty", to: "px = py = 0;\n    dirty" },
+    Unhovered { name: "the start", from: "let away = true;", to: "let away = false;" },
+]
+
+priv const PERCH_SDL: [Unhovered; 5] = [
+    Unhovered { name: "leaving the window", from: "case SDL_EVENT_WINDOW_MOUSE_LEAVE: POINTED(p, false); break;", to: "" },
+    Unhovered { name: "the bars", from: "POINTED(p, inside);", to: "if (inside) POINTED(p, true);" },
+    Unhovered { name: "coming back to the same pixel", from: "if (inside && IS_AWAY(p)) tap(p, SESSION_POINT);", to: "" },
+    Unhovered { name: "a held button outside", from: "SESSION_PRIMARY : IS_AWAY(p));", to: "SESSION_PRIMARY : 0) | IS_AWAY(p);" },
+    Unhovered { name: "a finger that lifts", from: "POINTED(p, false); // A finger", to: "POINTED(p, true); // A finger" },
+]
+
+priv fn hover(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "hover", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("perch")?
+    b.never(place, [("controls", r#"{ "primary": 1, "away": 4 }"#)], "needs point there too")?
+    b.never(place, [("controls", r#"{ "primary": 1, "point": 2, "away": 1 }"#)], "Give away a bit of its own")?
+    let game = b.with(place, [])?
+    // The number of away is also that of KeyE in the other word, and neither takes the other for itself.
+    same("${count(game, "controls.away")?} ${count(game, "keyboard.KeyE")?}", "4 4", "The bit in both words")?
+    let bytes = hover_script(b, place, game)?
+    hover_mac(b)?
+    say("Settings, a script, its replay, a fork, long rest and the pointer of the Mac player without a Mac passed.")
+    if portable {
+        hover_portable(b, game, bytes)?
+        say("The same gesture in the portable player passed as machine code and in the interpreter, which noticed all ${PERCH_SDL.len} missing safeguards.")
+    }
+    if browser {
+        let drags = b.with(place, [("touch", "false")])?
+        let read = b.with(place, [("touch", "false"), ("reader", r#"{ "entries": 1, "bytes": 16 }"#)])?
+        let sized = b.with(place, [("screen", r#"{ "min": [160, 90], "max": [640, 480] }"#)])?
+        hover_pages(b, [game.clone(), drags.clone(), read.clone(), sized.clone()], bytes)?
+        hover_without(b, [game, drags, read, sized], bytes)?
+        say("The same gesture in Chromium and WebKit passed, also with fingers, a screen reader and a recording. Chromium noticed all ${PERCH_PAGE.len} missing safeguards.")
+    }
+}
+
+priv fn hover_script(b: Bench, place: str, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    write(b.kept("steps"), PERCH_STEPS)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "steps", "--seed", "7", "--save", "run"])?
+    same(metrics_of(run)?, "marks 2 misses 2 clicks 2", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    let bytes = bytes_of(b.kept("run"))?
+    same([one.keys for one in tape_read(game, bytes)?.ticks], [4u32, 4, 2, 0, 2, 4, 4, 2, 0, 7, 4, 3, 3, 1, 4, 4, 4, 4], "The keys of the script")?
+    let seen = b.report(["inspect", place.clone(), "run", "--at", "6", "--json"])?
+    same(text(seen, "at.input.names")?, "away", "The name of the bit in inspect")?
+    let fork = b.report(["fork", place.clone(), "run", "--at", "6", "--keys", "KeyE", "--recorded"])?
+    same(metrics_of(fork)?, "marks 3 misses 1 clicks 2", "A fork in which the mouse stayed")?
+
+    // Rest costs nothing, with the mouse in the picture or out of it.
+    for ticks in [600u64, 60000] {
+        let sizes: Vec<u64> = []
+        for keys in ["none", "away"] {
+            write(b.kept("rest"), "[{\"keys\":\"$keys\",\"ticks\":$ticks}]")?
+            let _ = b.report(["playtest", place.clone(), "--inputs", "rest", "--save", "$keys$ticks"])?
+            sizes.push(bytes_of(b.kept("$keys$ticks"))?.len())
+        }
+        need(sizes[0] == sizes[1] && sizes[0] < 200, "$ticks ticks of rest take ${sizes[0]} bytes with the mouse in the picture and ${sizes[1]} without")?
+    }
+    bytes
+}
+
+/// The own text of the Mac player for its pointer.
+priv fn hover_mac(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let source = read("${b.root}/platform/native/macos/pixels.m")?
+    let point = between(source, "- (bool)point:(NSEvent *)event {", "\n}\n")?.replace("[self hover:event]", "hover(event)").replace("[self spot:event]", "spot(event)")
+    let left = between(source, "static void pointer_left(void) {", "\n}\n")?
+    let keys = between(source, "keys |= key_held[i];\n", "        if (window.keyWindow)")?
+    let compiler = b.rend(["tools", "native"])?.trim().clone()
+    let wrong = [("", ""), ("pointed = false;", "false;"), (" || (REND_AWAY && !pointed)", ""), ("pointed = inside;", ""), ("else if (!pointed)", "if (!pointed)")]
+    for (from, to) in wrong {
+        let all = "static void pointer_left(void) {$left\n}\nstatic bool point(Event event) {$point\n}\nstatic uint32_t pointer_keys(void) {\n    uint32_t keys = 0;\n$keys    return keys;\n}\n"
+        if from != "" { need(all.contains(from), "The pointer of the Mac player no longer has $from")? }
+        let dir = b.kept("mac-${random_mark()?}")
+        write("$dir/pointer.h", if from == "" { all } else { all.replace(from, to) })?
+        let made = ran(compiler, ["-std=gnu11", "-Wall", "-Wextra", "-O1", "-I", dir.clone(), "${b.root}/tests/games/perch_mac.c", "-lm", "-o", "$dir/perch"], b.root, [])?
+        need(made.code == 0, "The pointer of the Mac player did not compile: ${made.err}")?
+        let played = ran("$dir/perch", [], b.root, [])?
+        need((played.code == 0) == (from == ""), "The pointer of the Mac player without '$from': ${played.code} ${played.err}")?
+    }
+}
+
+priv fn hover_portable(b: Bench, game: std.json.Value, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    for mode in ["native", "interpreter"] {
+        b.hosted(dir, library, mode, "tests/games/perch.c", ["-DREND_KEYBOARD"])?
+        b.again(dir, mode, bytes)?
+    }
+    let source = read("${b.root}/platform/export/session.c")?
+    for one in PERCH_SDL {
+        need(source.split(one.from).len() == 2, "session.c no longer has this once: ${one.from}")?
+        write("$dir/without.c", source.replace(one.from, one.to))?
+        b.hosted(dir, library, "native", "tests/games/perch.c", ["-DREND_KEYBOARD", "-Iplatform/export", "-DPLAYER_SOURCE=\"$dir/without.c\""])?
+        match try { b.again(dir, "native", bytes)? } {
+            .Ok(_) => fail Wrong { message: "The portable player without this safeguard passed: ${one.name}" },
+            .Err(_) => {},
+        }
+    }
+}
+
+// The window shows two pixels for one of the stage and has bars of 60 pixels above and below.
+priv fn Browser.over(mut c: Browser, x: u64, y: u64, held: bool) needs { std.sys.Clock } fails { Wrong } { c.mouse("move", 2 * x + 1, 61 + 2 * y, held)? }
+priv fn Browser.bar(mut c: Browser, x: u64, held: bool) needs { std.sys.Clock } fails { Wrong } { c.mouse("move", 2 * x + 1, 20, held)? }
+
+/// Another button than the first, or the first with a key of the keyboard, at 40 from the left of the stage.
+priv fn Browser.other(mut c: Browser, what: str, y: u64, button: str, held: u64, with: u64) needs { std.sys.Clock } fails { Wrong } {
+    let kind = if c.webkit { what.clone() } else { match what { "down" => "mousePressed", "up" => "mouseReleased", _ => "mouseMoved" } }
+    let _ = c.order("Input.dispatchMouseEvent", "{\"type\":\"$kind\",\"x\":81,\"y\":$y,\"button\":\"$button\",\"buttons\":$held,\"modifiers\":$with,\"clickCount\":${if what == "move" { 0u64 } else { 1 }}}")?
+}
+
+/// Plays a tick and compares the keys, the place and whether the mouse is in the picture.
+priv fn Browser.hovers(mut c: Browser, keys: u32, x: u32, y: u32, what: str) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    let world = c.advance(1)?
+    same(world[1..5].to_vec(), [keys, x, y, if keys & 4 == 0 { 1 } else { 0 }], what)?
+    world
+}
+
+priv fn hover_pages(b: Bench, games: [std.json.Value], bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let pages = hover_built(b, games, bytes)?
+    for name in ["chromium", "webkit"] { hover_page(b, name, pages, bytes)? }
+}
+
+priv fn hover_built(b: Bench, games: [std.json.Value], bytes: [u8]) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    [b.page(games[0], "")?, b.page(games[1], "")?, b.page(games[2], "")?, b.page(games[0], with_tape(bytes))?, b.page(games[3], "")?]
+}
+
+priv fn hover_page(b: Bench, name: str, pages: [str], script: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 640, 480)?
+    defer browser_close(move c)
+    // The gesture of the script with a real mouse and keyboard. Without a mouse nothing is under it, and that alone starts no run.
+    c.play(pages[0], "test&seed=7")?
+    same(c.advance(3)?[0], 0, "Ticks before the start in $name")?
+    c.press("KeyE")?
+    same(c.hovers(4, 0, 0, "A key without a mouse in $name")?[6], 1, "Its miss in $name")?
+    let _ = c.advance(1)?
+    c.over(0, 0, false)?
+    let _ = c.hovers(2, 0, 0, "A mouse that comes at 0,0 in $name")?
+    c.press("KeyE")?
+    same(c.hovers(0, 0, 0, "A key over 0,0 in $name")?[5], 1, "Its mark in $name")?
+    c.over(100, 50, false)?
+    let _ = c.advance(1)?
+    c.bar(100, false)?
+    let _ = c.hovers(4, 100, 50, "A mouse in the bar in $name")?
+    c.press("KeyE")?
+    same(c.hovers(4, 100, 50, "A key with the mouse in the bar in $name")?[5..7].to_vec(), [1u32, 2], "Its miss in $name")?
+    c.over(100, 50, false)?
+    let _ = c.hovers(2, 100, 50, "The same pixel again in $name")?
+    c.press("KeyE")?
+    same(c.hovers(0, 100, 50, "A key over it in $name")?[5], 2, "Its mark in $name")?
+    c.mouse("down", 201, 161, true)?
+    c.mouse("up", 201, 161, false)?
+    c.bar(100, false)?
+    same(c.hovers(7, 100, 50, "A click and the way out in one tick in $name")?[7], 1, "The click in $name")?
+    let _ = c.advance(1)?
+    c.over(100, 50, false)?
+    c.mouse("down", 201, 161, true)?
+    let _ = c.hovers(3, 100, 50, "A press in $name")?
+    c.bar(100, true)?
+    let _ = c.hovers(3, 100, 0, "A drag outside in $name")?
+    let _ = c.hovers(1, 100, 0, "The same drag at rest in $name")?
+    c.mouse("up", 201, 20, false)?
+    let _ = c.hovers(4, 100, 0, "The end of a drag outside in $name")?
+    let _ = c.advance(3)?
+    need(c.saved()? == script, "The same gesture leaves another recording in $name")?
+
+    // Something of the page on top of the picture, and the way out of the window.
+    let _ = c.look("(()=>{const d=document.createElement('div');d.id='top';d.style.cssText='position:fixed;left:0;top:200px;width:60px;height:60px;z-index:9';document.body.append(d)})(),0")?
+    c.over(50, 20, false)?
+    let _ = c.hovers(2, 50, 20, "The picture beside the cover in $name")?
+    c.over(10, 90, false)?
+    let _ = c.hovers(4, 50, 20, "The mouse over the cover in $name")?
+    c.over(50, 20, false)?
+    let _ = c.hovers(2, 50, 20, "The way back from the cover in $name")?
+    c.mouse("move", 2000, 2000, false)?
+    let _ = c.hovers(4, 50, 20, "The mouse out of the window in $name")?
+
+    // Keys stay down when the mouse leaves. Another window takes the keys and not the mouse, and leaving goes on with nothing.
+    c.over(30, 30, false)?
+    c.down("Space")?
+    c.down("KeyE")?
+    let _ = c.hovers(3, 30, 30, "Two keys over the picture in $name")?
+    c.bar(30, false)?
+    same(c.hovers(5, 30, 30, "Two keys with the mouse gone in $name")?[9], 4, "The key in its own word in $name")?
+    c.up("KeyE")?
+    c.up("Space")?
+    c.over(30, 30, false)?
+    let before = c.hovers(2, 30, 30, "The mouse before the focus goes in $name")?[0]
+    let _ = c.look("(window.dispatchEvent(new Event('blur')),0)")?
+    c.bar(30, false)?
+    let _ = c.advance(2)?
+    c.over(30, 30, false)?
+    same(c.advance(2)?[0], before, "A mouse that moves while the run waits in $name")?
+    need(c.holds("rendTest.waiting()")?, "The mouse went on with the run in $name")?
+    let _ = c.look("(window.dispatchEvent(new Event('focus')),0)")?
+    c.press("Space")?
+    same(c.hovers(1, 30, 30, "The press that goes on in $name")?[0], before + 1, "Its tick in $name")?
+
+    // The other button, also as Control and a click. It aims at nothing outside.
+    for (button, held, with) in [("right", 2u64, 0u64), ("left", 1, 2)] {
+        let _ = c.advance(1)?
+        c.over(40, 40, false)?
+        let _ = c.advance(1)?
+        c.other("down", 141, button, held, with)?
+        c.other("up", 141, button, 0, with)?
+        c.bar(40, false)?
+        let _ = c.hovers(20, 40, 40, "The second button ($button) and the way out in one tick in $name")?
+        let _ = c.hovers(4, 40, 40, "The tick behind it in $name")?
+        c.over(40, 40, false)?
+        let _ = c.advance(1)?
+    }
+
+    // While it is down the browser keeps sending the mouse to the picture, also from outside.
+    c.other("down", 141, "right", 2, 0)?
+    let _ = c.hovers(16, 40, 40, "The second button down in $name")?
+    c.other("move", 20, "right", 2, 0)?
+    let _ = c.hovers(4, 40, 40, "The second button held outside in $name")?
+    c.other("up", 20, "right", 0, 0)?
+    let _ = c.hovers(4, 40, 40, "The second button let go outside in $name")?
+    c.over(40, 40, false)?
+    let _ = c.advance(1)?
+
+    // The next run begins with the mouse where it is, and only with a press.
+    c.press("KeyX")?
+    let _ = c.advance(1)?
+    for i in 0..40u64 {
+        if i % 2 == 0 { c.bar(40, false)? } else { c.over(40, 40, false)? }
+        same(c.advance(1)?[11], 2, "A mouse began another run in $name")?
+    }
+    c.press("Space")?
+    let _ = c.advance(1)?
+    same(c.advance(1)?[..5].to_vec(), [1u32, 1, 40, 40, 1], "The first tick of the next run in $name")?
+
+    // A recording plays as it was. Whoever takes over has no mouse in the picture until the page hears of it.
+    c.play(pages[3], "test&seed=7")?
+    c.over(60, 60, false)?
+    same(c.advance(4)?[4], 1, "The mouse of the recording in $name")?
+    c.press("KeyE")?
+    same(c.advance(1)?[4], 0, "The mouse after a key took over in $name")?
+    c.over(61, 60, false)?
+    let _ = c.hovers(2, 61, 60, "The own mouse after it in $name")?
+
+    // Another window gives the picture another size, and the player counts from 0,0 again, where no mouse is.
+    c.play(pages[4], "test&seed=7")?
+    c.press("Space")?
+    c.mouse("move", 300, 200, false)?
+    same(c.advance(1)?[4], 1, "The mouse on a stage of its own size in $name")?
+    c.size(500, 400)?
+    c.pass(400)
+    let _ = c.advance(2)?
+    same(c.advance(1)?[1..5].to_vec(), [4u32, 0, 0, 0], "The mouse on another stage in $name")?
+    c.mouse("move", 300, 200, false)?
+    same(c.advance(1)?[4], 1, "The mouse heard again in $name")?
+    c.size(640, 480)?
+
+    c.touches()?
+    hover_fingers(mut c, pages, name)?
+}
+
+/// Fingers, and then a keyboard without a mouse.
+priv fn hover_fingers(mut c: Browser, pages: [str], name: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    for page in [pages[0].clone(), pages[1].clone()] {
+        c.play(page, "test&seed=7")?
+        c.over(20, 20, false)? // a mouse that was here before
+        let _ = c.advance(1)?
+        c.tap(101, 161)?
+        let tapped = c.advance(1)?
+        same(tapped[1..5].to_vec(), [7u32, 50, 50, 0], "A tap in $name")?
+        c.press("KeyE")?
+        let typed = c.hovers(4, 50, 50, "A key after a tap in $name")?
+        same(typed[5..8].to_vec(), [0u32, 1, 1], "What both did in $name")?
+        let _ = c.advance(600)?
+        let short = c.saved()?.len()
+        let _ = c.advance(3000)?
+        same(c.saved()?.len(), short, "The bytes of a minute after a tap in $name")?
+    }
+    if !c.webkit { // only Chromium holds a finger down for a check
+        c.fingers("Start", [(1, 101, 161)])?
+        let _ = c.hovers(3, 50, 50, "A finger that lands")?
+        c.fingers("Move", [(1, 141, 161)])?
+        let _ = c.hovers(3, 70, 50, "A finger that drags")?
+        let _ = c.hovers(1, 70, 50, "A finger that rests")?
+        c.fingers("End", [])?
+        let _ = c.hovers(4, 70, 50, "A finger that lifts")?
+    }
+    // A screen reader presses in the middle of its control, where no mouse is.
+    c.play(pages[2], "test&seed=7")?
+    c.over(20, 20, false)?
+    let _ = c.advance(1)?
+    let _ = c.look("(document.querySelector('#reader button').click(),0)")?
+    let pressed = c.advance(1)?
+    same(pressed[1..5].to_vec(), [7u32, 160, 90, 0], "A press of a screen reader in $name")?
+    same(pressed[7], 1, "The click that it is in $name")?
+    let _ = c.hovers(4, 160, 90, "The tick behind it in $name")?
+}
+
+priv fn hover_without(b: Bench, games: [std.json.Value], bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let own = b.checkout("without", ["rend", "package.lock", "engine", "tools/build-wasm", "tools/bundle", "tools/pixels", "tools/export", "platform", "docs/worlds.md"], "\"engine\"")?
+    own.chromium = b.chromium.clone()
+    let file = "${own.root}/platform/web/pixels.mjs"
+    let source = read(file)?
+    for one in PERCH_PAGE {
+        need(source.split(one.from).len() == 2, "pixels.mjs no longer has this once: ${one.from}")?
+        write(file, source.replace(one.from, one.to))?
+        let pages = hover_built(own, games, bytes)?
+        match try { hover_page(own, "chromium", pages, bytes)? } {
+            .Ok(_) => fail Wrong { message: "A page without this safeguard passed: ${one.name}" },
+            .Err(Wrong { message }) => need(message.contains("chromium") || message.contains("finger"), "A page without ${one.name} failed in another way: $message")?,
+        }
+    }
+}

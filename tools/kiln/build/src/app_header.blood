@@ -1,7 +1,7 @@
 // What the C code of a player takes from its project: names, sizes, keys and the recording format.
 namespace kiln.build
 
-priv const APP_CONTROLS: [(str, str); 9] = [("PRIMARY", "primary"), ("SECONDARY", "secondary"), ("POINT", "point"), ("BLUR", "blur"),
+priv const APP_CONTROLS: [(str, str); 10] = [("PRIMARY", "primary"), ("SECONDARY", "secondary"), ("POINT", "point"), ("AWAY", "away"), ("BLUR", "blur"),
     ("CONFIRM", "confirm"), ("LEFT", "left"), ("RIGHT", "right"), ("UP", "up"), ("DOWN", "down")]
 /// The words before the first run of a recording, in the order of the file.
 priv const APP_RECORDING: str = "TAPE_MAGIC, TAPE_SEED, TAPE_PROFILE, TAPE_LENGTH, TAPE_FINAL_HASH, TAPE_CHECKSUM"

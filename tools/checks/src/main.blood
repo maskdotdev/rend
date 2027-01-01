@@ -54,6 +54,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          both sticks and triggers of a controller from a browser or SDL to the rules
   keyboard [--browser] [--portable]
                          31 keys in a word of their own, and one gesture that everybody records alike
+  hover [--browser] [--portable]
+                         a mouse that leaves the picture, comes back or drags outside, also without each safeguard
   wheel [--browser] [--portable]
                          the mouse wheel from a browser or SDL to the rules"
 
@@ -128,6 +130,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "axes" if players => axes(root, browser, portable)?,
         "keyboard" if players => keyboard(root, browser, portable)?,
+        "hover" if players => hover(root, browser, portable)?,
         "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,
     }
