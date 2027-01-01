@@ -83,12 +83,10 @@ test "kept: a program that is older than the checkout never names its work like 
     }
 }
 
-@timeout(ms: 120000)
 test "kept: the launcher describes the checkout as this tool reads it" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
-        let tool = player_ask("$root/rend", ["projects-path"], root, [])?.trim().clone()
-        let listed = code_parsed(path_read("${std.path.parent(tool) ?? "."}/packages")?)
+        let listed = code_parsed(player_ask("$root/rend", ["projects-list"], root, ["PATH=${std.os.env("PATH") ?? ""}"])?)
         let read = code_read(root)?
         assert listed.len() == read.len()
         for one in read { assert std.slice.any(listed, { other => other.name == one.name && other.hash == one.hash && other.uses == one.uses }) }

@@ -551,6 +551,13 @@ if [ "${1:-}" = bundle ]; then
     fi
     exec "$tool" "$@"
 fi
+# What describe_packages says of the checkout, without a build.
+if [ "${1:-}" = projects-list ]; then
+    select_projects
+    # shellcheck disable=SC2086
+    describe_packages "$root" $homes
+    exit
+fi
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
